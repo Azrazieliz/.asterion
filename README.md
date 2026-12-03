@@ -29,3 +29,7 @@ The example writes real binary files locally and demonstrates pinned, read-only 
 The reference core implements an indexed binary container, SHA-256 content addressing, typed object relations, dependency pinning, deterministic integer expressions, entrypoints, assertions, explicit gaps, execution receipts and seeded randomness. It is intentionally a small conformance kernel. Full Asterion conformance requires interactive pages, graphics, motion, audio, pluggable components, machine parity, evolution and optional learned-model/external integration; these are specified, not implemented here.
 
 Production runtime remains planned in Rust. This portable ECMAScript reference is a test oracle, not the production engine. No AI, arbitrary code execution, or network access occurs in core expressions. No assets, secrets or private library content are included.
+
+## Actual binary packages and interactive motion fixture
+
+[Open the four-package kinetic aperture experiment](examples/KINETIC.md). The fixture provides checked procedural 2D geometry and motion with the same machine-readable state used by its browser projection. It is a limited reference profile, not full Studio or artistic conformance.

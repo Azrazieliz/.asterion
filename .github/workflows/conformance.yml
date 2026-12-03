@@ -16,3 +16,4 @@ jobs:
       - run: node examples/demo.mjs
       - run: node reference/cli.mjs verify examples/generated/Concept.astk
       - run: node reference/cli.mjs run examples/generated/Executor.asterion Executor/scale '{"x":7}' examples/generated/Concept.astk
+      - run: node examples/kinetic-test.mjs
