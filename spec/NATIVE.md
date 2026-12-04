@@ -1,0 +1,45 @@
+# Native runtime and host SDK, ABI 1
+
+The v0.2 wire profile is shared by all four extensions. A host passes a selected local file to the native library. SQLite, inflate, hashing, expression evaluation, the Wasm interpreter, VP8 decoder, rasterizer and font ship with the application. Opening loads the main snapshot and selected object. Embedded Wasm requires a host grant and a separate execution action. The default file grant is read-only. Exact immutable pins scope dependencies. Inspecting an unknown object returns its verified typed value.
+
+## Desktop, Nexus and Astra
+
+The standalone desktop program accepts a package path. Native Android hosts embed the AAR built by `native/android/build.sh`, or build that artifact with the NDK and JDK. Supported ABI targets are arm64-v8a and x86_64, Android API 26 and later. The SDK manifest requests no device permissions. Nexus owns its file intents, library entries, URI permissions, selection and enrichment. Astra can embed the same view alongside specialist tools. Control jobs remain host-managed and optional. For a provider that exposes only sequential bytes, the host may stage a user-selected file in private storage. Range reads from an already local file use the indexed store.
+
+```kotlin
+val file = NativePackage(selectedLocalFile)
+val view = PackageView(context, file)
+val manifest = JSONObject(file.request("""{"method":"inspect"}"""))
+// Remove the view, close it, then close the file at the end of its lifecycle.
+```
+
+The desktop C header is in `native/include/asterion.h`. Check `ast_abi_version()`. Every returned AstBuffer is owned by the caller and must be released once with its original data pointer and length. Status zero indicates success. A failure contains a UTF-8 diagnostic. Successful frames contain opaque row-major RGBA8 pixels. The caller must pass valid memory for each declared input span. Close a handle to release its session. Cancellation is safe from another thread. Requests on the same handle serialize. Code inside a package cannot open handles or grant permissions. Host-selected dependencies, an optional edit grant and the optional compute.wasm grant enter only at open.
+
+## Machine and representation contracts
+
+Calls take a JSON object with a method and named fields. Receipts carry execution configuration and revision pins. The native CLI accepts newline-delimited requests via `asterion-store rpc FILE [--edit] [--wasm] [DEPENDENCY...]`. Its output wraps each result in `ok` or `error`. C and JNI expose the underlying result directly.
+
+| Method | Fields | Result |
+|---|---|---|
+| inspect, capabilities, viewState | none | Current snapshot, supported profiles and grants, or interaction state |
+| object, select, embedded | id | Object, selected object, or verified embedded snapshot |
+| root | none | Current host root |
+| run | entry, inputs, optional seed | Execution receipt |
+| proof | id | Checked derivation, verified integer sign claim, or explicit obligation |
+| simulate, pose | address, tick | State history or weighted geometry |
+| infer | id, conditioning, optional adapter | Validated dense f32 output |
+| pcm | resource, start, frames | Up to 32,768 interleaved PCM16 frames |
+| activate, toggle, tick, parameter | none, none, tick, or name and value | Reactive presentation state |
+| pointer | x, y | Action from last native frame. Coordinates are frame pixels |
+| edit, branch, rollback | id/value/expected, name, or expected/target | Updated branch or immutable revision |
+| experiment, evolve, replay | policy, policy/expected/policyGrant, or id | Candidate record or deterministic replay |
+
+A package links a representation to a concrete object, public entrypoint, rig, simulation or media resource by address. Presentation actions use the same session and checked requests as machine access. Computed views stay dormant until activation. Native host views use the framebuffer and hit regions. Software mesh projection supports triangle connectivity, per-face palette indices and weighted hierarchical joint transforms. A frame's visual pixels are separate from the safe-integer semantic receipt.
+
+The indexed VP8 clip profile uses a `media:clip` object with durationMs, video codec, original resource, and timestamp-ordered packets. Each packet has ms, offset, size and key fields. The decoder reads verified byte ranges from the original media, starting at an indexed keyframe. The audio track identifies an independently readable PCM WAV resource. Android's ResourceMediaSource supplies verified ranges to platform codecs when a host elects to use them. The playback clock in the initial clip view uses a 50 ms semantic tick.
+
+## Budgets and compatibility
+
+The default software viewport budget is 4,194,304 pixels. The public SDK reads up to 4 MiB per range request; callers can stream arbitrarily many ranges. Indexed VP8 seek checks packet extents, pixel budgets and decode horizon. The Wasm execution profile caps linear memory at 64 MiB, declared fuel at ten million, the module at 4 MiB and packed JSON output at 1 MiB. Components must explicitly name or allow the versioned interpreter backend. Diagnostics from sandboxed computation leave the inspected package open. Core evaluation, SQL range loading and expensive individual media operations have different cancellation granularity.
+
+The Python and browser implementations remain historical and differential oracles. The production integration uses the Rust crate. Consult the current capability ledger for per-platform execution evidence and outstanding acceptance gates.

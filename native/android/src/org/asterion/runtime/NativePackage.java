@@ -1,0 +1,29 @@
+package org.asterion.runtime;
+
+import java.io.Closeable;
+import java.io.File;
+import java.io.IOException;
+import java.util.concurrent.atomic.AtomicLong;
+
+/** Thread-safe owning handle. A document opens with inspection privileges by default. */
+public final class NativePackage implements Closeable {
+    static { System.loadLibrary("asterion_store"); }
+    private final AtomicLong handle;
+    public NativePackage(File file) throws IOException { this(file, "{}"); }
+    public NativePackage(File file, String hostOptionsJson) throws IOException {
+        handle = new AtomicLong(open0(file.getCanonicalPath(), hostOptionsJson));
+    }
+    public String request(String json) throws IOException { return request0(handle.get(), json); }
+    public int[] frame(int width, int height) throws IOException { return frame0(handle.get(), width, height); }
+    public byte[] range(String resource, long start, long end) throws IOException {
+        return range0(handle.get(), resource, start, end);
+    }
+    public void cancel() { cancel0(handle.get()); }
+    @Override public void close() { close0(handle.getAndSet(0)); }
+    private static native long open0(String path, String options) throws IOException;
+    private static native String request0(long handle, String request) throws IOException;
+    private static native int[] frame0(long handle, int width, int height) throws IOException;
+    private static native byte[] range0(long handle, String name, long start, long end) throws IOException;
+    private static native void cancel0(long handle);
+    private static native void close0(long handle);
+}

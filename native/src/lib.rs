@@ -1,5 +1,9 @@
 //! Independent read-only v2 kernel. Addresses are snapshot hashes, never filenames.
+pub mod compiler;
+pub mod component;
 pub mod executor;
+pub mod persistence;
+pub mod profiles;
 use rusqlite::{limits::Limit, Connection, OpenFlags};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -8,7 +12,7 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
-type Result<T> = std::result::Result<T, Box<dyn Error>>;
+pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const CHUNK: usize = 1 << 20;
 const META: usize = 32 * CHUNK;
 const TABLES: [(&str, &str); 3] = [
@@ -179,3 +183,9 @@ impl Package {
         Ok(())
     }
 }
+mod android;
+pub mod evolution;
+pub mod host;
+pub mod media;
+pub mod scene;
+pub mod session;

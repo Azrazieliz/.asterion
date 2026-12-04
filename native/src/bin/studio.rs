@@ -1,0 +1,124 @@
+use asterion_store::{scene, session::Session, Result};
+use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use serde_json::json;
+use std::{
+    path::PathBuf,
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
+fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let path = PathBuf::from(
+        args.next()
+            .ok_or("Usage: asterion-studio FILE [--dep FILE] [--edit] [--wasm]")?,
+    );
+    let mut deps = vec![];
+    let mut edit = false;
+    let mut wasm = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--edit") => edit = true,
+            Some("--wasm") => wasm = true,
+            Some("--dep") => deps.push(args.next().ok_or("missing dependency file")?.into()),
+            _ => return Err("unknown host option".into()),
+        }
+    }
+    let mut session = Session::open(&path, &deps, edit, wasm)?;
+    let cancel = AtomicBool::new(false);
+    let (mut width, mut height) = (920, 560);
+    let mut win = Window::new(
+        "Asterion Studio",
+        width,
+        height,
+        WindowOptions {
+            resize: true,
+            ..Default::default()
+        },
+    )?;
+    win.set_target_fps(60);
+    let mut frame = scene::render(&session, width as u32, height as u32, &cancel)?;
+    let mut buffer = vec![0; width * height];
+    let mut dirty = true;
+    let mut down = false;
+    let mut last = Instant::now();
+    while win.is_open() && !win.is_key_down(Key::Escape) {
+        let size = win.get_size();
+        if size.0 < 260 || size.1 < 200 || size.0.saturating_mul(size.1) > 4_194_304 {
+            win.update();
+            continue;
+        }
+        if size != (width, height) {
+            (width, height) = size;
+            dirty = true
+        }
+        let mut event = None;
+        if let Some((_, dy)) = win.get_scroll_wheel() {
+            session.scroll = session
+                .scroll
+                .saturating_add_signed(if dy < 0. { 1 } else { -1 })
+                .min(
+                    session.manifest["objects"]
+                        .as_object()
+                        .map_or(0, |m| m.len())
+                        + session.manifest["embedded"]
+                            .as_object()
+                            .map_or(0, |m| m.len()),
+                )
+                .saturating_sub(0);
+            dirty = true
+        }
+        let mouse = win.get_mouse_down(MouseButton::Left);
+        if mouse && !down {
+            if let Some((x, y)) = win.get_mouse_pos(MouseMode::Discard) {
+                event = frame.hit(x, y);
+            }
+        }
+        down = mouse;
+        if win.is_key_pressed(Key::Space, KeyRepeat::No) {
+            event = Some(json!({"method":"toggle"}));
+        }
+        if win.is_key_pressed(Key::Right, KeyRepeat::Yes) {
+            event = Some(json!({"method":"tick","tick":session.tick.wrapping_add(1)}));
+        }
+        if win.is_key_pressed(Key::Left, KeyRepeat::Yes) {
+            event = Some(json!({"method":"tick","tick":session.tick.saturating_sub(1)}));
+        }
+        for (key, step) in [(Key::A, -0.12), (Key::D, 0.12)] {
+            if win.is_key_pressed(key, KeyRepeat::Yes) {
+                session.yaw += step;
+                dirty = true
+            }
+        }
+        if let Some(q) = event {
+            match session.request(&q, &cancel) {
+                Ok(_) => dirty = true,
+                Err(e) => eprintln!("{e}"),
+            }
+        }
+        if session.playing && last.elapsed() >= Duration::from_millis(70) {
+            session.tick = session.tick.wrapping_add(1);
+            last = Instant::now();
+            dirty = true
+        }
+        if dirty {
+            frame = scene::render(&session, width as u32, height as u32, &cancel)?;
+            let title = format!(
+                "{} · {} · Asterion Studio",
+                session.manifest["id"].as_str().unwrap_or("Package"),
+                session.selected
+            );
+            win.set_title(&title);
+            buffer.clear();
+            buffer.extend(
+                frame
+                    .pixels
+                    .data()
+                    .chunks_exact(4)
+                    .map(|p| u32::from_be_bytes([0, p[0], p[1], p[2]])),
+            );
+            dirty = false;
+        }
+        win.update_with_buffer(&buffer, width, height)?;
+    }
+    Ok(())
+}

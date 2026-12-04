@@ -2,6 +2,7 @@
 use super::{canonical, Package, Result};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Source<'a> {
     pkg: &'a Package,
@@ -53,7 +54,10 @@ fn lookup<'a>(v: &'a Value, k: &Value) -> Result<&'a Value> {
 }
 impl<'a> Environment<'a> {
     pub fn new(root: &'a Package, dependencies: &'a [Package]) -> Result<Self> {
-        let rev = root.head("main")?;
+        Self::at(root, dependencies, &root.head("main")?)
+    }
+    pub fn at(root: &'a Package, dependencies: &'a [Package], revision: &str) -> Result<Self> {
+        let rev = revision.to_string();
         let id = text(&root.manifest(&rev)?["id"])?.to_owned();
         let mut env = Self {
             root: id.clone(),
@@ -61,7 +65,11 @@ impl<'a> Environment<'a> {
         };
         let mut supplied = BTreeMap::new();
         for p in std::iter::once(root).chain(dependencies.iter()) {
-            let pin = p.head("main")?;
+            let pin = if std::ptr::eq(p, root) {
+                rev.clone()
+            } else {
+                p.head("main")?
+            };
             let name = text(&p.manifest(&pin)?["id"])?.to_owned();
             if supplied.insert(name, (p, pin)).is_some() {
                 return Err("E_COLLISION: duplicate package".into());
@@ -114,7 +122,19 @@ impl<'a> Environment<'a> {
         );
         Ok(())
     }
-    fn resolve(&self, caller: &str, target: &str) -> Result<Value> {
+    pub fn root_id(&self) -> &str {
+        &self.root
+    }
+    pub fn snapshot(&self, id: &str) -> Result<(&Package, &str, &Value)> {
+        let s = self.active.get(id).ok_or("E_DEP: inactive package")?;
+        Ok((s.pkg, &s.rev, &s.manifest))
+    }
+    pub fn inspect(&self, address: &str) -> Result<Value> {
+        let (owner, id) = address.split_once('/').ok_or("E_DEFINITION")?;
+        let (p, r, _) = self.snapshot(owner)?;
+        p.object(r, id)
+    }
+    pub fn resolve(&self, caller: &str, target: &str) -> Result<Value> {
         let (owner, id) = target
             .split_once('/')
             .ok_or("E_DEFINITION: invalid address")?;
@@ -131,6 +151,16 @@ impl<'a> Environment<'a> {
         Ok(o)
     }
     pub fn run(&self, entry: &str, inputs: &Value, seed: u32) -> Result<Value> {
+        self.run_with(entry, inputs, seed, false, &AtomicBool::new(false))
+    }
+    pub fn run_with(
+        &self,
+        entry: &str,
+        inputs: &Value,
+        seed: u32,
+        wasm: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Value> {
         let (owner, id) = entry.split_once('/').ok_or("E_SCOPE")?;
         if owner != self.root
             || !array(&self.active[owner].manifest["entrypoints"])?
@@ -144,18 +174,22 @@ impl<'a> Environment<'a> {
             steps: 0,
             bytes: 8 << 20,
             rng: seed,
+            wasm,
+            cancel,
             trace: vec![],
         };
         let result = e.call(owner, entry, inputs, 0)?;
         let deps: BTreeMap<_, _> = self.active.iter().map(|(k, p)| (k, &p.rev)).collect();
         Ok(
             json!({"version":2,"entrypoint":entry,"inputs":inputs,"result":result,"seed":seed,"numeric":"safe-int-v1","steps":e.steps,
-                 "trace":e.trace,"dependencies":deps,"configuration":{"maxSteps":10000,"maxBytes":8<<20,"grants":[]}}),
+                 "trace":e.trace,"dependencies":deps,"configuration":{"maxSteps":10000,"maxBytes":8<<20,"grants":if wasm{vec!["compute.wasm"]}else{vec![]}}}),
         )
     }
 }
 struct Evaluation<'a, 'b> {
     env: &'a Environment<'b>,
+    wasm: bool,
+    cancel: &'a AtomicBool,
     steps: u32,
     bytes: usize,
     rng: u32,
@@ -163,6 +197,9 @@ struct Evaluation<'a, 'b> {
 }
 impl Evaluation<'_, '_> {
     fn charge(&mut self, depth: usize) -> Result<()> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err("E_CANCELLED".into());
+        }
         self.steps += 1;
         if self.steps > 10000 || depth > 96 {
             return Err("E_LIMIT: execution budget".into());
@@ -180,7 +217,7 @@ impl Evaluation<'_, '_> {
         self.charge(depth)?;
         let o = self.env.resolve(caller, target)?;
         let (owner, _) = target.split_once('/').ok_or("E_SCOPE")?;
-        if text(&o["type"])? != "core:operator" {
+        if !["core:operator", "component:wasm"].contains(&text(&o["type"])?) {
             return Err("E_COMPONENT: native core operator required".into());
         }
         for r in array(&o["refs"])? {
@@ -212,7 +249,17 @@ impl Evaluation<'_, '_> {
                 return Err("E_CONSTRAINT: precondition".into());
             }
         }
-        let result = self.eval(&v["body"], inputs, owner, depth + 1)?;
+        let result = if o["type"] == "component:wasm" {
+            if !self.wasm {
+                return Err("E_PERMISSION: compute.wasm requires explicit host grant".into());
+            }
+            let (p, r, _) = self.env.snapshot(owner)?;
+            let (out, receipt) = crate::component::run(p, r, v, inputs, self.cancel)?;
+            self.trace.push(receipt);
+            out
+        } else {
+            self.eval(&v["body"], inputs, owner, depth + 1)?
+        };
         if !matches(&result, text(&v["output"])?) {
             return Err("E_TYPE: output".into());
         }

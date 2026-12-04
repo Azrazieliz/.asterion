@@ -1,0 +1,316 @@
+//! Host-owned file grants and immutable snapshot selection. Opening performs no package computation.
+use crate::{executor::Environment, profiles, Package, Result};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+pub struct Session {
+    pub package: Package,
+    pub dependencies: Vec<Package>,
+    pub manifest: Value,
+    pub revision: String,
+    pub selected: String,
+    pub inputs: Value,
+    pub tick: u32,
+    pub playing: bool,
+    pub active: bool,
+    pub yaw: f32,
+    pub scroll: usize,
+    pub wasm: bool,
+    pub writable: bool,
+    pub branch: String,
+    root: String,
+}
+
+pub fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    v[k].as_str()
+        .ok_or_else(|| format!("E_TYPE: expected {k}").into())
+}
+impl Session {
+    pub fn open(path: &Path, deps: &[PathBuf], edit: bool, wasm: bool) -> Result<Self> {
+        let p = Package::open(path)?;
+        let root = p.head("main")?;
+        let manifest = p.manifest(&root)?;
+        let mut s = Self {
+            package: p,
+            dependencies: deps.iter().map(Package::open).collect::<Result<_>>()?,
+            manifest,
+            root: root.clone(),
+            revision: root,
+            selected: String::new(),
+            inputs: json!({}),
+            tick: 0,
+            playing: false,
+            active: false,
+            yaw: 0.35,
+            scroll: 0,
+            wasm,
+            writable: edit,
+            branch: "main".into(),
+        };
+        s.home()?;
+        Ok(s)
+    }
+    pub fn home(&mut self) -> Result<()> {
+        let id = string(&self.manifest, "id")?;
+        let home = self.manifest["metadata"]["studio"]["home"]
+            .as_str()
+            .and_then(|a| a.split_once('/'))
+            .filter(|(p, k)| *p == id && self.manifest["objects"].get(k).is_some())
+            .map(|(_, k)| k.to_string())
+            .or_else(|| self.manifest["objects"].as_object()?.keys().next().cloned());
+        self.selected.clear();
+        self.active = false;
+        self.playing = false;
+        self.tick = 0;
+        self.scroll = 0;
+        if let Some(k) = home {
+            self.select(&k)?
+        }
+        Ok(())
+    }
+    pub fn select(&mut self, id: &str) -> Result<()> {
+        let o = self.package.object(&self.revision, id)?;
+        self.inputs = o["value"]
+            .get("inputs")
+            .filter(|v| v.is_object())
+            .cloned()
+            .unwrap_or(json!({}));
+        if let Some(k) = o["value"]["parameter"].as_str() {
+            self.inputs[k] = o["value"]["initial"].clone()
+        }
+        self.selected = id.to_owned();
+        self.active = false;
+        self.playing = false;
+        self.tick = 0;
+        Ok(())
+    }
+    pub fn env(&self) -> Result<Environment<'_>> {
+        Environment::at(&self.package, &self.dependencies, &self.revision)
+    }
+    pub fn switch(&mut self, revision: &str) -> Result<()> {
+        let m = self.package.manifest(revision)?;
+        self.revision = revision.into();
+        self.manifest = m;
+        self.home()
+    }
+    fn edit(&mut self, q: &Value) -> Result<Value> {
+        if !self.writable || self.revision != self.root {
+            return Err("E_PERMISSION: writable root required".into());
+        }
+        if string(q, "expected")? != self.revision {
+            return Err("E_CONFLICT: stale edit".into());
+        }
+        let id = string(q, "id")?;
+        let mut obj = self.package.object(&self.revision, id)?;
+        if obj["authority"] != "editable"
+            || obj["type"] == "core:operator"
+            || obj.get("schema").is_some()
+        {
+            return Err("E_AUTHORITY: edit unavailable".into());
+        }
+        let val = q.get("value").ok_or("E_TYPE: missing value")?;
+        if std::mem::discriminant(&obj["value"]) != std::mem::discriminant(val) {
+            return Err("E_TYPE: value kind".into());
+        }
+        obj["value"] = val.clone();
+        let rev =
+            self.package
+                .revise(&self.branch, string(q, "expected")?, &[obj], "native-edit")?;
+        self.root = rev.clone();
+        self.revision = rev.clone();
+        self.manifest = self.package.manifest(&rev)?;
+        Ok(json!({"revision":rev}))
+    }
+    pub fn request(&mut self, q: &Value, cancel: &AtomicBool) -> Result<Value> {
+        let method = string(q, "method")?;
+        match method {
+            "inspect" => Ok(
+                json!({"manifest":self.manifest,"revision":self.revision,"selected":self.selected}),
+            ),
+            "viewState" => Ok(
+                json!({"selected":self.selected,"active":self.active,"tick":self.tick,"playing":self.playing,"inputs":self.inputs}),
+            ),
+            "capabilities" => Ok(
+                json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
+        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"dependencies":self.dependencies_status(),
+        "embedded":self.manifest["embedded"],"videoBackend":"host","entrypoints":self.manifest["entrypoints"]}),
+            ),
+            "object" => self.package.object(&self.revision, string(q, "id")?),
+            "embedded" => {
+                let id = string(q, "id")?;
+                let rev = self.manifest["embedded"][id]
+                    .as_str()
+                    .ok_or("E_DEP: embedded name")?
+                    .to_owned();
+                if self.package.manifest(&rev)?["id"] != id {
+                    return Err("E_INTEGRITY: embedded identity".into());
+                }
+                self.switch(&rev)?;
+                Ok(json!({"revision":rev}))
+            }
+            "root" => {
+                self.switch(&self.root.clone())?;
+                Ok(json!({"revision":self.revision}))
+            }
+            "select" => {
+                self.select(string(q, "id")?)?;
+                Ok(json!({"selected":self.selected}))
+            }
+            "run" => self.env()?.run_with(
+                string(q, "entry")?,
+                &q["inputs"],
+                u32::try_from(
+                    q.get("seed")
+                        .map_or(Ok(0), |v| v.as_u64().ok_or("E_TYPE"))?,
+                )?,
+                self.wasm,
+                cancel,
+            ),
+            "proof" => profiles::proof(&self.package.object(&self.revision, string(q, "id")?)?),
+            "pose" | "simulate" => {
+                let env = self.env()?;
+                let a = string(q, "address")?;
+                let tick = u32::try_from(q["tick"].as_u64().ok_or("E_TYPE")?)?;
+                if method == "pose" {
+                    profiles::pose(&env, a, tick)
+                } else {
+                    profiles::simulate(&env, a, tick)
+                }
+            }
+            "infer" => profiles::infer(
+                &self.package,
+                &self.revision,
+                string(q, "id")?,
+                &q["conditioning"],
+                q["adapter"].as_str(),
+            ),
+            "pcm" => crate::media::pcm(
+                &self.package,
+                &self.revision,
+                string(q, "resource")?,
+                u32::try_from(q["start"].as_u64().ok_or("E_TYPE")?)?,
+                u32::try_from(q["frames"].as_u64().ok_or("E_TYPE")?)?,
+            ),
+            "experiment" | "evolve" | "replay" => {
+                let policy = if method == "replay" {
+                    self.package.object(&self.revision, string(q, "id")?)?["value"]["policy"]
+                        .clone()
+                } else {
+                    q["policy"].clone()
+                };
+                let pin = string(&policy, "evaluator")?;
+                let evaluator = self
+                    .dependencies
+                    .iter()
+                    .find(|p| p.head("main").ok().as_deref() == Some(pin))
+                    .ok_or("E_DEP: pinned evaluator")?;
+                let env = Environment::new(evaluator, &[])?;
+                if method == "evolve" {
+                    self.require_root_write()?;
+                    if string(q, "expected")? != self.revision {
+                        return Err("E_CONFLICT".into());
+                    }
+                    let result = crate::evolution::evolve(
+                        &self.package,
+                        &self.branch,
+                        &self.revision,
+                        &env,
+                        &policy,
+                        string(q, "policyGrant")?,
+                        cancel,
+                    )?;
+                    self.root = string(&result, "revision")?.into();
+                    self.switch(&self.root.clone())?;
+                    return Ok(result);
+                }
+                if method == "replay" {
+                    let log = self.package.object(&self.revision, string(q, "id")?)?;
+                    let from = string(&log["value"], "from")?;
+                    let original = self.package.object(from, string(&policy, "target")?)?;
+                    let report =
+                        crate::evolution::experiment(&env, &policy, &original["value"], cancel)?;
+                    if report != log["value"]["report"] {
+                        return Err("E_CONFLICT: replay".into());
+                    }
+                    return Ok(report);
+                }
+                let current = self
+                    .package
+                    .object(&self.revision, string(&policy, "target")?)?;
+                crate::evolution::experiment(&env, &policy, &current["value"], cancel)
+            }
+            "edit" => self.edit(q),
+            "branch" => {
+                self.require_root_write()?;
+                let name = string(q, "name")?;
+                self.package.branch(name, &self.revision)?;
+                self.branch = name.into();
+                Ok(json!({"branch":name,"revision":self.revision}))
+            }
+            "rollback" => {
+                self.require_root_write()?;
+                let target = string(q, "target")?;
+                self.package
+                    .rollback(&self.branch, string(q, "expected")?, target)?;
+                self.root = target.into();
+                self.switch(target)?;
+                Ok(json!({"revision":target}))
+            }
+            "activate" => {
+                self.active = true;
+                Ok(json!(true))
+            }
+            "toggle" => {
+                self.active = true;
+                self.playing = !self.playing;
+                Ok(json!(self.playing))
+            }
+            "tick" => {
+                self.tick = u32::try_from(q["tick"].as_u64().ok_or("E_TYPE")?)?;
+                self.active = true;
+                Ok(json!(self.tick))
+            }
+            "parameter" => {
+                let k = string(q, "name")?;
+                if self.inputs.get(k).is_none() {
+                    return Err("E_DEFINITION: parameter".into());
+                }
+                self.inputs[k] = q.get("value").ok_or("E_TYPE")?.clone();
+                self.active = true;
+                Ok(self.inputs.clone())
+            }
+            _ => Err("E_CAPABILITY: unsupported request".into()),
+        }
+    }
+    fn require_root_write(&self) -> Result<()> {
+        if !self.writable || self.revision != self.root {
+            return Err("E_PERMISSION: writable root required".into());
+        }
+        Ok(())
+    }
+    pub fn dependencies_status(&self) -> Value {
+        let mut result = json!({});
+        if let Some(d) = self.manifest["dependencies"].as_object() {
+            for (k, pin) in d {
+                let available = self.manifest["embedded"][k] == *pin
+                    || self.dependencies.iter().any(|p| {
+                        p.head("main").ok().as_deref() == pin.as_str()
+                            && pin
+                                .as_str()
+                                .is_some_and(|r| p.manifest(r).is_ok_and(|m| m["id"] == *k))
+                    });
+                result[k] = json!({"pin":pin,"available":available});
+            }
+        }
+        result
+    }
+    pub fn resource(&self, id: &str, start: u64, end: u64) -> Result<Vec<u8>> {
+        if end.checked_sub(start).ok_or("E_RANGE")? > 4 << 20 {
+            return Err("E_LIMIT: SDK range window".into());
+        }
+        let mut b = vec![];
+        self.package.range(&self.revision, id, start, end, &mut b)?;
+        Ok(b)
+    }
+}

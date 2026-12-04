@@ -1,28 +1,31 @@
 # Asterion computational packages
 
-Asterion packages combine individually addressable knowledge, executable operators, assets and revision history. The v0.2 implementation includes a standalone executor, an offline Studio, a Python SDK, an independent Rust reader and a JavaScript conformance implementation.
+Asterion packages combine addressable knowledge, executable operators, assets and immutable revisions. The shared native runtime opens files offline from desktop programs, C, Java and Kotlin. The package and native scene contracts are independent of browser technologies.
 
-**[Capability ledger and acceptance evidence](evidence/CAPABILITIES.md)** · [v0.2 wire and execution profile](spec/V2.md) · [binary packages](samples/packages) · [source examples](samples/source)
+**[Native SDK and host contract](spec/NATIVE.md)** · [Capability ledger](evidence/CAPABILITIES.md) · [Wire format](spec/V2.md) · [Binary examples](samples/packages)
 
 ## Open a package
 
-Use Python 3.11 or later. The core reader, executor and Studio use the standard library. Install the optional compiler, SMT and Wasm dependencies to run their respective profiles.
+The desktop and Android builds of the native workflow publish runtime artifacts. The standalone reader takes a file directly. Rust and Cargo are needed when building the reader from source.
 
 ```sh
-python -m pip install -r requirements.txt
-python -m asterion inspect samples/packages/FieldNotes.asterion
-python -m asterion verify samples/packages/FieldNotes.asterion
-python -m asterion studio samples/packages/FieldNotes.asterion
+cargo build --release --locked --manifest-path native/Cargo.toml --features desktop
+native/target/release/asterion-studio samples/packages/FieldNotes.asterion
+native/target/release/asterion-studio samples/packages/Array.astk
+native/target/release/asterion-studio samples/native/Phase.astk
+native/target/release/asterion-store compile samples/source/archive.ast NewArchive.astk
 ```
 
-Open the loopback URL printed by Studio. The field notes contain a linked survey, a queryable table, and a playable operational asset. Studio can open another file, link an exact dependency, inspect relationships, compare revisions and export a selection. Run the editable wave experiment on a working copy.
+Select a document link or an object in the sidebar. Activate a computed representation, adjust its parameters or play its timeline. Left and right arrow keys step the timeline. A and D rotate a mesh. `--dep FILE` supplies an independently selected dependency. `--wasm` grants execution of a compatible sandboxed component after activation. Opening files defaults to read-only.
 
 ```sh
-cp samples/packages/Waves.asterion /tmp/Waves.asterion
-python -m asterion studio /tmp/Waves.asterion --edit
-python -m asterion rpc samples/packages/Waves.asterion '{"method":"run","params":{"entry":"Waves/frame","inputs":{"tick":7}}}'
-python -m asterion compile samples/source/archive.ast NewArchive.astk
+native/target/release/asterion-studio samples/native/Cranial.asterion --wasm \
+  --dep samples/packages/ConceptMechanics.astk --dep samples/packages/Ione.astk
 ```
+
+## Historical reference implementations
+
+The JavaScript v0.1 and v0.2 oracles, Python executor and browser Studio retain their regression suites. For development, install the pinned Python dependencies and use `python -m asterion studio samples/packages/FieldNotes.asterion` to reproduce historical browser evidence.
 
 ## Computational examples
 

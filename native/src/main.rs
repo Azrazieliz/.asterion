@@ -4,6 +4,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if a.len() < 2 {
         return Err("usage: inspect FILE | object FILE ID | range FILE ID START END".into());
     }
+    if a[0] == "compile" && a.len() >= 3 {
+        let deps = a[3..]
+            .iter()
+            .map(Package::open)
+            .collect::<Result<Vec<_>, _>>()?;
+        println!(
+            "{}",
+            asterion_store::compiler::compile(
+                &std::fs::read_to_string(&a[1])?,
+                std::path::Path::new(&a[2]),
+                &deps
+            )?
+        );
+        return Ok(());
+    }
+    if a[0] == "rpc" || a[0] == "render" {
+        use asterion_store::{scene, session::Session};
+        use std::{
+            io::BufRead,
+            path::{Path, PathBuf},
+            sync::atomic::AtomicBool,
+        };
+        let mut deps = vec![];
+        let mut edit = false;
+        let mut wasm = false;
+        let mut it = a.iter().skip(2);
+        let output = if a[0] == "render" {
+            Some(it.next().ok_or("missing output PNG")?)
+        } else {
+            None
+        };
+        for token in it {
+            match token.as_str() {
+                "--edit" => edit = true,
+                "--wasm" => wasm = true,
+                _ => deps.push(PathBuf::from(token)),
+            }
+        }
+        let mut session = Session::open(Path::new(&a[1]), &deps, edit, wasm)?;
+        let cancel = AtomicBool::new(false);
+        for line in std::io::stdin().lock().lines() {
+            let line = line?;
+            if line.len() > 4 << 20 {
+                return Err("E_LIMIT: request".into());
+            }
+            let result = serde_json::from_str(&line)
+                .map_err(Into::into)
+                .and_then(|q| session.request(&q, &cancel));
+            match result {
+                Ok(value) => println!("{}", serde_json::json!({"ok":value})),
+                Err(e) => println!("{}", serde_json::json!({"error":e.to_string()})),
+            }
+        }
+        if let Some(path) = output {
+            let f = scene::render(&session, 920, 560, &cancel)?;
+            if let Some(e) = f.diagnostic {
+                return Err(e.into());
+            }
+            f.pixels.save_png(path)?
+        }
+        return Ok(());
+    }
     let p = Package::open(&a[1])?;
     let rev = p.head("main")?;
     match a[0].as_str() {
