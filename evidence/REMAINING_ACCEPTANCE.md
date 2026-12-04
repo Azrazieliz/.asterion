@@ -46,3 +46,5 @@ An empty package contains only the universal storage envelope, identity and init
 The workspace regression fixture exceeded Rust's compile-time JSON macro limit; the test crate now explicitly accommodates the authored tree without changing any runtime acceptance assertions. Added mixed-precision, packed quantization, typed composition and neutral-empty-profile regressions. These remain unqualified until exact-commit execution succeeds.
 
 Qualify forward-compatible inspection and opening for documents whose authored presentation profile is unavailable. The neutral format must preserve unsupported content without interpreting it or demanding a particular document structure.
+
+Native CI is green at 1ac36990; the later compatibility correction initially failed with E0502 in declared-home selection, fixed at 3042276a. Exact latest qualification remains required. Visual inspection found clipped labels and excessive allocation to timeline panels; refined source must be visually checked. Physical Samsung qualification remains unavailable in the repository-only environment.

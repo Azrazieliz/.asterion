@@ -278,6 +278,10 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
 }
 fn horizontal(n:&Value,w:f32)->bool{n["type"]=="row"&&w>=n["breakpoint"].as_u64().unwrap_or(620).clamp(260,1800)as f32}
 fn weight(n:&Value)->f32{n["weight"].as_u64().unwrap_or(1)as f32}
+fn stretch(n:&Value)->f32{
+    if let Some(v)=n["weight"].as_u64(){return v as f32;}
+    if matches!(n["type"].as_str(),Some("viewport"|"row"|"column"|"relations"|"text")){1.}else{0.}
+}
 fn preferred(n:&Value,w:f32)->f32{
     if let Some(children)=n["children"].as_array(){
         if horizontal(n,w){
@@ -289,11 +293,37 @@ fn preferred(n:&Value,w:f32)->f32{
             Some("viewport")=>if w<500.{280}else{400},Some("binding")=>88,Some("tool")=>92,Some("timeline")=>116,Some("relations")=>220,_=>112})as f32
     }
 }
+fn fitted(f:&mut Frame,r:[f32;4],title:&str,nominal:f32,min:f32,color:Rgb,center:bool){
+    use typography::Face;
+    if r[2]<5.||r[3]<5.{return;}
+    let measured=typography::measured(title,nominal,Face::Sans).max(1.);
+    let size=(nominal*(r[2]/measured).min(1.)).max(min).min(r[3]);
+    let mut visible=title.to_owned();
+    if typography::measured(title,size,Face::Sans)>r[2]{
+        visible.clear();
+        for ch in title.chars(){
+            let candidate=format!("{visible}{ch}...");
+            if typography::measured(&candidate,size,Face::Sans)>r[2]{break;}
+            visible.push(ch);
+        }
+        visible.push_str("...");
+    }
+    let width=typography::measured(&visible,size,Face::Sans);
+    let x=if center{r[0]+(r[2]-width).max(0.)/2.}else{r[0]};
+    typography::draw(f,x,r[1]+(r[3]+size*0.70)/2.,size,&visible,color,(r[0]+r[2]-x).max(0.),Face::Sans);
+}
 fn button(f:&mut Frame,r:[f32;4],title:&str,action:Value,selected:bool){
     if r[2]<12.||r[3]<12.{return;}
     f.rect(r,if selected{[45,77,79]}else{[34,45,57]});
-    let size=(r[2]-14.).max(10.);
-    f.text(r[0]+7.,r[1]+r[3]*0.5+5.,13.,title,if selected{ACCENT}else{TEXT},size);
+    // Draw the arithmetic symbols directly: font subsets need not contain them.
+    let color=if selected{ACCENT}else{TEXT};
+    if matches!(title,"-"|"+"){
+        let x=r[0]+r[2]/2.;let y=r[1]+r[3]/2.;
+        f.rect([x-5.,y-0.7,10.,1.4],color);
+        if title=="+"{f.rect([x-0.7,y-5.,1.4,10.],color);}
+    }else{
+        fitted(f,[r[0]+6.,r[1]+2.,(r[2]-12.).max(1.),r[3]-4.],title,13.,10.,color,true);
+    }
     f.semantic(r,"button",title,Some(action.clone()));f.hits.push(Hit{rect:r,action});
 }
 fn action(s:&Session,n:&Value,method:&str)->Value{json!({"method":method,"node":n["id"],"expected":s.revision})}
@@ -321,7 +351,8 @@ fn projection(s:&Session,f:&mut Frame,n:&Value,r:[f32;4],c:&AtomicBool)->Result<
             let inner=[x,y,w,(h-42.).max(10.)];f.rect(inner,[40,48,61]);
             display_mesh(f,&data,inner,s.yaw)?;
             for(i,d)in [-1,1].into_iter().enumerate(){let mut a=action(s,n,"workspaceOrbit");a["direction"]=json!(d);
-                button(f,[x+8.+i as f32*90.,y+h-35.,82.,30.],if d<0{"Rotate left"}else{"Rotate right"},a,false);}
+                let bw=((w-24.)/2.).min(108.).max(12.);
+                button(f,[x+8.+i as f32*(bw+8.),y+h-35.,bw,30.],if d<0{"Rotate left"}else{"Rotate right"},a,false);}
             f.semantic(inner,"image",string(n,"title")?,None);
         }
         "series"=>{
@@ -357,7 +388,7 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
     f.pixels.fill(Color::from_rgba8(PANEL[0],PANEL[1],PANEL[2],255));
     let title=string(n,"title")?;
     if w<32.||h<36.{return Ok(());}
-    f.text(12.,23.,15.,title,TEXT,w-24.);
+    fitted(f,[12.,6.,w-24.,26.],title,15.,11.,TEXT,false);
     f.semantic([12.,6.,w-24.,26.],"heading",title,None);
     f.rect([12.,34.,w-24.,1.],EDGE);
     match string(n,"type")?{
@@ -367,7 +398,7 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
             let edit=edit_info(s,n).is_ok();
             if edit&&n.get("range").is_some()&&w>=150.{
                 let width=42.;let mut a=action(s,n,"workspaceAdjust");a["direction"]=json!(-1);
-                button(f,[w-102.,42.,width,34.], "−",a,false);
+                button(f,[w-102.,42.,width,34.], "-",a,false);
                 let mut a=action(s,n,"workspaceAdjust");a["direction"]=json!(1);
                 button(f,[w-54.,42.,width,34.], "+",a,false);
                 let r=[12.,40.,(w-126.).max(20.),38.];f.text(r[0],r[1]+25.,21.,&t,ACCENT,r[2]);
@@ -421,8 +452,8 @@ fn draw(s:&Session,f:&mut Frame,n:&Value,r:[f32;4],c:&AtomicBool)->Result<()>{
             for child in children{let cw=span*weight(child)/total;draw(s,f,child,[xx,y,cw,h],c)?;xx+=cw+GAP;}
         }else{
             let base=children.iter().map(|n|preferred(n,w)).sum::<f32>()+GAP*(children.len()-1)as f32;
-            let extra=(h-base).max(0.);let total=children.iter().map(weight).sum::<f32>();let mut yy=y;
-            for child in children{let ch=preferred(child,w)+extra*weight(child)/total;draw(s,f,child,[x,yy,w,ch],c)?;yy+=ch+GAP;}
+            let extra=(h-base).max(0.);let total=children.iter().map(stretch).sum::<f32>();let mut yy=y;
+            for child in children{let ch=preferred(child,w)+extra*stretch(child)/total.max(1.);draw(s,f,child,[x,yy,w,ch],c)?;yy+=ch+GAP;}
         }
         return Ok(());
     }
@@ -442,7 +473,7 @@ pub(super) fn render(s:&Session,v:&Value,width:u32,height:u32,c:&AtomicBool)->Re
     let (w,h)=(width as f32,height as f32);
     let mut f=Frame{pixels:Pixmap::new(width,height).ok_or("E_LIMIT")?,hits:vec![],semantics:vec![],diagnostic:None};
     f.pixels.fill(Color::from_rgba8(BASE[0],BASE[1],BASE[2],255));
-    f.text(14.,29.,21.,string(v,"title")?,TEXT,(w-120.).max(100.));
+    fitted(&mut f,[14.,5.,(w-120.).max(100.),34.],string(v,"title")?,21.,12.,TEXT,false);
     f.semantic([14.,6.,(w-120.).max(100.),32.],"heading",string(v,"title")?,None);
     button(&mut f,[w-100.,8.,88.,32.],"Inspect",json!({"method":"presentation","mode":"inspect"}),false);
     let ss=sections(v)?;
@@ -472,9 +503,15 @@ pub(super) fn render(s:&Session,v:&Value,width:u32,height:u32,c:&AtomicBool)->Re
     f.diagnostic=body.diagnostic;
     let y=h-44.;
     if writable(s){
-        button(&mut f,[12.,y,(w*0.40).min(210.),34.],"Request modification",json!({"method":"workspaceCommandPrompt","expected":s.revision}),false);
-        if s.manifest["parent"].is_string(){button(&mut f,[w*0.43,y,56.,34.],"Undo",json!({"method":"workspaceUndo","expected":s.revision}),false);}
-        if !s.reader_redo.is_empty(){button(&mut f,[w*0.43+60.,y,56.,34.],"Redo",json!({"method":"workspaceRedo","expected":s.revision}),false);}
+        let undo=s.manifest["parent"].is_string();let redo=!s.reader_redo.is_empty();
+        let available=(w-24.-if max>0{76.}else{0.}).max(80.);
+        let history=(undo as u32+redo as u32) as f32;
+        let small=if available<270.{42.}else{56.};
+        let main=(available-history*(small+5.)).min(210.).max(30.);
+        button(&mut f,[12.,y,main,34.],"Request modification",json!({"method":"workspaceCommandPrompt","expected":s.revision}),false);
+        let mut x=12.+main+5.;
+        if undo{button(&mut f,[x,y,small,34.],"Undo",json!({"method":"workspaceUndo","expected":s.revision}),false);x+=small+5.;}
+        if redo{button(&mut f,[x,y,small,34.],"Redo",json!({"method":"workspaceRedo","expected":s.revision}),false);}
     }
     if max>0{
         if scroll>0{button(&mut f,[w-82.,y,32.,34.],"↑",json!({"method":"workspaceScroll","expected":s.revision,"offset":scroll.saturating_sub((bh*0.7)as u32)}),false);}
