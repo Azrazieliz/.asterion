@@ -1,0 +1,224 @@
+//! Initial reusable computational capabilities, all offline and explicitly bounded.
+//! Core-only memoization never caches opaque component execution or treats a failed
+//! resolution as a successful hit.
+use crate::{canonical, persistence::{hash,ident},session::{string,Session},Result};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet,VecDeque};
+use std::sync::atomic::{AtomicBool,Ordering};
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    entries: VecDeque<(String,Value,usize)>,
+    bytes: usize,
+}
+impl Cache {
+    fn get(&mut self,key:&str)->Option<Value>{
+        let at=self.entries.iter().position(|(k,_,_)|k==key)?;
+        let item=self.entries.remove(at)?;
+        let result=item.1.clone();
+        self.entries.push_back(item);
+        Some(result)
+    }
+    fn put(&mut self,key:String,value:Value)->Result<()> {
+        let n=canonical(&value)?.len()+key.len();
+        if n>256*1024 {return Ok(());}
+        while self.bytes+n>2*1024*1024 || self.entries.len()>=128{
+            if let Some((_,_,size))=self.entries.pop_front(){self.bytes-=size;}else{break;}
+        }
+        self.bytes+=n;
+        self.entries.push_back((key,value,n));
+        Ok(())
+    }
+}
+fn check_cancel(c:&AtomicBool)->Result<()>{
+    if c.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}
+}
+fn seed(q:&Value)->Result<u32>{
+    Ok(u32::try_from(q.get("seed").map_or(Some(0),Value::as_u64).ok_or("E_TYPE: seed")?)?)
+}
+fn local_id<'a>(owner:&str,address:&'a str)->Option<&'a str>{
+    let (p,id)=address.split_once('/')?;
+    (p==owner&&ident(id)).then_some(id)
+}
+// Static closure for the narrow pure local core evaluator. All literal read/call
+// targets are visited, including untaken branches. No schema, external import,
+// typed relation, opaque code, or dynamic target enters this cache profile.
+fn closure(s:&Session,entry:&str,c:&AtomicBool)->Result<Option<BTreeMap<String,String>>>{
+    let owner=string(&s.manifest,"id")?;
+    let Some(id)=local_id(owner,entry) else{return Ok(None)};
+    if !s.manifest["entrypoints"].as_array().ok_or("E_SCHEMA")?.iter().any(|e|e.as_str()==Some(id)){
+        return Ok(None);
+    }
+    let mut pending=vec![(id.to_owned(),true)];
+    let mut checked=BTreeSet::new();
+    let mut pins=BTreeMap::new();
+    let mut budget=8usize<<20;
+    while let Some((id,operator))=pending.pop(){
+        check_cancel(c)?;
+        if !checked.insert((id.clone(),operator)){continue;}
+        if checked.len()>256{return Ok(None);}
+        let obj=s.package.object(&s.revision,&id)?;
+        if obj.get("schema").is_some() || !obj["refs"].as_array().is_some_and(|r|r.is_empty()){
+            return Ok(None);
+        }
+        let Some(pin)=s.manifest["objects"][&id].as_str() else{return Ok(None)};
+        pins.insert(id.clone(),pin.to_owned());
+        let Some(left)=budget.checked_sub(canonical(&obj)?.len()) else{return Ok(None)};
+        budget=left;
+        if !operator {
+            if obj["type"]=="core:operator" || obj["type"]=="core:gap" || obj["type"]=="component:wasm"{
+                return Ok(None);
+            }
+            continue;
+        }
+        if obj["type"]!="core:operator"{return Ok(None);}
+        let mut nodes=vec![&obj["value"]["body"]];
+        for k in ["requires","ensures"]{
+            if let Some(a)=obj["value"].get(k){nodes.extend(a.as_array().ok_or("E_TYPE: contract")?);}
+        }
+        let mut scanned=0;
+        while let Some(n)=nodes.pop(){
+            scanned+=1;
+            if scanned>65536{return Ok(None);}
+            if let Some(op)=n["op"].as_str(){
+                if op=="read"||op=="call"{
+                    let Some(target)=n["target"].as_str().and_then(|a|local_id(owner,a)) else{return Ok(None)};
+                    pending.push((target.to_owned(),op=="call"));
+                }
+                if op=="lit" {continue;}
+            }
+            match n {Value::Object(o)=>nodes.extend(o.values()),Value::Array(a)=>nodes.extend(a),_=>()}
+        }
+    }
+    Ok(Some(pins))
+}
+fn run(s:&mut Session,entry:&str,inputs:&Value,seed:u32,c:&AtomicBool)->Result<Value>{
+    check_cancel(c)?;
+    // Establish current authority/dependency compatibility before consulting a cache.
+    s.env()?;
+    let pins=closure(s,entry,c)?;
+    let key=if let Some(pins)=&pins{
+        Some(hash(canonical(&json!({"profile":"core-local-cache/1","package":s.manifest["id"],
+            "entry":entry,"inputs":inputs,"seed":seed,"objects":pins}))?.as_bytes()))
+    }else{None};
+    if let Some(k)=&key{
+        if let Some(result)=s.cache.get(k){
+            return Ok(json!({"result":result,"cacheHit":true,"key":k,"revision":s.revision,"objects":pins}));
+        }
+    }
+    let receipt=s.env()?.run_with(entry,inputs,seed,false,c)?;
+    let result=receipt["result"].clone();
+    if let Some(k)=&key{s.cache.put(k.clone(),result.clone())?;}
+    Ok(json!({"result":result,"cacheHit":false,"key":key,"revision":s.revision,"objects":pins,"execution":receipt}))
+}
+fn tool(s:&Session,id:&str)->Result<Value>{
+    let o=s.package.object(&s.revision,id)?;
+    let v=&o["value"];
+    if o["type"]!="core:tool" || v["version"]!=1 || v["capability"]!="compute.core"{
+        return Err("E_CAPABILITY: incompatible tool declaration".into());
+    }
+    let entry=string(v,"entry")?;
+    let target=local_id(string(&s.manifest,"id")?,entry).ok_or("E_SCOPE: local tool entry")?;
+    if !s.manifest["entrypoints"].as_array().ok_or("E_SCHEMA")?.iter().any(|x|x.as_str()==Some(target)){
+        return Err("E_SCOPE: tool must bind an exported entry".into());
+    }
+    let op=s.package.object(&s.revision,target)?;
+    if op["type"]!="core:operator"{return Err("E_CAPABILITY: core tool required".into());}
+    Ok(json!({"id":id,"version":1,"title":string(v,"title")?,"entry":entry,"inputs":op["value"]["inputs"],
+        "output":op["value"]["output"],"capability":"compute.core","revision":s.revision}))
+}
+pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    check_cancel(c)?;
+    match string(q,"method")?{
+        "runCached"=>run(s,string(q,"entry")?,&q["inputs"],seed(q)?,c),
+        "tools"=>{
+            let index=s.manifest["objects"].as_object().ok_or("E_SCHEMA")?;
+            if index.len()>4096{return Err("E_LIMIT: tool scan".into());}
+            let mut tools=vec![];let mut unavailable=vec![];
+            for id in index.keys(){
+                check_cancel(c)?;
+                if s.package.object(&s.revision,id)?["type"]!="core:tool"{continue;}
+                match tool(s,id){Ok(v)=>tools.push(v),Err(e)=>unavailable.push(json!({"id":id,"diagnostic":e.to_string()}))}
+            }
+            Ok(json!({"tools":tools,"unavailable":unavailable}))
+        }
+        "invokeTool"=>{
+            let d=tool(s,string(q,"id")?)?;
+            let result=run(s,string(&d,"entry")?,&q["inputs"],seed(q)?,c)?;
+            Ok(json!({"tool":d,"computation":result}))
+        }
+        "virtual"=>{
+            let id=string(q,"id")?;
+            let o=s.package.object(&s.revision,id)?;
+            let v=&o["value"];
+            if o["type"]!="core:virtual"||v["version"]!=1{return Err("E_CAPABILITY: virtual recipe".into());}
+            let count=v["count"].as_u64().filter(|n|*n<=9_007_199_254_740_991).ok_or("E_LIMIT: virtual extent")?;
+            let start=q.get("start").map_or(Some(0),Value::as_u64).ok_or("E_TYPE: start")?;
+            let limit=q.get("limit").map_or(Some(0),Value::as_u64).filter(|n|*n<=64).ok_or("E_LIMIT: virtual page")?;
+            if start>count{return Err("E_RANGE".into());}
+            let entry=string(v,"entry")?;
+            let param=string(v,"indexParameter")?;
+            if !ident(param){return Err("E_TYPE: index parameter".into());}
+            let mut inputs=v["inputs"].clone();
+            if !inputs.is_object(){return Err("E_TYPE: virtual inputs".into());}
+            let recipe_seed=seed(v)?;
+            let end=start.saturating_add(limit).min(count);
+            let mut items=vec![];let mut size=0usize;
+            for index in start..end{
+                check_cancel(c)?;
+                inputs[param]=json!(index);
+                let computed=run(s,entry,&inputs,recipe_seed,c)?;
+                let item=json!({"index":index,"value":computed["result"],"cacheHit":computed["cacheHit"],"key":computed["key"]});
+                size+=canonical(&item)?.len();
+                if size>2<<20{return Err("E_LIMIT: virtual output".into());}
+                items.push(item);
+            }
+            Ok(json!({"kind":"virtual","count":count,"recipe":s.manifest["objects"][id],"revision":s.revision,"items":items,
+                "next":if end<count{json!(end)}else{Value::Null}}))
+        }
+        "inverse"=>{
+            let entry=string(q,"entry")?;
+            let param=string(q,"parameter")?;
+            if !ident(param){return Err("E_TYPE: search parameter".into());}
+            let lo=q["min"].as_i64().ok_or("E_TYPE: minimum")?;
+            let hi=q["max"].as_i64().ok_or("E_TYPE: maximum")?;
+            let step=q.get("step").map_or(Some(1),Value::as_i64).filter(|n|*n>0).ok_or("E_TYPE: step")?;
+            let count=(i128::from(hi)-i128::from(lo))/i128::from(step)+1;
+            if hi<lo || lo.unsigned_abs()>9_007_199_254_740_991 || hi.unsigned_abs()>9_007_199_254_740_991 || !(1..=256).contains(&count){
+                return Err("E_LIMIT: inverse search extent".into());
+            }
+            let goal=q.get("equals").ok_or("E_TYPE: desired result")?;
+            let mut inputs=q["inputs"].clone();
+            if !inputs.is_object(){return Err("E_TYPE: inverse inputs".into());}
+            let mut solutions=vec![];let mut rejected=vec![];let mut unknown=vec![];
+            for i in 0..count{
+                check_cancel(c)?;
+                let n=i64::try_from(i128::from(lo)+i*i128::from(step))?;
+                inputs[param]=json!(n);
+                match run(s,entry,&inputs,seed(q)?,c){
+                    Ok(result) if &result["result"]==goal=>solutions.push(json!({"input":n,"result":result["result"]})),
+                    Ok(_)=>rejected.push(json!(n)),
+                    Err(e)=>unknown.push(json!({"input":n,"diagnostic":e.to_string()})),
+                }
+            }
+            check_cancel(c)?;
+            Ok(json!({"solutions":solutions,"nonMatching":rejected,"unresolved":unknown,"tested":count as u32,
+                "scope":"finite enumerated integer domain, exact equality only; no global invertibility claim",
+                "status":if !unknown.is_empty(){"unresolved"}else if solutions.len()>1{"multiple"}else if solutions.is_empty(){"no-match-in-domain"}else{"unique-in-domain"}}))
+        }
+        "objectRef"=>{
+            let address=string(q,"address")?;
+            let (owner,id)=address.split_once('/').ok_or("E_SCOPE")?;
+            let env=s.env()?;
+            let object=env.resolve(env.root_id(),address)?;
+            let (_,revision,manifest)=env.snapshot(owner)?;
+            if q.get("revision").is_some_and(|v|v.as_str()!=Some(revision)) ||
+               q.get("hash").is_some_and(|v|v!=&manifest["objects"][id]){
+                return Err("E_CONFLICT: frozen object reference".into());
+            }
+            Ok(json!({"address":address,"revision":revision,"hash":manifest["objects"][id],"authority":object["authority"],
+                "type":object["type"],"object":object,"policy":"frozen"}))
+        }
+        _=>Err("E_CAPABILITY".into()),
+    }
+}

@@ -43,6 +43,7 @@ pub struct Session {
     pub writable: bool,
     pub branch: String,
     pub(crate) root: String,
+    pub(crate) cache: crate::compute::Cache,
 }
 
 pub fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
@@ -70,6 +71,7 @@ impl Session {
             wasm,
             writable: edit,
             branch: "main".into(),
+            cache: Default::default(),
         };
         s.home()?;
         Ok(s)
@@ -295,6 +297,7 @@ impl Session {
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
         "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
+        "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef"],
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["page","table","layers","curve","mesh","rig","lattice","clip","media","board"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
@@ -420,6 +423,9 @@ impl Session {
             }
             "semanticPreview" | "semanticModify" => crate::semantic::modify(self, q, cancel),
             "semanticDiff" => crate::semantic::diff(self, q, cancel),
+            "runCached" | "virtual" | "tools" | "invokeTool" | "inverse" | "objectRef" => {
+                crate::compute::request(self, q, cancel)
+            }
             "impact" => crate::semantic::inspect_impact(self, q, cancel),
             "edit" => self.edit(q),
             "author" => self.author(q, cancel),

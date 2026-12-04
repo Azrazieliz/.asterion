@@ -1,6 +1,7 @@
 //! Independent read-only v2 kernel. Addresses are snapshot hashes, never filenames.
 pub mod compiler;
 pub mod component;
+mod compute;
 pub mod executor;
 pub mod persistence;
 pub mod profiles;
