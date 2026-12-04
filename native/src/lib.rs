@@ -4,6 +4,7 @@ pub mod component;
 pub mod component_binary;
 pub mod execution_budget;
 mod knowledge;
+mod receipt_codec;
 mod external_model;
 pub mod scene_asset;
 mod compute;

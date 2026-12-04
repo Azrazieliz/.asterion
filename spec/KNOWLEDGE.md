@@ -67,6 +67,17 @@ retain independent identity; no global prompt, averaged embedding, taxonomy
 normalization or destructive source merge is produced. An explicit omission is
 reported as a loss, not as full-fidelity composition.
 
+`knowledgeDescribe` and `knowledgeCompose` accept a host `executionBudget`.
+Its `maxValueBytes` bounds the accumulated described content before repeated
+facets or rich opaque binary metadata can amplify it. Metadata inspection checks
+source references and interfaces without materializing execution payloads.
+`knowledgeApply` additionally preflights its prepared inputs and evaluator
+declarations before copying them. The accounting follows canonical JSON byte
+extent, permitting finite numerical JSON for hybrid inputs. It is not a process
+RSS limit; individual verified source-object decoding remains governed by the
+neutral storage limit. Host budgets are parsed before this traversal, and the
+preflight checks cancellation while walking long values.
+
 `knowledgeApply` takes the same address, current `expected` root revision,
 optional extra `inputs`, seed, resource verification and host `executionBudget`.
 It uses the existing executor or hybrid pipeline. Core calls to an imported
@@ -103,6 +114,46 @@ the exact original input revision, reruns the original application with the
 caller's current capabilities and compares the complete receipt. It neither
 changes the currently selected revision nor infers remembered capability grants.
 Reopening with embedded sources needs no original file paths.
+
+Replay accepts the caller's current `executionBudget`, using ordinary host
+defaults when omitted. Every stored execution limit must fit that current
+ceiling, including component memory, module, fuel and byte limits. Otherwise it
+fails with `E_PERMISSION` before execution. A receipt hash establishes byte
+consistency, not authorization to enlarge a host grant. Historical applications
+that used larger explicit grants therefore require an explicit current replay
+grant; their recorded invocation, configuration and receipt bytes are never
+rewritten to make the comparison pass.
+
+Hybrid execution retains real finite floating-point values in the runtime API.
+For durable evidence, a result containing such values adds
+`receiptEncoding:canonical-json-f64/1`. Its `receipt` contains `body`, the
+original structure with floating scalars replaced by null, and `f64`, an ordered
+array of `[scalarOrdinal, hexadecimalBits]`. Ordinals traverse arrays in order
+and object values in canonical UTF-16 key order, counting every scalar leaf.
+Each bit pattern is exactly sixteen lowercase hex digits representing the
+finite IEEE-754 binary64 value. Native FP32 results are represented exactly
+within binary64; signed zero and original floating conditioning values survive.
+An original null or codec-like authored object remains unambiguous because only
+listed null slots are decoded and the encoding discriminator is separate.
+Malformed, duplicate, nonfinite or out-of-range slots fail closed. Receipt
+hashing covers the encoded body and sidecar, and replay re-encodes the observed
+result before comparing exact stored evidence. Pure-core receipts keep their
+original canonical structure and hashes unchanged.
+
+Encoding measures the exact null-substituted body and ordinal/hexadecimal
+sidecar extent on borrowed content before cloning the body or growing the
+sidecar. Decoding validates its bounded input and replacement slots before
+cloning, without making a second sidecar vector. Both traversals honor
+cancellation. Application also checks cancellation before temporary success and
+immediately before entering atomic persistence.
+
+Independent evaluators receive only the remaining containing core-step
+allowance, enforced before every expression charge. Their ordinary successful
+per-operation configuration remains unchanged. Hybrid producer stages retain
+the separately published pipeline budget; `aggregateCoreSteps` counts actual
+producer core stages plus evaluators, while `coreEvaluationSteps` and
+`budgetScope` distinguish the evaluator allowance. Model operations are not
+misreported as core-expression steps.
 
 ## Authored native tool surfaces
 

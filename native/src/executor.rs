@@ -280,6 +280,14 @@ impl<'a> Environment<'a> {
         &self,caller:&str,entry:&str,inputs:&Value,seed:u32,wasm:bool,
         cancel:&AtomicBool,budget:&ExecutionBudget,
     )->Result<Value> {
+        self.run_export_remaining(caller,entry,inputs,seed,wasm,cancel,budget,budget.max_steps)
+    }
+    /// Apply a containing operation's remaining step allowance without changing
+    /// the recorded per-operation configuration or historical successful receipts.
+    pub(crate) fn run_export_remaining(
+        &self,caller:&str,entry:&str,inputs:&Value,seed:u32,wasm:bool,
+        cancel:&AtomicBool,budget:&ExecutionBudget,remaining_steps:u32,
+    )->Result<Value> {
         let (owner,id)=entry.split_once('/').ok_or("E_SCOPE")?;
         self.snapshot(caller)?;
         self.raw(caller,entry)?;
@@ -296,6 +304,7 @@ impl<'a> Environment<'a> {
             cancel,
             trace: vec![],
             budget,
+            step_ceiling: remaining_steps.min(budget.max_steps),
         };
         let result = e.call(caller, entry, inputs, 0)?;
         let deps: BTreeMap<_, _> = self.active.iter().map(|(k, p)| (k, &p.rev)).collect();
@@ -322,6 +331,7 @@ struct Evaluation<'a, 'b> {
     rng: u32,
     trace: Vec<Value>,
     budget: &'a ExecutionBudget,
+    step_ceiling: u32,
 }
 impl Evaluation<'_, '_> {
     fn charge(&mut self, depth: usize) -> Result<()> {
@@ -329,7 +339,7 @@ impl Evaluation<'_, '_> {
             return Err("E_CANCELLED".into());
         }
         self.steps = self.steps.checked_add(1).ok_or("E_LIMIT: execution steps")?;
-        if self.steps > self.budget.max_steps || depth > self.budget.max_depth {
+        if self.steps > self.step_ceiling || depth > self.budget.max_depth {
             return Err("E_LIMIT: execution budget".into());
         }
         Ok(())
