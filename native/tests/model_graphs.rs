@@ -92,6 +92,31 @@ fn typed_model_graph_and_hybrid_pipeline_execute_independent_knowledge(){
     assert_eq!(ask(h,json!({"method":"inspect"}))["revision"],rev(&final_state));
     assert!(host::request(h,&json!({"method":"hybridRun","address":"HybridStudy/pipeline","inputs":{"x":"not a numeric feature"}})).is_err());
     host::close(h);
+    let h=host::open(document.to_str().unwrap(),&json!({"edit":true})).unwrap();
+    let state=ask(h,json!({"method":"author","expected":rev(&final_state),"home":"workspace","objects":[
+        {"id":"input","type":"core:data","authority":"editable","refs":[],"value":2},
+        {"id":"result","type":"core:data","authority":"editable","refs":[],"value":false},
+        object("evaluate","core:tool",json!({"version":1,"title":"Evaluate structure","capability":"compute.hybrid","entry":"HybridStudy/pipeline"})),
+        object("workspace","core:representation",json!({"kind":"workspace","version":1,"title":"Hybrid structure laboratory","sections":[{"id":"study","title":"Study","layout":{"id":"root","type":"column","children":[
+            {"id":"inputControl","type":"binding","title":"Construction input","source":"HybridStudy/input","editable":true,"range":{"min":0,"max":20}},
+            {"id":"run","type":"tool","title":"Independent knowledge and model","label":"Evaluate structure","source":"HybridStudy/evaluate","bindings":{"x":{"source":"HybridStudy/input"}},"output":{"source":"HybridStudy/result"}},
+            {"id":"resultView","type":"binding","title":"Accepted","source":"HybridStudy/result"}
+        ]}}]}))
+    ]}));
+    ask(h,json!({"method":"select","id":"workspace"}));
+    ask(h,json!({"method":"presentation","mode":"read"}));
+    host::frame(h,1000,720).unwrap();
+    let tree=ask(h,json!({"method":"accessibilityTree"}));
+    let index=tree["nodes"].as_array().unwrap().iter().position(|n|n["label"]=="Evaluate structure"&&n["actionable"]==true).expect("authored hybrid action");
+    let receipt=ask(h,json!({"method":"accessibilityAction","frame":tree["frame"],"index":index}));
+    assert_eq!(receipt["result"],true);
+    assert_ne!(receipt["revision"],state["revision"]);
+    assert_eq!(ask(h,json!({"method":"object","id":"result"}))["value"],true);
+    host::close(h);
+    if let Some(d)=std::env::var_os("ASTERION_PRESENTATION_EVIDENCE"){
+        let d=std::path::PathBuf::from(d);std::fs::create_dir_all(&d).unwrap();
+        std::fs::copy(&document,d.join("HybridStudy.asterion")).unwrap();
+    }
     assert_eq!(Package::open(&knowledge).unwrap().head("main").unwrap(),knowledge_pin);
     assert_eq!(Package::open(&model).unwrap().head("main").unwrap(),model_pin);
 }

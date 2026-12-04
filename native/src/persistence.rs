@@ -76,25 +76,28 @@ impl Package {
         let same_identity=|m:&Value|m["id"]==before["id"]&&m["profile"]==before["profile"];
         if !same_identity(&incoming)||source.manifest(base)?!=before{return Err("E_CONFLICT: publication identity or base".into());}
         // Prove ancestry independently of any declared reason or provenance.
-        let mut at=revision.to_owned();let mut lineage=BTreeSet::new();
+        let mut at=revision.to_owned();let mut lineage=BTreeSet::new();let mut compared=0usize;
         while at!=base{
             check()?;
             if !lineage.insert(at.clone())||lineage.len()>100000{return Err("E_LIMIT: publication ancestry".into());}
             let m=source.manifest(&at)?;
             if !same_identity(&m){return Err("E_CONFLICT: publication lineage identity".into());}
-            at=m["parent"].as_str().ok_or("E_CONFLICT: not a descendant")?.to_owned();
-        }
-        // A copied document must not introduce changes to protected base
-        // definitions or alter the authority/type/schema of existing objects.
-        for (id,hash) in before["objects"].as_object().ok_or("E_SCHEMA")?{
-            check()?;
-            if incoming["objects"].get(id)==Some(hash){continue;}
-            let old=self.object(base,id)?;
-            if old["authority"]!="editable"{return Err(format!("E_AUTHORITY: protected publication object {id}").into());}
-            let next=source.object(revision,id)?;
-            for field in ["id","type","authority","schema"]{
-                if old.get(field)!=next.get(field){return Err(format!("E_AUTHORITY: changed {field} for {id}").into());}
+            let parent=m["parent"].as_str().ok_or("E_CONFLICT: not a descendant")?.to_owned();
+            let previous=source.manifest(&parent)?;
+            if !same_identity(&previous){return Err("E_CONFLICT: publication lineage identity".into());}
+            // Validate every imported root transition, not just the final state.
+            for (id,hash) in previous["objects"].as_object().ok_or("E_SCHEMA")?{
+                check()?;
+                compared=compared.checked_add(1).filter(|n|*n<=4_000_000).ok_or("E_LIMIT: publication history comparisons")?;
+                if m["objects"].get(id)==Some(hash){continue;}
+                let old=source.object(&parent,id)?;
+                if old["authority"]!="editable"{return Err(format!("E_AUTHORITY: protected publication object {id}").into());}
+                let next=source.object(&at,id)?;
+                for field in ["id","type","authority","schema"]{
+                    if old.get(field)!=next.get(field){return Err(format!("E_AUTHORITY: changed {field} for {id}").into());}
+                }
             }
+            at=parent;
         }
         let mut db=self.writer()?;
         let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;

@@ -37,3 +37,22 @@ fn publish_local_is_revision_cas_and_preserves_history(){
     assert_eq!(ask(reopened,json!({"method":"object","id":"editable"}))["value"],42);
     host::close(reopened);host::close(c);
 }
+
+#[test]
+fn rejects_restored_protected_history_before_import(){
+    let dir=tempfile::tempdir().unwrap();
+    let target=dir.path().join("target.asterion");let copy=dir.path().join("copy.asterion");
+    let base=Package::create(&target,"Record","intelligence","initial",asterion_store::persistence::Delta{
+        objects:&[json!({"id":"fixed","type":"core:data","refs":[],"value":11})],
+        ..Default::default()
+    }).unwrap();
+    let destination=Package::open(&target).unwrap();
+    destination.duplicate(&copy,&base).unwrap();
+    let source=Package::open(&copy).unwrap();
+    let tampered=source.revise("main",&base,&[json!({"id":"fixed","type":"core:data","refs":[],"value":99})],"tampered").unwrap();
+    let restored=source.revise("main",&tampered,&[json!({"id":"fixed","type":"core:data","refs":[],"value":11})],"restored").unwrap();
+    assert_eq!(source.object(&restored,"fixed").unwrap(),destination.object(&base,"fixed").unwrap());
+    assert!(destination.publish_from(&source,&base,&restored,&std::sync::atomic::AtomicBool::new(false)).is_err());
+    assert_eq!(destination.head("main").unwrap(),base);
+    assert!(destination.manifest(&tampered).is_err());
+}

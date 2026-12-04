@@ -217,6 +217,7 @@ impl Session {
         }
         obj["value"] = val.clone();
         crate::scene::workspace::validate_authored(&obj)?;
+        let representation=obj["type"]=="core:representation";
         let rev =
             self.package
                 .revise(&self.branch, string(q, "expected")?, &[obj], "native-edit")?;
@@ -225,6 +226,11 @@ impl Session {
         self.manifest = self.package.manifest(&rev)?;
         self.context=Value::Null;
         self.workspace_results.clear();
+        self.workspace_live.clear();
+        self.workspace_trails.clear();
+        self.workspace_pages.clear();
+        self.active=false;self.playing=false;
+        if representation { self.workspace_section=0;self.workspace_scroll=0; }
         self.reader_redo.clear();
         Ok(json!({"revision":rev}))
     }

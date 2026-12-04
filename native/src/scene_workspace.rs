@@ -166,8 +166,17 @@ fn modify(s:&mut Session,mut plan:Value,c:&AtomicBool)->Result<Value>{
     let r=crate::semantic::modify(s,&plan,c)?;
     if r["committed"]==true{
         restore(s,&id,section,scroll,tick)?;
-        if !source_changed{s.active=active;s.playing=playing;s.workspace_live=live;}
-        s.workspace_trails=trails;s.workspace_pages=pages;
+        // A user grant must not survive replacement of its authored control.
+        let data_only=!source_changed
+            &&r["referenceUpdates"].as_array().is_some_and(|v|v.is_empty())
+            &&r["changes"].as_array().is_some_and(|v|v.iter().all(|change|
+                change["before"]["type"]=="core:data"
+                    &&change["after"]["type"]=="core:data"
+                    &&change["before"]["refs"]==change["after"]["refs"]));
+        if data_only{
+            s.active=active;s.playing=playing;s.workspace_live=live;
+            s.workspace_trails=trails;s.workspace_pages=pages;
+        }
     }
     Ok(r)
 }
