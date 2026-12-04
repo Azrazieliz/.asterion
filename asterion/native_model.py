@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import subprocess
+import tempfile
 from pathlib import Path
 
 class NativeModel:
@@ -32,34 +33,49 @@ class NativeModel:
     def __enter__(self):return self
     def __exit__(self,*exc):self.close()
 
-def array_for_tensor(rpc,descriptor):
+def array_for_tensor(rpc,descriptor,*,max_decoded_bytes=256*1024*1024):
+    """Host budget, independent of reference CPU limits; verified binary transfer."""
     import numpy as np
-    total=descriptor["byteLength"]
-    if total>64*1024*1024:raise ValueError("bounded reference graph tensor")
-    raw=bytearray()
-    for start in range(0,total,65536):
-        end=min(total,start+65536)
-        result=rpc.ask("tensorRead",address=descriptor["address"],start=start,end=end)
-        if result["tensor"]["sha256"]!=descriptor["sha256"] or result["tensor"]["revision"]!=descriptor["revision"]:raise ValueError("tensor pin changed")
-        raw.extend(bytes.fromhex(result["bytes"]))
-    if len(raw)!=total or hashlib.sha256(raw).hexdigest()!=descriptor["sha256"]:raise ValueError("tensor span digest")
-    dtype=descriptor["dtype"];n=math.prod(descriptor["shape"])
-    if n>4_000_000:raise ValueError("bounded reference graph tensor")
-    if dtype=="f32le":values=np.frombuffer(raw,dtype="<f4").astype(np.float32)
-    elif dtype=="f16le":values=np.frombuffer(raw,dtype="<f2").astype(np.float32)
-    elif dtype=="bf16le":values=(np.frombuffer(raw,dtype="<u2").astype(np.uint32)<<16).view(np.float32)
-    elif dtype in ("i8","u8","i4","u4"):
-        if dtype.endswith("4"):
-            packed=np.frombuffer(raw,dtype=np.uint8);values=np.empty(packed.size*2,dtype=np.int16)
-            values[0::2]=packed&15;values[1::2]=packed>>4;values=values[:n]
-            if dtype=="i4":values=np.where(values>=8,values-16,values)
-        else:values=np.frombuffer(raw,dtype=np.int8 if dtype=="i8" else np.uint8)
-        q=descriptor["quantization"]
-        if q["scheme"]!="affine-per-tensor":raise ValueError("unsupported quantization")
-        values=((values.astype(np.float64)-q["zeroPoint"])*(q["numerator"]/q["denominator"])).astype(np.float32)
-    else:raise ValueError("unsupported tensor encoding")
+    total=descriptor["byteLength"];n=math.prod(descriptor["shape"])
+    if type(max_decoded_bytes) is not int or max_decoded_bytes<=0 or n*4>max_decoded_bytes:
+        raise ValueError("external decoded tensor budget")
+    # The native runtime verifies and atomically publishes the exact stored
+    # bytes. The local adapter decodes them without hex/JSON transfer.
+    with tempfile.TemporaryDirectory(prefix="asterion-tensor-") as directory:
+        path=Path(directory)/"span.bin"
+        result=rpc.ask("tensorExport",address=descriptor["address"],expected=descriptor["revision"],
+                       sha256=descriptor["sha256"],maxBytes=total,path=str(path))
+        verified=result["tensor"]
+        if not result["exported"] or not verified["wholeTensorDigestVerified"] or result["bytes"]!=total:
+            raise ValueError("tensor export receipt")
+        if any(verified[k]!=descriptor[k] for k in ("revision","sha256","shape","dtype","byteLength","quantization")):
+            raise ValueError("tensor pin changed")
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream,"sha256").hexdigest()!=descriptor["sha256"] or path.stat().st_size!=total:
+                raise ValueError("tensor span digest")
+        dtype=descriptor["dtype"]
+        if dtype=="f32le":values=np.fromfile(path,dtype="<f4").astype(np.float32,copy=False)
+        elif dtype=="f16le":values=np.fromfile(path,dtype="<f2").astype(np.float32)
+        elif dtype=="bf16le":values=(np.fromfile(path,dtype="<u2").astype(np.uint32)<<16).view(np.float32)
+        elif dtype in ("i8","u8","i4","u4"):
+            q=descriptor["quantization"]
+            if q["scheme"]!="affine-per-tensor":raise ValueError("unsupported quantization")
+            # Decode bounded chunks into one final array, including odd 4-bit extents.
+            values=np.empty(n,dtype=np.float32);at=0
+            with path.open("rb") as stream:
+                while at<n:
+                    raw=stream.read(1<<20)
+                    if not raw:raise ValueError("truncated quantized tensor")
+                    if dtype.endswith("4"):
+                        packed=np.frombuffer(raw,dtype=np.uint8);v=np.empty(packed.size*2,dtype=np.int16)
+                        v[0::2]=packed&15;v[1::2]=packed>>4;v=v[:n-at]
+                        if dtype=="i4":v=np.where(v>=8,v-16,v)
+                    else:v=np.frombuffer(raw,dtype=np.int8 if dtype=="i8" else np.uint8)
+                    values[at:at+v.size]=((v.astype(np.float64)-q["zeroPoint"])*(q["numerator"]/q["denominator"])).astype(np.float32)
+                    at+=v.size
+        else:raise ValueError("unsupported tensor encoding")
     if values.size!=n or not np.isfinite(values).all():raise ValueError("invalid tensor extent or values")
-    return values.astype(np.float32,copy=False).reshape(descriptor["shape"]).copy(order="C")
+    return values.astype(np.float32,copy=False).reshape(descriptor["shape"])
 
 def validate_conditioning(graph,conditioning):
     import numpy as np

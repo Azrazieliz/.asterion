@@ -169,3 +169,74 @@ fn solve_range(s:&Session,problem:&Value,fixed:&Value,page:Option<&Value>,c:&Ato
     }
     Ok(result)
 }
+
+/// Independently replay a complete, contiguous partition of a finite search.
+/// Never trust worker counts, scores or claims. Only the expected window
+/// digest is supplied; all results and the global ordering are recomputed.
+pub(crate) fn collect(s:&Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    use sha2::Digest;
+    cancel(c)?;
+    if q["expected"].as_str()!=Some(s.revision.as_str()){
+        return Err("E_CONFLICT: collection revision".into());
+    }
+    let problem=&q["problem"];let inputs=&q["inputs"];
+    let pin=hash(canonical(&json!({"specification":problem,"inputs":inputs}))?.as_bytes());
+    if q["problemHash"]!=pin{return Err("E_CONFLICT: collection problem".into());}
+    let windows=q["windows"].as_array().filter(|a|(1..=64).contains(&a.len())).ok_or("E_LIMIT: collection windows")?;
+    let mut ordered=windows.iter().map(|w|{
+        let start=w["start"].as_u64().ok_or("E_TYPE: window start")?;
+        let count=w["count"].as_u64().filter(|n|(1..=4096).contains(n)).ok_or("E_LIMIT: window count")?;
+        if !crate::schema::digest(&w["evidence"]){return Err("E_INTEGRITY: window digest".into());}
+        Ok((start,count,w))
+    }).collect::<Result<Vec<_>>>()?;
+    ordered.sort_by_key(|x|x.0);
+    let mut coverage=0u64;
+    for (start,count,_) in &ordered{
+        if *start!=coverage{return Err("E_RANGE: overlapping or missing search interval".into());}
+        coverage=coverage.checked_add(*count).filter(|n|*n<=65536).ok_or("E_LIMIT: collection candidate budget")?;
+    }
+    let keep=problem.get("limit").map_or(Some(16),Value::as_u64).filter(|n|(1..=128).contains(n)).ok_or("E_LIMIT: retained solutions")? as usize;
+    let mut tested=0u64;let mut total=None;let mut feasible=0u64;let mut rejected=0u64;let mut unresolved=0u64;let mut steps=0u64;
+    let mut ranked=Vec::<(Vec<i128>,String,Value)>::new();let mut gaps=vec![];let mut evidence=sha2::Sha256::new();
+    let empty=vec![];
+    let objectives=match problem.get("objectives"){None=>&empty,Some(x)=>x.as_array().ok_or("E_TYPE: objectives")?};
+    for(start,count,w)in ordered{
+        cancel(c)?;
+        let result=solve_range(s,problem,inputs,Some(&json!({"expected":s.revision,"problemHash":pin,"start":start,"count":count})),c)?;
+        let n=result["coverage"]["totalCandidates"].as_u64().ok_or("E_INTERNAL: search coverage")?;
+        if total.is_some_and(|t|t!=n)||result["tested"]!=count||result["evidence"]!=w["evidence"]{
+            return Err("E_INTEGRITY: search window mismatch".into());
+        }
+        total=Some(n);tested+=count;
+        feasible+=result["feasible"].as_u64().ok_or("E_INTERNAL: search counts")?;
+        rejected+=result["rejected"].as_u64().ok_or("E_INTERNAL: search counts")?;
+        unresolved+=result["unresolved"].as_u64().ok_or("E_INTERNAL: search counts")?;
+        steps=steps.checked_add(result["executionSteps"].as_u64().ok_or("E_INTERNAL: search work")?)
+            .filter(|n|*n<=16_000_000).ok_or("E_LIMIT: aggregate collection work")?;
+        for row in result["solutions"].as_array().ok_or("E_INTERNAL: solutions")?{
+            let scores=row["scores"].as_array().filter(|a|a.len()==objectives.len()).ok_or("E_INTERNAL: scores")?;
+            let rank=scores.iter().zip(objectives).map(|(score,objective)|{
+                let n=i128::from(score.as_i64().ok_or("E_INTERNAL: score")?);
+                Ok(if objective["direction"]=="max"{-n}else{n})
+            }).collect::<Result<Vec<_>>>()?;
+            ranked.push((rank,canonical(&row["assignment"])?,row.clone()));
+        }
+        ranked.sort_by(|a,b|(&a.0,&a.1).cmp(&(&b.0,&b.1)));ranked.truncate(keep);
+        for gap in result["gaps"].as_array().ok_or("E_INTERNAL: gaps")?{
+            if gaps.len()<32{gaps.push(gap.clone());}
+        }
+        let row=canonical(&json!([start,count,result["evidence"]]))?;
+        evidence.update((row.len() as u64).to_le_bytes());evidence.update(row.as_bytes());
+    }
+    if total!=Some(tested)||coverage!=tested||feasible+rejected+unresolved!=tested{
+        return Err("E_RANGE: incomplete search population".into());
+    }
+    let status=if unresolved>0{"unresolved"}else if feasible==0{"infeasible-in-domain"}
+        else if objectives.is_empty(){"feasible-in-domain"}else{"optimal-in-domain"};
+    Ok(json!({"version":1,"revision":s.revision,"problem":pin,"verified":true,"status":status,
+        "tested":tested,"feasible":feasible,"rejected":rejected,"unresolved":unresolved,
+        "solutions":ranked.into_iter().map(|(_,_,r)|r).collect::<Vec<_>>(),"gaps":gaps,
+        "evidence":format!("{:x}",evidence.finalize()),"executionSteps":steps,
+        "coverage":{"start":0,"end":tested,"totalCandidates":tested,"complete":true},
+        "proofScope":"full deterministic replay of a contiguous finite-domain partition; unresolved cases prevent global optimality or infeasibility"}))
+}

@@ -33,6 +33,25 @@ def make(runtime,root,algorithm):
             objects=[tensor("W",0,True),tensor("F",1,False),*[tensor(s,i+2,True) for i,s in enumerate(slots)],graph,state])
     return path,data,recipe,initial["revision"]
 
+def check_large_binary_tensor(runtime,root):
+    import numpy as np
+    path=root/"LargeBinary.astmodel"
+    subprocess.run([runtime,"new",str(path),"LargeBinary","model"],check=True,capture_output=True)
+    data=(np.arange(4096*1024,dtype=np.int32)%31-15).astype("<f2").reshape(4096,1024)
+    raw=root/"large.bin";data.tofile(raw)
+    tensor=object_("W","model:tensor",{"version":1,"resource":"weights","shape":[4096,1024],
+        "dtype":"f16le","sha256":hashlib.sha256(raw.read_bytes()).hexdigest()})
+    with NativeModel(runtime,path,edit=True) as rpc:
+        rpc.ask("author",expected=rpc.initial["revision"],resources=[{"name":"weights","path":str(raw)}],objects=[tensor])
+        desc=rpc.ask("tensorDescribe",address="LargeBinary/W")
+        assert desc["referenceExecution"]["withinElementLimit"] is False
+        actual=array_for_tensor(rpc,desc)
+        np.testing.assert_array_equal(actual,data.astype(np.float32))
+        try:array_for_tensor(rpc,desc,max_decoded_bytes=1024)
+        except ValueError as exc:assert "budget" in str(exc)
+        else:raise AssertionError("external memory grant bypassed")
+    print(json.dumps({"large_binary_tensor":True,"elements":data.size,"decodedBytes":actual.nbytes}))
+
 def check_matrix_backend(runtime,root,kind):
     import numpy as np
     path=root/"Matrix.astmodel"
@@ -153,6 +172,7 @@ def check_onnx(runtime,root):
             np.testing.assert_allclose(external["outputs"]["prediction"]["values"],native["outputs"]["prediction"]["values"],rtol=1e-6,atol=1e-6)
         assert rpc.ask("inspect")["revision"]==pin
     print(json.dumps({"onnx":"actual graph export and external CPU execution","cases":3}))
+    check_large_binary_tensor(runtime,root)
     check_matrix_backend(runtime,root,"onnx")
     check_composite_math(runtime,root,"onnx")
 

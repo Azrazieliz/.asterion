@@ -397,8 +397,8 @@ impl Session {
         "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","templateCheck","instantiateTemplate","publishLocal","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
         "platform":["mergePreview","mergeApply","profileExecution","jobPlan","jobExecute","jobCollect","compressValue","decompressValue"],
         "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
-        "models":["tensorDescribe","tensorRead","tensorVerify","modelGraph","modelRun","modelRunCached","modelCacheStats","modelCacheClear","modelState","modelCheckpoint","modelMaterialize","modelCompose","modelReconstruct","hybridRun"],
-        "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan","constraintSolve","constraintSolvePage","simulationAdvance","simulationVerify"],
+        "models":["tensorDescribe","tensorRead","tensorVerify","tensorExport","modelGraph","modelRun","modelRunCached","modelCacheStats","modelCacheClear","modelState","modelCheckpoint","modelMaterialize","modelCompose","modelReconstruct","hybridRun"],
+        "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan","constraintSolve","constraintSolvePage","constraintCollect","simulationAdvance","simulationVerify"],
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board","workspace"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
@@ -448,7 +448,7 @@ impl Session {
             "modelCheckpoint"=>crate::model_graph::checkpoint(self,q,cancel),
             "modelMaterialize"=>crate::model_graph::materialize(self,q,cancel),
             "modelCompose"|"modelReconstruct"=>crate::model_graph::reconstruct(self,q,cancel),
-            "tensorDescribe" | "tensorRead" | "tensorVerify" | "modelGraph" | "modelRun" | "modelRunCached" | "modelCacheStats" | "modelCacheClear" | "modelState" | "hybridRun" => {
+            "tensorDescribe" | "tensorRead" | "tensorVerify" | "tensorExport" | "modelGraph" | "modelRun" | "modelRunCached" | "modelCacheStats" | "modelCacheClear" | "modelState" | "hybridRun" => {
                 crate::model_graph::request(self,q,cancel)
             }
             "infer" => profiles::infer(
@@ -553,6 +553,7 @@ impl Session {
             "verifyComponent" | "certifiedRun" => crate::trust::request(self,q,cancel),
             "constraintSolve" => crate::search::solve(self,&q["problem"],&q["inputs"],cancel),
             "constraintSolvePage" => crate::search::solve_page(self,q,cancel),
+            "constraintCollect" => crate::search::collect(self,q,cancel),
             "runCached" | "virtual" | "tools" | "invokeTool" | "inverse" | "objectRef" | "controlledExperiment" | "representationPlan" => {
                 crate::compute::request(self, q, cancel)
             }

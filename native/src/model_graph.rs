@@ -83,6 +83,24 @@ impl<'a> Tensor<'a>{
         while at<self.bytes{check(c)?;let end=(at+(1<<20)).min(self.bytes);h.update(self.span(at,end)?);at=end;}
         if format!("{:x}",h.finalize())!=self.digest{return Err("E_INTEGRITY: tensor digest".into());}Ok(())
     }
+    // Host-only export: verify each resource range and the full tensor span
+    // before exposing a new destination. Never overwrite an existing file.
+    fn export(&self,path:&std::path::Path,c:&AtomicBool)->Result<Value>{
+        use std::io::Write;
+        if path.exists(){return Err("E_COLLISION: tensor export destination".into());}
+        let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let mut staged=tempfile::NamedTempFile::new_in(parent)?;
+        let mut at=0;let mut h=Sha256::new();
+        while at<self.bytes{
+            check(c)?;let end=(at+(1<<20)).min(self.bytes);
+            let bytes=self.span(at,end)?;h.update(&bytes);staged.write_all(&bytes)?;at=end;
+        }
+        if format!("{:x}",h.finalize())!=self.digest{return Err("E_INTEGRITY: tensor export digest".into());}
+        staged.as_file().sync_all()?;check(c)?;
+        staged.persist_noclobber(path)?;
+        let mut result=self.describe();result["wholeTensorDigestVerified"]=json!(true);
+        Ok(json!({"tensor":result,"bytes":self.bytes,"exported":true}))
+    }
     fn load(&self,c:&AtomicBool)->Result<Vec<f32>>{
         self.load_limit(EXEC_ELEMENTS,c)
     }
@@ -1222,6 +1240,12 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         "tensorDescribe"=>Ok(Tensor::open(&env,env.root_id(),address)?.describe()),
         "tensorVerify"=>{
             let t=Tensor::open(&env,env.root_id(),address)?;t.verify(c)?;let mut r=t.describe();r["wholeTensorDigestVerified"]=json!(true);Ok(r)
+        }
+        "tensorExport"=>{
+            let t=Tensor::open(&env,env.root_id(),address)?;
+            if q["expected"]!=t.revision||q["sha256"]!=t.digest{return Err("E_CONFLICT: tensor export pin".into());}
+            if numeric(q,"maxBytes")?<t.bytes{return Err("E_LIMIT: authorized tensor export bytes".into());}
+            t.export(std::path::Path::new(string(q,"path")?),c)
         }
         "tensorRead"=>{
             // Bounded SDK response; bulk native consumers use verified resource ranges.

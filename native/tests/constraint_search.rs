@@ -73,3 +73,32 @@ fn large_domains_are_lazily_addressed_without_claiming_global_proof(){
     assert_eq!(ask(h,json!({"method":"inspect"}))["revision"],state["revision"]);
     host::close(h);
 }
+
+#[test]
+fn independently_collected_windows_establish_global_finite_optimum(){
+    let dir=tempfile::tempdir().unwrap();let path=dir.path().join("Partition.asterion");
+    let h=host::open(path.to_str().unwrap(),&json!({"create":{"id":"Partition"},"edit":true})).unwrap();
+    let base=ask(h,json!({"method":"inspect"}));
+    let state=ask(h,json!({"method":"compileAdd","expected":base["revision"],"source":
+        "asterion 2; package Partition intelligence; export fn valid(x:int) -> bool = x < 4999; export fn score(x:int) -> int = x;"}));
+    let problem=json!({"version":1,"domains":{"x":{"min":0,"max":4999}},
+        "constraints":[{"entry":"Partition/valid"}],"objectives":[{"entry":"Partition/score","direction":"max"}],"limit":3});
+    let inputs=json!({});
+    let first=ask(h,json!({"method":"constraintSolvePage","expected":state["revision"],"problem":problem,"inputs":inputs,"start":0,"count":4096}));
+    let second=ask(h,json!({"method":"constraintSolvePage","expected":state["revision"],"problem":problem,"inputs":inputs,
+        "problemHash":first["problem"],"start":4096,"count":904}));
+    let q=json!({"method":"constraintCollect","expected":state["revision"],"problem":problem,"inputs":inputs,
+        "problemHash":first["problem"],"windows":[
+        {"start":4096,"count":904,"evidence":second["evidence"]},{"start":0,"count":4096,"evidence":first["evidence"]}]});
+    let mut bad=q.clone();bad["windows"][0]["start"]=json!(4095);
+    assert!(host::request(h,&bad).is_err());
+    let mut bad=q.clone();bad["windows"][1]["evidence"]=json!("0".repeat(64));
+    assert!(host::request(h,&bad).is_err());
+    let result=ask(h,q);
+    assert_eq!(result["verified"],true);assert_eq!(result["status"],"optimal-in-domain");
+    assert_eq!(result["tested"],5000);assert_eq!(result["feasible"],4999);assert_eq!(result["rejected"],1);
+    assert_eq!(result["solutions"][0]["assignment"]["x"],4998);
+    assert_eq!(result["solutions"][2]["assignment"]["x"],4996);
+    assert_eq!(ask(h,json!({"method":"inspect"}))["revision"],state["revision"]);
+    host::close(h);
+}

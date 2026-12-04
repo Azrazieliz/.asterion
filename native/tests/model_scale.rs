@@ -63,6 +63,16 @@ fn scaled_matmul_and_large_storage_are_separate_capabilities(){
     assert_eq!(verified["byteLength"],33_554_432);
     assert_eq!(verified["wholeTensorDigestVerified"],true);
     assert_eq!(verified["referenceExecution"]["withinElementLimit"],false);
+    let export=dir.path().join("exported.bin");
+    let q=json!({"method":"tensorExport","address":"Scale/Large","expected":verified["revision"],
+        "sha256":verified["sha256"],"maxBytes":33_554_432,"path":export});
+    let mut denied=q.clone();denied["maxBytes"]=json!(1);
+    assert!(host::request(h,&denied).is_err());assert!(!export.exists());
+    denied=q.clone();denied["expected"]=initial["revision"].clone();
+    assert!(host::request(h,&denied).is_err());assert!(!export.exists());
+    assert_eq!(ask(h,q.clone())["tensor"]["wholeTensorDigestVerified"],true);
+    assert_eq!(hash(&std::fs::read(&export).unwrap()),hash(&large));
+    assert!(host::request(h,&q).is_err());
     let start=(1<<20)-4;let end=(1<<20)+4;
     let range=ask(h,json!({"method":"tensorRead","address":"Scale/Large","start":start,"end":end}));
     let expected=large[start..end].iter().map(|b|format!("{b:02x}")).collect::<String>();
