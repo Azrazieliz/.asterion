@@ -1,0 +1,84 @@
+"""Portable integer Wasm ABI. Only explicit calls instantiate a module."""
+from importlib.metadata import version
+import multiprocessing as mp
+import time
+from .store import Fault, require, digest
+
+ABI="wasm/i32-v1"
+
+def _worker(conn,raw,desc,args):
+    try:
+        import wasmtime as w
+        cfg=w.Config()
+        cfg.consume_fuel=True
+        cfg.wasm_threads=False
+        cfg.wasm_relaxed_simd=False
+        cfg.wasm_simd=False
+        cfg.wasm_memory64=False
+        cfg.wasm_multi_memory=False
+        engine=w.Engine(cfg)
+        module=w.Module(engine,raw)
+        require(not module.imports,"E_PERMISSION","Ambient imports are unavailable")
+        store=w.Store(engine)
+        store.set_limits(memory_size=desc["memory"],table_elements=4096,instances=1,tables=1,memories=1)
+        store.set_fuel(desc["fuel"])
+        instance=w.Instance(store,module,[])
+        function=instance.exports(store).get(desc["export"])
+        require(isinstance(function,w.Func),"E_COMPONENT","Missing Wasm function export")
+        signature=function.type(store)
+        require([str(p) for p in signature.params]==["i32"]*len(args) and
+                [str(r) for r in signature.results]==["i32"],"E_TYPE","Wasm export signature mismatch")
+        conn.send(("ok",function(store,*args)))
+    except Fault as e:
+        conn.send((e.code,str(e)))
+    except ImportError:
+        conn.send(("E_COMPONENT","Wasmtime unavailable"))
+    except Exception as e:
+        message=str(e)[:1000]
+        conn.send(("E_LIMIT" if "fuel" in message or "memory" in message else "E_COMPONENT",message))
+    finally:
+        conn.close()
+
+def execute(package,revision,d,inputs,grants,*,cancel=None,timeout=5):
+    require(d.get("abi")==ABI,"E_COMPONENT","Unsupported component ABI")
+    require("compute.wasm" in grants and set(d.get("capabilities",[]))<=set(grants)
+            and set(d.get("capabilities",[]))<={"compute.wasm"},"E_PERMISSION","Component capability unavailable")
+    require(type(d.get("fuel")) is int and 1<=d["fuel"]<=10_000_000 and type(d.get("memory")) is int
+            and 0<=d["memory"]<=64*1024*1024,"E_LIMIT","Component budget outside host limits")
+    order=d.get("parameters")
+    require(type(order) is list and len(order)==len(inputs) and set(order)==set(inputs) and
+            d["output"]=="int" and all(t=="int" for t in d["inputs"].values()),"E_TYPE","Invalid component signature")
+    args=[inputs[k] for k in order]
+    require(all(type(x) is int and -(2**31)<=x<2**31 for x in args),"E_TYPE","Component expects i32")
+    r=package.manifest(revision)["resources"].get(d["resource"])
+    require(r and r["size"]<=4*1024*1024,"E_LIMIT","Wasm resource size")
+    raw=b"".join(package.stream(d["resource"],revision))
+    require(digest(raw)==d["sha256"],"E_INTEGRITY","Component code digest mismatch")
+    try:
+        installed=version("wasmtime")
+    except ModuleNotFoundError as e:
+        raise Fault("E_COMPONENT","Wasmtime unavailable") from e
+    require(d.get("backend")==f"wasmtime/{installed}","E_COMPONENT","Incompatible Wasmtime backend")
+    ctx=mp.get_context("spawn")
+    recv,send=ctx.Pipe(duplex=False)
+    worker=ctx.Process(target=_worker,args=(send,raw,d,args),daemon=True)
+    worker.start()
+    send.close()
+    try:
+        deadline=time.monotonic()+timeout
+        while not recv.poll(.025):
+            require(not (cancel and cancel.is_set()),"E_CANCELLED","Component cancelled")
+            require(time.monotonic()<deadline,"E_LIMIT","Component wall-clock deadline")
+            require(worker.is_alive(),"E_COMPONENT","Component worker exited")
+        try:
+            status,out=recv.recv()
+        except EOFError as e:
+            raise Fault("E_COMPONENT","Component worker exited") from e
+        require(status=="ok",status,str(out))
+        return out
+    finally:
+        recv.close()
+        if worker.is_alive():
+            worker.kill()
+        worker.join()
+        worker.close()
