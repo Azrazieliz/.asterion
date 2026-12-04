@@ -205,6 +205,9 @@ impl Session {
         self.root = rev.clone();
         self.revision = rev.clone();
         self.manifest = self.package.manifest(&rev)?;
+        self.context=Value::Null;
+        self.workspace_results.clear();
+        self.reader_redo.clear();
         Ok(json!({"revision":rev}))
     }
     /// One host-authorized transaction over new objects, permitted value edits,

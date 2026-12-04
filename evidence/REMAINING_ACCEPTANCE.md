@@ -34,3 +34,5 @@ Native Windows/Linux/Android SDK qualification passed at ee030473 (run 473327332
 Qualify declared computational revision actions on Windows/Linux and real Android interaction; general natural-language interpretation and automatic rebasing of source-bearing revision descriptors remain open.
 
 The prior universal bb2b3584 and Astra ae703497 qualification workflows passed. New workspace profile requires exact-commit build, native visual evidence, Android integration and physical-device tests. This is a reusable typed component profile, not arbitrary specialist UI or complete art intelligence. Full graph authoring, multimedia composition and general request interpretation remain open.
+
+The new workspace regressions require actual execution in CI and visual review. The Cranial fixture remains a technical component study, not complete Character Creation. The clock-driven motion fixture independently tests a different authored interface.

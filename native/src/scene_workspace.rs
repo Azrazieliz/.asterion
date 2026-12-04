@@ -140,10 +140,10 @@ fn restore(s:&mut Session,id:&str,section:usize,scroll:u32,tick:u32)->Result<()>
     s.select(id)?;s.workspace_section=section;s.workspace_scroll=scroll;s.tick=tick;Ok(())
 }
 fn modify(s:&mut Session,mut plan:Value,c:&AtomicBool)->Result<Value>{
-    let (id,section,scroll,tick)=(s.selected.clone(),s.workspace_section,s.workspace_scroll,s.tick);
+    let (id,section,scroll,tick,active,playing)=(s.selected.clone(),s.workspace_section,s.workspace_scroll,s.tick,s.active,s.playing);
     plan["expected"]=json!(s.revision);
     let r=crate::semantic::modify(s,&plan,c)?;
-    if r["committed"]==true{restore(s,&id,section,scroll,tick)?;}
+    if r["committed"]==true{restore(s,&id,section,scroll,tick)?;s.active=active;s.playing=playing;}
     Ok(r)
 }
 fn set_value(s:&mut Session,n:&Value,next:Value,q:&Value,c:&AtomicBool)->Result<Value>{
@@ -314,6 +314,7 @@ fn projection(s:&Session,f:&mut Frame,n:&Value,r:[f32;4],c:&AtomicBool)->Result<
     else if let Some(v)=s.workspace_results.get(string(n,"from")?){v.clone()}
     else{words(f,r[0]+12.,r[1]+12.,r[2]-24.,r[3]-24.,"Run the associated operation to display its result.",QUIET);return Ok(());};
     let [x,y,w,h]=r;
+    if w<24.||h<24.{return Ok(());}
     match string(n,"projection")?{
         "mesh"=>{
             if data["vertices"].as_array().is_some_and(|a|a.is_empty()){words(f,x+12.,y+12.,w-24.,h-24.,"No constructed surface yet.",QUIET);return Ok(());}
@@ -355,6 +356,7 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
     let(w,h)=(f.pixels.width()as f32,f.pixels.height()as f32);
     f.pixels.fill(Color::from_rgba8(PANEL[0],PANEL[1],PANEL[2],255));
     let title=string(n,"title")?;
+    if w<32.||h<36.{return Ok(());}
     f.text(12.,23.,15.,title,TEXT,w-24.);
     f.semantic([12.,6.,w-24.,26.],"heading",title,None);
     f.rect([12.,34.,w-24.,1.],EDGE);
@@ -363,7 +365,7 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
         "binding"=>{
             let val=read(&s.env()?,n)?.1;let t=text(&val)?;
             let edit=edit_info(s,n).is_ok();
-            if edit&&n.get("range").is_some(){
+            if edit&&n.get("range").is_some()&&w>=150.{
                 let width=42.;let mut a=action(s,n,"workspaceAdjust");a["direction"]=json!(-1);
                 button(f,[w-102.,42.,width,34.], "−",a,false);
                 let mut a=action(s,n,"workspaceAdjust");a["direction"]=json!(1);
@@ -444,14 +446,17 @@ pub(super) fn render(s:&Session,v:&Value,width:u32,height:u32,c:&AtomicBool)->Re
     f.semantic([14.,6.,(w-120.).max(100.),32.],"heading",string(v,"title")?,None);
     button(&mut f,[w-100.,8.,88.,32.],"Inspect",json!({"method":"presentation","mode":"inspect"}),false);
     let ss=sections(v)?;
-    let sidebar=v["navigation"]=="sidebar"&&w>=720.;
+    let sidebar=v["navigation"]=="sidebar"&&w>=720.&&h>=ss.len() as f32*38.+75.;
     let nav_w=if sidebar{170.}else{0.};
     let columns=if w<560.{ss.len().min(3)}else{ss.len().min(8)};
     let nav_rows=if sidebar{0}else{ss.len().div_ceil(columns)};
-    let top=if sidebar{51.}else{(51.+nav_rows as f32*38.).min(h-70.)};
+    // Compress navigation vertically only in very short windows. All section
+    // targets remain inside the navigation surface.
+    let nav_step=if nav_rows>0{38f32.min(((h-112.)/nav_rows as f32).max(16.))}else{38.};
+    let top=if sidebar{51.}else{51.+nav_rows as f32*nav_step};
     for(i,sec)in ss.iter().enumerate(){
         let cell=if sidebar{[10.,55.+i as f32*38.,nav_w-18.,33.]}
-            else{let cw=(w-24.)/columns as f32;[12.+(i%columns)as f32*cw,47.+(i/columns)as f32*38.,cw-5.,33.]};
+            else{let cw=(w-24.)/columns as f32;[12.+(i%columns)as f32*cw,47.+(i/columns)as f32*nav_step,cw-5.,(nav_step-4.).max(12.)]};
         button(&mut f,cell,string(sec,"title")?,json!({"method":"workspaceSection","section":i,"expected":s.revision}),i==s.workspace_section);
     }
     let bx=nav_w+12.;let bw=(w-bx-12.).max(1.);let bh=(h-top-56.).max(1.);
