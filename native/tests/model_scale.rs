@@ -85,3 +85,34 @@ fn scaled_matmul_and_large_storage_are_separate_capabilities(){
     assert_eq!(ask(h,json!({"method":"inspect"}))["revision"],state["revision"]);
     host::close(h);
 }
+
+#[test]
+fn topology_above_reference_execution_limit_remains_typed_and_inspectable(){
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("Topology.astmodel");
+    let h=host::open(path.to_str().unwrap(),&json!({"create":{"id":"Topology","profile":"model"},"edit":true})).unwrap();
+    let base=ask(h,json!({"method":"inspect"}));
+    let mut previous="x".to_string();let mut nodes=vec![];
+    for i in 0..1024{
+        let id=format!("layer{i}");
+        nodes.push(json!({"id":id,"op":"identity","inputs":[previous]}));
+        previous=id;
+    }
+    let definition=json!({"version":1,"backend":"tensor-graph/reference-cpu-v1",
+        "inputs":{"x":{"interface":"features/v1","shape":[8,64],"dtype":"f32le"}},
+        "parameters":{},"nodes":nodes,
+        "outputs":{"y":{"interface":"features/v1","shape":[8,64],"dtype":"f32le","source":previous}}});
+    let state=ask(h,json!({"method":"author","expected":base["revision"],"objects":[
+        {"id":"graph","type":"model:graph","refs":[],"value":definition}]}));
+    let g=ask(h,json!({"method":"modelGraph","address":"Topology/graph"}));
+    assert_eq!(g["nodes"].as_array().unwrap().len(),1024);
+    assert_eq!(g["referenceExecution"]["required"]["nodes"],1024);
+    assert_eq!(g["referenceExecution"]["required"]["workUnits"],524288);
+    assert_eq!(g["referenceExecution"]["exceeded"],json!([{"metric":"nodes","required":1024,"limit":256}]));
+    assert_eq!(g["referenceExecution"]["withinBudgets"],false);
+    assert!(host::request(h,&json!({"method":"modelRun","address":"Topology/graph","conditioning":{}})).unwrap_err()
+        .to_string().contains("reference graph topology"));
+    assert_eq!(ask(h,json!({"method":"object","id":"graph"}))["value"],definition);
+    assert_eq!(ask(h,json!({"method":"inspect"}))["revision"],state["revision"]);
+    host::close(h);
+}

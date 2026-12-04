@@ -10,6 +10,11 @@ const EXEC_ELEMENTS:usize=4_000_000;
 const EXEC_BYTES:usize=64<<20;
 const WORK:u64=100_000_000;
 const INLINE_OUTPUT_ELEMENTS:usize=65_536;
+const EXEC_PORTS:usize=64;
+const EXEC_GRAPH_ITEMS:usize=256;
+// This is a cancellable structural-inspection budget for this host profile,
+// not a restriction on storage or on other graph/profile implementations.
+const INSPECT_GRAPH_ITEMS:usize=65_536;
 fn check(c:&AtomicBool)->Result<()>{
     if c.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}
 }
@@ -191,7 +196,10 @@ fn matmul(a:&[f32],b:&[f32],ad:&[u64],bd:&[u64],c:&AtomicBool)->Result<Vec<f32>>
 
 // Estimates are exact counts of logical decoded values and work units, not
 // physical RAM guarantees. Large stored graphs remain inspectable.
-struct ExecutionExtent{ max_tensor:u128, decoded_bytes:u128, work:u128, inline_output:u128 }
+struct ExecutionExtent{
+    max_tensor:u128, decoded_bytes:u128, work:u128, inline_output:u128,
+    inputs:usize, outputs:usize, parameters:usize, nodes:usize,
+}
 fn exact_extent(n:u128)->Value{
     if n<=9_007_199_254_740_991{json!(n as u64)}else{json!(n.to_string())}
 }
@@ -202,18 +210,26 @@ impl ExecutionExtent{
             ("decodedValueBytes",self.decoded_bytes,EXEC_BYTES as u128),
             ("workUnits",self.work,WORK as u128),
             ("inlineOutputElements",self.inline_output,INLINE_OUTPUT_ELEMENTS as u128),
+            ("inputs",self.inputs as u128,EXEC_PORTS as u128),
+            ("outputs",self.outputs as u128,EXEC_PORTS as u128),
+            ("parameters",self.parameters as u128,EXEC_GRAPH_ITEMS as u128),
+            ("nodes",self.nodes as u128,EXEC_GRAPH_ITEMS as u128),
         ];
         let exceeded=checks.iter().filter(|(_,needed,limit)|needed>limit)
             .map(|(metric,needed,limit)|json!({"metric":metric,"required":exact_extent(*needed),"limit":exact_extent(*limit)}))
             .collect::<Vec<_>>();
         json!({"backend":BACKEND,"scope":"reference execution budgets only; not a storage limit, resource verification or device qualification",
             "required":{"tensorElements":exact_extent(self.max_tensor),"decodedValueBytes":exact_extent(self.decoded_bytes),
-                "workUnits":exact_extent(self.work),"inlineOutputElements":exact_extent(self.inline_output)},
+                "workUnits":exact_extent(self.work),"inlineOutputElements":exact_extent(self.inline_output),
+                "inputs":self.inputs,"outputs":self.outputs,"parameters":self.parameters,"nodes":self.nodes},
             "limits":{"tensorElements":EXEC_ELEMENTS,"decodedValueBytes":EXEC_BYTES,"workUnits":WORK,
-                "inlineOutputElements":INLINE_OUTPUT_ELEMENTS,"inputs":64,"outputs":64,"parameters":256,"nodes":256},
+                "inlineOutputElements":INLINE_OUTPUT_ELEMENTS,"inputs":EXEC_PORTS,"outputs":EXEC_PORTS,"parameters":EXEC_GRAPH_ITEMS,"nodes":EXEC_GRAPH_ITEMS},
             "withinBudgets":exceeded.is_empty(),"exceeded":exceeded})
     }
     fn enforce(&self)->Result<()>{
+        if self.inputs>EXEC_PORTS||self.outputs>EXEC_PORTS||self.parameters>EXEC_GRAPH_ITEMS||self.nodes>EXEC_GRAPH_ITEMS{
+            return Err("E_LIMIT: reference graph topology".into());
+        }
         if self.max_tensor>EXEC_ELEMENTS as u128{return Err("E_LIMIT: reference graph tensor".into());}
         if self.decoded_bytes>EXEC_BYTES as u128{return Err("E_LIMIT: graph memory".into());}
         if self.work>WORK as u128{return Err("E_LIMIT: graph work".into());}
@@ -269,18 +285,25 @@ impl<'a> Graph<'a>{
         if o["type"]!="model:graph"||o["value"]["version"]!=1{return Err("E_MODEL: graph descriptor".into());}
         let descriptor=o["value"].clone();
         if descriptor["backend"]!=BACKEND{return Err("E_CAPABILITY: graph backend unavailable".into());}
+        let inputs=descriptor["inputs"].as_object().filter(|m|!m.is_empty()).ok_or("E_MODEL: graph inputs")?;
+        let parameters=descriptor["parameters"].as_object().ok_or("E_MODEL: graph parameters")?;
+        let nodes=descriptor["nodes"].as_array().ok_or("E_MODEL: graph nodes")?;
+        let outputs=descriptor["outputs"].as_object().filter(|m|!m.is_empty()).ok_or("E_MODEL: graph outputs")?;
+        if inputs.len()+parameters.len()+nodes.len()+outputs.len()>INSPECT_GRAPH_ITEMS{
+            return Err("E_LIMIT: graph structural inspection budget".into());
+        }
         let mut shapes=BTreeMap::new();let mut params=BTreeMap::new();
-        for(k,v)in descriptor["inputs"].as_object().filter(|m|(1..=64).contains(&m.len())).ok_or("E_LIMIT: graph inputs")?{
+        for(k,v)in inputs{
+            check(c)?;
             if !ident(k){return Err("E_MODEL: input name".into());}compatible_interface(v)?;
             shapes.insert(k.to_owned(),shape(&v["shape"])?);
         }
-        for(k,v)in descriptor["parameters"].as_object().filter(|m|m.len()<=256).ok_or("E_LIMIT: graph parameters")?{
+        for(k,v)in parameters{
             check(c)?;
             if !ident(k)||shapes.contains_key(k){return Err("E_MODEL: duplicate graph parameter".into());}
             let t=Tensor::open(env,owner,v.as_str().ok_or("E_MODEL: parameter address")?)?;
             shapes.insert(k.to_owned(),t.dims.clone());params.insert(k.to_owned(),t);
         }
-        let nodes=descriptor["nodes"].as_array().filter(|a|a.len()<=256).ok_or("E_LIMIT: graph nodes")?;
         for node in nodes{
             check(c)?;let id=name(node,"id")?;
             if shapes.contains_key(&id){return Err("E_MODEL: duplicate graph node".into());}
@@ -301,8 +324,8 @@ impl<'a> Graph<'a>{
             };
             count(&output)?;shapes.insert(id,output);
         }
-        let outputs=descriptor["outputs"].as_object().filter(|a|(1..=64).contains(&a.len())).ok_or("E_MODEL: graph outputs")?;
         for(k,v)in outputs{
+            check(c)?;
             if !ident(k){return Err("E_MODEL: output name".into());}compatible_interface(v)?;
             if dims_at(&shapes,&v["source"])?!=shape(&v["shape"])?{return Err("E_MODEL: output shape".into());}
         }
@@ -318,7 +341,11 @@ impl<'a> Graph<'a>{
         })
     }
     fn extent(&self)->Result<ExecutionExtent>{
-        let mut extent=ExecutionExtent{max_tensor:0,decoded_bytes:0,work:0,inline_output:0};
+        let inputs=self.descriptor["inputs"].as_object().ok_or("E_MODEL")?;
+        let outputs=self.descriptor["outputs"].as_object().ok_or("E_MODEL")?;
+        let nodes=self.descriptor["nodes"].as_array().ok_or("E_MODEL")?;
+        let mut extent=ExecutionExtent{max_tensor:0,decoded_bytes:0,work:0,inline_output:0,
+            inputs:inputs.len(),outputs:outputs.len(),parameters:self.parameters.len(),nodes:nodes.len()};
         for shape in self.shapes.values(){
             let n=u128::from(count(shape)?);extent.max_tensor=extent.max_tensor.max(n);
             extent.decoded_bytes+=n*4;
@@ -334,6 +361,7 @@ impl<'a> Graph<'a>{
             "inputs":self.descriptor["inputs"],"outputs":self.descriptor["outputs"],"nodes":self.descriptor["nodes"],"shapes":self.shapes,
             "parameters":self.parameters.iter().map(|(k,t)|(k.clone(),t.describe())).collect::<BTreeMap<_,_>>(),
             "referenceExecution":self.extent()?.describe(),
+            "structuralInspection":{"topologyEntryLimit":INSPECT_GRAPH_ITEMS,"scope":"host inspection budget; neutral storage is independent"},
             "validation":"reference graph topology, extents, encoding and interface; resource digest checked by tensorVerify or execution"}))
     }
     fn execute(&self,conditioning:&Value,c:&AtomicBool)->Result<Value>{

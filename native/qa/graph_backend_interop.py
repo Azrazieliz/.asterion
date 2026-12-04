@@ -67,6 +67,33 @@ def check_matrix_backend(runtime,root,kind):
                 actual=forward(graph,{k:torch.from_numpy(v) for k,v in validate_conditioning(graph,cond).items()},torch)["product"].detach().numpy()
             np.testing.assert_array_equal(np.asarray(actual).reshape(target.shape),target)
     print(json.dumps({"matmul":kind,"cases":len(cases),"broadcast_and_vector_parity":True}))
+    # The portable topology is not capped by the small reference CPU
+    # execution profile. Exercise an externally executed 512-node graph.
+    x=np.arange(1024,dtype=np.float32).reshape(32,32)
+    port={"interface":"topology/features","shape":[32,32],"dtype":"f32le"}
+    nodes=[];previous="x"
+    for j in range(512):
+        node="layer"+str(j)
+        nodes.append({"id":node,"op":"identity","inputs":[previous]})
+        previous=node
+    topology=object_("deep","model:graph",{"version":1,"backend":"tensor-graph/reference-cpu-v1",
+        "inputs":{"x":port},"parameters":{},"nodes":nodes,"outputs":{"result":dict(port,source=previous)}})
+    cond={"x":dict(port,values=x.reshape(-1).tolist())}
+    with NativeModel(runtime,path,edit=True) as rpc:
+        rpc.ask("author",expected=rpc.initial["revision"],objects=[topology])
+    with NativeModel(runtime,path) as rpc:
+        graph=rpc.ask("modelGraph",address="Matrix/deep")
+        assert graph["referenceExecution"]["withinBudgets"] is False
+        assert graph["referenceExecution"]["exceeded"]==[{"metric":"nodes","required":512,"limit":256}]
+        if kind=="onnx":
+            from asterion.onnx_backend import run_graph
+            actual=run_graph(rpc,"Matrix/deep",cond)["outputs"]["result"]["values"]
+        else:
+            import torch
+            from asterion.torch_backend import forward
+            actual=forward(graph,{"x":torch.from_numpy(x)},torch)["result"].detach().numpy()
+        np.testing.assert_array_equal(np.asarray(actual).reshape(x.shape),x)
+    print(json.dumps({"topology":kind,"nodes":512,"external_execution":True,"reference_limit_separate":True}))
 
 def check_onnx(runtime,root):
     import numpy as np
