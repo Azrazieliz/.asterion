@@ -89,7 +89,7 @@
       "authority": "binding owner directive",
       "status": "Recovered source package; partial operations",
       "implementation_evidence": "Private ArtoriaKnowledge.astk; generic source packaging and exact export/reopen receipts; native knowledge contracts",
-      "remaining": "A covers complete recovered selected source resources. B exposes identity, outfit and articulation constraints. Reconstructed character, novel poses and identity-preserving visual modification remain unqualified."
+      "remaining": "A covers complete recovered selected source resources. B exposes identity, outfit and cross-view source observations/constraints. Reconstructed character, operational articulation, novel poses and identity-preserving visual modification remain unqualified."
     },
     {
       "id": "style",
@@ -126,7 +126,7 @@
       "authority": "binding owner directive",
       "status": "Recovered source packages; partial operations",
       "implementation_evidence": "Private PhysalisKnowledge.astk and MycelialKnowledge.astk; namespace-qualified original concept definitions and native assessment",
-      "remaining": "Different structural, material and relational roles are operationally represented. General interdependent higher-order fusion and sophisticated construction remain unestablished."
+      "remaining": "Different structural, material and relational roles are operationally represented. Every binding primary must contribute meaningfully through consequential pairwise interactions and, for three or more inputs, a complete-set higher-order interaction; removing one must require meaningful redesign. Equal distribution is not mandatory. General interdependent fusion and sophisticated construction remain unestablished."
     },
     {
       "id": "taxonomy",
@@ -138,7 +138,7 @@
       "authority": "binding owner directive",
       "status": "Identity, definitions and selection operations verified",
       "implementation_evidence": "Private ConceptTaxonomy.astk; complete recovered original definitions, aliases and namespaces; native rejection-sampled branch selection",
-      "remaining": "Full source records and selection are preserved, including Jaguar/Feline and separate Character/Outfit Physalis. Admission, related-population/history differentiation and visual nonredundancy require materialized outputs and independent evidence."
+      "remaining": "Full source records and selection are preserved, including Jaguar/Feline and separate Character/Outfit Physalis. Explicit seeded eligible-leaf roulette is qualified; autonomous contextual X selection is a distinct, unqualified artistic competency. Scores must not select or bias identities, and selected identities must not silently set scores. Admission, related-population/history differentiation and visual nonredundancy require materialized outputs and independent evidence."
     },
     {
       "id": "knowledge-composition",
@@ -151,7 +151,7 @@
       "authority": "binding owner directive",
       "status": "Functionally verified, domain fidelity open",
       "implementation_evidence": "native/src/knowledge.rs; receipt_codec.rs; compute.rs; operational_knowledge.rs; knowledge_replay_grants.rs; spec/KNOWLEDGE.md; private SourceComposition receipt",
-      "remaining": "Protected typed facets, exact pins, explicit omissions, separately pinned evaluators, saved full numerical receipts/replay and authored native tool invocation are verified. Bounded source-based composition reports the real armor/fluid-path conflict. Full specialist competence and artistic fusion remain open."
+      "remaining": "Protected typed facets, exact pins, explicit omissions, separately pinned evaluators, saved full numerical receipts/replay and authored native tool invocation are verified. The source assessment retains the default-armor/Tea exposed-midriff mismatch. A Tea-appropriate derived outfit can resolve it while preserving physical identity and original source authority; faithful realization is unfinished engineering, not missing owner authority. Full specialist competence and artistic fusion remain open."
     },
     {
       "id": "intelligence",
@@ -264,7 +264,7 @@
       "authority": "binding owner directive",
       "status": "Functionally verified on independent engines",
       "implementation_evidence": "native/tests/model_architecture_ops.rs; native/qa/architecture_backend_interop.py; evidence/MODEL_ARCHITECTURE_20261204.json",
-      "remaining": "Actual pre-LN multi-head causal transformer and grouped/depthwise/dilated convolutional residual architectures pass four-engine/reference comparisons. Separate graph tests cover supported composition/surgery profiles only. Arbitrary surgery and full diffusion, video, LLM and approved Astra artistic models remain unqualified."
+      "remaining": "Actual pre-LN multi-head causal transformer block and grouped/depthwise/dilated convolutional residual block pass four-engine/reference comparisons. Separate graph tests cover supported composition/surgery profiles only. Arbitrary surgery and full diffusion, video, LLM and approved Astra artistic models remain unqualified."
     },
     {
       "id": "model-training",
@@ -275,7 +275,7 @@
       "authority": "binding owner directive",
       "status": "Functionally verified, supported graphs",
       "implementation_evidence": "asterion/torch_backend.py; native/qa/architecture_backend_interop.py; evidence/MODEL_ARCHITECTURE_20261204.json",
-      "remaining": "Actual Adam training changes all 16 declared trainable tensors, improves separate synthetic holdout loss, and resumes bit-exactly across48 parameter/optimizer tensors while preserving frozen tensors. Production artistic training and real accelerator execution remain open."
+      "remaining": "Actual Adam training changes all 16 declared trainable tensors, improves separate synthetic holdout loss, and resumes bit-exactly across 48 parameter/optimizer tensors while preserving frozen tensors. Production artistic training and real accelerator execution remain open."
     },
     {
       "id": "model-external",
@@ -285,7 +285,7 @@
       "requirement": "Validated optional mature inference backend and persistent model format",
       "authority": "binding owner directive",
       "status": "Real Windows tensor and image-input package execution verified",
-      "implementation_evidence": "external_model.rs; external_onnx.py; PRETRAINED-NATIVE-MOBILECLIP-20261204.json; PRETRAINED-NATIVE-MOBILECLIP-IMAGE-20261204.json; corrected-adapter replay receipt",
+      "implementation_evidence": "external_model.rs; external_onnx.py; PRETRAINED-NATIVE-MOBILECLIP-20261204.json; PRETRAINED-NATIVE-MOBILECLIP-IMAGE-20261204.json; PRETRAINED-NATIVE-MOBILECLIP-BOUNDED-20261204.json",
       "remaining": "Exact existing 559-node model executes from native independent packages on the paired Windows PC. Explicit real-image preprocessing, typed input roundtrip and direct/repeated/final-head replay are bitwise verified. The corrected prebound-output adapter also matches existing saved results. Raw embedding scale is unusual and preserved; no semantic/artistic model quality or approved Astra inventory is inferred."
     },
     {
@@ -320,8 +320,8 @@
       "requirement": "Reliable native authoring, text entry, Save As and independent templates",
       "authority": "binding owner directive",
       "status": "Defect corrected and verified",
-      "implementation_evidence": "88d9bb1; evidence/NATIVE-INPUT-REGRESSION.md; NATIVE-MOTION-REGRESSION.md; native CI47368131858 and local corrected motion receipt",
-      "remaining": "Ordered events corrected actual rapid-key loss and passed original/burst assertions. Later CI periodic frame alias was diagnosed from exact tick evidence; the gate now observes actual motion and checks pause stability, retaining original assertions. Final combined CI is a separate gate."
+      "implementation_evidence": "88d9bb1; evidence/NATIVE-INPUT-REGRESSION.md; NATIVE-MOTION-REGRESSION.md; exact f246248 native workflow 47375797557 Linux/Windows/AAR success; later unchanged-runtime 5fe93a1 native workflow 47377655985 also passed all three jobs",
+      "remaining": "Ordered events corrected actual rapid-key loss and passed original/burst assertions. The periodic frame alias was diagnosed from exact tick evidence; the gate observes actual motion and checks pause stability while retaining the original assertions. Exact committed f246248 native qualification passed. This does not establish unrestricted authoring or specialist interface quality."
     },
     {
       "id": "lifecycle",
@@ -409,7 +409,7 @@
       "requirement": "Portable native runtime; no mandatory browser, Python/Node/cloud/AI/third-party apps",
       "authority": "binding owner directive",
       "status": "Functionally verified for native profiles",
-      "implementation_evidence": "Rust runtime; C/JNI/AAR; native desktop tests",
+      "implementation_evidence": "Rust runtime; C/JNI/AAR; native desktop tests; UNMODIFIED_RELEASE_EXECUTION_20261204.json",
       "remaining": "Optional Python numerical adapters are host tools, not dependencies of ordinary documents. Opaque unsupported backends remain inspectable."
     },
     {
@@ -420,8 +420,8 @@
       "requirement": "One shared SDK/runtime for Nexus and Astra, unknown content remains openable",
       "authority": "binding owner directive",
       "status": "Partial integration qualified",
-      "implementation_evidence": "native/android; Astra PR15 shared SDK integration",
-      "remaining": "Astra 30c5b352 pins shared SDK e78547 and passes existing Android family/publication/workspace gates; the added asset crop selected a heading and has been corrected for a new exact run. Physical isolated app installation/launch observed; native document interaction remains in qualification. Nexus host adoption belongs to Nexus."
+      "implementation_evidence": "native/android; Astra fc6d952584d2776985d7118da264d9a4f029c733 shared f246248 SDK; workflow 47376088313; separate physical Samsung receipts",
+      "remaining": "Astra fc6d952 pins shared runtime f246248; its exact build and hosted emulator run 47376088313 passed native picker, all profiles, publication, computational workspaces, a small synthetic green-triangle embedded GLB transport/orbit/reopen/source-preservation fixture and Studio recovery gates. Earlier e78547 actual-device Lantern navigation, camera response, nested pins and reopen passed; a separate later e785 phone frame shows the textured asset and native controls. Latest f246248 physical installation/execution is unverified with a signer-continuity blocker. Nexus host adoption belongs to Nexus; full specialist quality remains open."
     },
     {
       "id": "infrastructure",
@@ -443,8 +443,8 @@
       "requirement": "Exact philosophy, independent scores/taxonomy, higher-order fusion, identity and diversity",
       "authority": "binding owner directive",
       "status": "Recovered; incomplete executable coverage",
-      "implementation_evidence": "Astra final owner refinements and canonical Mutation/Theme/Style sources",
-      "remaining": "X retention; B/E/D; signed property-calibrated parabolic controls; at least two primary Character slots without arbitrary cap; discontinued subordinate mechanisms; per-candidate resolved-input freezing; entire related population/history differentiation; formal Sheet roles; owner-only artistic acceptance. No invented owner ratings or canonical amendments."
+      "implementation_evidence": "Astra ART_FINAL_CREATIVE_CLARIFICATIONS_20261203.md sections 0-5, 8, 11 and ART_FINAL_OWNER_REFINEMENT_20261202.md sections 2-6; canonical Mutation/Theme/Style sources",
+      "remaining": "Ordinary initial Character Creation alone requires at least two explicit primary slots, normally two to four, without an arbitrary cap or invented slot count; other reference-led operations do not inherit that minimum. Subordinate mechanisms remain discontinued. Every binding primary requires meaningful pairwise and, for three or more inputs, complete-set higher-order interactions; unequal concentration is allowed. Freeze each candidate's resolved inputs and differentiate across the related population/history. Scores and taxonomy selection are independent; contextual X and explicit roulette are distinct. Transformation Power measures source-ability visual expressiveness, not strength or redesign magnitude. Grand Convergence requires actual Base, Alter, Awakened and Berserker sources. Preserve contextual X Mutation retention, protected anchors, B/E/D, property-calibrated signed parabolic controls, formal Sheet roles and owner-only artistic acceptance. No invented ratings or canonical amendments."
     },
     {
       "id": "rejected-mutation",
@@ -508,9 +508,9 @@
       ],
       "requirement": "Windows/Linux/Android actual operation and physical qualification",
       "authority": "binding owner directive",
-      "status": "Verified checkpoints; final combined workflow pending",
-      "implementation_evidence": "Native 91-test/39-target combined local suite passed; a4de42f core/native CI passed; e78547 Core/Windows/AAR and real-asset tests passed; Astra 30c5b352 builds and existing native emulator gates passed",
-      "remaining": "Unmodified Linux release executed without patching. Latest Linux motion and Android asset-selector corrections require exact committed reruns. Physical isolated Samsung app installation and launch are observed; Lantern document and final combined SDK are separate gates."
+      "status": "Committed native/Core/Astra workflows passed; latest physical candidate remains blocked",
+      "implementation_evidence": "Native f246248 run 47375797557 and later unchanged-runtime 5fe93a1 run 47377655985 Linux/Windows/AAR success; Core 5fe93a1 run 47377656032 all four jobs success; runtime source unchanged between those commits; Astra fc6d952 run 47376088313 build and exact hosted emulator success; exact physical receipts PHYSICAL-SAMSUNG-LANTERN-E78547-20261204.json and PHYSICAL-SAMSUNG-FINAL-CANDIDATE-BLOCKER-20261204.json; UNMODIFIED_RELEASE_EXECUTION_20261204.json actual downloaded Linux CLI/C-library execution with unchanged frozen sources; PHYSICAL-SAMSUNG-LANTERN-PIXELS-20261204.json separate later e785 physical frame",
+      "remaining": "Unmodified Linux/Windows/native SDK qualification is observed at the pinned workflows. Astra's exact hosted emulator passed its declared native/publication/workspace, small synthetic green-triangle GLB transport and Studio recovery gates. The fixture establishes transport/orbit/reopen/source-preservation behavior, not independent material or artistic fidelity; the independent Lantern asset is separately evidenced by Linux CI and the earlier physical device. The earlier e78547 Samsung Lantern receipt verifies actual open, camera geometry response, nested revisions and reopen without a physical-pixel claim in that original receipt. A separate later e785 frame now shows the textured asset and native controls; it does not qualify specialist artistic quality or the latest runtime. The f246248 APK is valid and transferred but has a different signer; latest installation/execution is unverified. No installer rejection message was observed and no earlier success is relabelled as latest-runtime acceptance."
     },
     {
       "id": "delivery",
@@ -521,9 +521,82 @@
       ],
       "requirement": "Coherent verified commits, real files, visual inspection, exact evidence, explicit outstanding ledger",
       "authority": "binding owner directive",
-      "status": "In progress",
-      "implementation_evidence": "Coherent commits; KNOWLEDGE_CORRECTIONS_20261204.json; preserved historical capability/acceptance ledgers; private native artifacts and explicit A–G records",
-      "remaining": "No numerical completion estimate or owner acceptance claimed. Final exact checkpoints and artifacts will be recorded after combined qualification."
+      "status": "Corrective implementation and artifacts preserved; full acceptance open",
+      "implementation_evidence": "Published coherent runtime/harness checkpoints; KNOWLEDGE_CORRECTIONS_20261204.json; preserved historical capability/acceptance ledgers; frozen private native artifacts, separate original/final-runtime receipts and explicit A-G records",
+      "remaining": "Exact runtime, harness, workflow and physical receipt checkpoints are recorded separately. Private artifact publication and the consolidated standalone report preserve their own pins. No numerical completion estimate or owner acceptance is claimed; complete specialist qualification remains open."
     }
-  ]
+  ],
+  "audit_history": {
+    "previous_current_ledger_commit": "ee18c18c97fce88bb39beaf4d5251c58c70bcc85",
+    "original_capability_history": "CAPABILITIES_HISTORY.md",
+    "original_acceptance_history": "ACCEPTANCE_HISTORY.md",
+    "scope": "This update clarifies recovered authority and advances only explicitly pinned evidence. Previous pending states remain in Git and the preserved historical ledgers; original receipts are not rewritten."
+  },
+  "qualified_checkpoints": {
+    "runtime_source": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+    "runtime_source_unchanged_through": "5fe93a168e641e8e32e0f83f42aaefc03bb1039d",
+    "later_change_scope": "Only native/qa/external_onnx_qualification.py and its diagnostic compatibility evidence changed between these two commits; runtime and adapter source are unchanged.",
+    "native_workflow": {
+      "run": 47375797557,
+      "commit": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+      "linux": "success",
+      "windows": "success",
+      "android_sdk": "success",
+      "url": "https://github.com/Azrazieliz/.asterion/actions/runs/47375797557"
+    },
+    "core_workflow": {
+      "run": 47377656032,
+      "commit": "5fe93a168e641e8e32e0f83f42aaefc03bb1039d",
+      "status": "success",
+      "scope": "All four jobs, including numerical/training and Linux ONNX/Chromium qualification.",
+      "url": "https://github.com/Azrazieliz/.asterion/actions/runs/47377656032"
+    },
+    "astra_workflow": {
+      "run": 47376088313,
+      "commit": "fc6d952584d2776985d7118da264d9a4f029c733",
+      "runtime_gitlink": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+      "build": "success",
+      "emulator": "success",
+      "url": "https://github.com/Azrazieliz/AsterionArt/actions/runs/47376088313",
+      "emulator_job": 145196711933,
+      "build_job": 145191438527,
+      "emulator_scope": "Native picker, all profiles, publication, computational workspaces, small synthetic green-triangle embedded GLB transport/orbit/reopen/source preservation, Studio reference picker/sharing/queue recovery and evidence upload passed. The transport fixture does not establish independent material or artistic fidelity; the independent Lantern asset is separately evidenced by Linux CI and the earlier e785 physical device."
+    },
+    "physical_prior": {
+      "runtime": "e78547c3fae109b0f55f43095d6f28b1b6d9e6b3",
+      "astra": "30c5b35269b97b922eeb9b84a4784fcd17567ebb",
+      "receipt": "PHYSICAL-SAMSUNG-LANTERN-E78547-20261204.json",
+      "scope": "Observed native Lantern open, projected geometry camera response, all nested revision pins and exact-file reopen/default pose. No physical pixels or artistic acceptance were qualified by that receipt."
+    },
+    "physical_current": {
+      "runtime": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+      "astra": "fc6d952584d2776985d7118da264d9a4f029c733",
+      "receipt": "PHYSICAL-SAMSUNG-FINAL-CANDIDATE-BLOCKER-20261204.json",
+      "status": "latest installation and execution unverified; signer-continuity blocker",
+      "scope": "Both exact APKs verify cryptographically but signing identities differ; no matching earlier key was retained in the checked workflow/artifact path. No Android installer rejection was observed. Transfer and existing app-home visibility are not latest-candidate execution."
+    },
+    "unmodified_release_execution": {
+      "receipt": "UNMODIFIED_RELEASE_EXECUTION_20261204.json",
+      "runtime_sha256": "e2249223e7db5b6987a8097952f5b12d9226ee2d2ce74a20c8d7decc1187ebd8",
+      "library_sha256": "d8e47e760a9b2f3e48a65c93c5748115a3024afd2d64064d4f0144de44b10214",
+      "scope": "Downloaded unmodified f246248 Linux release CLI/C library actually verified, replayed and rendered frozen SourceComposition, and verified/rendered Lantern; source file hashes/revisions remained unchanged. GUI interactions are separately observed in CI."
+    },
+    "native_repeat_workflow": {
+      "run": 47377655985,
+      "commit": "5fe93a168e641e8e32e0f83f42aaefc03bb1039d",
+      "linux": "success",
+      "windows": "success",
+      "android_sdk": "success",
+      "url": "https://github.com/Azrazieliz/.asterion/actions/runs/47377655985",
+      "scope": "Later exact repeat also passed; runtime source is unchanged from the separately qualified f246248 checkpoint."
+    },
+    "physical_pixels": {
+      "receipt": "PHYSICAL-SAMSUNG-LANTERN-PIXELS-20261204.json",
+      "runtime": "e78547c3fae109b0f55f43095d6f28b1b6d9e6b3",
+      "astra": "30c5b35269b97b922eeb9b84a4784fcd17567ebb",
+      "reviewed_frame_sha256": "e75f8afc681a26666c6f71969cc72d0cca2f98cbcdbdfe71fd5d8807b229e4a6",
+      "scope": "A separately captured and visually inspected 900x1950 native phone frame shows the textured Lantern and native controls. The original nonpixel receipt is unchanged; current f246248 installation/execution and specialist artistic quality remain unqualified."
+    },
+    "combined_platform_receipt": "FINAL_PLATFORM_20261204.json"
+  }
 }
