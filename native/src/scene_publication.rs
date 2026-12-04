@@ -16,6 +16,7 @@ fn theme(v:&Value)->Theme {
 }
 enum Item {
     Text(String,f32,Rgb,f32,Face,&'static str),
+    Prose(String,f32,Rgb,f32,Face,&'static str,Value),
     Gap(f32),
     Rule,
     Button(String,Value),
@@ -32,7 +33,7 @@ enum Item {
 impl Item {
     fn height(&self)->f32{
         match self {
-            Self::Text(_,_,_,h,_,_)|Self::Gap(h)|Self::Binding(_,_,_,h)|Self::Stepper(_,_,_,_,h)|Self::Formula(_,_,h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)|Self::Columns(_,h)|Self::Contours(_,_,h)|Self::Mesh(_,_,h)=>*h,
+            Self::Text(_,_,_,h,_,_)|Self::Prose(_,_,_,h,_,_,_)|Self::Gap(h)|Self::Binding(_,_,_,h)|Self::Stepper(_,_,_,_,h)|Self::Formula(_,_,h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)|Self::Columns(_,h)|Self::Contours(_,_,h)|Self::Mesh(_,_,h)=>*h,
             Self::Rule=>14., Self::Button(_,_)=>42.,
         }
     }
@@ -70,6 +71,40 @@ fn plain(v:&Value)->Result<String>{
         Value::String(s)=>Ok(s.clone()),
         Value::Number(_) | Value::Bool(_)=>Ok(v.to_string()),
         _=>Err("E_TYPE: scalar text binding".into()),
+    }
+}
+fn is_prose(kind:&Value)->bool{
+    matches!(kind.as_str(),Some("heading"|"lead"|"paragraph"|"body"|"bullet"|"quote"|"caption"))
+}
+fn prose_fields(o:&Value)->Vec<(String,String)>{
+    let mut fields=Vec::new();
+    if o["type"]!="core:representation"||!matches!(o["value"]["kind"].as_str(),Some("publication"|"page")){return fields;}
+    for key in ["title","kicker","subtitle"]{
+        if o["value"][key].is_string(){fields.push((format!("/value/{key}"),key.to_owned()));}
+    }
+    if let Some(blocks)=o["value"]["blocks"].as_array(){
+        for (i,b) in blocks.iter().take(256).enumerate(){
+            if is_prose(&b["kind"])&&b["text"].is_string(){
+                fields.push((format!("/value/blocks/{i}/text"),b["kind"].as_str().unwrap_or("Text").to_owned()));
+            }
+        }
+    }
+    fields
+}
+fn prose_context(s:&Session,o:&Value,path:&str)->Result<Value>{
+    s.require_root_write()?;
+    if s.branch!="main"||o["authority"]!="editable"||o["id"]!=s.selected{return Err("E_AUTHORITY: protected publication".into());}
+    let (_,label)=prose_fields(o).into_iter().find(|(p,_)|p==path).ok_or("E_SCOPE: authored prose field")?;
+    let value=o.pointer(path).and_then(Value::as_str).filter(|v|v.len()<=16384).ok_or("E_LIMIT: text field")?;
+    Ok(json!({"target":s.selected,"path":path,"value":value,"label":format!("Edit {label}"),"revision":s.revision,"prose":true}))
+}
+fn mark_prose(s:&Session,o:&Value,items:&mut [Item],path:&str){
+    if prose_context(s,o,path).is_err(){return;}
+    let action=json!({"method":"contextSelect","part":path,"expected":s.revision});
+    for item in items{
+        if let Item::Text(line,size,color,height,face,role)=item{
+            *item=Item::Prose(line.clone(),*size,*color,*height,*face,*role,action.clone());
+        }
     }
 }
 fn context_info(s:&Session,b:&Value)->Result<Value>{
@@ -181,11 +216,59 @@ fn editor_request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     if result["committed"]==true{s.select(&selected)?;s.publication_page=page;}
     Ok(result)
 }
+fn replace_prose(s:&mut Session,q:&Value,c:&AtomicBool,rest:&str)->Result<Value>{
+    // Quoted literal operands make the boundary unambiguous, even if the
+    // requested words themselves contain "with".
+    let mut parser=serde_json::Deserializer::from_str(rest).into_iter::<String>();
+    let from=parser.next().ok_or("E_TYPE: quoted search text")??;
+    let tail=rest.get(parser.byte_offset()..).ok_or("E_TYPE: quoted replacement")?;
+    let to:String=serde_json::from_str(tail.strip_prefix(" with ").ok_or("E_SEMANTIC: use replace \\"old\\" with \\"new\\"")?)?;
+    if from.is_empty()||from==to{return Err("E_TYPE: distinct nonempty search text required".into());}
+    let index=s.manifest["objects"].as_object().ok_or("E_SCHEMA")?;
+    if index.len()>4096{return Err("E_LIMIT: publication search".into());}
+    let mut changes=Vec::new();let mut occurrences=0usize;let mut protected=0usize;
+    for id in index.keys(){
+        check(c)?;let o=s.package.object(&s.revision,id)?;
+        for (path,_) in prose_fields(&o){
+            let text=o.pointer(&path).and_then(Value::as_str).ok_or("E_TYPE: text")?;
+            let count=text.matches(&from).count();if count==0{continue;}
+            if o["authority"]!="editable"{protected+=count;continue;}
+            let next=text.replace(&from,&to);
+            if next.len()>16384||changes.len()>=256{return Err("E_LIMIT: prose replacement".into());}
+            occurrences+=count;changes.push(json!({"target":id,"path":path,"before":text,"value":next}));
+        }
+    }
+    if changes.is_empty(){return Err("E_DEFINITION: no editable text matches".into());}
+    let mut plan=json!({"method":if q["previewOnly"]==true{"semanticPreview"}else{"semanticModify"},
+        "expected":s.revision,"changes":changes});
+    if let Some(preview)=q.get("preview"){plan["preview"]=preview.clone();}
+    let selected=s.selected.clone();let page=s.publication_page;
+    let receipt=crate::semantic::modify(s,&plan,c)?;
+    if receipt["committed"]==true&&!selected.is_empty(){s.select(&selected)?;s.publication_page=page;}
+    Ok(json!({"modification":receipt,"occurrences":occurrences,"protectedMatches":protected,"scope":"editable publication prose"}))
+}
+fn reader_history(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    s.require_root_write()?;
+    if s.branch!="main"||q["expected"]!=s.revision{return Err("E_CONFLICT: stale reading history".into());}
+    let selected=s.selected.clone();let page=s.publication_page;
+    let mut stack=s.reader_redo.clone();
+    let mut plan=json!({"expected":s.revision});
+    if q["method"]=="readerUndo"{
+        plan["method"]=json!("undo");stack.push(s.revision.clone());
+    }else{
+        plan["method"]=json!("redo");plan["target"]=json!(stack.pop().ok_or("E_RANGE: no contextual redo")?);
+    }
+    let receipt=s.request(&plan,c)?;
+    s.reader_redo=stack;
+    if !selected.is_empty()&&s.manifest["objects"].get(&selected).is_some(){s.select(&selected)?;s.publication_page=page;}
+    Ok(receipt)
+}
 fn command(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     s.require_root_write()?;
     if q["expected"]!=s.revision{return Err("E_CONFLICT: stale modification request".into());}
     let text=string(q,"text")?.trim();
     if text.len()>1024{return Err("E_LIMIT: modification request".into());}
+    if let Some(rest)=text.strip_prefix("replace "){return replace_prose(s,q,c,rest);}
     let (verb,rest)=text.split_once(' ').ok_or("E_SEMANTIC: use set, increase or decrease")?;
     let separator=match verb{"set"=>"to ","increase"|"decrease"=>"by ",_=>return Err("E_SEMANTIC: unsupported command grammar".into())};
     let (label,value)=if let Some(value)=rest.strip_prefix(separator){("",value)}
@@ -243,10 +326,11 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     match string(q,"method")?{
         "editorPrompt"|"editorPreview"|"editorApply"|"editorAdjust"=>editor_request(s,q,c),
         "contextCommand"=>command(s,q,c),
+        "readerUndo"|"readerRedo"=>reader_history(s,q,c),
         "commandPrompt"=>{
             s.require_root_write()?;
             if !s.reading || q["expected"]!=s.revision{return Err("E_CONFLICT: stale reading state".into());}
-            Ok(json!({"commandPrompt":{"revision":s.revision,"hint":"set LABEL to VALUE; increase LABEL by N; decrease LABEL by N"}}))
+            Ok(json!({"commandPrompt":{"revision":s.revision,"hint":"Set a labelled value, increase or decrease it, or replace \\"old text\\" with \\"new text\\" throughout editable publication prose."}}))
         }
         "presentation"=>{
             s.reading=match string(q,"mode")?{"read"=>true,"inspect"=>false,_=>return Err("E_TYPE: presentation mode".into())};
@@ -265,10 +349,15 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         }
         "contextSelect"=>{
             if !s.reading || q["expected"]!=s.revision{return Err("E_CONFLICT: stale selection".into());}
-            let i=usize::try_from(q["block"].as_u64().ok_or("E_TYPE")?)?;
-            let context=context_info(s,&block(s,i)?)?;
+            let context=if let Some(part)=q.get("part"){
+                let object=s.package.object(&s.revision,&s.selected)?;
+                prose_context(s,&object,part.as_str().ok_or("E_TYPE: prose selection")?)?
+            }else{
+                let i=usize::try_from(q["block"].as_u64().ok_or("E_TYPE")?)?;
+                context_info(s,&block(s,i)?)?
+            };
             s.context=context.clone();
-            Ok(json!({"context":{"label":context["label"],"value":context["value"],"revision":context["revision"]}}))
+            Ok(json!({"context":{"label":context["label"],"value":context["value"],"revision":context["revision"],"prose":context["prose"]}}))
         }
         "contextPreview"|"contextModify"=>{
             if s.context.is_null() || q["expected"]!=s.revision || s.context["revision"]!=s.revision{
@@ -279,8 +368,11 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
                 return Err("E_TYPE: preserve selected value kind".into());
             }
             let old=s.selected.clone();let page=s.publication_page;
-            let plan=json!({"method":if q["method"]=="contextPreview"{"semanticPreview"}else{"semanticModify"},
+            if s.context["prose"]==true&&value.as_str().is_none_or(|v|v.len()>16384){return Err("E_LIMIT: text field".into());}
+            if value==&s.context["value"]{return Ok(json!({"committed":false,"unchanged":true,"revision":s.revision}));}
+            let mut plan=json!({"method":if q["method"]=="contextPreview"{"semanticPreview"}else{"semanticModify"},
                 "expected":s.revision,"changes":[{"target":s.context["target"],"path":s.context["path"],"before":s.context["value"],"value":value}]});
+            if let Some(preview)=q.get("preview"){plan["preview"]=preview.clone();}
             let receipt=crate::semantic::modify(s,&plan,c)?;
             if receipt["committed"]==true { s.select(&old)?;s.publication_page=page; }
             Ok(receipt)
@@ -405,14 +497,21 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
     let scale=s.text_scale as f32/100.;
     let title_size=((width*0.086).clamp(24.,42.)*scale).min(capacity/2.5);
     let body_size=((width*0.043).clamp(14.,18.)*scale).min(capacity/3.);
-    if let Some(kicker)=v["kicker"].as_str().filter(|v|!v.is_empty()){add_style(&mut items,kicker,(title_size*0.32).max(11.),width,t.accent,7.,Face::Sans,"heading");}
-    if let Some(title)=v["title"].as_str().filter(|v|!v.is_empty()){add_style(&mut items,title,title_size,width,t.ink,8.,Face::Serif,"heading");}
-    if let Some(subtitle)=v["subtitle"].as_str().filter(|v|!v.is_empty()){add_style(&mut items,subtitle,body_size+1.,width,t.muted,9.,Face::Italic,"text");}
+    if let Some(kicker)=v["kicker"].as_str().filter(|v|!v.is_empty()){
+        let at=items.len();add_style(&mut items,kicker,(title_size*0.32).max(11.),width,t.accent,7.,Face::Sans,"heading");mark_prose(s,o,&mut items[at..],"/value/kicker");
+    }
+    if let Some(title)=v["title"].as_str().filter(|v|!v.is_empty()){
+        let at=items.len();add_style(&mut items,title,title_size,width,t.ink,8.,Face::Serif,"heading");mark_prose(s,o,&mut items[at..],"/value/title");
+    }
+    if let Some(subtitle)=v["subtitle"].as_str().filter(|v|!v.is_empty()){
+        let at=items.len();add_style(&mut items,subtitle,body_size+1.,width,t.muted,9.,Face::Italic,"text");mark_prose(s,o,&mut items[at..],"/value/subtitle");
+    }
     let body_face=if v["typography"]=="sans"{Face::Sans}else{Face::Serif};
     items.push(Item::Rule);
     let blocks=v["blocks"].as_array().filter(|a|a.len()<=256).ok_or("E_LIMIT: publication blocks")?;
     for (i,b) in blocks.iter().enumerate(){
         check(c)?;
+        let at=items.len();
         let result=(||->Result<()>{
             match string(b,"kind")?{
                 "heading"=>add_style(&mut items,string(b,"text")?,body_size+5.,width,t.accent,9.,Face::Serif,"heading"),
@@ -528,6 +627,7 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
             Ok(())
         })();
         if result.is_err(){add_text(&mut items,"This section is unavailable. See inspection for computational details.",body_size-2.,width,t.muted,8.);}
+        else if is_prose(&b["kind"]){mark_prose(s,o,&mut items[at..],&format!("/value/blocks/{i}/text"));}
         if items.len()>16384{return Err("E_LIMIT: publication layout".into());}
     }
     let mut pages=vec![];let mut page:Vec<Item>=vec![];let mut used=0.;
@@ -537,7 +637,7 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
         let height=item.height();
         // Keep a heading with its next line whenever both fit. Trailing padding
         // does not occupy a page of its own.
-        let keep=if matches!(&item,Item::Text(_,_,_,_,_,"heading")){
+        let keep=if matches!(&item,Item::Text(_,_,_,_,_,"heading")|Item::Prose(_,_,_,_,_,"heading",_)){
             stream.peek().map(Item::height).unwrap_or(0.)
         }else{0.};
         let needed=if height+keep<=capacity{height+keep}else{height};
@@ -578,6 +678,11 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
             Item::Text(line,size,color,ht,face,role)=>{
                 typography::draw(f,x,y+size,*size,line,*color,w,*face);
                 f.semantic([x,y,w,*ht],role,line,None);
+            }
+            Item::Prose(line,size,color,ht,face,role,action)=>{
+                typography::draw(f,x,y+size,*size,line,*color,w,*face);
+                f.semantic([x,y,w,*ht],role,line,Some(action.clone()));
+                f.hits.push(Hit{rect:[x,y,w,*ht],action:action.clone()});
             }
             Item::Gap(_)=>(),
             Item::Rule=>f.rect([x,y+8.,w,1.],t.rule),
@@ -721,6 +826,12 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
                 action_button(&mut f,[x,y,span,34.],"Request a modification",
                     json!({"method":"commandPrompt","expected":s.revision}),t);
                 y+=42.;
+                if s.manifest["parent"].is_string(){
+                    action_button(&mut f,[x,y,span,34.],"Undo last change",json!({"method":"readerUndo","expected":s.revision}),t);y+=42.;
+                }
+                if !s.reader_redo.is_empty(){
+                    action_button(&mut f,[x,y,span,34.],"Redo last change",json!({"method":"readerRedo","expected":s.revision}),t);y+=42.;
+                }
             }
             for id in s.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys().take(4096){
                 check(c)?;

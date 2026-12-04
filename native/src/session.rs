@@ -49,6 +49,7 @@ pub struct Session {
     pub publication_page: usize,
     pub contents_open: bool,
     pub(crate) context: Value,
+    pub(crate) reader_redo: Vec<String>,
     pub(crate) publication_results: std::collections::BTreeMap<usize, Value>,
 }
 
@@ -83,6 +84,7 @@ impl Session {
             publication_page: 0,
             contents_open: false,
             context: Value::Null,
+            reader_redo:Vec::new(),
             publication_results: Default::default(),
         };
         s.home()?;
@@ -163,6 +165,7 @@ impl Session {
         let m = self.package.manifest(revision)?;
         self.revision = revision.into();
         self.manifest = m;
+        self.reader_redo.clear();
         self.home()
     }
     fn edit(&mut self, q: &Value) -> Result<Value> {
@@ -474,7 +477,7 @@ impl Session {
                 *group.get_mut(index).ok_or("E_RANGE")? = json!(point);
                 self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
             }
-            "presentation" | "publicationPage" | "contents" | "contextSelect" | "contextModify" | "contextPreview" | "publicationRun" | "contextCommand" | "commandPrompt" | "editorPrompt" | "editorPreview" | "editorApply" | "editorAdjust" => {
+            "presentation" | "publicationPage" | "contents" | "contextSelect" | "contextModify" | "contextPreview" | "publicationRun" | "contextCommand" | "commandPrompt" | "readerUndo" | "readerRedo" | "editorPrompt" | "editorPreview" | "editorApply" | "editorAdjust" => {
                 crate::scene::presentation::request(self, q, cancel)
             }
             "semanticPreview" | "semanticModify" => crate::semantic::modify(self, q, cancel),

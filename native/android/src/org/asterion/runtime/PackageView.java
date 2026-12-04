@@ -191,6 +191,7 @@ public final class PackageView extends View implements AutoCloseable {
         input.setText(String.valueOf(old));
         input.setContentDescription(selection.optString("label","Edit selected value"));
         if(old instanceof Number)input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+        else if(selection.optBoolean("prose")){input.setSingleLine(false);input.setMinLines(3);input.setMaxLines(12);input.setGravity(android.view.Gravity.TOP|android.view.Gravity.START);}
         AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle(selection.optString("label","Edit selected value"))
             .setView(input).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{

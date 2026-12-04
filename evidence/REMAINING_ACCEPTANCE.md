@@ -24,3 +24,5 @@ New Document now exposes all four neutral profiles; Save As exposes an exact loc
 The editorial continuation must be reviewed from new actual desktop and phone frames, not inferred from source changes. Complex mathematical layout, full-length tables and visual quality remain independent acceptance gates.
 
 New independent templates have a supported structural profile in source; qualify exact-commit execution and Android interaction. Arbitrary custom/opaque rebinding, provider-specific atomic write-back and template catalogue management remain open.
+
+Direct prose and reading-context history are implemented in source. General semantic interpretation and richer computational-change authoring still require qualification and extension. The compact Android reader chrome requires a new actual emulator visual check.

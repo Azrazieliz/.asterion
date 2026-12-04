@@ -40,7 +40,7 @@ public class DocumentWorkspaceActivity extends Activity {
         panel.setOrientation(LinearLayout.VERTICAL);
         int p=(int)(20*getResources().getDisplayMetrics().density);
         panel.setPadding(p,p,p,p);
-        scroll.addView(panel);setContentView(scroll);home();
+        scroll.addView(panel);showSurface(scroll);home();
         Uri incoming=getIntent()==null?null:getIntent().getData();
         if(incoming!=null&&"content".equals(incoming.getScheme()))openUri(incoming);
     }
@@ -274,7 +274,7 @@ public class DocumentWorkspaceActivity extends Activity {
     private interface Operation {void run() throws Exception;}
     private void work(Operation operation) {
         io.execute(()->{try {operation.run();}catch(Exception e){runOnUiThread(()->{
-            if(!isDestroyed()){releaseViews();setContentView(scroll);home();label(String.valueOf(e.getMessage()));}
+            if(!isDestroyed()){releaseViews();showSurface(scroll);home();label(String.valueOf(e.getMessage()));}
         });}});
     }
     private void render(Runnable run){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())run.run();});}
@@ -290,7 +290,7 @@ public class DocumentWorkspaceActivity extends Activity {
         if(!"content".equals(uri.getScheme())){
             home();label("Select a document through a granted content URI.");return;
         }
-        releaseViews();setContentView(scroll);panel.removeAllViews();label("Opening document…");
+        releaseViews();showSurface(scroll);panel.removeAllViews();label("Opening document…");
         work(()->{
             closeFile();
             document=DocumentPackage.open(this,uri);
@@ -323,9 +323,32 @@ public class DocumentWorkspaceActivity extends Activity {
             if(nested)action("Parent package",()->work(this::parent));
         });
     }
+    private void showSurface(android.view.View root){
+        // Target-35+ hosts draw edge to edge. Respect the system bars on every
+        // shared workspace surface, including technical and authoring views.
+        final int left=0,top=0,right=0,bottom=0;
+        root.setOnApplyWindowInsetsListener((v,insets)->{
+            if(android.os.Build.VERSION.SDK_INT>=30){
+                android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars()|android.view.WindowInsets.Type.displayCutout());
+                v.setPadding(left+bars.left,top+bars.top,right+bars.right,bottom+bars.bottom);
+            }else{
+                v.setPadding(left+insets.getSystemWindowInsetLeft(),top+insets.getSystemWindowInsetTop(),
+                    right+insets.getSystemWindowInsetRight(),bottom+insets.getSystemWindowInsetBottom());
+            }
+            return insets;
+        });
+        setContentView(root);root.requestApplyInsets();
+    }
     private Button toolbarButton(LinearLayout bar,String text,Runnable run){
-        Button b=new Button(this);b.setAllCaps(false);b.setText(text);b.setContentDescription(text);
-        b.setOnClickListener(v->run.run());bar.addView(b,new LinearLayout.LayoutParams(0,-2,1));return b;
+        Button b=new Button(this,null,android.R.attr.borderlessButtonStyle);b.setAllCaps(false);b.setContentDescription(text);
+        String visible=text;
+        switch(text){case "Open document":visible="Open";break;case "Inspect package":visible="Inspect";break;
+            case "Package objects":visible="Objects";break;case "Read document":visible="Read";break;
+            case "Edit a copy":visible="Edit copy";break;case "Use template":visible="Template";break;}
+        b.setText(visible);b.setSingleLine(true);b.setTextSize(13);b.setMinWidth(0);b.setMinimumWidth(0);
+        b.setPadding(0,0,0,0);
+        b.setOnClickListener(v->run.run());
+        bar.addView(b,new LinearLayout.LayoutParams(0,Math.round(48*getResources().getDisplayMetrics().density),1));return b;
     }
     protected final void releaseViews(){
         if(view!=null){view.close();view=null;}
@@ -354,10 +377,19 @@ public class DocumentWorkspaceActivity extends Activity {
             }
         }
         if(!technical){
-            Button grant=new Button(this);grant.setAllCaps(false);grant.setText(wasm?"Disable component execution":"Component execution…");
-            grant.setOnClickListener(v->componentPermission(!wasm));layout.addView(grant,new LinearLayout.LayoutParams(-1,-2));
+            Button more=new Button(this,null,android.R.attr.borderlessButtonStyle);
+            more.setText("⋮");more.setContentDescription("Document options");more.setMinWidth(0);more.setMinimumWidth(0);
+            more.setPadding(0,0,0,0);
+            int size=Math.round(48*getResources().getDisplayMetrics().density);
+            bar.addView(more,new LinearLayout.LayoutParams(size,size));
+            more.setOnClickListener(v->{
+                PopupMenu menu=new PopupMenu(this,more);
+                menu.getMenu().add(wasm?"Disable component execution":"Component execution…").setOnMenuItemClickListener(item->{componentPermission(!wasm);return true;});
+                menu.getMenu().add("Working documents").setOnMenuItemClickListener(item->{releaseViews();showSurface(scroll);workingDocuments();return true;});
+                menu.show();
+            });
         }
-        view=new PackageView(this,file);layout.addView(view,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);
+        view=new PackageView(this,file);layout.addView(view,new LinearLayout.LayoutParams(-1,0,1));showSurface(layout);
     }
     private void componentPermission(boolean enable){
         if(!enable){reopenWithCompute(false);return;}
@@ -394,12 +426,12 @@ public class DocumentWorkspaceActivity extends Activity {
             LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);layout.addView(bar);
             toolbarButton(bar,"Read document",()->{releaseViews();work(()->showReader(false));});
             toolbarButton(bar,"Save As",this::chooseSaveAs);
-            toolbarButton(bar,"Library",()->{releaseViews();setContentView(scroll);home();});
+            toolbarButton(bar,"Library",()->{releaseViews();showSurface(scroll);home();});
             editor=new DocumentEditorView(this,file);
-            layout.addView(editor,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);
+            layout.addView(editor,new LinearLayout.LayoutParams(-1,0,1));showSurface(layout);
         });
     }
-    private void leaveView(){releaseViews();setContentView(scroll);work(this::showManifest);}
+    private void leaveView(){releaseViews();showSurface(scroll);work(this::showManifest);}
     private void showObject(String id) throws Exception{
         JSONObject o=query(method("object").put("id",id)),m=inspect().getJSONObject("manifest");
         String address=m.getString("id")+"/"+id,structured=o.toString(2);JSONArray entries=m.getJSONArray("entrypoints");
@@ -426,7 +458,7 @@ public class DocumentWorkspaceActivity extends Activity {
         });
     }
     @Override public void onBackPressed(){
-        if(view!=null||editor!=null){releaseViews();setContentView(scroll);home();}
+        if(view!=null||editor!=null){releaseViews();showSurface(scroll);home();}
         else super.onBackPressed();
     }
     private void closeFile(){
