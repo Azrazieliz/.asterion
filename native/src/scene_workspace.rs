@@ -48,7 +48,13 @@ fn validate_node(n:&Value,ids:&mut BTreeSet<String>,count:&mut usize,depth:usize
         n.get("minHeight").is_some_and(|v|!v.as_u64().is_some_and(|a|(42..=1000).contains(&a))){
         return Err("E_RANGE: workspace geometry".into());
     }
-    match string(n,"type")?{
+    let kind=string(n,"type")?;
+    // The validator, renderer and action resolver must traverse exactly the
+    // same authored tree. A leaf must never smuggle in unvalidated controls.
+    if !matches!(kind,"row"|"column")&&n.get("children").is_some(){
+        return Err("E_TYPE: workspace leaf cannot contain children".into());
+    }
+    match kind{
         "row"|"column"=>{
             for child in n["children"].as_array().filter(|a|(1..=12).contains(&a.len())).ok_or("E_LIMIT: workspace children")?{
                 validate_node(child,ids,count,depth+1)?;
@@ -104,7 +110,10 @@ pub(crate) fn current(s:&Session)->Result<Option<Value>>{
 fn sections(v:&Value)->Result<&Vec<Value>>{v["sections"].as_array().ok_or_else(||"E_TYPE: sections".into())}
 fn active<'a>(s:&Session,v:&'a Value)->Result<&'a Value>{sections(v)?.get(s.workspace_section).ok_or_else(||"E_SCOPE: section".into())}
 fn nodes<'a>(n:&'a Value,all:&mut Vec<&'a Value>){
-    all.push(n);if let Some(children)=n["children"].as_array(){for c in children{nodes(c,all);}}
+    all.push(n);
+    if matches!(n["type"].as_str(),Some("row"|"column")){
+        if let Some(children)=n["children"].as_array(){for c in children{nodes(c,all);}}
+    }
 }
 fn node<'a>(s:&Session,v:&'a Value,id:&str)->Result<&'a Value>{
     let mut all=vec![];nodes(&active(s,v)?["layout"],&mut all);

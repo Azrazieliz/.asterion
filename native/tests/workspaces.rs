@@ -195,3 +195,40 @@ fn presentation_is_optional_and_unknown_workspace_profiles_remain_inspectable(){
     assert_eq!(ask(h,json!({"method":"viewState"}))["reading"],false);
     host::close(h);
 }
+
+#[test]
+fn workspace_leaf_children_cannot_bypass_validation(){
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("Malformed.asterion");
+    let h=host::open(path.to_str().unwrap(),&json!({"create":{"id":"Malformed"},"edit":true})).unwrap();
+    let start=ask(h,json!({"method":"inspect"}));
+    // A profile-1 text leaf is not a layout container. Previously traversal
+    // and drawing accepted this child without checking its schema or identity.
+    let definition=json!({"kind":"workspace","version":1,"title":"Malformed workspace",
+        "sections":[{"id":"work","title":"Work","layout":{
+            "id":"text","type":"text","title":"Read only","text":"Not a container.",
+            "children":[{"id":"hidden","type":"binding","title":"Hidden rate",
+                "source":"Malformed/rate","editable":true,"range":{"min":1,"max":20}}]
+        }}]});
+    let state=ask(h,json!({"method":"author","expected":rev(&start),"home":"workspace","objects":[
+        obj("rate","core:data",json!(3),true),
+        obj("workspace","core:representation",definition.clone(),true)
+    ]}));
+    // Neutral storage still preserves the authored bytes; unsupported or
+    // malformed presentation cannot make the otherwise valid package opaque.
+    assert_eq!(ask(h,json!({"method":"object","id":"workspace"}))["value"],definition);
+    let req=ask(h,json!({"method":"requirements","id":"workspace"}));
+    assert_eq!(req["inspectable"],true);
+    assert!(req["requirements"].as_array().unwrap().iter().any(|r|
+        r["code"]=="E_MATERIALIZATION"&&r["diagnostic"].as_str().is_some_and(|s|s.contains("leaf cannot contain children"))));
+    assert!(host::request(h,&json!({"method":"workspaceDescribe"})).is_err());
+    assert!(host::request(h,&json!({"method":"workspaceAdjust","expected":rev(&state),"node":"hidden","direction":1})).is_err());
+    assert!(host::request(h,&json!({"method":"workspaceCommand","expected":rev(&state),"text":"increase Hidden rate by 2"})).is_err());
+    assert_eq!(ask(h,json!({"method":"object","id":"rate"}))["value"],3);
+    assert_eq!(rev(&ask(h,json!({"method":"inspect"}))),rev(&state));
+    assert_eq!(host::frame(h,390,844).unwrap().len(),390*844*4);
+    let tree=ask(h,json!({"method":"accessibilityTree"}));
+    assert!(!tree["nodes"].as_array().unwrap().iter().any(|n|
+        n["actionable"]==true&&n["label"].as_str().is_some_and(|s|s.contains("Hidden rate"))));
+    host::close(h);
+}
