@@ -79,12 +79,28 @@ fn validate_node(n:&Value,ids:&mut BTreeSet<String>,count:&mut usize,depth:usize
         "tool"=>{label(n,"title")?;addr(n,"source")?;arguments(n)?;if let Some(out)=n.get("output"){binding(out)?;}}
         "viewport"=>{
             label(n,"title")?;
-            if !matches!(n["projection"].as_str(),Some("mesh"|"series"|"text"|"records")){return Err("E_CAPABILITY: workspace projection".into());}
-            if n["live"]==true{addr(n,"source")?;arguments(n)?;}
+            if !matches!(n["projection"].as_str(),Some("mesh"|"gltf"|"series"|"text"|"records")){return Err("E_CAPABILITY: workspace projection".into());}
+            if n["projection"]=="gltf"{
+                addr(n,"source")?;
+                if n["live"]==true||n.get("from").is_some()||n.get("path").is_some(){return Err("E_TYPE: glTF viewport needs an asset descriptor source".into());}
+            }
+            else if n["live"]==true{addr(n,"source")?;arguments(n)?;}
             else if n.get("source").is_some(){binding(n)?;}
             else if !n["from"].as_str().is_some_and(ident){return Err("E_TYPE: workspace result source".into());}
         }
-        "relations"|"editor"|"revision"|"image"|"media"=>{label(n,"title")?;addr(n,"source")?;}
+        "relations"|"editor"|"revision"|"image"|"media"=>{
+            label(n,"title")?;addr(n,"source")?;
+            if kind=="image"{
+                if let Some(ratio)=n.get("aspectRatio"){
+                    if !ratio.as_array().is_some_and(|a|a.len()==2&&a.iter().all(|v|v.as_u64().is_some_and(|x|(1..=65536).contains(&x)))){
+                        return Err("E_RANGE: image aspect ratio".into());
+                    }
+                }
+                if n.get("maxHeight").is_some_and(|v|!v.as_u64().is_some_and(|h|(84..=1000).contains(&h)&&h>=n["minHeight"].as_u64().unwrap_or(84))){
+                    return Err("E_RANGE: image maximum height".into());
+                }
+            }
+        }
         "timeline"=>{
             label(n,"title")?;let end=n["duration"].as_u64().filter(|v|(1..=1_000_000).contains(v)).ok_or("E_LIMIT: timeline")?;
             for stage in n["stages"].as_array().filter(|a|(1..=MAX_STAGES).contains(&a.len())).ok_or("E_LIMIT: timeline stages")?{
@@ -391,7 +407,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         }
         "workspaceOrbit"=>{
             let n=node(s,&v,string(q,"node")?)?;
-            if n["type"]!="viewport"||n["projection"]!="mesh"{return Err("E_SCOPE: orbit".into());}
+            if n["type"]!="viewport"||!matches!(n["projection"].as_str(),Some("mesh"|"gltf")){return Err("E_SCOPE: orbit".into());}
             let direction=q["direction"].as_i64().filter(|d|*d==1||*d== -1).ok_or("E_TYPE: orbit direction")?;
             s.yaw=(s.yaw+direction as f32*0.25).rem_euclid(std::f32::consts::TAU);
             Ok(json!({"rotated":true}))
@@ -535,6 +551,14 @@ fn preferred(n:&Value,w:f32)->f32{
             children.iter().map(|n|preferred(n,span*weight(n)/total)).fold(0.,f32::max)
         }else{children.iter().map(|n|preferred(n,w)).sum::<f32>()+GAP*(children.len()-1)as f32}
     }else{
+        if n["type"]=="image"{
+            if let Some(ratio)=n["aspectRatio"].as_array().filter(|a|a.len()==2){
+                let width=ratio[0].as_u64().unwrap_or(1).max(1)as f32;let height=ratio[1].as_u64().unwrap_or(1).max(1)as f32;
+                let minimum=n["minHeight"].as_u64().unwrap_or(84).max(84)as f32;
+                let maximum=n["maxHeight"].as_u64().unwrap_or(900).max(minimum as u64)as f32;
+                return ((w-24.).max(1.)*height/width+51.).clamp(minimum,maximum);
+            }
+        }
         let natural=match n["type"].as_str(){
             Some("viewport")=>if w<500.{280}else{400},Some("binding")=>88,Some("tool"|"editor")=>92,Some("timeline")=>186,Some("relations")=>320,Some("revision")=>220,Some("image")=>260,Some("media")=>360,
             Some("text") if n["editable"]==true=>144,_=>112};
@@ -583,6 +607,19 @@ fn words(f:&mut Frame,x:f32,y:f32,w:f32,h:f32,t:&str,color:Rgb){
     }
 }
 fn projection(s:&Session,f:&mut Frame,n:&Value,r:[f32;4],c:&AtomicBool)->Result<()>{
+    if n["projection"]=="gltf"{
+        let [x,y,w,h]=r;if w<24.||h<24.{return Ok(());}
+        let inner=[x,y,w,(h-70.).max(1.)];
+        crate::scene_asset::draw(s,f,addr(n,"source")?,inner,c)?;
+        for(i,d)in [-1,1].into_iter().enumerate(){let mut a=action(s,n,"workspaceOrbit");a["direction"]=json!(d);
+            let bw=((w-24.)/2.).min(108.).max(12.);
+            button(f,[x+8.+i as f32*(bw+8.),y+h-35.,bw,30.],if d<0{"Rotate left"}else{"Rotate right"},a,false);}
+        let selected=s.workspace_results.get("asset-selection").filter(|v|v["address"]==n["source"]);
+        let caption=selected.and_then(|v|v["selection"]["semanticBindings"].as_array()).and_then(|b|b.first()).and_then(|b|b["label"].as_str())
+            .or_else(||selected.and_then(|v|v["selection"]["name"].as_str())).unwrap_or("Select a surface to inspect its authored meaning.");
+        fitted(f,[x+8.,y+h-65.,w-16.,25.],caption,13.,10.,QUIET,false);
+        return Ok(());
+    }
     let data=if n["live"]==true{
         if !s.workspace_live.contains(string(n,"id")?){
             button(f,[r[0]+8.,r[1]+8.,(r[2]-16.).min(220.),36.],"Activate live view",action(s,n,"workspaceActivate"),false);

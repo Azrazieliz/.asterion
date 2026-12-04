@@ -69,6 +69,15 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
         let tick=(fraction as f64*hit.action["duration"].as_u64()? as f64).round()as u64;
         return Some(json!({"method":"workspaceSeek","node":hit.action["node"],"expected":hit.action["expected"],"tick":tick}));
     }
+    if hit.action["method"]=="scenePick"{
+        // Pixel selection uses the same depth-tested viewport, not a document
+        // coordinate approximation or a rectangle around an entire mesh.
+        if (start[0]-end[0]).abs()+(start[1]-end[1]).abs()>=5.{return None;}
+        let mut action=hit.action.clone();
+        action["x"]=json!((end[0]-hit.rect[0]).floor().clamp(0.,hit.rect[2]-1.)as u32);
+        action["y"]=json!((end[1]-hit.rect[1]).floor().clamp(0.,hit.rect[3]-1.)as u32);
+        return Some(action);
+    }
     if (start[0] - end[0]).abs() + (start[1] - end[1]).abs() >= 5. {
         if hit.action.get("inverse").is_none(){
             if let Some(pan)=hits.iter().find(|h|h.action["method"]=="workspacePan"&&start[0]>=h.rect[0]&&start[0]<h.rect[0]+h.rect[2]&&start[1]>=h.rect[1]&&start[1]<h.rect[1]+h.rect[3]){

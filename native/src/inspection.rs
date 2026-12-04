@@ -179,6 +179,12 @@ impl Session {
                     gaps.push(json!({"code":"E_PERMISSION","capability":"compute.wasm"}))
                 }
             }
+            if o["type"]=="asset:gltf"{
+                if v["version"]!=1{gaps.push(json!({"code":"E_COMPATIBILITY","profile":"asset:gltf","version":v["version"]}));}
+                if !v["binary"].as_str().is_some_and(|s|s.split_once('/').is_some_and(|(p,o)|crate::persistence::ident(p)&&crate::persistence::ident(o))){
+                    gaps.push(json!({"code":"E_DEFINITION","profile":"asset:gltf","field":"binary"}));
+                }
+            }
             let statuses = self.dependencies_status();
             for r in o["refs"].as_array().ok_or("E_SCHEMA")? {
                 let (owner, _) = string(r, "target")?.split_once('/').ok_or("E_SCOPE")?;
@@ -186,10 +192,15 @@ impl Session {
                     gaps.push(json!({"code":"E_DEP","address":r["target"]}))
                 }
             }
-            return Ok(
-                json!({"scope":"direct declarations","inspectable":true,"type":o["type"],"requirements":gaps,
-                    "executionRoute":if o["type"]=="component:wasm"&&v["abi"]=="wasm/buffers-v1" {json!("componentMaterialize")} else {Value::Null}}),
-            );
+            let mut result=json!({"scope":"direct declarations","inspectable":true,"type":o["type"],"requirements":gaps,
+                "executionRoute":if o["type"]=="component:wasm"&&v["abi"]=="wasm/buffers-v1" {json!("componentMaterialize")} else {Value::Null}});
+            if o["type"]=="asset:gltf"{
+                result["materialization"]=json!({"profile":"native-gltf-static/1","declaredVersion":v["version"],
+                    "inspectionRoute":if v["version"]==1{json!("sceneDescribe")}else{Value::Null},
+                    "state":"not-evaluated","resourceIntegrityVerified":false,"featuresEvaluated":false,
+                    "qualityQualified":false,"ownerAccepted":false});
+            }
+            return Ok(result);
         }
         let index = m["objects"].as_object().ok_or("E_SCHEMA")?;
         let limit = q
