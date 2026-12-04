@@ -347,7 +347,7 @@ impl Session {
             ),
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
-        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
+        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","templateCheck","instantiateTemplate","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
         "platform":["mergePreview","mergeApply","profileExecution","jobPlan","jobExecute","jobCollect","compressValue","decompressValue"],
         "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
         "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan"],
@@ -510,6 +510,7 @@ impl Session {
                 self.switch(&revision)?;
                 Ok(json!({"revision":revision}))
             }
+            "templateCheck" | "instantiateTemplate" => crate::template::request(self,q,cancel),
             "saveAs" => {
                 // A request from the trusted host, not a document operation or component import.
                 let expected = string(q, "expected")?;

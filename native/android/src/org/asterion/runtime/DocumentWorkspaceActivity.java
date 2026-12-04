@@ -180,9 +180,34 @@ public class DocumentWorkspaceActivity extends Activity {
     private void chooseSaveAs(){
         if(workingFile==null)return;
         new AlertDialog.Builder(this).setTitle("Save As")
-            .setItems(new String[]{"Duplicate in working documents","Export to device storage"},(d,which)->{
-                if(which==0)chooseLocalDuplicate();else chooseExport();
+            .setItems(new String[]{"Duplicate in working documents","Export to device storage","New document from template"},(d,which)->{
+                if(which==0)chooseLocalDuplicate();else if(which==1)chooseExport();else chooseTemplate();
             }).setNegativeButton("Cancel",null).show();
+    }
+    private void chooseTemplate(){
+        EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Untitled");name.setContentDescription("New document name");
+        new AlertDialog.Builder(this).setTitle("New document from template").setMessage(
+            "Creates an independent document with its own identity and a new revision history. The source remains unchanged.")
+            .setView(name).setNegativeButton("Cancel",null).setPositiveButton("Create",(d,w)->{
+                String title=name.getText().toString();
+                releaseViews();work(()->instantiateTemplate(title));
+            }).show();
+    }
+    private void instantiateTemplate(String title) throws Exception{
+        query(method("root"));
+        JSONObject state=inspect(),manifest=state.getJSONObject("manifest");
+        String expected=state.getString("revision");
+        String id="Document"+java.util.UUID.randomUUID().toString().replace("-","");
+        File destination=unusedDocument(title,extensionForProfile(manifest.getString("profile")));
+        JSONObject result=query(method("instantiateTemplate").put("expected",expected).put("id",id).put("path",destination.getCanonicalPath()));
+        NativePackage next=null;boolean adopted=false;
+        try{
+            next=new NativePackage(destination,"{\"edit\":true}");
+            JSONObject reopened=new JSONObject(next.request("{\"method\":\"inspect\"}"));
+            if(!result.getString("revision").equals(reopened.getString("revision"))||
+                !id.equals(reopened.getJSONObject("manifest").getString("id")))throw new IOException("Template identity mismatch");
+            closeFile();file=next;workingFile=destination;adopted=true;showReader(false);
+        }finally{if(!adopted){if(next!=null)next.close();destination.delete();}}
     }
     private void chooseLocalDuplicate(){
         final File original=workingFile;
@@ -323,7 +348,10 @@ public class DocumentWorkspaceActivity extends Activity {
             if(workingFile!=null){
                 toolbarButton(bar,"Edit",()->{releaseViews();work(this::showEditor);});
                 toolbarButton(bar,"Save As",this::chooseSaveAs);
-            }else if(sourceUri!=null)toolbarButton(bar,"Edit a copy",this::editCopy);
+            }else if(sourceUri!=null){
+                toolbarButton(bar,"Edit a copy",this::editCopy);
+                toolbarButton(bar,"Use template",this::chooseTemplate);
+            }
         }
         if(!technical){
             Button grant=new Button(this);grant.setAllCaps(false);grant.setText(wasm?"Disable component execution":"Component execution…");

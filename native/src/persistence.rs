@@ -87,6 +87,18 @@ impl Package {
         reason: &str,
         delta: Delta<'_>,
     ) -> Result<String> {
+        Self::create_checked(path,id,profile,reason,delta,|_,_|Ok(()))
+    }
+
+    /// Validate the complete candidate before making its file visible.
+    pub(crate) fn create_checked(
+        path: &Path,
+        id: &str,
+        profile: &str,
+        reason: &str,
+        delta: Delta<'_>,
+        validate: impl FnOnce(&Package, &str) -> Result<()>,
+    ) -> Result<String> {
         if !ident(id) || !["intelligence", "knowledge", "asset", "model"].contains(&profile) {
             return Err("E_SCHEMA: profile or identity".into());
         }
@@ -110,6 +122,7 @@ impl Package {
         {
             let verified = Self::open(tmp.path())?;
             verified.manifest(&rev)?;
+            validate(&verified,&rev)?;
         }
         tmp.persist_noclobber(path)?;
         Ok(rev)

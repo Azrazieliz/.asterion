@@ -233,4 +233,5 @@ mod semantic;
 mod trust;
 mod collaboration;
 mod platform;
+mod template;
 pub mod session;

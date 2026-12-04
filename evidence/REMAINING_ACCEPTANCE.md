@@ -22,3 +22,5 @@ Use native/qa/physical_device.py on the owner-authorized paired machine, with th
 New Document now exposes all four neutral profiles; Save As exposes an exact local duplicate and an external export. Verify creation, opening, persistence and duplication using real Android controls on the shared SDK. New-identity reusable templates and safe in-place provider editing are not established by this increment.
 
 The editorial continuation must be reviewed from new actual desktop and phone frames, not inferred from source changes. Complex mathematical layout, full-length tables and visual quality remain independent acceptance gates.
+
+New independent templates have a supported structural profile in source; qualify exact-commit execution and Android interaction. Arbitrary custom/opaque rebinding, provider-specific atomic write-back and template catalogue management remain open.
