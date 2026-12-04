@@ -554,6 +554,23 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
     if !page.is_empty()||pages.is_empty(){pages.push(page);}
     Ok(pages)
 }
+// Scientific samples have tightly spaced and sometimes coincident projected
+// points. Construct finite filled segments rather than delegating their
+// subpixel stroke expansion to the backend's hairline antialias scanner.
+fn plot_line(f:&mut Frame,points:&[[f32;2]],ink:Rgb){
+    let radius=1.2f32;
+    for segment in points.windows(2){
+        let [a,b]=[segment[0],segment[1]];
+        let (dx,dy)=(b[0]-a[0],b[1]-a[1]);
+        let length=dx.hypot(dy);
+        if !length.is_finite()||length<0.001{continue;}
+        let (nx,ny)=(-dy*radius/length,dx*radius/length);
+        f.path(&[[a[0]+nx,a[1]+ny],[b[0]+nx,b[1]+ny],[b[0]-nx,b[1]-ny],[a[0]-nx,a[1]-ny]],ink,true);
+    }
+    for p in points{
+        f.rect([p[0]-radius,p[1]-radius,radius*2.,radius*2.],ink);
+    }
+}
 fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y:f32,w:f32,t:Theme,c:&AtomicBool)->Result<()> {
     for item in items{
         check(c)?;
@@ -640,7 +657,7 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
                     plot[0]+plot[2]*i as f32/(values.len()-1) as f32,
                     plot[1]+plot[3]*(1.-((*n as f64-min)/(max-min).max(1.)) as f32)
                 ]).collect::<Vec<_>>();
-                f.path(&points,t.accent,false);
+                plot_line(f,&points,t.accent);
                 f.semantic([x,y,w,*h],"chart",&format!("Line series, {} samples, minimum {}, maximum {}",values.len(),min,max),None);
             }
             Item::Columns(columns,_)=>{

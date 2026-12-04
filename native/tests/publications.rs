@@ -98,7 +98,10 @@ fn publications_are_native_and_context_edits_change_intelligence(){
     let compiled=ask(h,json!({"method":"semanticModify","expected":rev(&first),"source":
         "asterion 2; package Dynamics intelligence; export fn displacement(t:int) -> int = t * read(Dynamics/rate);"}));
     let before=render(&science,960,900,0);evidence(&science,&before,"02-scientific-before");
-    evidence(&science,&render(&science,390,844,0),"02-scientific-phone");
+    let phone=render(&science,390,844,0);
+    assert!(phone.diagnostic.is_none());
+    assert!(phone.semantics.iter().any(|n|n.role=="chart"&&n.label.contains("12 samples")));
+    evidence(&science,&phone,"02-scientific-phone");
     assert!(before.semantics.iter().any(|n|n.label.contains("Average rate:")));
     assert!(before.hits.iter().any(|h|h.action["method"]=="contextSelect"));
     assert!(before.hits.iter().any(|h|h.action["method"]=="publicationRun"));
