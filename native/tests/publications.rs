@@ -162,3 +162,33 @@ fn publications_are_native_and_context_edits_change_intelligence(){
     eprintln!("render stage: knowledge phone");
     evidence(&records,&render(&records,390,844,0),"03-knowledge-phone");host::close(h);
 }
+
+#[test]
+fn record_publication_paginates_authoritative_rows_without_preview_truncation(){
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("Register.asterion");
+    let h=new_file(&path,"Register");
+    let rows=(0..60).map(|n|json!({"Number":n,"Reading":n*3})).collect::<Vec<_>>();
+    author(h,vec![obj("data","core:data",json!(rows),false),
+        publication(json!({"kind":"publication","title":"Complete register","blocks":[
+            {"kind":"table","source":"Register/data","columns":["Number","Reading"]}
+        ]}))],"publication",json!([]));
+    host::close(h);
+    let mut found=std::collections::BTreeSet::new();
+    for page in 0..10{
+        let f=render(&path,390,844,page);
+        for n in &f.semantics{
+            if let Some(rest)=n.label.strip_prefix("Number: "){
+                if let Some((id,_))=rest.split_once(", "){found.insert(id.parse::<i32>().unwrap());}
+            }
+        }
+        let next=f.hits.iter().any(|h|h.action["method"]=="publicationPage"&&h.action["page"]==page+1);
+        if !next{break;}
+    }
+    assert_eq!(found,(0..60).collect::<std::collections::BTreeSet<_>>());
+    let single=dir.path().join("Single.asterion");
+    let h=new_file(&single,"Single");
+    author(h,vec![publication(json!({"kind":"publication","title":"One page","blocks":[{"kind":"paragraph","text":"A short note."}]}))],"publication",json!([]));
+    host::close(h);
+    assert!(!render(&single,390,844,0).hits.iter().any(|h|h.action["method"]=="publicationPage"));
+}

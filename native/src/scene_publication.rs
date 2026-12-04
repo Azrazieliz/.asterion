@@ -27,13 +27,14 @@ enum Item {
     Series(Vec<i64>,f32),
     Table(Vec<String>,Vec<Vec<String>>,f32),
     Columns(Vec<Vec<Item>>,f32),
-    Contours(Vec<Vec<[i64;2]>>,String,f32),
+    Contours(Vec<Vec<[i64;2]>>,String,usize,f32),
+    Group(Vec<Item>,f32),
     Mesh(Value,String,f32),
 }
 impl Item {
     fn height(&self)->f32{
         match self {
-            Self::Text(_,_,_,h,_,_)|Self::Prose(_,_,_,h,_,_,_)|Self::Gap(h)|Self::Binding(_,_,_,h)|Self::Stepper(_,_,_,_,h)|Self::Formula(_,_,h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)|Self::Columns(_,h)|Self::Contours(_,_,h)|Self::Mesh(_,_,h)=>*h,
+            Self::Text(_,_,_,h,_,_)|Self::Prose(_,_,_,h,_,_,_)|Self::Gap(h)|Self::Binding(_,_,_,h)|Self::Stepper(_,_,_,_,h)|Self::Formula(_,_,h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)|Self::Columns(_,h)|Self::Contours(_,_,_,h)|Self::Group(_,h)|Self::Mesh(_,_,h)=>*h,
             Self::Rule=>14., Self::Button(_,_)=>42.,
         }
     }
@@ -432,8 +433,10 @@ fn footer(f:&mut Frame,x:f32,w:f32,h:f32,t:Theme,page:Option<(usize,usize)>,s:&S
             let tw=measured(&label,12.);
             f.text(mid-tw/2.,y+21.,12.,&label,t.muted,76.);
         }else{
-            let next=if at+1<total{at+1}else{0};
-            action_button(f,[mid-34.,y,68.,32.],&format!("{}/{} >",at+1,total),json!({"method":"publicationPage","page":next}),t);
+            if at>0{action_button(f,[mid-55.,y,24.,32.],"<",json!({"method":"publicationPage","page":at-1}),t);}
+            if at+1<total{action_button(f,[mid+31.,y,24.,32.],">",json!({"method":"publicationPage","page":at+1}),t);}
+            let label=format!("{}/{}",at+1,total);let tw=measured(&label,12.);
+            f.text(mid-tw/2.,y+21.,12.,&label,t.muted,62.);
         }
     }
     let _=s;
@@ -464,26 +467,38 @@ fn image(s:&Session,env:&Environment,f:&mut Frame,b:&Value,r:[f32;4])->Result<()
     let _=s;
     Ok(())
 }
+fn record_items(items:&mut Vec<Item>,headers:&[String],records:&[Value],capacity:f32,width:f32,size:f32,t:Theme){
+    // Repeat the header on each page-sized table rather than silently dropping
+    // everything beyond a preview. The explicit rendering budget is independent
+    // of the authoritative record collection.
+    let rows=records.len().min(4096);
+    let per=(((capacity-35.)/27.).floor().max(1.) as usize).min(40);
+    if rows==0{items.push(Item::Table(headers.to_vec(),vec![],33.));}
+    for group in records[..rows].chunks(per){
+        let visible=group.iter().map(|row|headers.iter().map(|k|plain(&row[k]).unwrap_or_else(|_|"—".into())).collect()).collect();
+        items.push(Item::Table(headers.to_vec(),visible,(group.len() as f32+1.)*27.+6.));
+    }
+    if rows<records.len(){add_text(items,&format!("Showing {} of {} records; remaining records available through inspection.",rows,records.len()),size-2.,width,t.muted,8.);}
+}
 fn result_items(items:&mut Vec<Item>,b:&Value,result:&Value,width:f32,capacity:f32,size:f32,t:Theme)->Result<()>{
     match b["resultProjection"].as_str(){
         Some("contours")=>{
             let contours:Vec<Vec<[i64;2]>>=serde_json::from_value(result.clone())?;
             if contours.is_empty()||contours.len()>24||contours.iter().any(|p|p.len()<3||p.len()>256||p.iter().flatten().any(|n|n.abs_diff(0)>1_000_000)){return Err("E_LIMIT: contour projection".into());}
             let count=if width>=500.{3}else if width>=285.{2}else{1};
+            let cell=(width-12.*(count-1) as f32)/count as f32;
+            let height=(cell*0.88+20.).min(285.).min(capacity).max(45.);
             for (i,group) in contours.chunks(count).enumerate(){
-                items.push(Item::Contours(group.to_vec(),format!("{} · group {}",b["alt"].as_str().unwrap_or("Generated contours"),i+1),capacity.min(285.).max(60.)));
+                items.push(Item::Contours(group.to_vec(),format!("{} · group {}",b["alt"].as_str().unwrap_or("Generated contours"),i+1),i*count,height));
             }
         }
         Some("mesh")=>{
-            items.push(Item::Mesh(result.clone(),b["alt"].as_str().unwrap_or("Generated mesh").into(),capacity.min(320.).max(60.)));
+            items.push(Item::Mesh(result.clone(),b["alt"].as_str().unwrap_or("Generated mesh").into(),(width*0.68).min(320.).min(capacity).max(60.)));
         }
         Some("records")=>{
             let headers=b["columns"].as_array().filter(|a|(1..=6).contains(&a.len())).ok_or("E_TYPE: result columns")?.iter().map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: column")).collect::<std::result::Result<Vec<_>,_>>()?;
             let records=result.as_array().ok_or("E_TYPE: result records")?;
-            let count=records.len().min(12).min(((capacity-35.)/27.).floor().max(1.) as usize);
-            let rows=records.iter().take(count).map(|row|headers.iter().map(|k|plain(&row[k]).unwrap_or_else(|_|"—".into())).collect()).collect();
-            items.push(Item::Table(headers,rows,(count as f32+1.)*27.+6.));
-            if count<records.len(){add_text(items,&format!("{count} of {} results",records.len()),size-2.,width,t.muted,8.);}
+            record_items(items,&headers,records,capacity,width,size,t);
         }
         _=>{
             let text=plain(result).unwrap_or_else(|_|"Structured result available through the computational layer.".into());
@@ -569,14 +584,7 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                     let rows=data.as_array().ok_or("E_TYPE: records")?;
                     let headers=b["columns"].as_array().filter(|a|(1..=6).contains(&a.len())).ok_or("E_TYPE: table columns")?
                         .iter().map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: column")).collect::<std::result::Result<Vec<_>,_>>()?;
-                    let count=((capacity-35.)/27.).floor().max(1.) as usize;
-                    let count=count.min(8).min(rows.len());
-                    let mut visible=vec![];
-                    for row in rows.iter().take(count){
-                        visible.push(headers.iter().map(|k|plain(&row[k]).unwrap_or_else(|_|"—".into())).collect());
-                    }
-                    items.push(Item::Table(headers,visible,(count as f32+1.)*27.+6.));
-                    if count<rows.len(){add_text(&mut items,&format!("Showing {} of {} records",count,rows.len()),body_size-3.,width,t.muted,6.);}
+                    record_items(&mut items,&headers,rows,capacity,width,body_size,t);
                 }
                 "columns"=>{
                     let parts=b["columns"].as_array().filter(|a|(2..=3).contains(&a.len())).ok_or("E_TYPE: editorial columns")?;
@@ -618,8 +626,18 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                     let label=b["label"].as_str().unwrap_or("Run demonstration");
                     items.push(Item::Button(label.into(),json!({"method":"publicationRun","block":i,"expected":s.revision})));
                     if let Some(result)=s.publication_results.get(&i){
-                        add_text(&mut items,b["resultLabel"].as_str().unwrap_or("Result"),body_size-2.,width,t.muted,2.);
-                        result_items(&mut items,b,result,width,capacity,body_size,t)?;
+                        let mut label=vec![];
+                        add_text(&mut label,b["resultLabel"].as_str().unwrap_or("Result"),body_size-2.,width,t.muted,2.);
+                        let label_height=label.iter().map(Item::height).sum::<f32>();
+                        let mut projection=vec![];
+                        result_items(&mut projection,b,result,width,(capacity-label_height).max(40.),body_size,t)?;
+                        let mut projected=projection.into_iter();
+                        if let Some(first)=projected.next(){
+                            let height=label_height+first.height();
+                            label.push(first);
+                            if height<=capacity{items.push(Item::Group(label,height));}else{items.extend(label);}
+                        }
+                        items.extend(projected);
                     }
                 }
                 _=>return Err("E_CAPABILITY: unsupported publication block".into()),
@@ -774,7 +792,8 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
                 display_mesh(f,mesh,[x,y,w,*h],s.yaw)?;
                 f.semantic([x,y,w,*h],"image",alt,None);
             }
-            Item::Contours(contours,alt,h)=>{
+            Item::Group(group,_)=>draw_items(s,env,f,group,x,y,w,t,c)?,
+            Item::Contours(contours,alt,offset,h)=>{
                 let gap=12.;let n=contours.len();let cw=(w-gap*(n-1) as f32)/n as f32;
                 let max=contours.iter().flatten().flatten().map(|v|v.abs_diff(0)).max().unwrap_or(1).max(1) as f32;
                 for (i,contour) in contours.iter().enumerate(){
@@ -783,7 +802,7 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
                     f.rect([ox+1.,y+1.,cw-2.,*h-18.],t.surround);
                     let mut points=contour.iter().map(|p|[ox+cw/2.+p[0] as f32*zoom,y+(*h-16.)/2.-p[1] as f32*zoom]).collect::<Vec<_>>();
                     f.path(&points,t.accent,true);points.push(points[0]);f.path(&points,t.ink,false);
-                    f.text(ox+5.,y+*h-2.,11.,&format!("{:02}",i+1),t.muted,cw-10.);
+                    f.text(ox+5.,y+*h-2.,11.,&format!("{:02}",offset+i+1),t.muted,cw-10.);
                 }
                 f.semantic([x,y,w,*h],"image",alt,None);
             }
