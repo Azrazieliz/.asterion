@@ -41,3 +41,42 @@ fn edit_publication_without_object_navigation_and_undo_redo(){
     assert!(host::request(h,&json!({"method":"contextSelect","part":"/value/title","expected":final_pin})).is_err());
     host::close(h);
 }
+
+#[test]
+fn reading_revision_changes_a_computational_rule_only_after_review(){
+    let dir=tempfile::tempdir().unwrap();let path=dir.path().join("Study.asterion");
+    let h=host::open(path.to_str().unwrap(),&json!({"edit":true,"create":{"id":"Study"}})).unwrap();
+    let start=ask(h,json!({"method":"inspect"}));
+    let state=ask(h,json!({"method":"author","expected":rev(&start),"home":"publication","objects":[
+        {"id":"authority","type":"core:data","refs":[],"authority":"fixed","value":42},
+        {"id":"refine","type":"core:revision","refs":[],"authority":"fixed","value":{"version":1,"title":"Use quadratic model","description":"Replace the linear rule with its quadratic alternative; keep the evidence unchanged.","plan":{
+            "source":"asterion 2; package Study intelligence; export fn estimate(x:int) -> int = x * x;",
+            "replace":["estimate"],"preserve":["authority"],
+            "preconditions":[{"entry":"Study/estimate","inputs":{"x":3},"equals":6}],
+            "postconditions":[{"entry":"Study/estimate","inputs":{"x":3},"equals":9}]}}},
+        {"id":"publication","type":"core:representation","refs":[],"authority":"editable","value":{"kind":"publication","title":"Model comparison","blocks":[
+            {"kind":"revision","source":"Study/refine"}]}}
+    ]}));
+    let compiled=ask(h,json!({"method":"semanticModify","expected":rev(&state),"source":"asterion 2; package Study intelligence; export fn estimate(x:int) -> int = x * 2;"}));
+    host::frame(h,800,900).unwrap();
+    let tree=ask(h,json!({"method":"accessibilityTree"}));
+    let index=tree["nodes"].as_array().unwrap().iter().position(|n|n["label"]=="Use quadratic model"&&n["actionable"]==true).expect("revision action");
+    let preview=ask(h,json!({"method":"accessibilityAction","frame":tree["frame"],"index":index}));
+    assert_eq!(preview["modification"]["committed"],false);
+    assert_eq!(ask(h,json!({"method":"run","entry":"Study/estimate","inputs":{"x":3}}))["result"],6);
+    assert!(host::request(h,&json!({"method":"revisionApply","block":0,"expected":rev(&compiled),"preview":"wrong"})).is_err());
+    ask(h,json!({"method":"revisionCancel","expected":rev(&compiled)}));
+    assert!(host::request(h,&json!({"method":"revisionApply","block":0,"expected":rev(&compiled),"preview":preview["modification"]["preview"]})).is_err());
+    let preview=ask(h,json!({"method":"contextCommand","expected":rev(&compiled),"text":"apply Use quadratic model"}));
+    assert_eq!(preview["modification"]["committed"],false);
+    host::frame(h,390,844).unwrap();
+    let tree=ask(h,json!({"method":"accessibilityTree"}));
+    let index=tree["nodes"].as_array().unwrap().iter().position(|n|n["label"]=="Apply reviewed revision"&&n["actionable"]==true).expect("review confirmation");
+    let applied=ask(h,json!({"method":"accessibilityAction","frame":tree["frame"],"index":index}));
+    assert_eq!(applied["modification"]["committed"],true);
+    assert_eq!(ask(h,json!({"method":"run","entry":"Study/estimate","inputs":{"x":3}}))["result"],9);
+    assert_eq!(ask(h,json!({"method":"object","id":"authority"}))["value"],42);
+    ask(h,json!({"method":"readerUndo","expected":rev(&applied["modification"])}));
+    assert_eq!(ask(h,json!({"method":"run","entry":"Study/estimate","inputs":{"x":3}}))["result"],6);
+    host::close(h);
+}

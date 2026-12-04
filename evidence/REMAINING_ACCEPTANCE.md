@@ -30,3 +30,5 @@ Direct prose and reading-context history are implemented in source. General sema
 Qualify transactional local publication, including conflict handling and cancellation. Android generic in-place SAF provider synchronization remains a gate; require an actual atomic provider contract rather than a preflight check followed by a destructive stream overwrite.
 
 Native Windows/Linux/Android SDK qualification passed at ee030473 (run 47332733268), including lifecycle and contextual history regression tests. Visual review of actual six desktop/phone fixtures found remaining narrow layout defects; a subsequent layout correction must be verified with new renders. The Astra integration at ae703497 is qualifying independently (run 47333078094). Full visual authoring, general natural-language transformation and provider atomic synchronization are not established.
+
+Qualify declared computational revision actions on Windows/Linux and real Android interaction; general natural-language interpretation and automatic rebasing of source-bearing revision descriptors remain open.

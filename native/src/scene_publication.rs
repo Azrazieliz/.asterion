@@ -217,6 +217,93 @@ fn editor_request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     if result["committed"]==true{s.select(&selected)?;s.publication_page=page;}
     Ok(result)
 }
+
+ // A declared revision is a description of a computational change, not a
+ // component or host command. The semantic compiler and CAS remain authoritative.
+fn revision_action(s:&Session,b:&Value)->Result<(Value,Value)>{
+    if b["kind"]!="revision"{return Err("E_TYPE: revision block".into());}
+    let (owner,id)=string(b,"source")?.split_once('/').ok_or("E_SCOPE")?;
+    if s.manifest["id"]!=owner||!ident(id){return Err("E_SCOPE: local revision action".into());}
+    let o=s.package.object(&s.revision,id)?;
+    let v=&o["value"];
+    if o["type"]!="core:revision"||o["authority"]!="fixed"||v["version"]!=1{
+        return Err("E_AUTHORITY: fixed revision declaration required".into());
+    }
+    let label=string(v,"title")?;
+    let description=string(v,"description")?;
+    if label.trim().is_empty()||label.len()>100||description.len()>500{return Err("E_LIMIT: revision description".into());}
+    let mut plan=v["plan"].clone();
+    let m=plan.as_object_mut().ok_or("E_TYPE: revision plan")?;
+    if m.keys().any(|k|!matches!(k.as_str(),"changes"|"source"|"replace"|"preserve"|"preconditions"|"postconditions")){
+        return Err("E_CAPABILITY: revision action plan fields".into());
+    }
+    if !m.get("postconditions").and_then(Value::as_array).is_some_and(|a|!a.is_empty()){
+        return Err("E_CONSTRAINT: revision action requires evaluation cases".into());
+    }
+    if m.contains_key("source")&&!m.get("preconditions").and_then(Value::as_array).is_some_and(|a|!a.is_empty()){
+        return Err("E_CONSTRAINT: rule revision requires baseline evaluation".into());
+    }
+    let preserved=m.entry("preserve").or_insert_with(||json!([])).as_array_mut().ok_or("E_TYPE: preserve")?;
+    if !preserved.contains(&json!(id)){preserved.push(json!(id));}
+    Ok((json!({"title":label,"description":description,"source":b["source"]}),plan))
+}
+fn revision_request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    s.require_root_write()?;
+    if !s.reading||s.branch!="main"||q["expected"]!=s.revision{return Err("E_CONFLICT: stale revision action".into());}
+    if q["method"]=="revisionCancel"{
+        if s.context["kind"]!="revision"{return Err("E_SCOPE: no revision preview".into());}
+        s.context=Value::Null;
+        return Ok(json!({"cancelled":true,"revision":s.revision}));
+    }
+    let index=usize::try_from(q["block"].as_u64().ok_or("E_TYPE: revision block")?)?;
+    let (descriptor,mut plan)=revision_action(s,&block(s,index)?)?;
+    let apply=q["method"]=="revisionApply";
+    if apply{
+        if s.context["kind"]!="revision"||s.context["revision"]!=s.revision||s.context["selected"]!=s.selected||
+            s.context["block"]!=index||s.context["preview"]!=q["preview"]||!q["preview"].is_string(){
+            return Err("E_CONFLICT: current reviewed preview required".into());
+        }
+        plan["preview"]=q["preview"].clone();
+    }
+    plan["method"]=json!(if apply{"semanticModify"}else{"semanticPreview"});
+    plan["expected"]=json!(s.revision);
+    let selected=s.selected.clone();let page=s.publication_page;
+    let result=crate::semantic::modify(s,&plan,c)?;
+    if apply{
+        s.select(&selected)?;s.publication_page=page;s.context=Value::Null;
+    }else{
+        s.context=json!({"kind":"revision","selected":selected,"block":index,"revision":s.revision,
+            "preview":result["preview"],"changed":result["changes"].as_array().map_or(0,Vec::len),
+            "affected":result["impact"]["recompute"].as_array().map_or(0,Vec::len),
+            "evaluations":result["evaluations"].as_array().map_or(0,Vec::len)});
+    }
+    Ok(json!({"revisionAction":descriptor,"modification":result}))
+}
+fn find_revision(s:&mut Session,label:&str,c:&AtomicBool)->Result<Value>{
+    let mut matches=vec![];
+    let objects=s.manifest["objects"].as_object().ok_or("E_SCHEMA")?;
+    if objects.len()>4096{return Err("E_LIMIT: revision search".into());}
+    for id in objects.keys(){
+        check(c)?;
+        let o=s.package.object(&s.revision,id)?;
+        if o["type"]!="core:representation"||o["value"]["kind"]!="publication"{continue;}
+        if let Some(blocks)=o["value"]["blocks"].as_array(){
+            for (i,b) in blocks.iter().take(256).enumerate(){
+                if let Ok((d,_))=revision_action(s,b){
+                    if d["title"].as_str().is_some_and(|v|v.eq_ignore_ascii_case(label.trim())){
+                        matches.push((id.to_owned(),i));
+                    }
+                }
+            }
+        }
+    }
+    if matches.len()!=1{return Err("E_AMBIGUOUS: revision label absent or not unique".into());}
+    let (id,i)=matches.pop().ok_or("E_DEFINITION")?;
+    s.select(&id)?;
+    s.contents_open=false;
+    revision_request(s,&json!({"method":"revisionPreview","block":i,"expected":s.revision}),c)
+}
+
 fn replace_prose(s:&mut Session,q:&Value,c:&AtomicBool,rest:&str)->Result<Value>{
     // Quoted literal operands make the boundary unambiguous, even if the
     // requested words themselves contain "with".
@@ -270,6 +357,7 @@ fn command(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     let text=string(q,"text")?.trim();
     if text.len()>1024{return Err("E_LIMIT: modification request".into());}
     if let Some(rest)=text.strip_prefix("replace "){return replace_prose(s,q,c,rest);}
+    if let Some(label)=text.strip_prefix("apply "){return find_revision(s,label,c);}
     let (verb,rest)=text.split_once(' ').ok_or("E_SEMANTIC: use set, increase or decrease")?;
     let separator=match verb{"set"=>"to ","increase"|"decrease"=>"by ",_=>return Err("E_SEMANTIC: unsupported command grammar".into())};
     let (label,value)=if let Some(value)=rest.strip_prefix(separator){("",value)}
@@ -327,11 +415,12 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     match string(q,"method")?{
         "editorPrompt"|"editorPreview"|"editorApply"|"editorAdjust"=>editor_request(s,q,c),
         "contextCommand"=>command(s,q,c),
+        "revisionPreview"|"revisionApply"|"revisionCancel"=>revision_request(s,q,c),
         "readerUndo"|"readerRedo"=>reader_history(s,q,c),
         "commandPrompt"=>{
             s.require_root_write()?;
             if !s.reading || q["expected"]!=s.revision{return Err("E_CONFLICT: stale reading state".into());}
-            Ok(json!({"commandPrompt":{"revision":s.revision,"hint":r#"Set a labelled value, increase or decrease it, or replace "old text" with "new text" throughout editable publication prose."#}}))
+            Ok(json!({"commandPrompt":{"revision":s.revision,"hint":r#"Set a labelled value, increase or decrease it, or replace "old text" with "new text" throughout editable publication prose. Use apply NAME to review a declared computational revision."#}}))
         }
         "presentation"=>{
             s.reading=match string(q,"mode")?{"read"=>true,"inspect"=>false,_=>return Err("E_TYPE: presentation mode".into())};
@@ -361,7 +450,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
             Ok(json!({"context":{"label":context["label"],"value":context["value"],"revision":context["revision"],"prose":context["prose"]}}))
         }
         "contextPreview"|"contextModify"=>{
-            if s.context.is_null() || q["expected"]!=s.revision || s.context["revision"]!=s.revision{
+            if s.context.is_null() || s.context["kind"]=="revision" || q["expected"]!=s.revision || s.context["revision"]!=s.revision{
                 return Err("E_CONFLICT: no current contextual selection".into());
             }
             let value=q.get("value").ok_or("E_TYPE: value")?;
@@ -621,6 +710,19 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                             }
                         }
                     }else{add_text(&mut items,"Parameter declaration unavailable.",body_size-2.,width,t.muted,10.);}
+                }
+                "revision"=>{
+                    let (d,_)=revision_action(s,b)?;
+                    add_text(&mut items,string(&d,"description")?,body_size,width,t.ink,6.);
+                    if s.require_root_write().is_ok()&&s.branch=="main"{
+                        if s.context["kind"]=="revision"&&s.context["selected"]==s.selected&&s.context["block"]==i&&s.context["revision"]==s.revision{
+                            add_text(&mut items,&format!("Review: {} changes; {} dependent objects; {} checks passed.",s.context["changed"],s.context["affected"],s.context["evaluations"]),body_size-2.,width,t.muted,8.);
+                            items.push(Item::Button("Apply reviewed revision".into(),json!({"method":"revisionApply","block":i,"expected":s.revision,"preview":s.context["preview"]})));
+                            items.push(Item::Button("Cancel revision".into(),json!({"method":"revisionCancel","expected":s.revision})));
+                        }else{
+                            items.push(Item::Button(string(&d,"title")?.to_owned(),json!({"method":"revisionPreview","block":i,"expected":s.revision})));
+                        }
+                    }
                 }
                 "tool"=>{
                     let label=b["label"].as_str().unwrap_or("Run demonstration");
