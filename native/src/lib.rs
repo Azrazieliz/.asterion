@@ -231,4 +231,6 @@ pub mod playback;
 pub mod scene;
 mod semantic;
 mod trust;
+mod collaboration;
+mod platform;
 pub mod session;

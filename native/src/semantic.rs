@@ -222,6 +222,9 @@ fn dependency_updates(s:&Session,q:&Value,before:&BTreeMap<String,Value>,after:&
     Ok((reports,seeds))
 }
 pub(crate) fn modify(s: &mut Session, q: &Value, cancel: &AtomicBool) -> Result<Value> {
+    modify_with_provenance(s,q,cancel,None)
+}
+pub(crate) fn modify_with_provenance(s: &mut Session, q: &Value, cancel: &AtomicBool, merge:Option<Value>) -> Result<Value> {
     s.require_root_write()?;
     cancelled(cancel)?;
     let expected=string(q,"expected")?;
@@ -289,7 +292,13 @@ pub(crate) fn modify(s: &mut Session, q: &Value, cancel: &AtomicBool) -> Result<
     let original=s.env()?;
     for spec in pre { cancelled(cancel)?;check(&original,spec,cancel)?; }
     drop(original);
-    let plan=json!({"expected":expected,"changes":changes,"entrypoints":entries,
+    let metadata=if let Some(provenance)=merge {
+        let mut metadata=s.manifest["metadata"].clone();
+        if metadata.get("collaboration").is_some_and(|v|!v.is_object()){return Err("E_TYPE: collaboration metadata".into());}
+        metadata["collaboration"]["lastMerge"]=provenance;
+        Some(metadata)
+    }else{None};
+    let plan=json!({"expected":expected,"changes":changes,"entrypoints":entries,"metadata":metadata,
         "dependencies":dependencies,"referenceUpdates":reference_updates,"preconditions":pre,"postconditions":post,"preserve":q["preserve"]});
     let digest=hash(canonical(&plan)?.as_bytes());
     if q.get("preview").is_some_and(|p|p.as_str()!=Some(&digest)) {
@@ -302,7 +311,7 @@ pub(crate) fn modify(s: &mut Session, q: &Value, cancel: &AtomicBool) -> Result<
     s.package.duplicate(&path,expected)?;
     let candidate=Package::open(&path)?;
     let reason=format!("semantic:{digest}");
-    let delta=|| Delta{objects:&objects,entrypoints:Some(entries.clone()),dependencies:Some(dependencies.clone()),..Default::default()};
+    let delta=|| Delta{objects:&objects,entrypoints:Some(entries.clone()),dependencies:Some(dependencies.clone()),metadata:metadata.clone(),..Default::default()};
     let revision=candidate.commit("main",expected,&reason,delta())?;
     cancelled(cancel)?;
     let env=Environment::at(&candidate,&s.dependencies,&revision)?;
