@@ -59,6 +59,84 @@ impl Package {
         Ok(expected.to_owned())
     }
 
+    /// Publish an independently edited copy to a host-authorized native file.
+    /// This is a SQLite transaction, never a truncating file copy. Only a
+    /// descendant of the exact destination head may be published.
+    pub fn publish_from(&self,source:&Package,base:&str,revision:&str,
+        cancel:&std::sync::atomic::AtomicBool)->Result<String>{
+        use std::{collections::BTreeSet,sync::atomic::Ordering};
+        let check=||->Result<()>{
+            if cancel.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}
+        };
+        check()?;
+        if self.1.is_some()||source.1.is_some(){return Err("E_COMPATIBILITY: migrate before publication".into());}
+        if source.head("main")?!=revision{return Err("E_CONFLICT: source revision changed".into());}
+        let before=self.manifest(base)?;
+        let incoming=source.manifest(revision)?;
+        let same_identity=|m:&Value|m["id"]==before["id"]&&m["profile"]==before["profile"];
+        if !same_identity(&incoming)||source.manifest(base)?!=before{return Err("E_CONFLICT: publication identity or base".into());}
+        // Prove ancestry independently of any declared reason or provenance.
+        let mut at=revision.to_owned();let mut lineage=BTreeSet::new();
+        while at!=base{
+            check()?;
+            if !lineage.insert(at.clone())||lineage.len()>100000{return Err("E_LIMIT: publication ancestry".into());}
+            let m=source.manifest(&at)?;
+            if !same_identity(&m){return Err("E_CONFLICT: publication lineage identity".into());}
+            at=m["parent"].as_str().ok_or("E_CONFLICT: not a descendant")?.to_owned();
+        }
+        // A copied document must not introduce changes to protected base
+        // definitions or alter the authority/type/schema of existing objects.
+        for (id,hash) in before["objects"].as_object().ok_or("E_SCHEMA")?{
+            check()?;
+            if incoming["objects"].get(id)==Some(hash){continue;}
+            let old=self.object(base,id)?;
+            if old["authority"]!="editable"{return Err(format!("E_AUTHORITY: protected publication object {id}").into());}
+            let next=source.object(revision,id)?;
+            for field in ["id","type","authority","schema"]{
+                if old.get(field)!=next.get(field){return Err(format!("E_AUTHORITY: changed {field} for {id}").into());}
+            }
+        }
+        let mut db=self.writer()?;
+        let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::guard(&tx,"main",Some(base))?;
+        let mut pending=vec![revision.to_owned()];let mut visited=BTreeSet::new();
+        while let Some(pin)=pending.pop(){
+            check()?;
+            if pin==base||!visited.insert(pin.clone()){continue;}
+            if visited.len()>100000{return Err("E_LIMIT: publication graph".into());}
+            let m=source.manifest(&pin)?;
+            for id in m["objects"].as_object().ok_or("E_SCHEMA")?.keys(){
+                check()?;
+                let object=source.object(&pin,id)?;
+                Self::block_into(&tx,canonical(&object)?.as_bytes())?;
+            }
+            for resource in m["resources"].as_object().ok_or("E_SCHEMA")?.values(){
+                let size=resource["size"].as_u64().ok_or("E_INDEX")?;
+                for (i,key) in resource["chunks"].as_array().ok_or("E_INDEX")?.iter().enumerate(){
+                    check()?;
+                    let raw=source.block(key.as_str().ok_or("E_INDEX")?,crate::CHUNK)?;
+                    if raw.len() as u64!=(size-i as u64*crate::CHUNK as u64).min(crate::CHUNK as u64){return Err("E_INTEGRITY: resource extent".into());}
+                    Self::block_into(&tx,&raw)?;
+                }
+            }
+            if let Some(parent)=m["parent"].as_str(){
+                let previous=source.manifest(parent)?;
+                if previous["id"]!=m["id"]||previous["profile"]!=m["profile"]{return Err("E_INTEGRITY: parent identity".into());}
+                pending.push(parent.to_owned());
+            }
+            for (id,key) in m["embedded"].as_object().ok_or("E_SCHEMA")?{
+                let child=key.as_str().ok_or("E_INDEX")?;
+                if source.manifest(child)?["id"]!=*id{return Err("E_INTEGRITY: embedded identity".into());}
+                pending.push(child.to_owned());
+            }
+            tx.execute("INSERT OR IGNORE INTO snapshots VALUES(?,?)",params![pin,canonical(&m)?.into_bytes()])?;
+        }
+        check()?;
+        if source.head("main")?!=revision{return Err("E_CONFLICT: source revision changed during publication".into());}
+        tx.execute("UPDATE heads SET hash=? WHERE name='main'",[revision])?;
+        tx.commit()?;
+        Ok(revision.to_owned())
+    }
     pub fn create_compiled(
         path: &Path,
         id: &str,

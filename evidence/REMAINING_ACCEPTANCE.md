@@ -26,3 +26,5 @@ The editorial continuation must be reviewed from new actual desktop and phone fr
 New independent templates have a supported structural profile in source; qualify exact-commit execution and Android interaction. Arbitrary custom/opaque rebinding, provider-specific atomic write-back and template catalogue management remain open.
 
 Direct prose and reading-context history are implemented in source. General semantic interpretation and richer computational-change authoring still require qualification and extension. The compact Android reader chrome requires a new actual emulator visual check.
+
+Qualify transactional local publication, including conflict handling and cancellation. Android generic in-place SAF provider synchronization remains a gate; require an actual atomic provider contract rather than a preflight check followed by a destructive stream overwrite.

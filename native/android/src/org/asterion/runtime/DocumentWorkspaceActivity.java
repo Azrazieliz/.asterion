@@ -177,6 +177,15 @@ public class DocumentWorkspaceActivity extends Activity {
         out.flush();
     }
     /** Save As never changes the original. Local copies retain immutable package history. */
+    private static byte[] digest(InputStream in) throws Exception{
+        java.security.MessageDigest hash=java.security.MessageDigest.getInstance("SHA-256");
+        byte[] buffer=new byte[65536];int n;
+        while((n=in.read(buffer))!=-1){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            hash.update(buffer,0,n);
+        }
+        return hash.digest();
+    }
     private void chooseSaveAs(){
         if(workingFile==null)return;
         new AlertDialog.Builder(this).setTitle("Save As")
@@ -267,7 +276,19 @@ public class DocumentWorkspaceActivity extends Activity {
                     if(out==null)throw new IOException("Destination unavailable");
                     transfer(in,out);
                 }
-                showReader(false);render(()->Toast.makeText(this,"Saved a portable copy",Toast.LENGTH_SHORT).show());
+                // A provider can truncate or transform a stream despite
+                // accepting the write. Reopen, compare the exact bytes and
+                // verify the native revision before reporting success.
+                try(InputStream expected=new FileInputStream(tmp);InputStream actual=getContentResolver().openInputStream(uri)){
+                    if(actual==null||!java.util.Arrays.equals(digest(expected),digest(actual)))
+                        throw new IOException("Provider copy verification failed; local document is unchanged.");
+                }
+                try(DocumentPackage exported=DocumentPackage.open(this,uri)){
+                    JSONObject reopened=new JSONObject(exported.runtime().request("{\"method\":\"inspect\"}"));
+                    if(!state.getString("revision").equals(reopened.getString("revision")))
+                        throw new IOException("Provider revision verification failed; local document is unchanged.");
+                }
+                showReader(false);render(()->Toast.makeText(this,"Saved a verified portable copy",Toast.LENGTH_SHORT).show());
             }finally{tmp.delete();}
         });
     }

@@ -350,7 +350,7 @@ impl Session {
             ),
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
-        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","templateCheck","instantiateTemplate","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
+        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","templateCheck","instantiateTemplate","publishLocal","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
         "platform":["mergePreview","mergeApply","profileExecution","jobPlan","jobExecute","jobCollect","compressValue","decompressValue"],
         "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
         "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan"],
@@ -514,6 +514,16 @@ impl Session {
                 Ok(json!({"revision":revision}))
             }
             "templateCheck" | "instantiateTemplate" => crate::template::request(self,q,cancel),
+            "publishLocal" => {
+                self.require_root_write()?;
+                let expected=string(q,"expected")?;
+                if self.branch!="main"||expected!=self.revision{return Err("E_CONFLICT: current main root required".into());}
+                // The path is authorized exclusively by the native host, not
+                // by package content or an external provider's raw URI.
+                let destination=Package::open(string(q,"path")?)?;
+                let revision=destination.publish_from(&self.package,string(q,"base")?,expected,cancel)?;
+                Ok(json!({"revision":revision,"base":q["base"],"published":true}))
+            }
             "saveAs" => {
                 // A request from the trusted host, not a document operation or component import.
                 let expected = string(q, "expected")?;
