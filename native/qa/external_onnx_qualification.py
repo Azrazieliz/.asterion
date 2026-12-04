@@ -5,6 +5,7 @@ vision model. The real model qualification has its own separately pinned receipt
 """
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -95,7 +96,14 @@ with tempfile.TemporaryDirectory() as d:
         bounded.run({'shape':{'interface':'interop/extent-v1','dtype':'i64le','shape':[1],
                               'values':np.array([100000],dtype=np.int64)}})
     except RuntimeError as error:
-        assert 'shape verification failed' in str(error),str(error)
+        message=str(error)
+        # ORT 1.32 describes the same concrete-buffer rejection differently
+        # from 1.23. Require the exact hostile extents and failing operator;
+        # an unrelated execution failure must not satisfy this regression.
+        assert 'ConstantOfShape' in message and 'OrtValue' in message,message
+        old_diagnostic=r'shape verification failed\.\s*Current shape:\s*\{1\}\s*Requested shape:\s*\{100000\}'
+        current_diagnostic=r"output OrtValue provided for output 'result'.*?has shape \{1\} but the computed output shape for this run is \{100000\}"
+        assert re.search(old_diagnostic,message) or re.search(current_diagnostic,message),message
     else:raise AssertionError('data-dependent output escaped its concrete host buffer')
     good,bounded_receipt=bounded.run({'shape':{'interface':'interop/extent-v1','dtype':'i64le','shape':[1],
                                              'values':np.array([1],dtype=np.int64)}})
