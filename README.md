@@ -93,3 +93,7 @@ The production native host now opens documents in reading mode by default. The n
 ### Tailored computational workspaces
 
 A document can author a native workspace instead of a publication. The shared renderer lays out its declared sections and responsive component tree; operations bind to the same executable knowledge and transactional state exposed by the SDK. No host rebuild or web renderer is needed for a new workspace declaration. See [native workspace profile](spec/NATIVE.md) and the [remaining acceptance ledger](evidence/REMAINING_ACCEPTANCE.md) for demonstrated scope.
+
+### Neutrality of the base file (binding owner clarification, 2026-12-04)
+
+An empty package contains only the universal storage envelope, identity and initial revision. Its indexes and metadata are empty: no mandated object graph, page, workspace, database, model, operator, knowledge tree, or standard document template. The extension/profile expresses a principal distribution purpose, not a required content structure. A document can combine any supported content kinds or none. Its authored contents determine the structure and optional presentation entry point; no new file requires rebuilding the runtime. Neither workspace nor publication has universal precedence. An explicit authored home controls opening; if none is designated, a sole representation is selected, or multiple authored representations are offered without ranking their kinds. Optional templates and reusable libraries must be deliberately instantiated/imported, not silently installed into each file.

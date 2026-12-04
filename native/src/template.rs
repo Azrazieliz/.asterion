@@ -72,7 +72,15 @@ fn transform(o:&mut Value,old:&str,new:&str)->Result<()>{
     for r in o["refs"].as_array_mut().ok_or("E_TYPE: template relationships")?{field(r,"target",old,new)?;}
     let v=&mut o["value"];
     match ty.as_str(){
-        "core:data"|"core:gap"|"media:image"=>{},
+        "core:data"|"core:gap"|"media:image"|"model:tensor"=>{},
+        "model:graph"=>{
+            for target in v["parameters"].as_object_mut().ok_or("E_MODEL: graph parameters")?.values_mut(){address(target,old,new)?;}
+        }
+        "core:pipeline"=>{
+            for stage in v["stages"].as_array_mut().ok_or("E_MODEL: pipeline stages")?{
+                field(stage,"entry",old,new)?;field(stage,"graph",old,new)?;
+            }
+        }
         "schema:type"=>{
             if let Some(parents)=v.get_mut("parents"){for p in parents.as_array_mut().ok_or("E_TYPE: parents")?{address(p,old,new)?;}}
         }

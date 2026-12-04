@@ -36,7 +36,7 @@ fn quant(d:&str,v:&Value)->Result<Option<(f64,i32)>>{
 }
 struct Tensor<'a>{
     package:&'a Package,revision:String,address:String,resource:String,
-    dims:Vec<u64>,dtype:String,offset:u64,bytes:u64,n:u64,digest:String,quant:Option<(f64,i32)>
+    dims:Vec<u64>,dtype:String,offset:u64,bytes:u64,n:u64,digest:String,quant:Option<(f64,i32)>,quantization:Option<Value>
 }
 impl<'a> Tensor<'a>{
     fn open(env:&Environment<'a>,caller:&str,address:&str)->Result<Self>{
@@ -55,12 +55,13 @@ impl<'a> Tensor<'a>{
         if !crate::schema::digest(&v["sha256"]){return Err("E_MODEL: tensor content digest".into());}
         if bits>=8&&offset%(bits/8)!=0{return Err("E_MODEL: unaligned tensor offset".into());}
         Ok(Self{package,revision:revision.to_owned(),address:address.to_owned(),resource,dims,dtype,offset,bytes,n,
-            digest:string(v,"sha256")?.to_owned(),quant:quant(string(v,"dtype")?,v)?})
+            digest:string(v,"sha256")?.to_owned(),quant:quant(string(v,"dtype")?,v)?,quantization:v.get("quantization").cloned()})
     }
     fn describe(&self)->Value{
         json!({"address":self.address,"revision":self.revision,"resource":self.resource,"shape":self.dims,
             "dtype":self.dtype,"elements":self.n,"offset":self.offset,"byteLength":self.bytes,"sha256":self.digest,
-            "storage":"verified immutable resource ranges","device":"cpu","wholeTensorDigestVerified":false})
+            "storage":"verified immutable resource ranges","device":"cpu","layout":"row-major","quantization":self.quantization,
+            "wholeTensorDigestVerified":false})
     }
     fn span(&self,start:u64,end:u64)->Result<Vec<u8>>{
         if start>end||end>self.bytes||end-start>4<<20{return Err("E_RANGE: tensor bytes".into());}
@@ -247,6 +248,7 @@ fn model_state(env:&Environment,address:&str,c:&AtomicBool)->Result<Value>{
     if o["type"]!="model:state"||v["version"]!=1{return Err("E_MODEL: training state".into());}
     let owner=address.split_once('/').ok_or("E_SCOPE")?.0;
     let graph=Graph::open(env,owner,string(v,"graph")?,c)?;
+    if v["graphHash"]!=graph.digest{return Err("E_MODEL: checkpoint graph hash mismatch".into());}
     numeric(v,"step")?;numeric(v,"seed")?;
     if !crate::schema::digest(&v["dataset"])||!crate::schema::digest(&v["experiment"]){return Err("E_MODEL: reproducibility pins".into());}
     let mut groups=BTreeSet::new();let mut seen=BTreeSet::new();
@@ -275,6 +277,7 @@ fn model_state(env:&Environment,address:&str,c:&AtomicBool)->Result<Value>{
 }
 fn stage_value(binding:&Value,inputs:&Value,results:&BTreeMap<String,Value>)->Result<(Value,bool)>{
     if let Some(k)=binding["input"].as_str(){
+        if binding.get("stage").is_some()||binding.get("output").is_some(){return Err("E_MODEL: ambiguous pipeline edge".into());}
         return Ok((inputs.get(k).ok_or("E_SCOPE: pipeline input")?.clone(),false));
     }
     let k=string(binding,"stage")?;
@@ -314,9 +317,10 @@ fn hybrid(s:&Session,q:&Value,c:&AtomicBool)->Result<Value>{
     if o["type"]!="core:pipeline"||v["version"]!=1{return Err("E_MODEL: hybrid pipeline".into());}
     let supplied=q["inputs"].as_object().ok_or("E_MODEL: pipeline inputs")?;
     let declared=v["inputs"].as_array().filter(|a|a.len()<=64).ok_or("E_MODEL: pipeline input names")?;
-    if declared.len()!=supplied.len()||declared.iter().any(|k|k.as_str().is_none_or(|k|!supplied.contains_key(k))){return Err("E_MODEL: pipeline input contract".into());}
+    let input_names=declared.iter().map(|k|k.as_str().filter(|k|ident(k)).ok_or("E_MODEL: pipeline input name")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+    if input_names.len()!=declared.len()||declared.len()!=supplied.len()||input_names.iter().any(|k|!supplied.contains_key(*k)){return Err("E_MODEL: pipeline input contract".into());}
     let stages=v["stages"].as_array().filter(|a|(1..=24).contains(&a.len())).ok_or("E_LIMIT: pipeline stages")?;
-    let mut results=BTreeMap::new();let mut receipts=Vec::new();
+    let mut results=BTreeMap::new();let mut receipts=Vec::new();let mut budget=8usize<<20;
     for stage in stages{
         check(c)?;let id=name(stage,"id")?;
         if results.contains_key(&id){return Err("E_MODEL: duplicate pipeline stage".into());}
@@ -340,6 +344,7 @@ fn hybrid(s:&Session,q:&Value,c:&AtomicBool)->Result<Value>{
         };
         // Bounded inline execution; source packages never change.
         if serde_json::to_vec(&result)?.len()>2<<20{return Err("E_LIMIT: pipeline output".into());}
+        budget=budget.checked_sub(serde_json::to_vec(&receipt)?.len()).ok_or("E_LIMIT: pipeline receipt budget")?;
         receipts.push(json!({"stage":id,"receipt":receipt}));results.insert(id,result);
     }
     let output=results.get(string(v,"output")?).ok_or("E_SCOPE: pipeline output")?;

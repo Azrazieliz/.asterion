@@ -149,16 +149,17 @@ impl Session {
             return Ok(());
         }
         let mut first=None;
-        let mut publication=None;
-        let mut workspace=None;
         for id in self.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys().take(4096){
             let o=self.package.object(&self.revision,id)?;
             if o["type"]!="core:representation" {continue;}
-            if first.is_none(){first=Some(id.clone());}
-            if o["value"]["kind"]=="workspace"{workspace=Some(id.clone());break;}
-            if o["value"]["kind"]=="publication"&&publication.is_none(){publication=Some(id.clone());}
+            if first.is_some(){
+                // No declared home and multiple authored representations: let
+                // the reader select a section. Do not rank kinds implicitly.
+                self.selected.clear();self.contents_open=true;return Ok(());
+            }
+            first=Some(id.clone());
         }
-        if let Some(id)=workspace.or(publication).or(first){self.select(&id)?;}
+        if let Some(id)=first{self.select(&id)?;}
         Ok(())
     }
     pub fn presentation_title(&self) -> String {

@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 //! Same native runtime, different authored interfaces; no host-side hardcoded screen.
 use asterion_store::{host,scene,session::Session,Package};
 use serde_json::{json,Value};
@@ -143,4 +144,30 @@ fn different_native_workspace_uses_live_timeline_and_independent_executable_libr
         std::fs::copy(&path,d.join("MotionLab.asterion")).unwrap();
     }
     assert_eq!(Package::open(&library).unwrap().head("main").unwrap(),pin);
+}
+
+#[test]
+fn blank_containers_have_no_authored_structure_and_content_selects_presentation(){
+    let dir=tempfile::tempdir().unwrap();
+    for (ext,profile) in [("asterion","intelligence"),("astk","knowledge"),("asta","asset"),("astmodel","model")]{
+        let path=dir.path().join(format!("neutral.{ext}"));
+        let h=host::open(path.to_str().unwrap(),&json!({"create":{"id":"Neutral","profile":profile},"edit":true})).unwrap();
+        let package=Package::open(&path).unwrap();let pin=package.head("main").unwrap();
+        let initial=package.manifest(&pin).unwrap();
+        for field in ["objects","resources","dependencies","embedded","metadata"]{assert_eq!(initial[field],json!({}),"{ext}: {field}");}
+        assert_eq!(initial["entrypoints"],json!([]));
+        assert_eq!(ask(h,json!({"method":"viewState"}))["selected"],"");
+        let authored=ask(h,json!({"method":"author","expected":pin,"home":"notebook","objects":[
+            obj("notebook","core:representation",json!({"kind":"publication","title":"Notebook","blocks":[{"kind":"paragraph","text":"One optional representation."}]}),true),
+            obj("workspace","core:representation",json!({"kind":"workspace","version":1,"title":"Workspace","sections":[{"id":"work","title":"Work","layout":{"id":"note","type":"text","title":"Independent layout","text":"Same neutral format."}}]}),true)
+        ]}));
+        assert_eq!(ask(h,json!({"method":"viewState"}))["selected"],"notebook");
+        let next=ask(h,json!({"method":"author","expected":rev(&authored),"home":"workspace"}));
+        assert_ne!(rev(&next),rev(&authored));
+        assert_eq!(ask(h,json!({"method":"viewState"}))["selected"],"workspace");
+        host::close(h);
+        let reopened=host::open(path.to_str().unwrap(),&json!({})).unwrap();
+        assert_eq!(ask(reopened,json!({"method":"viewState"}))["selected"],"workspace");
+        host::close(reopened);
+    }
 }
