@@ -38,3 +38,8 @@ External source contracts reviewed include the unified Astra branch's December o
 
 
 The [native differential evidence](NATIVE-DIFFERENTIAL.json) compares complete geometry across two Wasm interpreters, four compiler outputs, five migrated snapshots, 32 rig frames and eight adapter/base outputs. Native tests exercise streaming checkpoint rollback on a failing input, explicit vertex inverse mapping, graph navigation, a software audio-device clock and public C/JNI entrypoints. The Linux native window test captures the actual X11 surface. Earlier recorded artefacts remain tied to their specific builds.
+
+
+## Neutral document lifecycle continuation
+
+Implementation added: host and CLI creation of content-neutral v2 packages, native Studio startup for new documents, additive object transactions and incremental source compilation, and non-overwriting Save As preserving history. The integration test in `native/tests/neutral_documents.rs` exercises creation, blank rendering, authoring, source execution, stale-write rejection, edit/reopen, copying and all four profiles through the shared native host. This is a new test target; it is not a recorded successful execution until the corresponding CI run completes. It does not qualify complete visual authoring, redo, templates, all domain-specific acceptance cases, Android SAF write-back or the physical device.

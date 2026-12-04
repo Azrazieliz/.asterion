@@ -13,6 +13,17 @@ public final class NativePackage implements Closeable {
     public NativePackage(File file, String hostOptionsJson) throws IOException {
         this(file.getCanonicalPath(),hostOptionsJson);
     }
+    /** Creates a blank v2 package at a host-authorized, nonexistent local path. */
+    public static NativePackage create(File file, String id) throws IOException {
+        return create(file,id,"intelligence");
+    }
+    public static NativePackage create(File file, String id, String profile) throws IOException {
+        if (id==null || !id.matches("[A-Za-z][A-Za-z0-9._-]{0,127}") ||
+            profile==null || !profile.matches("intelligence|knowledge|asset|model"))
+            throw new IOException("E_SCHEMA: profile or identity");
+        return new NativePackage(file,"{\"edit\":true,\"create\":{\"id\":\""+id+
+            "\",\"profile\":\""+profile+"\"}}");
+    }
     private NativePackage(String path,String options) throws IOException {
         handle=new AtomicLong(open0(path,options));
     }

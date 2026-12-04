@@ -24,6 +24,41 @@ pub struct Delta<'a> {
     pub entrypoints: Option<Value>,
 }
 impl Package {
+    /// Create a neutral empty document using the ordinary v2 container.
+    pub fn create_blank(path: &Path, id: &str, profile: &str) -> Result<String> {
+        Self::create(path, id, profile, "new-document", Delta::default())
+    }
+
+    /// Copy the complete committed v2 database (including all branch heads and history).
+    /// The caller chooses a new destination; existing destinations are never overwritten.
+    pub fn duplicate(&self, destination: &Path, expected: &str) -> Result<String> {
+        if self.1.is_some() {
+            return Err("E_COMPATIBILITY: migrate historical package before Save As".into());
+        }
+        let source = self.0.path().ok_or("E_IO")?;
+        let tmp = tempfile::NamedTempFile::new_in(
+            destination.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )?;
+        let connection = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.execute_batch("PRAGMA trusted_schema=OFF;")?;
+        connection.execute(
+            "VACUUM INTO ?1",
+            [tmp.path().to_str().ok_or("E_IO: destination encoding")?],
+        )?;
+        drop(connection);
+        {
+            let copy = Self::open(tmp.path())?;
+            if copy.head("main")? != expected {
+                return Err("E_CONFLICT: main head changed before Save As".into());
+            }
+            copy.manifest(expected)?;
+        }
+        tmp.persist_noclobber(destination)?;
+        Ok(expected.to_owned())
+    }
+
     pub fn create_compiled(
         path: &Path,
         id: &str,

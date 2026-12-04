@@ -43,6 +43,18 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
         .map(|v| serde_json::from_value::<Vec<PathBuf>>(v.clone()))
         .transpose()?
         .unwrap_or_default();
+    if let Some(create) = options.get("create") {
+        if !create.is_object() || options["edit"] != true {
+            return Err("E_PERMISSION: explicit edit grant required for creation".into());
+        }
+        let id = create["id"].as_str().ok_or("E_TYPE: package identity")?;
+        let profile = create
+            .get("profile")
+            .map(|p| p.as_str().ok_or("E_TYPE: profile"))
+            .transpose()?
+            .unwrap_or("intelligence");
+        crate::Package::create_blank(Path::new(path), id, profile)?;
+    }
     let s = Session::open(
         Path::new(path),
         &dependencies,

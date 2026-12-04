@@ -2,7 +2,23 @@ use asterion_store::{canonical, Package};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() < 2 {
-        return Err("usage: inspect FILE | object FILE ID | range FILE ID START END".into());
+        return Err("usage: new FILE ID [PROFILE] | duplicate FILE DESTINATION | inspect FILE | object FILE ID | range FILE ID START END".into());
+    }
+    if a[0] == "new" && (3..=4).contains(&a.len()) {
+        println!(
+            "{}",
+            Package::create_blank(
+                std::path::Path::new(&a[1]),
+                &a[2],
+                a.get(3).map_or("intelligence", String::as_str)
+            )?
+        );
+        return Ok(());
+    }
+    if a[0] == "duplicate" && a.len() == 3 {
+        let p = Package::open(&a[1])?;
+        println!("{}", p.duplicate(std::path::Path::new(&a[2]), &p.head("main")?)?);
+        return Ok(());
     }
     if a[0] == "migrate" && a.len() >= 3 {
         let files = a[2..]

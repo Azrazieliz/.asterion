@@ -298,7 +298,54 @@ fn source_bounds(src: &str) -> Result<()> {
     }
     Ok(())
 }
+struct CompiledUnit {
+    id: String,
+    profile: String,
+    objects: Vec<Value>,
+    entries: Vec<String>,
+    dependencies: Value,
+}
+
 pub fn compile(src: &str, output: &Path, imports: &[Package]) -> Result<String> {
+    let unit = compile_unit(src, imports, None)?;
+    Package::create_compiled(
+        output,
+        &unit.id,
+        &unit.profile,
+        &unit.objects,
+        &unit.entries,
+        unit.dependencies,
+    )
+}
+
+/// Compile an additive source unit against an immutable existing snapshot.
+/// Existing object definitions and dependency pins cannot be silently replaced.
+pub fn compile_add(
+    src: &str,
+    package: &Package,
+    branch: &str,
+    expected: &str,
+    imports: &[Package],
+) -> Result<String> {
+    let unit = compile_unit(src, imports, Some((package, expected)))?;
+    package.commit(
+        branch,
+        expected,
+        "native-source-add",
+        crate::persistence::Delta {
+            objects: &unit.objects,
+            dependencies: Some(unit.dependencies),
+            entrypoints: Some(json!(unit.entries)),
+            ..Default::default()
+        },
+    )
+}
+
+fn compile_unit(
+    src: &str,
+    imports: &[Package],
+    existing: Option<(&Package, &str)>,
+) -> Result<CompiledUnit> {
     if src.len() > 4 << 20 {
         return Err("E_LIMIT: source".into());
     }
@@ -311,6 +358,12 @@ pub fn compile(src: &str, output: &Path, imports: &[Package]) -> Result<String> 
     let mut it = file.into_inner();
     let id = it.next().ok_or("E_SYNTAX")?.as_str();
     let profile = it.next().ok_or("E_SYNTAX")?.as_str();
+    let existing_manifest = existing.map(|(p, pin)| p.manifest(pin)).transpose()?;
+    if let Some(m) = &existing_manifest {
+        if m["version"] != 2 || m["id"] != id || m["profile"] != profile {
+            return Err("E_SCOPE: source identity or profile differs from document".into());
+        }
+    }
     let mut objects = Map::new();
     let mut deps = Map::new();
     let mut entries = vec![];
@@ -394,15 +447,42 @@ pub fn compile(src: &str, output: &Path, imports: &[Package]) -> Result<String> 
             json!({"id":key,"type":ty,"refs":[],"value":value}),
         )?;
     }
+    if let Some(m) = &existing_manifest {
+        for k in objects.keys() {
+            if m["objects"].get(k).is_some() {
+                return Err(format!("E_COLLISION: existing definition {k}").into());
+            }
+        }
+        for (k, pin) in m["dependencies"].as_object().ok_or("E_SCHEMA")? {
+            if let Some(new_pin) = deps.get(k) {
+                if new_pin != pin {
+                    return Err(format!("E_CONFLICT: dependency pin {k}").into());
+                }
+            } else {
+                deps.insert(k.clone(), pin.clone());
+            }
+        }
+    }
     let resolve = |target: &str| -> Result<Value> {
         let (pkg, k) = target.split_once('/').ok_or("E_SCOPE")?;
         if pkg == id {
-            return objects.get(k).cloned().ok_or_else(|| "E_DEFINITION".into());
+            if let Some(o) = objects.get(k) {
+                return Ok(o.clone());
+            }
+            if let Some((p, pin)) = existing {
+                return p.object(pin, k);
+            }
+            return Err("E_DEFINITION".into());
         }
         let pin = deps
             .get(pkg)
             .and_then(Value::as_str)
             .ok_or("E_SCOPE: undeclared package")?;
+        if let (Some((p, _)), Some(m)) = (existing, &existing_manifest) {
+            if m["embedded"][pkg].as_str() == Some(pin) && p.manifest(pin)?["id"] == pkg {
+                return p.object(pin, k);
+            }
+        }
         for p in imports {
             if p.manifest(pin).is_ok_and(|m| m["id"] == pkg) {
                 return p.object(pin, k);
@@ -451,14 +531,18 @@ pub fn compile(src: &str, output: &Path, imports: &[Package]) -> Result<String> 
             .ok_or("E_TYPE")?
             .push(edge);
     }
+    if let Some(m) = &existing_manifest {
+        for entry in m["entrypoints"].as_array().ok_or("E_SCHEMA")? {
+            entries.push(entry.as_str().ok_or("E_SCHEMA")?.to_owned());
+        }
+    }
     entries.sort();
     canonical(&Value::Object(objects.clone()))?;
-    Package::create_compiled(
-        output,
-        id,
-        profile,
-        &objects.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
-        &entries,
-        Value::Object(deps),
-    )
+    Ok(CompiledUnit {
+        id: id.to_owned(),
+        profile: profile.to_owned(),
+        objects: objects.into_iter().map(|(_, v)| v).collect(),
+        entries,
+        dependencies: Value::Object(deps),
+    })
 }

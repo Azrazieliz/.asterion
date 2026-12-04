@@ -122,6 +122,34 @@ impl Session {
         self.manifest = self.package.manifest(&rev)?;
         Ok(json!({"revision":rev}))
     }
+    /// Accept a batch of new non-operator objects under the existing edit grant.
+    /// Source operators enter via compileAdd, not unvalidated IR injection.
+    fn author(&mut self, q: &Value) -> Result<Value> {
+        self.require_root_write()?;
+        let expected = string(q, "expected")?;
+        if expected != self.revision {
+            return Err("E_CONFLICT: stale authoring revision".into());
+        }
+        let objects = q["objects"].as_array().ok_or("E_TYPE: object list")?;
+        if objects.is_empty() || objects.len() > 4096 {
+            return Err("E_LIMIT: authoring batch".into());
+        }
+        for object in objects {
+            crate::schema::object(object)?;
+            let id = string(object, "id")?;
+            if self.manifest["objects"].get(id).is_some() {
+                return Err("E_COLLISION: use an authorized edit for existing objects".into());
+            }
+            if object["type"] == "core:operator" {
+                return Err("E_AUTHORITY: use compileAdd for source operators".into());
+            }
+        }
+        let rev = self.package.revise(&self.branch, expected, objects, "native-author")?;
+        self.root = rev.clone();
+        self.switch(&rev)?;
+        Ok(json!({"revision":rev}))
+    }
+
     pub fn request(&mut self, q: &Value, cancel: &AtomicBool) -> Result<Value> {
         let method = string(q, "method")?;
         match method {
@@ -136,7 +164,7 @@ impl Session {
             ),
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
-        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"dependencies":self.dependencies_status(),
+        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","branch","rollback"],"dependencies":self.dependencies_status(),
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["page","table","layers","curve","mesh","rig","lattice","clip","media","board"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
@@ -261,6 +289,36 @@ impl Session {
                 self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
             }
             "edit" => self.edit(q),
+            "author" => self.author(q),
+            "compileAdd" => {
+                self.require_root_write()?;
+                let expected = string(q, "expected")?;
+                if expected != self.revision {
+                    return Err("E_CONFLICT: stale compilation revision".into());
+                }
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err("E_CANCELLED".into());
+                }
+                let revision = crate::compiler::compile_add(
+                    string(q, "source")?,
+                    &self.package,
+                    &self.branch,
+                    expected,
+                    &self.dependencies,
+                )?;
+                self.root = revision.clone();
+                self.switch(&revision)?;
+                Ok(json!({"revision":revision}))
+            }
+            "saveAs" => {
+                // A request from the trusted host, not a document operation or component import.
+                let expected = string(q, "expected")?;
+                if self.branch != "main" || self.revision != self.root || expected != self.revision {
+                    return Err("E_CONFLICT: current main root required for Save As".into());
+                }
+                let revision = self.package.duplicate(Path::new(string(q, "path")?), expected)?;
+                Ok(json!({"revision":revision}))
+            }
             "branch" => {
                 self.require_root_write()?;
                 let name = string(q, "name")?;

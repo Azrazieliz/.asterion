@@ -10,18 +10,33 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = PathBuf::from(
         args.next()
-            .ok_or("Usage: asterion-studio FILE [--dep FILE] [--edit] [--wasm]")?,
+            .ok_or("Usage: asterion-studio FILE [--new ID] [--dep FILE] [--edit] [--wasm]")?,
     );
     let mut deps = vec![];
     let mut edit = false;
     let mut wasm = false;
+    let mut new_id = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--edit") => edit = true,
+            Some("--new") => {
+                if new_id.is_some() {
+                    return Err("duplicate --new option".into());
+                }
+                new_id = Some(args.next().ok_or("missing package ID")?);
+                edit = true;
+            }
             Some("--wasm") => wasm = true,
             Some("--dep") => deps.push(args.next().ok_or("missing dependency file")?.into()),
             _ => return Err("unknown host option".into()),
         }
+    }
+    if let Some(id) = new_id {
+        asterion_store::Package::create_blank(
+            &path,
+            id.to_str().ok_or("E_TYPE: package identity encoding")?,
+            "intelligence",
+        )?;
     }
     let mut session = Session::open(&path, &deps, edit, wasm)?;
     let cancel = AtomicBool::new(false);

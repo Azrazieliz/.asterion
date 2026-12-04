@@ -69,3 +69,15 @@ Studio interaction tests use Playwright Chromium. Optional ONNX tests run the co
 - [Original architecture and owner authority](spec/ARCHITECTURE.md)
 
 The [Array](samples/packages/Array.astk) fixture has an articulated, skinned hydrophone carrier. The [Cells](samples/packages/Cells.asterion) fixture computes and displays the time history of a periodic cellular automaton.
+
+## Create and author an ordinary native document
+
+Use the already installed runtime, not a new build or an application per document:
+
+```sh
+asterion-store new Notes.asterion Notes
+asterion-studio Notes.asterion --edit
+asterion-store duplicate Notes.asterion NotesCopy.asterion
+```
+
+A neutral file begins with no content. The native C/JNI host can create it directly using the `create` open option, then send revision-checked `author`, `compileAdd`, and `edit` requests. See [the document lifecycle contract](spec/NATIVE.md#neutral-document-lifecycle-additive-authoring). No browser or compiler installation is required by the end user. Additive source compilation and object transactions use the distributed runtime; this is not yet a full visual authoring environment.
