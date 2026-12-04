@@ -15,6 +15,14 @@ val manifest = JSONObject(file.request("""{"method":"inspect"}"""))
 
 The desktop C header is in `native/include/asterion.h`. Check `ast_abi_version()`. Every returned AstBuffer is owned by the caller and must be released once with its original data pointer and length. Status zero indicates success. A failure contains a UTF-8 diagnostic. Successful frames contain opaque row-major RGBA8 pixels. The caller must pass valid memory for each declared input span. Close a handle to release its session. Cancellation is safe from another thread. Requests on the same handle serialize. Code inside a package cannot open handles or grant permissions. Host-selected dependencies, an optional edit grant and the optional compute.wasm grant enter only at open.
 
+### Native distribution and platform baseline
+
+Linux release artifacts are built on the explicitly selected Ubuntu 24.04 runner instead of the moving `ubuntu-latest` alias. CI reads each executable/library's actual GLIBC version requirements and rejects a release requiring more than GLIBC 2.39. The accompanying `runtime-platform.json` records those measured requirements, source revision, binary hashes and linked shared-library names. The build operating system alone does not establish a lower ABI requirement. A reader host must satisfy the recorded ABI and its applicable display/audio dependencies. Source builds may target other compatible native systems.
+
+Historical `ubuntu-latest` builds used a newer GLIBC than some reader hosts. Rewriting an executable's GLIBC requirements is not platform qualification. The corrected local Linux qualification uses freshly compiled, unmodified native executables. Windows CI compilation, Android AAR compilation, emulator execution, physical-device execution and owner acceptance remain separate evidence gates.
+
+Native CI reports package installation, window motion, interactive authoring, C/JNI integration and release construction in separate steps. Failure artifacts retain the current native screenshots, phase diagnostics and logs. A step title is not evidence that the first command in a compound step caused its failure.
+
 ## Machine and representation contracts
 
 Calls take a JSON object with a method and named fields. Receipts carry execution configuration and revision pins. The native CLI accepts newline-delimited requests via `asterion-store rpc FILE [--edit] [--wasm] [DEPENDENCY...]`. Its output wraps each result in `ok` or `error`. C and JNI expose the underlying result directly.

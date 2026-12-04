@@ -10,7 +10,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # Build Linux distributions against the supported 24.04 userspace.
+        # ubuntu-latest can advance its GLIBC requirement beyond reader hosts.
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -18,24 +20,44 @@ jobs:
         env:
           ASTERION_PRESENTATION_EVIDENCE: ${{ github.workspace }}/build/presentation
       - run: cargo build --locked --manifest-path native/Cargo.toml --features desktop
-      - if: runner.os == 'Linux'
+      - name: Install Linux window qualification dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y xvfb xdotool imagemagick
-          xvfb-run -a bash native/qa/window.sh build/native-window
-          xvfb-run -a bash native/qa/prompt-window.sh build/native-window
+      - name: Qualify native window motion
+        if: runner.os == 'Linux'
+        run: xvfb-run -a bash native/qa/window.sh build/native-window
+      - name: Qualify native authoring and file actions
+        if: runner.os == 'Linux'
+        run: xvfb-run -a bash native/qa/prompt-window.sh build/native-window
+      - name: Qualify C and Java host integration
+        if: runner.os == 'Linux'
+        run: |
           cc -I native/include native/qa/header.c -L native/target/debug -lasterion_store -o build/c-host
           LD_LIBRARY_PATH=native/target/debug build/c-host '{"path":"samples/packages/FieldNotes.asterion"}'
           mkdir -p build/java
           javac -d build/java native/android/src/org/asterion/runtime/NativePackage.java native/qa/JniSmoke.java
           java -Djava.library.path=native/target/debug -cp build/java JniSmoke samples/packages/Acoustics.astk
       - run: cargo build --locked --release --manifest-path native/Cargo.toml --features desktop
+      - name: Record and enforce native platform baseline
+        run: python native/qa/platform-receipt.py --directory native/target/release --output build/runtime-platform.json --max-glibc 2.39
       - name: Compile the reusable native standard library
         shell: bash
         run: |
           mkdir -p build/stdlib
           native/target/release/asterion-store compile native/stdlib/Core.ast build/stdlib/Core.astk
           native/target/release/asterion-store inspect build/stdlib/Core.astk
+      - name: Preserve native qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-evidence-${{ runner.os }}
+          if-no-files-found: warn
+          path: |
+            build/native-window/
+            build/presentation/
+            build/runtime-platform.json
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ runner.os }}
@@ -47,6 +69,7 @@ jobs:
             native/target/release/*.so
             native/include/asterion.h
             build/stdlib/Core.astk
+            build/runtime-platform.json
             build/native-window/*.png
             build/presentation/*
   android-sdk:
