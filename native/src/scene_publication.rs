@@ -162,6 +162,11 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     check(c)?;
     match string(q,"method")?{
         "contextCommand"=>command(s,q,c),
+        "commandPrompt"=>{
+            s.require_root_write()?;
+            if !s.reading || q["expected"]!=s.revision{return Err("E_CONFLICT: stale reading state".into());}
+            Ok(json!({"commandPrompt":{"revision":s.revision,"hint":"set LABEL to VALUE; increase LABEL by N; decrease LABEL by N"}}))
+        }
         "presentation"=>{
             s.reading=match string(q,"mode")?{"read"=>true,"inspect"=>false,_=>return Err("E_TYPE: presentation mode".into())};
             s.contents_open=false;
@@ -420,6 +425,11 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
         if s.contents_open {
             f.text(x,43.,25.,"Contents",t.ink,span);
             let mut y=62.;let mut sections=vec![];
+            if s.writable&&s.revision==s.root&&s.branch=="main"{
+                action_button(&mut f,[x,y,span,34.],"Request a modification",
+                    json!({"method":"commandPrompt","expected":s.revision}),t);
+                y+=42.;
+            }
             for id in s.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys().take(4096){
                 check(c)?;
                 let o=s.package.object(&s.revision,id)?;
@@ -431,7 +441,7 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
                 f.text(x,85.,15.,"No authored sections.",t.muted,span);
                 footer(&mut f,x,span,h,t,None,s);return Ok(f);
             }
-            let per=((h-154.)/40.).floor().max(1.) as usize;
+            let per=((h-y-92.)/40.).floor().max(1.) as usize;
             let total=sections.len().div_ceil(per);
             let at=s.publication_page.min(total-1);
             for (id,title) in sections.iter().skip(at*per).take(per){

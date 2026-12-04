@@ -9,9 +9,9 @@ fn frozen_reference_upgrade_is_explicit_and_evaluated(){
     let libh=host::open(lib.to_str().unwrap(),&json!({"edit":true,"create":{"id":"Library","profile":"knowledge"}})).unwrap();
     let root=ask(libh,json!({"method":"inspect"}));
     let old=ask(libh,json!({"method":"semanticModify","expected":rev(&root),"source":
-        "asterion 2; package Library knowledge; export fn multiply(x:int) -> int = x * 2;"}));
+        "asterion 2; package Library knowledge; export fn helper(x:int) -> int = x * 2; export fn multiply(x:int) -> int = call(Library/helper,x=x);"}));
     let new=ask(libh,json!({"method":"semanticModify","expected":rev(&old),"source":
-        "asterion 2; package Library knowledge; export fn multiply(x:int) -> int = x * 3;","replace":["multiply"]}));
+        "asterion 2; package Library knowledge; export fn helper(x:int) -> int = x * 3;","replace":["helper"]}));
     host::close(libh);
     let path=dir.path().join("Study.asterion");
     let h=host::open(path.to_str().unwrap(),&json!({"edit":true,"create":{"id":"Study"},"dependencies":[lib.to_str().unwrap()]})).unwrap();
@@ -20,7 +20,7 @@ fn frozen_reference_upgrade_is_explicit_and_evaluated(){
     let authored=ask(h,json!({"method":"semanticModify","expected":rev(&initial),"source":source}));
     assert_eq!(ask(h,json!({"method":"run","entry":"Study/calc","inputs":{"x":4}}))["result"],8);
     let mut update=json!({"method":"semanticPreview","expected":rev(&authored),"dependencyUpdates":[
-        {"package":"Library","from":rev(&old),"to":rev(&new),"allowChanged":["multiply"]}],
+        {"package":"Library","from":rev(&old),"to":rev(&new),"allowChanged":["helper"]}],
         "postconditions":[{"entry":"Study/calc","inputs":{"x":4},"equals":12}]});
     let mut rejected=update.clone();rejected["dependencyUpdates"][0]["allowChanged"]=json!([]);
     assert!(host::request(h,&rejected).is_err());

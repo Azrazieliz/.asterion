@@ -44,12 +44,16 @@ public final class PackageView extends View implements AutoCloseable {
         worker.execute(() -> {
             if(closed)return;
             try {
-                JSONObject selection=null;
+                JSONObject selection=null,prompt=null;
                 if (event != null) {
                     String response=file.request(event);
-                    if(response.startsWith("{"))selection=new JSONObject(response).optJSONObject("context");
+                    if(response.startsWith("{")){
+                        JSONObject reply=new JSONObject(response);
+                        selection=reply.optJSONObject("context");
+                        prompt=reply.optJSONObject("commandPrompt");
+                    }
                 }
-                final JSONObject selectedContext=selection;
+                final JSONObject selectedContext=selection,commandContext=prompt;
                 if(closed)return;
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
                 int clock = audio.advance(state.optInt("tick"), state.optBoolean("playing"));
@@ -66,6 +70,7 @@ public final class PackageView extends View implements AutoCloseable {
                     tick=state.optInt("tick");
                     setContentDescription(state.optBoolean("reading")?state.optString("presentationTitle","Asterion document"):state.optString("selected"));
                     if(selectedContext!=null)editContext(selectedContext);
+                    if(commandContext!=null)editCommand(commandContext);
                     removeCallbacks(advance);
                     if (state.optBoolean("playing")) postDelayed(advance,50);
                 });
@@ -74,6 +79,22 @@ public final class PackageView extends View implements AutoCloseable {
                     Toast.makeText(getContext(),String.valueOf(problem.getMessage()),Toast.LENGTH_LONG).show();invalidate(); }});
             }
         });
+    }
+    private void editCommand(JSONObject prompt){
+        if(closed)return;
+        EditText input=new EditText(getContext());input.setContentDescription("Modification request");
+        input.setHint("increase Rate of motion by 2");input.setMinLines(2);
+        AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Request a modification")
+            .setMessage(prompt.optString("hint")).setView(input).setNegativeButton("Cancel",null)
+            .setPositiveButton("Apply",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            try{
+                JSONObject request=new JSONObject().put("method","contextCommand")
+                    .put("expected",prompt.getString("revision")).put("text",input.getText().toString());
+                dialog.dismiss();render(request.toString());
+            }catch(Exception e){input.setError(String.valueOf(e.getMessage()));}
+        }));
+        dialog.show();
     }
     /** Scalar contextual editing uses the exact selected revision and native semantic validation. */
     private void editContext(JSONObject selection){

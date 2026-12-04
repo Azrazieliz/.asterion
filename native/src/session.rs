@@ -465,7 +465,7 @@ impl Session {
                 *group.get_mut(index).ok_or("E_RANGE")? = json!(point);
                 self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
             }
-            "presentation" | "publicationPage" | "contents" | "contextSelect" | "contextModify" | "contextPreview" | "publicationRun" | "contextCommand" => {
+            "presentation" | "publicationPage" | "contents" | "contextSelect" | "contextModify" | "contextPreview" | "publicationRun" | "contextCommand" | "commandPrompt" => {
                 crate::scene::presentation::request(self, q, cancel)
             }
             "semanticPreview" | "semanticModify" => crate::semantic::modify(self, q, cancel),

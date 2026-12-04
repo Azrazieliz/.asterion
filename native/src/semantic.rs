@@ -180,11 +180,21 @@ fn dependency_updates(s:&Session,q:&Value,before:&BTreeMap<String,Value>,after:&
         }
         let allowed=array(change,"allowChanged",256)?.iter().map(|v|local_id(name,v.as_str().ok_or("E_TYPE")?))
             .collect::<Result<BTreeSet<_>>>()?;
+        // Include qualified intra-package dependencies of all directly referenced
+        // objects. A stable public operator hash is not proof of stable behavior
+        // when an internal helper has changed.
+        let mut pending:VecDeque<String>=targets.into_iter().collect();
+        let mut visited=BTreeSet::new();
         let mut compatible=vec![];
-        for id in targets{
+        while let Some(id)=pending.pop_front(){
             cancelled(cancel)?;
+            if !visited.insert(id.clone()){continue;}
+            if visited.len()>4096{return Err("E_LIMIT: external reference closure".into());}
             let previous=source.object(from,&id)?;
             let next=source.object(to,&id)?;
+            let mut closure=BTreeSet::new();
+            addresses(&previous,name,&mut closure);addresses(&next,name,&mut closure);
+            for item in closure{if !visited.contains(&item){pending.push_back(item);}}
             for k in ["type","authority","schema","units","refs"]{
                 if previous[k]!=next[k]{return Err(format!("E_COMPATIBILITY: {name}/{id} {k}").into());}
             }
@@ -207,7 +217,7 @@ fn dependency_updates(s:&Session,q:&Value,before:&BTreeMap<String,Value>,after:&
         }
         dependencies[name]=json!(to);
         reports.push(json!({"package":name,"from":from,"to":to,"objects":compatible,
-            "scope":"direct referenced objects; structural compatibility and supplied evaluations, not behavioral equivalence"}));
+            "scope":"conservative qualified-address closure of referenced objects; structural compatibility and supplied evaluations, not behavioral equivalence"}));
     }
     Ok((reports,seeds))
 }
