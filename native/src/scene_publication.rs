@@ -222,7 +222,7 @@ fn replace_prose(s:&mut Session,q:&Value,c:&AtomicBool,rest:&str)->Result<Value>
     let mut parser=serde_json::Deserializer::from_str(rest).into_iter::<String>();
     let from=parser.next().ok_or("E_TYPE: quoted search text")??;
     let tail=rest.get(parser.byte_offset()..).ok_or("E_TYPE: quoted replacement")?;
-    let to:String=serde_json::from_str(tail.strip_prefix(" with ").ok_or("E_SEMANTIC: use replace \\"old\\" with \\"new\\"")?)?;
+    let to:String=serde_json::from_str(tail.strip_prefix(" with ").ok_or(r#"E_SEMANTIC: use replace "old" with "new""#)?)?;
     if from.is_empty()||from==to{return Err("E_TYPE: distinct nonempty search text required".into());}
     let index=s.manifest["objects"].as_object().ok_or("E_SCHEMA")?;
     if index.len()>4096{return Err("E_LIMIT: publication search".into());}
@@ -330,7 +330,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         "commandPrompt"=>{
             s.require_root_write()?;
             if !s.reading || q["expected"]!=s.revision{return Err("E_CONFLICT: stale reading state".into());}
-            Ok(json!({"commandPrompt":{"revision":s.revision,"hint":"Set a labelled value, increase or decrease it, or replace \\"old text\\" with \\"new text\\" throughout editable publication prose."}}))
+            Ok(json!({"commandPrompt":{"revision":s.revision,"hint":r#"Set a labelled value, increase or decrease it, or replace "old text" with "new text" throughout editable publication prose."#}}))
         }
         "presentation"=>{
             s.reading=match string(q,"mode")?{"read"=>true,"inspect"=>false,_=>return Err("E_TYPE: presentation mode".into())};

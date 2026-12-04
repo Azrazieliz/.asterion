@@ -75,11 +75,13 @@ fn publications_are_native_and_context_edits_change_intelligence(){
             {"kind":"paragraph","text":"Overlapping silhouettes establish a continuous spatial rhythm. The successive bands remain individually distinguishable while sharing a common directional flow."}]}))
     ],"publication",json!([{"name":"landscape","path":raster.to_str().unwrap()}]));
     let opened=ask(h,json!({"method":"viewState"}));assert_eq!(opened["reading"],true);
+    eprintln!("render stage: illustrated desktop");
     let frame=render(&illustrated,960,760,0);
     assert!(frame.diagnostic.is_none());
     assert_eq!(frame.hits.iter().filter(|h|h.action["method"]=="select").count(),0);
     assert_eq!(host::frame(h,960,760).unwrap().len(),960*760*4);
     evidence(&illustrated,&frame,"01-illustrated-desktop");
+    eprintln!("render stage: illustrated phone");
     let phone=render(&illustrated,390,844,0);evidence(&illustrated,&phone,"01-illustrated-phone");
     host::close(h);
 
@@ -97,7 +99,9 @@ fn publications_are_native_and_context_edits_change_intelligence(){
     ],"publication",json!([]));
     let compiled=ask(h,json!({"method":"semanticModify","expected":rev(&first),"source":
         "asterion 2; package Dynamics intelligence; export fn displacement(t:int) -> int = t * read(Dynamics/rate);"}));
+    eprintln!("render stage: scientific desktop");
     let before=render(&science,960,900,0);evidence(&science,&before,"02-scientific-before");
+    eprintln!("render stage: scientific phone");
     let phone=render(&science,390,844,0);
     assert!(phone.diagnostic.is_none());
     assert!(phone.semantics.iter().any(|n|n.role=="chart"&&n.label.contains("12 samples")));
@@ -118,6 +122,7 @@ fn publications_are_native_and_context_edits_change_intelligence(){
     assert_eq!(ask(h,json!({"method":"object","id":"rate"}))["value"],3);
     let revised=ask(h,json!({"method":"contextModify","expected":rev(&compiled),"value":7}));
     assert_eq!(revised["committed"],true);
+    eprintln!("render stage: scientific revised desktop");
     let after=render(&science,960,900,0);evidence(&science,&after,"02-scientific-after");
     // No revision footer is rendered. The actual bound value changes body pixels.
     assert_ne!(before.pixels.data(),after.pixels.data());
@@ -151,7 +156,9 @@ fn publications_are_native_and_context_edits_change_intelligence(){
             {"kind":"table","source":"Observations/data","columns":["Station","Depth","Samples"]},{"kind":"caption","text":"Depth is recorded in metres. Counts are individual observations."},
             {"kind":"paragraph","text":"The table reads the authoritative records directly. It is not a separately maintained editorial copy."}]}))
     ],"publication",json!([]));
+    eprintln!("render stage: knowledge desktop");
     let frame=render(&records,960,760,0);evidence(&records,&frame,"03-knowledge-register");
     assert!(frame.diagnostic.is_none());
+    eprintln!("render stage: knowledge phone");
     evidence(&records,&render(&records,390,844,0),"03-knowledge-phone");host::close(h);
 }
