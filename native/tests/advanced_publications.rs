@@ -18,16 +18,23 @@ fn run(s:&mut Session,block:usize)->Value{
     let revision=s.revision.clone();
     s.request(&json!({"method":"publicationRun","block":block,"expected":revision}),&AtomicBool::new(false)).unwrap()
 }
+fn capture_pages(s:&mut Session,w:u32,h:u32,dir:&Path,label:&str){
+    s.publication_page=0;
+    for page in 0..4096{
+        let frame=scene::render(s,w,h,&AtomicBool::new(false)).unwrap();
+        frame.pixels.save_png(dir.join(format!("{label}-{page:02}.png"))).unwrap();
+        let next=frame.hits.iter().find(|hit|hit.action["method"]=="publicationPage"&&hit.action["page"].as_u64()==Some(page as u64+1));
+        if next.is_none(){return;}
+        s.publication_page=page+1;
+    }
+    panic!("publication did not terminate");
+}
 fn evidence(path:&Path,block:usize,label:&str){
     if let Some(dir)=std::env::var_os("ASTERION_PRESENTATION_EVIDENCE"){
         let dir=PathBuf::from(dir);std::fs::create_dir_all(&dir).unwrap();
         let mut s=Session::open(path,&[],true,false).unwrap();s.reading=true;s.reading_home().unwrap();run(&mut s,block);
         for (w,h,device) in [(900,1100,"desktop"),(390,844,"phone")]{
-            for page in 0..5{
-                s.publication_page=page;
-                let frame=scene::render(&s,w,h,&AtomicBool::new(false)).unwrap();
-                frame.pixels.save_png(dir.join(format!("{label}-{device}-{page:02}.png"))).unwrap();
-            }
+            capture_pages(&mut s,w,h,&dir,&format!("{label}-{device}"));
         }
         std::fs::copy(path,dir.join(path.file_name().unwrap())).unwrap();
     }
@@ -178,7 +185,9 @@ fn actual_pinned_art_component_is_an_illustrated_publication(){
     run(&mut local,2);
     if let Some(dir)=std::env::var_os("ASTERION_PRESENTATION_EVIDENCE"){
         let dir=PathBuf::from(dir);std::fs::create_dir_all(&dir).unwrap();
-        for page in 0..6{local.publication_page=page;scene::render(&local,900,1100,&cancel).unwrap().pixels.save_png(dir.join(format!("06-cranial-study-{page:02}.png"))).unwrap();}
+        let _=&cancel;
+        capture_pages(&mut local,900,1100,&dir,"06-cranial-study-desktop");
+        capture_pages(&mut local,390,844,&dir,"06-cranial-study-phone");
         std::fs::copy(&path,dir.join(path.file_name().unwrap())).unwrap();
     }
     let h=host::open(path.to_str().unwrap(),&json!({})).unwrap();

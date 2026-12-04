@@ -93,11 +93,13 @@ fn publications_are_native_and_context_edits_change_intelligence(){
             "subtitle":"A live numerical demonstration. Change the rate and evaluate the same equation.",
             "blocks":[{"kind":"formula","text":"d = v × t"},{"kind":"binding","source":"Dynamics/rate","label":"Rate of motion","editable":true},
                 {"kind":"tool","source":"Dynamics/measure","label":"Calculate displacement at t = 5","inputs":{"t":5}},
-                {"kind":"series","source":"Dynamics/samples"},{"kind":"caption","text":"Reference observations, independent of the editable demonstration."}]}))
+                {"kind":"series","source":"Dynamics/samples"},{"kind":"caption","text":"Reference observations, independent of the editable demonstration."},{"kind":"formula","text":"Average rate","numerator":"Δd","denominator":"Δt"}]}))
     ],"publication",json!([]));
     let compiled=ask(h,json!({"method":"semanticModify","expected":rev(&first),"source":
         "asterion 2; package Dynamics intelligence; export fn displacement(t:int) -> int = t * read(Dynamics/rate);"}));
     let before=render(&science,960,900,0);evidence(&science,&before,"02-scientific-before");
+    evidence(&science,&render(&science,390,844,0),"02-scientific-phone");
+    assert!(before.semantics.iter().any(|n|n.label.contains("Average rate:")));
     assert!(before.hits.iter().any(|h|h.action["method"]=="contextSelect"));
     assert!(before.hits.iter().any(|h|h.action["method"]=="publicationRun"));
     host::frame(h,960,900).unwrap();
@@ -147,5 +149,6 @@ fn publications_are_native_and_context_edits_change_intelligence(){
             {"kind":"paragraph","text":"The table reads the authoritative records directly. It is not a separately maintained editorial copy."}]}))
     ],"publication",json!([]));
     let frame=render(&records,960,760,0);evidence(&records,&frame,"03-knowledge-register");
-    assert!(frame.diagnostic.is_none());host::close(h);
+    assert!(frame.diagnostic.is_none());
+    evidence(&records,&render(&records,390,844,0),"03-knowledge-phone");host::close(h);
 }

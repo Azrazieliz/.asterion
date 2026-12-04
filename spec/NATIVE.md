@@ -98,3 +98,7 @@ A publication block of kind `editor` names a local `core:editor` declaration wit
 ### Shared workspace document creation and duplication
 
 The shared Android workspace offers all four profile conventions when creating a new empty document, with ordinary `.asterion` selected by default. Each new document receives a fresh package identity. Save As offers a local working-document duplicate or a portable export through the host-authorized system picker. Local duplication uses the existing revision-checked `saveAs` operation, reopens and verifies the exact snapshot before adopting the copy, and does not change or overwrite the original. A duplicate retains its package identity and immutable history; it is not a new-identity template. General templates and direct in-place SAF authoring remain separate gates.
+
+### Editorial controls and mathematical display
+
+Publication integer editors use compact labelled value/stepper rows at ordinary reading scales; short editable scalar bindings integrate the edit target into the reading row. Accessible actions retain their semantic names. Native plot projections now label numeric extrema and sample positions. A `formula` block retains required `text` and may declare both `numerator` and `denominator` strings for a displayed fraction (not a general mathematical expression parser). Page evidence follows actual next-page actions; an out-of-range page clamped by the reader is never treated as another captured page. Full mathematical typography, long tables, continuous layout and owner visual acceptance remain open.

@@ -19,6 +19,9 @@ enum Item {
     Gap(f32),
     Rule,
     Button(String,Value),
+    Binding(String,String,Option<Value>,f32),
+    Stepper(String,String,Value,Value,f32),
+    Formula(String,Option<(String,String)>,f32),
     Image(Value,f32),
     Series(Vec<i64>,f32),
     Table(Vec<String>,Vec<Vec<String>>,f32),
@@ -29,8 +32,8 @@ enum Item {
 impl Item {
     fn height(&self)->f32{
         match self {
-            Self::Text(_,_,_,h,_,_)|Self::Gap(h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)|Self::Columns(_,h)|Self::Contours(_,_,h)|Self::Mesh(_,_,h)=>*h,
-            Self::Rule=>18., Self::Button(_,_)=>42.,
+            Self::Text(_,_,_,h,_,_)|Self::Gap(h)|Self::Binding(_,_,_,h)|Self::Stepper(_,_,_,_,h)|Self::Formula(_,_,h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)|Self::Columns(_,h)|Self::Contours(_,_,h)|Self::Mesh(_,_,h)=>*h,
+            Self::Rule=>14., Self::Button(_,_)=>42.,
         }
     }
 }
@@ -307,12 +310,17 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     }
 }
 fn action_button(f:&mut Frame,r:[f32;4],text:&str,action:Value,t:Theme){
-    f.rect(r,t.rule);
-    f.rect([r[0]+1.,r[1]+1.,r[2]-2.,r[3]-2.],t.paper);
-    let inset=(r[2]*0.10).clamp(4.,10.);
+    let method=action["method"].as_str().unwrap_or("");
+    let primary=method=="publicationRun";
+    let navigation=matches!(method,"contents"|"presentation"|"publicationPage");
+    let ink=if primary{t.paper}else{t.accent};
+    if primary{f.rect(r,t.accent);}
+    else if !navigation{f.rect([r[0],r[1]+r[3]-1.,r[2],1.],t.rule);}
+    let inset=if navigation{4.}else{(r[2]*0.10).clamp(4.,12.)};
     let available=(r[2]-2.*inset).max(1.);
     let size=(14.*available/measured(text,14.).max(1.)).clamp(10.,14.);
-    typography::draw(f,r[0]+inset,r[1]+r[3]*0.5+size*0.34,size,text,t.accent,available,Face::Sans);
+    let x=if navigation{r[0]+(r[2]-measured(text,size)).max(0.)/2.}else{r[0]+inset};
+    typography::draw(f,x,r[1]+r[3]*0.5+size*0.34,size,text,ink,available,Face::Sans);
     let label=match text{"<"=>"Previous page",">"=>"Next page",other=>other};
     f.semantic(r,"button",label,Some(action.clone()));
     f.hits.push(Hit{rect:r,action});
@@ -397,9 +405,9 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
     let scale=s.text_scale as f32/100.;
     let title_size=((width*0.086).clamp(24.,42.)*scale).min(capacity/2.5);
     let body_size=((width*0.043).clamp(14.,18.)*scale).min(capacity/3.);
-    if let Some(kicker)=v["kicker"].as_str(){add_style(&mut items,kicker,title_size*0.34,width,t.accent,12.,Face::Sans,"heading");}
-    if let Some(title)=v["title"].as_str(){add_style(&mut items,title,title_size,width,t.ink,10.,Face::Serif,"heading");}
-    if let Some(subtitle)=v["subtitle"].as_str(){add_style(&mut items,subtitle,body_size+2.,width,t.muted,14.,Face::Italic,"text");}
+    if let Some(kicker)=v["kicker"].as_str().filter(|v|!v.is_empty()){add_style(&mut items,kicker,(title_size*0.32).max(11.),width,t.accent,7.,Face::Sans,"heading");}
+    if let Some(title)=v["title"].as_str().filter(|v|!v.is_empty()){add_style(&mut items,title,title_size,width,t.ink,8.,Face::Serif,"heading");}
+    if let Some(subtitle)=v["subtitle"].as_str().filter(|v|!v.is_empty()){add_style(&mut items,subtitle,body_size+1.,width,t.muted,9.,Face::Italic,"text");}
     let body_face=if v["typography"]=="sans"{Face::Sans}else{Face::Serif};
     items.push(Item::Rule);
     let blocks=v["blocks"].as_array().filter(|a|a.len()<=256).ok_or("E_LIMIT: publication blocks")?;
@@ -412,7 +420,17 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                 "paragraph"|"body"=>add_style(&mut items,string(b,"text")?,body_size,width,t.ink,13.,body_face,"text"),
                 "bullet"=>add_text(&mut items,&format!("• {}",string(b,"text")?),body_size,width,t.ink,8.),
                 "quote"=>add_style(&mut items,&format!("“{}”",string(b,"text")?),body_size+2.,width,t.accent,14.,Face::Italic,"text"),
-                "formula"=>add_text(&mut items,string(b,"text")?,body_size+4.,width,t.accent,12.),
+                "formula"=>{
+                    let text=string(b,"text")?.to_owned();
+                    let fraction=match (b.get("numerator"),b.get("denominator")){
+                        (None,None)=>None,
+                        (Some(n),Some(d))=>Some((n.as_str().ok_or("E_TYPE: numerator")?.to_owned(),
+                            d.as_str().ok_or("E_TYPE: denominator")?.to_owned())),
+                        _=>return Err("E_TYPE: complete fraction required".into()),
+                    };
+                    let height=if fraction.is_some(){92.}else{58.};
+                    items.push(Item::Formula(text,fraction,height));
+                }
                 "caption"=>add_text(&mut items,string(b,"text")?,body_size-3.,width,t.muted,12.),
                 "divider"=>items.push(Item::Rule),
                 "object"|"link"=>{
@@ -422,10 +440,16 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                 }
                 "binding"=>{
                     let (_,value)=bound(env,b)?;
-                    if let Some(label)=b["label"].as_str(){add_text(&mut items,label,body_size-2.,width,t.muted,2.);}
-                    add_text(&mut items,&plain(&value)?,body_size+1.,width,t.ink,7.);
-                    if context_info(s,b).is_ok(){
-                        items.push(Item::Button("Edit selected value".into(),json!({"method":"contextSelect","block":i,"expected":s.revision})));
+                    let label=b["label"].as_str().unwrap_or("Value").to_owned();
+                    let value=plain(&value)?;
+                    let action=context_info(s,b).ok().map(|_|json!({"method":"contextSelect","block":i,"expected":s.revision}));
+                    // A long value remains a wrapped reading block, not a clipped scalar widget.
+                    if measured(&value,body_size+1.)>width*0.58 || value.contains('\n') || scale>1.35{
+                        add_text(&mut items,&label,body_size-2.,width,t.muted,2.);
+                        add_text(&mut items,&value,body_size+1.,width,t.ink,5.);
+                        if let Some(action)=action{items.push(Item::Button("Edit selected value".into(),action));}
+                    }else{
+                        items.push(Item::Binding(label,value,action,52.));
                     }
                 }
                 "image"=>{
@@ -475,13 +499,18 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                         let can_edit=s.require_root_write().is_ok()&&s.branch=="main";
                         if can_edit{items.push(Item::Button(d["title"].as_str().unwrap_or("Edit parameters").into(),json!({"method":"editorPrompt","block":i,"expected":s.revision})));}
                         for field in d["fields"].as_array().ok_or("E_INTERNAL")?{
-                            add_text(&mut items,&format!("{}  ·  {}",field["label"].as_str().unwrap_or("Value"),plain(&field["value"])?),body_size-1.,width,t.ink,4.);
-                            if can_edit&&field["kind"]=="integer"{
-                                let mut controls=vec![];
-                                for (label,direction) in [("Decrease",-1),("Increase",1)]{
-                                    controls.push(vec![Item::Button(format!("{label} {}",field["label"].as_str().unwrap_or("value")),json!({"method":"editorAdjust","block":i,"field":field["name"],"direction":direction,"expected":s.revision}))]);
+                            let label=field["label"].as_str().unwrap_or("Value").to_owned();
+                            let value=plain(&field["value"])?;
+                            if can_edit&&field["kind"]=="integer"&&width>=210.&&scale<=1.35{
+                                let adjust=|direction:i32|json!({"method":"editorAdjust","block":i,"field":field["name"],"direction":direction,"expected":s.revision});
+                                items.push(Item::Stepper(label,value,adjust(-1),adjust(1),58.));
+                            }else{
+                                add_text(&mut items,&format!("{label}  ·  {value}"),body_size-1.,width,t.ink,4.);
+                                if can_edit&&field["kind"]=="integer"{
+                                    let controls=[("Decrease",-1),("Increase",1)].iter().map(|(verb,direction)|
+                                        vec![Item::Button(format!("{verb} {label}"),json!({"method":"editorAdjust","block":i,"field":field["name"],"direction":direction,"expected":s.revision}))]).collect();
+                                    items.push(Item::Columns(controls,42.));
                                 }
-                                items.push(Item::Columns(controls,42.));
                             }
                         }
                     }else{add_text(&mut items,"Parameter declaration unavailable.",body_size-2.,width,t.muted,10.);}
@@ -501,16 +530,27 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
         if result.is_err(){add_text(&mut items,"This section is unavailable. See inspection for computational details.",body_size-2.,width,t.muted,8.);}
         if items.len()>16384{return Err("E_LIMIT: publication layout".into());}
     }
-    let mut pages=vec![];let mut page=vec![];let mut used=0.;
-    for item in items{
+    let mut pages=vec![];let mut page:Vec<Item>=vec![];let mut used=0.;
+    let mut stream=items.into_iter().peekable();
+    while let Some(item)=stream.next(){
+        if page.is_empty()&&matches!(&item,Item::Gap(_)|Item::Rule){continue;}
         let height=item.height();
-        if !page.is_empty()&&used+height>capacity{
-            pages.push(std::mem::take(&mut page));used=0.;
+        // Keep a heading with its next line whenever both fit. Trailing padding
+        // does not occupy a page of its own.
+        let keep=if matches!(&item,Item::Text(_,_,_,_,_,"heading")){
+            stream.peek().map(Item::height).unwrap_or(0.)
+        }else{0.};
+        let needed=if height+keep<=capacity{height+keep}else{height};
+        if !page.is_empty()&&used+needed>capacity{
+            while matches!(page.last(),Some(Item::Gap(_)|Item::Rule)){page.pop();}
+            if !page.is_empty(){pages.push(std::mem::take(&mut page));}
+            used=0.;
             if pages.len()>4096{return Err("E_LIMIT: publication pagination".into());}
         }
-        if used==0.&&matches!(&item,Item::Gap(_)){continue;}
+        if page.is_empty()&&matches!(&item,Item::Gap(_)|Item::Rule){continue;}
         used+=height;page.push(item);
     }
+    while matches!(page.last(),Some(Item::Gap(_)|Item::Rule)){page.pop();}
     if !page.is_empty()||pages.is_empty(){pages.push(page);}
     Ok(pages)
 }
@@ -524,7 +564,57 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
             }
             Item::Gap(_)=>(),
             Item::Rule=>f.rect([x,y+8.,w,1.],t.rule),
-            Item::Button(label,action)=>action_button(f,[x,y+2.,w.min(330.),34.],label,action.clone(),t),
+            Item::Button(label,action)=>action_button(f,[x,y+2.,w.min(360.),36.],label,action.clone(),t),
+            Item::Binding(label,value,action,h)=>{
+                let reserve=if action.is_some(){30.}else{0.};
+                let label_w=(w*0.40).max(30.);
+                typography::draw(f,x,y+19.,13.,label,t.muted,label_w,Face::Sans);
+                let vx=x+label_w+8.;let vw=(w-label_w-8.-reserve).max(20.);
+                let size=(18.*vw/measured(value,18.).max(1.)).clamp(10.,18.);
+                typography::draw(f,vx,y+27.,size,value,t.ink,vw,Face::Serif);
+                f.rect([x,y+*h-7.,w,1.],t.rule);
+                let text=format!("{label}: {value}");
+                if let Some(a)=action{
+                    typography::draw(f,x+w-26.,y+26.,11.,"Edit",t.accent,26.,Face::Sans);
+                    f.semantic([x,y,w,*h-6.],"button",&format!("Edit selected value: {text}"),Some(a.clone()));
+                    f.hits.push(Hit{rect:[x,y,w,*h-6.],action:a.clone()});
+                }else{f.semantic([x,y,w,*h-6.],"text",&text,None);}
+            }
+            Item::Stepper(label,value,minus,plus,h)=>{
+                let label_w=(w-126.).max(20.);
+                for (line_i,line) in typography::lines(label,13.,label_w,Face::Sans).into_iter().take(2).enumerate(){
+                    typography::draw(f,x,y+17.+15.*line_i as f32,13.,&line,t.muted,label_w,Face::Sans);
+                }
+                let center=x+w-64.;
+                let size=(18.*38./measured(value,18.).max(1.)).clamp(10.,18.);
+                typography::draw(f,center-measured(value,size)/2.,y+29.,size,value,t.ink,40.,Face::Serif);
+                for (left,symbol,verb,action) in [(x+w-120.,"−","Decrease",minus),(x+w-40.,"+","Increase",plus)]{
+                    let r=[left,y+2.,40.,38.];
+                    f.rect([left+3.,y+38.,34.,1.],t.rule);
+                    typography::draw(f,left+(40.-measured(symbol,20.))/2.,y+29.,20.,symbol,t.accent,40.,Face::Sans);
+                    f.semantic(r,"button",&format!("{verb} {label}"),Some(action.clone()));
+                    f.hits.push(Hit{rect:r,action:action.clone()});
+                }
+                f.semantic([x,y,label_w,42.],"text",&format!("{label}: {value}"),None);
+                f.rect([x,y+*h-7.,w,1.],t.rule);
+            }
+            Item::Formula(text,fraction,h)=>{
+                let inset=12.;let available=(w-2.*inset).max(10.);
+                f.rect([x,y+3.,2.,*h-10.],t.accent);
+                if let Some((num,den))=fraction{
+                    let size=(19.*available/measured(num,19.).max(measured(den,19.)).max(1.)).clamp(10.,19.);
+                    let fw=measured(num,size).max(measured(den,size)).min(available);
+                    let cx=x+w/2.;
+                    typography::draw(f,cx-measured(num,size)/2.,y+27.,size,num,t.ink,available,Face::Serif);
+                    f.rect([cx-fw/2.,y+35.,fw,1.],t.ink);
+                    typography::draw(f,cx-measured(den,size)/2.,y+60.,size,den,t.ink,available,Face::Serif);
+                    f.semantic([x,y,w,*h],"text",&format!("{text}: ({num}) / ({den})"),None);
+                }else{
+                    let size=(22.*available/measured(text,22.).max(1.)).clamp(10.,22.);
+                    typography::draw(f,x+inset+(available-measured(text,size)).max(0.)/2.,y+32.,size,text,t.ink,available,Face::Serif);
+                    f.semantic([x,y,w,*h],"text",text,None);
+                }
+            }
             Item::Image(b,h)=>{
                 let available=image(s,env,f,b,[x,y,w,(*h-8.).max(1.)]).is_ok();
                 if !available{f.text(x,y+20.,15.,"Illustration unavailable",t.muted,w);}
@@ -533,8 +623,19 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
             Item::Series(values,h)=>{
                 let min=*values.iter().min().ok_or("E_TYPE")? as f64;
                 let max=*values.iter().max().ok_or("E_TYPE")? as f64;
-                let plot=[x+8.,y+8.,w-16.,*h-24.];
-                for i in 0..4{f.rect([plot[0],plot[1]+plot[3]*i as f32/3.,plot[2],1.],t.rule);}
+                let label_width=measured(&format!("{}",min),11.).max(measured(&format!("{}",max),11.)).clamp(26.,(w*0.20).max(26.));
+                let plot=[x+label_width+8.,y+13.,(w-label_width-16.).max(1.),(*h-38.).max(1.)];
+                for i in 0..4{
+                    let yy=plot[1]+plot[3]*i as f32/3.;
+                    let tick=max-(max-min)*i as f64/3.;
+                    f.rect([plot[0],yy,plot[2],1.],t.rule);
+                    let label=if i==0||i==3{format!("{tick:.0}")}else{format!("{tick:.1}")};
+                    f.text(x,yy+4.,11.,&label,t.muted,label_width);
+                }
+                f.rect([plot[0],plot[1],1.,plot[3]],t.rule);
+                f.text(plot[0],y+*h-5.,11.,"1",t.muted,26.);
+                let last=values.len().to_string();
+                f.text((plot[0]+plot[2]-measured(&last,11.)).max(plot[0]),y+*h-5.,11.,&last,t.muted,36.);
                 let points=values.iter().enumerate().map(|(i,n)|[
                     plot[0]+plot[2]*i as f32/(values.len()-1) as f32,
                     plot[1]+plot[3]*(1.-((*n as f64-min)/(max-min).max(1.)) as f32)
