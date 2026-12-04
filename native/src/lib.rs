@@ -2,6 +2,7 @@
 pub mod compiler;
 pub mod component;
 mod compute;
+mod search;
 pub mod executor;
 pub mod persistence;
 pub mod profiles;

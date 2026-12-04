@@ -114,12 +114,18 @@ fn run(s:&mut Session,entry:&str,inputs:&Value,seed:u32,c:&AtomicBool)->Result<V
 fn tool(s:&Session,id:&str)->Result<Value>{
     let o=s.package.object(&s.revision,id)?;
     let v=&o["value"];
-    if o["type"]!="core:tool" || v["version"]!=1 || !matches!(v["capability"].as_str(),Some("compute.core"|"compute.wasm"|"compute.hybrid")){
+    if o["type"]!="core:tool" || v["version"]!=1 || !matches!(v["capability"].as_str(),Some("compute.core"|"compute.wasm"|"compute.hybrid"|"compute.search")){
         return Err("E_CAPABILITY: incompatible tool declaration".into());
     }
     if v["capability"]=="compute.wasm"&&!s.wasm{return Err("E_PERMISSION: tool requires explicit compute.wasm grant".into());}
     let entry=string(v,"entry")?;
     let target=local_id(string(&s.manifest,"id")?,entry).ok_or("E_SCOPE: local tool entry")?;
+    if v["capability"]=="compute.search"{
+        let op=s.package.object(&s.revision,target)?;
+        if op["type"]!="core:search"||op["value"]["version"]!=1{return Err("E_CAPABILITY: finite search specification required".into());}
+        return Ok(json!({"id":id,"version":1,"title":string(v,"title")?,"entry":entry,"inputs":"fixed search parameters",
+            "output":"finite search certificate","capability":v["capability"],"revision":s.revision}));
+    }
     if v["capability"]=="compute.hybrid"{
         let op=s.package.object(&s.revision,target)?;
         if op["type"]!="core:pipeline"||op["value"]["version"]!=1{return Err("E_CAPABILITY: typed hybrid pipeline required".into());}
@@ -151,7 +157,12 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         }
         "invokeTool"=>{
             let d=tool(s,string(q,"id")?)?;
-            let result=if d["capability"]=="compute.hybrid"{
+            let result=if d["capability"]=="compute.search"{
+                let target=local_id(string(&s.manifest,"id")?,string(&d,"entry")?).ok_or("E_SCOPE")?;
+                let search=s.package.object(&s.revision,target)?;
+                let result=crate::search::solve(s,&search["value"],&q["inputs"],c)?;
+                json!({"result":result,"cacheHit":false,"revision":s.revision})
+            }else if d["capability"]=="compute.hybrid"{
                 let receipt=crate::model_graph::request(s,&json!({"method":"hybridRun","address":d["entry"],"inputs":q["inputs"]}),c)?;
                 let result=receipt["result"].get("core").cloned().unwrap_or_else(||receipt["result"].clone());
                 json!({"result":result,"execution":receipt,"cacheHit":false,"revision":s.revision})

@@ -91,8 +91,12 @@ fn transform(o:&mut Value,old:&str,new:&str)->Result<()>{
                 if let Some(a)=v.get_mut(key){for e in a.as_array_mut().ok_or("E_TYPE: contracts")?{expression(e,old,new,0)?;}}
             }
         }
+        "core:search"=>{
+            for constraint in v["constraints"].as_array_mut().ok_or("E_TYPE: search constraints")?{field(constraint,"entry",old,new)?;}
+            if let Some(objectives)=v.get_mut("objectives"){for objective in objectives.as_array_mut().ok_or("E_TYPE: search objectives")?{field(objective,"entry",old,new)?;}}
+        }
         "core:tool"=>{
-            if !matches!(v["capability"].as_str(),Some("compute.core"|"compute.hybrid")){return Err("E_CAPABILITY: template tool backend".into());}
+            if !matches!(v["capability"].as_str(),Some("compute.core"|"compute.hybrid"|"compute.search")){return Err("E_CAPABILITY: template tool backend".into());}
             field(v,"entry",old,new)?;
         }
         "core:virtual"=>field(v,"entry",old,new)?,

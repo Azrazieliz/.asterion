@@ -394,7 +394,7 @@ impl Session {
         "platform":["mergePreview","mergeApply","profileExecution","jobPlan","jobExecute","jobCollect","compressValue","decompressValue"],
         "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
         "models":["tensorDescribe","tensorRead","tensorVerify","modelGraph","modelRun","modelRunCached","modelCacheStats","modelCacheClear","modelState","modelCheckpoint","modelCompose","modelReconstruct","hybridRun"],
-        "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan"],
+        "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan","constraintSolve"],
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board","workspace"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
@@ -544,6 +544,7 @@ impl Session {
                 crate::platform::request(self,q,cancel),
             "generateKey" | "signRevision" | "verifySignature" | "sealValue" | "openSealed" |
             "verifyComponent" | "certifiedRun" => crate::trust::request(self,q,cancel),
+            "constraintSolve" => crate::search::solve(self,&q["problem"],&q["inputs"],cancel),
             "runCached" | "virtual" | "tools" | "invokeTool" | "inverse" | "objectRef" | "controlledExperiment" | "representationPlan" => {
                 crate::compute::request(self, q, cancel)
             }

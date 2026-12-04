@@ -1,0 +1,124 @@
+//! Complete finite-domain search over explicit typed, pinned constraints.
+//! No unbounded proof or unknown-to-false conversion is performed.
+use crate::{canonical,persistence::{hash,ident},session::{Session,string},Result};
+use serde_json::{json,Value,Map};
+use std::{collections::BTreeSet,sync::atomic::{AtomicBool,Ordering}};
+const SAFE:i64=9_007_199_254_740_991;
+fn cancel(c:&AtomicBool)->Result<()>{
+    if c.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}
+}
+fn scalar(v:&Value)->bool{
+    v.as_i64().is_some_and(|x|(-SAFE..=SAFE).contains(&x))||v.is_boolean()||v.as_str().is_some_and(|s|s.len()<=1024)
+}
+fn domain(v:&Value)->Result<Vec<Value>>{
+    if let Some(values)=v.as_array(){
+        if values.is_empty()||values.len()>256||values.iter().any(|v|!scalar(v)){return Err("E_LIMIT: scalar domain".into());}
+        let mut seen=BTreeSet::new();
+        for value in values{if !seen.insert(canonical(value)?){return Err("E_TYPE: duplicate domain value".into());}}
+        return Ok(values.clone());
+    }
+    let lo=v["min"].as_i64().filter(|x|(-SAFE..=SAFE).contains(x)).ok_or("E_TYPE: domain minimum")?;
+    let hi=v["max"].as_i64().filter(|x|(-SAFE..=SAFE).contains(x)).ok_or("E_TYPE: domain maximum")?;
+    let step=v.get("step").map_or(Some(1),Value::as_i64).filter(|x|*x>0).ok_or("E_TYPE: domain step")?;
+    if hi<lo{return Err("E_RANGE: reversed domain".into());}
+    let count=(i128::from(hi)-i128::from(lo))/i128::from(step)+1;
+    if count>256{return Err("E_LIMIT: domain extent".into());}
+    (0..count).map(|i|Ok(json!(i64::try_from(i128::from(lo)+i*i128::from(step))?))).collect()
+}
+pub(crate) fn solve(s:&Session,problem:&Value,fixed:&Value,c:&AtomicBool)->Result<Value>{
+    cancel(c)?;
+    if problem["version"]!=1{return Err("E_COMPATIBILITY: finite constraint profile".into());}
+    if canonical(problem)?.len()>256*1024||canonical(fixed)?.len()>64*1024{return Err("E_LIMIT: search specification".into());}
+    let mut inputs=fixed.as_object().filter(|v|v.len()<=64).ok_or("E_TYPE: fixed inputs")?.clone();
+    let mut dimensions=vec![];let mut total=1usize;
+    for(k,v)in problem["domains"].as_object().filter(|v|(1..=8).contains(&v.len())).ok_or("E_LIMIT: search dimensions")?{
+        if !ident(k)||inputs.contains_key(k){return Err("E_TYPE: overlapping or invalid domain parameter".into());}
+        let values=domain(v)?;
+        total=total.checked_mul(values.len()).filter(|n|*n<=4096).ok_or("E_LIMIT: candidate product")?;
+        dimensions.push((k.clone(),values));
+    }
+    let constraints=problem["constraints"].as_array().filter(|a|(1..=16).contains(&a.len())).ok_or("E_LIMIT: constraints")?;
+    let empty=vec![];
+    let objectives=match problem.get("objectives"){None=>&empty,Some(v)=>v.as_array().filter(|a|a.len()<=4).ok_or("E_LIMIT: objectives")?};
+    if total*(constraints.len()+objectives.len())>8192{return Err("E_LIMIT: aggregate evaluations".into());}
+    let keep=problem.get("limit").map_or(Some(16),Value::as_u64).filter(|n|(1..=128).contains(n)).ok_or("E_LIMIT: retained solutions")? as usize;
+    let seed=u32::try_from(problem.get("seed").map_or(Some(0),Value::as_u64).ok_or("E_TYPE: seed")?)?;
+    let env=s.env()?;
+    // Require declared root core entrypoints; static type mismatch is not a
+    // valid unsatisfiable result. Runtime failures remain unresolved.
+    let mut names:BTreeSet<String>=inputs.keys().cloned().collect();
+    names.extend(dimensions.iter().map(|(k,_)|k.clone()));
+    let verify=|entry:&str,output:&str|->Result<()>{
+        let (owner,id)=entry.split_once('/').ok_or("E_SCOPE: search entry")?;
+        if owner!=env.root_id()||!s.manifest["entrypoints"].as_array().ok_or("E_SCHEMA")?.iter().any(|x|x.as_str()==Some(id)){return Err("E_SCOPE: exported local search entry required".into());}
+        let o=env.resolve(owner,entry)?;
+        if o["type"]!="core:operator"||o["value"]["output"]!=output||!o["value"]["inputs"].as_object().is_some_and(|v|v.keys().cloned().collect::<BTreeSet<_>>()==names){return Err("E_TYPE: search signature".into());}
+        Ok(())
+    };
+    for constraint in constraints{verify(string(constraint,"entry")?,"bool")?;}
+    let mut directions=vec![];
+    for objective in objectives{
+        verify(string(objective,"entry")?,"int")?;
+        directions.push(match string(objective,"direction")?{"min"=>1i128,"max"=>-1i128,_=>return Err("E_TYPE: objective direction".into())});
+    }
+    let mut solutions:Vec<(Vec<i128>,String,Value)>=vec![];let mut feasible=0usize;let mut rejected=0usize;let mut unresolved=0usize;
+    let mut gaps=vec![];let mut work=0u64;let mut evidence=sha2::Sha256::new();
+    use sha2::Digest;
+    for i in 0..total{
+        cancel(c)?;
+        let mut at=i;
+        for(k,values)in dimensions.iter().rev(){
+            inputs.insert(k.clone(),values[at%values.len()].clone());at/=values.len();
+        }
+        let args=Value::Object(inputs.clone());
+        let mut false_result=false;let mut error=None;
+        let mut evaluate=|entry:&str|->Result<Value>{
+            // Charge failed calls conservatively as well as successful calls.
+            match env.run_with(entry,&args,seed,false,c){
+                Ok(r)=>{work=work.saturating_add(r["steps"].as_u64().unwrap_or(10000));Ok(r["result"].clone())},
+                Err(e)=>{work=work.saturating_add(10000);Err(e)}
+            }
+        };
+        for constraint in constraints{
+            let entry=string(constraint,"entry")?;
+            match evaluate(entry){
+                Ok(v) if v==false=>{false_result=true;break;},
+                Ok(v) if v==true=>{},
+                Ok(_)=>{error=Some("E_TYPE: nonboolean constraint".to_owned());},
+                Err(e)=>{error=Some(e.to_string());}
+            }
+        }
+        let mut rank=vec![];let mut scores=vec![];
+        if !false_result&&error.is_none(){
+            for(objective,direction)in objectives.iter().zip(&directions){
+                match evaluate(string(objective,"entry")?){
+                    Ok(v) if v.is_i64()=>{let n=v.as_i64().unwrap();scores.push(n);rank.push(i128::from(n)*direction);},
+                    Ok(_)=>{error=Some("E_TYPE: noninteger objective".into());break;},
+                    Err(e)=>{error=Some(e.to_string());break;}
+                }
+            }
+        }
+        cancel(c)?;
+        if work>2_000_000{return Err("E_LIMIT: aggregate search execution steps".into());}
+        let variable=Value::Object(dimensions.iter().map(|(k,_)|(k.clone(),args[k].clone())).collect::<Map<_,_>>());
+        let status=if false_result{rejected+=1;"rejected"}else if let Some(e)=&error{
+            unresolved+=1;
+            if gaps.len()<32{gaps.push(json!({"assignment":variable,"diagnostic":e}));}
+            "unresolved"
+        }else{
+            feasible+=1;
+            let record=json!({"assignment":variable,"scores":scores});
+            solutions.push((rank,canonical(&variable)?,record));solutions.sort_by(|a,b|(&a.0,&a.1).cmp(&(&b.0,&b.1)));solutions.truncate(keep);
+            "feasible"
+        };
+        let row=canonical(&json!({"assignment":variable,"status":status,"scores":scores,"error":error}))?;
+        evidence.update((row.len() as u64).to_le_bytes());evidence.update(row.as_bytes());
+    }
+    let evidence=format!("{:x}",evidence.finalize());
+    let solutions=solutions.into_iter().map(|(_,_,r)|r).collect::<Vec<_>>();
+    let status=if unresolved>0{"unresolved"}else if feasible==0{"infeasible-in-domain"}else if objectives.is_empty(){"feasible-in-domain"}else{"optimal-in-domain"};
+    Ok(json!({"version":1,"revision":s.revision,"problem":hash(canonical(&json!({"specification":problem,"inputs":fixed}))?.as_bytes()),
+        "status":status,"tested":total,"feasible":feasible,"rejected":rejected,"unresolved":unresolved,
+        "solutions":solutions,"gaps":gaps,"evidence":evidence,"executionSteps":work,
+        "proofScope":"exhaustive declared finite domains and pinned typed operators only; unresolved cases never establish global optimality or infeasibility"}))
+}
