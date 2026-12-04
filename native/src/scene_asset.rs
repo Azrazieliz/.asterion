@@ -1,0 +1,617 @@
+//! Revision-pinned glTF operational assets. Parsing never resolves a URI or
+//! touches a host path. Original GLB bytes, topology and material authority stay
+//! in the package; the native viewport is one explicitly bounded renderer.
+use crate::{component::check,component_binary::BinarySpan,executor::Environment,
+    persistence::hash,scene::{AccessibleNode,Frame,Hit},session::{string,Session},Result};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
+
+type V3=[f32;3];type M4=[[f32;4];4];
+fn add(a:V3,b:V3)->V3{[a[0]+b[0],a[1]+b[1],a[2]+b[2]]}
+fn sub(a:V3,b:V3)->V3{[a[0]-b[0],a[1]-b[1],a[2]-b[2]]}
+fn mul(a:V3,b:f32)->V3{[a[0]*b,a[1]*b,a[2]*b]}
+fn dot(a:V3,b:V3)->f32{a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+fn cross(a:V3,b:V3)->V3{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn norm(a:V3)->V3{let n=a[0].hypot(a[1]).hypot(a[2]);if n>0.&&n.is_finite(){a.map(|v|v/n)}else{[0.,0.,1.]}}
+fn matmul(a:M4,b:M4)->M4{std::array::from_fn(|c|std::array::from_fn(|r|(0..4).map(|k|a[k][r]*b[c][k]).sum()))}
+fn position(m:M4,p:V3)->V3{std::array::from_fn(|r|m[0][r]*p[0]+m[1][r]*p[1]+m[2][r]*p[2]+m[3][r])}
+fn direction(m:M4,p:V3)->V3{std::array::from_fn(|r|m[0][r]*p[0]+m[1][r]*p[1]+m[2][r]*p[2])}
+fn normal_matrix(m:M4)->Result<[V3;3]>{
+    let a=[m[0][0],m[0][1],m[0][2]];let b=[m[1][0],m[1][1],m[1][2]];let c=[m[2][0],m[2][1],m[2][2]];
+    let det=dot(a,cross(b,c));
+    if !det.is_finite()||det.abs()<1e-20{return Err("E_MATERIALIZATION: singular node transform".into());}
+    Ok([mul(cross(b,c),1./det),mul(cross(c,a),1./det),mul(cross(a,b),1./det)])
+}
+fn transformed_normal(m:[V3;3],n:V3)->V3{norm(add(add(mul(m[0],n[0]),mul(m[1],n[1])),mul(m[2],n[2])))}
+const IDENTITY:M4=[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]];
+
+#[derive(Clone,Debug)]
+pub struct RenderBudget{pub resource_bytes:usize,pub decoded_bytes:usize,pub vertices:usize,pub triangles:usize,pub texture_pixels:usize,pub fragment_work:u64,pub nodes:usize}
+impl Default for RenderBudget{fn default()->Self{Self{resource_bytes:128<<20,decoded_bytes:256<<20,vertices:1_000_000,triangles:2_000_000,texture_pixels:33_554_432,fragment_work:100_000_000,nodes:16_384}}}
+impl RenderBudget{
+    pub fn from_value(v:Option<&Value>)->Result<Self>{let mut b=Self::default();if let Some(v)=v{
+        for(k,v)in v.as_object().ok_or("E_TYPE: scene budget")?{let n=v.as_u64().ok_or("E_TYPE: scene budget value")?;
+            match k.as_str(){
+                "resourceBytes" if (1..=512<<20).contains(&n)=>b.resource_bytes=n as usize,
+                "decodedBytes" if (1..=1<<30).contains(&n)=>b.decoded_bytes=n as usize,
+                "vertices" if (1..=8_000_000).contains(&n)=>b.vertices=n as usize,
+                "triangles" if (1..=16_000_000).contains(&n)=>b.triangles=n as usize,
+                "texturePixels" if (1..=67_108_864).contains(&n)=>b.texture_pixels=n as usize,
+                "fragmentWork" if (1..=1_000_000_000).contains(&n)=>b.fragment_work=n,
+                "nodes" if (1..=65_536).contains(&n)=>b.nodes=n as usize,
+                _=>return Err("E_LIMIT: unknown or excessive scene budget".into()),
+            }
+        }}Ok(b)}
+    pub fn describe(&self)->Value{json!({"resourceBytes":self.resource_bytes,"decodedBytes":self.decoded_bytes,"vertices":self.vertices,"triangles":self.triangles,
+        "texturePixels":self.texture_pixels,"fragmentWork":self.fragment_work,"nodes":self.nodes})}
+}
+
+#[derive(Default)]
+pub struct AssetCache{entries:VecDeque<(String,Arc<Asset>)>,frame:Option<(String,Arc<Rendered>)>}
+#[derive(Clone)]
+struct Geometry{positions:Vec<V3>,normals:Option<Vec<V3>>,tangents:Option<Vec<[f32;4]>>,uvs:BTreeMap<u32,Vec<[f32;2]>>,
+    colors:Option<Vec<[f32;4]>>,triangles:Vec<[u32;3]>,attributes:Vec<String>}
+struct Instance{node:usize,node_name:String,mesh:usize,primitive:usize,material:usize,geometry:Arc<Geometry>,world:M4,normal:[V3;3]}
+#[derive(Clone)]
+struct Level{width:u32,height:u32,rgba:Arc<Vec<u8>>}
+struct TextureImage{linear:Vec<Level>,srgb:Vec<Level>}
+#[derive(Clone)]
+struct Texture{image:usize,texcoord:u32,wrap_s:gltf::texture::WrappingMode,wrap_t:gltf::texture::WrappingMode,
+    mag:gltf::texture::MagFilter,min:gltf::texture::MinFilter}
+#[derive(Clone)]
+struct Material{base:[f32;4],metallic:f32,roughness:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,
+    base_texture:Option<Texture>,metal_texture:Option<Texture>,normal_texture:Option<(Texture,f32)>,
+    occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>}
+struct Asset{description:Value,instances:Vec<Instance>,materials:Vec<Material>,images:Vec<TextureImage>,bounds:[V3;2],bindings:Value}
+
+fn checked_end(offset:usize,stride:usize,count:usize,element:usize,length:usize)->Result<()> {
+    let end=if count==0{Some(offset)}else{count.checked_sub(1).and_then(|n|n.checked_mul(stride)).and_then(|n|n.checked_add(element)).and_then(|n|n.checked_add(offset))};
+    if stride<element||end.is_none_or(|n|n>length){return Err("E_INTEGRITY: glTF accessor extent".into());}Ok(())
+}
+fn validate_buffers(doc:&gltf::Document,blob:&[u8])->Result<()> {
+    for buffer in doc.buffers(){
+        if !matches!(buffer.source(),gltf::buffer::Source::Bin)||buffer.index()!=0{return Err("E_CAPABILITY: external glTF buffer URI".into());}
+        if buffer.length()>blob.len(){return Err("E_INTEGRITY: GLB binary extent".into());}
+    }
+    for view in doc.views(){
+        if view.offset().checked_add(view.length()).is_none_or(|n|n>view.buffer().length()||n>blob.len()){
+            return Err("E_INTEGRITY: glTF buffer view".into());
+        }
+    }
+    for a in doc.accessors(){
+        if let Some(view)=a.view(){checked_end(a.offset(),view.stride().unwrap_or(a.size()),a.count(),a.size(),view.length())?;}
+        if let Some(sparse)=a.sparse(){
+            if sparse.count()>a.count(){return Err("E_INTEGRITY: sparse accessor count".into());}
+            let indices=sparse.indices();let bytes=match indices.index_type(){gltf::accessor::sparse::IndexType::U8=>1,gltf::accessor::sparse::IndexType::U16=>2,gltf::accessor::sparse::IndexType::U32=>4};
+            checked_end(indices.offset(),bytes,sparse.count(),bytes,indices.view().length())?;
+            checked_end(sparse.values().offset(),a.size(),sparse.count(),a.size(),sparse.values().view().length())?;
+            let start=indices.view().offset()+indices.offset();let mut prior=None;
+            for b in blob[start..start+sparse.count()*bytes].chunks_exact(bytes){
+                let i=match bytes{1=>b[0]as u32,2=>u16::from_le_bytes(b.try_into()?)as u32,_=>u32::from_le_bytes(b.try_into()?)};
+                if i as usize>=a.count()||prior.is_some_and(|p|i<=p){return Err("E_INTEGRITY: sparse accessor indices".into());}prior=Some(i);
+            }
+        }
+    }Ok(())
+}
+fn srgb_decode(v:f32)->f32{if v<=0.04045{v/12.92}else{((v+0.055)/1.055).powf(2.4)}}
+fn srgb_encode(v:f32)->f32{let v=v.max(0.);if v<=0.0031308{12.92*v}else{1.055*v.powf(1./2.4)-0.055}}
+fn mipmaps(base:Level,srgb:bool,c:&AtomicBool)->Result<Vec<Level>>{
+    let mut result=vec![base];
+    while result.last().is_some_and(|l|l.width>1||l.height>1){
+        let last=result.last().unwrap();let w=(last.width/2).max(1);let h=(last.height/2).max(1);let mut rgba=vec![0;(w*h*4)as usize];
+        for y in 0..h{if y%32==0{check(c)?;}for x in 0..w{for channel in 0..4{
+            let mut value=0.;let mut count=0.;
+            // Area coverage includes the odd trailing row/column.
+            let x0=x*last.width/w;let x1=(x+1)*last.width/w;
+            let y0=y*last.height/h;let y1=(y+1)*last.height/h;
+            for yy in y0..y1{for xx in x0..x1{let v=last.rgba[((yy*last.width+xx)*4+channel)as usize]as f32/255.;
+                value+=if srgb&&channel<3{srgb_decode(v)}else{v};count+=1.;}}
+            value/=count;if srgb&&channel<3{value=srgb_encode(value);}
+            rgba[((y*w+x)*4+channel)as usize]=(value.clamp(0.,1.)*255.).round()as u8;
+        }}}
+        result.push(Level{width:w,height:h,rgba:Arc::new(rgba)});
+    }Ok(result)
+}
+fn load_images(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,c:&AtomicBool)->Result<(Vec<TextureImage>,usize)>{
+    let mut out=vec![];let mut total=0usize;let mut decoded_bytes=0usize;
+    for image in doc.images(){
+        check(c)?;let (view,mime)=match image.source(){gltf::image::Source::View{view,mime_type}=>(view,mime_type),_=>return Err("E_CAPABILITY: external glTF image URI".into())};
+        let format=match mime{"image/png"=>image::ImageFormat::Png,"image/jpeg"=>image::ImageFormat::Jpeg,_=>return Err("E_CAPABILITY: glTF image codec".into())};
+        let raw=&blob[view.offset()..view.offset()+view.length()];
+        let (w,h)=image::ImageReader::with_format(Cursor::new(raw),format).into_dimensions()?;
+        let pixels=(w as usize).checked_mul(h as usize).filter(|n|*n>0).ok_or("E_LIMIT: texture dimensions")?;
+        total=total.checked_add(pixels).filter(|n|*n<=budget.texture_pixels).ok_or("E_LIMIT: decoded texture pixels")?;
+        let mut mip_pixels=0usize;let(mut mw,mut mh)=(w,h);
+        while mw>1||mh>1{mw=(mw/2).max(1);mh=(mh/2).max(1);mip_pixels=mip_pixels.checked_add(mw as usize*mh as usize).ok_or("E_LIMIT: texture mip extent")?;}
+        decoded_bytes=decoded_bytes.checked_add(pixels*4).and_then(|n|n.checked_add(mip_pixels*8)).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: decoded asset bytes")?;
+        let mut reader=image::ImageReader::with_format(Cursor::new(raw),format);let mut limits=image::Limits::default();
+        limits.max_alloc=Some((budget.texture_pixels as u64*8).min(budget.decoded_bytes as u64));reader.limits(limits);
+        let rgba=reader.decode()?.into_rgba8();
+        if rgba.width()!=w||rgba.height()!=h{return Err("E_INTEGRITY: decoded texture dimensions".into());}
+        let base=Level{width:w,height:h,rgba:Arc::new(rgba.into_raw())};
+        out.push(TextureImage{linear:mipmaps(base.clone(),false,c)?,srgb:mipmaps(base,true,c)?});
+    }Ok((out,decoded_bytes))
+}
+fn texture(texture:gltf::Texture,texcoord:u32)->Texture{
+    let sampler=texture.sampler();Texture{image:texture.source().index(),texcoord,wrap_s:sampler.wrap_s(),wrap_t:sampler.wrap_t(),
+        mag:sampler.mag_filter().unwrap_or(gltf::texture::MagFilter::Linear),
+        min:sampler.min_filter().unwrap_or(gltf::texture::MinFilter::LinearMipmapLinear)}
+}
+fn material(m:gltf::Material)->Material{
+    let p=m.pbr_metallic_roughness();Material{base:p.base_color_factor(),metallic:p.metallic_factor(),roughness:p.roughness_factor(),
+        emissive:m.emissive_factor(),double_sided:m.double_sided(),mask:if m.alpha_mode()==gltf::material::AlphaMode::Mask{Some(m.alpha_cutoff().unwrap_or(0.5))}else{None},unlit:m.unlit(),
+        base_texture:p.base_color_texture().map(|t|texture(t.texture(),t.tex_coord())),
+        metal_texture:p.metallic_roughness_texture().map(|t|texture(t.texture(),t.tex_coord())),
+        normal_texture:m.normal_texture().map(|t|(texture(t.texture(),t.tex_coord()),t.scale())),
+        occlusion_texture:m.occlusion_texture().map(|t|(texture(t.texture(),t.tex_coord()),t.strength())),
+        emissive_texture:m.emissive_texture().map(|t|texture(t.texture(),t.tex_coord()))}
+}
+fn geometry(p:&gltf::Primitive,blob:&[u8],budget:&RenderBudget,available_bytes:usize,c:&AtomicBool)->Result<Geometry>{
+    let count=p.get(&gltf::Semantic::Positions).ok_or("E_MATERIALIZATION: missing positions")?.count();
+    if count>budget.vertices||p.indices().is_some_and(|a|a.count()>budget.triangles.saturating_mul(3)){
+        return Err("E_LIMIT: geometry accessor budget".into());
+    }
+    let mut per_vertex=0usize;
+    for (semantic,a) in p.attributes(){
+        // A sparse accessor may advertise billions of zero-initialized entries
+        // in a tiny source. Validate cardinality before any iterator allocates.
+        if a.count()!=count{return Err("E_INTEGRITY: vertex attribute count".into());}
+        per_vertex+=match semantic{gltf::Semantic::Positions|gltf::Semantic::Normals=>12,
+            gltf::Semantic::Tangents|gltf::Semantic::Colors(0)=>16,gltf::Semantic::TexCoords(set) if set<=15=>8,_=>0};
+    }
+    let index_count=p.indices().map_or(count,|a|a.count());
+    let expanded=match p.mode(){gltf::mesh::Mode::Triangles=>index_count/3,_=>index_count.saturating_sub(2)};
+    if expanded>budget.triangles||count.checked_mul(per_vertex).and_then(|n|n.checked_add(index_count*4)).and_then(|n|n.checked_add(expanded*12)).is_none_or(|n|n>available_bytes){
+        return Err("E_LIMIT: decoded geometry bytes".into());
+    }
+    check(c)?;let reader=p.reader(|buffer|if buffer.index()==0{Some(blob)}else{None});
+    let positions=reader.read_positions().ok_or("E_MATERIALIZATION: missing positions")?.collect::<Vec<_>>();
+    if positions.len()>budget.vertices||positions.iter().flatten().any(|n|!n.is_finite()){return Err("E_LIMIT or E_TYPE: vertex positions".into());}
+    let normals=reader.read_normals().map(|i|i.collect::<Vec<_>>());let tangents=reader.read_tangents().map(|i|i.collect::<Vec<_>>());
+    let colors=reader.read_colors(0).map(|i|i.into_rgba_f32().collect::<Vec<_>>());let mut uvs=BTreeMap::new();let mut attributes=vec![];
+    for (semantic,_) in p.attributes(){attributes.push(format!("{semantic:?}"));if let gltf::Semantic::TexCoords(set)=semantic{
+        if set>15{return Err("E_LIMIT: texture coordinate sets".into());}
+        let uv=reader.read_tex_coords(set).ok_or("E_INTEGRITY: texture coordinates")?.into_f32().collect::<Vec<_>>();uvs.insert(set,uv);
+    }}
+    for (length,finite) in normals.iter().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite())))
+        .chain(tangents.iter().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite()))))
+        .chain(colors.iter().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite()))))
+        .chain(uvs.values().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite())))){
+        if length!=positions.len()||!finite{return Err("E_INTEGRITY: vertex attribute extent or value".into());}
+    }
+    let indices=reader.read_indices().map(|i|i.into_u32().collect::<Vec<_>>()).unwrap_or_else(||(0..positions.len()as u32).collect());
+    if indices.iter().any(|i|*i as usize>=positions.len()){return Err("E_INTEGRITY: triangle index".into());}
+    let triangles=match p.mode(){
+        gltf::mesh::Mode::Triangles=>{if indices.len()%3!=0{return Err("E_INTEGRITY: triangle sequence".into());}indices.chunks_exact(3).map(|v|[v[0],v[1],v[2]]).collect::<Vec<_>>()},
+        gltf::mesh::Mode::TriangleStrip=>indices.windows(3).enumerate().map(|(i,v)|if i%2==0{[v[0],v[1],v[2]]}else{[v[1],v[0],v[2]]}).collect(),
+        gltf::mesh::Mode::TriangleFan=>indices.get(1..).unwrap_or(&[]).windows(2).map(|v|[indices[0],v[0],v[1]]).collect(),
+        _=>return Err("E_CAPABILITY: non-surface glTF primitive".into()),
+    };
+    if triangles.len()>budget.triangles{return Err("E_LIMIT: triangle budget".into());}
+    Ok(Geometry{positions,normals,tangents,uvs,colors,triangles,attributes})
+}
+
+impl Asset{
+    fn load(env:&Environment,address:&str,budget:&RenderBudget,c:&AtomicBool)->Result<Self>{
+        check(c)?;let object=env.resolve(env.root_id(),address)?;
+        if object["type"]!="asset:gltf"{return Err("E_TYPE: glTF asset descriptor".into());}
+        if object["value"]["version"]!=1{return Err("E_COMPATIBILITY: glTF descriptor version".into());}
+        let owner=address.split_once('/').ok_or("E_SCOPE")?.0;let (_,revision,_)=env.snapshot(owner)?;let value=&object["value"];
+        let source=BinarySpan::open(env,owner,string(value,"binary")?)?;
+        if source.interface!="model/gltf-binary/2"{return Err("E_TYPE: GLB semantic interface".into());}
+        if source.byte_length>budget.resource_bytes as u64{return Err("E_LIMIT: GLB resource budget; original remains streamable".into());}
+        let mut raw=Vec::with_capacity(source.byte_length as usize);source.range(0,source.byte_length,&mut raw,c)?;
+        if hash(&raw)!=source.sha256{return Err("E_INTEGRITY: GLB span digest".into());}
+        if raw.len()<20||&raw[..4]!=b"glTF"||u32::from_le_bytes(raw[4..8].try_into()?)!=2||u32::from_le_bytes(raw[8..12].try_into()?)as usize!=raw.len(){
+            return Err("E_ENCODING: exact GLB 2 envelope required".into());
+        }
+        let gltf=gltf::Gltf::from_slice(&raw)?;let doc=&gltf.document;let blob=gltf.blob.as_deref().unwrap_or(&[]);
+        if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: scene nodes".into());}
+        let mut unsupported=vec![];
+        if doc.buffers().any(|b|matches!(b.source(),gltf::buffer::Source::Uri(_))){
+            unsupported.push(json!({"kind":"external-buffer","reason":"no ambient URI resolution"}));
+        }else{validate_buffers(doc,blob)?;}
+        for extension in doc.extensions_used(){if extension!="KHR_materials_unlit"{unsupported.push(json!({"kind":"extension","name":extension}));}}
+        if doc.skins().len()>0{unsupported.push(json!({"kind":"skinning","count":doc.skins().len()}));}
+        if doc.animations().len()>0{unsupported.push(json!({"kind":"animation","count":doc.animations().len()}));}
+        for mesh in doc.meshes(){for p in mesh.primitives(){
+            if p.morph_targets().len()>0{unsupported.push(json!({"kind":"morph-targets","mesh":mesh.index(),"primitive":p.index()}));}
+            if !matches!(p.mode(),gltf::mesh::Mode::Triangles|gltf::mesh::Mode::TriangleStrip|gltf::mesh::Mode::TriangleFan){
+                unsupported.push(json!({"kind":"non-surface-primitive","mesh":mesh.index(),"primitive":p.index()}));
+            }
+            if p.material().alpha_mode()==gltf::material::AlphaMode::Blend{
+                unsupported.push(json!({"kind":"alpha-blend","material":p.material().index()}));
+            }
+        }}
+        for image in doc.images(){if matches!(image.source(),gltf::image::Source::Uri{..}){unsupported.push(json!({"kind":"external-image","image":image.index()}));}}
+        let scene=if let Some(index)=value.get("scene"){
+            doc.scenes().nth(index.as_u64().ok_or("E_TYPE: scene index")? as usize).ok_or("E_INDEX: scene")?
+        }else if let Some(scene)=doc.default_scene(){scene}
+        else if doc.scenes().len()==1{doc.scenes().next().ok_or("E_DEFINITION: scene")?}
+        else{return Err("E_DEFINITION: select a scene explicitly when GLB has no default".into());};
+        let mut bindings=vec![];
+        if let Some(items)=value.get("semanticBindings"){
+            for binding in items.as_array().filter(|a|a.len()<=65_536).ok_or("E_LIMIT: scene semantic bindings")?{
+                let node=binding["node"].as_u64().ok_or("E_TYPE: semantic node")? as usize;
+                let n=doc.nodes().nth(node).ok_or("E_INDEX: semantic node")?;
+                if let Some(primitive)=binding.get("primitive"){
+                    let at=primitive.as_u64().ok_or("E_TYPE: semantic primitive")? as usize;
+                    if n.mesh().is_none_or(|m|m.primitives().nth(at).is_none()){return Err("E_INDEX: semantic primitive".into());}
+                }
+                let target=string(binding,"target")?;let authority=env.resolve(owner,target)?;
+                let (package,id)=target.split_once('/').ok_or("E_SCOPE")?;let(_,pin,manifest)=env.snapshot(package)?;
+                let label=binding.get("label").map(|v|v.as_str().ok_or("E_TYPE: semantic label")).transpose()?.unwrap_or_else(||n.name().unwrap_or("Selected surface"));
+                if label.len()>1024{return Err("E_LIMIT: semantic label".into());}
+                bindings.push(json!({"node":node,"primitive":binding.get("primitive"),"target":target,"label":label,
+                    "revision":pin,"objectHash":manifest["objects"][id],"type":authority["type"],"authority":authority["authority"]}));
+            }
+        }
+        let mut description=json!({"address":address,"revision":revision,"objectHash":hash(crate::canonical(&object)?.as_bytes()),
+            "binary":source.describe(),"scene":{"index":scene.index(),"name":scene.name()},
+            "scenes":doc.scenes().map(|s|json!({"index":s.index(),"name":s.name()})).collect::<Vec<_>>(),
+            "nodes":doc.nodes().map(|n|json!({"index":n.index(),"name":n.name(),"mesh":n.mesh().map(|m|m.index()),
+                "children":n.children().map(|c|c.index()).collect::<Vec<_>>(),"transform":n.transform().matrix()})).collect::<Vec<_>>(),
+            "materials":serde_json::to_value(doc.as_json())?["materials"],"unsupported":unsupported,
+            "renderSupported":unsupported.is_empty(),"semanticBindings":bindings,"budget":budget.describe(),
+            "renderer":"native-gltf-static/1","lighting":"viewer GGX direct lights and ambient approximation; no baked image-based lighting or shadows",
+            "preservation":"original GLB retained exactly; no conversion overwrites source",
+            "quality":"rendering competency is separate from specialist intelligence and owner acceptance"});
+        description["binary"]["wholeSpanDigestVerified"]=json!(true);
+        if !unsupported.is_empty(){return Ok(Self{description,instances:vec![],materials:vec![],images:vec![],bounds:[[0.;3];2],bindings:json!(bindings)});}
+        let (images,image_bytes)=load_images(doc,blob,budget,c)?;
+        let mut materials=doc.materials().map(material).collect::<Vec<_>>();let default_material=materials.len();
+        materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,emissive:[0.;3],double_sided:false,mask:None,unlit:false,
+            base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None});
+        let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();
+        let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;
+        let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=0usize;
+        while let Some((node,parent,depth))=stack.pop(){
+            check(c)?;
+            if depth>256||!nodes.insert(node.index()){return Err("E_INTEGRITY: cyclic or multiply-parented scene node".into());}
+            let world=matmul(parent,node.transform().matrix());
+            if world.iter().flatten().any(|n|!n.is_finite()){return Err("E_TYPE: nonfinite node transform".into());}
+            for child in node.children(){stack.push((child,world,depth+1));}
+            if let Some(mesh)=node.mesh(){
+                let normal=normal_matrix(world)?;
+                for p in mesh.primitives(){
+                    let key=(mesh.index(),p.index());
+                    let geometry=if let Some(g)=cache.get(&key){Arc::clone(g)}else{
+                        let g=geometry(&p,blob,budget,budget.decoded_bytes.saturating_sub(image_bytes+geometry_bytes),c)?;
+                        geometry_bytes+=g.positions.len()*(12+g.normals.as_ref().map_or(0,|_|12)+g.tangents.as_ref().map_or(0,|_|16)+g.colors.as_ref().map_or(0,|_|16)+g.uvs.len()*8)+g.triangles.len()*12;
+                        let g=Arc::new(g);cache.insert(key,Arc::clone(&g));g
+                    };
+                    total_vertices=total_vertices.checked_add(geometry.positions.len()).filter(|n|*n<=budget.vertices).ok_or("E_LIMIT: instantiated scene vertices")?;
+                    total_triangles=total_triangles.checked_add(geometry.triangles.len()).filter(|n|*n<=budget.triangles).ok_or("E_LIMIT: instantiated scene triangles")?;
+                    let mat=p.material().index().unwrap_or(default_material);let m=&materials[mat];
+                    for tex in [&m.base_texture,&m.metal_texture,&m.emissive_texture].into_iter().flatten()
+                        .chain(m.normal_texture.as_ref().map(|(t,_)|t)).chain(m.occlusion_texture.as_ref().map(|(t,_)|t)){
+                        if !geometry.uvs.contains_key(&tex.texcoord){return Err("E_MATERIALIZATION: texture coordinate binding missing".into());}
+                    }
+                    for (at,p) in geometry.positions.iter().enumerate(){if at%4096==0{check(c)?;}let p=position(world,*p);
+                        if p.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: transformed coordinate overflow".into());}
+                        for k in 0..3{bounds[0][k]=bounds[0][k].min(p[k]);bounds[1][k]=bounds[1][k].max(p[k]);}}
+                    instances.push(Instance{node:node.index(),node_name:node.name().unwrap_or("Surface").into(),mesh:mesh.index(),primitive:p.index(),material:mat,geometry,world,normal});
+                }
+            }
+        }
+        if instances.is_empty()||bounds.iter().flatten().any(|v|!v.is_finite())||sub(bounds[1],bounds[0]).iter().any(|v|!v.is_finite()){
+            return Err("E_MATERIALIZATION: scene has no finite surface bounds".into());
+        }
+        description["primitives"]=json!(instances.iter().map(|i|json!({"node":i.node,"mesh":i.mesh,"primitive":i.primitive,"material":i.material,
+            "vertices":i.geometry.positions.len(),"triangles":i.geometry.triangles.len(),"attributes":i.geometry.attributes})).collect::<Vec<_>>());
+        description["vertices"]=json!(total_vertices);description["triangles"]=json!(total_triangles);description["bounds"]=json!(bounds);
+        description["decodedGeometryBytes"]=json!(geometry_bytes);
+        description["decodedImageBytes"]=json!(image_bytes);
+        description["textures"]=json!(images.iter().map(|i|json!({"width":i.linear[0].width,"height":i.linear[0].height,"mipLevels":i.linear.len()})).collect::<Vec<_>>());
+        Ok(Self{description,instances,materials,images,bounds,bindings:json!(bindings)})
+    }
+}
+
+fn wrapped(x:i64,size:u32,mode:gltf::texture::WrappingMode)->usize{
+    let size=i64::from(size);match mode{
+        gltf::texture::WrappingMode::ClampToEdge=>x.clamp(0,size-1)as usize,
+        gltf::texture::WrappingMode::Repeat=>x.rem_euclid(size)as usize,
+        gltf::texture::WrappingMode::MirroredRepeat=>{let i=x.rem_euclid(size*2);if i<size{i as usize}else{(size*2-i-1)as usize}},
+    }
+}
+fn texel(level:&Level,x:i64,y:i64,texture:&Texture,srgb:bool)->[f32;4]{
+    let offset=(wrapped(y,level.height,texture.wrap_t)*level.width as usize+wrapped(x,level.width,texture.wrap_s))*4;
+    std::array::from_fn(|c|{let v=level.rgba[offset+c]as f32/255.;if srgb&&c<3{srgb_decode(v)}else{v}})
+}
+fn sample_level(level:&Level,uv:[f32;2],texture:&Texture,srgb:bool,linear:bool)->[f32;4]{
+    // Reduce normalized coordinates before converting to pixel indices. Valid
+    // finite float UVs may otherwise saturate i64 and overflow the +1 taps.
+    let bounded=|v:f32,mode:gltf::texture::WrappingMode|->f32{match mode{
+        gltf::texture::WrappingMode::ClampToEdge=>v.clamp(0.,1.),
+        gltf::texture::WrappingMode::Repeat=>v.rem_euclid(1.),
+        gltf::texture::WrappingMode::MirroredRepeat=>v.rem_euclid(2.),
+    }};
+    let x=bounded(uv[0],texture.wrap_s)*level.width as f32;let y=bounded(uv[1],texture.wrap_t)*level.height as f32;
+    if !linear{return texel(level,x.floor()as i64,y.floor()as i64,texture,srgb);}
+    let x=x-0.5;let y=y-0.5;let a=x.floor()as i64;let b=y.floor()as i64;let fx=x-x.floor();let fy=y-y.floor();
+    let p=texel(level,a,b,texture,srgb);let q=texel(level,a+1,b,texture,srgb);
+    let r=texel(level,a,b+1,texture,srgb);let s=texel(level,a+1,b+1,texture,srgb);
+    std::array::from_fn(|c|(p[c]*(1.-fx)+q[c]*fx)*(1.-fy)+(r[c]*(1.-fx)+s[c]*fx)*fy)
+}
+#[derive(Clone,Copy)]
+struct Coord{uv:[f32;2],dx:[f32;2],dy:[f32;2]}
+fn sample(image:&TextureImage,texture:&Texture,coord:Coord,srgb:bool)->[f32;4]{
+    use gltf::texture::{MagFilter,MinFilter};
+    let levels=if srgb{&image.srgb}else{&image.linear};let base=&levels[0];
+    let length=|d:[f32;2]|((d[0]*base.width as f32).powi(2)+(d[1]*base.height as f32).powi(2)).sqrt();
+    let lod=length(coord.dx).max(length(coord.dy)).max(1e-8).log2();
+    if lod<=0.{return sample_level(base,coord.uv,texture,srgb,texture.mag==MagFilter::Linear);}
+    let (linear,mips,blend)=match texture.min{
+        MinFilter::Nearest=>(false,false,false),MinFilter::Linear=>(true,false,false),
+        MinFilter::NearestMipmapNearest=>(false,true,false),MinFilter::LinearMipmapNearest=>(true,true,false),
+        MinFilter::NearestMipmapLinear=>(false,true,true),MinFilter::LinearMipmapLinear=>(true,true,true),
+    };
+    if !mips{return sample_level(base,coord.uv,texture,srgb,linear);}
+    let lod=lod.clamp(0.,(levels.len()-1)as f32);
+    if !blend{return sample_level(&levels[lod.round()as usize],coord.uv,texture,srgb,linear);}
+    let lo=lod.floor()as usize;let hi=(lo+1).min(levels.len()-1);let f=lod-lo as f32;
+    let a=sample_level(&levels[lo],coord.uv,texture,srgb,linear);let b=sample_level(&levels[hi],coord.uv,texture,srgb,linear);
+    std::array::from_fn(|c|a[c]*(1.-f)+b[c]*f)
+}
+#[derive(Clone,Copy)]
+struct Screen{xy:[f32;2],inverse_depth:f32,world:V3,normal:V3}
+struct Triangle<'a>{screen:[Screen;3],indices:[usize;3],geometry:&'a Geometry,instance:&'a Instance,
+    derivative_x:[f32;3],derivative_y:[f32;3],front:bool}
+impl Triangle<'_>{
+    fn coord(&self,set:u32,weights:[f32;3],lambda:[f32;3])->Coord{
+        let uvs=&self.geometry.uvs[&set];let values=self.indices.map(|i|uvs[i]);
+        let uv=std::array::from_fn(|axis|(0..3).map(|i|f64::from(values[i][axis])*f64::from(weights[i])).sum::<f64>()
+            .clamp(-f64::from(f32::MAX),f64::from(f32::MAX))as f32);
+        let denominator=(0..3).map(|i|lambda[i]*self.screen[i].inverse_depth).sum::<f32>();
+        let derivative=|d:[f32;3]|-> [f32;2]{
+            let dd=(0..3).map(|i|d[i]*self.screen[i].inverse_depth).sum::<f32>();
+            std::array::from_fn(|axis|((0..3).map(|i|d[i]*values[i][axis]*self.screen[i].inverse_depth).sum::<f32>()-uv[axis]*dd)/denominator)
+        };
+        Coord{uv,dx:derivative(self.derivative_x),dy:derivative(self.derivative_y)}
+    }
+    fn color(&self,weights:[f32;3])->[f32;4]{
+        if let Some(colors)=&self.geometry.colors{std::array::from_fn(|c|(0..3).map(|i|colors[self.indices[i]][c]*weights[i]).sum())}else{[1.;4]}
+    }
+}
+fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3)->Option<[u8;4]>{
+    let material=&asset.materials[triangle.instance.material];let vertex=triangle.color(weights);
+    let mut base=std::array::from_fn::<_,4,_>(|c|material.base[c]*vertex[c]);
+    let tex=|texture:&Texture,srgb:bool|sample(&asset.images[texture.image],texture,triangle.coord(texture.texcoord,weights,lambda),srgb);
+    if let Some(texture)=&material.base_texture{let t=tex(texture,true);for c in 0..4{base[c]*=t[c];}}
+    if material.mask.is_some_and(|cutoff|base[3]<cutoff){return None;}
+    let mut normal=norm(std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].normal[c]*weights[i]).sum()));
+    if !triangle.front{normal=mul(normal,-1.);}
+    if let Some((texture,scale))=&material.normal_texture{
+        let sampled=tex(texture,false);let n=norm([(sampled[0]*2.-1.)*scale,(sampled[1]*2.-1.)*scale,sampled[2]*2.-1.]);
+        let (tangent,bitangent)=if let Some(tangents)=&triangle.geometry.tangents{
+            let t=std::array::from_fn::<_,4,_>(|c|(0..3).map(|i|tangents[triangle.indices[i]][c]*weights[i]).sum());
+            let t3=direction(triangle.instance.world,[t[0],t[1],t[2]]);let tangent=norm(sub(t3,mul(normal,dot(normal,t3))));
+            let w=triangle.instance.world;let sign=dot([w[0][0],w[0][1],w[0][2]],cross([w[1][0],w[1][1],w[1][2]],[w[2][0],w[2][1],w[2][2]])).signum();
+            (tangent,mul(cross(normal,tangent),t[3].signum()*sign))
+        }else{
+            let uv=triangle.indices.map(|i|triangle.geometry.uvs[&texture.texcoord][i]);
+            let e1=sub(triangle.screen[1].world,triangle.screen[0].world);let e2=sub(triangle.screen[2].world,triangle.screen[0].world);
+            let d1=[uv[1][0]-uv[0][0],uv[1][1]-uv[0][1]];let d2=[uv[2][0]-uv[0][0],uv[2][1]-uv[0][1]];
+            let determinant=d1[0]*d2[1]-d1[1]*d2[0];
+            if determinant.abs()>1e-12{
+                let t=mul(sub(mul(e1,d2[1]),mul(e2,d1[1])),1./determinant);
+                let b=mul(sub(mul(e2,d1[0]),mul(e1,d2[0])),1./determinant);
+                let tangent=norm(sub(t,mul(normal,dot(normal,t))));(tangent,mul(cross(normal,tangent),dot(cross(normal,tangent),b).signum()))
+            }else{let tangent=norm(cross(if normal[1].abs()<0.9{[0.,1.,0.]}else{[1.,0.,0.]},normal));(tangent,cross(normal,tangent))}
+        };
+        normal=norm(add(add(mul(tangent,n[0]),mul(bitangent,n[1])),mul(normal,n[2])));
+    }
+    let mut rgb=[base[0],base[1],base[2]];
+    if !material.unlit{
+        let mut metallic=material.metallic;let mut roughness=material.roughness;
+        if let Some(texture)=&material.metal_texture{let t=tex(texture,false);metallic*=t[2];roughness*=t[1];}
+        metallic=metallic.clamp(0.,1.);roughness=roughness.clamp(0.04,1.);
+        let world=std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].world[c]*weights[i]).sum());
+        let view=norm(sub(eye,world));let ndv=dot(normal,view).max(0.0001);
+        let f0=std::array::from_fn::<_,3,_>(|c|0.04*(1.-metallic)+rgb[c]*metallic);
+        let occlusion=material.occlusion_texture.as_ref().map_or(1.,|(texture,strength)|1.+strength*(tex(texture,false)[0]-1.));
+        let ambient=(0.10+0.12*(normal[1]*0.5+0.5))*occlusion;
+        let mut light=std::array::from_fn::<_,3,_>(|c|(rgb[c]*(1.-metallic)+f0[c]*0.2)*ambient);
+        for (direction,radiance) in [([0.45,0.8,0.65],[3.1,2.95,2.8]),([-0.7,0.2,0.3],[0.65,0.85,1.15])]{
+            let l=norm(direction);let ndl=dot(normal,l).max(0.);if ndl==0.{continue;}
+            let half=norm(add(view,l));let ndh=dot(normal,half).max(0.);let vdh=dot(view,half).max(0.);
+            let a=roughness*roughness;let a2=a*a;let d=a2/(std::f32::consts::PI*(ndh*ndh*(a2-1.)+1.).powi(2)).max(1e-8);
+            let k=(roughness+1.).powi(2)/8.;let g=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
+            for c in 0..3{let fresnel=f0[c]+(1.-f0[c])*(1.-vdh).powi(5);
+                let diffuse=(1.-fresnel)*(1.-metallic)*rgb[c]/std::f32::consts::PI;
+                let specular=fresnel*d*g/(4.*ndl*ndv).max(1e-8);light[c]+=(diffuse+specular)*ndl*radiance[c];}
+        }
+        let mut emission=material.emissive;if let Some(texture)=&material.emissive_texture{let t=tex(texture,true);for c in 0..3{emission[c]*=t[c];}}
+        for c in 0..3{let x=(light[c]+emission[c]).max(0.);rgb[c]=((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.);}
+    }
+    Some([(srgb_encode(rgb[0]).clamp(0.,1.)*255.).round()as u8,(srgb_encode(rgb[1]).clamp(0.,1.)*255.).round()as u8,
+        (srgb_encode(rgb[2]).clamp(0.,1.)*255.).round()as u8,255])
+}
+
+struct Camera{eye:V3,right:V3,up:V3,forward:V3,scale:f32,width:u32,height:u32}
+impl Camera{
+    fn new(bounds:[V3;2],width:u32,height:u32,yaw:f32)->Result<Self>{
+        let extent=sub(bounds[1],bounds[0]);let center=add(bounds[0],mul(extent,0.5));let radius=extent[0].hypot(extent[1]).hypot(extent[2])*0.5;
+        let distance=radius*3.1;let eye=add(center,[yaw.sin()*distance,distance*0.22,yaw.cos()*distance]);
+        if !radius.is_finite()||radius<=0.||eye.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: camera coordinate range".into());}
+        let forward=norm(sub(center,eye));let right=norm(cross(forward,[0.,1.,0.]));let up=cross(right,forward);
+        Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height})
+    }
+    fn project(&self,world:V3,normal:V3)->Option<Screen>{let p=sub(world,self.eye);let depth=dot(p,self.forward);
+        if !depth.is_finite()||depth<=0.{return None;}
+        Some(Screen{xy:[self.width as f32*0.5+self.scale*dot(p,self.right)/depth,self.height as f32*0.5-self.scale*dot(p,self.up)/depth],
+            inverse_depth:1./depth,world,normal})}
+}
+fn edge(a:[f32;2],b:[f32;2],p:[f32;2])->f32{(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0])}
+struct Rendered{rgba:Vec<u8>,ids:Vec<u32>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64}
+fn render(asset:&Asset,width:u32,height:u32,yaw:f32,budget:&RenderBudget,c:&AtomicBool)->Result<Rendered>{
+    if asset.description["renderSupported"]!=true{return Err(format!("E_CAPABILITY: unsupported glTF features {}",asset.description["unsupported"]).into());}
+    let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=4_194_304).ok_or("E_LIMIT: asset viewport")?;
+    let mut rgba=vec![0u8;count*4];for y in 0..height{let t=y as f32/height as f32;
+        for pixel in rgba[(y*width*4)as usize..((y+1)*width*4)as usize].chunks_exact_mut(4){pixel.copy_from_slice(&[(24.+t*9.)as u8,(31.+t*10.)as u8,(43.+t*14.)as u8,255]);}}
+    let mut depth=vec![f32::INFINITY;count];let mut ids=vec![u32::MAX;count];let mut faces=vec![];let mut face_id=0u32;let mut work=0u64;
+    let camera=Camera::new(asset.bounds,width,height,yaw)?;
+    for (instance_index,instance) in asset.instances.iter().enumerate(){
+        check(c)?;faces.push((face_id,instance_index));let geometry=&instance.geometry;
+        let mut transformed=Vec::with_capacity(geometry.positions.len());
+        for (i,p) in geometry.positions.iter().enumerate(){if i%4096==0{check(c)?;}
+            transformed.push(camera.project(position(instance.world,*p),geometry.normals.as_ref().map_or([0.;3],|n|transformed_normal(instance.normal,n[i]))));}
+        let w=instance.world;let mirror=dot([w[0][0],w[0][1],w[0][2]],cross([w[1][0],w[1][1],w[1][2]],[w[2][0],w[2][1],w[2][2]]))<0.;
+        for (triangle_index,indices) in geometry.triangles.iter().enumerate(){
+            if triangle_index%128==0{check(c)?;}let current=face_id;face_id=face_id.checked_add(1).ok_or("E_LIMIT: face identity")?;
+            let indices=indices.map(|i|i as usize);let points=indices.map(|i|transformed[i]);
+            let [Some(a),Some(b),Some(d)]=points else{continue};let mut screen=[a,b,d];
+            let area=edge(a.xy,b.xy,d.xy);if !area.is_finite()||area.abs()<1e-6{continue;}
+            let front=(area>0.)^mirror;if !front&&!asset.materials[instance.material].double_sided{continue;}
+            if geometry.normals.is_none(){let p=indices.map(|i|geometry.positions[i]);let normal=transformed_normal(instance.normal,norm(cross(sub(p[1],p[0]),sub(p[2],p[0]))));for s in &mut screen{s.normal=normal;}}
+            let minx=a.xy[0].min(b.xy[0]).min(d.xy[0]).floor().max(0.)as u32;let maxx=a.xy[0].max(b.xy[0]).max(d.xy[0]).ceil().min(width as f32)as u32;
+            let miny=a.xy[1].min(b.xy[1]).min(d.xy[1]).floor().max(0.)as u32;let maxy=a.xy[1].max(b.xy[1]).max(d.xy[1]).ceil().min(height as f32)as u32;
+            if minx>=maxx||miny>=maxy{continue;}
+            work=work.checked_add(u64::from(maxx-minx)*u64::from(maxy-miny)).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: asset raster work")?;
+            let derivative_x=[(d.xy[1]-b.xy[1])/area,(a.xy[1]-d.xy[1])/area,(b.xy[1]-a.xy[1])/area];
+            let derivative_y=[(b.xy[0]-d.xy[0])/area,(d.xy[0]-a.xy[0])/area,(a.xy[0]-b.xy[0])/area];
+            let triangle=Triangle{screen,indices,geometry,instance,derivative_x,derivative_y,front};
+            for y in miny..maxy{if y%32==0{check(c)?;}for x in minx..maxx{
+                let p=[x as f32+0.5,y as f32+0.5];let lambda=[edge(b.xy,d.xy,p)/area,edge(d.xy,a.xy,p)/area,edge(a.xy,b.xy,p)/area];
+                if lambda.iter().any(|v|*v< -1e-6){continue;}
+                let inverse=(0..3).map(|i|lambda[i]*screen[i].inverse_depth).sum::<f32>();let z=1./inverse;let at=(y*width+x)as usize;
+                if !z.is_finite()||z>=depth[at]{continue;}let weights=std::array::from_fn(|i|lambda[i]*screen[i].inverse_depth/inverse);
+                if let Some(color)=shaded(asset,&triangle,weights,lambda,camera.eye){rgba[at*4..at*4+4].copy_from_slice(&color);depth[at]=z;ids[at]=current;}
+            }}
+        }
+    }
+    Ok(Rendered{rgba,ids,faces,width,height,work})
+}
+
+fn asset(s:&Session,address:&str,c:&AtomicBool)->Result<(String,Arc<Asset>)>{
+    check(c)?;
+    let key=format!("{}:{address}",s.revision);
+    if let Some((_,asset))=s.scene_cache.borrow().entries.iter().find(|(k,_)|*k==key){return Ok((key,Arc::clone(asset)));}
+    // Drop the previous decoded asset before allocating its replacement. A
+    // session never retains an unbounded collection of decoded texture sets.
+    {let mut cache=s.scene_cache.borrow_mut();cache.entries.clear();cache.frame=None;}
+    let asset=Arc::new(Asset::load(&s.env()?,address,&s.scene_budget,c)?);
+    check(c)?;s.scene_cache.borrow_mut().entries.push_back((key.clone(),Arc::clone(&asset)));
+    Ok((key,asset))
+}
+fn frame(s:&Session,key:&str,asset:&Asset,width:u32,height:u32,c:&AtomicBool)->Result<Arc<Rendered>>{
+    if !s.yaw.is_finite(){return Err("E_TYPE: camera orbit".into());}
+    let key=format!("{key}:{width}:{height}:{:08x}",s.yaw.to_bits());
+    check(c)?;
+    if let Some((existing,frame))=&s.scene_cache.borrow().frame{if *existing==key{return Ok(Arc::clone(frame));}}
+    s.scene_cache.borrow_mut().frame=None;
+    let rendered=Arc::new(render(asset,width,height,s.yaw,&s.scene_budget,c)?);
+    check(c)?;s.scene_cache.borrow_mut().frame=Some((key,Arc::clone(&rendered)));
+    Ok(rendered)
+}
+
+/// Render the document-authored asset with the same pinned runtime used by
+/// machine inspection and selection. No host paths or external URIs are opened.
+pub fn draw(s:&Session,f:&mut Frame,address:&str,rect:[f32;4],c:&AtomicBool)->Result<()>{
+    if rect.iter().any(|v|!v.is_finite())||rect[2]<1.||rect[3]<1.{return Err("E_RANGE: scene viewport rectangle".into());}
+    let width=rect[2].round()as u32;let height=rect[3].round()as u32;
+    let (key,asset)=asset(s,address,c)?;let rendered=frame(s,&key,&asset,width,height,c)?;
+    let (x,y)=(rect[0].round()as i64,rect[1].round()as i64);let (fw,fh)=(f.pixels.width()as i64,f.pixels.height()as i64);
+    for row in 0..i64::from(height){
+        if row%32==0{check(c)?;}let py=y+row;if py<0||py>=fh{continue;}
+        let start=0i64.max(-x);let end=i64::from(width).min(fw-x);if start>=end{continue;}
+        let dst=((py*fw+x+start)*4)as usize;let src=((row*i64::from(width)+start)*4)as usize;let len=((end-start)*4)as usize;
+        f.pixels.data_mut()[dst..dst+len].copy_from_slice(&rendered.rgba[src..src+len]);
+    }
+    let action=json!({"method":"scenePick","address":address,"expected":s.revision,"width":width,"height":height,"view":format!("{:08x}",s.yaw.to_bits())});
+    f.hits.push(Hit{rect:[x as f32,y as f32,width as f32,height as f32],action:action.clone()});
+    let label=asset.description["scene"]["name"].as_str().unwrap_or("3D asset");
+    f.semantics.push(AccessibleNode{rect,role:"image",label:format!("{label}; select a visible surface to inspect its authored meaning"),action:None});
+    let mut visible=BTreeMap::<usize,([u32;4],[u32;2],f32)>::new();
+    for (at,face) in rendered.ids.iter().enumerate(){
+        if at%65536==0{check(c)?;}if *face==u32::MAX{continue;}
+        let p=[at as u32%width,at as u32/width];let distance=(p[0]as f32-width as f32/2.).powi(2)+(p[1]as f32-height as f32/2.).powi(2);
+        let at=rendered.faces.partition_point(|(first,_)|*first<=*face)-1;let instance=rendered.faces[at].1;
+        if visible.len()>=1024&&!visible.contains_key(&instance){continue;}
+        let entry=visible.entry(instance).or_insert(([p[0],p[1],p[0],p[1]],p,distance));
+        entry.0[0]=entry.0[0].min(p[0]);entry.0[1]=entry.0[1].min(p[1]);entry.0[2]=entry.0[2].max(p[0]);entry.0[3]=entry.0[3].max(p[1]);
+        if distance<entry.2{entry.1=p;entry.2=distance;}
+    }
+    for (index,(bounds,pixel,_)) in visible{
+        if f.semantics.len()>=1024{break;}let instance=&asset.instances[index];
+        let label=asset.bindings.as_array().unwrap().iter().find(|b|b["node"]==instance.node&&(b["primitive"].is_null()||b["primitive"]==instance.primitive))
+            .and_then(|b|b["label"].as_str()).unwrap_or(&instance.node_name);
+        let mut action=action.clone();action["x"]=json!(pixel[0]);action["y"]=json!(pixel[1]);
+        f.semantics.push(AccessibleNode{rect:[x as f32+bounds[0]as f32,y as f32+bounds[1]as f32,(bounds[2]-bounds[0]+1)as f32,(bounds[3]-bounds[1]+1)as f32],
+            role:"button",label:format!("Select {label}"),action:Some(action)});
+    }
+    Ok(())
+}
+
+fn pick(s:&Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    if q["expected"]!=s.revision{return Err("E_CONFLICT: stale asset selection".into());}
+    if q["view"]!=format!("{:08x}",s.yaw.to_bits()){return Err("E_CONFLICT: stale asset camera".into());}
+    let width=q["width"].as_u64().filter(|n|(1..=4096).contains(n)).ok_or("E_RANGE: viewport width")? as u32;
+    let height=q["height"].as_u64().filter(|n|(1..=4096).contains(n)).ok_or("E_RANGE: viewport height")? as u32;
+    let x=q["x"].as_u64().filter(|n|*n<u64::from(width)).ok_or("E_RANGE: selection x")? as u32;
+    let y=q["y"].as_u64().filter(|n|*n<u64::from(height)).ok_or("E_RANGE: selection y")? as u32;
+    let address=string(q,"address")?;let (key,asset)=asset(s,address,c)?;
+    let rendered=frame(s,&key,&asset,width,height,c)?;let face=rendered.ids[(y*width+x)as usize];
+    let mut result=json!({"address":address,"revision":s.revision,"assetRevision":asset.description["revision"],
+        "binary":asset.description["binary"],"pixel":[x,y],"viewport":[rendered.width,rendered.height],
+        "rasterWork":rendered.work,"budget":s.scene_budget.describe(),"selection":null});
+    if face==u32::MAX{return Ok(result);}
+    let &(first,index)=rendered.faces.iter().rev().find(|(first,_)|*first<=face).ok_or("E_INTEGRITY: rendered primitive identity")?;
+    let instance=&asset.instances[index];let triangle=(face-first)as usize;
+    let indices=instance.geometry.triangles.get(triangle).ok_or("E_INTEGRITY: rendered triangle identity")?;
+    let bindings=asset.bindings.as_array().unwrap().iter().filter(|b|b["node"]==instance.node&&(b["primitive"].is_null()||b["primitive"]==instance.primitive)).cloned().collect::<Vec<_>>();
+    result["selection"]=json!({"node":instance.node,"name":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,
+        "triangle":triangle,"indices":indices,"material":instance.material,"semanticBindings":bindings,
+        "authority":"authored bindings only; no inferred semantic identity"});
+    Ok(result)
+}
+
+/// Inspection and host-selected render budgets do not grant component execution
+/// or mutate the source. Selection is transient workspace state only.
+pub fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    check(c)?;
+    match string(q,"method")?{
+        "sceneDescribe"=>{let(_,asset)=asset(s,string(q,"address")?,c)?;Ok(asset.description.clone())},
+        "sceneBudget"=>{
+            let budget=RenderBudget::from_value(q.get("budget"))?;check(c)?;
+            s.scene_budget=budget;*s.scene_cache.borrow_mut()=AssetCache::default();
+            Ok(json!({"budget":s.scene_budget.describe(),"authority":"host request","sourceChanged":false}))
+        },
+        "scenePick"=>{let result=pick(s,q,c)?;check(c)?;s.workspace_results.insert("asset-selection".into(),result.clone());Ok(result)},
+        _=>Err("E_CAPABILITY: asset scene method".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn filtering_obeys_color_space_wrap_modes_and_mip_average(){
+        let c=AtomicBool::new(false);let base=Level{width:2,height:1,rgba:Arc::new(vec![0,0,0,255,255,255,255,255])};
+        let linear=mipmaps(base.clone(),false,&c).unwrap();let srgb=mipmaps(base,true,&c).unwrap();
+        assert_eq!(linear[1].rgba[0],128);assert_eq!(srgb[1].rgba[0],188);
+        let mut t=Texture{image:0,texcoord:0,wrap_s:gltf::texture::WrappingMode::Repeat,wrap_t:gltf::texture::WrappingMode::Repeat,
+            mag:gltf::texture::MagFilter::Linear,min:gltf::texture::MinFilter::LinearMipmapLinear};
+        assert!((sample_level(&linear[0],[0.5,0.5],&t,true,true)[0]-0.5).abs()<1e-6);
+        assert_eq!(sample_level(&linear[0],[1.25,0.5],&t,false,false)[0],0.);
+        t.wrap_s=gltf::texture::WrappingMode::MirroredRepeat;
+        assert_eq!(sample_level(&linear[0],[1.25,0.5],&t,false,false)[0],1.);
+        t.wrap_s=gltf::texture::WrappingMode::ClampToEdge;
+        assert_eq!(sample_level(&linear[0],[f32::MAX,-f32::MAX],&t,false,true)[0],1.);
+        t.wrap_s=gltf::texture::WrappingMode::Repeat;
+        assert!(sample_level(&linear[0],[f32::MAX,-f32::MAX],&t,false,true).iter().all(|v|v.is_finite()));
+        let image=TextureImage{linear,srgb};let coord=Coord{uv:[0.5,0.5],dx:[8.,0.],dy:[0.,8.]};
+        assert!((sample(&image,&t,coord,true)[0]-0.5).abs()<0.004);
+    }
+    #[test]
+    fn nonuniform_normal_transform_is_inverse_transpose_and_singular_is_explicit(){
+        let mut m=IDENTITY;m[0][0]=2.;m[1][1]=1.;m[2][2]=0.5;
+        let actual=transformed_normal(normal_matrix(m).unwrap(),norm([1.,1.,1.]));let expected=norm([0.5,1.,2.]);
+        for i in 0..3{assert!((actual[i]-expected[i]).abs()<1e-6);}
+        m[0][0]=0.;assert!(normal_matrix(m).is_err());
+        assert!(Camera::new([[-f32::MAX;3],[f32::MAX;3]],10,10,0.).is_err());
+        let tiny=Camera::new([[-1e-10,-1e-10,0.],[1e-10,1e-10,0.]],200,200,0.).unwrap();
+        let a=tiny.project([-1e-10,0.,0.],[0.,0.,1.]).unwrap();let b=tiny.project([1e-10,0.,0.],[0.,0.,1.]).unwrap();
+        assert!(b.xy[0]-a.xy[0]>80.,"auto fit must not impose world-unit minimum size");
+    }
+}

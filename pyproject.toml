@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asterion-compute"
+version = "0.2.0"
+description = "Indexed computational packages, deterministic execution, typed knowledge and Studio"
+requires-python = ">=3.11"
+
+[project.optional-dependencies]
+compiler = ["lark==1.3.1"]
+components = ["wasmtime==51.0.0"]
+solver = ["z3-solver==5.4.2.0"]
+onnx = ["onnx==1.23.2","onnxruntime==1.32.0"]
+training = ["torch>=2.7,<3","numpy>=1.26,<3"]
+[tool.setuptools]
+packages = ["asterion"]
+[tool.setuptools.package-data]
+asterion = ["language.lark","web/*","py.typed"]

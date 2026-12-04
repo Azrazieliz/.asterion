@@ -1,0 +1,39 @@
+[package]
+name = "asterion-store"
+version = "0.2.0"
+edition = "2021"
+[dependencies]
+rusqlite = { version = "0.37", features = ["bundled", "limits"] }
+sha2 = "0.10"
+ed25519-dalek = { version = "=2.2.0", features = ["rand_core"] }
+chacha20poly1305 = "=0.10.1"
+getrandom = "=0.3.4"
+rustybuzz = "=0.20.1"
+unicode-linebreak = "=0.1.5"
+libm = "=0.2.16"
+serde_json = "1"
+flate2 = "1"
+tempfile = "3"
+wasmi = "0.46"
+pest = "2.8"
+pest_derive = "2.8"
+tiny-skia = "0.11"
+fontdue = "0.9"
+vp8-decoder = "=0.1.3"
+hound = "3.5"
+jni = { version = "0.21", default-features = false }
+sdl2 = { version = "0.38", features = ["bundled", "static-link"], optional = true }
+minifb = { version = "0.28", default-features = false, features = ["x11"], optional = true }
+gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "KHR_materials_unlit"] }
+image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg"] }
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+desktop = ["dep:minifb","dep:sdl2"]
+
+[[bin]]
+name = "asterion-studio"
+path = "src/bin/studio.rs"
+required-features = ["desktop"]

@@ -1,5 +1,7 @@
 # Asterion Format v0.1.0 — normative draft
 
+**Historical v0.1 checkpoint.** Current wire profiles and implemented execution semantics are in [V2.md](V2.md). The current [capability ledger](../evidence/CAPABILITIES.md) supersedes the status statements below.
+
 Normative words MUST, MUST NOT, SHOULD and MAY have their ordinary requirements meaning. The v0.1 core is intentionally narrower than the full platform contract. A reader must not label unsupported capabilities implemented.
 
 ## 1. Scope and profiles

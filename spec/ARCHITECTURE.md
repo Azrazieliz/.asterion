@@ -1,5 +1,7 @@
 # Full platform architecture and acceptance plan
 
+**Historical v0.1 checkpoint.** Current wire profiles and implemented execution semantics are in [V2.md](V2.md). The current [capability ledger](../evidence/CAPABILITIES.md) supersedes the status statements below.
+
 ## Owner decisions
 The format is general-purpose; artistic theory is a specialized executable system embodying the owner's own philosophy, not a universal theory of beauty. Files may contain pages or custom visual workspaces, are not limited to methodologies, and can embed databases, assets, models and application-specific metadata. Interactivity and motion are mandatory capabilities of the full runtime. 3D is supported where relevant, not required everywhere. Hundreds of MB or larger packages are acceptable; no artificial size target. AI may enhance but must not be a fundamental dependency. Separate concepts, taxonomies, themes, characters, assets and executable intelligence remain independently versioned and temporarily composed. Machine access must expose the same objects and actions as human views.
 
@@ -32,3 +34,11 @@ Owner AT01–08: own philosophy; beauty involves color contrast, shape overlap, 
 8. Diverse reference packages: database, formal theory, procedural visual/motion, character metadata, actual compatible model adapter, and executable Character Creation (full taxonomy + concepts + direction + specifications; real structural fusion and independent visual evaluation). The first art slice must not be a generic primitive mannequin. No claims of model replacement or artistic quality without tested results.
 
 The reference in this repository is only milestone 1 subset; all later milestones remain unimplemented. No network, runtime plugins, visual engine, actual model training or evolution scheduler is included in the baseline. The production architecture must avoid treating fixed prototype limitations as permanent format constraints.
+
+## Corrected interface and specialist intelligence authority
+
+Owner correction (2026-12-04): PDF-like denotes quality, not architecture. Asterion documents author tailored native interfaces using reusable components; conventional publications are one profile, not the platform. A Character Creation reference with methodology/laboratory/knowledge/evolution navigation, contextual construction controls, a central 3D viewport and construction timeline is directional only. The shared runtime must not require rebuilding for each new workspace. Methodologies and knowledge are operational intelligence, not principally training instructions or passive datasets; independently pinned executable authorities compose through typed interfaces. Procedural, symbolic, mathematical, learned and hybrid mechanisms are chosen by demonstrated competency. No universal deterministic artistic competence or unapproved model inventory is inferred.
+
+### Neutrality of the base file (binding owner clarification, 2026-12-04)
+
+An empty package contains only the universal storage envelope, identity and initial revision. Its indexes and metadata are empty: no mandated object graph, page, workspace, database, model, operator, knowledge tree, or standard document template. The extension/profile expresses a principal distribution purpose, not a required content structure. A document can combine any supported content kinds or none. Its authored contents determine the structure and optional presentation entry point; no new file requires rebuilding the runtime. Neither workspace nor publication has universal precedence. An explicit authored home controls opening; if none is designated, a sole representation is selected, or multiple authored representations are offered without ranking their kinds. Optional templates and reusable libraries must be deliberately instantiated/imported, not silently installed into each file.
