@@ -205,6 +205,7 @@ impl Session {
             return Err("E_TYPE: value kind".into());
         }
         obj["value"] = val.clone();
+        crate::scene::workspace::validate_authored(&obj)?;
         let rev =
             self.package
                 .revise(&self.branch, string(q, "expected")?, &[obj], "native-edit")?;
@@ -240,9 +241,7 @@ impl Session {
         let mut seen = BTreeSet::new();
         for object in &objects {
             crate::schema::object(object)?;
-            if object["type"]=="core:representation"&&object["value"]["kind"]=="workspace"&&object["value"]["version"]==1{
-                crate::scene::workspace::validate(&object["value"])?;
-            }
+            crate::scene::workspace::validate_authored(object)?;
             let id = string(object, "id")?;
             if !seen.insert(id.to_owned()) || self.manifest["objects"].get(id).is_some() {
                 return Err("E_COLLISION: use an authorized edit for existing objects".into());
@@ -267,6 +266,7 @@ impl Session {
                 return Err("E_TYPE: value kind".into());
             }
             object["value"] = value.clone();
+            crate::scene::workspace::validate_authored(&object)?;
             objects.push(object);
         }
         let mut files = Vec::new();

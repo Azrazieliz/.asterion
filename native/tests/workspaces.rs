@@ -210,12 +210,36 @@ fn workspace_leaf_children_cannot_bypass_validation(){
             "children":[{"id":"hidden","type":"binding","title":"Hidden rate",
                 "source":"Malformed/rate","editable":true,"range":{"min":1,"max":20}}]
         }}]});
-    let state=ask(h,json!({"method":"author","expected":rev(&start),"home":"workspace","objects":[
+    let bad=json!({"method":"author","expected":rev(&start),"home":"workspace","objects":[
         obj("rate","core:data",json!(3),true),
         obj("workspace","core:representation",definition.clone(),true)
+    ]});
+    assert!(host::request(h,&bad).unwrap_err().to_string().contains("leaf cannot contain children"));
+    assert_eq!(rev(&ask(h,json!({"method":"inspect"}))),rev(&start));
+    let mut valid=definition.clone();
+    valid["sections"][0]["layout"].as_object_mut().unwrap().remove("children");
+    let state=ask(h,json!({"method":"author","expected":rev(&start),"home":"workspace","objects":[
+        obj("rate","core:data",json!(3),true),
+        obj("workspace","core:representation",valid.clone(),true)
     ]}));
-    // Neutral storage still preserves the authored bytes; unsupported or
-    // malformed presentation cannot make the otherwise valid package opaque.
+    for q in [
+        json!({"method":"edit","expected":rev(&state),"id":"workspace","value":definition.clone()}),
+        json!({"method":"author","expected":rev(&state),"edits":[{"id":"workspace","value":definition.clone()}]}),
+        json!({"method":"semanticPreview","expected":rev(&state),"changes":[{"target":"workspace","path":"/value","before":valid.clone(),"value":definition.clone()}]})
+    ] {
+        assert!(host::request(h,&q).unwrap_err().to_string().contains("leaf cannot contain children"),"{q}");
+        assert_eq!(rev(&ask(h,json!({"method":"inspect"}))),rev(&state));
+        assert_eq!(ask(h,json!({"method":"object","id":"workspace"}))["value"],valid);
+    }
+    host::close(h);
+    // Simulate content produced before the stricter profile validator.
+    // Neutral storage preserves it; rendering and actions must reject it.
+    let package=Package::open(&path).unwrap();
+    let malformed=package.revise("main",rev(&state),&[obj("workspace","core:representation",definition.clone(),true)],"preexisting-malformed-workspace").unwrap();
+    drop(package);
+    let h=host::open(path.to_str().unwrap(),&json!({"edit":true})).unwrap();
+    let state=ask(h,json!({"method":"inspect"}));
+    assert_eq!(rev(&state),malformed.as_str());
     assert_eq!(ask(h,json!({"method":"object","id":"workspace"}))["value"],definition);
     let req=ask(h,json!({"method":"requirements","id":"workspace"}));
     assert_eq!(req["inspectable"],true);

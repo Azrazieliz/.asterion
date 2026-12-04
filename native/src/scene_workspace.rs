@@ -102,6 +102,13 @@ pub(crate) fn validate(v:&Value)->Result<()>{
     }
     Ok(())
 }
+// Validate supported authored profiles without imposing presentation semantics on storage.
+pub(crate) fn validate_authored(o:&Value)->Result<()> {
+    if o["type"]=="core:representation"&&o["value"]["kind"]=="workspace"&&o["value"]["version"]==1 {
+        validate(&o["value"])?;
+    }
+    Ok(())
+}
 pub(crate) fn current(s:&Session)->Result<Option<Value>>{
     if s.selected.is_empty(){return Ok(None);}
     let o=s.package.object(&s.revision,&s.selected)?;

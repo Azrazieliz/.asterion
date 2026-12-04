@@ -285,6 +285,7 @@ pub(crate) fn modify_with_provenance(s: &mut Session, q: &Value, cancel: &Atomic
         .filter(|id|!changed.contains(id)).collect::<BTreeSet<_>>();
     impact["changed"]=json!(changed);impact["recompute"]=json!(downstream);
     let objects=changed.iter().map(|id|after[id].clone()).collect::<Vec<_>>();
+    for object in &objects { crate::scene::workspace::validate_authored(object)?; }
     let changes=changed.iter().map(|id|json!({"id":id,"before":before.get(id),"after":after.get(id)})).collect::<Vec<_>>();
     if canonical(&json!(changes))?.len()>4<<20 { return Err("E_LIMIT: semantic comparison bytes".into()); }
     let pre=array(q,"preconditions",32)?;
