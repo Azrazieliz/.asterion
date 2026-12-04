@@ -137,6 +137,8 @@ fn different_native_workspace_uses_live_timeline_and_independent_executable_libr
     local.request(&json!({"method":"workspaceSeek","node":"time","tick":5,"expected":local.revision}),&AtomicBool::new(false)).unwrap();
     if let Some(d)=std::env::var_os("ASTERION_PRESENTATION_EVIDENCE"){
         let d=PathBuf::from(d);
+        // This fixture must not rely on a concurrent test creating its output directory.
+        std::fs::create_dir_all(&d).unwrap();
         for(w,h,name)in [(1200,820,"desktop"),(390,844,"phone")]{
             let f=scene::render(&local,w,h,&AtomicBool::new(false)).unwrap();assert!(f.diagnostic.is_none(),"{:?}",f.diagnostic);
             f.pixels.save_png(d.join(format!("09-motion-workspace-{name}.png"))).unwrap();
