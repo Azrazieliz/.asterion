@@ -1,6 +1,6 @@
 use asterion_store::{scene, session::Session, Result};
 use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
-use asterion_store::scene::desktop_prompt::Prompt;
+use asterion_store::scene::{desktop_prompt::Prompt,desktop_author::DraftEditor};
 use serde_json::json;
 use std::{cell::RefCell,rc::Rc};
 struct Characters(Rc<RefCell<Vec<char>>>);
@@ -68,6 +68,7 @@ fn main() -> Result<()> {
     let chars=Rc::new(RefCell::new(Vec::new()));
     win.set_input_callback(Box::new(Characters(chars.clone())));
     let mut prompt:Option<Prompt>=None;
+    let mut draft:Option<DraftEditor>=None;
     let mut message:Option<String>=None;
     let mut frame = scene::render(&session, width as u32, height as u32, &cancel)?;
     let mut buffer = vec![0; width * height];
@@ -80,7 +81,7 @@ fn main() -> Result<()> {
     let mut last = Instant::now();
     while win.is_open() {
         let typed=std::mem::take(&mut *chars.borrow_mut());
-        if prompt.is_none()&&win.is_key_down(Key::Escape){break;}
+        if prompt.is_none()&&draft.is_none()&&win.is_key_down(Key::Escape){break;}
         let size = win.get_size();
         if size.0 < 260 || size.1 < 200 || size.0.saturating_mul(size.1) > 4_194_304 {
             win.update();
@@ -131,12 +132,54 @@ fn main() -> Result<()> {
             }
             down=mouse;
             if command==Some("apply"){
-                match p.request().and_then(|q|session.request(&q,&cancel)){
+                let applied=p.request().and_then(|q|{
+                    if let Some(d)=draft.as_mut(){d.apply_fields(&q).map(|_|json!({}))}
+                    else{session.request(&q,&cancel)}
+                });
+                match applied{
                     Ok(_)=>{prompt=None;message=None;},
                     Err(e)=>p.error=Some(e.to_string()),
                 }
             }else if command==Some("cancel"){prompt=None;message=None;}
             dirty=true;
+        }else if draft.is_some(){
+            if win.is_key_pressed(Key::Escape,KeyRepeat::No){draft=None;keyboard_focus=None;dirty=true;}
+            else{
+                if win.is_key_pressed(Key::Tab,KeyRepeat::No){
+                    let indexes=frame.semantics.iter().enumerate().filter(|(_,n)|n.action.is_some()).map(|(i,_)|i).collect::<Vec<_>>();
+                    if !indexes.is_empty(){
+                        let at=keyboard_focus.and_then(|k|indexes.iter().position(|v|*v==k));
+                        let backwards=win.is_key_down(Key::LeftShift)||win.is_key_down(Key::RightShift);
+                        let next=match at{None=>if backwards{indexes.len()-1}else{0},Some(i)=>if backwards{(i+indexes.len()-1)%indexes.len()}else{(i+1)%indexes.len()}};
+                        keyboard_focus=Some(indexes[next]);dirty=true;
+                    }
+                }
+                if win.is_key_pressed(Key::Enter,KeyRepeat::No){event=keyboard_focus.and_then(|i|frame.semantics.get(i)).and_then(|n|n.action.clone());}
+                let mouse=win.get_mouse_down(MouseButton::Left);
+                if mouse&&!down{press=win.get_mouse_pos(MouseMode::Discard);}
+                if !mouse&&down{if let (Some((ax,ay)),Some((bx,by)))=(press.take(),win.get_mouse_pos(MouseMode::Discard)){
+                    event=scene::gesture(&frame.hits,[ax,ay],[bx,by]);
+                }}
+                down=mouse;
+                if let Some(q)=event{
+                    match q["method"].as_str(){
+                        Some("draftCancel")=>draft=None,
+                        Some("draftSave")=>match draft.as_ref().unwrap().commit(&mut session,&cancel){
+                            Ok(_)=>{draft=None;message=None;},
+                            Err(e)=>draft.as_mut().unwrap().error=Some(e.to_string()),
+                        },
+                        _=>{let d=draft.as_mut().unwrap();match d.action(&q){
+                            Ok(p)=>prompt=p,Err(e)=>d.error=Some(e.to_string()),
+                        }}
+                    }
+                    keyboard_focus=None;dirty=true;
+                }
+            }
+        }else if win.is_key_pressed(Key::F4,KeyRepeat::No)||win.is_key_pressed(Key::F5,KeyRepeat::No){
+            match DraftEditor::open(&session,win.is_key_pressed(Key::F5,KeyRepeat::No)){
+                Ok(d)=>{draft=Some(d);session.playing=false;keyboard_focus=None;message=None;},
+                Err(e)=>message=Some(e.to_string()),
+            }dirty=true;
         }else{
         if win.is_key_pressed(Key::Tab,KeyRepeat::No){
             let indexes=frame.semantics.iter().enumerate().filter(|(_,n)|n.action.is_some()).map(|(i,_)|i).collect::<Vec<_>>();
@@ -247,6 +290,7 @@ fn main() -> Result<()> {
         }
         if dirty {
             frame = scene::render(&session, width as u32, height as u32, &cancel)?;
+            if let Some(d)=&draft{d.render(&mut session,&mut frame,&cancel)?;}
             if let Some(p)=&prompt{p.render(&mut frame);}
             else if let Some(m)=&message{asterion_store::scene::desktop_prompt::message(&mut frame,m);}
             let title = if session.reading {
@@ -254,6 +298,7 @@ fn main() -> Result<()> {
             } else {
                 format!("{} · {} · Asterion Studio",session.manifest["id"].as_str().unwrap_or("Package"),session.selected)
             };
+            let title=if draft.is_some(){format!("{title} · Workspace authoring")}else if session.writable{format!("{title} · F4 Edit workspace / F5 New workspace")}else{title};
             win.set_title(&title);
             if let Some(n)=keyboard_focus.and_then(|i|frame.semantics.get(i)){
                 let [x,y,w,h]=n.rect.map(|v|v.round().max(0.) as usize);

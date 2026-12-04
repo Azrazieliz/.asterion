@@ -487,8 +487,11 @@ fn preferred(n:&Value,w:f32)->f32{
             children.iter().map(|n|preferred(n,span*weight(n)/total)).fold(0.,f32::max)
         }else{children.iter().map(|n|preferred(n,w)).sum::<f32>()+GAP*(children.len()-1)as f32}
     }else{
-        n["minHeight"].as_u64().unwrap_or(match n["type"].as_str(){
-            Some("viewport")=>if w<500.{280}else{400},Some("binding")=>88,Some("tool"|"editor")=>92,Some("timeline")=>154,Some("relations")=>320,Some("revision")=>220,Some("image")=>260,_=>112})as f32
+        let natural=match n["type"].as_str(){
+            Some("viewport")=>if w<500.{280}else{400},Some("binding")=>88,Some("tool"|"editor")=>92,Some("timeline")=>154,Some("relations")=>320,Some("revision")=>220,Some("image")=>260,
+            Some("text") if n["editable"]==true=>144,_=>112};
+        let minimum=match n["type"].as_str(){Some("timeline")=>154,Some("text") if n["editable"]==true=>144,Some("text")=>112,_=>84};
+        n["minHeight"].as_u64().unwrap_or(natural).max(minimum)as f32
     }
 }
 fn fitted(f:&mut Frame,r:[f32;4],title:&str,nominal:f32,min:f32,color:Rgb,center:bool){

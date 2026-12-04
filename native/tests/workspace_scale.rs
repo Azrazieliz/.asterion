@@ -36,14 +36,14 @@ fn large_workspace_navigation_pagination_and_scroll_are_reachable(){
     let next=f.hits.iter().find(|h|h.action["method"]=="workspacePage"&&h.action["node"]=="long").unwrap().action.clone();
     s.request(&next,&cancel).unwrap();
     let f=scene::render(&s,390,844,&cancel).unwrap();
-    assert!(f.semantics.iter().any(|n|n.label.contains("Line 5")));
+    assert!(f.semantics.iter().any(|n|n.label.contains("Line 6")));
     let next=f.hits.iter().find(|h|h.action["method"]=="workspacePage"&&h.action["node"]=="timeline").unwrap().action.clone();
     s.request(&next,&cancel).unwrap();
     let f=scene::render(&s,390,844,&cancel).unwrap();
     assert!(f.hits.iter().any(|h|h.action["method"]=="workspaceSeek"&&h.action["tick"].as_u64().unwrap()>=3));
     let pan=f.hits.iter().find(|h|h.action["method"]=="workspacePan").unwrap();
     let max=pan.action["max"].as_u64().unwrap();assert!(max>65_536);
-    s.request(&json!({"method":"workspaceScroll","expected":s.revision,"offset":max}),&cancel).unwrap();
+    s.request(&json!({"method":"workspaceScroll","expected":s.revision,"offset":max.saturating_sub(360)}),&cancel).unwrap();
     let last=scene::render(&s,390,844,&cancel).unwrap();
     assert!(last.diagnostic.is_none(),"{:?}",last.diagnostic);
     assert!(last.semantics.iter().any(|n|n.label=="Item 2 31"));

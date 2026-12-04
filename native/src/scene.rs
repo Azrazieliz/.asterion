@@ -25,6 +25,9 @@ mod typography;
 #[path = "desktop_prompt.rs"]
 #[cfg(feature="desktop")]
 pub mod desktop_prompt;
+#[path = "desktop_author.rs"]
+#[cfg(feature="desktop")]
+pub mod desktop_author;
 fn interface_font() -> &'static fontdue::Font {
     static FONT_CACHE: OnceLock<fontdue::Font> = OnceLock::new();
     FONT_CACHE.get_or_init(|| fontdue::Font::from_bytes(FONT, Default::default()).expect("bundled font"))
