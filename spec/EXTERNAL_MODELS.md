@@ -46,6 +46,15 @@ Output signatures and finite values are checked. Receipts contain source
 architecture/binary pins, actual provider and version, input/output byte hashes,
 timings and the classification `observed-external-backend-execution`.
 
+All output dimensions must resolve from the actual input dimensions. After
+checking the combined I/O byte grant, the adapter allocates concrete typed CPU
+buffers and binds those exact shapes and addresses with ONNX Runtime I/O binding.
+A data-dependent operator cannot replace a declared small output with a larger
+runtime allocation before the adapter notices the mismatch. The observed output
+shape, precision and buffer identity are checked again. Scalar rank is preserved
+for both inputs and outputs. Receipts include the actual combined I/O bytes and
+the selected model-byte, I/O-byte and thread limits.
+
 The host sets model byte, input/output byte and CPU-thread budgets. These are
 not a claim that arbitrary ONNX internal allocations are bounded. Untrusted
 heavyweight external models need the host's appropriately isolated worker;
@@ -58,7 +67,14 @@ documents retain their independent execution and security contracts.
 large verified export, conflict/byte-budget rejection and source preservation.
 `native/qa/external_onnx_qualification.py` executes a small actual standard ONNX
 graph through the entire native-package/export/ORT path and checks signature,
-precision and external-file rejection. It is an interoperability fixture.
+precision and external-file rejection. It also reproduces a real
+`ConstantOfShape` counterexample: symbolic metadata declares one float while
+the input requests 100,000 floats. The ordinary unbound API produces 400,000
+bytes; this adapter's 16-byte I/O grant binds a one-float output and rejects the
+incompatible extent at the ORT output-buffer boundary. A following valid run,
+rank-zero tensors and reversed output declaration order are checked as well.
+These are interoperability and contract regressions, not internal-memory
+isolation certification.
 
 The separately recorded existing MobileCLIP2 vision model is a real pretrained
 559-node architecture with a pinned original source file on the authorized PC.

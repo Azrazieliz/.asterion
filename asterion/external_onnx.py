@@ -94,6 +94,8 @@ class ExternalONNX:
         if type(threads) is not int or not 1 <= threads <= 64:
             raise ValueError("host thread budget")
         self.max_io_bytes = max_io_bytes
+        self.max_model_bytes = max_model_bytes
+        self.threads = threads
         self.provider = provider
         self.version = ort.__version__
         with NativeModel(runtime, package, dependencies=dependencies) as rpc:
@@ -148,35 +150,63 @@ class ExternalONNX:
             array = np.asarray(value["values"])
             if array.dtype != dtype or array.size != math.prod(shape):
                 raise ValueError("conditioning requires exact typed bytes; implicit precision conversion is not allowed")
-            array = np.ascontiguousarray(array.reshape(shape))
+            # ascontiguousarray promotes a scalar to rank one. Restore the
+            # declared rank after obtaining contiguous storage.
+            array = np.ascontiguousarray(array.reshape(shape)).reshape(shape)
             if not np.isfinite(array).all():
                 raise ValueError("nonfinite conditioning")
             feed[name] = array
             input_receipts[name] = {"interface":spec["interface"],"shape":shape,"dtype":spec["dtype"],
-                                    "sha256":hashlib.sha256(array.tobytes()).hexdigest()}
+                                    "sha256":hashlib.sha256(memoryview(array).cast("B")).hexdigest()}
         # Bound known outputs before execution. A model must expose symbols that
         # can be resolved from its inputs under this explicit adapter profile.
-        for spec in self.descriptor["outputs"].values():
-            dims = [symbols[d] if isinstance(d, str) else d for d in spec["shape"]]
-            used += math.prod(dims) * np.dtype(DTYPES[spec["dtype"]][0]).itemsize
+        output_specs = {}
+        for name, spec in self.descriptor["outputs"].items():
+            try:
+                dims = tuple(symbols[d] if isinstance(d, str) else d for d in spec["shape"])
+            except KeyError as error:
+                raise ValueError("output dimensions must be resolved from actual inputs") from error
+            dtype = np.dtype(DTYPES[spec["dtype"]][0])
+            used += math.prod(dims) * dtype.itemsize
             if used > self.max_io_bytes:
                 raise ValueError("declared outputs exceed host byte budget")
+            output_specs[name] = (dims, dtype)
+        # A symbolic ONNX signature is only metadata: data-dependent operators
+        # can produce a different extent. Bind concrete host-owned output
+        # buffers so ORT must reject an incompatible shape before replacing an
+        # output with a larger allocation. Internal model allocations still
+        # require a separately isolated host worker.
+        binding = self.session.io_binding()
+        for name, array in feed.items():
+            binding.bind_cpu_input(name, array)
+        outputs = {}
+        for name, (dims, dtype) in output_specs.items():
+            array = np.empty(dims, dtype=dtype)
+            outputs[name] = array
+            binding.bind_output(name, device_type="cpu", device_id=0,
+                                element_type=dtype.type, shape=dims,
+                                buffer_ptr=array.ctypes.data)
         start = time.perf_counter_ns()
-        names = list(self.descriptor["outputs"])
-        arrays = self.session.run(names, feed)
+        self.session.run_with_iobinding(binding)
         elapsed = time.perf_counter_ns() - start
-        outputs, output_receipts = {}, {}
-        for name, array in zip(names, arrays):
+        observed = binding.get_outputs()
+        if len(observed) != len(outputs):
+            raise ValueError("bound ONNX output count changed")
+        output_receipts = {}
+        for (name, array), actual in zip(outputs.items(), observed):
             spec = self.descriptor["outputs"][name]
-            _shape(list(array.shape), spec["shape"], symbols)
+            _shape(actual.shape(), spec["shape"], symbols)
+            if actual.data_type() != DTYPES[spec["dtype"]][1] or actual.data_ptr() != array.ctypes.data:
+                raise ValueError("ONNX replaced a bound output buffer or its precision")
             if array.dtype != np.dtype(DTYPES[spec["dtype"]][0]) or not np.isfinite(array).all():
                 raise ValueError("output dtype or finite-value contract")
-            array = np.ascontiguousarray(array)
-            outputs[name] = array
             output_receipts[name] = {"interface":spec["interface"],"shape":list(array.shape),"dtype":spec["dtype"],
-                                     "sha256":hashlib.sha256(array.tobytes()).hexdigest()}
+                                     "sha256":hashlib.sha256(memoryview(array).cast("B")).hexdigest()}
         return outputs, {"classification":"observed-external-backend-execution", "backend":"onnxruntime/onnx-v1",
             "backendVersion":self.version,"provider":self.provider,"model":self.descriptor,
             "inputs":input_receipts,"outputs":output_receipts,"elapsedNs":elapsed,
+            "inputOutputBytes":used,"outputAllocation":"concrete host buffers bound before execution",
+            "executionBudget":{"modelBytes":self.max_model_bytes,"inputOutputBytes":self.max_io_bytes,
+                               "threads":self.threads,"scope":"model export and bound I/O; excludes internal ORT allocations"},
             "preprocessing":"supplied typed tensor; no image preprocessing inferred",
             "ownerAcceptance":"not-established"}
