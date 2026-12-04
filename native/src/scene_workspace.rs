@@ -489,7 +489,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
                     }
                 }
                 if found.len()!=1{return Err("E_AMBIGUOUS: revision label".into());}
-                let (section,n)=found[0];s.workspace_section=section;s.workspace_scroll=0;
+                let (section,n)=found[0];if section!=s.workspace_section{s.playing=false;s.workspace_transport=None;}s.workspace_section=section;s.workspace_scroll=0;
                 return revision_request(s,n,&json!({"method":"workspaceRevisionPreview","expected":s.revision}),c);
             }
             let (verb,rest)=request.split_once(' ').ok_or("E_SEMANTIC: use set, increase or decrease")?;

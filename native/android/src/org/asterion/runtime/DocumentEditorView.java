@@ -342,7 +342,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         themes.setAdapter(new ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,names));
         for(int i=0;i<names.length;i++)if(names[i].equals(value.optString("theme")))themes.setSelection(i);
         body.addView(themes);
-        CheckBox home=new CheckBox(getContext());home.setText("Use as document home");home.setChecked(existing==null);body.addView(home);
+        CheckBox home=new CheckBox(getContext());home.setText("Use as document home");home.setChecked(false);body.addView(home);
         LinearLayout area=new LinearLayout(getContext());area.setOrientation(VERTICAL);body.addView(area);
         List<PublicationBlock> blocks=new ArrayList<>();
         JSONArray before=value.getJSONArray("blocks");

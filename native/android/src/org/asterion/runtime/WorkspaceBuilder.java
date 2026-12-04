@@ -31,6 +31,7 @@ final class WorkspaceBuilder extends LinearLayout {
     private final Save save;
     private TextView status;
     private int selectedSection=0;
+    private final java.util.Set<String> expanded=new java.util.HashSet<>();
 
     WorkspaceBuilder(Context context,String owner,JSONObject existing,JSONObject catalog,Save save)throws Exception{
         super(context);setOrientation(VERTICAL);
@@ -153,9 +154,29 @@ final class WorkspaceBuilder extends LinearLayout {
         String type=n.getString("type");
         label(panel,name(type)+("row".equals(type)||"column".equals(type)?"":": "+n.optString("title")),true);
         LinearLayout controls=row(panel);compact(controls,"Configure",()->configure(n));
-        if(siblings!=null){compact(controls,"Up",()->swap(siblings,at,-1));compact(controls,"Down",()->swap(siblings,at,1));compact(controls,"Remove",()->remove(siblings,at));}
+        if(siblings!=null){
+            compact(controls,"Up",()->swap(siblings,at,-1));compact(controls,"Down",()->swap(siblings,at,1));compact(controls,"Remove",()->remove(siblings,at));
+        }
+        if(depth<24){
+            LinearLayout wrap=row(panel);
+            for(String arrangement:new String[]{"row","column"})compact(wrap,"Wrap in "+arrangement,()->{
+                JSONObject wrapper=new JSONObject().put("id",fresh("Layout")).put("type",arrangement)
+                    .put("children",new JSONArray().put(new JSONObject(n.toString())));
+                if(siblings==null)draft.getJSONArray("sections").getJSONObject(selectedSection).put("layout",wrapper);
+                else siblings.put(at,wrapper);
+                expanded.add(wrapper.getString("id"));render();
+            });
+        }
         if("row".equals(type)||"column".equals(type)){
             JSONArray children=n.getJSONArray("children");
+            final String nodeId=n.getString("id");
+            if(depth>0){
+                boolean open=expanded.contains(nodeId);
+                action(panel,(open?"Collapse ":"Expand ")+children.length()+" components",()->{
+                    if(open)expanded.remove(nodeId);else expanded.add(nodeId);render();
+                });
+                if(!open)return;
+            }
             for(int i=0;i<children.length();i++)node(panel,children.getJSONObject(i),children,i,depth+1);
             action(panel,"Add component",()->{
                 if(children.length()>=64||depth>=24)throw new IllegalArgumentException("Container limit");
@@ -259,6 +280,23 @@ final class WorkspaceBuilder extends LinearLayout {
             });
         });
     }
+    private void manualSource(JSONObject n,TextView selected,boolean live)throws Exception{
+        LinearLayout form=form();
+        EditText address=field(form,"Package/object",n.optString("source"),false);
+        EditText path=live?null:field(form,"Value path (JSON pointer)",n.optString("path","/value"),false);
+        dialog(live?"Pinned live computation":"Pinned data source",form,()->{
+            String value=text(address).trim();
+            if(!value.matches("[A-Za-z][A-Za-z0-9._-]{0,127}/[A-Za-z][A-Za-z0-9._-]{0,127}"))throw new IllegalArgumentException("Expected package/object address");
+            if(path!=null){
+                String pointer=text(path).trim();
+                if(!pointer.equals("/value")&&!pointer.startsWith("/value/"))throw new IllegalArgumentException("Use /value or a path within /value");
+                n.put("path",pointer);
+            }else n.remove("path");
+            n.put("source",value);n.remove("from");
+            if("viewport".equals(n.optString("type")))n.put("live",live);
+            selected.setText("Source: "+value+(path==null?"":" · "+text(path).trim()));
+        });
+    }
     private void newValue(JSONObject n,TextView selected)throws Exception{
         LinearLayout form=form();EditText name=field(form,"Value name",n.optString("title","Parameter"),false);
         Spinner kind=choices(form,"Value type",new String[]{"Whole number","Text","Boolean"},0);
@@ -331,8 +369,12 @@ final class WorkspaceBuilder extends LinearLayout {
         }else{
             EditText title=field(form,"Component title",n.optString("title"),false);read.add(()->n.put("title",nonempty(title)));
         }
-        EditText weight=field(form,"Relative size (1–16)",n.optString("weight","1"),false);
-        read.add(()->n.put("weight",number(weight,1,16)));
+        EditText weight=field(form,"Relative size (1–16, blank = automatic)",n.optString("weight",""),false);
+        read.add(()->{if(text(weight).trim().isEmpty())n.remove("weight");else n.put("weight",number(weight,1,16));});
+        if(container){
+            EditText breakpoint=field(form,"Row breakpoint (260–1800, blank = automatic)",n.optString("breakpoint",""),false);
+            read.add(()->{if(text(breakpoint).trim().isEmpty())n.remove("breakpoint");else n.put("breakpoint",number(breakpoint,260,1800));});
+        }
         if(!container){
             EditText height=field(form,"Minimum height (optional)",n.optString("minHeight",""),false);
             read.add(()->{if(text(height).trim().isEmpty())n.remove("minHeight");else n.put("minHeight",number(height,42,1000));});
@@ -345,6 +387,7 @@ final class WorkspaceBuilder extends LinearLayout {
             case "binding":{
                 TextView selected=label(form,"Value source: "+sourceLabel(n.optString("source"),n.optString("path","/value")),false);
                 action(form,"Choose value source",()->pick("Value source","scalar",false,s->{n.put("source",s.address).put("path",s.path);selected.setText("Value source: "+s.label);}));
+                action(form,"Enter pinned value address",()->manualSource(n,selected,false));
                 action(form,"Create editable value",()->newValue(n,selected));
                 CheckBox editable=check(form,"Allow value editing",n.optBoolean("editable"));
                 JSONObject r=n.optJSONObject("range");
@@ -372,6 +415,8 @@ final class WorkspaceBuilder extends LinearLayout {
                 action(form,"Choose live computation",()->pick("Exported core operator","core:operator",false,s->{
                     n.put("source",s.address).put("live",true);n.remove("path");n.remove("from");selected.setText("Live source: "+s.label);
                 }));
+                action(form,"Enter pinned data address",()->manualSource(n,selected,false));
+                action(form,"Enter pinned live operator",()->manualSource(n,selected,true));
                 action(form,"Choose operation result",()->pickToolNode(n,selected));
                 bindings(form,n);EditText clock=field(form,"Clock input name (optional)",n.optString("clock"),false);
                 JSONArray cols=n.optJSONArray("columns");StringBuilder c=new StringBuilder();if(cols!=null)for(int i=0;i<cols.length();i++){if(i>0)c.append(", ");c.append(cols.getString(i));}
