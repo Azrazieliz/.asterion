@@ -174,6 +174,100 @@ fn batch_offset(batch:&[u64],input:&[u64],mut index:usize)->usize{
     }
     offset
 }
+fn broadcast_shape(a:&[u64],b:&[u64])->Result<Vec<u64>>{
+    let rank=a.len().max(b.len());let mut output=vec![1;rank];
+    for i in 0..rank{
+        let x=a.iter().rev().nth(i).copied().unwrap_or(1);
+        let y=b.iter().rev().nth(i).copied().unwrap_or(1);
+        if x!=y&&x!=1&&y!=1{return Err("E_MODEL: elementwise broadcast shape".into());}
+        output[rank-1-i]=x.max(y);
+    }
+    count(&output)?;Ok(output)
+}
+fn axis(n:&Value,rank:usize)->Result<usize>{
+    let a=n["axis"].as_i64().ok_or("E_MODEL: axis")?;
+    let a=if a<0{a+i64::try_from(rank)?}else{a};
+    usize::try_from(a).ok().filter(|v|*v<rank).ok_or_else(||"E_MODEL: axis range".into())
+}
+fn keep_dims(n:&Value)->Result<bool>{
+    n.get("keepDims").map_or(Some(false),Value::as_bool).ok_or_else(||"E_MODEL: keepDims".into())
+}
+fn permutation(n:&Value,rank:usize)->Result<Vec<usize>>{
+    let p=n["perm"].as_array().filter(|v|v.len()==rank).ok_or("E_MODEL: transpose permutation")?;
+    let mut seen=BTreeSet::new();let mut result=vec![];
+    for v in p{
+        let a=usize::try_from(v.as_u64().ok_or("E_MODEL: transpose axis")?)?;
+        if a>=rank||!seen.insert(a){return Err("E_MODEL: transpose axis".into());}result.push(a);
+    }
+    Ok(result)
+}
+fn elementwise(op:&str,a:&[f32],b:&[f32],ad:&[u64],bd:&[u64],out:&[u64],c:&AtomicBool)->Result<Vec<f32>>{
+    let n=usize::try_from(count(out)?)?;let mut result=Vec::with_capacity(n);
+    for i in 0..n{
+        if i%16384==0{check(c)?;}
+        let x=a[if ad==out{i}else{batch_offset(out,ad,i)}];
+        let y=b[if bd==out{i}else{batch_offset(out,bd,i)}];
+        result.push(match op{"add"=>x+y,"subtract"=>x-y,"multiply"=>x*y,"divide"=>x/y,_=>return Err("E_MODEL: elementwise operator".into())});
+    }
+    Ok(result)
+}
+fn transpose(a:&[f32],dims:&[u64],perm:&[usize],c:&AtomicBool)->Result<Vec<f32>>{
+    let out=perm.iter().map(|&i|dims[i]).collect::<Vec<_>>();
+    let mut strides=vec![1usize;dims.len()];let mut stride=1usize;
+    for i in (0..dims.len()).rev(){strides[i]=stride;stride*=dims[i]as usize;}
+    let mut result=Vec::with_capacity(a.len());
+    for i in 0..a.len(){
+        if i%16384==0{check(c)?;}
+        let mut at=i;let mut offset=0usize;
+        for j in (0..out.len()).rev(){
+            let size=out[j]as usize;offset+=(at%size)*strides[perm[j]];at/=size;
+        }
+        result.push(a[offset]);
+    }
+    Ok(result)
+}
+fn reduce(op:&str,a:&[f32],dims:&[u64],axis:usize,c:&AtomicBool)->Result<Vec<f32>>{
+    let inner=usize::try_from(count(&dims[axis+1..])?)?;
+    let width=dims[axis]as usize;let outer=a.len()/inner/width;
+    let mut result=Vec::with_capacity(outer*inner);
+    for i in 0..outer{
+        check(c)?;
+        for j in 0..inner{
+            if j%1024==0{check(c)?;}
+            let mut sum=0f64;
+            for k in 0..width{
+                if k%16384==0&&k>0{check(c)?;}
+                sum+=f64::from(a[(i*width+k)*inner+j]);
+            }
+            result.push((if op=="reduceMean"{sum/width as f64}else{sum}) as f32);
+        }
+    }
+    Ok(result)
+}
+fn softmax(a:&[f32],dims:&[u64],axis:usize,c:&AtomicBool)->Result<Vec<f32>>{
+    let inner=usize::try_from(count(&dims[axis+1..])?)?;
+    let width=dims[axis]as usize;let outer=a.len()/inner/width;
+    let mut result=vec![0f32;a.len()];
+    for i in 0..outer{
+        check(c)?;
+        for j in 0..inner{
+            if j%1024==0{check(c)?;}
+            let offset=|k:usize|(i*width+k)*inner+j;
+            let mut max=f32::NEG_INFINITY;
+            for k in 0..width{
+                if k%16384==0&&k>0{check(c)?;}max=max.max(a[offset(k)]);
+            }
+            let mut sum=0f64;
+            for k in 0..width{
+                if k%16384==0&&k>0{check(c)?;}sum+=(f64::from(a[offset(k)])-f64::from(max)).exp();
+            }
+            for k in 0..width{
+                if k%16384==0&&k>0{check(c)?;}result[offset(k)]=((f64::from(a[offset(k)])-f64::from(max)).exp()/sum)as f32;
+            }
+        }
+    }
+    Ok(result)
+}
 fn matmul(a:&[f32],b:&[f32],ad:&[u64],bd:&[u64],c:&AtomicBool)->Result<Vec<f32>>{
     let layout=matmul_layout(ad,bd)?;
     // Called only after the reference execution extent has been checked.
@@ -314,9 +408,15 @@ impl<'a> Graph<'a>{
             let args=node["inputs"].as_array().filter(|a|(1..=16).contains(&a.len())).ok_or("E_MODEL: node inputs")?;
             let a=dims_at(&shapes,&args[0])?;
             let output=match string(node,"op")?{
-                "identity"|"relu" if args.len()==1=>a,
+                "identity"|"relu"|"sigmoid"|"tanh" if args.len()==1=>a,
                 "reshape" if args.len()==1=>{let b=shape(&node["shape"])?;if count(&a)?!=count(&b)?{return Err("E_MODEL: reshape extent".into());}b}
-                "add"|"multiply" if args.len()==2=>{if a!=dims_at(&shapes,&args[1])?{return Err("E_MODEL: elementwise shape".into());}a}
+                "add"|"multiply"|"subtract"|"divide" if args.len()==2=>broadcast_shape(&a,&dims_at(&shapes,&args[1])?)?,
+                "transpose" if args.len()==1=>permutation(node,a.len())?.iter().map(|&i|a[i]).collect(),
+                "reduceSum"|"reduceMean" if args.len()==1=>{
+                    let at=axis(node,a.len())?;let mut out=a;
+                    if keep_dims(node)?{out[at]=1;}else{out.remove(at);}out
+                }
+                "softmax" if args.len()==1=>{axis(node,a.len())?;a}
                 "matmul" if args.len()==2=>matmul_layout(&a,&dims_at(&shapes,&args[1])?)?.output,
                 "linear" if args.len()==2||args.len()==3=>{
                     let b=dims_at(&shapes,&args[1])?;
@@ -341,6 +441,8 @@ impl<'a> Graph<'a>{
         Ok(match string(n,"op")?{
             "linear"=>u128::from(count(a)?)*u128::from(self.shapes[args[1].as_str().ok_or("E_MODEL")?][0]),
             "matmul"=>u128::from(count(&self.shapes[id])?)*u128::from(*a.last().ok_or("E_MODEL: matmul")?),
+            "add"|"multiply"|"subtract"|"divide"=>u128::from(count(&self.shapes[id])?),
+            "softmax"=>3*u128::from(count(a)?),
             _=>u128::from(count(a)?),
         })
     }
@@ -428,7 +530,10 @@ impl<'a> Graph<'a>{
                     let d=fingerprints.entry(k.to_owned()).or_insert_with(||activation_digest(&values[k]));
                     deps.push(json!({"shape":self.shapes[k],"value":d}));
                 }
-                Some(hash(canonical(&json!({"backend":BACKEND,"op":op,"shape":self.shapes[id],"inputs":deps}))?.as_bytes()))
+                // Shape alone cannot distinguish square transposes or axis operations.
+                let mut semantics=n.clone();let attributes=semantics.as_object_mut().ok_or("E_MODEL: node")?;
+                attributes.remove("id");attributes.remove("inputs");
+                Some(hash(canonical(&json!({"backend":BACKEND,"semantics":semantics,"shape":self.shapes[id],"inputs":deps}))?.as_bytes()))
             }else{None};
             if let (Some(k),Some(cache))=(&key,cache.as_deref_mut()){
                 if let Some(result)=cache.get(k){
@@ -440,8 +545,13 @@ impl<'a> Graph<'a>{
             let result=match op{
                 "identity"|"reshape"=>a.clone(),
                 "relu"=>a.iter().map(|x|x.max(0.)).collect(),
-                "add"|"multiply"=>{let b=get(1)?;
-                    a.iter().zip(b).map(|(x,y)|if op=="add"{x+y}else{x*y}).collect()}
+                "sigmoid"=>a.iter().map(|x|(1./(1.+(-f64::from(*x)).exp()))as f32).collect(),
+                "tanh"=>a.iter().map(|x|x.tanh()).collect(),
+                "add"|"multiply"|"subtract"|"divide"=>elementwise(op,a,get(1)?,
+                    &self.shapes[args[0].as_str().ok_or("E_MODEL")?],&self.shapes[args[1].as_str().ok_or("E_MODEL")?],&self.shapes[id],c)?,
+                "transpose"=>{let dims=&self.shapes[args[0].as_str().ok_or("E_MODEL")?];transpose(a,dims,&permutation(n,dims.len())?,c)?}
+                "reduceSum"|"reduceMean"=>{let dims=&self.shapes[args[0].as_str().ok_or("E_MODEL")?];reduce(op,a,dims,axis(n,dims.len())?,c)?}
+                "softmax"=>{let dims=&self.shapes[args[0].as_str().ok_or("E_MODEL")?];softmax(a,dims,axis(n,dims.len())?,c)?}
                 "matmul"=>matmul(a,get(1)?,&self.shapes[args[0].as_str().ok_or("E_MODEL")?],
                     &self.shapes[args[1].as_str().ok_or("E_MODEL")?],c)?,
                 "linear"=>{

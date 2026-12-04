@@ -54,8 +54,17 @@ def compile_graph(rpc,address):
         elif op=="reshape":
             key=f"aux_shape_{i}";initializers.append(numpy_helper.from_array(np.asarray(n["shape"],dtype=np.int64),key))
             nodes.append(helper.make_node("Reshape",[a[0],key],[out]))
-        elif op in ("identity","relu","add","multiply","matmul"):
-            nodes.append(helper.make_node({"identity":"Identity","relu":"Relu","add":"Add","multiply":"Mul","matmul":"MatMul"}[op],a,[out]))
+        elif op=="transpose":
+            nodes.append(helper.make_node("Transpose",a,[out],perm=n["perm"]))
+        elif op=="softmax":
+            nodes.append(helper.make_node("Softmax",a,[out],axis=n["axis"]))
+        elif op=="reduceSum":
+            key=f"aux_axes_{i}";initializers.append(numpy_helper.from_array(np.asarray([n["axis"]],dtype=np.int64),key))
+            nodes.append(helper.make_node("ReduceSum",a+[key],[out],keepdims=int(n.get("keepDims",False))))
+        elif op=="reduceMean":
+            nodes.append(helper.make_node("ReduceMean",a,[out],axes=[n["axis"]],keepdims=int(n.get("keepDims",False))))
+        elif op in ("identity","relu","sigmoid","tanh","add","subtract","multiply","divide","matmul"):
+            nodes.append(helper.make_node({"identity":"Identity","relu":"Relu","sigmoid":"Sigmoid","tanh":"Tanh","add":"Add","subtract":"Sub","multiply":"Mul","divide":"Div","matmul":"MatMul"}[op],a,[out]))
         else:raise ValueError("unsupported ONNX graph operator")
     for k,p in graph["outputs"].items():nodes.append(helper.make_node("Identity",[edge(p["source"])],["o_"+k]))
     inputs=[helper.make_tensor_value_info(edge(k),TensorProto.FLOAT,v["shape"]) for k,v in graph["inputs"].items()]

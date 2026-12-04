@@ -19,8 +19,16 @@ def forward(graph,values,torch):
         if op=="identity":v=a[0]
         elif op=="reshape":v=a[0].reshape(node["shape"])
         elif op=="relu":v=torch.relu(a[0])
+        elif op=="sigmoid":v=torch.sigmoid(a[0])
+        elif op=="tanh":v=torch.tanh(a[0])
         elif op=="add":v=a[0]+a[1]
+        elif op=="subtract":v=a[0]-a[1]
         elif op=="multiply":v=a[0]*a[1]
+        elif op=="divide":v=a[0]/a[1]
+        elif op=="transpose":v=a[0].permute(node["perm"])
+        elif op=="reduceSum":v=torch.sum(a[0],dim=node["axis"],keepdim=node.get("keepDims",False))
+        elif op=="reduceMean":v=torch.mean(a[0],dim=node["axis"],keepdim=node.get("keepDims",False))
+        elif op=="softmax":v=torch.softmax(a[0],dim=node["axis"])
         elif op=="matmul":v=torch.matmul(a[0],a[1])
         elif op=="linear":v=torch.nn.functional.linear(a[0],a[1],a[2] if len(a)==3 else None)
         else:raise ValueError(f"unsupported torch graph operator: {op}")

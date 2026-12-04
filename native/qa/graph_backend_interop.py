@@ -95,6 +95,52 @@ def check_matrix_backend(runtime,root,kind):
         np.testing.assert_array_equal(np.asarray(actual).reshape(x.shape),x)
     print(json.dumps({"topology":kind,"nodes":512,"external_execution":True,"reference_limit_separate":True}))
 
+def check_composite_math(runtime,root,kind):
+    import numpy as np
+    path=root/"CompositeMath.astmodel"
+    subprocess.run([runtime,"new",str(path),"CompositeMath","model"],check=True,capture_output=True)
+    rng=np.random.default_rng(42)
+    a={"q":rng.normal(size=(2,3,16,32)).astype(np.float32),"k":rng.normal(size=(2,3,20,32)).astype(np.float32),
+       "v":rng.normal(size=(2,3,20,8)).astype(np.float32),"scale":np.asarray(6,dtype=np.float32),
+       "bias":rng.normal(size=(1,1,1,20)).astype(np.float32)}
+    def port(shape,label):return {"interface":label,"shape":list(shape),"dtype":"f32le"}
+    nodes=[
+        {"id":"kt","op":"transpose","inputs":["k"],"perm":[0,1,3,2]},
+        {"id":"dot","op":"matmul","inputs":["q","kt"]},
+        {"id":"scaled","op":"divide","inputs":["dot","scale"]},
+        {"id":"scores","op":"add","inputs":["scaled","bias"]},
+        {"id":"weights","op":"softmax","inputs":["scores"],"axis":-1},
+        {"id":"sums","op":"reduceSum","inputs":["weights"],"axis":-1,"keepDims":True},
+        {"id":"out","op":"matmul","inputs":["weights","v"]},
+        {"id":"mean","op":"reduceMean","inputs":["out"],"axis":2},
+        {"id":"offset","op":"subtract","inputs":["mean","scale"]},
+        {"id":"sig","op":"sigmoid","inputs":["offset"]},
+        {"id":"bounded","op":"tanh","inputs":["sig"]},
+    ]
+    scores=np.matmul(a["q"],a["k"].transpose(0,1,3,2))/a["scale"]+a["bias"]
+    e=np.exp(scores-scores.max(axis=-1,keepdims=True));weights=e/e.sum(axis=-1,keepdims=True)
+    out=np.matmul(weights,a["v"]);mean=out.mean(axis=2)
+    target={"sums":weights.sum(axis=-1,keepdims=True),"out":out,"bounded":np.tanh(1/(1+np.exp(-(mean-a["scale"]))))}
+    inputs={k:port(v.shape,"math/"+k) for k,v in a.items()}
+    graph=object_("graph","model:graph",{"version":1,"backend":"tensor-graph/reference-cpu-v1",
+        "inputs":inputs,"parameters":{},"nodes":nodes,"outputs":{k:dict(port(v.shape,"math/"+k),source=k) for k,v in target.items()}})
+    cond={k:dict(inputs[k],values=v.reshape(-1).tolist()) for k,v in a.items()}
+    with NativeModel(runtime,path,edit=True) as rpc:
+        rpc.ask("author",expected=rpc.initial["revision"],objects=[graph])
+    with NativeModel(runtime,path) as rpc:
+        result=rpc.ask("modelRun",address="CompositeMath/graph",conditioning=cond)
+        if kind=="onnx":
+            from asterion.onnx_backend import run_graph
+            external={k:v["values"] for k,v in run_graph(rpc,"CompositeMath/graph",cond)["outputs"].items()}
+        else:
+            import torch
+            from asterion.torch_backend import forward
+            external={k:v.detach().numpy() for k,v in forward(rpc.ask("modelGraph",address="CompositeMath/graph"),{k:torch.from_numpy(v) for k,v in a.items()},torch).items()}
+        for k,v in target.items():
+            np.testing.assert_allclose(np.asarray(result["outputs"][k]["values"]).reshape(v.shape),v,rtol=2e-5,atol=2e-6)
+            np.testing.assert_allclose(np.asarray(external[k]).reshape(v.shape),v,rtol=2e-5,atol=2e-6)
+    print(json.dumps({"composite_math":kind,"nodes":len(nodes),"outputs":len(target),"independent_numpy_parity":True}))
+
 def check_onnx(runtime,root):
     import numpy as np
     from asterion.onnx_backend import run_graph
@@ -108,11 +154,13 @@ def check_onnx(runtime,root):
         assert rpc.ask("inspect")["revision"]==pin
     print(json.dumps({"onnx":"actual graph export and external CPU execution","cases":3}))
     check_matrix_backend(runtime,root,"onnx")
+    check_composite_math(runtime,root,"onnx")
 
 def check_torch(runtime,root):
     import numpy as np
     from asterion.torch_backend import train_checkpoint
     check_matrix_backend(runtime,root,"torch")
+    check_composite_math(runtime,root,"torch")
     for algorithm in ("sgd-momentum/v1","adam/v1"):
         where=root/algorithm.replace("/","_");where.mkdir()
         p,data,recipe,base=make(runtime,where,algorithm);continuous=where/"Continuous.astmodel"
