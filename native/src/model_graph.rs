@@ -84,7 +84,10 @@ impl<'a> Tensor<'a>{
         if format!("{:x}",h.finalize())!=self.digest{return Err("E_INTEGRITY: tensor digest".into());}Ok(())
     }
     fn load(&self,c:&AtomicBool)->Result<Vec<f32>>{
-        if self.n>EXEC_ELEMENTS as u64{return Err("E_LIMIT: reference tensor execution".into());}
+        self.load_limit(EXEC_ELEMENTS,c)
+    }
+    fn load_limit(&self,limit:usize,c:&AtomicBool)->Result<Vec<f32>>{
+        if self.n>limit as u64{return Err("E_LIMIT: reference tensor execution".into());}
         let mut out=Vec::with_capacity(self.n as usize);
         let mut h=Sha256::new();let mut offset=0;
         while offset<self.bytes{
@@ -293,47 +296,105 @@ fn matmul(a:&[f32],b:&[f32],ad:&[u64],bd:&[u64],c:&AtomicBool)->Result<Vec<f32>>
 // Estimates are exact counts of logical decoded values and work units, not
 // physical RAM guarantees. Large stored graphs remain inspectable.
 struct ExecutionExtent{
-    max_tensor:u128, decoded_bytes:u128, work:u128, inline_output:u128,
+    max_tensor:u128, decoded_bytes:u128, peak_live_bytes:u128, work:u128, inline_output:u128,
     inputs:usize, outputs:usize, parameters:usize, nodes:usize,
+}
+#[derive(Clone,Copy)]
+struct ExecutionBudget{live_bytes:usize,tensor_elements:usize,work:u64,graph_items:usize,ports:usize,inline:bool}
+impl ExecutionBudget{
+    fn inline()->Self{Self{live_bytes:EXEC_BYTES,tensor_elements:EXEC_ELEMENTS,work:WORK,
+        graph_items:EXEC_GRAPH_ITEMS,ports:EXEC_PORTS,inline:true}}
+    fn binary(v:Option<&Value>)->Result<Self>{
+        // Only a trusted host request chooses budgets, not the document.
+        // The upper ceilings bound the initial portable CPU implementation.
+        let mut b=Self{live_bytes:EXEC_BYTES,tensor_elements:EXEC_BYTES/4,work:WORK,
+            graph_items:4096,ports:EXEC_PORTS,inline:false};
+        if let Some(v)=v{
+            let m=v.as_object().ok_or("E_TYPE: execution budget")?;
+            for(k,x)in m{
+                let n=x.as_u64().ok_or("E_TYPE: execution budget")?;
+                match k.as_str(){
+                    "liveValueBytes" if (1_048_576..=268_435_456).contains(&n)=>b.live_bytes=n as usize,
+                    "workUnits" if (1..=1_000_000_000).contains(&n)=>b.work=n,
+                    "graphItems" if (1..=8192).contains(&n)=>b.graph_items=n as usize,
+                    "ports" if (1..=256).contains(&n)=>b.ports=n as usize,
+                    _=>return Err("E_LIMIT: unsupported execution budget or value".into()),
+                }
+            }
+        }
+        b.tensor_elements=b.live_bytes/4;Ok(b)
+    }
+    fn describe(&self)->Value{
+        json!({"tensorElements":self.tensor_elements,"peakLiveValueBytes":self.live_bytes,"workUnits":self.work,
+            "inlineOutputElements":if self.inline{json!(INLINE_OUTPUT_ELEMENTS)}else{Value::Null},
+            "inputs":self.ports,"outputs":self.ports,"parameters":self.graph_items,"nodes":self.graph_items})
+    }
 }
 fn exact_extent(n:u128)->Value{
     if n<=9_007_199_254_740_991{json!(n as u64)}else{json!(n.to_string())}
 }
 impl ExecutionExtent{
-    fn describe(&self)->Value{
+    fn exceeded(&self,b:&ExecutionBudget)->Vec<Value>{
         let checks=[
-            ("tensorElements",self.max_tensor,EXEC_ELEMENTS as u128),
-            ("decodedValueBytes",self.decoded_bytes,EXEC_BYTES as u128),
-            ("workUnits",self.work,WORK as u128),
-            ("inlineOutputElements",self.inline_output,INLINE_OUTPUT_ELEMENTS as u128),
-            ("inputs",self.inputs as u128,EXEC_PORTS as u128),
-            ("outputs",self.outputs as u128,EXEC_PORTS as u128),
-            ("parameters",self.parameters as u128,EXEC_GRAPH_ITEMS as u128),
-            ("nodes",self.nodes as u128,EXEC_GRAPH_ITEMS as u128),
+            ("tensorElements",self.max_tensor,b.tensor_elements as u128),
+            ("peakLiveValueBytes",self.peak_live_bytes,b.live_bytes as u128),
+            ("workUnits",self.work,b.work as u128),
+            ("inlineOutputElements",self.inline_output,if b.inline{INLINE_OUTPUT_ELEMENTS as u128}else{u128::MAX}),
+            ("inputs",self.inputs as u128,b.ports as u128),
+            ("outputs",self.outputs as u128,b.ports as u128),
+            ("parameters",self.parameters as u128,b.graph_items as u128),
+            ("nodes",self.nodes as u128,b.graph_items as u128),
         ];
-        let exceeded=checks.iter().filter(|(_,needed,limit)|needed>limit)
+        checks.iter().filter(|(_,needed,limit)|needed>limit)
             .map(|(metric,needed,limit)|json!({"metric":metric,"required":exact_extent(*needed),"limit":exact_extent(*limit)}))
-            .collect::<Vec<_>>();
-        json!({"backend":BACKEND,"scope":"reference execution budgets only; not a storage limit, resource verification or device qualification",
-            "required":{"tensorElements":exact_extent(self.max_tensor),"decodedValueBytes":exact_extent(self.decoded_bytes),
-                "workUnits":exact_extent(self.work),"inlineOutputElements":exact_extent(self.inline_output),
-                "inputs":self.inputs,"outputs":self.outputs,"parameters":self.parameters,"nodes":self.nodes},
-            "limits":{"tensorElements":EXEC_ELEMENTS,"decodedValueBytes":EXEC_BYTES,"workUnits":WORK,
-                "inlineOutputElements":INLINE_OUTPUT_ELEMENTS,"inputs":EXEC_PORTS,"outputs":EXEC_PORTS,"parameters":EXEC_GRAPH_ITEMS,"nodes":EXEC_GRAPH_ITEMS},
-            "withinBudgets":exceeded.is_empty(),
-            "withinBinaryExecutionBudgets":exceeded.iter().all(|v|v["metric"]=="inlineOutputElements"),
-            "exceeded":exceeded})
+            .collect()
     }
-    fn enforce(&self,inline:bool)->Result<()>{
-        if self.inputs>EXEC_PORTS||self.outputs>EXEC_PORTS||self.parameters>EXEC_GRAPH_ITEMS||self.nodes>EXEC_GRAPH_ITEMS{
+    fn plan(&self,b:&ExecutionBudget)->Value{
+        let exceeded=self.exceeded(b);
+        json!({"backend":BACKEND,"scope":"logical reference execution counts, excluding cache, transport, allocator and host overhead; not physical RAM or storage limits",
+            "required":{"tensorElements":exact_extent(self.max_tensor),"decodedValueBytes":exact_extent(self.decoded_bytes),
+                "peakLiveValueBytes":exact_extent(self.peak_live_bytes),"workUnits":exact_extent(self.work),
+                "inlineOutputElements":exact_extent(self.inline_output),"inputs":self.inputs,"outputs":self.outputs,
+                "parameters":self.parameters,"nodes":self.nodes},
+            "limits":b.describe(),"withinBudgets":exceeded.is_empty(),"exceeded":exceeded})
+    }
+    fn describe(&self)->Result<Value>{
+        let mut v=self.plan(&ExecutionBudget::inline());
+        let binary=self.plan(&ExecutionBudget::binary(None)?);
+        v["withinBinaryExecutionBudgets"]=binary["withinBudgets"].clone();
+        v["binaryExecution"]=binary;Ok(v)
+    }
+    fn enforce(&self,b:&ExecutionBudget)->Result<()>{
+        if self.inputs>b.ports||self.outputs>b.ports||self.parameters>b.graph_items||self.nodes>b.graph_items{
             return Err("E_LIMIT: reference graph topology".into());
         }
-        if self.max_tensor>EXEC_ELEMENTS as u128{return Err("E_LIMIT: reference graph tensor".into());}
-        if self.decoded_bytes>EXEC_BYTES as u128{return Err("E_LIMIT: graph memory".into());}
-        if self.work>WORK as u128{return Err("E_LIMIT: graph work".into());}
-        if inline&&self.inline_output>INLINE_OUTPUT_ELEMENTS as u128{return Err("E_LIMIT: inline model output; use modelMaterialize for binary results".into());}
+        if self.max_tensor>b.tensor_elements as u128{return Err("E_LIMIT: reference graph tensor".into());}
+        if self.peak_live_bytes>b.live_bytes as u128{return Err("E_LIMIT: peak live graph memory".into());}
+        if self.work>b.work as u128{return Err("E_LIMIT: graph work".into());}
+        if b.inline&&self.inline_output>INLINE_OUTPUT_ELEMENTS as u128{return Err("E_LIMIT: inline model output; use modelMaterialize for binary results".into());}
         Ok(())
     }
+}
+fn dead_after(uses:&mut BTreeMap<String,usize>,id:&str,args:&[Value])->Result<Vec<String>>{
+    let mut dead=vec![];
+    for arg in args{
+        let name=arg.as_str().ok_or("E_MODEL: edge")?;
+        let n=uses.get_mut(name).ok_or("E_INTERNAL: liveness edge")?;
+        *n=n.checked_sub(1).ok_or("E_INTERNAL: liveness count")?;
+        if *n==0{dead.push(name.to_owned());}
+    }
+    if uses.get(id)==Some(&0){dead.push(id.to_owned());}
+    Ok(dead)
+}
+fn accept_activation(values:&mut BTreeMap<String,Vec<f32>>,fingerprints:&mut BTreeMap<String,String>,
+    uses:&mut BTreeMap<String,usize>,id:&str,args:&[Value],result:Vec<f32>,live:&mut usize,peak:&mut usize)->Result<()>{
+    *live+=result.len()*4;*peak=(*peak).max(*live);
+    values.insert(id.to_owned(),result);
+    for name in dead_after(uses,id,args)?{
+        let v=values.remove(&name).ok_or("E_INTERNAL: missing live value")?;
+        *live-=v.len()*4;fingerprints.remove(&name);
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -446,17 +507,40 @@ impl<'a> Graph<'a>{
             _=>u128::from(count(a)?),
         })
     }
+    fn uses(&self)->Result<BTreeMap<String,usize>>{
+        let mut uses=self.shapes.keys().map(|k|(k.clone(),0usize)).collect::<BTreeMap<_,_>>();
+        for node in self.descriptor["nodes"].as_array().ok_or("E_MODEL")?{
+            for arg in node["inputs"].as_array().ok_or("E_MODEL")?{
+                *uses.get_mut(arg.as_str().ok_or("E_MODEL: edge")?).ok_or("E_INTERNAL: liveness edge")?+=1;
+            }
+        }
+        for output in self.descriptor["outputs"].as_object().ok_or("E_MODEL")?.values(){
+            *uses.get_mut(string(output,"source")?).ok_or("E_INTERNAL: liveness output")?+=1;
+        }
+        Ok(uses)
+    }
     fn extent(&self)->Result<ExecutionExtent>{
         let inputs=self.descriptor["inputs"].as_object().ok_or("E_MODEL")?;
         let outputs=self.descriptor["outputs"].as_object().ok_or("E_MODEL")?;
         let nodes=self.descriptor["nodes"].as_array().ok_or("E_MODEL")?;
-        let mut extent=ExecutionExtent{max_tensor:0,decoded_bytes:0,work:0,inline_output:0,
+        let mut extent=ExecutionExtent{max_tensor:0,decoded_bytes:0,peak_live_bytes:0,work:0,inline_output:0,
             inputs:inputs.len(),outputs:outputs.len(),parameters:self.parameters.len(),nodes:nodes.len()};
         for shape in self.shapes.values(){
             let n=u128::from(count(shape)?);extent.max_tensor=extent.max_tensor.max(n);
             extent.decoded_bytes+=n*4;
         }
-        for node in self.descriptor["nodes"].as_array().ok_or("E_MODEL")?{extent.work+=self.node_cost(node)?;}
+        let bytes=|name:&str|->Result<u128>{Ok(u128::from(count(&self.shapes[name])?)*4)};
+        let mut uses=self.uses()?;
+        let mut live=0u128;
+        for name in inputs.keys().chain(self.parameters.keys()){live+=bytes(name)?;}
+        extent.peak_live_bytes=live;
+        for name in inputs.keys().chain(self.parameters.keys()){if uses[name]==0{live-=bytes(name)?;}}
+        for node in nodes{
+            extent.work+=self.node_cost(node)?;
+            let id=string(node,"id")?;live+=bytes(id)?;
+            extent.peak_live_bytes=extent.peak_live_bytes.max(live);
+            for name in dead_after(&mut uses,id,node["inputs"].as_array().ok_or("E_MODEL")?)?{live-=bytes(&name)?;}
+        }
         for output in self.descriptor["outputs"].as_object().ok_or("E_MODEL")?.values(){
             extent.inline_output+=u128::from(count(&self.shapes[string(output,"source")?])?);
         }
@@ -466,7 +550,7 @@ impl<'a> Graph<'a>{
         Ok(json!({"address":self.address,"revision":self.revision,"graphHash":self.digest,"backend":BACKEND,"device":"cpu",
             "inputs":self.descriptor["inputs"],"outputs":self.descriptor["outputs"],"nodes":self.descriptor["nodes"],"shapes":self.shapes,
             "parameters":self.parameters.iter().map(|(k,t)|(k.clone(),t.describe())).collect::<BTreeMap<_,_>>(),
-            "referenceExecution":self.extent()?.describe(),
+            "referenceExecution":self.extent()?.describe()?,
             "structuralInspection":{"topologyEntryLimit":INSPECT_GRAPH_ITEMS,"scope":"host inspection budget; neutral storage is independent"},
             "validation":"reference graph topology, extents, encoding and interface; resource digest checked by tensorVerify or execution"}))
     }
@@ -477,7 +561,7 @@ impl<'a> Graph<'a>{
         self.execute_cached(conditioning,parameters,None,c)
     }
     fn execute_cached(&self,conditioning:&Value,parameters:Option<&BTreeMap<String,Vec<f32>>>,cache:Option<&mut ActivationCache>,c:&AtomicBool)->Result<Value>{
-        let (values,mut receipt)=self.evaluate(conditioning,None,parameters,cache,true,c)?;
+        let (values,mut receipt)=self.evaluate(conditioning,None,parameters,cache,&ExecutionBudget::inline(),c)?;
         let mut output=serde_json::Map::new();let mut emitted=0usize;
         for(k,v)in self.descriptor["outputs"].as_object().ok_or("E_MODEL")?{
             let a=values.get(string(v,"source")?).ok_or("E_MODEL")?;
@@ -488,8 +572,8 @@ impl<'a> Graph<'a>{
         Ok(receipt)
     }
     fn evaluate(&self,conditioning:&Value,prepared:Option<BTreeMap<String,Vec<f32>>>,parameters:Option<&BTreeMap<String,Vec<f32>>>,
-        mut cache:Option<&mut ActivationCache>,inline:bool,c:&AtomicBool)->Result<(BTreeMap<String,Vec<f32>>,Value)>{
-        self.extent()?.enforce(inline)?;
+        mut cache:Option<&mut ActivationCache>,budget:&ExecutionBudget,c:&AtomicBool)->Result<(BTreeMap<String,Vec<f32>>,Value)>{
+        self.extent()?.enforce(budget)?;
         let mut values=if let Some(values)=prepared{values}else{
         let mut values:BTreeMap<String,Vec<f32>>=BTreeMap::new();
         let inputs=self.descriptor["inputs"].as_object().ok_or("E_MODEL")?;
@@ -510,11 +594,14 @@ impl<'a> Graph<'a>{
             }
         }
         for(k,t)in &self.parameters{
-            let v=if let Some(p)=parameters{p.get(k).ok_or("E_MODEL: parameter override")?.clone()}else{t.load(c)?};
+            let v=if let Some(p)=parameters{p.get(k).ok_or("E_MODEL: parameter override")?.clone()}else{t.load_limit(budget.tensor_elements,c)?};
             if v.len()as u64!=t.n||v.iter().any(|x|!x.is_finite()){return Err("E_MODEL: parameter extent or numeric value".into());}
             values.insert(k.clone(),v);
         }
-        let mut work=WORK;let mut executed=0u64;let mut hits=0u64;let mut misses=0u64;
+        let mut uses=self.uses()?;
+        let mut live=values.values().map(|v|v.len()*4).sum::<usize>();let mut peak=live;
+        values.retain(|k,v|{if uses[k]==0{live-=v.len()*4;false}else{true}});
+        let mut work=budget.work;let mut executed=0u64;let mut hits=0u64;let mut misses=0u64;
         let mut fingerprints:BTreeMap<String,String>=BTreeMap::new();
         for n in self.descriptor["nodes"].as_array().ok_or("E_MODEL")?{
             check(c)?;
@@ -538,7 +625,9 @@ impl<'a> Graph<'a>{
             if let (Some(k),Some(cache))=(&key,cache.as_deref_mut()){
                 if let Some(result)=cache.get(k){
                     if result.len()as u64!=count(&self.shapes[id])?{return Err("E_INTERNAL: activation cache extent".into());}
-                    hits+=1;values.insert(id.to_owned(),result);continue;
+                    hits+=1;
+                    accept_activation(&mut values,&mut fingerprints,&mut uses,id,args,result,&mut live,&mut peak)?;
+                    continue;
                 }
             }
             misses+=1;executed=executed.checked_add(cost).ok_or("E_LIMIT: executed work")?;
@@ -572,10 +661,12 @@ impl<'a> Graph<'a>{
             };
             if result.len()as u64!=count(&self.shapes[id])?||result.iter().any(|v|!v.is_finite()){return Err("E_MODEL: invalid graph result".into());}
             if let (Some(k),Some(cache))=(key,cache.as_deref_mut()){cache.put(k,&result);}
-            values.insert(id.to_owned(),result);
+            accept_activation(&mut values,&mut fingerprints,&mut uses,id,args,result,&mut live,&mut peak)?;
         }
+        if peak>budget.live_bytes{return Err("E_INTERNAL: liveness plan mismatch".into());}
         Ok((values,json!({"graph":self.address,"modelRevision":self.revision,"graphHash":self.digest,
-            "backend":BACKEND,"device":"cpu","work":WORK-work,"executedWork":executed,"cacheHits":hits,"cacheMisses":misses,"parameters":self.parameters.iter().map(|(k,t)|(k.clone(),t.digest.clone())).collect::<BTreeMap<_,_>>()})))
+            "backend":BACKEND,"device":"cpu","work":budget.work-work,"executedWork":executed,"cacheHits":hits,"cacheMisses":misses,
+            "peakLiveValueBytes":peak,"retainedOutputBytes":live,"executionBudget":budget.describe(),"parameters":self.parameters.iter().map(|(k,t)|(k.clone(),t.digest.clone())).collect::<BTreeMap<_,_>>()})))
     }
 }
 // Direct little-endian resource stream over verified finite computed values.
@@ -614,10 +705,11 @@ pub(crate) fn materialize(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     if !ident(&id)||s.manifest["objects"].get(&id).is_some(){return Err("E_COLLISION: model result identity".into());}
     let base=s.revision.clone();
     let owner=string(&s.manifest,"id")?.to_owned();
+    let budget=ExecutionBudget::binary(q.get("executionBudget"))?;
     let (values,mut receipt,mut objects,outputs)={
         let env=s.env()?;
         let graph=Graph::open(&env,env.root_id(),string(q,"address")?,c)?;
-        graph.extent()?.enforce(false)?;
+        graph.extent()?.enforce(&budget)?;
         let ports=graph.descriptor["inputs"].as_object().ok_or("E_MODEL")?;
         let bindings=q["conditioning"].as_object().filter(|m|m.keys().eq(ports.keys())).ok_or("E_MODEL: binary conditioning names")?;
         // Reserve all output identities before reading or computing.
@@ -638,10 +730,10 @@ pub(crate) fn materialize(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
             if t.interface.as_deref()!=p["interface"].as_str()||t.dims!=shape(&p["shape"])?{
                 return Err("E_MODEL: binary conditioning interface or shape".into());
             }
-            prepared.insert(k.clone(),t.load(c)?);
+            prepared.insert(k.clone(),t.load_limit(budget.tensor_elements,c)?);
             pins.insert(k.clone(),json!({"address":t.address,"revision":t.revision,"sha256":t.digest,"shape":t.dims,"dtype":t.dtype,"interface":t.interface}));
         }
-        let (values,mut receipt)=graph.evaluate(&Value::Null,Some(prepared),None,None,false,c)?;
+        let (values,mut receipt)=graph.evaluate(&Value::Null,Some(prepared),None,None,&budget,c)?;
         receipt["inputs"]=Value::Object(pins);
         receipt["inputRevision"]=json!(base);
         receipt["transport"]=json!("package-tensor/f32le-v1");
@@ -1140,7 +1232,14 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
             let hex=data.iter().map(|b|format!("{b:02x}")).collect::<String>();
             Ok(json!({"tensor":t.describe(),"start":start,"end":end,"encoding":"hex","bytes":hex}))
         }
-        "modelGraph"=>Graph::open(&env,env.root_id(),address,c)?.describe(),
+        "modelGraph"=>{
+            let graph=Graph::open(&env,env.root_id(),address,c)?;
+            let mut description=graph.describe()?;
+            if let Some(v)=q.get("executionBudget"){
+                description["requestedBinaryExecution"]=graph.extent()?.plan(&ExecutionBudget::binary(Some(v))?);
+            }
+            Ok(description)
+        },
         "modelRun"=>Graph::open(&env,env.root_id(),address,c)?.execute(&q["conditioning"],c),
         "modelState"=>model_state(&env,address,c),
         _=>Err("E_CAPABILITY: model request".into()),
