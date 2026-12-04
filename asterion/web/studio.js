@@ -61,6 +61,25 @@ async function renderView(view,epoch){
     let previous;c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);previous=[e.clientX,e.clientY]};c.onpointerup=()=>previous=null;
     c.onpointermove=e=>{if(previous&&frame?.result?.vertices){angle+=(e.clientX-previous[0])*.012;tilt+=(e.clientY-previous[1])*.012;previous=[e.clientX,e.clientY];draw(c,frame.result)}};
     if(view.kind==="mesh"){const b=action("Construct surface",render);surface.prepend(b)}else await render();
+  } else if(view.kind==="layers"){
+    const c=el("canvas");c.width=768;c.height=336;surface.append(c);
+    const scene=await Promise.all(view.layers.map(async id=>({id,object:await rpc("inspect",{address:id})})));
+    if(epoch!==generation)return;
+    const ctx=c.getContext("2d"),[w,h]=view.extent;
+    const paint=()=>{ctx.fillStyle="#111917";ctx.fillRect(0,0,c.width,c.height);
+      for(const layer of scene){const shape=layer.object.value;ctx.strokeStyle=shape.color;ctx.fillStyle=shape.color;ctx.lineWidth=3;ctx.beginPath();
+        shape.points.forEach(([x,y],i)=>i?ctx.lineTo(x*c.width/w,y*c.height/h):ctx.moveTo(x*c.width/w,y*c.height/h));ctx.stroke();
+        for(const [x,y] of shape.points){ctx.beginPath();ctx.arc(x*c.width/w,y*c.height/h,5,0,Math.PI*2);ctx.fill()}}};
+    paint();let selection;
+    const xy=e=>{const rect=c.getBoundingClientRect();return [Math.round((e.clientX-rect.left)*w/rect.width),Math.round((e.clientY-rect.top)*h/rect.height)]};
+    c.onpointerdown=e=>{selection=null;const [x,y]=xy(e);let dist=12;
+      for(const layer of scene)layer.object.value.points.forEach(([px,py],index)=>{const d=Math.hypot(x-px,y-py);if(d<dist){dist=d;selection={layer,index}}});
+      if(selection){c.setPointerCapture(e.pointerId);by("status").textContent=selection.layer.id+" · vertex "+selection.index}};
+    const editable=()=>selection&&cap.edit&&selection.layer.object.authority==="editable"&&selection.layer.id.startsWith(cap.root+"/");
+    c.onpointermove=e=>{if(editable()){const [x,y]=xy(e);selection.layer.object.value.points[selection.index]=[Math.max(0,Math.min(w,x)),Math.max(0,Math.min(h,y))];paint()}};
+    c.onpointerup=async()=>{const active=selection;const canSave=editable();selection=null;if(!canSave)return;
+      try{const r=await rpc("edit",{id:active.layer.object.id,expected:packages[cap.root].revision,value:active.layer.object.value});
+        packages[cap.root].revision=r.revision;by("status").textContent=active.layer.id+" saved";}catch(e){await load(address);error(e)}};
   } else if(view.kind==="lattice"){
     const c=el("canvas");c.width=768;c.height=384;surface.append(c);
     const ctx=c.getContext("2d"),t=by("tick");let ticket=0;

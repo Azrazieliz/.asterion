@@ -1,4 +1,5 @@
 //! Independent read-only v2 kernel. Addresses are snapshot hashes, never filenames.
+pub mod executor;
 use rusqlite::{limits::Limit, Connection, OpenFlags};
 use serde_json::Value;
 use sha2::{Digest, Sha256};

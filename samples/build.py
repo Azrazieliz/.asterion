@@ -40,6 +40,20 @@ def build(dest):
         with wave.open(wav,"wb") as w:
             w.setparams((1,2,8000,0,"NONE","uncompressed"))
             w.writeframes(b"".join(struct.pack("<h",int(6600*math.sin(2*math.pi*220*i/8000)*(1-i/8000))) for i in range(8000)))
+        media=make("SignalMedia",".asta","asset",[
+            obj("signal","media:signal",dict(video="oscillation",audio="tone",durationMs=1000,frameRate=20,origin="procedural",meaning="one-second phase reference")),
+            obj("frameAt","core:operator",dict(inputs={"milliseconds":"int"},output="int",body={"op":"quot","args":[{"op":"input","name":"milliseconds"},{"op":"lit","value":50}]}))],
+            resources={"tone":wav.getvalue(),"oscillation":(HERE/"source/signal.webm").read_bytes()},entrypoints=["frameAt"])
+        media_view=view("playback","media","Phase reference",description="Play the original video and tone against one clock.",
+                        items=[{"package":"SignalStudy","embedded":"SignalMedia","resource":"oscillation","mime":"video/webm"},
+                               {"package":"SignalStudy","embedded":"SignalMedia","resource":"tone","mime":"audio/wav"}])
+        make("SignalStudy",".astk","knowledge",[media_view],embedded=[(media,media.head())],dependencies={"SignalMedia":media.head()},metadata={"studio":{"home":"SignalStudy/playback"}})
+        subject=obj("ridge","geometry:polyline",dict(points=[[20,80],[70,45],[120,68],[170,30],[230,64]],color="#b7dcac"),authority="editable")
+        datum=obj("axis","geometry:polyline",dict(points=[[10,92],[245,92]],color="#829484"))
+        layout=view("section","layers","Section profile",description="Move a survey vertex to revise its authoritative coordinates.",
+                    extent=[256,112],layers=["Section/axis","Section/ridge"])
+        layout["refs"]=[{"relation":"represents","target":"Section/"+o["id"],"type":o["type"]} for o in [datum,subject]]
+        make("Section",".astk","knowledge",[subject,datum,layout],metadata={"studio":{"home":"Section/section"}})
         asset=make("Echo",".asta","asset",[
             obj("waveform","audio:signal",{"sampleRate":8000,"unit":"pcm16","resource":"sound","operation":"Echo/sampleTime"}),
             obj("sampleTime","core:operator",{"inputs":{"seconds":"int"},"output":"int","body":{"op":"mul","args":[{"op":"input","name":"seconds"},{"op":"lit","value":8000}]}})],
