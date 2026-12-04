@@ -1,15 +1,59 @@
 use asterion_store::{scene, session::Session, Result};
-use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use minifb::{InputCallback, Key, MouseButton, MouseMode, Window, WindowOptions};
 use asterion_store::scene::{desktop_prompt::Prompt,desktop_author::DraftEditor};
 use serde_json::json;
-use std::{cell::RefCell,rc::Rc};
-struct Characters(Rc<RefCell<Vec<char>>>);
-impl InputCallback for Characters {
-    fn add_char(&mut self, value:u32){
+use std::{cell::RefCell,rc::Rc,collections::{HashSet,VecDeque}};
+
+// Native event callbacks preserve presses released before the next rendered
+// frame. Polling only the final key state loses fast Enter, Tab and function
+// keys on complex documents. Keep text and commands in their original order.
+#[derive(Clone,Copy,Debug)]
+struct KeyPress{key:Key,ctrl:bool,shift:bool}
+#[derive(Clone,Copy,Debug)]
+enum InputEvent{Text(char),Press(KeyPress)}
+#[derive(Default)]
+struct InputQueue{events:VecDeque<InputEvent>,held:HashSet<Key>,overflow:bool}
+#[derive(Default)]
+struct InputBatch{text:Vec<char>,command:Option<KeyPress>}
+impl InputQueue{
+    fn push(&mut self,event:InputEvent){
+        if self.events.len()<65_536{self.events.push_back(event);}else{self.overflow=true;}
+    }
+    fn press(&mut self,key:Key,down:bool){
+        if !down{self.held.remove(&key);return;}
+        let first=self.held.insert(key);
+        if !first&&!matches!(key,Key::Backspace|Key::Delete|Key::Left|Key::Right|Key::Up|Key::Down|Key::A|Key::D){return;}
+        let ctrl=self.held.contains(&Key::LeftCtrl)||self.held.contains(&Key::RightCtrl);
+        let shift=self.held.contains(&Key::LeftShift)||self.held.contains(&Key::RightShift);
+        self.push(InputEvent::Press(KeyPress{key,ctrl,shift}));
+    }
+    fn batch(&mut self,text_mode:bool)->InputBatch{
+        let mut batch=InputBatch::default();
+        while let Some(event)=self.events.pop_front(){
+            match event{
+                InputEvent::Text(ch)=>if text_mode{batch.text.push(ch);},
+                InputEvent::Press(p)=>{
+                    let command=if text_mode{
+                        matches!(p.key,Key::Escape|Key::Enter|Key::NumPadEnter|Key::Tab|Key::Backspace|Key::Delete|Key::Left|Key::Right|Key::Home|Key::End|Key::Up|Key::Down)||(p.ctrl&&p.key==Key::A)
+                    }else{
+                        matches!(p.key,Key::Escape|Key::Enter|Key::NumPadEnter|Key::Tab|Key::F2|Key::F4|Key::F5|Key::F6|Key::F7|Key::Equal|Key::Minus|Key::Space|Key::Left|Key::Right|Key::A|Key::D)
+                    };
+                    if command{batch.command=Some(p);break;}
+                }
+            }
+        }
+        batch
+    }
+}
+struct NativeInput(Rc<RefCell<InputQueue>>);
+impl InputCallback for NativeInput{
+    fn add_char(&mut self,value:u32){
         if let Some(ch)=char::from_u32(value).filter(|c|!c.is_control()){
-            let mut queue=self.0.borrow_mut();if queue.len()<16384{queue.push(ch);}
+            let mut queue=self.0.borrow_mut();
+            if !queue.held.contains(&Key::LeftCtrl)&&!queue.held.contains(&Key::RightCtrl){queue.push(InputEvent::Text(ch));}
         }
     }
+    fn set_key_state(&mut self,key:Key,down:bool){self.0.borrow_mut().press(key,down);}
 }
 use std::{
     path::PathBuf,
@@ -65,8 +109,8 @@ fn main() -> Result<()> {
         },
     )?;
     win.set_target_fps(60);
-    let chars=Rc::new(RefCell::new(Vec::new()));
-    win.set_input_callback(Box::new(Characters(chars.clone())));
+    let input=Rc::new(RefCell::new(InputQueue::default()));
+    win.set_input_callback(Box::new(NativeInput(input.clone())));
     let mut prompt:Option<Prompt>=None;
     let mut file_action:Option<&str>=None;
     let mut draft:Option<DraftEditor>=None;
@@ -81,8 +125,12 @@ fn main() -> Result<()> {
     let mut audio_checked = false;
     let mut last = Instant::now();
     while win.is_open() {
-        let typed=std::mem::take(&mut *chars.borrow_mut());
-        if prompt.is_none()&&draft.is_none()&&win.is_key_down(Key::Escape){break;}
+        let batch=input.borrow_mut().batch(prompt.is_some());
+        let pressed=|key|batch.command.is_some_and(|p|p.key==key||(key==Key::Enter&&p.key==Key::NumPadEnter));
+        let ctrl=batch.command.is_some_and(|p|p.ctrl);
+        let shift=batch.command.is_some_and(|p|p.shift);
+        if std::mem::take(&mut input.borrow_mut().overflow){message=Some("Input queue capacity was exceeded; review the last edit.".to_owned());dirty=true;}
+        if prompt.is_none()&&draft.is_none()&&pressed(Key::Escape){break;}
         let size = win.get_size();
         if size.0 < 260 || size.1 < 200 || size.0.saturating_mul(size.1) > 4_194_304 {
             win.update();
@@ -94,28 +142,28 @@ fn main() -> Result<()> {
         }
         let mut event = None;
         if let Some(p)=prompt.as_mut(){
-            let ctrl=win.is_key_down(Key::LeftCtrl)||win.is_key_down(Key::RightCtrl);
-            let shift=win.is_key_down(Key::LeftShift)||win.is_key_down(Key::RightShift);
+            let mut changed=!batch.text.is_empty()||batch.command.is_some();
+            for ch in batch.text{p.insert(ch);}
             let mut command=None;
-            if win.is_key_pressed(Key::Escape,KeyRepeat::No){command=Some("cancel");}
-            else if win.is_key_pressed(Key::Enter,KeyRepeat::No){
+            if pressed(Key::Escape){command=Some("cancel");}
+            else if pressed(Key::Enter){
                 if shift{p.insert('\n');}else{command=Some("apply");}
-            }else if win.is_key_pressed(Key::Tab,KeyRepeat::No){p.change_field(if shift{-1}else{1});}
-            else if ctrl&&win.is_key_pressed(Key::A,KeyRepeat::No){p.select_all();}
+            }else if pressed(Key::Tab){p.change_field(if shift{-1}else{1});}
+            else if ctrl&&pressed(Key::A){p.select_all();}
             else{
-                for ch in typed{p.insert(ch);}
-                if win.is_key_pressed(Key::Backspace,KeyRepeat::Yes){p.backspace();}
-                if win.is_key_pressed(Key::Delete,KeyRepeat::Yes){p.delete();}
-                if win.is_key_pressed(Key::Left,KeyRepeat::Yes){p.move_cursor(-1);}
-                if win.is_key_pressed(Key::Right,KeyRepeat::Yes){p.move_cursor(1);}
-                if win.is_key_pressed(Key::Home,KeyRepeat::No){p.home();}
-                if win.is_key_pressed(Key::End,KeyRepeat::No){p.end();}
-                if win.is_key_pressed(Key::Up,KeyRepeat::No){p.choose(-1);}
-                if win.is_key_pressed(Key::Down,KeyRepeat::No){p.choose(1);}
+                if pressed(Key::Backspace){p.backspace();}
+                if pressed(Key::Delete){p.delete();}
+                if pressed(Key::Left){p.move_cursor(-1);}
+                if pressed(Key::Right){p.move_cursor(1);}
+                if pressed(Key::Home){p.home();}
+                if pressed(Key::End){p.end();}
+                if pressed(Key::Up){p.choose(-1);}
+                if pressed(Key::Down){p.choose(1);}
             }
             let mouse=win.get_mouse_down(MouseButton::Left);
             if mouse&&!down{press=win.get_mouse_pos(MouseMode::Discard);}
             if !mouse&&down{
+                changed=true;
                 if let (Some((ax,ay)),Some((bx,by)))=(press.take(),win.get_mouse_pos(MouseMode::Discard)){
                     if let Some(q)=scene::gesture(&frame.hits,[ax,ay],[bx,by]){
                         match q["method"].as_str(){
@@ -151,20 +199,20 @@ fn main() -> Result<()> {
                     Err(e)=>p.error=Some(e.to_string()),
                 }
             }else if command==Some("cancel"){prompt=None;file_action=None;message=None;}
-            dirty=true;
+            dirty|=changed;
         }else if draft.is_some(){
-            if win.is_key_pressed(Key::Escape,KeyRepeat::No){draft=None;keyboard_focus=None;dirty=true;}
+            if pressed(Key::Escape){draft=None;keyboard_focus=None;dirty=true;}
             else{
-                if win.is_key_pressed(Key::Tab,KeyRepeat::No){
+                if pressed(Key::Tab){
                     let indexes=frame.semantics.iter().enumerate().filter(|(_,n)|n.action.is_some()).map(|(i,_)|i).collect::<Vec<_>>();
                     if !indexes.is_empty(){
                         let at=keyboard_focus.and_then(|k|indexes.iter().position(|v|*v==k));
-                        let backwards=win.is_key_down(Key::LeftShift)||win.is_key_down(Key::RightShift);
+                        let backwards=shift;
                         let next=match at{None=>if backwards{indexes.len()-1}else{0},Some(i)=>if backwards{(i+indexes.len()-1)%indexes.len()}else{(i+1)%indexes.len()}};
                         keyboard_focus=Some(indexes[next]);dirty=true;
                     }
                 }
-                if win.is_key_pressed(Key::Enter,KeyRepeat::No){event=keyboard_focus.and_then(|i|frame.semantics.get(i)).and_then(|n|n.action.clone());}
+                if pressed(Key::Enter){event=keyboard_focus.and_then(|i|frame.semantics.get(i)).and_then(|n|n.action.clone());}
                 let mouse=win.get_mouse_down(MouseButton::Left);
                 if mouse&&!down{press=win.get_mouse_pos(MouseMode::Discard);}
                 if !mouse&&down{if let (Some((ax,ay)),Some((bx,by)))=(press.take(),win.get_mouse_pos(MouseMode::Discard)){
@@ -185,34 +233,34 @@ fn main() -> Result<()> {
                     keyboard_focus=None;dirty=true;
                 }
             }
-        }else if win.is_key_pressed(Key::F6,KeyRepeat::No)||win.is_key_pressed(Key::F7,KeyRepeat::No){
-            let template=win.is_key_pressed(Key::F7,KeyRepeat::No);
+        }else if pressed(Key::F6)||pressed(Key::F7){
+            let template=pressed(Key::F7);
             let mut fields=vec![json!({"name":"path","label":"Destination file path (must not exist)","value":"","kind":"text"})];
             if template{fields.push(json!({"name":"id","label":"New independent package identity","value":"","kind":"text"}));}
             prompt=Prompt::from_receipt(&json!({"editorPrompt":{"title":if template{"Instantiate independent template"}else{"Save document copy"},"node":"hostFile","revision":session.revision,"fields":fields}}))?;
             file_action=Some(if template{"instantiateTemplate"}else{"saveAs"});session.playing=false;message=None;dirty=true;
-        }else if win.is_key_pressed(Key::F4,KeyRepeat::No)||win.is_key_pressed(Key::F5,KeyRepeat::No){
-            match DraftEditor::open(&session,win.is_key_pressed(Key::F5,KeyRepeat::No)){
+        }else if pressed(Key::F4)||pressed(Key::F5){
+            match DraftEditor::open(&session,pressed(Key::F5)){
                 Ok(d)=>{draft=Some(d);session.playing=false;keyboard_focus=None;message=None;},
                 Err(e)=>message=Some(e.to_string()),
             }dirty=true;
         }else{
-        if win.is_key_pressed(Key::Tab,KeyRepeat::No){
+        if pressed(Key::Tab){
             let indexes=frame.semantics.iter().enumerate().filter(|(_,n)|n.action.is_some()).map(|(i,_)|i).collect::<Vec<_>>();
             if !indexes.is_empty(){
                 let at=keyboard_focus.and_then(|k|indexes.iter().position(|v|*v==k));
-                let backwards=win.is_key_down(Key::LeftShift)||win.is_key_down(Key::RightShift);
+                let backwards=shift;
                 let next=match at{None=>if backwards{indexes.len()-1}else{0},Some(i)=>if backwards{(i+indexes.len()-1)%indexes.len()}else{(i+1)%indexes.len()}};
                 keyboard_focus=Some(indexes[next]);dirty=true;
             }
         }
-        if win.is_key_pressed(Key::Enter,KeyRepeat::No){
+        if pressed(Key::Enter){
             if let Some(n)=keyboard_focus.and_then(|i|frame.semantics.get(i)){
                 event=n.action.clone();keyboard_focus=None;
             }
         }
         for (key,delta) in [(Key::Equal,10),(Key::Minus,-10)]{
-            if win.is_key_pressed(key,KeyRepeat::No){
+            if pressed(key){
                 event=Some(json!({"method":"textScale","percent":(session.text_scale as i32+delta).clamp(75,200)}));
             }
         }
@@ -248,14 +296,14 @@ fn main() -> Result<()> {
             }
         }
         down = mouse;
-        if win.is_key_pressed(Key::F2, KeyRepeat::No) {
+        if pressed(Key::F2) {
             event = Some(json!({"method":"presentation","mode":if session.reading {"inspect"} else {"read"}}));
         }
-        if win.is_key_pressed(Key::Space, KeyRepeat::No) {
+        if pressed(Key::Space) {
             event = Some(json!({"method":"toggle"}));
         }
         for (key,next) in [(Key::Right,true),(Key::Left,false)] {
-            if win.is_key_pressed(key,KeyRepeat::Yes) {
+            if pressed(key) {
                 let page = frame.hits.iter().find(|h|h.action["method"]=="publicationPage" &&
                     h.action["page"].as_u64().is_some_and(|p|if next{p>session.publication_page as u64}else{p<session.publication_page as u64}));
                 if let Some(hit)=page{event=Some(hit.action.clone());}
@@ -266,7 +314,7 @@ fn main() -> Result<()> {
             }
         }
         for (key, step) in [(Key::A, -0.12), (Key::D, 0.12)] {
-            if win.is_key_pressed(key, KeyRepeat::Yes) {
+            if pressed(key) {
                 session.yaw += step;
                 dirty = true
             }
@@ -341,4 +389,46 @@ fn main() -> Result<()> {
         win.update_with_buffer(&buffer, width, height)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod input_tests{
+    use super::*;
+    fn tap(callback:&mut NativeInput,key:Key){callback.set_key_state(key,true);callback.set_key_state(key,false);}
+    #[test]
+    fn short_file_action_key_survives_release_before_render(){
+        let input=Rc::new(RefCell::new(InputQueue::default()));let mut callback=NativeInput(input.clone());
+        tap(&mut callback,Key::F7);
+        assert!(input.borrow().held.is_empty());
+        assert_eq!(input.borrow_mut().batch(false).command.unwrap().key,Key::F7);
+        assert!(input.borrow_mut().batch(false).command.is_none());
+    }
+    #[test]
+    fn fast_template_form_preserves_text_tab_and_apply_order(){
+        let input=Rc::new(RefCell::new(InputQueue::default()));let mut callback=NativeInput(input.clone());
+        let mut prompt=Prompt::from_receipt(&json!({"editorPrompt":{"title":"Template","node":"hostFile","revision":"source",
+            "fields":[{"name":"path","label":"Destination","kind":"text","value":""},
+                      {"name":"id","label":"Identity","kind":"text","value":""}]}})).unwrap().unwrap();
+        for ch in "build/WindowTemplate.asterion".chars(){callback.add_char(ch as u32);}
+        tap(&mut callback,Key::Tab);
+        for ch in "WindowTemplate".chars(){callback.add_char(ch as u32);}
+        tap(&mut callback,Key::Enter);
+        let first=input.borrow_mut().batch(true);
+        for ch in first.text{prompt.insert(ch);}
+        assert_eq!(first.command.unwrap().key,Key::Tab);prompt.change_field(1);
+        let second=input.borrow_mut().batch(true);
+        for ch in second.text{prompt.insert(ch);}
+        assert_eq!(second.command.unwrap().key,Key::Enter);
+        assert_eq!(prompt.request().unwrap()["values"],json!({"path":"build/WindowTemplate.asterion","id":"WindowTemplate"}));
+        assert!(input.borrow_mut().batch(true).command.is_none());
+    }
+    #[test]
+    fn modifier_snapshots_and_control_characters_do_not_pollute_fields(){
+        let input=Rc::new(RefCell::new(InputQueue::default()));let mut callback=NativeInput(input.clone());
+        callback.set_key_state(Key::LeftShift,true);tap(&mut callback,Key::Tab);callback.set_key_state(Key::LeftShift,false);
+        callback.set_key_state(Key::LeftCtrl,true);tap(&mut callback,Key::A);callback.add_char('a' as u32);callback.set_key_state(Key::LeftCtrl,false);
+        let tab=input.borrow_mut().batch(true).command.unwrap();assert_eq!(tab.key,Key::Tab);assert!(tab.shift);
+        let select=input.borrow_mut().batch(true).command.unwrap();assert_eq!(select.key,Key::A);assert!(select.ctrl);
+        assert!(input.borrow_mut().batch(true).text.is_empty());
+    }
 }
