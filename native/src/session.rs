@@ -394,7 +394,7 @@ impl Session {
         "platform":["mergePreview","mergeApply","profileExecution","jobPlan","jobExecute","jobCollect","compressValue","decompressValue"],
         "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
         "models":["tensorDescribe","tensorRead","tensorVerify","modelGraph","modelRun","modelRunCached","modelCacheStats","modelCacheClear","modelState","modelCheckpoint","modelMaterialize","modelCompose","modelReconstruct","hybridRun"],
-        "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan","constraintSolve","constraintSolvePage"],
+        "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan","constraintSolve","constraintSolvePage","simulationAdvance","simulationVerify"],
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board","workspace"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
@@ -436,9 +436,11 @@ impl Session {
                 if method == "pose" {
                     profiles::pose(&env, a, tick)
                 } else {
-                    profiles::simulate(&env, a, tick)
+                    profiles::simulate_with(&env, a, tick,cancel)
                 }
             }
+            "simulationAdvance"=>crate::simulation::advance(self,q,cancel),
+            "simulationVerify"=>crate::simulation::verify(self,q,cancel),
             "modelCheckpoint"=>crate::model_graph::checkpoint(self,q,cancel),
             "modelMaterialize"=>crate::model_graph::materialize(self,q,cancel),
             "modelCompose"|"modelReconstruct"=>crate::model_graph::reconstruct(self,q,cancel),

@@ -185,6 +185,9 @@ pub fn infer(
 }
 
 pub fn simulate(env: &Environment, address: &str, ticks: u32) -> Result<Value> {
+    simulate_with(env,address,ticks,&std::sync::atomic::AtomicBool::new(false))
+}
+pub(crate) fn simulate_with(env:&Environment,address:&str,ticks:u32,cancel:&std::sync::atomic::AtomicBool)->Result<Value>{
     let o = env.inspect(address)?;
     let v = &o["value"];
     if o["type"] != "simulation:system"
@@ -197,10 +200,10 @@ pub fn simulate(env: &Environment, address: &str, ticks: u32) -> Result<Value> {
     let mut bytes = canonical(&state)?.len();
     let mut steps = 0;
     for t in 0..ticks {
-        let r = env.run(
+        let r = env.run_with(
             v["transition"].as_str().ok_or("E_OPERATOR")?,
             &json!({"state":state,"tick":t}),
-            t,
+            t,false,cancel,
         )?;
         state = r["result"].clone();
         bytes += canonical(&state)?.len();
