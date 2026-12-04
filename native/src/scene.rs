@@ -22,6 +22,9 @@ pub(crate) mod presentation;
 pub(crate) mod workspace;
 #[path = "typography.rs"]
 mod typography;
+#[path = "desktop_prompt.rs"]
+#[cfg(feature="desktop")]
+pub mod desktop_prompt;
 fn interface_font() -> &'static fontdue::Font {
     static FONT_CACHE: OnceLock<fontdue::Font> = OnceLock::new();
     FONT_CACHE.get_or_init(|| fontdue::Font::from_bytes(FONT, Default::default()).expect("bundled font"))

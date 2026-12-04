@@ -1,6 +1,16 @@
 use asterion_store::{scene, session::Session, Result};
-use minifb::{Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use minifb::{InputCallback, Key, KeyRepeat, MouseButton, MouseMode, Window, WindowOptions};
+use asterion_store::scene::desktop_prompt::Prompt;
 use serde_json::json;
+use std::{cell::RefCell,rc::Rc};
+struct Characters(Rc<RefCell<Vec<char>>>);
+impl InputCallback for Characters {
+    fn add_char(&mut self, value:u32){
+        if let Some(ch)=char::from_u32(value).filter(|c|!c.is_control()){
+            let mut queue=self.0.borrow_mut();if queue.len()<16384{queue.push(ch);}
+        }
+    }
+}
 use std::{
     path::PathBuf,
     sync::atomic::AtomicBool,
@@ -55,6 +65,10 @@ fn main() -> Result<()> {
         },
     )?;
     win.set_target_fps(60);
+    let chars=Rc::new(RefCell::new(Vec::new()));
+    win.set_input_callback(Box::new(Characters(chars.clone())));
+    let mut prompt:Option<Prompt>=None;
+    let mut message:Option<String>=None;
     let mut frame = scene::render(&session, width as u32, height as u32, &cancel)?;
     let mut buffer = vec![0; width * height];
     let mut dirty = true;
@@ -64,7 +78,9 @@ fn main() -> Result<()> {
     let mut transport = None;
     let mut audio_checked = false;
     let mut last = Instant::now();
-    while win.is_open() && !win.is_key_down(Key::Escape) {
+    while win.is_open() {
+        let typed=std::mem::take(&mut *chars.borrow_mut());
+        if prompt.is_none()&&win.is_key_down(Key::Escape){break;}
         let size = win.get_size();
         if size.0 < 260 || size.1 < 200 || size.0.saturating_mul(size.1) > 4_194_304 {
             win.update();
@@ -75,6 +91,53 @@ fn main() -> Result<()> {
             dirty = true
         }
         let mut event = None;
+        if let Some(p)=prompt.as_mut(){
+            let ctrl=win.is_key_down(Key::LeftCtrl)||win.is_key_down(Key::RightCtrl);
+            let shift=win.is_key_down(Key::LeftShift)||win.is_key_down(Key::RightShift);
+            let mut command=None;
+            if win.is_key_pressed(Key::Escape,KeyRepeat::No){command=Some("cancel");}
+            else if win.is_key_pressed(Key::Enter,KeyRepeat::No){
+                if shift{p.insert('\n');}else{command=Some("apply");}
+            }else if win.is_key_pressed(Key::Tab,KeyRepeat::No){p.change_field(if shift{-1}else{1});}
+            else if ctrl&&win.is_key_pressed(Key::A,KeyRepeat::No){p.select_all();}
+            else{
+                for ch in typed{p.insert(ch);}
+                if win.is_key_pressed(Key::Backspace,KeyRepeat::Yes){p.backspace();}
+                if win.is_key_pressed(Key::Delete,KeyRepeat::Yes){p.delete();}
+                if win.is_key_pressed(Key::Left,KeyRepeat::Yes){p.move_cursor(-1);}
+                if win.is_key_pressed(Key::Right,KeyRepeat::Yes){p.move_cursor(1);}
+                if win.is_key_pressed(Key::Home,KeyRepeat::No){p.home();}
+                if win.is_key_pressed(Key::End,KeyRepeat::No){p.end();}
+                if win.is_key_pressed(Key::Up,KeyRepeat::No){p.choose(-1);}
+                if win.is_key_pressed(Key::Down,KeyRepeat::No){p.choose(1);}
+            }
+            let mouse=win.get_mouse_down(MouseButton::Left);
+            if mouse&&!down{press=win.get_mouse_pos(MouseMode::Discard);}
+            if !mouse&&down{
+                if let (Some((ax,ay)),Some((bx,by)))=(press.take(),win.get_mouse_pos(MouseMode::Discard)){
+                    if let Some(q)=scene::gesture(&frame.hits,[ax,ay],[bx,by]){
+                        match q["method"].as_str(){
+                            Some("promptApply")=>command=Some("apply"),
+                            Some("promptCancel")=>command=Some("cancel"),
+                            Some("promptPrevious")=>p.change_field(-1),
+                            Some("promptNext")=>p.change_field(1),
+                            Some("promptChoicePrevious")=>p.choose(-1),
+                            Some("promptChoiceNext")=>p.choose(1),
+                            Some("promptFocus")=>p.end(),
+                            _=>()
+                        }
+                    }
+                }
+            }
+            down=mouse;
+            if command==Some("apply"){
+                match p.request().and_then(|q|session.request(&q,&cancel)){
+                    Ok(_)=>{prompt=None;message=None;},
+                    Err(e)=>p.error=Some(e.to_string()),
+                }
+            }else if command==Some("cancel"){prompt=None;message=None;}
+            dirty=true;
+        }else{
         if win.is_key_pressed(Key::Tab,KeyRepeat::No){
             let indexes=frame.semantics.iter().enumerate().filter(|(_,n)|n.action.is_some()).map(|(i,_)|i).collect::<Vec<_>>();
             if !indexes.is_empty(){
@@ -151,9 +214,14 @@ fn main() -> Result<()> {
         }
         if let Some(q) = event {
             match session.request(&q, &cancel) {
-                Ok(_) => {dirty = true;keyboard_focus=None;},
-                Err(e) => eprintln!("{e}"),
+                Ok(receipt) => {
+                    prompt=Prompt::from_receipt(&receipt)?;
+                    if prompt.is_some(){session.playing=false;}
+                    message=None;dirty=true;keyboard_focus=None;
+                },
+                Err(e) => {eprintln!("{e}");message=Some(e.to_string());dirty=true;},
             }
+        }
         }
         if !session.playing {
             transport = None;
@@ -179,6 +247,8 @@ fn main() -> Result<()> {
         }
         if dirty {
             frame = scene::render(&session, width as u32, height as u32, &cancel)?;
+            if let Some(p)=&prompt{p.render(&mut frame);}
+            else if let Some(m)=&message{asterion_store::scene::desktop_prompt::message(&mut frame,m);}
             let title = if session.reading {
                 format!("{} · Asterion",session.presentation_title())
             } else {
