@@ -207,6 +207,14 @@ fn infer(e: &Value, scope: &Types, resolve: &impl Fn(&str) -> Result<Value>) -> 
                 .iter()
                 .map(recur)
                 .collect::<Result<Vec<_>>>()?;
+            let expected = match op {
+                "not" | "length" => 1,
+                "at" | "eq" | "add" | "sub" | "mul" | "mod" | "quot" | "lt" | "and" | "or" => 2,
+                _ => return Err(format!("E_CAPABILITY: static operator {op}").into()),
+            };
+            if ts.len() != expected {
+                return Err("E_TYPE: operator arity".into());
+            }
             match op {
                 "at" => {
                     if !["json", "record", "list"].contains(&ts[0].as_str())
@@ -298,16 +306,16 @@ fn source_bounds(src: &str) -> Result<()> {
     }
     Ok(())
 }
-struct CompiledUnit {
+pub(crate) struct CompiledUnit {
     id: String,
     profile: String,
-    objects: Vec<Value>,
-    entries: Vec<String>,
-    dependencies: Value,
+    pub(crate) objects: Vec<Value>,
+    pub(crate) entries: Vec<String>,
+    pub(crate) dependencies: Value,
 }
 
 pub fn compile(src: &str, output: &Path, imports: &[Package]) -> Result<String> {
-    let unit = compile_unit(src, imports, None)?;
+    let unit = compile_unit(src, imports, None, &[], false)?;
     Package::create_compiled(
         output,
         &unit.id,
@@ -327,7 +335,7 @@ pub fn compile_add(
     expected: &str,
     imports: &[Package],
 ) -> Result<String> {
-    let unit = compile_unit(src, imports, Some((package, expected)))?;
+    let unit = compile_unit(src, imports, Some((package, expected)), &[], false)?;
     package.commit(
         branch,
         expected,
@@ -341,10 +349,38 @@ pub fn compile_add(
     )
 }
 
+/// Source editing is explicit. Newly authored functions are editable; replacing an
+/// existing function preserves its authority, relations, signature and contracts.
+pub(crate) fn semantic_unit(
+    src: &str, package: &Package, expected: &str, imports: &[Package], replace: &[String],
+) -> Result<CompiledUnit> {
+    compile_unit(src, imports, Some((package, expected)), replace, true)
+}
+
+pub(crate) fn validate_operator(o: &Value, resolve: &impl Fn(&str) -> Result<Value>) -> Result<()> {
+    let val = &o["value"];
+    let scope: Types = serde_json::from_value(val["inputs"].clone())?;
+    compatible(&infer(&val["body"], &scope, resolve)?, val["output"].as_str().ok_or("E_TYPE")?)?;
+    for group in ["requires", "ensures"] {
+        let mut s = scope.clone();
+        if group == "ensures" {
+            s.insert("result".into(), val["output"].as_str().ok_or("E_TYPE")?.into());
+        }
+        if let Some(contracts) = val.get(group) {
+            for assertion in contracts.as_array().ok_or("E_TYPE: contracts")? {
+                compatible(&infer(assertion, &s, resolve)?, "bool")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn compile_unit(
     src: &str,
     imports: &[Package],
     existing: Option<(&Package, &str)>,
+    replace: &[String],
+    editable_new: bool,
 ) -> Result<CompiledUnit> {
     if src.len() > 4 << 20 {
         return Err("E_LIMIT: source".into());
@@ -451,9 +487,35 @@ fn compile_unit(
         )?;
     }
     if let Some(m) = &existing_manifest {
-        for k in objects.keys() {
+        for k in replace {
+            if !objects.contains_key(k) || m["objects"].get(k).is_none() {
+                return Err(format!("E_DEFINITION: replacement {k}").into());
+            }
+        }
+        for (k, obj) in &mut objects {
             if m["objects"].get(k).is_some() {
-                return Err(format!("E_COLLISION: existing definition {k}").into());
+                if !replace.contains(k) {
+                    return Err(format!("E_COLLISION: existing definition {k}").into());
+                }
+                let (p, pin) = existing.ok_or("E_SCOPE")?;
+                let mut old = p.object(pin, k)?;
+                if old["authority"] != "editable" || old["type"] != "core:operator"
+                    || obj["type"] != "core:operator" || old.get("schema").is_some()
+                {
+                    return Err(format!("E_AUTHORITY: replacement {k}").into());
+                }
+                for field in ["inputs", "output", "requires", "ensures"] {
+                    if old["value"][field] != obj["value"][field] {
+                        return Err(format!("E_CONFLICT: preserve {field} for {k}").into());
+                    }
+                }
+                if edges.iter().any(|(id, _)| *id == k.as_str()) {
+                    return Err("E_AUTHORITY: use explicit relationship modification".into());
+                }
+                old["value"]["body"] = obj["value"]["body"].clone();
+                *obj = old;
+            } else if editable_new {
+                obj["authority"] = json!("editable");
             }
         }
         for (k, pin) in m["dependencies"].as_object().ok_or("E_SCHEMA")? {
@@ -540,6 +602,7 @@ fn compile_unit(
         }
     }
     entries.sort();
+    entries.dedup();
     canonical(&Value::Object(objects.clone()))?;
     Ok(CompiledUnit {
         id: id.to_owned(),

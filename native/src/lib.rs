@@ -228,4 +228,5 @@ pub mod migrate;
 #[cfg(feature = "desktop")]
 pub mod playback;
 pub mod scene;
+mod semantic;
 pub mod session;

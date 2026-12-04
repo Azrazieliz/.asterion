@@ -42,7 +42,7 @@ pub struct Session {
     pub wasm: bool,
     pub writable: bool,
     pub branch: String,
-    root: String,
+    pub(crate) root: String,
 }
 
 pub fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
@@ -294,7 +294,7 @@ impl Session {
             ),
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
-        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","branch","rollback","undo","redo","history"],"dependencies":self.dependencies_status(),
+        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["page","table","layers","curve","mesh","rig","lattice","clip","media","board"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
@@ -418,6 +418,9 @@ impl Session {
                 *group.get_mut(index).ok_or("E_RANGE")? = json!(point);
                 self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
             }
+            "semanticPreview" | "semanticModify" => crate::semantic::modify(self, q, cancel),
+            "semanticDiff" => crate::semantic::diff(self, q, cancel),
+            "impact" => crate::semantic::inspect_impact(self, q, cancel),
             "edit" => self.edit(q),
             "author" => self.author(q, cancel),
             "compileAdd" => {
@@ -511,7 +514,7 @@ impl Session {
             _ => Err("E_CAPABILITY: unsupported request".into()),
         }
     }
-    fn require_root_write(&self) -> Result<()> {
+    pub(crate) fn require_root_write(&self) -> Result<()> {
         if !self.writable || self.revision != self.root {
             return Err("E_PERMISSION: writable root required".into());
         }

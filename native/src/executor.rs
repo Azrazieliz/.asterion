@@ -227,6 +227,18 @@ impl<'a> Environment<'a> {
         self.check_type(target.split_once('/').ok_or("E_SCOPE")?.0, &o, None)?;
         Ok(o)
     }
+    pub(crate) fn validate_object(&self, address: &str) -> Result<Value> {
+        let owner = address.split_once('/').ok_or("E_SCOPE")?.0;
+        let object = self.resolve(self.root_id(), address)?;
+        for r in array(&object["refs"])? {
+            let target = text(&r["target"])?;
+            let other = self.resolve(owner, target)?;
+            if !self.check_type(target.split_once('/').ok_or("E_SCOPE")?.0, &other, Some(text(&r["type"])?))? {
+                return Err(format!("E_TYPE: relationship {address} -> {target}").into());
+            }
+        }
+        Ok(object)
+    }
     pub fn run(&self, entry: &str, inputs: &Value, seed: u32) -> Result<Value> {
         self.run_with(entry, inputs, seed, false, &AtomicBool::new(false))
     }
