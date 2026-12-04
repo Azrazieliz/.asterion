@@ -167,18 +167,21 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
 fn action_button(f:&mut Frame,r:[f32;4],text:&str,action:Value,t:Theme){
     f.rect(r,t.rule);
     f.rect([r[0]+1.,r[1]+1.,r[2]-2.,r[3]-2.],t.paper);
-    f.text(r[0]+10.,r[1]+r[3]*0.64,14.,text,t.accent,(r[2]-20.).max(1.));
+    let inset=(r[2]*0.10).clamp(4.,10.);
+    let available=(r[2]-2.*inset).max(1.);
+    let size=(14.*available/measured(text,14.).max(1.)).clamp(10.,14.);
+    f.text(r[0]+inset,r[1]+r[3]*0.5+size*0.34,size,text,t.accent,available);
     f.hits.push(Hit{rect:r,action});
 }
 fn footer(f:&mut Frame,x:f32,w:f32,h:f32,t:Theme,page:Option<(usize,usize)>,s:&Session){
     let y=h-48.;
     f.rect([x,y-8.,w,1.],t.rule);
-    let buttons=if w<430.{70.}else{92.};
+    let buttons=if w<300.{70.}else if w<430.{84.}else{92.};
     action_button(f,[x,y,buttons,32.],"Contents",json!({"method":"contents"}),t);
     action_button(f,[x+w-buttons,y,buttons,32.],"Inspect",json!({"method":"presentation","mode":"inspect"}),t);
     if let Some((at,total))=page{
         let mid=x+w/2.;
-        if w>=300.{
+        if w>=350.{
             if at>0 {action_button(f,[mid-68.,y,30.,32.],"<",json!({"method":"publicationPage","page":at-1}),t);}
             if at+1<total{action_button(f,[mid+38.,y,30.,32.],">",json!({"method":"publicationPage","page":at+1}),t);}
             let label=format!("{} / {}",at+1,total);
@@ -191,7 +194,7 @@ fn footer(f:&mut Frame,x:f32,w:f32,h:f32,t:Theme,page:Option<(usize,usize)>,s:&S
     }
     let _=s;
 }
-fn image(s:&Session,env:&Environment,f:&mut Frame,b:&Value,r:[f32;4])->Result<()> {
+fn image_info<'a>(env:&'a Environment,b:&Value)->Result<(&'a crate::Package,&'a str,String,u64,u32,u32)> {
     let source=string(b,"source")?;
     let (owner,_)=source.split_once('/').ok_or("E_SCOPE")?;
     let o=env.resolve(env.root_id(),source)?;
@@ -205,7 +208,11 @@ fn image(s:&Session,env:&Environment,f:&mut Frame,b:&Value,r:[f32;4])->Result<()
     if &head[..8]!=b"\x89PNG\r\n\x1a\n"||&head[12..16]!=b"IHDR"||width.checked_mul(height).is_none_or(|n|n==0||n>4_194_304){
         return Err("E_LIMIT: illustration dimensions".into());
     }
-    let mut bytes=vec![];p.range(rev,resource,0,size,&mut bytes)?;
+    Ok((p,rev,resource.to_owned(),size,width,height))
+}
+fn image(s:&Session,env:&Environment,f:&mut Frame,b:&Value,r:[f32;4])->Result<()> {
+    let (p,rev,resource,size,width,height)=image_info(env,b)?;
+    let mut bytes=vec![];p.range(rev,&resource,0,size,&mut bytes)?;
     let pix=Pixmap::decode_png(&bytes)?;
     let scale=(r[2]/width as f32).min(r[3]/height as f32);
     let transform=Transform::from_scale(scale,scale).post_translate(r[0]+(r[2]-width as f32*scale)/2.,r[1]+(r[3]-height as f32*scale)/2.);
@@ -248,8 +255,11 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                     }
                 }
                 "image"=>{
-                    let height=b["height"].as_u64().unwrap_or(260).clamp(80,600) as f32;
-                    items.push(Item::Image(b.clone(),height.min(capacity-12.).max(25.)));
+                    let (_,_,_,_,iw,ih)=image_info(env,b)?;
+                    let maximum=b["height"].as_u64().unwrap_or(420).clamp(80,600) as f32;
+                    let natural=width*ih as f32/iw as f32;
+                    let height=natural.min(maximum).min((capacity-20.).max(25.)).max(25.);
+                    items.push(Item::Image(b.clone(),height+8.));
                 }
                 "series"=>{
                     let (_,data)=bound(env,b)?;
@@ -275,8 +285,9 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                     let label=b["label"].as_str().unwrap_or("Run demonstration");
                     items.push(Item::Button(label.into(),json!({"method":"publicationRun","block":i,"expected":s.revision})));
                     if let Some(result)=s.publication_results.get(&i){
+                        add_text(&mut items,b["resultLabel"].as_str().unwrap_or("Result"),body_size-2.,width,t.muted,2.);
                         let text=plain(result).unwrap_or_else(|_|"Structured result available through the computational layer.".into());
-                        add_text(&mut items,&text,body_size+2.,width,t.accent,9.);
+                        add_text(&mut items,&text,body_size+6.,width,t.accent,12.);
                     }
                 }
                 _=>return Err("E_CAPABILITY: unsupported publication block".into()),

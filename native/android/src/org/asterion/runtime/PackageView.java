@@ -22,7 +22,8 @@ public final class PackageView extends View implements AutoCloseable {
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final AudioTransport audio;
     private Bitmap bitmap;
-    private boolean closed, pending;
+    private volatile boolean closed;
+    private boolean pending;
     private int tick, fromX, fromY;
     private final Runnable advance = () -> render("{\"method\":\"tick\",\"tick\":" + (++tick) + "}");
     public PackageView(Context context, NativePackage file) {
@@ -41,6 +42,7 @@ public final class PackageView extends View implements AutoCloseable {
         float scale = Math.min(1f, 960f / Math.max(getWidth(), getHeight()));
         int w = Math.max(260, Math.round(getWidth()*scale)), h = Math.max(200, Math.round(getHeight()*scale));
         worker.execute(() -> {
+            if(closed)return;
             try {
                 JSONObject selection=null;
                 if (event != null) {
@@ -48,12 +50,14 @@ public final class PackageView extends View implements AutoCloseable {
                     if(response.startsWith("{"))selection=new JSONObject(response).optJSONObject("context");
                 }
                 final JSONObject selectedContext=selection;
+                if(closed)return;
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
                 int clock = audio.advance(state.optInt("tick"), state.optBoolean("playing"));
                 if (clock != state.optInt("tick")) {
                     file.request("{\"method\":\"tick\",\"tick\":"+clock+"}");
                     state.put("tick",clock);
                 }
+                if(closed)return;
                 int[] pixels = file.frame(w,h);
                 Bitmap next = Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
                 post(() -> {

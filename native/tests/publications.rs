@@ -41,9 +41,10 @@ fn illustration(path:&Path){
     let mut pix=Pixmap::new(900,420).unwrap();
     pix.fill(Color::from_rgba8(17,43,48,255));
     let mut paint=Paint::default();
-    for (i,c) in [[36,81,81],[55,108,104],[103,158,142],[197,211,172]].iter().enumerate(){
+    // Paint the distant silhouette first, then the nearer, lower profiles.
+    for (i,c) in [[197,211,172],[103,158,142],[55,108,104],[36,81,81]].iter().enumerate(){
         paint.set_color_rgba8(c[0],c[1],c[2],255);
-        let y=340.-i as f32*64.;
+        let y=148.+i as f32*64.;
         let mut path=PathBuilder::new();
         path.move_to(0.,420.);path.line_to(0.,y);
         path.cubic_to(220.,y-106.,360.,y+42.,550.,y-68.);
@@ -52,7 +53,7 @@ fn illustration(path:&Path){
         pix.fill_path(&path.finish().unwrap(),&paint,FillRule::Winding,Transform::identity(),None);
     }
     paint.set_color_rgba8(248,226,173,255);
-    let mut pathb=PathBuilder::new();pathb.push_circle(680.,100.,45.);
+    let mut pathb=PathBuilder::new();pathb.push_circle(680.,70.,38.);
     pix.fill_path(&pathb.finish().unwrap(),&paint,FillRule::Winding,Transform::identity(),None);
     paint.set_color_rgba8(250,246,225,255);
     for i in 0..5{
@@ -118,6 +119,13 @@ fn publications_are_native_and_context_edits_change_intelligence(){
     assert_eq!(ask(h,json!({"method":"run","entry":"Dynamics/displacement","inputs":{"t":5}}))["result"],35);
     host::frame(h,960,900).unwrap();
     assert_eq!(click(h,hit(&after,"publicationRun"))["result"],35);
+    if let Some(dir)=std::env::var_os("ASTERION_PRESENTATION_EVIDENCE"){
+        let mut current=Session::open(&science,&[],true,false).unwrap();
+        current.reading=true;current.reading_home().unwrap();
+        current.request(&json!({"method":"publicationRun","block":2,"expected":rev(&revised)}),&AtomicBool::new(false)).unwrap();
+        let live=scene::render(&current,960,900,&AtomicBool::new(false)).unwrap();
+        live.pixels.save_png(PathBuf::from(dir).join("02-scientific-live-result.png")).unwrap();
+    }
     assert_eq!(ask(h,json!({"method":"object","id":"samples"}))["value"],json!([0,2,7,9,15,12,16,24,29,25,33,37]));
     let old=Package::open(&science).unwrap();
     assert_eq!(old.manifest(rev(&compiled)).unwrap()["objects"]["publication"],old.manifest(rev(&revised)).unwrap()["objects"]["publication"]);
