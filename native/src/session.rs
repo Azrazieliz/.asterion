@@ -341,6 +341,7 @@ impl Session {
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
         "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
+        "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
         "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan"],
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board"],"entrypoints":self.manifest["entrypoints"]}),
             ),
@@ -470,6 +471,8 @@ impl Session {
             }
             "semanticPreview" | "semanticModify" => crate::semantic::modify(self, q, cancel),
             "semanticDiff" => crate::semantic::diff(self, q, cancel),
+            "generateKey" | "signRevision" | "verifySignature" | "sealValue" | "openSealed" |
+            "verifyComponent" | "certifiedRun" => crate::trust::request(self,q,cancel),
             "runCached" | "virtual" | "tools" | "invokeTool" | "inverse" | "objectRef" | "controlledExperiment" | "representationPlan" => {
                 crate::compute::request(self, q, cancel)
             }

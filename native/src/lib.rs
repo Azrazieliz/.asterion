@@ -230,4 +230,5 @@ pub mod migrate;
 pub mod playback;
 pub mod scene;
 mod semantic;
+mod trust;
 pub mod session;
