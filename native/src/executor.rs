@@ -127,7 +127,7 @@ impl<'a> Environment<'a> {
     pub fn root_id(&self) -> &str {
         &self.root
     }
-    pub fn snapshot(&self, id: &str) -> Result<(&Package, &str, &Value)> {
+    pub fn snapshot(&self, id: &str) -> Result<(&'a Package, &str, &Value)> {
         let s = self.active.get(id).ok_or("E_DEP: inactive package")?;
         Ok((s.pkg, &s.rev, &s.manifest))
     }

@@ -36,3 +36,5 @@ Qualify declared computational revision actions on Windows/Linux and real Androi
 The prior universal bb2b3584 and Astra ae703497 qualification workflows passed. New workspace profile requires exact-commit build, native visual evidence, Android integration and physical-device tests. This is a reusable typed component profile, not arbitrary specialist UI or complete art intelligence. Full graph authoring, multimedia composition and general request interpretation remain open.
 
 The new workspace regressions require actual execution in CI and visual review. The Cranial fixture remains a technical component study, not complete Character Creation. The clock-driven motion fixture independently tests a different authored interface.
+
+Model graph profile source adds typed tensors, state groups and a bounded reference CPU graph executor. Qualify actual tensor formats, shape/conditioning failures, independent pinned composition, resource integrity and reproducibility state. Integration with established numerical backends, GPU/QNN device access, optimizer/autograd, surgery and activation sharing, and production Astra model qualification remain separate gates.

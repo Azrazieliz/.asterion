@@ -5,6 +5,7 @@ mod compute;
 pub mod executor;
 pub mod persistence;
 pub mod profiles;
+mod model_graph;
 use rusqlite::{limits::Limit, Connection, OpenFlags};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
