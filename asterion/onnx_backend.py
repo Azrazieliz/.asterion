@@ -1,4 +1,4 @@
-"""Compile one verified linear receiver and its LoRA into a standard ONNX inference graph."""
+"""Compile native-validated projections and typed model graphs to standard ONNX."""
 from .model import infer,tensor
 from .store import require
 
@@ -58,6 +58,34 @@ def compile_graph(rpc,address):
             nodes.append(helper.make_node("Transpose",a,[out],perm=n["perm"]))
         elif op=="softmax":
             nodes.append(helper.make_node("Softmax",a,[out],axis=n["axis"]))
+        elif op=="layerNorm":
+            epsilon=n["epsilon"]["numerator"]/n["epsilon"]["denominator"]
+            nodes.append(helper.make_node("LayerNormalization",a,[out],axis=n["axis"],epsilon=epsilon,stash_type=1))
+        elif op=="conv2d":
+            nodes.append(helper.make_node("Conv",a,[out],strides=n["strides"],dilations=n["dilations"],pads=n["pads"],group=n["groups"]))
+        elif op=="gelu":
+            # GELU is lowered into opset-17 primitives, preserving the
+            # explicit exact-erf / tanh choice on older mature runtimes.
+            def constant(label,value):
+                key=f"aux_gelu_{i}_{label}"
+                initializers.append(numpy_helper.from_array(np.asarray(value,dtype=np.float32),key))
+                return key
+            def stage(label,operator,arguments):
+                key=f"aux_gelu_{i}_{label}";nodes.append(helper.make_node(operator,arguments,[key]));return key
+            one=constant("one",1);half=constant("half",0.5)
+            if n["approximate"]=="none":
+                argument=stage("argument","Mul",[a[0],constant("root",2**-0.5)])
+                gate=stage("gate","Erf",[argument])
+            elif n["approximate"]=="tanh":
+                square=stage("square","Mul",[a[0],a[0]])
+                cube=stage("cube","Mul",[square,a[0]])
+                correction=stage("correction","Mul",[cube,constant("coefficient",0.044715)])
+                corrected=stage("corrected","Add",[a[0],correction])
+                argument=stage("argument","Mul",[corrected,constant("root",(2/np.pi)**0.5)])
+                gate=stage("gate","Tanh",[argument])
+            else:raise ValueError("unsupported GELU approximation")
+            shifted=stage("shifted","Add",[one,gate]);halved=stage("halved","Mul",[half,a[0]])
+            nodes.append(helper.make_node("Mul",[halved,shifted],[out]))
         elif op=="reduceSum":
             key=f"aux_axes_{i}";initializers.append(numpy_helper.from_array(np.asarray([n["axis"]],dtype=np.int64),key))
             nodes.append(helper.make_node("ReduceSum",a+[key],[out],keepdims=int(n.get("keepDims",False))))

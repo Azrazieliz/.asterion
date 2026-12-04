@@ -29,6 +29,19 @@ def forward(graph,values,torch):
         elif op=="reduceSum":v=torch.sum(a[0],dim=node["axis"],keepdim=node.get("keepDims",False))
         elif op=="reduceMean":v=torch.mean(a[0],dim=node["axis"],keepdim=node.get("keepDims",False))
         elif op=="softmax":v=torch.softmax(a[0],dim=node["axis"])
+        elif op=="layerNorm":
+            normalized_shape=graph["shapes"][node["inputs"][0]][node["axis"]:]
+            v=torch.nn.functional.layer_norm(a[0],normalized_shape,a[1],a[2] if len(a)==3 else None,eps=ratio(node,"epsilon"))
+        elif op=="gelu":v=torch.nn.functional.gelu(a[0],approximate=node["approximate"])
+        elif op=="conv2d":
+            top,left,bottom,right=node["pads"]
+            # F.conv2d accepts symmetric padding; pad explicitly so ONNX's
+            # top,left,bottom,right contract also covers asymmetric cases.
+            padded_bytes=math.prod(a[0].shape[:2])*(a[0].shape[2]+top+bottom)*(a[0].shape[3]+left+right)*a[0].element_size()
+            if padded_bytes>256*1024*1024:raise ValueError("external convolution padding budget")
+            padded=torch.nn.functional.pad(a[0],(left,right,top,bottom)) if any(node["pads"]) else a[0]
+            v=torch.nn.functional.conv2d(padded,a[1],a[2] if len(a)==3 else None,
+                stride=node["strides"],dilation=node["dilations"],groups=node["groups"])
         elif op=="matmul":v=torch.matmul(a[0],a[1])
         elif op=="linear":v=torch.nn.functional.linear(a[0],a[1],a[2] if len(a)==3 else None)
         else:raise ValueError(f"unsupported torch graph operator: {op}")

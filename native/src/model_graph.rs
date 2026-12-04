@@ -222,6 +222,107 @@ fn permutation(n:&Value,rank:usize)->Result<Vec<usize>>{
     }
     Ok(result)
 }
+// Numerical attributes remain canonical integers/rationals. Both backends
+// receive the same explicit epsilon; no framework default enters the graph.
+fn norm_epsilon(n:&Value)->Result<f64>{
+    let e=n["epsilon"].as_object().filter(|v|v.len()==2).ok_or("E_MODEL: layerNorm epsilon")?;
+    let part=|key:&str|e.get(key).and_then(Value::as_u64).filter(|v|(1..=9_007_199_254_740_991).contains(v));
+    Ok(part("numerator").ok_or("E_MODEL: layerNorm epsilon numerator")? as f64/
+        part("denominator").ok_or("E_MODEL: layerNorm epsilon denominator")? as f64)
+}
+fn gelu_approximation(n:&Value)->Result<&str>{
+    match n["approximate"].as_str(){
+        Some(v @ ("none"|"tanh"))=>Ok(v),
+        _=>Err("E_MODEL: GELU approximation must be none or tanh".into()),
+    }
+}
+fn spatial_attribute<const N:usize>(n:&Value,key:&str,zero_allowed:bool)->Result<[u64;N]>{
+    let v=n[key].as_array().filter(|v|v.len()==N).ok_or_else(||format!("E_MODEL: conv2d {key}"))?;
+    let mut result=[0;N];
+    for (i,x) in v.iter().enumerate(){
+        result[i]=x.as_u64().filter(|v|*v<=9_007_199_254_740_991&&(zero_allowed||*v>0))
+            .ok_or_else(||format!("E_MODEL: conv2d {key} value"))?;
+    }
+    Ok(result)
+}
+struct Conv2dLayout{output:Vec<u64>,strides:[u64;2],dilations:[u64;2],pads:[u64;4],groups:u64}
+fn conv2d_layout(n:&Value,a:&[u64],w:&[u64])->Result<Conv2dLayout>{
+    if a.len()!=4||w.len()!=4{return Err("E_MODEL: conv2d requires NCHW and OIHW tensors".into());}
+    let groups=n["groups"].as_u64().filter(|v|(1..=9_007_199_254_740_991).contains(v)).ok_or("E_MODEL: conv2d groups")?;
+    if a[1]%groups!=0||w[0]%groups!=0||w[1]!=a[1]/groups{return Err("E_MODEL: conv2d grouped channel shape".into());}
+    let strides=spatial_attribute::<2>(n,"strides",false)?;
+    let dilations=spatial_attribute::<2>(n,"dilations",false)?;
+    let pads=spatial_attribute::<4>(n,"pads",true)?;
+    let mut output=vec![a[0],w[0]];
+    for i in 0..2{
+        // Attributes may be large even when an executable tensor is small.
+        // Keep spatial arithmetic wide on both 32- and 64-bit hosts.
+        let padded=u128::from(a[i+2])+u128::from(pads[i])+u128::from(pads[i+2]);
+        let kernel=u128::from(dilations[i])*u128::from(w[i+2]-1)+1;
+        if padded<kernel{return Err("E_MODEL: conv2d kernel exceeds padded input".into());}
+        let size=(padded-kernel)/u128::from(strides[i])+1;
+        if size>9_007_199_254_740_991{return Err("E_LIMIT: conv2d spatial extent".into());}
+        output.push(size as u64);
+    }
+    count(&output)?;Ok(Conv2dLayout{output,strides,dilations,pads,groups})
+}
+fn layer_norm(a:&[f32],scale:&[f32],bias:Option<&Vec<f32>>,dims:&[u64],axis:usize,epsilon:f64,c:&AtomicBool)->Result<Vec<f32>>{
+    let width=usize::try_from(count(&dims[axis..])?)?;
+    let mut result=Vec::with_capacity(a.len());
+    for row in a.chunks_exact(width){
+        check(c)?;
+        // Welford population variance avoids E[x^2] - E[x]^2 cancellation.
+        // f64 accumulation is the native reference precision, as for matmul.
+        let (mut mean,mut m2)=(0f64,0f64);
+        for (i,&x) in row.iter().enumerate(){
+            if i%16384==0&&i>0{check(c)?;}
+            let delta=f64::from(x)-mean;mean+=delta/(i+1)as f64;m2+=delta*(f64::from(x)-mean);
+        }
+        let inverse=(m2/width as f64+epsilon).sqrt().recip();
+        for (i,&x) in row.iter().enumerate(){
+            if i%16384==0&&i>0{check(c)?;}
+            result.push(((f64::from(x)-mean)*inverse*f64::from(scale[i])+bias.map_or(0.,|b|f64::from(b[i])))as f32);
+        }
+    }
+    Ok(result)
+}
+fn gelu(a:&[f32],approximate:&str,c:&AtomicBool)->Result<Vec<f32>>{
+    let mut result=Vec::with_capacity(a.len());
+    for (i,&x) in a.iter().enumerate(){
+        if i%16384==0{check(c)?;}
+        let x=f64::from(x);
+        let cdf=if approximate=="none"{1.+libm::erf(x*std::f64::consts::FRAC_1_SQRT_2)}
+            else{1.+((2./std::f64::consts::PI).sqrt()*(x+0.044715*x*x*x)).tanh()};
+        result.push((0.5*x*cdf)as f32);
+    }
+    Ok(result)
+}
+fn conv2d(n:&Value,a:&[f32],w:&[f32],bias:Option<&Vec<f32>>,ad:&[u64],wd:&[u64],c:&AtomicBool)->Result<Vec<f32>>{
+    let layout=conv2d_layout(n,ad,wd)?;
+    let (batches,cin,height,width)=(ad[0]as usize,ad[1]as usize,ad[2]as usize,ad[3]as usize);
+    let (cout,group_cin,kh,kw)=(wd[0]as usize,wd[1]as usize,wd[2]as usize,wd[3]as usize);
+    let (oh,ow)=(layout.output[2]as usize,layout.output[3]as usize);let group_cout=cout/layout.groups as usize;
+    let mut result=Vec::with_capacity(usize::try_from(count(&layout.output)?)?);let mut ticks=0u32;
+    // Direct cross-correlation: no hidden im2col allocation outside liveness.
+    for batch in 0..batches{for oc in 0..cout{for y in 0..oh{
+        check(c)?;
+        for x in 0..ow{
+            let mut sum=bias.map_or(0.,|b|f64::from(b[oc]));let group_start=(oc/group_cout)*group_cin;
+            for ic in 0..group_cin{for ky in 0..kh{for kx in 0..kw{
+                ticks+=1;if ticks==16384{check(c)?;ticks=0;}
+                let iy=(y as u128)*u128::from(layout.strides[0])+(ky as u128)*u128::from(layout.dilations[0]);
+                let ix=(x as u128)*u128::from(layout.strides[1])+(kx as u128)*u128::from(layout.dilations[1]);
+                let (top,left)=(u128::from(layout.pads[0]),u128::from(layout.pads[1]));
+                if iy<top||ix<left||iy-top>=height as u128||ix-left>=width as u128{continue;}
+                let ai=((batch*cin+group_start+ic)*height+(iy-top)as usize)*width+(ix-left)as usize;
+                let wi=((oc*group_cin+ic)*kh+ky)*kw+kx;
+                sum+=f64::from(a[ai])*f64::from(w[wi]);
+            }}}
+            result.push(sum as f32);
+        }
+    }}}
+    Ok(result)
+}
 fn elementwise(op:&str,a:&[f32],b:&[f32],ad:&[u64],bd:&[u64],out:&[u64],c:&AtomicBool)->Result<Vec<f32>>{
     let n=usize::try_from(count(out)?)?;let mut result=Vec::with_capacity(n);
     for i in 0..n{
@@ -496,6 +597,19 @@ impl<'a> Graph<'a>{
                     if keep_dims(node)?{out[at]=1;}else{out.remove(at);}out
                 }
                 "softmax" if args.len()==1=>{axis(node,a.len())?;a}
+                "gelu" if args.len()==1=>{gelu_approximation(node)?;a}
+                "layerNorm" if args.len()==2||args.len()==3=>{
+                    let at=axis(node,a.len())?;norm_epsilon(node)?;
+                    if dims_at(&shapes,&args[1])?!=a[at..]||(args.len()==3&&dims_at(&shapes,&args[2])?!=a[at..]){
+                        return Err("E_MODEL: layerNorm affine shape must match normalized suffix".into());
+                    }
+                    a
+                }
+                "conv2d" if args.len()==2||args.len()==3=>{
+                    let w=dims_at(&shapes,&args[1])?;let layout=conv2d_layout(node,&a,&w)?;
+                    if args.len()==3&&dims_at(&shapes,&args[2])?!=vec![w[0]]{return Err("E_MODEL: conv2d bias shape".into());}
+                    layout.output
+                }
                 "matmul" if args.len()==2=>matmul_layout(&a,&dims_at(&shapes,&args[1])?)?.output,
                 "linear" if args.len()==2||args.len()==3=>{
                     let b=dims_at(&shapes,&args[1])?;
@@ -522,6 +636,12 @@ impl<'a> Graph<'a>{
             "matmul"=>u128::from(count(&self.shapes[id])?)*u128::from(*a.last().ok_or("E_MODEL: matmul")?),
             "add"|"multiply"|"subtract"|"divide"=>u128::from(count(&self.shapes[id])?),
             "softmax"=>3*u128::from(count(a)?),
+            "layerNorm"=>12*u128::from(count(a)?),
+            "gelu"=>14*u128::from(count(a)?),
+            "conv2d"=>{
+                let w=&self.shapes[args[1].as_str().ok_or("E_MODEL")?];
+                u128::from(count(&self.shapes[id])?)*(u128::from(count(&w[1..])?)+u128::from(args.len()==3))
+            }
             _=>u128::from(count(a)?),
         })
     }
@@ -659,6 +779,13 @@ impl<'a> Graph<'a>{
                 "transpose"=>{let dims=&self.shapes[args[0].as_str().ok_or("E_MODEL")?];transpose(a,dims,&permutation(n,dims.len())?,c)?}
                 "reduceSum"|"reduceMean"=>{let dims=&self.shapes[args[0].as_str().ok_or("E_MODEL")?];reduce(op,a,dims,axis(n,dims.len())?,c)?}
                 "softmax"=>{let dims=&self.shapes[args[0].as_str().ok_or("E_MODEL")?];softmax(a,dims,axis(n,dims.len())?,c)?}
+                "gelu"=>gelu(a,gelu_approximation(n)?,c)?,
+                "layerNorm"=>{
+                    let dims=&self.shapes[args[0].as_str().ok_or("E_MODEL")?];
+                    layer_norm(a,get(1)?,if args.len()==3{Some(get(2)?)}else{None},dims,axis(n,dims.len())?,norm_epsilon(n)?,c)?
+                }
+                "conv2d"=>conv2d(n,a,get(1)?,if args.len()==3{Some(get(2)?)}else{None},
+                    &self.shapes[args[0].as_str().ok_or("E_MODEL")?],&self.shapes[args[1].as_str().ok_or("E_MODEL")?],c)?,
                 "matmul"=>matmul(a,get(1)?,&self.shapes[args[0].as_str().ok_or("E_MODEL")?],
                     &self.shapes[args[1].as_str().ok_or("E_MODEL")?],c)?,
                 "linear"=>{
