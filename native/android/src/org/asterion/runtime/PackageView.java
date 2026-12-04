@@ -160,7 +160,10 @@ public final class PackageView extends View implements AutoCloseable {
                             }
                             values.put(field.getString("name"),value);
                         }
-                        JSONObject request=new JSONObject().put("method","editorApply").put("block",descriptor.getInt("block")).put("expected",descriptor.getString("revision")).put("values",values);
+                        JSONObject request=new JSONObject().put("method",descriptor.has("node")?"workspaceEditorApply":"editorApply")
+                            .put("expected",descriptor.getString("revision")).put("values",values);
+                        if(descriptor.has("node"))request.put("node",descriptor.getString("node"));
+                        else request.put("block",descriptor.getInt("block"));
                         dialog.dismiss();render(request.toString());
                     }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
                 });

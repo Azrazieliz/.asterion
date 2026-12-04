@@ -54,3 +54,5 @@ The model checkpoint transaction requires exact CI tests for accepted/rejected c
 Qualify optional PyTorch and ONNX adapters on actual engines. The supported bounded graph is not a production diffusion/attention architecture; CUDA and other real device providers are unqualified. No owner weight or dataset selection is implied.
 
 Qualify model composition, reconstruction and cache regressions. General production graph families, large device-resident shared activations and opaque model conversion remain research/engineering gates beyond the supported portable profile.
+
+Qualify the expanded reusable workspace components and hybrid tool UI. Desktop general text/form authoring and rich multimedia/graph authoring remain broader gates; controlled prose and named revision requests are not unrestricted language interpretation.

@@ -55,6 +55,9 @@ pub struct Session {
     pub(crate) workspace_section: usize,
     pub(crate) workspace_scroll: u32,
     pub(crate) workspace_results: std::collections::BTreeMap<String,Value>,
+    pub(crate) workspace_trails: std::collections::BTreeMap<String,Vec<String>>,
+    pub(crate) workspace_pages: std::collections::BTreeMap<String,usize>,
+    pub(crate) workspace_live: std::collections::BTreeSet<String>,
 }
 
 pub fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
@@ -94,6 +97,9 @@ impl Session {
             workspace_section:0,
             workspace_scroll:0,
             workspace_results:Default::default(),
+            workspace_trails:Default::default(),
+            workspace_pages:Default::default(),
+            workspace_live:Default::default(),
         };
         s.home()?;
         Ok(s)
@@ -143,6 +149,9 @@ impl Session {
         self.workspace_section=0;
         self.workspace_scroll=0;
         self.workspace_results.clear();
+        self.workspace_trails.clear();
+        self.workspace_pages.clear();
+        self.workspace_live.clear();
     }
     /// A human-facing entrypoint is optional. Honor a declared local home;
     /// otherwise offer available representations without ranking their kinds.
@@ -508,7 +517,9 @@ impl Session {
                 *group.get_mut(index).ok_or("E_RANGE")? = json!(point);
                 self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
             }
-            "workspaceDescribe" | "workspaceSection" | "workspaceScroll" | "workspacePan" | "workspaceSelect" | "workspaceAdjust" | "workspaceRun" | "workspaceOrbit" | "workspaceSeek" | "workspaceActivate" | "workspaceCommandPrompt" | "workspaceCommand" | "workspaceUndo" | "workspaceRedo" => {
+            "workspaceDescribe" | "workspaceSection" | "workspaceScroll" | "workspacePan" | "workspaceSelect" | "workspaceAdjust" | "workspaceRun" | "workspaceOrbit" | "workspaceSeek" | "workspaceActivate" | "workspaceCommandPrompt" | "workspaceCommand" | "workspaceUndo" | "workspaceRedo" | "workspaceFollow" | "workspaceRelationBack" | "workspacePage" |
+            "workspaceEditorPrompt" | "workspaceEditorApply" | "workspaceEditorPreview" | "workspaceRevisionPreview" |
+            "workspaceRevisionApply" | "workspaceRevisionCancel" | "workspaceTextSelect" => {
                 crate::scene::workspace::request(self,q,cancel)
             }
             "contextModify" | "contextPreview" if self.context["workspace"]==true => {

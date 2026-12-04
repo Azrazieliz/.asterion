@@ -78,6 +78,9 @@ fn is_prose(kind:&Value)->bool{
     matches!(kind.as_str(),Some("heading"|"lead"|"paragraph"|"body"|"bullet"|"quote"|"caption"))
 }
 fn prose_fields(o:&Value)->Vec<(String,String)>{
+    if o["type"]=="core:representation"&&o["value"]["kind"]=="workspace"&&crate::scene::workspace::validate(&o["value"]).is_ok(){
+        return crate::scene::workspace::prose_fields(&o["value"]);
+    }
     let mut fields=Vec::new();
     if o["type"]!="core:representation"||!matches!(o["value"]["kind"].as_str(),Some("publication"|"page")){return fields;}
     for key in ["title","kicker","subtitle"]{
@@ -128,7 +131,7 @@ fn binding_info(s:&Session,b:&Value)->Result<Value>{
 }
 // Editors are native declarations, not executable host scripts. Only exact local,
  // editable scalar bindings may be changed. All submitted values pass one CAS.
-fn editor(s:&Session,b:&Value)->Result<Value>{
+pub(super) fn editor(s:&Session,b:&Value)->Result<Value>{
     if b["kind"]!="editor"{return Err("E_AUTHORITY: editor".into());}
     let (owner,id)=string(b,"source")?.split_once('/').ok_or("E_SCOPE")?;
     if s.manifest["id"]!=owner||!ident(id){return Err("E_SCOPE: local editor".into());}
@@ -172,7 +175,7 @@ fn editor(s:&Session,b:&Value)->Result<Value>{
     }
     Ok(json!({"title":string(v,"title")?,"revision":s.revision,"fields":result,"postconditions":v.get("postconditions").cloned().unwrap_or(json!([]))}))
 }
-fn validate_field(f:&Value,v:&Value)->Result<()> {
+pub(super) fn validate_field(f:&Value,v:&Value)->Result<()> {
     let ok=match f["kind"].as_str(){
         Some("integer")=>v.as_i64().is_some_and(|n|n>=f["min"].as_i64().unwrap_or(1)&&n<=f["max"].as_i64().unwrap_or(0)),
         Some("choice")=>v.is_string()&&f["choices"].as_array().is_some_and(|a|a.contains(v)),
@@ -182,6 +185,16 @@ fn validate_field(f:&Value,v:&Value)->Result<()> {
     };
     if !ok{return Err("E_RANGE: editor field value".into());}
     Ok(())
+}
+pub(super) fn editor_changes(descriptor:&Value,values:&Value)->Result<Vec<Value>>{
+    let inputs=values.as_object().filter(|a|!a.is_empty()&&a.len()<=24).ok_or("E_TYPE: editor values")?;
+    let mut changes=vec![];
+    for (name,value) in inputs{
+        let f=descriptor["fields"].as_array().ok_or("E_INTERNAL")?.iter().find(|f|f["name"]==*name).ok_or("E_SCOPE: undeclared field")?;
+        validate_field(f,value)?;
+        if *value!=f["value"]{changes.push(json!({"target":f["target"],"path":f["path"],"before":f["value"],"value":value}));}
+    }
+    Ok(changes)
 }
 fn editor_request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     s.require_root_write()?;
@@ -201,13 +214,7 @@ fn editor_request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         let next=n.checked_add(direction.checked_mul(step).ok_or("E_LIMIT")?).ok_or("E_LIMIT")?.clamp(f["min"].as_i64().ok_or("E_TYPE")?,f["max"].as_i64().ok_or("E_TYPE")?);
         values=json!({(name):next});
     }
-    let inputs=values.as_object().filter(|a|!a.is_empty()&&a.len()<=24).ok_or("E_TYPE: editor values")?;
-    let mut changes=vec![];
-    for (name,value) in inputs{
-        let f=descriptor["fields"].as_array().ok_or("E_INTERNAL")?.iter().find(|f|f["name"]==*name).ok_or("E_SCOPE: undeclared field")?;
-        validate_field(f,value)?;
-        if *value!=f["value"]{changes.push(json!({"target":f["target"],"path":f["path"],"before":f["value"],"value":value}));}
-    }
+    let changes=editor_changes(&descriptor,&values)?;
     if changes.is_empty(){return Ok(json!({"committed":false,"revision":s.revision,"unchanged":true}));}
     let selected=s.selected.clone();let page=s.publication_page;
     let mut plan=json!({"method":if q["method"]=="editorPreview"{"semanticPreview"}else{"semanticModify"},
@@ -220,7 +227,7 @@ fn editor_request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
 
  // A declared revision is a description of a computational change, not a
  // component or host command. The semantic compiler and CAS remain authoritative.
-fn revision_action(s:&Session,b:&Value)->Result<(Value,Value)>{
+pub(super) fn revision_action(s:&Session,b:&Value)->Result<(Value,Value)>{
     if b["kind"]!="revision"{return Err("E_TYPE: revision block".into());}
     let (owner,id)=string(b,"source")?.split_once('/').ok_or("E_SCOPE")?;
     if s.manifest["id"]!=owner||!ident(id){return Err("E_SCOPE: local revision action".into());}
@@ -304,7 +311,7 @@ fn find_revision(s:&mut Session,label:&str,c:&AtomicBool)->Result<Value>{
     revision_request(s,&json!({"method":"revisionPreview","block":i,"expected":s.revision}),c)
 }
 
-fn replace_prose(s:&mut Session,q:&Value,c:&AtomicBool,rest:&str)->Result<Value>{
+pub(super) fn replace_prose(s:&mut Session,q:&Value,c:&AtomicBool,rest:&str)->Result<Value>{
     // Quoted literal operands make the boundary unambiguous, even if the
     // requested words themselves contain "with".
     let mut parser=serde_json::Deserializer::from_str(rest).into_iter::<String>();
@@ -333,7 +340,7 @@ fn replace_prose(s:&mut Session,q:&Value,c:&AtomicBool,rest:&str)->Result<Value>
     let selected=s.selected.clone();let page=s.publication_page;
     let receipt=crate::semantic::modify(s,&plan,c)?;
     if receipt["committed"]==true&&!selected.is_empty(){s.select(&selected)?;s.publication_page=page;}
-    Ok(json!({"modification":receipt,"occurrences":occurrences,"protectedMatches":protected,"scope":"editable publication prose"}))
+    Ok(json!({"modification":receipt,"occurrences":occurrences,"protectedMatches":protected,"scope":"editable authored prose"}))
 }
 fn reader_history(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     s.require_root_write()?;
@@ -546,7 +553,7 @@ fn image_info<'a>(env:&'a Environment,b:&Value)->Result<(&'a crate::Package,&'a 
     }
     Ok((p,rev,resource.to_owned(),size,width,height))
 }
-fn image(s:&Session,env:&Environment,f:&mut Frame,b:&Value,r:[f32;4])->Result<()> {
+pub(super) fn image(s:&Session,env:&Environment,f:&mut Frame,b:&Value,r:[f32;4])->Result<()> {
     let (p,rev,resource,size,width,height)=image_info(env,b)?;
     let mut bytes=vec![];p.range(rev,&resource,0,size,&mut bytes)?;
     let pix=Pixmap::decode_png(&bytes)?;

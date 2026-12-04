@@ -78,7 +78,7 @@ fn validate_node(n:&Value,ids:&mut BTreeSet<String>,count:&mut usize,depth:usize
             else if n.get("source").is_some(){binding(n)?;}
             else if !n["from"].as_str().is_some_and(ident){return Err("E_TYPE: workspace result source".into());}
         }
-        "relations"=>{label(n,"title")?;addr(n,"source")?;}
+        "relations"|"editor"|"revision"|"image"=>{label(n,"title")?;addr(n,"source")?;}
         "timeline"=>{
             label(n,"title")?;let end=n["duration"].as_u64().filter(|v|(1..=1_000_000).contains(v)).ok_or("E_LIMIT: timeline")?;
             for stage in n["stages"].as_array().filter(|a|(1..=12).contains(&a.len())).ok_or("E_LIMIT: timeline stages")?{
@@ -153,13 +153,22 @@ fn validate_value(n:&Value,old:&Value,next:&Value)->Result<()>{
     Ok(())
 }
 fn restore(s:&mut Session,id:&str,section:usize,scroll:u32,tick:u32)->Result<()>{
-    s.select(id)?;s.workspace_section=section;s.workspace_scroll=scroll;s.tick=tick;Ok(())
+    if s.manifest["objects"].get(id).is_none(){s.home()?;return Ok(());}
+    s.select(id)?;
+    if let Some(v)=current(s)?{s.workspace_section=section.min(sections(&v)?.len()-1);s.workspace_scroll=scroll;s.tick=tick;}
+    Ok(())
 }
 fn modify(s:&mut Session,mut plan:Value,c:&AtomicBool)->Result<Value>{
     let (id,section,scroll,tick,active,playing)=(s.selected.clone(),s.workspace_section,s.workspace_scroll,s.tick,s.active,s.playing);
+    let live=s.workspace_live.clone();let trails=s.workspace_trails.clone();let pages=s.workspace_pages.clone();
+    let source_changed=plan.get("source").is_some();
     plan["expected"]=json!(s.revision);
     let r=crate::semantic::modify(s,&plan,c)?;
-    if r["committed"]==true{restore(s,&id,section,scroll,tick)?;s.active=active;s.playing=playing;}
+    if r["committed"]==true{
+        restore(s,&id,section,scroll,tick)?;
+        if !source_changed{s.active=active;s.playing=playing;s.workspace_live=live;}
+        s.workspace_trails=trails;s.workspace_pages=pages;
+    }
     Ok(r)
 }
 fn set_value(s:&mut Session,n:&Value,next:Value,q:&Value,c:&AtomicBool)->Result<Value>{
@@ -205,11 +214,115 @@ fn run(s:&mut Session,n:&Value,c:&AtomicBool)->Result<Value>{
     s.workspace_results.insert(string(n,"id")?.to_owned(),result.clone());
     Ok(json!({"result":result,"revision":revision,"execution":receipt}))
 }
+
+fn relation_cursor(s:&Session,n:&Value)->Result<(Vec<String>,Value)>{
+    let root=addr(n,"source")?;let env=s.env()?;
+    let trail=s.workspace_trails.get(string(n,"id")?).cloned().unwrap_or_else(||vec![root.to_owned()]);
+    if trail.first().map(String::as_str)!=Some(root)||trail.len()>16{return Err("E_SCOPE: relation trail".into());}
+    let mut o=env.resolve(env.root_id(),root)?;
+    for (i,next) in trail.iter().enumerate().skip(1){
+        if !o["refs"].as_array().ok_or("E_TYPE: relations")?.iter().any(|r|r["target"]==*next){return Err("E_SCOPE: changed relationship".into());}
+        let caller=trail[i-1].split_once('/').ok_or("E_SCOPE")?.0;
+        o=env.resolve(caller,next)?;
+    }
+    Ok((trail,o))
+}
+fn relation_title(o:&Value)->&str{
+    o["value"]["title"].as_str().or(o["title"].as_str()).or(o["value"]["name"].as_str()).unwrap_or("Related knowledge")
+}
+fn follow(s:&mut Session,n:&Value,q:&Value)->Result<Value>{
+    if n["type"]!="relations"{return Err("E_SCOPE: relationship explorer".into());}
+    let (mut trail,o)=relation_cursor(s,n)?;
+    if q["method"]=="workspaceRelationBack"{
+        if trail.len()<=1{return Err("E_RANGE: beginning of relation trail".into());}
+        trail.pop();
+    }else{
+        let index=q["index"].as_u64().ok_or("E_TYPE: relationship index")? as usize;
+        let edge=o["refs"].as_array().and_then(|a|a.get(index)).ok_or("E_SCOPE: relationship index")?;
+        let target=string(edge,"target")?;
+        let last=trail.last().ok_or("E_SCOPE")?;
+        let env=s.env()?;env.resolve(last.split_once('/').ok_or("E_SCOPE")?.0,target)?;
+        if let Some(i)=trail.iter().position(|v|v==target){trail.truncate(i+1);}
+        else{if trail.len()>=16{return Err("E_LIMIT: relation depth".into());}trail.push(target.to_owned());}
+    }
+    let id=string(n,"id")?.to_owned();
+    s.workspace_trails.insert(id.clone(),trail.clone());s.workspace_pages.insert(id,0);
+    Ok(json!({"depth":trail.len(),"address":trail.last()}))
+}
+fn path_to_node(n:&Value,path:&str,id:&str)->Option<String>{
+    if n["id"]==id{return Some(path.to_owned());}
+    if matches!(n["type"].as_str(),Some("row"|"column")){
+        for(i,child)in n["children"].as_array()?.iter().enumerate(){
+            if let Some(p)=path_to_node(child,&format!("{path}/children/{i}"),id){return Some(p);}
+        }
+    }
+    None
+}
+pub(super) fn prose_fields(v:&Value)->Vec<(String,String)>{
+    fn gather(n:&Value,p:&str,out:&mut Vec<(String,String)>){
+        if n["type"]=="text"&&n["text"].is_string(){out.push((format!("{p}/text"),"workspace text".into()));}
+        if matches!(n["type"].as_str(),Some("row"|"column")){
+            if let Some(children)=n["children"].as_array(){
+                for(i,child)in children.iter().enumerate(){gather(child,&format!("{p}/children/{i}"),out);}
+            }
+        }
+    }
+    let mut result=vec![];
+    if let Some(sections)=v["sections"].as_array(){
+        for(i,section)in sections.iter().enumerate(){gather(&section["layout"],&format!("/value/sections/{i}/layout"),&mut result);}
+    }
+    result
+}
+fn text_context(s:&Session,v:&Value,n:&Value)->Result<Value>{
+    s.require_root_write()?;
+    let o=s.package.object(&s.revision,&s.selected)?;
+    if !writable(s)||o["authority"]!="editable"||n["type"]!="text"||n["editable"]!=true{return Err("E_AUTHORITY: workspace text".into());}
+    let path=path_to_node(&active(s,v)?["layout"],&format!("/value/sections/{}/layout",s.workspace_section),string(n,"id")?).ok_or("E_SCOPE: workspace text node")?;
+    Ok(json!({"workspace":true,"textNode":true,"node":n["id"],"target":s.selected,"path":format!("{path}/text"),
+        "value":n["text"],"label":n["title"],"revision":s.revision,"prose":true}))
+}
+fn editor_request(s:&mut Session,n:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
+    s.require_root_write()?;
+    if !writable(s)||n["type"]!="editor"{return Err("E_AUTHORITY: workspace editor".into());}
+    let mut descriptor=presentation::editor(s,&json!({"kind":"editor","source":n["source"]}))?;
+    descriptor["node"]=n["id"].clone();
+    if q["method"]=="workspaceEditorPrompt"{return Ok(json!({"editorPrompt":descriptor}));}
+    let changes=presentation::editor_changes(&descriptor,&q["values"])?;
+    if changes.is_empty(){return Ok(json!({"committed":false,"revision":s.revision,"unchanged":true}));}
+    let mut plan=json!({"method":if q["method"]=="workspaceEditorPreview"{"semanticPreview"}else{"semanticModify"},
+        "changes":changes,"postconditions":descriptor["postconditions"]});
+    if let Some(p)=q.get("preview"){plan["preview"]=p.clone();}
+    modify(s,plan,c)
+}
+fn revision_request(s:&mut Session,n:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
+    s.require_root_write()?;
+    if !writable(s)||n["type"]!="revision"{return Err("E_AUTHORITY: workspace revision".into());}
+    let (d,mut plan)=presentation::revision_action(s,&json!({"kind":"revision","source":n["source"]}))?;
+    let reviewed=s.context["kind"]=="workspaceRevision"&&s.context["node"]==n["id"]&&s.context["revision"]==s.revision&&s.context["selected"]==s.selected;
+    if q["method"]=="workspaceRevisionCancel"{
+        if !reviewed{return Err("E_SCOPE: no current workspace revision".into());}
+        s.context=Value::Null;return Ok(json!({"cancelled":true}));
+    }
+    let apply=q["method"]=="workspaceRevisionApply";
+    if apply{
+        if !reviewed||s.context["preview"]!=q["preview"]||!q["preview"].is_string(){return Err("E_CONFLICT: current reviewed preview required".into());}
+        plan["preview"]=q["preview"].clone();
+    }
+    plan["method"]=json!(if apply{"semanticModify"}else{"semanticPreview"});
+    let result=modify(s,plan,c)?;
+    if !apply{
+        s.context=json!({"kind":"workspaceRevision","node":n["id"],"selected":s.selected,"revision":s.revision,"preview":result["preview"],
+            "changes":result["changes"].as_array().map_or(0,Vec::len),"affected":result["impact"]["recompute"].as_array().map_or(0,Vec::len),
+            "checks":result["evaluations"].as_array().map_or(0,Vec::len)});
+    }
+    Ok(json!({"revisionAction":d,"modification":result}))
+}
+
 pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     check(c)?;
     let v=current(s)?.ok_or("E_SCOPE: no workspace")?;
     let method=string(q,"method")?;
-    if method=="workspaceDescribe"{return Ok(json!({"workspace":v,"section":s.workspace_section,"scroll":s.workspace_scroll,"results":s.workspace_results,"revision":s.revision}));}
+    if method=="workspaceDescribe"{return Ok(json!({"workspace":v,"section":s.workspace_section,"scroll":s.workspace_scroll,"results":s.workspace_results,"relationTrails":s.workspace_trails,"pages":s.workspace_pages,"revision":s.revision}));}
     if !s.reading||q["expected"]!=s.revision{return Err("E_CONFLICT: stale workspace".into());}
     match method{
         "workspaceSection"=>{
@@ -239,7 +352,24 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
             if n["type"]!="viewport"||n["live"]!=true{return Err("E_SCOPE: live viewport".into());}
             // Check execution once before activating. Live rendering never gains a Wasm grant.
             s.env()?.run_with(addr(n,"source")?,&inputs(s,n)?,0,false,c)?;
-            s.active=true;Ok(json!({"active":true}))
+            s.workspace_live.insert(string(n,"id")?.to_owned());s.active=true;Ok(json!({"active":true}))
+        }
+        "workspaceFollow"|"workspaceRelationBack"=>{let n=node(s,&v,string(q,"node")?)?;follow(s,n,q)}
+        "workspacePage"=>{
+            let n=node(s,&v,string(q,"node")?)?;
+            if n["type"]!="relations"&&!(n["type"]=="viewport"&&n["projection"]=="records"){return Err("E_SCOPE: pageable component".into());}
+            let offset=q["offset"].as_u64().filter(|n|*n<=1_000_000).ok_or("E_LIMIT: component page")? as usize;
+            s.workspace_pages.insert(string(n,"id")?.to_owned(),offset);Ok(json!({"offset":offset}))
+        }
+        "workspaceEditorPrompt"|"workspaceEditorApply"|"workspaceEditorPreview"=>{
+            let n=node(s,&v,string(q,"node")?)?;editor_request(s,n,q,c)
+        }
+        "workspaceRevisionPreview"|"workspaceRevisionApply"|"workspaceRevisionCancel"=>{
+            let n=node(s,&v,string(q,"node")?)?;revision_request(s,n,q,c)
+        }
+        "workspaceTextSelect"=>{
+            let n=node(s,&v,string(q,"node")?)?;let info=text_context(s,&v,n)?;
+            s.context=info.clone();Ok(json!({"context":info}))
         }
         "workspaceSelect"=>{
             let n=node(s,&v,string(q,"node")?)?;
@@ -259,16 +389,46 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         "contextPreview"|"contextModify"=>{
             if s.context["revision"]!=s.revision{return Err("E_CONFLICT: selection".into());}
             let n=node(s,&v,string(&s.context,"node")?)?;
-            set_value(s,n,q.get("value").ok_or("E_TYPE: value")?.clone(),q,c)
+            if s.context["textNode"]==true{
+                let info=text_context(s,&v,n)?;
+                let value=q["value"].as_str().filter(|v|v.len()<=16384).ok_or("E_LIMIT: workspace text")?;
+                if info["value"]==value{return Ok(json!({"committed":false,"unchanged":true,"revision":s.revision}));}
+                let mut plan=json!({"method":if method=="contextPreview"{"semanticPreview"}else{"semanticModify"},
+                    "changes":[{"target":info["target"],"path":info["path"],"before":info["value"],"value":value}]});
+                if let Some(p)=q.get("preview"){plan["preview"]=p.clone();}
+                modify(s,plan,c)
+            }else{set_value(s,n,q.get("value").ok_or("E_TYPE: value")?.clone(),q,c)}
         }
         "workspaceRun"=>{let n=node(s,&v,string(q,"node")?)?;run(s,n,c)}
         "workspaceCommandPrompt"=>{
             s.require_root_write()?;
-            Ok(json!({"commandPrompt":{"revision":s.revision,"hint":"Set a labelled value to a new value, or increase/decrease it by a number. Labels resolve across this workspace."}}))
+            Ok(json!({"commandPrompt":{"revision":s.revision,"hint":"Set a labelled value, increase or decrease it, replace quoted prose throughout the document, or use apply NAME to review a declared revision."}}))
         }
         "workspaceCommand"|"contextCommand"=>{
             s.require_root_write()?;
             let request=string(q,"text")?.trim();
+            if request.len()>1024{return Err("E_LIMIT: modification request".into());}
+            if let Some(rest)=request.strip_prefix("replace "){
+                let (id,section,scroll,tick)=(s.selected.clone(),s.workspace_section,s.workspace_scroll,s.tick);
+                let r=presentation::replace_prose(s,q,c,rest)?;
+                if r["modification"]["committed"]==true{restore(s,&id,section,scroll,tick)?;}
+                return Ok(r);
+            }
+            if let Some(title)=request.strip_prefix("apply "){
+                let mut found=vec![];
+                for (i,section) in sections(&v)?.iter().enumerate(){
+                    let mut all=vec![];nodes(&section["layout"],&mut all);
+                    for n in all{
+                        if n["type"]!="revision"{continue;}
+                        if let Ok((d,_))=presentation::revision_action(s,&json!({"kind":"revision","source":n["source"]})){
+                            if d["title"].as_str().is_some_and(|t|t.eq_ignore_ascii_case(title.trim())){found.push((i,n));}
+                        }
+                    }
+                }
+                if found.len()!=1{return Err("E_AMBIGUOUS: revision label".into());}
+                let (section,n)=found[0];s.workspace_section=section;s.workspace_scroll=0;
+                return revision_request(s,n,&json!({"method":"workspaceRevisionPreview","expected":s.revision}),c);
+            }
             let (verb,rest)=request.split_once(' ').ok_or("E_SEMANTIC: use set, increase or decrease")?;
             let (label,value)=rest.rsplit_once(match verb{"set"=>" to ","increase"|"decrease"=>" by ",_=>return Err("E_SEMANTIC: unsupported request".into())}).ok_or("E_SEMANTIC: label and value required")?;
             let mut matching=vec![];
@@ -306,7 +466,7 @@ fn preferred(n:&Value,w:f32)->f32{
         }else{children.iter().map(|n|preferred(n,w)).sum::<f32>()+GAP*(children.len()-1)as f32}
     }else{
         n["minHeight"].as_u64().unwrap_or(match n["type"].as_str(){
-            Some("viewport")=>if w<500.{280}else{400},Some("binding")=>88,Some("tool")=>92,Some("timeline")=>116,Some("relations")=>220,_=>112})as f32
+            Some("viewport")=>if w<500.{280}else{400},Some("binding")=>88,Some("tool"|"editor")=>92,Some("timeline")=>116,Some("relations")=>320,Some("revision")=>220,Some("image")=>260,_=>112})as f32
     }
 }
 fn fitted(f:&mut Frame,r:[f32;4],title:&str,nominal:f32,min:f32,color:Rgb,center:bool){
@@ -351,7 +511,7 @@ fn words(f:&mut Frame,x:f32,y:f32,w:f32,h:f32,t:&str,color:Rgb){
 }
 fn projection(s:&Session,f:&mut Frame,n:&Value,r:[f32;4],c:&AtomicBool)->Result<()>{
     let data=if n["live"]==true{
-        if !s.active{
+        if !s.workspace_live.contains(string(n,"id")?){
             button(f,[r[0]+8.,r[1]+8.,(r[2]-16.).min(220.),36.],"Activate live view",action(s,n,"workspaceActivate"),false);
             return Ok(());
         }
@@ -386,19 +546,55 @@ fn projection(s:&Session,f:&mut Frame,n:&Value,r:[f32;4],c:&AtomicBool)->Result<
             let cols=n["columns"].as_array().filter(|a|(1..=6).contains(&a.len())).ok_or("E_TYPE: columns")?;
             let cw=w/cols.len()as f32;
             for(j,k)in cols.iter().enumerate(){f.text(x+j as f32*cw+5.,y+17.,12.,k.as_str().ok_or("E_TYPE")?,ACCENT,cw-10.);}
-            let limit=((h-48.)/25.).max(0.)as usize;
-            for(i,row)in rows.iter().take(limit).enumerate(){
+            let limit=((h-72.)/25.).max(1.)as usize;
+            let offset=s.workspace_pages.get(string(n,"id")?).copied().unwrap_or(0).min(rows.len().saturating_sub(1));
+            for(i,row)in rows.iter().skip(offset).take(limit).enumerate(){
                 let yy=y+27.+i as f32*25.;let mut summary=vec![];
                 for(j,k)in cols.iter().enumerate(){let k=k.as_str().ok_or("E_TYPE")?;let val=text(&row[k])?;
                     f.text(x+j as f32*cw+5.,yy+17.,13.,&val,TEXT,cw-10.);summary.push(format!("{k}: {val}"));}
                 f.rect([x,yy+24.,w,1.],EDGE);f.semantic([x,yy,w,25.],"text",&summary.join(", "),None);
             }
-            if limit<rows.len(){f.text(x+5.,y+h-7.,11.,&format!("{} of {} records visible",limit,rows.len()),QUIET,w-10.);}
+            let end=(offset+limit).min(rows.len());
+            page_controls(s,f,n,[x,y+h-30.,w,28.],offset,end,rows.len(),limit,"records");
         }
         _=>return Err("E_CAPABILITY: projection".into()),
     }
     Ok(())
 }
+
+fn page_controls(s:&Session,f:&mut Frame,n:&Value,r:[f32;4],start:usize,end:usize,total:usize,limit:usize,kind:&str){
+    let [x,y,w,h]=r;
+    let summary=format!("{}–{} of {total} {kind}",if total==0{0}else{start+1},end);
+    fitted(f,[x+36.,y,(w-72.).max(1.),h],&summary,12.,10.,QUIET,true);
+    f.semantic([x+36.,y,(w-72.).max(1.),h],"text",&summary,None);
+    if start>0{let mut a=action(s,n,"workspacePage");a["offset"]=json!(start.saturating_sub(limit));button(f,[x,y,32.,h],"<",a,false);}
+    if end<total{let mut a=action(s,n,"workspacePage");a["offset"]=json!(end);button(f,[x+w-32.,y,32.,h],">",a,false);}
+}
+fn relation_view(s:&Session,f:&mut Frame,n:&Value,w:f32,h:f32)->Result<()>{
+    let (trail,o)=relation_cursor(s,n)?;
+    let env=s.env()?;let owner=trail.last().ok_or("E_SCOPE")?.split_once('/').ok_or("E_SCOPE")?.0;
+    let title=relation_title(&o);let back=trail.len()>1;
+    let tw=if back{w-94.}else{w-24.};
+    f.rect([12.,44.,w-24.,42.],[35,54,60]);
+    fitted(f,[22.,47.,(tw-20.).max(10.),35.],title,16.,11.,ACCENT,false);
+    f.semantic([12.,44.,tw,42.],"heading",title,None);
+    if back{button(f,[w-76.,49.,58.,32.],"Back",action(s,n,"workspaceRelationBack"),false);}
+    let refs=o["refs"].as_array().ok_or("E_TYPE: relations")?;
+    let limit=((h-130.)/54.).floor().max(1.)as usize;
+    let offset=s.workspace_pages.get(string(n,"id")?).copied().unwrap_or(0).min(refs.len().saturating_sub(1));
+    for(i,edge)in refs.iter().skip(offset).take(limit).enumerate(){
+        let yy=100.+i as f32*54.;let target=env.resolve(owner,string(edge,"target")?)?;
+        let relation=edge["label"].as_str().unwrap_or("Related to");
+        f.rect([19.,yy-10.,1.5,50.],ACCENT);f.rect([19.,yy+20.,15.,1.5],ACCENT);
+        fitted(f,[36.,yy-3.,w-52.,16.],relation,11.,10.,QUIET,false);
+        let mut a=action(s,n,"workspaceFollow");a["index"]=json!(offset+i);
+        button(f,[36.,yy+15.,w-48.,32.],relation_title(&target),a,false);
+    }
+    if refs.is_empty(){words(f,20.,105.,w-40.,(h-135.).max(20.),"No further relationships.",QUIET);}
+    page_controls(s,f,n,[12.,h-34.,w-24.,28.],offset,(offset+limit).min(refs.len()),refs.len(),limit,"relationships");
+    Ok(())
+}
+
 fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
     let(w,h)=(f.pixels.width()as f32,f.pixels.height()as f32);
     f.pixels.fill(Color::from_rgba8(PANEL[0],PANEL[1],PANEL[2],255));
@@ -408,7 +604,12 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
     f.semantic([12.,6.,w-24.,26.],"heading",title,None);
     f.rect([12.,34.,w-24.,1.],EDGE);
     match string(n,"type")?{
-        "text"=>{let t=string(n,"text")?;words(f,12.,43.,w-24.,h-46.,t,QUIET);f.semantic([12.,40.,w-24.,h-42.],"text",t,None);}
+        "text"=>{
+            let t=string(n,"text")?;let edit=writable(s)&&n["editable"]==true&&s.package.object(&s.revision,&s.selected)?.get("authority")==Some(&json!("editable"));
+            words(f,12.,43.,w-24.,h-if edit{88.}else{46.},t,QUIET);
+            f.semantic([12.,40.,w-24.,(h-if edit{82.}else{42.}).max(1.)],"text",t,None);
+            if edit{button(f,[12.,h-42.,(w-24.).min(146.),32.],"Edit text",action(s,n,"workspaceTextSelect"),false);}
+        }
         "binding"=>{
             let val=read(&s.env()?,n)?.1;let t=text(&val)?;
             let edit=edit_info(s,n).is_ok();
@@ -427,16 +628,30 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
             else{button(f,[12.,42.,w-24.,36.],n["label"].as_str().unwrap_or("Run operation"),action(s,n,"workspaceRun"),true);}
         }
         "viewport"=>projection(s,f,n,[12.,41.,w-24.,(h-51.).max(1.)],c)?,
-        "relations"=>{
-            let env=s.env()?;let o=env.resolve(env.root_id(),addr(n,"source")?)?;
-            for(i,edge)in o["refs"].as_array().ok_or("E_TYPE: relations")?.iter().take(((h-48.)/48.).max(0.)as usize).enumerate(){
-                let yy=43.+i as f32*48.;
-                let target=env.resolve(env.root_id(),string(edge,"target")?)?;
-                let title=target["value"]["title"].as_str().or(target["title"].as_str()).unwrap_or("Related knowledge");
-                let relation=edge["label"].as_str().unwrap_or("Related to");
-                f.rect([15.,yy,2.,35.],ACCENT);f.text(25.,yy+12.,11.,relation,QUIET,w-37.);
-                f.text(25.,yy+30.,14.,title,TEXT,w-37.);
-                f.semantic([15.,yy,w-30.,39.],"text",&format!("{relation}: {title}"),None);
+        "relations"=>relation_view(s,f,n,w,h)?,
+        "image"=>{
+            let env=s.env()?;let r=[12.,41.,w-24.,(h-51.).max(1.)];
+            presentation::image(s,&env,f,n,r)?;f.semantic(r,"image",n["alt"].as_str().unwrap_or(title),None);
+        }
+        "editor"=>{
+            if writable(s){
+                let d=presentation::editor(s,&json!({"kind":"editor","source":n["source"]}))?;
+                button(f,[12.,42.,w-24.,36.],string(&d,"title")?,action(s,n,"workspaceEditorPrompt"),true);
+            }else{words(f,12.,43.,w-24.,h-46.,"Edit a copy to change these settings.",QUIET);}
+        }
+        "revision"=>{
+            let (d,_)=presentation::revision_action(s,&json!({"kind":"revision","source":n["source"]}))?;
+            words(f,12.,43.,w-24.,(h-120.).max(20.),string(&d,"description")?,QUIET);
+            if writable(s){
+                if s.context["kind"]=="workspaceRevision"&&s.context["node"]==n["id"]&&s.context["revision"]==s.revision{
+                    let review=format!("{} changes · {} checks passed",s.context["changes"],s.context["checks"]);
+                    fitted(f,[12.,h-84.,w-24.,30.],&review,14.,10.,ACCENT,false);
+                    f.semantic([12.,h-84.,w-24.,30.],"text",&review,None);
+                    let mut a=action(s,n,"workspaceRevisionApply");a["preview"]=s.context["preview"].clone();
+                    let half=(w-30.)/2.;
+                    button(f,[12.,h-42.,half,32.],"Apply reviewed revision",a,true);
+                    button(f,[18.+half,h-42.,half,32.],"Cancel revision",action(s,n,"workspaceRevisionCancel"),false);
+                }else{button(f,[12.,h-42.,w-24.,32.],string(&d,"title")?,action(s,n,"workspaceRevisionPreview"),true);}
             }
         }
         "timeline"=>{

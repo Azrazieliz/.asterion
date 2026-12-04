@@ -53,7 +53,7 @@ fn rebind_workspace(n:&mut Value,old:&str,new:&str)->Result<()>{
     let ty=string(n,"type")?.to_owned();
     match ty.as_str(){
         "row"|"column"=>{for c in n["children"].as_array_mut().ok_or("E_TYPE: workspace children")?{rebind_workspace(c,old,new)?;}}
-        "binding"|"viewport"|"relations"|"tool"=>{
+        "binding"|"viewport"|"relations"|"tool"|"image"|"editor"|"revision"=>{
             field(n,"source",old,new)?;
             if let Some(b)=n.get_mut("bindings"){
                 for input in b.as_object_mut().ok_or("E_TYPE: bindings")?.values_mut(){field(input,"source",old,new)?;}
@@ -92,7 +92,7 @@ fn transform(o:&mut Value,old:&str,new:&str)->Result<()>{
             }
         }
         "core:tool"=>{
-            if v["capability"]!="compute.core"{return Err("E_CAPABILITY: template tool backend".into());}
+            if !matches!(v["capability"].as_str(),Some("compute.core"|"compute.hybrid")){return Err("E_CAPABILITY: template tool backend".into());}
             field(v,"entry",old,new)?;
         }
         "core:virtual"=>field(v,"entry",old,new)?,

@@ -114,12 +114,18 @@ fn run(s:&mut Session,entry:&str,inputs:&Value,seed:u32,c:&AtomicBool)->Result<V
 fn tool(s:&Session,id:&str)->Result<Value>{
     let o=s.package.object(&s.revision,id)?;
     let v=&o["value"];
-    if o["type"]!="core:tool" || v["version"]!=1 || !matches!(v["capability"].as_str(),Some("compute.core"|"compute.wasm")){
+    if o["type"]!="core:tool" || v["version"]!=1 || !matches!(v["capability"].as_str(),Some("compute.core"|"compute.wasm"|"compute.hybrid")){
         return Err("E_CAPABILITY: incompatible tool declaration".into());
     }
     if v["capability"]=="compute.wasm"&&!s.wasm{return Err("E_PERMISSION: tool requires explicit compute.wasm grant".into());}
     let entry=string(v,"entry")?;
     let target=local_id(string(&s.manifest,"id")?,entry).ok_or("E_SCOPE: local tool entry")?;
+    if v["capability"]=="compute.hybrid"{
+        let op=s.package.object(&s.revision,target)?;
+        if op["type"]!="core:pipeline"||op["value"]["version"]!=1{return Err("E_CAPABILITY: typed hybrid pipeline required".into());}
+        return Ok(json!({"id":id,"version":1,"title":string(v,"title")?,"entry":entry,"inputs":op["value"]["inputs"],
+            "output":"typed pipeline result","capability":v["capability"],"revision":s.revision}));
+    }
     if !s.manifest["entrypoints"].as_array().ok_or("E_SCHEMA")?.iter().any(|x|x.as_str()==Some(target)){
         return Err("E_SCOPE: tool must bind an exported entry".into());
     }
@@ -145,7 +151,11 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         }
         "invokeTool"=>{
             let d=tool(s,string(q,"id")?)?;
-            let result=if d["capability"]=="compute.wasm"{
+            let result=if d["capability"]=="compute.hybrid"{
+                let receipt=crate::model_graph::request(s,&json!({"method":"hybridRun","address":d["entry"],"inputs":q["inputs"]}),c)?;
+                let result=receipt["result"].get("core").cloned().unwrap_or_else(||receipt["result"].clone());
+                json!({"result":result,"execution":receipt,"cacheHit":false,"revision":s.revision})
+            }else if d["capability"]=="compute.wasm"{
                 // No core-cache reuse or implicit grant for component execution.
                 let receipt=s.env()?.run_with(string(&d,"entry")?,&q["inputs"],seed(q)?,s.wasm,c)?;
                 json!({"result":receipt["result"],"execution":receipt,"cacheHit":false,"revision":s.revision})
