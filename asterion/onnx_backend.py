@@ -106,13 +106,23 @@ def compile_graph(rpc,address):
 
 def run_graph(rpc,address,conditioning,provider="CPUExecutionProvider"):
     """Provider is explicit; report the actual provider list."""
+    import numpy as np
     import onnxruntime as ort
     from .native_model import validate_conditioning
     if provider not in ort.get_available_providers():raise ValueError("requested ONNX provider unavailable")
     raw,graph=compile_graph(rpc,address);values=validate_conditioning(graph,conditioning)
     session=ort.InferenceSession(raw,providers=[provider])
     if not session.get_providers() or session.get_providers()[0]!=provider:raise ValueError("ONNX provider initialization failed")
+    session.disable_fallback()
     results=session.run(["o_"+k for k in graph["outputs"]],{"v_"+k:v for k,v in values.items()})
+    if len(results)!=len(graph["outputs"]):raise ValueError("ONNX output count mismatch")
+    outputs={}
+    for (k,p),v in zip(graph["outputs"].items(),results):
+        # A successful provider call is not a valid Asterion result by itself.
+        # In particular, ordinary ONNX division/overflow may return Inf or NaN.
+        if not isinstance(v,np.ndarray) or v.dtype!=np.dtype("float32") or list(v.shape)!=p["shape"]:
+            raise ValueError("ONNX output dtype or shape mismatch")
+        if not np.isfinite(v).all():raise ValueError("ONNX output contains nonfinite values")
+        outputs[k]={"interface":p["interface"],"shape":p["shape"],"dtype":p["dtype"],"values":v.reshape(-1).tolist()}
     return {"graphHash":graph["graphHash"],"revision":graph["revision"],"providers":session.get_providers(),
-        "outputs":{k:{"interface":p["interface"],"shape":p["shape"],"dtype":p["dtype"],"values":v.reshape(-1).tolist()}
-                   for (k,p),v in zip(graph["outputs"].items(),results)}}
+        "outputs":outputs}

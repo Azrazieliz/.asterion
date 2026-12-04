@@ -175,6 +175,30 @@ def check_onnx(runtime,root):
     check_large_binary_tensor(runtime,root)
     check_matrix_backend(runtime,root,"onnx")
     check_composite_math(runtime,root,"onnx")
+    check_onnx_invalid_results(runtime,root)
+
+def check_onnx_invalid_results(runtime,root):
+    """Exercise real provider overflow and zero division, not a mocked result."""
+    from asterion.onnx_backend import run_graph
+    path=root/"InvalidResults.astmodel"
+    subprocess.run([runtime,"new",str(path),"InvalidResults","model"],check=True,capture_output=True)
+    port={"interface":"numerical/scalar-v1","shape":[],"dtype":"f32le"}
+    objects=[object_(op,"model:graph",{"version":1,"backend":"tensor-graph/reference-cpu-v1",
+        "inputs":{"a":port,"b":port},"parameters":{},
+        "nodes":[{"id":"value","op":op,"inputs":["a","b"]}],
+        "outputs":{"result":dict(port,source="value")}}) for op in ("divide","multiply")]
+    with NativeModel(runtime,path,edit=True) as rpc:
+        pin=rpc.ask("author",expected=rpc.initial["revision"],objects=objects)["revision"]
+    with NativeModel(runtime,path) as rpc:
+        for op,a,b in (("divide",1,0),("divide",0,0),("multiply",3e38,2)):
+            conditioning={"a":dict(port,values=[a]),"b":dict(port,values=[b])}
+            try:run_graph(rpc,"InvalidResults/"+op,conditioning)
+            except ValueError as exc:assert "nonfinite" in str(exc),str(exc)
+            else:raise AssertionError("nonfinite provider output accepted")
+        valid=run_graph(rpc,"InvalidResults/divide",{"a":dict(port,values=[3]),"b":dict(port,values=[2])})
+        assert valid["outputs"]["result"]["values"]==[1.5]
+        assert rpc.ask("inspect")["revision"]==pin
+    print(json.dumps({"onnx_nonfinite_rejection":True,"actual_provider_cases":3,"valid_scalar_preserved":True}))
 
 def check_torch(runtime,root):
     import numpy as np
