@@ -4,6 +4,7 @@ pub mod component;
 pub mod component_binary;
 pub mod execution_budget;
 mod knowledge;
+mod external_model;
 mod compute;
 mod search;
 pub mod executor;
