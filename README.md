@@ -4,6 +4,24 @@ Asterion packages combine addressable knowledge, executable operators, assets an
 
 **[Native SDK and host contract](spec/NATIVE.md)** · [Capability ledger](evidence/CAPABILITIES.md) · [Wire format](spec/V2.md) · [Binary examples](samples/packages)
 
+## Corrective qualification
+
+The December 4 corrective work adds verified binary component spans, protected
+operational knowledge contracts, persisted typed applications, numerical model
+architectures and existing-model interoperability, and native static textured
+asset rendering. The [45-group requirement matrix](evidence/QUALIFICATION_MATRIX.json)
+maps every section of the binding directive. [Current evidence](evidence/CAPABILITIES.md)
+and [outstanding requirements](evidence/REMAINING_ACCEPTANCE.md) distinguish source
+preservation, computational operation, reconstruction, generalization,
+modification, composition and artistic quality. Complete specialist intelligence
+and owner artistic acceptance remain unestablished.
+
+- [Typed knowledge and exact replay](spec/KNOWLEDGE.md)
+- [Source-faithful knowledge packaging](spec/SOURCE_KNOWLEDGE.md)
+- [Verified binary component interface](spec/BINARY_COMPONENTS.md)
+- [Static geometry, textures and material fidelity](spec/SCENE_ASSETS.md)
+- [Numerical architectures](spec/MODEL_ARCHITECTURES.md) and [optional external models](spec/EXTERNAL_MODELS.md)
+
 ## Open a package
 
 The desktop and Android builds of the native workflow publish runtime artifacts. The standalone reader takes a file directly. Building the desktop reader from source uses Rust, Cargo, a C compiler and CMake. For CMake 4 set CMAKE_POLICY_VERSION_MINIMUM=3.5 when compiling bundled SDL.
@@ -49,7 +67,7 @@ python -m asterion rpc samples/packages/Projection.astmodel \
   '{"method":"model","params":{"address":"Projection/linear","adapter":"adapter","conditioning":{"interface":"feature-pair/v1","values":[2,1]}}}'
 ```
 
-Select **Construct surface** in the cranial study. The construction is a partial cranial organ with three connection strategies. The character's full production appearance and owner acceptance remain open.
+Select **Construct surface** in the historical cranial study to exercise its three connection strategies. This is a component regression, not established specialist artistic capability. The rejected Mutation Laboratory, identity preservation, higher-order fusion and full production appearance remain explicit open requirements in the corrective ledger.
 
 ## Conformance and integration
 
@@ -58,6 +76,7 @@ node reference/conformance.mjs
 node examples/kinetic-test.mjs
 python -m unittest discover -s tests -v
 cargo build --locked --manifest-path native/Cargo.toml
+cargo test --locked --manifest-path native/Cargo.toml --features desktop
 PYTHONPATH=. python tests/cross_language.py
 PYTHONPATH=. python tests/large_file.py
 ```
