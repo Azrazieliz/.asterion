@@ -225,3 +225,42 @@ fn same_host_authors_distinct_documents_and_composes_pinned_knowledge() {
     assert_eq!(request(reopened,json!({"method":"verify"}))["verified"],true);
     host::close(reopened);
 }
+
+#[test]
+fn ordinary_formatted_pages_and_direct_tables_need_no_operator() {
+    use asterion_store::{scene,session::Session};
+    use std::sync::atomic::AtomicBool;
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("visual.asterion");
+    let (h,rev)=create(&path,"Visual","intelligence");
+    request(h,json!({"method":"author","expected":rev,"home":"page","objects":[
+        {"id":"rows","type":"core:data","refs":[],"authority":"editable","value":[{"name":"first","value":12}]},
+        {"id":"table","type":"core:representation","refs":[],"authority":"editable","value":{"kind":"table","source":"Visual/rows","title":"Records"}},
+        {"id":"page","type":"core:representation","refs":[],"authority":"editable","value":{"kind":"page","title":"Study","blocks":[
+            {"kind":"heading","level":2,"text":"Observations"},
+            {"kind":"paragraph","text":"Recorded data follows."},
+            {"kind":"bullet","text":"First observation"},
+            {"kind":"divider"},
+            {"kind":"object","label":"Open records","target":"Visual/table"}
+        ]}}
+    ]}));
+    host::close(h);
+    let cancel=AtomicBool::new(false);
+    let mut session=Session::open(&path,&[],true,false).unwrap();
+    let page=scene::render(&session,800,600,&cancel).unwrap();
+    assert!(page.diagnostic.is_none(),"{:?}",page.diagnostic);
+    let link=page.hits.iter().find(|h|h.action["id"]=="table"&&h.rect[0]>200.).unwrap();
+    session.request(&link.action,&cancel).unwrap();
+    assert!(!session.active);
+    let table=scene::render(&session,800,600,&cancel).unwrap();
+    assert!(table.diagnostic.is_none(),"{:?}",table.diagnostic);
+    assert!(!table.hits.iter().any(|h|h.action["method"]=="activate"));
+    let expected=session.revision.clone();
+    session.request(&json!({"method":"author","expected":expected,"edits":[{"id":"rows","value":[{"name":"changed","value":37}]}]}),&cancel).unwrap();
+    session.request(&json!({"method":"select","id":"table"}),&cancel).unwrap();
+    let updated=scene::render(&session,800,600,&cancel).unwrap();
+    assert!(updated.diagnostic.is_none());
+    // Compare the table body, excluding the revision footer and navigation.
+    let crop=|f:&scene::Frame|{let p=f.pixels.data();(90..190).flat_map(|y|p[(y*800+220)*4..(y*800+780)*4].iter().copied()).collect::<Vec<_>>()};
+    assert_ne!(crop(&table),crop(&updated));
+}

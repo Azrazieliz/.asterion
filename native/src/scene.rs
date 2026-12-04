@@ -373,6 +373,20 @@ fn project(s: &Session, f: &mut Frame, o: &Value, r: [f32; 4], cancel: &AtomicBo
             }
             match b["kind"].as_str() {
                 Some("paragraph") => y = f.paragraph(x, y + 18., w, string(b, "text")?),
+                Some("heading") => {
+                    let level = b["level"].as_u64().unwrap_or(1).clamp(1, 3);
+                    let size = 25. - 3. * level as f32;
+                    f.text(x, y + size + 4., size, string(b, "text")?, AQUA, w);
+                    y += size + 15.;
+                }
+                Some("bullet") => {
+                    f.text(x, y + 18., 16., "•", AQUA, 16.);
+                    y = f.paragraph(x + 19., y + 18., (w - 19.).max(1.), string(b, "text")?);
+                }
+                Some("divider") => {
+                    f.rect([x, y + 9., w, 1.], MUTED);
+                    y += 22.;
+                }
                 Some("object") => {
                     let (p, id) = string(b, "target")?.split_once('/').ok_or("E_SCOPE")?;
                     if s.manifest["id"] != p {
@@ -534,7 +548,8 @@ fn project(s: &Session, f: &mut Frame, o: &Value, r: [f32; 4], cancel: &AtomicBo
             (w - 150.).max(0.),
         );
     }
-    if !s.active {
+    let direct_table = kind == "table" && v.get("source").is_some() && v.get("entry").is_none();
+    if !s.active && !direct_table {
         f.button(
             [x, y, w.min(210.), 37.],
             "Activate representation",
@@ -549,6 +564,13 @@ fn project(s: &Session, f: &mut Frame, o: &Value, r: [f32; 4], cancel: &AtomicBo
         input[k] = json!(tick)
     }
     let data = match kind {
+        "table" if direct_table => {
+            let obj = env.resolve(env.root_id(), string(v, "source")?)?;
+            if !obj["value"].is_array() {
+                return Err("E_TYPE: table source must be a record list".into());
+            }
+            obj["value"].clone()
+        }
         "rig" => profiles::pose(&env, string(v, "rig")?, tick)?,
         "lattice" => profiles::simulate(&env, string(v, "system")?, tick)?,
         _ => env.run_with(string(v, "entry")?, &input, 0, s.wasm, cancel)?["result"].clone(),
