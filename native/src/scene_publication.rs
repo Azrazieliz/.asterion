@@ -71,7 +71,11 @@ fn plain(v:&Value)->Result<String>{
 }
 fn context_info(s:&Session,b:&Value)->Result<Value>{
     s.require_root_write()?;
-    if s.branch!="main" || b["kind"]!="binding" || b["editable"]!=true{
+    if s.branch!="main"{return Err("E_AUTHORITY: edit requires main".into());}
+    binding_info(s,b)
+}
+fn binding_info(s:&Session,b:&Value)->Result<Value>{
+    if b["kind"]!="binding" || b["editable"]!=true{
         return Err("E_AUTHORITY: no contextual edit".into());
     }
     let address=string(b,"source")?;
@@ -86,8 +90,7 @@ fn context_info(s:&Session,b:&Value)->Result<Value>{
 // Editors are native declarations, not executable host scripts. Only exact local,
  // editable scalar bindings may be changed. All submitted values pass one CAS.
 fn editor(s:&Session,b:&Value)->Result<Value>{
-    s.require_root_write()?;
-    if s.branch!="main"||b["kind"]!="editor"{return Err("E_AUTHORITY: editor".into());}
+    if b["kind"]!="editor"{return Err("E_AUTHORITY: editor".into());}
     let (owner,id)=string(b,"source")?.split_once('/').ok_or("E_SCOPE")?;
     if s.manifest["id"]!=owner||!ident(id){return Err("E_SCOPE: local editor".into());}
     let o=s.package.object(&s.revision,id)?;
@@ -102,7 +105,7 @@ fn editor(s:&Session,b:&Value)->Result<Value>{
         if !ident(name)||!names.insert(name){return Err("E_TYPE: duplicate editor field".into());}
         let mut binding=field.clone();
         binding["kind"]=json!("binding");binding["editable"]=json!(true);
-        let info=context_info(s,&binding)?;
+        let info=binding_info(s,&binding)?;
         let target=string(&info,"target")?.to_owned();
         let path=string(&info,"path")?.to_owned();
         if scopes.iter().any(|(t,p)|t==&target&&(p==&path||path.starts_with(&format!("{p}/"))||p.starts_with(&format!("{path}/")))){
@@ -142,7 +145,8 @@ fn validate_field(f:&Value,v:&Value)->Result<()> {
     Ok(())
 }
 fn editor_request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
-    if !s.reading||q["expected"]!=s.revision{return Err("E_CONFLICT: stale editor selection".into());}
+    s.require_root_write()?;
+    if s.branch!="main"||!s.reading||q["expected"]!=s.revision{return Err("E_CONFLICT: stale editor selection".into());}
     let index=usize::try_from(q["block"].as_u64().ok_or("E_TYPE")?)?;
     let mut descriptor=editor(s,&block(s,index)?)?;
     descriptor["block"]=json!(index);
@@ -468,10 +472,11 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                 }
                 "editor"=>{
                     if let Ok(d)=editor(s,b){
-                        items.push(Item::Button(d["title"].as_str().unwrap_or("Edit parameters").into(),json!({"method":"editorPrompt","block":i,"expected":s.revision})));
+                        let can_edit=s.require_root_write().is_ok()&&s.branch=="main";
+                        if can_edit{items.push(Item::Button(d["title"].as_str().unwrap_or("Edit parameters").into(),json!({"method":"editorPrompt","block":i,"expected":s.revision})));}
                         for field in d["fields"].as_array().ok_or("E_INTERNAL")?{
                             add_text(&mut items,&format!("{}  ·  {}",field["label"].as_str().unwrap_or("Value"),plain(&field["value"])?),body_size-1.,width,t.ink,4.);
-                            if field["kind"]=="integer"{
+                            if can_edit&&field["kind"]=="integer"{
                                 let mut controls=vec![];
                                 for (label,direction) in [("Decrease",-1),("Increase",1)]{
                                     controls.push(vec![Item::Button(format!("{label} {}",field["label"].as_str().unwrap_or("value")),json!({"method":"editorAdjust","block":i,"field":field["name"],"direction":direction,"expected":s.revision}))]);
@@ -479,7 +484,7 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                                 items.push(Item::Columns(controls,42.));
                             }
                         }
-                    }else{add_text(&mut items,"Parameters are read-only in this view.",body_size-2.,width,t.muted,10.);}
+                    }else{add_text(&mut items,"Parameter declaration unavailable.",body_size-2.,width,t.muted,10.);}
                 }
                 "tool"=>{
                     let label=b["label"].as_str().unwrap_or("Run demonstration");

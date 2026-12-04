@@ -246,9 +246,10 @@ public class DocumentWorkspaceActivity extends Activity {
         query(method("presentation").put("mode",technical?"inspect":"read"));
         JSONObject state=query(method("viewState"));
         String title=technical?"Technical workspace":state.optString("presentationTitle","Asterion document");
-        render(()->showView(title,technical));
+        boolean wasm=query(method("capabilities")).getJSONObject("grants").optBoolean("compute.wasm");
+        render(()->showView(title,technical,wasm));
     }
-    private void showView(String title,boolean technical){
+    private void showView(String title,boolean technical,boolean wasm){
         releaseViews();setTitle(title);
         LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
         LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);layout.addView(bar);
@@ -260,7 +261,38 @@ public class DocumentWorkspaceActivity extends Activity {
                 toolbarButton(bar,"Save As",this::chooseExport);
             }else if(sourceUri!=null)toolbarButton(bar,"Edit a copy",this::editCopy);
         }
+        if(!technical){
+            Button grant=new Button(this);grant.setAllCaps(false);grant.setText(wasm?"Disable component execution":"Component execution…");
+            grant.setOnClickListener(v->componentPermission(!wasm));layout.addView(grant,new LinearLayout.LayoutParams(-1,-2));
+        }
         view=new PackageView(this,file);layout.addView(view,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);
+    }
+    private void componentPermission(boolean enable){
+        if(!enable){reopenWithCompute(false);return;}
+        new AlertDialog.Builder(this).setTitle("Allow local component computation?")
+            .setMessage("This enables bounded, sandboxed local WebAssembly computation for this document session. Components receive no filesystem, network or device APIs. Reopening or switching documents resets the grant.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Allow for this session",(d,w)->reopenWithCompute(true)).show();
+    }
+    private void reopenWithCompute(boolean enable){
+        final File local=workingFile;final Uri uri=sourceUri;
+        releaseViews();
+        work(()->{
+            query(method("root"));
+            String expected=inspect().getString("revision");
+            DocumentPackage nextDocument=null;NativePackage next=null;
+            boolean transferred=false;
+            try{
+                if(local!=null)next=new NativePackage(local,new JSONObject().put("edit",true).put("wasm",enable).toString());
+                else if(uri!=null){nextDocument=DocumentPackage.open(this,uri,enable);next=nextDocument.runtime();}
+                else throw new IOException("No open document");
+                JSONObject opened=new JSONObject(next.request("{\"method\":\"inspect\"}"));
+                if(!expected.equals(opened.getString("revision")))throw new IOException("Document changed. Reopen it before granting computation.");
+                closeFile();file=next;document=nextDocument;workingFile=local;sourceUri=uri;transferred=true;
+                showReader(false);
+            }finally{
+                if(!transferred){if(nextDocument!=null)nextDocument.close();else if(next!=null)next.close();}
+            }
+        });
     }
     private void showEditor() throws Exception{
         query(method("root"));query(method("presentation").put("mode","read"));

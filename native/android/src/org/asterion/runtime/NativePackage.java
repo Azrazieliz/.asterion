@@ -28,7 +28,10 @@ public final class NativePackage implements Closeable {
         handle=new AtomicLong(open0(path,options));
     }
     static NativePackage openDescriptor(int fd) throws IOException {
-        return new NativePackage("/proc/self/fd/"+fd,"{}");
+        return openDescriptor(fd,false);
+    }
+    static NativePackage openDescriptor(int fd,boolean wasm) throws IOException {
+        return new NativePackage("/proc/self/fd/"+fd,wasm?"{\"wasm\":true}":"{}");
     }
     public String request(String json) throws IOException { return request0(handle.get(), json); }
     public int[] frame(int width, int height) throws IOException { return frame0(handle.get(), width, height); }

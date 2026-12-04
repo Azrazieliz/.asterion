@@ -1,0 +1,19 @@
+# Remaining-platform acceptance
+
+All functionality must use the same pinned runtime and neutral package storage. No browser application, external document editor, or silent compute grant.
+
+## Implemented profiles
+- Ed25519 detached revision signatures; independently pinned publisher keys; authenticated XChaCha20-Poly1305 sealed values. Historical plaintext is not erased by encryption. The owner must manage keys; production keystore/revocation policy and an independent audit are still gates.
+- Exact operator-hash-bound proof certificates for the supported integer nonnegativity theorem. Not a general proof system.
+- Offline independent-copy three-way merge, explicit conflicts and atomic validated resolution. No collaborative network service is required. Topology changes and live multiplayer editing are not covered by this profile.
+- Portable revision-pinned distributed work tickets, worker result validation by deterministic recomputation; profiling and lossless bounded collection compression. Cross-device execution and acceleration are not established by subprocess tests.
+- OpenType shaping, bundled OFL editorial faces, line breaks, scale, responsive editorial columns, native accessibility tree and Android accessibility virtual controls, desktop keyboard focus.
+- Document-declared multi-field scalar editors, atomic preview/apply, fixed authority, postconditions, in-page numeric steps, Android typed controls, native publication authoring, record/table/contour/mesh projections.
+- Actual executable acceptance examples: FormAtlas, DecisionLab, and a publication wrapping the pinned Cranial construction component. These test narrow explicit design/decision methods, not a fully trained artist or universal intelligence.
+- Android component compute requires an explicit session grant, and source re-opening is checked against the exact document revision.
+
+## Gates not established by source or CI
+Exceptional owner-approved art/editorial quality; complete specialist visual authoring across all media; full multilingual shaping/fallback and assistive-technology qualification; general formal proof and cryptographic audit; physical multi-device collaboration; learned artistic construction and independent aesthetic evaluation. Do not equate illustrative technical fixtures with these gates.
+
+## Physical owner qualification
+Use native/qa/physical_device.py on the owner-authorized paired machine, with the exact installed APK hash and verified source pin. It refuses emulators and does not install, uninstall, replace the signer, or read private corpus files. It writes a local preflight receipt only. Physical interactive checks and owner evaluation must be observed and recorded separately. No test on a hosted emulator is physical acceptance.

@@ -20,6 +20,10 @@ public final class DocumentPackage implements Closeable {
     public boolean usesStagedCopy() {return staged!=null;}
     /** Call on a worker thread. Selecting this URI grants inspection only. */
     public static DocumentPackage open(Context context,Uri selected) throws IOException {
+        return open(context,selected,false);
+    }
+    /** The caller must obtain explicit component-compute authorization before setting wasm. */
+    static DocumentPackage open(Context context,Uri selected,boolean wasm) throws IOException {
         ContentResolver resolver=context.getContentResolver();
         ParcelFileDescriptor fd=resolver.openFileDescriptor(selected,"r");
         if(fd==null)throw new FileNotFoundException("Document unavailable");
@@ -28,7 +32,7 @@ public final class DocumentPackage implements Closeable {
             try {regular=OsConstants.S_ISREG(Os.fstat(fd.getFileDescriptor()).st_mode);}
             catch(android.system.ErrnoException ignored) { /* Provider may expose a pipe. */ }
             if(regular){
-                try {return new DocumentPackage(NativePackage.openDescriptor(fd.getFd()),fd,null);}
+                try {return new DocumentPackage(NativePackage.openDescriptor(fd.getFd(),wasm),fd,null);}
                 catch(IOException direct){
                     String diagnostic=direct.getMessage();
                     if(diagnostic!=null && (diagnostic.startsWith("E_") || diagnostic.contains("file is not a database")))throw direct;
@@ -44,7 +48,7 @@ public final class DocumentPackage implements Closeable {
                         out.write(buf,0,n);
                     }
                 }
-                NativePackage file=new NativePackage(tmp);opened=true;return new DocumentPackage(file,null,tmp);
+                NativePackage file=new NativePackage(tmp,wasm?"{\"wasm\":true}":"{}");opened=true;return new DocumentPackage(file,null,tmp);
             } finally {if(!opened)tmp.delete();}
         } catch(IOException | RuntimeException error){fd.close();throw error;}
     }
