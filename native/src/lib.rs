@@ -6,6 +6,7 @@ mod search;
 pub mod executor;
 pub mod persistence;
 pub mod profiles;
+mod linear_proof;
 mod simulation;
 mod model_graph;
 use rusqlite::{limits::Limit, Connection, OpenFlags};

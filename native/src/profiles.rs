@@ -2,6 +2,11 @@ use crate::{canonical, executor::Environment, persistence::hash, Package, Result
 use serde_json::{json, Value};
 
 pub fn proof(obj: &Value) -> Result<Value> {
+    proof_with(obj,&std::sync::atomic::AtomicBool::new(false))
+}
+pub(crate) fn proof_with(obj:&Value,cancel:&std::sync::atomic::AtomicBool)->Result<Value>{
+    if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("E_CANCELLED".into());}
+    if obj["type"]=="theory:linear-certificate"{return crate::linear_proof::verify(obj,cancel);}
     let v = &obj["value"];
     if obj["type"] == "theory:formula" {
         let claim = &v["claim"];
@@ -55,6 +60,7 @@ pub fn proof(obj: &Value) -> Result<Value> {
         return Err("E_LIMIT".into());
     }
     for s in steps {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed){return Err("E_CANCELLED".into());}
         let idx = |name: &str| -> Result<usize> {
             Ok(usize::try_from(s[name].as_u64().ok_or("E_PROOF")?)?)
         };

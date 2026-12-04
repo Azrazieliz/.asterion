@@ -389,7 +389,7 @@ impl Session {
                 json!({"selected":self.selected,"active":self.active,"tick":self.tick,"playing":self.playing,"inputs":self.inputs,"reading":self.reading,"textScale":self.text_scale,"presentationTitle":self.presentation_title(),"page":self.publication_page,"contents":self.contents_open,"workspaceSection":self.workspace_section,"workspaceScroll":self.workspace_scroll}),
             ),
             "capabilities" => Ok(
-                json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1","tensor-graph/reference-cpu-v1",crate::component::BACKEND],
+                json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","linear-entailment/1","dense-linear/f32-v1","tensor-graph/reference-cpu-v1",crate::component::BACKEND],
         "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","templateCheck","instantiateTemplate","publishLocal","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
         "platform":["mergePreview","mergeApply","profileExecution","jobPlan","jobExecute","jobCollect","compressValue","decompressValue"],
         "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
@@ -428,7 +428,7 @@ impl Session {
                 self.wasm,
                 cancel,
             ),
-            "proof" => profiles::proof(&self.package.object(&self.revision, string(q, "id")?)?),
+            "proof" => profiles::proof_with(&self.package.object(&self.revision, string(q, "id")?)?,cancel),
             "pose" | "simulate" => {
                 let env = self.env()?;
                 let a = string(q, "address")?;
