@@ -32,3 +32,38 @@ xdotool keydown Escape
 sleep .25
 xdotool keyup Escape
 wait "$studio"
+
+# Author a structure in a real desktop window, preview the actual native
+# tree, commit it, and verify persisted contents using an independent reader.
+native/target/debug/asterion-store new "$out/AuthoredWorkspace.asterion" AuthorWindow
+native/target/debug/asterion-studio "$out/AuthoredWorkspace.asterion" --edit >"$out/author-window.log" 2>&1 &
+studio=$!
+id=$(timeout 30 xdotool search --sync --name 'Asterion document.*Asterion' | head -1)
+xdotool windowfocus "$id"
+key() { xdotool keydown "$1"; sleep .15; xdotool keyup "$1"; sleep .25; }
+click() { xdotool mousemove --window "$id" "$1" "$2" mousedown 1; sleep .15; xdotool mouseup 1; sleep .3; }
+key F5
+click 100 93
+xdotool type 'Native authoring acceptance'
+sleep .35
+key Return
+click 100 256
+click 100 216
+xdotool type 'Evidence and observations'
+sleep .35
+key Return
+import -window "$id" "$out/workspace-authoring.png"
+click 640 28
+import -window "$id" "$out/workspace-draft-preview.png"
+click 835 24
+click 850 28
+sleep .5
+printf '%s\n' '{"method":"object","id":"Workspace1"}' | native/target/debug/asterion-store rpc "$out/AuthoredWorkspace.asterion" >"$out/authored-workspace.json"
+python - "$out/authored-workspace.json" <<'PY'
+import json,sys
+v=json.load(open(sys.argv[1])); v=v.get("ok",v)["value"]
+assert v["kind"]=="workspace" and v["title"]=="Native authoring acceptance",v
+assert [s["title"] for s in v["sections"]]==["Overview","Evidence and observations"],v
+PY
+key Escape
+wait "$studio"

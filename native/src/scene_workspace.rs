@@ -631,7 +631,10 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
     match string(n,"type")?{
         "text"=>{
             let t=string(n,"text")?;let edit=writable(s)&&n["editable"]==true&&s.package.object(&s.revision,&s.selected)?.get("authority")==Some(&json!("editable"));
-            let lines=typography::lines(t,14.,(w-24.).max(1.),typography::Face::Sans);
+            // Hard line boundaries are authored content, not optional wrap points.
+            // Wrap each logical line separately and retain blank lines.
+            let normalized=t.replace("\r\n","\n").replace('\r',"\n");
+            let lines=normalized.split('\n').flat_map(|line|typography::lines(line,14.,(w-24.).max(1.),typography::Face::Sans)).collect::<Vec<_>>();
             let footer=if edit{44.}else{0.};
             let plain=((h-46.-footer)/20.).floor().max(1.)as usize;
             let paged=lines.len()>plain;
@@ -639,7 +642,7 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
             let start=s.workspace_pages.get(string(n,"id")?).copied().unwrap_or(0).min(lines.len().saturating_sub(1));
             let end=(start+limit).min(lines.len());
             for(i,line)in lines[start..end].iter().enumerate(){
-                f.text(12.,57.+i as f32*20.,14.,line,QUIET,w-24.);
+                typography::draw(f,12.,57.+i as f32*20.,14.,line,QUIET,w-24.,typography::Face::Sans);
             }
             f.semantic([12.,40.,w-24.,(limit as f32*20.).min(h-40.).max(1.)],"text",&lines[start..end].join("\n"),None);
             if paged{page_controls(s,f,n,[12.,h-footer-32.,w-24.,28.],start,end,lines.len(),limit,"lines");}

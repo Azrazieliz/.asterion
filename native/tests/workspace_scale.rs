@@ -20,7 +20,7 @@ fn large_workspace_navigation_pagination_and_scroll_are_reachable(){
     let mut sections=(0..35).map(|i|json!({"id":format!("s{i}"),"title":format!("Section {i}"),"layout":text(format!("n{i}"),format!("Heading {i}"),"Independent content".into())})).collect::<Vec<_>>();
     let groups=(0..3).map(|g|json!({"id":format!("group{g}"),"type":"column","children":(0..32).map(|i|json!({"id":format!("item{g}_{i}"),"type":"text","title":format!("Item {g} {i}"),"minHeight":900,"text":"Independent record"})).collect::<Vec<_>>()})).collect::<Vec<_>>();
     sections[34]["layout"]=json!({"id":"root","type":"column","children":[
-        {"id":"long","type":"text","title":"Long note","text":(0..80).map(|i|format!("Line {i} of the authored evidence.")).collect::<Vec<_>>().join("\n"),"minHeight":210},
+        {"id":"long","type":"text","title":"Long note","text":(0..80).map(|i|format!("Evidence {i:03}")).collect::<Vec<_>>().join("\n"),"minHeight":210},
         {"id":"timeline","type":"timeline","title":"Survey sequence","duration":100,"stages":(0..30).map(|i|json!({"title":format!("Stage {i}"),"tick":i})).collect::<Vec<_>>()},
         {"id":"groups","type":"column","children":groups}
     ]});
@@ -31,12 +31,17 @@ fn large_workspace_navigation_pagination_and_scroll_are_reachable(){
     host::close(h);
     let cancel=AtomicBool::new(false);let mut s=Session::open(&path,&[],true,false).unwrap();s.reading=true;s.reading_home().unwrap();
     s.request(&json!({"method":"workspaceSection","expected":s.revision,"section":34}),&cancel).unwrap();
-    let f=scene::render(&s,390,844,&cancel).unwrap();
-    assert!(f.diagnostic.is_none(),"{:?}",f.diagnostic);
-    let next=f.hits.iter().find(|h|h.action["method"]=="workspacePage"&&h.action["node"]=="long").unwrap().action.clone();
-    s.request(&next,&cancel).unwrap();
-    let f=scene::render(&s,390,844,&cancel).unwrap();
-    assert!(f.semantics.iter().any(|n|n.label.contains("Line 6")));
+    let mut offset=0;let mut observed=Vec::new();
+    let f=loop{
+        let f=scene::render(&s,390,844,&cancel).unwrap();assert!(f.diagnostic.is_none(),"{:?}",f.diagnostic);
+        let visible=f.semantics.iter().find(|n|n.role=="text"&&n.label.starts_with("Evidence ")).unwrap_or_else(||panic!("missing authored lines at offset {offset}: {:?}",f.semantics.iter().map(|n|&n.label).collect::<Vec<_>>()));
+        observed.extend(visible.label.lines().map(str::to_owned));
+        let next=f.hits.iter().find(|h|h.action["method"]=="workspacePage"&&h.action["node"]=="long"&&h.action["offset"].as_u64().unwrap()>offset).map(|h|h.action.clone());
+        let Some(next)=next else{break f;};
+        offset=next["offset"].as_u64().unwrap();assert!(offset<80);
+        s.request(&next,&cancel).unwrap();
+    };
+    assert_eq!(observed,(0..80).map(|i|format!("Evidence {i:03}")).collect::<Vec<_>>());
     let next=f.hits.iter().find(|h|h.action["method"]=="workspacePage"&&h.action["node"]=="timeline").unwrap().action.clone();
     s.request(&next,&cancel).unwrap();
     let f=scene::render(&s,390,844,&cancel).unwrap();
