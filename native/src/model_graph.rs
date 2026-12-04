@@ -42,7 +42,7 @@ fn quant(d:&str,v:&Value)->Result<Option<(f64,i32)>>{
 }
 struct Tensor<'a>{
     package:&'a Package,revision:String,address:String,resource:String,
-    dims:Vec<u64>,dtype:String,offset:u64,bytes:u64,n:u64,digest:String,quant:Option<(f64,i32)>,quantization:Option<Value>
+    dims:Vec<u64>,dtype:String,offset:u64,bytes:u64,n:u64,digest:String,quant:Option<(f64,i32)>,quantization:Option<Value>,interface:Option<String>
 }
 impl<'a> Tensor<'a>{
     fn open(env:&Environment<'a>,caller:&str,address:&str)->Result<Self>{
@@ -60,14 +60,16 @@ impl<'a> Tensor<'a>{
         }
         if !crate::schema::digest(&v["sha256"]){return Err("E_MODEL: tensor content digest".into());}
         if bits>=8&&offset%(bits/8)!=0{return Err("E_MODEL: unaligned tensor offset".into());}
+        let interface=v.get("interface").map(|v|v.as_str().filter(|s|!s.is_empty()&&s.len()<=180)
+            .map(str::to_owned).ok_or("E_MODEL: tensor interface")).transpose()?;
         Ok(Self{package,revision:revision.to_owned(),address:address.to_owned(),resource,dims,dtype,offset,bytes,n,
-            digest:string(v,"sha256")?.to_owned(),quant:quant(string(v,"dtype")?,v)?,quantization:v.get("quantization").cloned()})
+            digest:string(v,"sha256")?.to_owned(),quant:quant(string(v,"dtype")?,v)?,quantization:v.get("quantization").cloned(),interface})
     }
     fn describe(&self)->Value{
         json!({"address":self.address,"revision":self.revision,"resource":self.resource,"shape":self.dims,
             "dtype":self.dtype,"elements":self.n,"offset":self.offset,"byteLength":self.bytes,"sha256":self.digest,
             "storage":"verified immutable resource ranges","device":"cpu","layout":"row-major","quantization":self.quantization,
-            "wholeTensorDigestVerified":false,
+            "wholeTensorDigestVerified":false,"interface":self.interface,
             "referenceExecution":{"elementLimit":EXEC_ELEMENTS,"withinElementLimit":self.n<=EXEC_ELEMENTS as u64}})
     }
     fn span(&self,start:u64,end:u64)->Result<Vec<u8>>{
@@ -224,16 +226,18 @@ impl ExecutionExtent{
                 "inputs":self.inputs,"outputs":self.outputs,"parameters":self.parameters,"nodes":self.nodes},
             "limits":{"tensorElements":EXEC_ELEMENTS,"decodedValueBytes":EXEC_BYTES,"workUnits":WORK,
                 "inlineOutputElements":INLINE_OUTPUT_ELEMENTS,"inputs":EXEC_PORTS,"outputs":EXEC_PORTS,"parameters":EXEC_GRAPH_ITEMS,"nodes":EXEC_GRAPH_ITEMS},
-            "withinBudgets":exceeded.is_empty(),"exceeded":exceeded})
+            "withinBudgets":exceeded.is_empty(),
+            "withinBinaryExecutionBudgets":exceeded.iter().all(|v|v["metric"]=="inlineOutputElements"),
+            "exceeded":exceeded})
     }
-    fn enforce(&self)->Result<()>{
+    fn enforce(&self,inline:bool)->Result<()>{
         if self.inputs>EXEC_PORTS||self.outputs>EXEC_PORTS||self.parameters>EXEC_GRAPH_ITEMS||self.nodes>EXEC_GRAPH_ITEMS{
             return Err("E_LIMIT: reference graph topology".into());
         }
         if self.max_tensor>EXEC_ELEMENTS as u128{return Err("E_LIMIT: reference graph tensor".into());}
         if self.decoded_bytes>EXEC_BYTES as u128{return Err("E_LIMIT: graph memory".into());}
         if self.work>WORK as u128{return Err("E_LIMIT: graph work".into());}
-        if self.inline_output>INLINE_OUTPUT_ELEMENTS as u128{return Err("E_LIMIT: inline model output; use external binary backend for large results".into());}
+        if inline&&self.inline_output>INLINE_OUTPUT_ELEMENTS as u128{return Err("E_LIMIT: inline model output; use modelMaterialize for binary results".into());}
         Ok(())
     }
 }
@@ -370,8 +374,21 @@ impl<'a> Graph<'a>{
     fn execute_with(&self,conditioning:&Value,parameters:Option<&BTreeMap<String,Vec<f32>>>,c:&AtomicBool)->Result<Value>{
         self.execute_cached(conditioning,parameters,None,c)
     }
-    fn execute_cached(&self,conditioning:&Value,parameters:Option<&BTreeMap<String,Vec<f32>>>,mut cache:Option<&mut ActivationCache>,c:&AtomicBool)->Result<Value>{
-        self.extent()?.enforce()?;
+    fn execute_cached(&self,conditioning:&Value,parameters:Option<&BTreeMap<String,Vec<f32>>>,cache:Option<&mut ActivationCache>,c:&AtomicBool)->Result<Value>{
+        let (values,mut receipt)=self.evaluate(conditioning,None,parameters,cache,true,c)?;
+        let mut output=serde_json::Map::new();let mut emitted=0usize;
+        for(k,v)in self.descriptor["outputs"].as_object().ok_or("E_MODEL")?{
+            let a=values.get(string(v,"source")?).ok_or("E_MODEL")?;
+            emitted=emitted.checked_add(a.len()).filter(|n|*n<=INLINE_OUTPUT_ELEMENTS).ok_or("E_LIMIT: inline model output")?;
+            output.insert(k.to_owned(),json!({"interface":v["interface"],"shape":v["shape"],"dtype":"f32le","values":a}));
+        }
+        receipt["outputs"]=Value::Object(output);
+        Ok(receipt)
+    }
+    fn evaluate(&self,conditioning:&Value,prepared:Option<BTreeMap<String,Vec<f32>>>,parameters:Option<&BTreeMap<String,Vec<f32>>>,
+        mut cache:Option<&mut ActivationCache>,inline:bool,c:&AtomicBool)->Result<(BTreeMap<String,Vec<f32>>,Value)>{
+        self.extent()?.enforce(inline)?;
+        let mut values=if let Some(values)=prepared{values}else{
         let mut values:BTreeMap<String,Vec<f32>>=BTreeMap::new();
         let inputs=self.descriptor["inputs"].as_object().ok_or("E_MODEL")?;
         if conditioning.as_object().map_or(0,|m|m.len())!=inputs.len(){return Err("E_MODEL: conditioning names".into());}
@@ -381,6 +398,14 @@ impl<'a> Graph<'a>{
             let a=x["values"].as_array().filter(|a|a.len()as u64==count(&self.shapes[k]).unwrap_or(0)).ok_or("E_MODEL: conditioning extent")?;
             let a=a.iter().map(|v|v.as_f64().map(|v|v as f32).filter(|x|x.is_finite()).ok_or("E_MODEL: conditioning number")).collect::<std::result::Result<Vec<_>,_>>()?;
             values.insert(k.to_owned(),a);
+        }
+        values
+        };
+        for(k,p)in self.descriptor["inputs"].as_object().ok_or("E_MODEL")?{
+            let a=values.get(k).ok_or("E_MODEL: missing prepared input")?;
+            if a.len()as u64!=count(&shape(&p["shape"])?)?||a.iter().any(|v|!v.is_finite()){
+                return Err("E_MODEL: prepared input extent or value".into());
+            }
         }
         for(k,t)in &self.parameters{
             let v=if let Some(p)=parameters{p.get(k).ok_or("E_MODEL: parameter override")?.clone()}else{t.load(c)?};
@@ -439,16 +464,102 @@ impl<'a> Graph<'a>{
             if let (Some(k),Some(cache))=(key,cache.as_deref_mut()){cache.put(k,&result);}
             values.insert(id.to_owned(),result);
         }
-        let mut output=serde_json::Map::new();let mut emitted=0usize;
-        for(k,v)in self.descriptor["outputs"].as_object().ok_or("E_MODEL")?{
-            let a=values.get(string(v,"source")?).ok_or("E_MODEL")?;
-            emitted=emitted.checked_add(a.len()).filter(|n|*n<=INLINE_OUTPUT_ELEMENTS).ok_or("E_LIMIT: inline model output; use external binary backend for large results")?;
-            output.insert(k.to_owned(),json!({"interface":v["interface"],"shape":v["shape"],"dtype":"f32le","values":a}));
-        }
-        Ok(json!({"outputs":output,"graph":self.address,"modelRevision":self.revision,"graphHash":self.digest,
-            "backend":BACKEND,"device":"cpu","work":WORK-work,"executedWork":executed,"cacheHits":hits,"cacheMisses":misses,"parameters":self.parameters.iter().map(|(k,t)|(k.clone(),t.digest.clone())).collect::<BTreeMap<_,_>>()}))
+        Ok((values,json!({"graph":self.address,"modelRevision":self.revision,"graphHash":self.digest,
+            "backend":BACKEND,"device":"cpu","work":WORK-work,"executedWork":executed,"cacheHits":hits,"cacheMisses":misses,"parameters":self.parameters.iter().map(|(k,t)|(k.clone(),t.digest.clone())).collect::<BTreeMap<_,_>>()})))
     }
 }
+// Direct little-endian resource stream over verified finite computed values.
+// No JSON activation array, extra full tensor copy, or external file path.
+struct FloatResource<'a>{values:&'a [f32],position:usize,cancel:&'a AtomicBool}
+impl std::io::Read for FloatResource<'_>{
+    fn read(&mut self,buf:&mut [u8])->std::io::Result<usize>{
+        if self.cancel.load(Ordering::Relaxed){return Err(std::io::Error::other("E_CANCELLED: binary model result"));}
+        let len=buf.len().min(self.values.len()*4-self.position);
+        let mut written=0;
+        while written<len{
+            let bytes=self.values[self.position/4].to_le_bytes();
+            let at=self.position%4;
+            let n=(4-at).min(len-written);
+            buf[written..written+n].copy_from_slice(&bytes[at..at+n]);
+            self.position+=n;written+=n;
+        }
+        Ok(written)
+    }
+}
+fn verified_float_digest(values:&[f32],c:&AtomicBool)->Result<String>{
+    let mut h=Sha256::new();
+    for chunk in values.chunks(16384){
+        check(c)?;for v in chunk{h.update(v.to_le_bytes());}
+    }
+    Ok(format!("{:x}",h.finalize()))
+}
+/// Explicit host-authorized materialization into new immutable local tensors.
+/// Reads pinned source tensors and graphs, never modifies them or opens paths.
+pub(crate) fn materialize(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    use crate::persistence::Delta;
+    check(c)?;s.require_root_write()?;
+    if q["expected"]!=s.revision{return Err("E_CONFLICT: exact materialization revision".into());}
+    if q.get("device").is_some_and(|v|v!="cpu"){return Err("E_CAPABILITY: reference CPU only".into());}
+    let id=string(q,"id")?.to_owned();
+    if !ident(&id)||s.manifest["objects"].get(&id).is_some(){return Err("E_COLLISION: model result identity".into());}
+    let base=s.revision.clone();
+    let owner=string(&s.manifest,"id")?.to_owned();
+    let (values,mut receipt,mut objects,outputs)={
+        let env=s.env()?;
+        let graph=Graph::open(&env,env.root_id(),string(q,"address")?,c)?;
+        graph.extent()?.enforce(false)?;
+        let ports=graph.descriptor["inputs"].as_object().ok_or("E_MODEL")?;
+        let bindings=q["conditioning"].as_object().filter(|m|m.keys().eq(ports.keys())).ok_or("E_MODEL: binary conditioning names")?;
+        // Reserve all output identities before reading or computing.
+        let mut outputs=vec![];
+        for(k,p)in graph.descriptor["outputs"].as_object().ok_or("E_MODEL")?{
+            let name=format!("{id}.Output.{k}");
+            if !ident(&name)||s.manifest["objects"].get(&name).is_some()||s.manifest["resources"].get(&name).is_some(){
+                return Err("E_COLLISION: binary result identity".into());
+            }
+            outputs.push((k.clone(),name,string(p,"source")?.to_owned(),p.clone()));
+        }
+        let mut prepared=BTreeMap::new();let mut pins=serde_json::Map::new();
+        for(k,p)in ports{
+            check(c)?;
+            let b=&bindings[k];
+            if b.as_object().is_none_or(|m|m.len()!=1){return Err("E_MODEL: binary conditioning requires a tensor address".into());}
+            let t=Tensor::open(&env,env.root_id(),string(b,"tensor")?)?;
+            if t.interface.as_deref()!=p["interface"].as_str()||t.dims!=shape(&p["shape"])?{
+                return Err("E_MODEL: binary conditioning interface or shape".into());
+            }
+            prepared.insert(k.clone(),t.load(c)?);
+            pins.insert(k.clone(),json!({"address":t.address,"revision":t.revision,"sha256":t.digest,"shape":t.dims,"dtype":t.dtype,"interface":t.interface}));
+        }
+        let (values,mut receipt)=graph.evaluate(&Value::Null,Some(prepared),None,None,false,c)?;
+        receipt["inputs"]=Value::Object(pins);
+        receipt["inputRevision"]=json!(base);
+        receipt["transport"]=json!("package-tensor/f32le-v1");
+        let mut objects=vec![];let mut result=serde_json::Map::new();
+        for(k,name,source,p)in &outputs{
+            let a=&values[source];
+            let digest=verified_float_digest(a,c)?;
+            let v=json!({"version":1,"resource":name,"shape":p["shape"],"dtype":"f32le","interface":p["interface"],"sha256":digest});
+            objects.push(json!({"id":name,"type":"model:tensor","authority":"fixed","refs":[],"value":v}));
+            result.insert(k.clone(),json!({"tensor":format!("{owner}/{name}"),"shape":p["shape"],"dtype":"f32le","interface":p["interface"],"sha256":digest,"byteLength":a.len()*4}));
+        }
+        receipt["outputs"]=Value::Object(result);
+        (values,receipt,objects,outputs)
+    };
+    let record=json!({"id":id,"type":"model:result","authority":"fixed","refs":[],
+        "value":{"version":1,"receipt":receipt}});
+    objects.push(record);
+    let mut streams=outputs.iter().map(|(_,name,source,_)|(name.as_str(),FloatResource{values:&values[source],position:0,cancel:c})).collect::<Vec<_>>();
+    let resources=streams.iter_mut().map(|(name,stream)|(*name,stream as &mut dyn std::io::Read)).collect();
+    check(c)?;
+    let revision=s.package.commit(&s.branch,&base,"model-materialization",Delta{objects:&objects,resources,..Default::default()})?;
+    s.root=revision.clone();s.switch(&revision)?;
+    receipt["revision"]=json!(revision);
+    receipt["result"]=json!(format!("{owner}/{id}"));
+    receipt["committed"]=json!(true);
+    Ok(receipt)
+}
+
 fn model_state(env:&Environment,address:&str,c:&AtomicBool)->Result<Value>{
     let o=env.resolve(env.root_id(),address)?;
     let v=&o["value"];
