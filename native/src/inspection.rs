@@ -165,6 +165,9 @@ impl Session {
                 gaps.push(json!({"code":"E_SEMANTIC","reason":v["reason"]}))
             }
             if o["type"] == "component:wasm" {
+                if !matches!(v["abi"].as_str(), Some("wasm/i32-v1" | "wasm/packed-json-v1" | "wasm/buffers-v1")) {
+                    gaps.push(json!({"code":"E_COMPONENT","abi":v["abi"]}));
+                }
                 if v["backend"] != component::BACKEND
                     && !v["compatibleBackends"]
                         .as_array()
@@ -184,7 +187,8 @@ impl Session {
                 }
             }
             return Ok(
-                json!({"scope":"direct declarations","inspectable":true,"type":o["type"],"requirements":gaps}),
+                json!({"scope":"direct declarations","inspectable":true,"type":o["type"],"requirements":gaps,
+                    "executionRoute":if o["type"]=="component:wasm"&&v["abi"]=="wasm/buffers-v1" {json!("componentMaterialize")} else {Value::Null}}),
             );
         }
         let index = m["objects"].as_object().ok_or("E_SCHEMA")?;

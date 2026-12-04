@@ -398,6 +398,8 @@ impl Session {
         "platform":["mergePreview","mergeApply","profileExecution","jobPlan","jobExecute","jobCollect","compressValue","decompressValue"],
         "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
         "models":["tensorDescribe","tensorRead","tensorVerify","tensorExport","modelGraph","modelRun","modelRunCached","modelCacheStats","modelCacheClear","modelState","modelCheckpoint","modelMaterialize","modelCompose","modelReconstruct","hybridRun"],
+        "knowledge":["knowledgeDescribe","knowledgeCompose","knowledgeApply","knowledgeReplay"],
+        "components":["binaryDescribe","binaryVerify","componentDescribe","componentMaterialize"],
         "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan","constraintSolve","constraintSolvePage","constraintCollect","simulationAdvance","simulationVerify"],
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board","workspace"],"entrypoints":self.manifest["entrypoints"]}),
             ),
@@ -422,7 +424,7 @@ impl Session {
                 self.select(string(q, "id")?)?;
                 Ok(json!({"selected":self.selected}))
             }
-            "run" => self.env()?.run_with(
+            "run" => self.env()?.run_budget(
                 string(q, "entry")?,
                 &q["inputs"],
                 u32::try_from(
@@ -431,6 +433,7 @@ impl Session {
                 )?,
                 self.wasm,
                 cancel,
+                &crate::execution_budget::ExecutionBudget::from_request(q.get("executionBudget"))?,
             ),
             "proof" => profiles::proof_with(&self.package.object(&self.revision, string(q, "id")?)?,cancel),
             "pose" | "simulate" => {
@@ -445,6 +448,9 @@ impl Session {
             }
             "simulationAdvance"=>crate::simulation::advance(self,q,cancel),
             "simulationVerify"=>crate::simulation::verify(self,q,cancel),
+            "knowledgeDescribe"|"knowledgeCompose"|"knowledgeApply"|"knowledgeReplay"=>crate::knowledge::request(self,q,cancel),
+            "componentMaterialize"=>crate::component_binary::materialize(self,q,cancel),
+            "binaryDescribe"|"binaryVerify"|"componentDescribe"=>crate::component_binary::request(self,q,cancel),
             "modelCheckpoint"=>crate::model_graph::checkpoint(self,q,cancel),
             "modelMaterialize"=>crate::model_graph::materialize(self,q,cancel),
             "modelCompose"|"modelReconstruct"=>crate::model_graph::reconstruct(self,q,cancel),

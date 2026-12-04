@@ -1,5 +1,5 @@
 //! Safe-integer core evaluator over verified snapshots. Unsupported domain components fail closed.
-use super::{canonical, Package, Result};
+use super::{canonical, execution_budget::ExecutionBudget, Package, Result};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -252,6 +252,17 @@ impl<'a> Environment<'a> {
         wasm: bool,
         cancel: &AtomicBool,
     ) -> Result<Value> {
+        self.run_budget(entry,inputs,seed,wasm,cancel,&ExecutionBudget::default())
+    }
+    pub fn run_budget(
+        &self,
+        entry:&str,
+        inputs:&Value,
+        seed:u32,
+        wasm:bool,
+        cancel:&AtomicBool,
+        budget:&ExecutionBudget,
+    )->Result<Value> {
         let (owner, id) = entry.split_once('/').ok_or("E_SCOPE")?;
         if owner != self.root
             || !array(&self.active[owner].manifest["entrypoints"])?
@@ -260,20 +271,45 @@ impl<'a> Environment<'a> {
         {
             return Err("E_SCOPE: root entrypoint required".into());
         }
+        self.run_export_budget(&self.root,entry,inputs,seed,wasm,cancel,budget)
+    }
+    /// Explicit typed invocation of a directly imported exported operation.
+    /// This grants no transitive read authority: all subsequent reads/calls
+    /// continue to use the defining package's exact dependency declarations.
+    pub fn run_export_budget(
+        &self,caller:&str,entry:&str,inputs:&Value,seed:u32,wasm:bool,
+        cancel:&AtomicBool,budget:&ExecutionBudget,
+    )->Result<Value> {
+        let (owner,id)=entry.split_once('/').ok_or("E_SCOPE")?;
+        self.snapshot(caller)?;
+        self.raw(caller,entry)?;
+        if !array(&self.snapshot(owner)?.2["entrypoints"])?
+            .iter().any(|e|e.as_str()==Some(id)) {
+            return Err("E_SCOPE: exported entrypoint required".into());
+        }
         let mut e = Evaluation {
             env: self,
             steps: 0,
-            bytes: 8 << 20,
+            bytes: budget.max_value_bytes,
             rng: seed,
             wasm,
             cancel,
             trace: vec![],
+            budget,
         };
-        let result = e.call(owner, entry, inputs, 0)?;
+        let result = e.call(caller, entry, inputs, 0)?;
         let deps: BTreeMap<_, _> = self.active.iter().map(|(k, p)| (k, &p.rev)).collect();
+        // Preserve the established cross-language receipt for unchanged
+        // defaults; negotiated settings are explicit additive evidence.
+        let mut configuration=json!({"maxSteps":budget.max_steps,"maxBytes":budget.max_value_bytes,
+            "grants":if wasm{vec!["compute.wasm"]}else{vec![]}});
+        if *budget!=ExecutionBudget::default(){
+            configuration["maxDepth"]=json!(budget.max_depth);
+            configuration["wasm"]=budget.wasm.describe();
+        }
         Ok(
             json!({"version":2,"entrypoint":entry,"inputs":inputs,"result":result,"seed":seed,"numeric":"safe-int-v1","steps":e.steps,
-                 "trace":e.trace,"dependencies":deps,"configuration":{"maxSteps":10000,"maxBytes":8<<20,"grants":if wasm{vec!["compute.wasm"]}else{vec![]}}}),
+                 "trace":e.trace,"dependencies":deps,"configuration":configuration}),
         )
     }
 }
@@ -285,14 +321,15 @@ struct Evaluation<'a, 'b> {
     bytes: usize,
     rng: u32,
     trace: Vec<Value>,
+    budget: &'a ExecutionBudget,
 }
 impl Evaluation<'_, '_> {
     fn charge(&mut self, depth: usize) -> Result<()> {
         if self.cancel.load(Ordering::Relaxed) {
             return Err("E_CANCELLED".into());
         }
-        self.steps += 1;
-        if self.steps > 10000 || depth > 96 {
+        self.steps = self.steps.checked_add(1).ok_or("E_LIMIT: execution steps")?;
+        if self.steps > self.budget.max_steps || depth > self.budget.max_depth {
             return Err("E_LIMIT: execution budget".into());
         }
         Ok(())
@@ -349,7 +386,7 @@ impl Evaluation<'_, '_> {
                 return Err("E_PERMISSION: compute.wasm requires explicit host grant".into());
             }
             let (p, r, _) = self.env.snapshot(owner)?;
-            let (out, receipt) = crate::component::run(p, r, v, inputs, self.cancel)?;
+            let (out, receipt) = crate::component::run_budget(p, r, v, inputs, self.cancel, &self.budget.wasm)?;
             self.trace.push(receipt);
             out
         } else {
