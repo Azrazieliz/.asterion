@@ -5,7 +5,7 @@
 **Previous implementation checkpoint:** `71ebaab8e023a11f48652876d5a96939db431807`.
 **Active review:** [PR #1](https://github.com/Azrazieliz/.asterion/pull/1).
 
-This record preserves the latest owner direction from the architecture discussion following the rejection of the Mutation, Artoria, Character Creation and Theme Creation deliverables. Read it alongside the earlier specifications, not as evidence that the revised architecture is already implemented. Where this record explicitly changes the intended direction, do not use an older implementation profile to override it. Preserve historic wire compatibility, source authority and useful implementation work while the replacement architecture is settled. Decisions explicitly marked open remain open.
+This record preserves the latest owner direction from the architecture discussion following the rejection of the Mutation, Artoria and Character Creation deliverables and inspection of the partial Theme Creation file. Read it alongside the earlier specifications, not as evidence that the revised architecture is already implemented. Where this record explicitly changes the intended direction, do not use an older implementation profile to override it. Preserve historic wire compatibility, source authority and useful implementation work while the replacement architecture is settled. Decisions explicitly marked open remain open.
 
 ## 1. Owner-established direction
 
@@ -129,7 +129,7 @@ For subsequent implementation:
 
 ## 9. Rejected deliverables and recovery sources
 
-The owner explicitly rejected the following as satisfying their intended purpose:
+The owner explicitly rejected the Mutation, Artoria and Character Creation deliverables as satisfying their intended purpose. The Theme Creation file was also inspected and remains an incomplete example:
 - `Mutation_Laboratory.asterion`: rudimentary synthetic geometry, limited fixed strategies and utilitarian interaction.
 - `Artoria_Identity_Atlas.astk`: effectively a source-sheet cropping collage with lookup operators, not operational character identity, 3D construction, voice, variations or reusable generative knowledge.
 - `Character_Creation_Selection_Test.asterion`: concept names/selection and a drawer, not the methodology expert or real visual experiments/fusion/materialization.
