@@ -52,7 +52,13 @@ fn independent_typed_knowledge_applies_evaluates_reopens_and_preserves_sources()
         "execution":{"kind":"core","target":"CalibrationMethod/apply"},
         "checks":[{"entry":"IndependentChecks/check","resultParameter":"candidate","equals":true,
             "claim":"Calibration agrees with independently supplied reference outcomes"}]}));
-    let ready = ask(h,json!({"method":"author","expected":initial,"objects":[plan],"embedded":[
+    let tool=obj("Calibrate","core:tool",json!({"version":1,"title":"Apply pinned knowledge",
+        "capability":"compute.knowledge","entry":"Application/Composition"}));
+    let workspace=obj("Workspace","core:representation",json!({"kind":"workspace","version":1,"title":"Independent knowledge application",
+        "sections":[{"id":"apply","title":"Application","layout":{"id":"layout","type":"column","children":[
+            {"id":"execute","type":"tool","title":"Apply calibration","source":"Application/Calibrate","inputs":{"ambient":3}},
+            {"id":"result","type":"viewport","title":"Calibrated observations","projection":"text","from":"execute"}]}}]}));
+    let ready = ask(h,json!({"method":"author","expected":initial,"objects":[plan,tool,workspace],"embedded":[
         {"path":samples,"revision":samples_pin,"link":true},
         {"path":calibration,"revision":calibration_pin,"link":true},
         {"path":method,"revision":method_pin,"link":true},
@@ -70,6 +76,18 @@ fn independent_typed_knowledge_applies_evaluates_reopens_and_preserves_sources()
     assert_eq!(a["evaluations"][0]["independentPackage"],true);
     assert_eq!(a["evaluations"][0]["classification"],"computational-verification");
     assert_eq!(a["ownerAcceptance"],"not-established");
+    let tool_result=ask(h,json!({"method":"invokeTool","id":"Calibrate","inputs":{"ambient":3}}));
+    assert_eq!(tool_result["computation"]["result"],a["result"]);
+    assert_eq!(tool_result["computation"]["execution"]["composition"],a["composition"]);
+    assert_eq!(tool_result["computation"]["execution"]["evaluations"],a["evaluations"]);
+    assert!(host::request(h,&json!({"method":"invokeTool","id":"Calibrate","inputs":{"ambient":3,"samples":[]}}))
+        .unwrap_err().to_string().contains("E_AUTHORITY"));
+    ask(h,json!({"method":"select","id":"Workspace"}));
+    ask(h,json!({"method":"presentation","mode":"read"}));
+    let surface=ask(h,json!({"method":"workspaceRun","expected":ready,"node":"execute"}));
+    assert_eq!(surface["result"],a["result"]);
+    assert_eq!(surface["execution"]["computation"]["execution"]["evaluations"],a["evaluations"]);
+    assert_eq!(ask(h,json!({"method":"inspect"}))["revision"],ready);
     let mut invalid = request.clone(); invalid["inputs"]["ambient"] = json!(4);invalid["id"]=json!("Rejected");
     assert!(host::request(h,&invalid).unwrap_err().to_string().contains("E_EVIDENCE"));
     assert_eq!(ask(h,json!({"method":"inspect"}))["revision"],ready);

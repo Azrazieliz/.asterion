@@ -104,6 +104,22 @@ caller's current capabilities and compares the complete receipt. It neither
 changes the currently selected revision nor infers remembered capability grants.
 Reopening with embedded sources needs no original file paths.
 
+## Authored native tool surfaces
+
+An ordinary root-owned `core:tool` may declare `capability:compute.knowledge`
+and an `entry` naming a local `knowledge:composition`. The existing `tools`,
+`invokeTool` and native workspace tool controls then use the same checked
+application path. No document-specific host screen or runtime rebuild is needed.
+Extra inputs remain separate from protected facet bindings. Independent checks,
+current component grants and host budgets remain in force; there is no core
+cache shortcut for knowledge composition.
+
+The returned `computation.result` is the canonical result and
+`computation.execution` retains the complete knowledge receipt. Invocation alone
+is read-only. An authored workspace output binding can explicitly save its result
+through the existing semantic edit path; the immutable full-receipt storage and
+replay contract remains `knowledgeApply` with a new result `id`.
+
 ## Qualification is separate from representability
 
 The API keeps the directive's gates distinct: source storage, operational
