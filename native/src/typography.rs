@@ -46,13 +46,13 @@ pub(super) fn lines(text:&str,size:f32,width:f32,face:Face)->Vec<String>{
     let mut result=vec![];
     let mut rest=text;
     while !rest.is_empty()&&result.len()<1024{
-        if measured(rest,size,face)<=width&&rest.chars().count()<=330{
+        if rest.chars().take(331).count()<=330&&measured(rest,size,face)<=width{
             result.push(rest.trim_end().to_owned());break;
         }
         let mut cut=0;
         for (i,_) in linebreaks(rest){
             let part=rest[..i].trim_end();
-            if part.chars().count()>330||measured(part,size,face)>width{break;}
+            if part.chars().take(331).count()>330||measured(part,size,face)>width{break;}
             cut=i;
         }
         if cut==0{
@@ -84,7 +84,7 @@ pub(super) fn draw(f:&mut Frame,x:f32,baseline:f32,size:f32,text:&str,color:Rgb,
         for (i,&a) in alpha.iter().enumerate(){
             if a==0{continue;}
             let xx=origin_x+(i%m.width) as i32;let yy=origin_y+(i/m.width) as i32;
-            if xx<0||yy<0||xx>=w||yy>=h||xx as f32<x-2.||xx as f32>x+max+2.{continue;}
+            if xx<0||yy<0||xx>=w||yy>=h||(xx as f32)<x-2.||(xx as f32)>x+max+2.{continue;}
             let k=(4*(yy*w+xx)) as usize;
             for channel in 0..3{
                 dst[k+channel]=((dst[k+channel] as u32*(255-u32::from(a))+color[channel] as u32*u32::from(a))/255)as u8;

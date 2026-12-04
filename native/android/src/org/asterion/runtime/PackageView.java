@@ -58,7 +58,8 @@ public final class PackageView extends View implements AutoCloseable {
         worker.execute(() -> {
             if(closed)return;
             try {
-                if(appliedScale!=textScale){
+                // The first size/scale frame initializes layout before events are accepted.
+                if(appliedScale!=textScale&&event==null){
                     file.request("{\"method\":\"textScale\",\"percent\":"+textScale+"}");
                     appliedScale=textScale;
                 }
@@ -85,7 +86,7 @@ public final class PackageView extends View implements AutoCloseable {
                 JSONObject tree=new JSONObject(file.request("{\"method\":\"accessibilityTree\"}"));
                 post(() -> {
                     if (closed) return;
-                    boolean changed=!tree.optJSONArray("nodes").toString().equals(String.valueOf(accessibilityTree.optJSONArray("nodes")));
+                    boolean changed=!String.valueOf(tree.optJSONArray("nodes")).equals(String.valueOf(accessibilityTree.optJSONArray("nodes")));
                     bitmap=next; accessibilityTree=tree;pending=false; invalidate();
                     if(changed){
                         if(focused>=nodeCount())focused=-1;
@@ -156,6 +157,7 @@ public final class PackageView extends View implements AutoCloseable {
 
     }
     @Override public boolean onTouchEvent(MotionEvent event) {
+        if(pending)return true;
         if (event.getActionMasked()==MotionEvent.ACTION_DOWN && bitmap!=null) {
             fromX=(int)(event.getX()*bitmap.getWidth()/getWidth());fromY=(int)(event.getY()*bitmap.getHeight()/getHeight());
         }

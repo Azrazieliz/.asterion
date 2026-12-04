@@ -1,0 +1,314 @@
+package org.asterion.runtime;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.widget.*;
+import java.io.*;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.asterion.runtime.NativePackage;
+import org.asterion.runtime.DocumentPackage;
+import org.asterion.runtime.DocumentEditorView;
+import org.asterion.runtime.PackageView;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** Shared native host workspace. Embed by subclassing in the authorized host application. */
+public class DocumentWorkspaceActivity extends Activity {
+    private final ExecutorService io=Executors.newSingleThreadExecutor();
+    private final List<String> path=new ArrayList<>(); // accessed on the file worker
+    private LinearLayout panel;
+    private ScrollView scroll;
+    private PackageView view;
+    private DocumentEditorView editor;
+    private DocumentPackage document;
+    private NativePackage file;
+    private File workingFile;
+    private Uri sourceUri;
+    private static final int OPEN=1, EXPORT=2;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        scroll=new ScrollView(this);
+        panel=new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        int p=(int)(20*getResources().getDisplayMetrics().density);
+        panel.setPadding(p,p,p,p);
+        scroll.addView(panel);setContentView(scroll);home();
+        Uri incoming=getIntent()==null?null:getIntent().getData();
+        if(incoming!=null&&"content".equals(incoming.getScheme()))openUri(incoming);
+    }
+    protected final void label(String text) {
+        TextView v=new TextView(this);v.setText(text);v.setTextIsSelectable(true);panel.addView(v);
+    }
+    protected final void action(String text,Runnable run) {
+        Button b=new Button(this);b.setAllCaps(false);b.setText(text);b.setOnClickListener(v->run.run());panel.addView(b);
+    }
+    protected void home() {
+        panel.removeAllViews();setTitle("Computational knowledge");
+        action("Open Asterion package",()->pickDocument());
+        action("New Asterion document",this::newDocument);
+        action("Working documents",this::workingDocuments);
+    }
+    protected final void pickDocument(){
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE),OPEN);
+    }
+    private File workspace() throws IOException{
+        File dir=new File(getFilesDir(),"asterion-documents");
+        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Unable to create local document workspace");
+        return dir;
+    }
+    private String safeName(String name){
+        String cleaned=name.replaceAll("[^A-Za-z0-9 ._-]","_").trim();
+        if(cleaned.isEmpty()||cleaned.equals(".")||cleaned.equals(".."))cleaned="Untitled";
+        return cleaned.length()>70?cleaned.substring(0,70):cleaned;
+    }
+    private File unusedDocument(String title,String ext) throws IOException{
+        File dir=workspace();
+        String name=safeName(title);
+        if(name.endsWith(ext))name=name.substring(0,name.length()-ext.length());
+        if(name.isEmpty())name="Untitled";
+        for(int i=1;i<=10000;i++){
+            File f=new File(dir,name+(i==1?"":"-"+i)+ext);
+            if(!f.exists())return f;
+        }
+        throw new IOException("No unused document name");
+    }
+    protected final void newDocument(){
+        EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Untitled");
+        name.setContentDescription("Document name");
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("New Asterion document").setView(name)
+            .setNegativeButton("Cancel",null).setPositiveButton("Create",(d,w)->{
+                String title=name.getText().toString();
+                releaseViews();
+                work(()->{
+                    closeFile();
+                    File destination=unusedDocument(title,".asterion");
+                    String id="Document"+java.util.UUID.randomUUID().toString().replace("-","");
+                    file=NativePackage.create(destination,id);
+                    workingFile=destination;
+                    showEditor();
+                });
+            }).create();
+        dialog.setOnShowListener(d->{
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setAllCaps(false);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setAllCaps(false);
+        });dialog.show();
+    }
+    protected final void workingDocuments(){
+        work(()->{
+            File[] files=workspace().listFiles(f->f.isFile()&&(f.getName().endsWith(".asterion")||
+                f.getName().endsWith(".astk")||f.getName().endsWith(".asta")||f.getName().endsWith(".astmodel")));
+            render(()->{
+                home();setTitle("Working documents");
+                if(files==null||files.length==0){label("No local working documents yet.");return;}
+                java.util.Arrays.sort(files,java.util.Comparator.comparing(File::getName,String.CASE_INSENSITIVE_ORDER));
+                for(File f:files)action(f.getName(),()->{
+                    releaseViews();
+                    work(()->{closeFile();file=new NativePackage(f,"{\"edit\":true}");workingFile=f;showReader(false);});
+                });
+            });
+        });
+    }
+    private void editCopy(){
+        if(sourceUri==null)return;
+        Uri uri=sourceUri;
+        releaseViews();
+        work(()->{
+            query(method("root"));
+            JSONObject original=inspect(),m=original.getJSONObject("manifest");
+            String originalRevision=original.getString("revision");
+            if(m.getInt("version")!=2)throw new IOException("Migrate this historical package before editing.");
+            String ext=".asterion";
+            switch(m.getString("profile")){case "knowledge":ext=".astk";break;case "asset":ext=".asta";break;case "model":ext=".astmodel";break;}
+            File destination=unusedDocument(m.getString("id")+" copy",ext);
+            boolean valid=false;
+            try{
+                try{
+                    query(method("saveAs").put("expected",originalRevision).put("path",destination.getCanonicalPath()));
+                }catch(Exception unsupported){
+                    if(destination.exists()&&!destination.delete())throw new IOException("Cannot reset local copy");
+                    try(InputStream in=getContentResolver().openInputStream(uri);OutputStream out=new FileOutputStream(destination)){
+                        if(in==null)throw new IOException("Source document unavailable");
+                        transfer(in,out);
+                    }
+                }
+                NativePackage copy=new NativePackage(destination,"{\"edit\":true}");
+                try{
+                    JSONObject copied=new JSONObject(copy.request("{\"method\":\"inspect\"}"));
+                    if(!originalRevision.equals(copied.getString("revision")))
+                        throw new IOException("The source document changed. Reopen it before making an editable copy.");
+                    closeFile();file=copy;workingFile=destination;valid=true;
+                    showEditor();
+                }finally{if(!valid)copy.close();}
+            }finally{if(!valid)destination.delete();}
+        });
+    }
+    private static void transfer(InputStream in,OutputStream out) throws IOException{
+        byte[] buffer=new byte[65536];int n;
+        while((n=in.read(buffer))!=-1){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException();
+            out.write(buffer,0,n);
+        }
+        out.flush();
+    }
+    private void chooseExport(){
+        if(workingFile==null)return;
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/octet-stream")
+            .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,workingFile.getName()),EXPORT);
+    }
+    private void export(Uri uri){
+        releaseViews();
+        work(()->{
+            query(method("root"));
+            JSONObject state=inspect();
+            // The runtime creates a consistent non-overwriting snapshot of the committed package.
+            File tmp=File.createTempFile("asterion-export-",".pkg",getCacheDir());
+            if(!tmp.delete())throw new IOException("Unable to reserve export path");
+            try{
+                query(method("saveAs").put("expected",state.getString("revision")).put("path",tmp.getCanonicalPath()));
+                if(sourceUri!=null&&sourceUri.equals(uri))throw new IOException("Choose a new document rather than overwrite its source.");
+                try(InputStream in=new FileInputStream(tmp);OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                    if(out==null)throw new IOException("Destination unavailable");
+                    transfer(in,out);
+                }
+                showReader(false);render(()->Toast.makeText(this,"Saved a portable copy",Toast.LENGTH_SHORT).show());
+            }finally{tmp.delete();}
+        });
+    }
+    private interface Operation {void run() throws Exception;}
+    private void work(Operation operation) {
+        io.execute(()->{try {operation.run();}catch(Exception e){runOnUiThread(()->{
+            if(!isDestroyed()){releaseViews();setContentView(scroll);home();label(String.valueOf(e.getMessage()));}
+        });}});
+    }
+    private void render(Runnable run){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())run.run();});}
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(result!=RESULT_OK||data==null||data.getData()==null)return;
+        Uri uri=data.getData();
+        if(request==EXPORT){export(uri);return;}
+        if(request!=OPEN)return;
+        openUri(uri);
+    }
+    private void openUri(Uri uri){
+        if(!"content".equals(uri.getScheme())){
+            home();label("Select a document through a granted content URI.");return;
+        }
+        releaseViews();setContentView(scroll);panel.removeAllViews();label("Opening document…");
+        work(()->{
+            closeFile();
+            document=DocumentPackage.open(this,uri);
+            file=document.runtime();sourceUri=uri;
+            showReader(false);
+        });
+    }
+    private JSONObject query(JSONObject request) throws Exception {return new JSONObject(file.request(request.toString()));}
+    private static JSONObject method(String name) throws Exception{return new JSONObject().put("method",name);}
+    private JSONObject inspect() throws Exception{return query(method("inspect"));}
+    private void enter(String child) throws Exception {query(method("embedded").put("id",child));path.add(child);showManifest();}
+    private void parent() throws Exception{
+        if(!path.isEmpty())path.remove(path.size()-1);
+        query(method("root"));
+        for(String child:path)query(method("embedded").put("id",child));
+        showManifest();
+    }
+    private void showManifest() throws Exception{
+        JSONObject state=inspect(),m=state.getJSONObject("manifest");
+        String name=m.getString("id"),profile=m.getString("profile"),rev=state.getString("revision");
+        JSONObject objects=m.getJSONObject("objects"),embedded=m.getJSONObject("embedded");
+        JSONObject metadata=m.optJSONObject("metadata");boolean nested=!path.isEmpty();
+        render(()->{
+            home();setTitle(name);label(profile+" · "+rev);
+            if(metadata!=null&&metadata.length()>0)label(metadata.toString());
+            action("Read document",()->work(()->showReader(false)));
+            action("Explore representation",()->work(()->showReader(true)));
+            for(Iterator<String> it=objects.keys();it.hasNext();){String id=it.next();action(id,()->work(()->showObject(id)));}
+            for(Iterator<String> it=embedded.keys();it.hasNext();){String id=it.next();action("Open "+id,()->work(()->enter(id)));}
+            if(nested)action("Parent package",()->work(this::parent));
+        });
+    }
+    private Button toolbarButton(LinearLayout bar,String text,Runnable run){
+        Button b=new Button(this);b.setAllCaps(false);b.setText(text);b.setContentDescription(text);
+        b.setOnClickListener(v->run.run());bar.addView(b,new LinearLayout.LayoutParams(0,-2,1));return b;
+    }
+    protected final void releaseViews(){
+        if(view!=null){view.close();view=null;}
+        if(editor!=null){editor.close();editor=null;}
+    }
+    private void showReader(boolean technical) throws Exception{
+        query(method("presentation").put("mode",technical?"inspect":"read"));
+        JSONObject state=query(method("viewState"));
+        String title=technical?"Technical workspace":state.optString("presentationTitle","Asterion document");
+        render(()->showView(title,technical));
+    }
+    private void showView(String title,boolean technical){
+        releaseViews();setTitle(title);
+        LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);layout.addView(bar);
+        toolbarButton(bar,"Open document",this::pickDocument);
+        toolbarButton(bar,technical?"Package objects":"Inspect package",this::leaveView);
+        if(!technical){
+            if(workingFile!=null){
+                toolbarButton(bar,"Edit",()->{releaseViews();work(this::showEditor);});
+                toolbarButton(bar,"Save As",this::chooseExport);
+            }else if(sourceUri!=null)toolbarButton(bar,"Edit a copy",this::editCopy);
+        }
+        view=new PackageView(this,file);layout.addView(view,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);
+    }
+    private void showEditor() throws Exception{
+        query(method("root"));query(method("presentation").put("mode","read"));
+        render(()->{
+            releaseViews();setTitle("Author document");
+            LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);layout.addView(bar);
+            toolbarButton(bar,"Read document",()->{releaseViews();work(()->showReader(false));});
+            toolbarButton(bar,"Save As",this::chooseExport);
+            toolbarButton(bar,"Library",()->{releaseViews();setContentView(scroll);home();});
+            editor=new DocumentEditorView(this,file);
+            layout.addView(editor,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);
+        });
+    }
+    private void leaveView(){releaseViews();setContentView(scroll);work(this::showManifest);}
+    private void showObject(String id) throws Exception{
+        JSONObject o=query(method("object").put("id",id)),m=inspect().getJSONObject("manifest");
+        String address=m.getString("id")+"/"+id,structured=o.toString(2);JSONArray entries=m.getJSONArray("entrypoints");
+        JSONObject objectValue=o.optJSONObject("value");String abi=objectValue==null?"":objectValue.optString("abi","");
+        boolean entry=false;for(int i=0;i<entries.length();i++)entry|=id.equals(entries.getString(i));
+        boolean canRun=entry&&"core:operator".equals(o.getString("type"));JSONObject defaults=new JSONObject();
+        if(canRun){JSONObject signature=o.getJSONObject("value").getJSONObject("inputs");for(Iterator<String> keys=signature.keys();keys.hasNext();){
+            String key=keys.next(),type=signature.getString(key);Object value=JSONObject.NULL;
+            switch(type){case "int":value=0;break;case "bool":value=false;break;case "string":value="";break;
+                case "record":value=new JSONObject();break;case "list":value=new JSONArray();break;}
+            defaults.put(key,value);}}
+        render(()->{
+            panel.removeAllViews();setTitle(id);action("Package objects",()->work(this::showManifest));
+            if(!abi.isEmpty())label("ABI: "+abi);
+            if(canRun){
+                EditText params=new EditText(this);params.setContentDescription("Named inputs as JSON");
+                params.setText(defaults.toString());panel.addView(params);
+                TextView output=new TextView(this);output.setTextIsSelectable(true);
+                action("Execute operator",()->{String raw=params.getText().toString();work(()->{
+                    try{String receipt=query(method("run").put("entry",address).put("inputs",new JSONObject(raw))).toString(2);
+                        render(()->output.setText(receipt));}catch(Exception e){render(()->output.setText(String.valueOf(e.getMessage())));}
+                });});panel.addView(output);
+            }label(structured);
+        });
+    }
+    @Override public void onBackPressed(){
+        if(view!=null||editor!=null){releaseViews();setContentView(scroll);home();}
+        else super.onBackPressed();
+    }
+    private void closeFile(){
+        if(document!=null){try{document.close();}catch(IOException ignored){}document=null;}
+        else if(file!=null)file.close();
+        file=null;workingFile=null;sourceUri=null;path.clear();
+    }
+    @Override protected void onDestroy(){releaseViews();io.execute(this::closeFile);io.shutdown();super.onDestroy();}
+}

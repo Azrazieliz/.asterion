@@ -26,7 +26,8 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
     private final ScrollView scroll;
     private PackageView preview;
     private View previewBack;
-    private boolean closed,busy,writable;
+    private volatile boolean closed;
+    private boolean busy,writable;
     private JSONObject state,manifest;
     private String redoTarget;
     private interface Action { void run() throws Exception; }
@@ -54,6 +55,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         if(closed||busy)return;
         busy=true;status.setText("Working");
         worker.execute(()->{
+            if(closed)return;
             try{
                 JSONObject result=work.run();
                 post(()->{
@@ -132,7 +134,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         button(body,"Preview",()->showPreview(null));
         button(body,"Revision history",()->perform(()->query(method("history").put("limit",64)),r->{
             reset("Revision history");button(body,"Objects",this::refresh);
-            JSONArray revisions=r.optJSONArray("history");
+            JSONArray revisions=r.optJSONArray("items");
             label(body,revisions==null?r.toString(2):revisions.toString(2));
         }));
         button(body,"Refresh",this::refresh);
