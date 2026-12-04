@@ -97,3 +97,131 @@ fn blank_package_profiles_share_the_same_native_host() {
         host::close(reopened);
     }
 }
+
+fn revision(v: &Value) -> &str { v["revision"].as_str().unwrap() }
+
+#[test]
+fn same_host_authors_distinct_documents_and_composes_pinned_knowledge() {
+    let dir = tempfile::tempdir().unwrap();
+    // A data document with executable queries and a native table, not a bespoke viewer.
+    let data_path = dir.path().join("records.asterion");
+    let (db, start) = create(&data_path, "Records", "intelligence");
+    let data = request(db,json!({"method":"author","expected":start,"home":"table","objects":[
+        {"id":"rows","type":"core:data","refs":[],"authority":"editable","value":[{"name":"a","mass":2},{"name":"b","mass":9}]},
+        {"id":"table","type":"core:representation","refs":[],"value":{"kind":"table","title":"Records","entry":"Records/light","inputs":{"limit":5}}}
+    ]}));
+    let compiled = request(db,json!({"method":"compileAdd","expected":revision(&data),
+        "source":"asterion 2; package Records intelligence; export fn light(limit:int) -> list = filter(read(Records/rows),r => field(r,\"mass\") < limit);"}));
+    assert_eq!(request(db,json!({"method":"run","entry":"Records/light","inputs":{"limit":5}}))["result"],json!([{"name":"a","mass":2}]));
+    assert_eq!(request(db,json!({"method":"query","type":"core:data"}))["items"].as_array().unwrap().len(),1);
+    request(db,json!({"method":"activate"}));
+    assert_eq!(host::frame(db,640,420).unwrap().len(),640*420*4);
+    let edit = request(db,json!({"method":"author","expected":revision(&compiled),"edits":[
+        {"id":"rows","value":[{"name":"a","mass":7},{"name":"b","mass":9}]}
+    ]}));
+    assert_eq!(request(db,json!({"method":"run","entry":"Records/light","inputs":{"limit":5}}))["result"],json!([]));
+    let undo=request(db,json!({"method":"undo","expected":revision(&edit)}));
+    assert_eq!(revision(&undo),revision(&compiled));
+    let redo=request(db,json!({"method":"redo","expected":revision(&undo),"target":revision(&edit)}));
+    assert_eq!(revision(&redo),revision(&edit));
+    assert_eq!(request(db,json!({"method":"history","limit":2}))["items"].as_array().unwrap().len(),2);
+    host::close(db);
+    let db=host::open(data_path.to_str().unwrap(),&json!({})).unwrap();
+    assert_eq!(request(db,json!({"method":"run","entry":"Records/light","inputs":{"limit":8}}))["result"],json!([{"name":"a","mass":7}]));
+    host::close(db);
+
+    // Independent library, native math document, and temporary composition.
+    let library_path=dir.path().join("Core.astk");
+    let library_pin=asterion_store::compiler::compile(
+        include_str!("../stdlib/Core.ast"),&library_path,&[]).unwrap();
+    let math_path=dir.path().join("math.asterion");
+    let (math, math_initial)=create(&math_path,"Math","intelligence");
+    let linked=host::open(math_path.to_str().unwrap(), &json!({"edit":true,"dependencies":[library_path.to_str().unwrap()]})).unwrap();
+    host::close(math);
+    let math_code=format!("asterion 2; package Math intelligence; use AsterionCore at \"{}\"; export fn projection(x:int) -> int = call(AsterionCore/dot2,ax=x,ay=2,bx=3,by=4);",library_pin);
+    let math_compiled=request(linked,json!({"method":"compileAdd","expected":math_initial,"source":math_code}));
+    assert_eq!(request(linked,json!({"method":"run","entry":"Math/projection","inputs":{"x":2}}))["result"],14);
+    host::close(linked);
+    assert_eq!(Package::open(&library_path).unwrap().head("main").unwrap(),library_pin);
+    assert_eq!(Package::open(&math_path).unwrap().head("main").unwrap(),revision(&math_compiled));
+    let standalone=host::open(math_path.to_str().unwrap(),&json!({"edit":true})).unwrap();
+    assert!(host::request(standalone,&json!({"method":"run","entry":"Math/projection","inputs":{"x":2}})).is_err());
+    request(standalone,json!({"method":"author","expected":revision(&math_compiled),
+        "embedded":[{"path":library_path.to_str().unwrap(),"revision":library_pin,"link":true}]}));
+    host::close(standalone);
+    let math=host::open(math_path.to_str().unwrap(),&json!({})).unwrap();
+    assert_eq!(request(math,json!({"method":"run","entry":"Math/projection","inputs":{"x":3}}))["result"],17);
+    host::close(math);
+
+    // Procedural time-varying representation uses the same scene engine.
+    let motion_path=dir.path().join("motion.asterion");
+    let (motion,motion_initial)=create(&motion_path,"MotionDoc","intelligence");
+    let ops=request(motion,json!({"method":"compileAdd","expected":motion_initial,
+        "source":"asterion 2; package MotionDoc intelligence; export fn frame(tick:int) -> list = vector(0,tick,0,0-tick,0);"}));
+    request(motion,json!({"method":"author","expected":revision(&ops),"home":"curve","objects":[
+        {"id":"curve","type":"core:representation","refs":[],"value":{"kind":"curve","title":"Motion","entry":"MotionDoc/frame","inputs":{"tick":0},"timeline":{"name":"tick","max":10}}}
+    ]}));
+    request(motion,json!({"method":"tick","tick":0}));
+    let frame0=host::frame(motion,640,420).unwrap();
+    request(motion,json!({"method":"tick","tick":2}));
+    assert_ne!(frame0,host::frame(motion,640,420).unwrap());
+    host::close(motion);
+    let reopened=host::open(motion_path.to_str().unwrap(),&json!({})).unwrap();
+    assert_eq!(request(reopened,json!({"method":"run","entry":"MotionDoc/frame","inputs":{"tick":3}}))["result"],json!([0,3,0,-3,0]));
+    host::close(reopened);
+
+    // A small explicit domain rule, not a claim of general artistic intelligence.
+    let domain_path=dir.path().join("inventory.asterion");
+    let (domain,domain_initial)=create(&domain_path,"Inventory","intelligence");
+    request(domain,json!({"method":"compileAdd","expected":domain_initial,
+        "source":"asterion 2; package Inventory intelligence; export fn reorder(stock:int,reserved:int,threshold:int) -> bool requires not(stock < 0) requires not(reserved < 0) = stock - reserved < threshold; gap supplierLeadTime \"Supplier lead time is not yet known\";"}));
+    assert_eq!(request(domain,json!({"method":"run","entry":"Inventory/reorder","inputs":{"stock":8,"reserved":5,"threshold":4}}))["result"],true);
+    assert_eq!(request(domain,json!({"method":"object","id":"supplierLeadTime"}))["type"],"core:gap");
+    host::close(domain);
+    let reopened=host::open(domain_path.to_str().unwrap(),&json!({})).unwrap();
+    assert_eq!(request(reopened,json!({"method":"run","entry":"Inventory/reorder","inputs":{"stock":9,"reserved":1,"threshold":4}}))["result"],false);
+    host::close(reopened);
+
+    // A real embedded asset and native range read from the same package store.
+    let raw_path=dir.path().join("asset.bin");
+    std::fs::write(&raw_path,b"original resource bytes").unwrap();
+    let asset_path=dir.path().join("asset.asta");
+    let (asset,asset_initial)=create(&asset_path,"Asset","asset");
+    let asset_revision=request(asset,json!({"method":"author","expected":asset_initial,
+        "resources":[{"name":"original","path":raw_path.to_str().unwrap()}],"objects":[
+            {"id":"info","type":"core:data","refs":[],"value":{"resource":"original"}}
+        ]}));
+    host::close(asset);
+    let knowledge_path=dir.path().join("bundle.astk");
+    let (knowledge,knowledge_initial)=create(&knowledge_path,"Bundle","knowledge");
+    request(knowledge,json!({"method":"author","expected":knowledge_initial,"embedded":[
+        {"path":asset_path.to_str().unwrap(),"revision":revision(&asset_revision)}
+    ]}));
+    host::close(knowledge);
+    let knowledge=host::open(knowledge_path.to_str().unwrap(),&json!({})).unwrap();
+    request(knowledge,json!({"method":"embedded","id":"Asset"}));
+    assert_eq!(host::range(knowledge,"original",0,8).unwrap(),b"original".to_vec());
+    host::close(knowledge);
+    assert_eq!(Package::open(&asset_path).unwrap().head("main").unwrap(),revision(&asset_revision));
+
+    // Model and persistent state share one native model package.
+    let weights: Vec<u8> = [2.0f32,3.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+    let weight_path=dir.path().join("weights.bin");
+    std::fs::write(&weight_path,&weights).unwrap();
+    let model_path=dir.path().join("model.astmodel");
+    let (model,model_initial)=create(&model_path,"Model","model");
+    let first=request(model,json!({"method":"author","expected":model_initial,"resources":[
+        {"name":"weights","path":weight_path.to_str().unwrap()}
+    ],"objects":[
+        {"id":"linear","type":"model:linear","refs":[],"value":{"abi":"dense-linear/f32-v1","shape":[1,2],"conditioning":"pair","output":"scalar","weight":{"dtype":"f32le","shape":[1,2],"resource":"weights","sha256":asterion_store::persistence::hash(&weights)}}},
+        {"id":"state","type":"core:data","refs":[],"authority":"editable","value":{"iterations":0}}
+    ]}));
+    assert_eq!(request(model,json!({"method":"infer","id":"linear","conditioning":{"interface":"pair","values":[4,5]}}))["values"][0].as_f64(),Some(23.0));
+    request(model,json!({"method":"edit","expected":revision(&first),"id":"state","value":{"iterations":1}}));
+    host::close(model);
+    let reopened=host::open(model_path.to_str().unwrap(),&json!({})).unwrap();
+    assert_eq!(request(reopened,json!({"method":"object","id":"state"}))["value"]["iterations"],1);
+    assert_eq!(request(reopened,json!({"method":"infer","id":"linear","conditioning":{"interface":"pair","values":[1,1]}}))["values"][0].as_f64(),Some(5.0));
+    assert_eq!(request(reopened,json!({"method":"verify"}))["verified"],true);
+    host::close(reopened);
+}

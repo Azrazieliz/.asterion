@@ -334,6 +334,23 @@ impl Package {
         tx.commit()?;
         Ok(())
     }
+    /// Restore a known direct child without losing immutable revision history.
+    pub fn redo(&self, branch: &str, expected: &str, target: &str) -> Result<()> {
+        let mut db = self.writer()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::guard(&tx, branch, Some(expected))?;
+        let parent = self.manifest(expected)?;
+        let child = self.manifest(target)?;
+        if child["parent"] != expected || child["id"] != parent["id"]
+            || child["profile"] != parent["profile"]
+        {
+            return Err("E_AUTHORITY: redo target is not a direct child".into());
+        }
+        tx.execute("UPDATE heads SET hash=? WHERE name=?", [target, branch])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn rollback(&self, branch: &str, expected: &str, target: &str) -> Result<()> {
         let mut db = self.writer()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

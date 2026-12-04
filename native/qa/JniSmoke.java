@@ -16,5 +16,22 @@ public final class JniSmoke {
         } finally { p.close(); }
         try { p.request("{\"method\":\"inspect\"}"); throw new AssertionError("closed handle"); }
         catch (IOException expected) { if(!expected.getMessage().contains("E_HANDLE")) throw expected; }
+        java.nio.file.Path temp=java.nio.file.Files.createTempDirectory("asterion-jni");
+        File blank=temp.resolve("blank.asterion").toFile();
+        try {
+            try(NativePackage created=NativePackage.create(blank,"Neutral")) {
+                String state=created.request("{\"method\":\"inspect\"}");
+                if (!state.contains("\"objects\":{}") || !state.contains("\"selected\":\"\""))
+                    throw new AssertionError(state);
+                if (created.frame(400,240).length!=96000) throw new AssertionError("blank frame");
+            }
+            try(NativePackage reopened=new NativePackage(blank)) {
+                if (!reopened.request("{\"method\":\"inspect\"}").contains("\"Neutral\""))
+                    throw new AssertionError("blank reopen");
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(blank.toPath());
+            java.nio.file.Files.deleteIfExists(temp);
+        }
     }
 }

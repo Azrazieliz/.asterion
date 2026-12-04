@@ -81,3 +81,5 @@ asterion-store duplicate Notes.asterion NotesCopy.asterion
 ```
 
 A neutral file begins with no content. The native C/JNI host can create it directly using the `create` open option, then send revision-checked `author`, `compileAdd`, and `edit` requests. See [the document lifecycle contract](spec/NATIVE.md#neutral-document-lifecycle-additive-authoring). No browser or compiler installation is required by the end user. Additive source compilation and object transactions use the distributed runtime; this is not yet a full visual authoring environment.
+
+The native distribution also builds the first reusable standard library, `Core.astk`. Documents use an exact library snapshot rather than duplicating runtime code. The same authoring transaction can stream embedded resources, bundle independent pinned packages, and edit eligible object values; `history`, `undo` and explicit `redo` use the existing immutable revision graph.

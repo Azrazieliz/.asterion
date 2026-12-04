@@ -86,6 +86,28 @@ impl Session {
         if method == "heads" {
             return self.package.heads();
         }
+        if method == "history" {
+            let limit = q.get("limit").map_or(Some(64), Value::as_u64)
+                .filter(|n| (1..=256).contains(n)).ok_or("E_LIMIT: history page")? as usize;
+            let mut pin = q.get("start").map(|v| v.as_str().ok_or("E_TYPE")).transpose()?
+                .unwrap_or(&self.revision).to_owned();
+            let mut revisions = vec![];
+            for _ in 0..limit {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("E_CANCELLED".into());
+                }
+                let snapshot = self.package.manifest(&pin)?;
+                if snapshot["id"] != m["id"] || snapshot["profile"] != m["profile"] {
+                    return Err("E_SCOPE: unrelated revision".into());
+                }
+                revisions.push(json!({"revision":pin,"parent":snapshot["parent"],"reason":snapshot["reason"]}));
+                match snapshot["parent"].as_str() {
+                    Some(parent) => pin = parent.to_owned(),
+                    None => return Ok(json!({"items":revisions,"next":null})),
+                }
+            }
+            return Ok(json!({"items":revisions,"next":pin}));
+        }
         if method == "compare" {
             let other = self.package.manifest(string(q, "revision")?)?;
             if other["id"] != m["id"] {

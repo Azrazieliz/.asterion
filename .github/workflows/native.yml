@@ -26,6 +26,12 @@ jobs:
           javac -d build/java native/android/src/org/asterion/runtime/NativePackage.java native/qa/JniSmoke.java
           java -Djava.library.path=native/target/debug -cp build/java JniSmoke samples/packages/Acoustics.astk
       - run: cargo build --locked --release --manifest-path native/Cargo.toml --features desktop
+      - name: Compile the reusable native standard library
+        shell: bash
+        run: |
+          mkdir -p build/stdlib
+          native/target/release/asterion-store compile native/stdlib/Core.ast build/stdlib/Core.astk
+          native/target/release/asterion-store inspect build/stdlib/Core.astk
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ runner.os }}
@@ -36,6 +42,7 @@ jobs:
             native/target/release/*.dll
             native/target/release/*.so
             native/include/asterion.h
+            build/stdlib/Core.astk
             build/native-window/*.png
   android-sdk:
     runs-on: ubuntu-latest

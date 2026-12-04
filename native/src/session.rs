@@ -2,7 +2,30 @@
 use crate::{executor::Environment, profiles, Package, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::io::Read;
+
+struct ResourceInput<'a> {
+    file: std::fs::File,
+    cancel: &'a AtomicBool,
+}
+impl Read for ResourceInput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("E_CANCELLED: resource import"));
+        }
+        self.file.read(buf)
+    }
+}
+fn array_field<'a>(q: &'a Value, key: &str, max: usize) -> Result<&'a [Value]> {
+    match q.get(key) {
+        None => Ok(&[]),
+        Some(v) => v.as_array()
+            .filter(|a| a.len() <= max)
+            .map(Vec::as_slice)
+            .ok_or_else(|| format!("E_TYPE or E_LIMIT: {key}").into()),
+    }
+}
 
 pub struct Session {
     pub package: Package,
@@ -122,29 +145,136 @@ impl Session {
         self.manifest = self.package.manifest(&rev)?;
         Ok(json!({"revision":rev}))
     }
-    /// Accept a batch of new non-operator objects under the existing edit grant.
-    /// Source operators enter via compileAdd, not unvalidated IR injection.
-    fn author(&mut self, q: &Value) -> Result<Value> {
+    /// One host-authorized transaction over new objects, permitted value edits,
+    /// imported resources, exact pins, and embedded package snapshots.
+    /// Paths are supplied by the host, never by document execution.
+    fn author(&mut self, q: &Value, cancel: &AtomicBool) -> Result<Value> {
+        use crate::persistence::{ident, Delta};
+        use std::collections::BTreeSet;
         self.require_root_write()?;
         let expected = string(q, "expected")?;
         if expected != self.revision {
             return Err("E_CONFLICT: stale authoring revision".into());
         }
-        let objects = q["objects"].as_array().ok_or("E_TYPE: object list")?;
-        if objects.is_empty() || objects.len() > 4096 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("E_CANCELLED".into());
+        }
+        let mut objects = array_field(q, "objects", 4096)?.to_vec();
+        let edits = array_field(q, "edits", 4096)?;
+        let sources = array_field(q, "resources", 64)?;
+        let bundles = array_field(q, "embedded", 64)?;
+        if objects.len() + edits.len() > 4096 {
             return Err("E_LIMIT: authoring batch".into());
         }
-        for object in objects {
+        let mut seen = BTreeSet::new();
+        for object in &objects {
             crate::schema::object(object)?;
             let id = string(object, "id")?;
-            if self.manifest["objects"].get(id).is_some() {
+            if !seen.insert(id.to_owned()) || self.manifest["objects"].get(id).is_some() {
                 return Err("E_COLLISION: use an authorized edit for existing objects".into());
             }
             if object["type"] == "core:operator" {
                 return Err("E_AUTHORITY: use compileAdd for source operators".into());
             }
         }
-        let rev = self.package.revise(&self.branch, expected, objects, "native-author")?;
+        for edit in edits {
+            let id = string(edit, "id")?;
+            if !seen.insert(id.to_owned()) {
+                return Err("E_COLLISION: repeated object edit".into());
+            }
+            let mut object = self.package.object(expected, id)?;
+            if object["authority"] != "editable" || object["type"] == "core:operator"
+                || object.get("schema").is_some()
+            {
+                return Err("E_AUTHORITY: edit unavailable".into());
+            }
+            let value = edit.get("value").ok_or("E_TYPE: missing value")?;
+            if std::mem::discriminant(&object["value"]) != std::mem::discriminant(value) {
+                return Err("E_TYPE: value kind".into());
+            }
+            object["value"] = value.clone();
+            objects.push(object);
+        }
+        let mut files = Vec::new();
+        let mut names = BTreeSet::new();
+        for resource in sources {
+            let name = string(resource, "name")?;
+            if !ident(name) || !names.insert(name) || self.manifest["resources"].get(name).is_some() {
+                return Err("E_COLLISION: resource name already exists or is invalid".into());
+            }
+            let path = Path::new(string(resource, "path")?);
+            if !std::fs::metadata(path)?.is_file() {
+                return Err("E_IO: resource must be a regular file".into());
+            }
+            let file = std::fs::File::open(path)?;
+            if !file.metadata()?.is_file() {
+                return Err("E_IO: resource must be a regular file".into());
+            }
+            files.push((name, ResourceInput { file, cancel }));
+        }
+        let mut embedded = Vec::new();
+        let mut embedded_names = BTreeSet::new();
+        let mut dependencies = self.manifest["dependencies"].clone();
+        if let Some(pins) = q.get("dependencies") {
+            let pins = pins.as_object().filter(|p| p.len() <= 256).ok_or("E_TYPE: dependency pins")?;
+            for (id, pin) in pins {
+                if !ident(id) || id == string(&self.manifest, "id")? || !crate::schema::digest(pin) {
+                    return Err("E_DEP: invalid dependency pin".into());
+                }
+                if dependencies.get(id).is_some_and(|p| p != pin) {
+                    return Err("E_CONFLICT: immutable dependency pin".into());
+                }
+                dependencies[id] = pin.clone();
+            }
+        }
+        for bundle in bundles {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("E_CANCELLED".into());
+            }
+            let source = Package::open(string(bundle, "path")?)?;
+            let pin = string(bundle, "revision")?;
+            let manifest = source.manifest(pin)?;
+            let id = string(&manifest, "id")?;
+            if !embedded_names.insert(id.to_owned()) || self.manifest["embedded"].get(id).is_some()
+                || id == string(&self.manifest, "id")?
+            {
+                return Err("E_COLLISION: embedded package identity".into());
+            }
+            if bundle["link"] == true {
+                if dependencies.get(id).is_some_and(|p| p.as_str() != Some(pin)) {
+                    return Err("E_CONFLICT: immutable dependency pin".into());
+                }
+                dependencies[id] = json!(pin);
+            }
+            embedded.push((source, pin.to_owned()));
+        }
+        let mut metadata = self.manifest["metadata"].clone();
+        if let Some(home) = q.get("home") {
+            let id = home.as_str().ok_or("E_TYPE: home object ID")?;
+            if !seen.contains(id) && self.manifest["objects"].get(id).is_none() {
+                return Err("E_DEFINITION: home object".into());
+            }
+            if metadata.get("studio").is_some_and(|v| !v.is_object()) {
+                return Err("E_SCHEMA: studio metadata".into());
+            }
+            metadata["studio"]["home"] = json!(format!("{}/{}", string(&self.manifest, "id")?, id));
+        }
+        if objects.is_empty() && files.is_empty() && embedded.is_empty()
+            && dependencies == self.manifest["dependencies"]
+            && metadata == self.manifest["metadata"]
+        {
+            return Err("E_TYPE: empty transaction".into());
+        }
+        let resources = files.iter_mut().map(|(name, input)| (*name, input as &mut dyn Read)).collect();
+        let embedded = embedded.iter().map(|(p, pin)| (p, pin.as_str())).collect();
+        let rev = self.package.commit(&self.branch, expected, "native-author", Delta {
+            objects: &objects,
+            resources,
+            embedded,
+            dependencies: Some(dependencies),
+            metadata: Some(metadata),
+            ..Default::default()
+        })?;
         self.root = rev.clone();
         self.switch(&rev)?;
         Ok(json!({"revision":rev}))
@@ -153,7 +283,7 @@ impl Session {
     pub fn request(&mut self, q: &Value, cancel: &AtomicBool) -> Result<Value> {
         let method = string(q, "method")?;
         match method {
-            "verify" | "compare" | "heads" | "requirements" | "query" | "relations" => {
+            "verify" | "compare" | "heads" | "requirements" | "query" | "relations" | "history" => {
                 self.inspect_request(q, cancel)
             }
             "inspect" => Ok(
@@ -164,7 +294,7 @@ impl Session {
             ),
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
-        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","branch","rollback"],"dependencies":self.dependencies_status(),
+        "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","branch","rollback","undo","redo","history"],"dependencies":self.dependencies_status(),
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["page","table","layers","curve","mesh","rig","lattice","clip","media","board"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
@@ -289,7 +419,7 @@ impl Session {
                 self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
             }
             "edit" => self.edit(q),
-            "author" => self.author(q),
+            "author" => self.author(q, cancel),
             "compileAdd" => {
                 self.require_root_write()?;
                 let expected = string(q, "expected")?;
@@ -325,6 +455,26 @@ impl Session {
                 self.package.branch(name, &self.revision)?;
                 self.branch = name.into();
                 Ok(json!({"branch":name,"revision":self.revision}))
+            }
+            "undo" | "redo" => {
+                self.require_root_write()?;
+                let expected = string(q, "expected")?;
+                if expected != self.revision {
+                    return Err("E_CONFLICT: stale revision".into());
+                }
+                let target = if method == "undo" {
+                    self.manifest["parent"].as_str().ok_or("E_RANGE: no parent revision")?.to_owned()
+                } else {
+                    string(q, "target")?.to_owned()
+                };
+                if method == "undo" {
+                    self.package.rollback(&self.branch, expected, &target)?;
+                } else {
+                    self.package.redo(&self.branch, expected, &target)?;
+                }
+                self.root = target.clone();
+                self.switch(&target)?;
+                Ok(json!({"revision":target,"previous":expected}))
             }
             "rollback" => {
                 self.require_root_write()?;

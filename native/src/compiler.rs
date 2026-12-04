@@ -440,6 +440,9 @@ fn compile_unit(
             }
             _ => return Err("E_SYNTAX: declaration".into()),
         };
+        if existing.is_some() && rule == Rule::data && ty == "core:operator" {
+            return Err("E_AUTHORITY: declare source operators as checked functions".into());
+        }
         locations.insert(key, (line, col));
         insert(
             &mut objects,
