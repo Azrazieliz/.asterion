@@ -87,9 +87,17 @@ impl Frame {
             .map(|h| h.action.clone())
     }
     fn rect(&mut self, r: [f32; 4], color: Rgb) {
-        if let Some(v) = Rect::from_xywh(r[0], r[1], r[2], r[3]) {
-            self.pixels
-                .fill_rect(v, &paint(color), Transform::identity(), None);
+        // Axis-aligned interface geometry and hairline rules are pixel-aligned.
+        // Fractional one-pixel AA rectangles hit a tiny-skia 0.11.4 scanner
+        // assertion on narrow scientific layouts. Keep AA for arbitrary paths.
+        if r.iter().any(|v|!v.is_finite())||r[2]<=0.||r[3]<=0.{return;}
+        let (w,h)=(self.pixels.width() as f32,self.pixels.height() as f32);
+        let x=r[0].round().clamp(0.,w);let y=r[1].round().clamp(0.,h);
+        let right=(r[0]+r[2]).round().clamp(0.,w);
+        let bottom=(r[1]+r[3]).round().clamp(0.,h);
+        if let Some(v)=Rect::from_xywh(x,y,right-x,bottom-y){
+            let mut ink=paint(color);ink.anti_alias=false;
+            self.pixels.fill_rect(v,&ink,Transform::identity(),None);
         }
     }
     fn path(&mut self, points: &[[f32; 2]], color: Rgb, fill: bool) {
@@ -713,4 +721,21 @@ pub fn period(v: &Value) -> u32 {
         .unwrap_or(63)
         .min(65535) as u32
         + 1
+}
+
+#[cfg(test)]
+mod rectangle_tests {
+    use super::*;
+    #[test]
+    fn fractional_thin_rectangles_are_clipped_and_pixel_aligned(){
+        let mut f=Frame{pixels:Pixmap::new(390,844).unwrap(),hits:vec![],semantics:vec![],diagnostic:None};
+        for x in [0.125,17.375,55.25,389.75,-0.5]{
+            for y in [0.3,210.77,800.25,843.7]{
+                f.rect([x,y,1.,128.],INK);
+                f.rect([x,y,220.,1.],AQUA);
+            }
+        }
+        f.rect([f32::NAN,0.,1.,1.],INK);
+        assert!(f.pixels.data().iter().any(|n|*n!=0));
+    }
 }

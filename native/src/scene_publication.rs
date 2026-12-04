@@ -100,7 +100,7 @@ fn prose_context(s:&Session,o:&Value,path:&str)->Result<Value>{
 }
 fn mark_prose(s:&Session,o:&Value,items:&mut [Item],path:&str){
     if prose_context(s,o,path).is_err(){return;}
-    let action=json!({"method":"contextSelect","part":path,"expected":s.revision});
+    let action=json!({"method":"contextText","part":path,"expected":s.revision});
     for item in items{
         if let Item::Text(line,size,color,height,face,role)=item{
             *item=Item::Prose(line.clone(),*size,*color,*height,*face,*role,action.clone());
@@ -347,7 +347,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
             s.publication_page=0;
             Ok(json!({"open":s.contents_open}))
         }
-        "contextSelect"=>{
+        "contextSelect"|"contextText"=>{
             if !s.reading || q["expected"]!=s.revision{return Err("E_CONFLICT: stale selection".into());}
             let context=if let Some(part)=q.get("part"){
                 let object=s.package.object(&s.revision,&s.selected)?;
