@@ -37,8 +37,7 @@ fn heterogeneous_portable_computational_workspace_qualification(){
         "dependencies":[library,model]})).unwrap();
     let initial=ask(h,json!({"method":"inspect"}));
     let source=format!("asterion 2; package QualificationLab intelligence; use LabRules at \"{knowledge_pin}\"; export fn step(state:int,tick:int) -> int = state + read(QualificationLab/rate); export fn feasible(x:int) -> bool = x < 4999; export fn score(x:int) -> int = x; export fn trace(rate:int,tick:int) -> list = vector(0,call(LabRules/effort,load=rate,tick=tick),0);");
-    let compiled=ask(h,json!({"method":"compileAdd","expected":rev(&initial),"source":source}));
-    let state=ask(h,json!({"method":"author","expected":rev(&compiled),
+    let authored=ask(h,json!({"method":"author","expected":rev(&initial),
         "embedded":[{"path":library,"revision":knowledge_pin,"link":true},{"path":model,"revision":model_pin,"link":true}],
         "resources":[{"name":"measurements","path":input}],"objects":[
             obj("rate","core:data",json!(3),true),
@@ -51,6 +50,7 @@ fn heterogeneous_portable_computational_workspace_qualification(){
                 "certificate":{"scale":1,"multipliers":[{"premise":0,"weight":1},{"premise":1,"weight":1}]},
                 "witness":{"denominator":1,"numerators":{"a":1,"b":1}}}),false)
         ]}));
+    let state=ask(h,json!({"method":"compileAdd","expected":rev(&authored),"source":source}));
     let materialized=ask(h,json!({"method":"modelMaterialize","expected":rev(&state),"address":"LabNumerics/calibrate",
         "id":"Calibration","conditioning":{"x":{"tensor":"QualificationLab/Input"}}}));
     assert_eq!(materialized["outputs"]["field"]["byteLength"],1_048_576);
