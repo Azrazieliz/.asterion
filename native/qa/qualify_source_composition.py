@@ -34,6 +34,9 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument("scenario",type=Path);parser.add_argument("directory",type=Path)
     parser.add_argument("--runtime",required=True);parser.add_argument("--library",type=Path);args=parser.parse_args()
     scenario=json.loads(args.scenario.read_text(encoding="utf-8"));root=args.directory;runtime=args.runtime
+    # This grant is host policy, chosen independently of any stored receipt.
+    # Replaying an imported file must not grant the budget requested by that file.
+    qualification_budget={"maxSteps":100000,"maxValueBytes":67108864}
     member_specs=scenario["members"];members={};originals={};bundles=[];bindings={};parameters={};references=[]
     for member,spec in member_specs.items():
         path=root/(spec["package"]+".astk")
@@ -81,7 +84,7 @@ def main():
             home="Workspace",objects=[plan,object_("Query","core:data",scenario["inputs"],True),object_("Assessment","core:data",{},True),
                 object_("Gates","core:data",gate_rows()),*replace(scenario["objects"])])
         revision=state["revision"]
-        base={"address":name+"/Composition","expected":revision,"inputs":scenario["inputs"],"seed":scenario["seed"],"verifyResources":True,"executionBudget":{"maxSteps":100000,"maxValueBytes":67108864}}
+        base={"address":name+"/Composition","expected":revision,"inputs":scenario["inputs"],"seed":scenario["seed"],"verifyResources":True,"executionBudget":qualification_budget}
         composed=rpc.ask("knowledgeCompose",**base)
         assert not composed["losses"] and composed["sourceAuthorityPreserved"]
         temporary=rpc.ask("knowledgeApply",**base);assert not temporary["committed"]
@@ -113,7 +116,7 @@ def main():
     subprocess.run([runtime,"duplicate",str(path),str(duplicate)],check=True,capture_output=True)
     with NativeModel(runtime,duplicate) as rpc:
         assert rpc.initial["revision"]==final and rpc.ask("verify")["verified"]
-        replay=rpc.ask("knowledgeReplay",id="SourceAssessment")
+        replay=rpc.ask("knowledgeReplay",id="SourceAssessment",executionBudget=qualification_budget)
         assert replay["verified"] and rpc.ask("inspect")["revision"]==final
         persisted=rpc.ask("object",id="SourceAssessment")
         assertions(persisted["value"]["receipt"],scenario["assertions"])
@@ -121,7 +124,7 @@ def main():
         with NativeModel(runtime,filename) as rpc:assert rpc.initial["revision"]==pin["revision"]
         assert sha(filename)==pin["sha256"]
     receipt={"scenarioSha256":sha(args.scenario),"runtimeSha256":sha(runtime),"qualifierSha256":qualifier_sha,"sourceFilesUnchanged":originals,
-        "temporary":temporary,"negativeCases":negative,"nativeWorkspaceTool":tool,"saved":saved,"portableReplay":replay,
+        "temporary":temporary,"negativeCases":negative,"nativeWorkspaceTool":tool,"saved":saved,"portableReplay":replay,"portableReplayHostGrant":qualification_budget,
         "output":{"path":str(path),"sha256":sha(path),"revision":final},"gates":gate_rows()}
     if args.library:
         host=FrameHost(args.library);receipt["nativeLibrarySha256"]=sha(args.library)

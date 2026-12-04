@@ -167,11 +167,12 @@ def workspace(spec,assets,records_source,lookup=False):
             {"id":"records","type":"viewport","projection":"records","source":records_source,"title":"Authoritative source relations","columns":spec.get("columns",["id","name","role"]),"minHeight":550},
             {"id":"distinctions","type":"text","title":"Source and interpretation","text":spec["boundary"],"minHeight":220}]}},
         {"id":"qualification","title":"Qualification","layout":{"id":"qualificationRoot","type":"column","children":[
-            {"id":"gates","type":"viewport","projection":"records","source":name+"/Gates","title":"Separate qualification gates","columns":["Gate","Scope","Status"],"minHeight":600}]}}]
+            {"id":"gate"+g["Gate"],"type":"text","title":g["Gate"]+" — "+g["Scope"],"text":g["Status"],"minHeight":120} for g in gate_rows()]}}]
     if lookup:
         sections.insert(2,{"id":"lookup","title":"Resolve identity","layout":{"id":"lookupRoot","type":"column","children":[
             {"id":"queryEditor","type":"editor","source":name+"/QueryEditor","title":"Exact identity or branch query"},
-            {"id":"resolve","type":"tool","source":name+"/LookupTool","title":"Read complete concept contract","label":"Resolve exact identity","bindings":{"query":{"source":name+"/Query","path":"/value/query"}},"output":{"source":name+"/Selected"}},
+            {"id":"contractPage","type":"binding","source":name+"/Query","path":"/value/page","title":"Contract page (zero based)","editable":True,"range":{"min":0,"max":spec.get("maximumContractPage",0),"step":1}},
+            {"id":"resolve","type":"tool","source":name+"/LookupTool","title":"Read complete concept contract","label":"Resolve identity / read page","bindings":{"query":{"source":name+"/Query","path":"/value/query"},"page":{"source":name+"/Query","path":"/value/page"}},"output":{"source":name+"/Selected"}},
             {"id":"completeContract","type":"viewport","projection":"text","source":name+"/Selected","title":"Full selected contract","minHeight":650}]}})
     return object_("Workspace","core:representation",{"kind":"workspace","version":1,"title":spec["title"],"navigation":"tabs","sections":sections})
 
@@ -197,16 +198,29 @@ def knowledge_package(runtime,root,spec):
         facets["materialization"]={"target":name+"/materialization","type":"core:data","interface":"taxonomy/nonselectable-materialization-v1"}
         facets["resolutionPolicy"]={"target":name+"/resolutionPolicy","type":"core:data","interface":"taxonomy/identity-resolution-policy-v1"}
         operations.update(sample={"target":name+"/sample","interface":"taxonomy/seeded-branch-selection-v1"},pool={"target":name+"/pool","interface":"taxonomy/selection-pools-v1"},materialization={"target":name+"/materializationLookup","interface":"taxonomy/nonselectable-materialization-v1"})
-        objects.extend([object_("Query","core:data",{"query":spec["initialQuery"]},True),object_("Selected","core:data",taxonomy["definitions"][taxonomy["exact"][spec["initialQuery"]]],True),
+        # A text viewport consumes an actual string. Preserve the structured
+        # contract independently and expose its complete lossless JSON text as
+        # a derived presentation; do not feed a record to a text-only widget.
+        texts={key:json.dumps(value,ensure_ascii=False,indent=2) for key,value in taxonomy["definitions"].items()}
+        pages={key:[value[i:i+1000] for i in range(0,len(value),1000)] for key,value in texts.items()}
+        spec={**spec,"maximumContractPage":max(len(v) for v in pages.values())-1}
+        objects.extend([object_("definitionTexts","core:data",texts),object_("definitionPages","core:data",pages),object_("Query","core:data",{"query":spec["initialQuery"],"page":0},True),object_("Selected","core:data",pages[taxonomy["exact"][spec["initialQuery"]]][0],True),
             object_("QueryEditor","core:editor",{"version":1,"title":"Identity or branch","fields":[{"name":"query","label":"Exact identity or name","kind":"text","source":name+"/Query","path":"/value/query"}]}),
-            object_("LookupTool","core:tool",{"version":1,"capability":"compute.core","title":"Read complete source contract","entry":name+"/lookup"})])
+            object_("LookupTool","core:tool",{"version":1,"capability":"compute.core","title":"Read complete source contract","entry":name+"/lookupPage"})])
     contract=object_("Contract","knowledge:contract",{"version":1,"subject":{"title":spec["title"],"domain":spec["domain"]},"facets":facets,"operations":operations,"qualificationBoundary":spec["boundary"]})
     with NativeModel(runtime,path,edit=True) as rpc:
         # Native authoring batches remain bounded; no corpus text enters source control.
-        for start in range(0,len(objects),8):author(rpc,objects=objects[start:start+8])
+        batch=[];size=0
+        for obj in objects:
+            extent=len(json.dumps(obj,ensure_ascii=False,separators=(",",":")).encode())
+            if batch and size+extent>3*1024*1024:author(rpc,objects=batch);batch=[];size=0
+            batch.append(obj);size+=extent
+        if batch:author(rpc,objects=batch)
         author(rpc,embedded=[{"path":str(assets["path"]),"revision":assets["revision"],"link":True}])
         if taxonomy:
             source=f'''export fn lookup(query:string) -> json = at(read({name}/definitions),at(read({name}/exact),query));
+export fn lookupText(query:string) -> string = at(read({name}/definitionTexts),at(read({name}/exact),query));
+export fn lookupPage(query:string,page:int) -> string = at(at(read({name}/definitionPages),at(read({name}/exact),query)),page);
 export fn materializationLookup(query:string) -> json = at(read({name}/materialization),query);
 export fn pool(query:string) -> list = at(read({name}/pools),query);
 export fn accept(pool:list,draw:int) -> string = if draw < quot(4294967296,length(pool))*length(pool) then at(pool,draw % length(pool)) else call({name}/pick,pool=pool);
@@ -233,7 +247,7 @@ class FrameHost:
         raw=ctypes.string_at(b.data,b.len);self.lib.ast_free(b.data,b.len)
         if b.status:raise ValueError(raw.decode())
         return raw
-    def render(self,path,output,section=0,width=1200,height=1000,edit=False):
+    def render(self,path,output,section=0,width=1200,height=1000,edit=False,offset=0):
         from PIL import Image
         raw=json.dumps({"path":str(path),"edit":edit}).encode();opened=json.loads(self.consume(self.lib.ast_open(raw,len(raw))))
         handle=opened["handle"]
@@ -241,10 +255,11 @@ class FrameHost:
             q=json.dumps({"method":method,**fields}).encode();return json.loads(self.consume(self.lib.ast_request(handle,q,len(q))))
         try:
             state=ask("inspect");ask("workspaceSection",expected=state["revision"],section=section)
+            if offset:ask("workspaceScroll",expected=state["revision"],offset=offset)
             rgba=self.consume(self.lib.ast_frame(handle,width,height));Image.frombytes("RGBA",(width,height),rgba).save(output)
             tree=ask("accessibilityTree")
             if ask("inspect")["revision"]!=state["revision"]:raise ValueError("rendering changed document revision")
-            return {"image":str(output),"width":width,"height":height,"semanticNodes":len(tree["nodes"]),"section":section,"editMode":edit,"revisionUnchanged":True}
+            return {"image":str(output),"width":width,"height":height,"semanticNodes":len(tree["nodes"]),"section":section,"editMode":edit,"offset":offset,"revisionUnchanged":True}
         finally:self.lib.ast_close(handle)
 
 

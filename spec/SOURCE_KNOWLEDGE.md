@@ -29,6 +29,10 @@ Authored native workspaces provide the original source, structured relations,
 and qualification boundaries. Image nodes use their actual source aspect ratio;
 the complete original pixels remain stored. A C ABI harness records actual
 native desktop and phone frames without constructing a separate browser UI.
+Qualification uses separate readable gate cards. Long taxonomy contracts have
+an authored page control over a lossless string projection; concatenating all
+pages reproduces the complete structured contract. Pagination does not replace
+or truncate the authoritative object or original source bytes.
 
 ## Full taxonomy import
 
@@ -79,7 +83,8 @@ The harness checks all of the following against the actual native runtime:
   host budget.
 - A persistent application creates a fixed `knowledge:result` receipt.
 - A portable duplicate opens with no external source paths and passes
-  `knowledgeReplay` without changing its head.
+  `knowledgeReplay` without changing its head. The replay grant is chosen by
+  harness policy, independently of any budget stored in the imported receipt.
 - Independent source file revisions and complete file hashes remain unchanged.
 
 Workspace tools currently use the ordinary host's default seed, zero. A
