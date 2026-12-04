@@ -341,7 +341,7 @@ impl Session {
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
         "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
-        "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef"],
+        "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan"],
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
@@ -465,12 +465,12 @@ impl Session {
                 *group.get_mut(index).ok_or("E_RANGE")? = json!(point);
                 self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
             }
-            "presentation" | "publicationPage" | "contents" | "contextSelect" | "contextModify" | "contextPreview" | "publicationRun" => {
+            "presentation" | "publicationPage" | "contents" | "contextSelect" | "contextModify" | "contextPreview" | "publicationRun" | "contextCommand" => {
                 crate::scene::presentation::request(self, q, cancel)
             }
             "semanticPreview" | "semanticModify" => crate::semantic::modify(self, q, cancel),
             "semanticDiff" => crate::semantic::diff(self, q, cancel),
-            "runCached" | "virtual" | "tools" | "invokeTool" | "inverse" | "objectRef" => {
+            "runCached" | "virtual" | "tools" | "invokeTool" | "inverse" | "objectRef" | "controlledExperiment" | "representationPlan" => {
                 crate::compute::request(self, q, cancel)
             }
             "impact" => crate::semantic::inspect_impact(self, q, cancel),
@@ -579,10 +579,7 @@ impl Session {
             for (k, pin) in d {
                 let available = self.manifest["embedded"][k] == *pin
                     || self.dependencies.iter().any(|p| {
-                        p.head("main").ok().as_deref() == pin.as_str()
-                            && pin
-                                .as_str()
-                                .is_some_and(|r| p.manifest(r).is_ok_and(|m| m["id"] == *k))
+                        pin.as_str().is_some_and(|r| p.manifest(r).is_ok_and(|m| m["id"] == *k))
                     });
                 result[k] = json!({"pin":pin,"available":available});
             }

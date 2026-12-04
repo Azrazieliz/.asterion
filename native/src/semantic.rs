@@ -137,6 +137,80 @@ fn check(env: &Environment, spec: &Value, cancel: &AtomicBool) -> Result<Value> 
     if &actual!=expected { return Err(format!("E_CONSTRAINT: evaluation {} failed",string(spec,"entry")?).into()); }
     Ok(actual)
 }
+/// An explicitly approved upgrade of a direct dependency is allowed only within
+/// this conservative structural compatibility profile. The source remains read-only.
+fn dependency_updates(s:&Session,q:&Value,before:&BTreeMap<String,Value>,after:&BTreeMap<String,Value>,
+    dependencies:&mut Value,cancel:&AtomicBool)->Result<(Vec<Value>,BTreeSet<String>)>{
+    let mut reports=vec![];let mut seeds=BTreeSet::new();let mut seen=BTreeSet::new();
+    for change in array(q,"dependencyUpdates",32)?{
+        cancelled(cancel)?;
+        let name=string(change,"package")?;
+        let from=string(change,"from")?;
+        let to=string(change,"to")?;
+        if !seen.insert(name.to_owned())||from==to||dependencies[name].as_str()!=Some(from)||
+            !crate::schema::digest(&json!(to)){
+            return Err("E_CONFLICT: explicit current dependency pin required".into());
+        }
+        let source=s.dependencies.iter().find(|p|p.head("main").ok().is_some_and(|r|
+            p.manifest(&r).is_ok_and(|m|m["id"]==name)) &&
+            p.manifest(from).is_ok_and(|m|m["id"]==name) &&
+            p.manifest(to).is_ok_and(|m|m["id"]==name))
+            .ok_or("E_DEP: authorized source with both exact snapshots required")?;
+        let old=source.manifest(from)?;
+        let new=source.manifest(to)?;
+        if old["profile"]!=new["profile"] || old["dependencies"]!=new["dependencies"] ||
+            old["resources"]!=new["resources"] || old["embedded"]!=new["embedded"]{
+            return Err("E_COMPATIBILITY: dependency topology or resources differ".into());
+        }
+        let mut ancestor=to.to_owned();
+        let mut reached=false;
+        for _ in 0..1024{
+            cancelled(cancel)?;
+            if ancestor==from{reached=true;break;}
+            let m=source.manifest(&ancestor)?;
+            if m["id"]!=name{break;}
+            let Some(parent)=m["parent"].as_str() else{break;};
+            ancestor=parent.to_owned();
+        }
+        if !reached{return Err("E_COMPATIBILITY: upgrade must descend from current pin".into());}
+        let mut targets=BTreeSet::new();
+        for (id,o) in before.iter().chain(after.iter()){
+            let mut refs=BTreeSet::new();addresses(o,name,&mut refs);
+            if !refs.is_empty(){seeds.insert(id.clone());targets.extend(refs);}
+        }
+        let allowed=array(change,"allowChanged",256)?.iter().map(|v|local_id(name,v.as_str().ok_or("E_TYPE")?))
+            .collect::<Result<BTreeSet<_>>>()?;
+        let mut compatible=vec![];
+        for id in targets{
+            cancelled(cancel)?;
+            let previous=source.object(from,&id)?;
+            let next=source.object(to,&id)?;
+            for k in ["type","authority","schema","units","refs"]{
+                if previous[k]!=next[k]{return Err(format!("E_COMPATIBILITY: {name}/{id} {k}").into());}
+            }
+            if previous["type"]=="core:operator" {
+                for k in ["inputs","output","requires","ensures"]{
+                    if previous["value"][k]!=next["value"][k]{return Err(format!("E_COMPATIBILITY: {name}/{id} {k}").into());}
+                }
+            }else if std::mem::discriminant(&previous["value"])!=std::mem::discriminant(&next["value"]){
+                return Err("E_COMPATIBILITY: object value kind".into());
+            }
+            let changed=previous!=next;
+            if changed&&!allowed.contains(id.as_str()){
+                return Err(format!("E_AUTHORITY: changed referenced object {name}/{id} requires explicit approval").into());
+            }
+            if changed&&array(q,"postconditions",32)?.is_empty(){
+                return Err("E_CONSTRAINT: changed referenced objects require evaluation cases".into());
+            }
+            compatible.push(json!({"address":format!("{name}/{id}"),"changed":changed,
+                "before":old["objects"][&id],"after":new["objects"][&id]}));
+        }
+        dependencies[name]=json!(to);
+        reports.push(json!({"package":name,"from":from,"to":to,"objects":compatible,
+            "scope":"direct referenced objects; structural compatibility and supplied evaluations, not behavioral equivalence"}));
+    }
+    Ok((reports,seeds))
+}
 pub(crate) fn modify(s: &mut Session, q: &Value, cancel: &AtomicBool) -> Result<Value> {
     s.require_root_write()?;
     cancelled(cancel)?;
@@ -182,7 +256,8 @@ pub(crate) fn modify(s: &mut Session, q: &Value, cancel: &AtomicBool) -> Result<
         return Err("E_TYPE: replacements require source".into());
     }
     changed.retain(|k|before.get(k)!=after.get(k));
-    if changed.is_empty() { return Err("E_TYPE: no semantic change".into()); }
+    let (reference_updates,external_seeds)=dependency_updates(s,q,&before,&after,&mut dependencies,cancel)?;
+    if changed.is_empty() && reference_updates.is_empty() { return Err("E_TYPE: no semantic change".into()); }
     if after.len()>OBJECT_LIMIT { return Err("E_LIMIT: candidate objects".into()); }
     for target in array(q,"preserve",256)? {
         let id=local_id(&owner,target.as_str().ok_or("E_TYPE")?)?;
@@ -190,7 +265,12 @@ pub(crate) fn modify(s: &mut Session, q: &Value, cancel: &AtomicBool) -> Result<
             return Err(format!("E_CONSTRAINT: preservation {id}").into());
         }
     }
-    let impact=report(&owner,&before,&after,&changed);
+    let mut seeds=changed.clone();seeds.extend(external_seeds.iter().cloned());
+    let mut impact=report(&owner,&before,&after,&seeds);
+    let downstream=impact["recompute"].as_array().ok_or("E_INTERNAL")?.iter()
+        .filter_map(Value::as_str).map(str::to_owned).chain(external_seeds.into_iter())
+        .filter(|id|!changed.contains(id)).collect::<BTreeSet<_>>();
+    impact["changed"]=json!(changed);impact["recompute"]=json!(downstream);
     let objects=changed.iter().map(|id|after[id].clone()).collect::<Vec<_>>();
     let changes=changed.iter().map(|id|json!({"id":id,"before":before.get(id),"after":after.get(id)})).collect::<Vec<_>>();
     if canonical(&json!(changes))?.len()>4<<20 { return Err("E_LIMIT: semantic comparison bytes".into()); }
@@ -200,7 +280,7 @@ pub(crate) fn modify(s: &mut Session, q: &Value, cancel: &AtomicBool) -> Result<
     for spec in pre { cancelled(cancel)?;check(&original,spec,cancel)?; }
     drop(original);
     let plan=json!({"expected":expected,"changes":changes,"entrypoints":entries,
-        "dependencies":dependencies,"preconditions":pre,"postconditions":post,"preserve":q["preserve"]});
+        "dependencies":dependencies,"referenceUpdates":reference_updates,"preconditions":pre,"postconditions":post,"preserve":q["preserve"]});
     let digest=hash(canonical(&plan)?.as_bytes());
     if q.get("preview").is_some_and(|p|p.as_str()!=Some(&digest)) {
         return Err("E_CONFLICT: preview differs".into());
@@ -241,7 +321,7 @@ pub(crate) fn modify(s: &mut Session, q: &Value, cancel: &AtomicBool) -> Result<
         s.switch(&actual)?;
     }
     Ok(json!({"committed":persist,"base":expected,"revision":revision,"preview":digest,
-        "changes":changes,"impact":impact,"validated":validated,"evaluations":evaluations,
+        "changes":changes,"referenceUpdates":reference_updates,"impact":impact,"validated":validated,"evaluations":evaluations,
         "validationScope":"typed objects, explicit relations, supported core static operators and supplied examples; not a universal proof"}))
 }
 pub(crate) fn diff(s: &Session,q: &Value,c: &AtomicBool)->Result<Value>{
@@ -253,5 +333,7 @@ pub(crate) fn diff(s: &Session,q: &Value,c: &AtomicBool)->Result<Value>{
     let changed=before.keys().chain(after.keys()).filter(|k|before.get(*k)!=after.get(*k)).cloned().collect::<BTreeSet<_>>();
     let changes=changed.iter().map(|k|json!({"id":k,"before":before.get(k),"after":after.get(k)})).collect::<Vec<_>>();
     if canonical(&json!(changes))?.len()>4<<20 { return Err("E_LIMIT: comparison bytes".into()); }
-    Ok(json!({"from":other,"to":s.revision,"changes":changes,"impact":report(string(&s.manifest,"id")?,&before,&after,&changed)}))
+    Ok(json!({"from":other,"to":s.revision,"changes":changes,
+        "dependencies":{"before":m["dependencies"],"after":s.manifest["dependencies"]},
+        "impact":report(string(&s.manifest,"id")?,&before,&after,&changed)}))
 }

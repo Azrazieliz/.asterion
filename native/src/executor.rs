@@ -102,8 +102,10 @@ impl<'a> Environment<'a> {
         path.insert(id.to_string());
         for (name, pin) in record(&m["dependencies"])? {
             let key = text(pin)?;
-            if let Some((other, actual)) = supplied.get(name) {
-                if actual != key {
+            if let Some((other, _)) = supplied.get(name) {
+                // A supplied package may have evolved; use the exact declared historical
+                // snapshot if still present, never its newer head implicitly.
+                if !other.manifest(key).is_ok_and(|m|m["id"]==*name) {
                     return Err("E_INTEGRITY: dependency pin mismatch".into());
                 }
                 self.visit(other, name, key, supplied, path)?;

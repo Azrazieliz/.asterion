@@ -206,6 +206,84 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
                 "scope":"finite enumerated integer domain, exact equality only; no global invertibility claim",
                 "status":if !unknown.is_empty(){"unresolved"}else if solutions.len()>1{"multiple"}else if solutions.is_empty(){"no-match-in-domain"}else{"unique-in-domain"}}))
         }
+        "controlledExperiment"=>{
+            let entries=q["entries"].as_array().filter(|a|(1..=8).contains(&a.len())).ok_or("E_LIMIT: experiment entries")?;
+            let cases=q["cases"].as_array().filter(|a|!a.is_empty()&&a.len()<=64&&a.len()*entries.len()<=128).ok_or("E_LIMIT: experiment cases")?;
+            let mut results=vec![];
+            let mut observation_bytes=0usize;
+            for entry in entries{
+                let entry=entry.as_str().ok_or("E_TYPE: entry")?;
+                let mut observations=vec![];let mut matched=0;let mut counterexamples=0;let mut unresolved=0;
+                for (i,case) in cases.iter().enumerate(){
+                    check_cancel(c)?;
+                    if !case["inputs"].is_object(){return Err("E_TYPE: experiment inputs".into());}
+                    let outcome=match run(s,entry,&case["inputs"],seed(q)?,c){
+                        Ok(r)=>{
+                            let actual=r["result"].clone();
+                            let status=match case.get("expected"){
+                                Some(v) if *v==actual=>{matched+=1;"matches"},
+                                Some(_)=>{counterexamples+=1;"counterexample"},
+                                None=>"observed",
+                            };
+                            json!({"case":i,"inputs":case["inputs"],"actual":actual,"expected":case.get("expected"),"status":status})
+                        }
+                        Err(e)=>{unresolved+=1;json!({"case":i,"inputs":case["inputs"],"status":"unresolved","diagnostic":e.to_string()})}
+                    };
+                    observation_bytes+=canonical(&outcome)?.len();
+                    if observation_bytes>2<<20{return Err("E_LIMIT: observation output".into());}
+                    observations.push(outcome);
+                }
+                let mut variables:BTreeMap<String,[u32;2]>=BTreeMap::new();
+                for i in 0..observations.len(){for j in i+1..observations.len(){
+                    let a=&observations[i];let b=&observations[j];
+                    if a.get("actual").is_none()||b.get("actual").is_none(){continue;}
+                    let x=a["inputs"].as_object().ok_or("E_TYPE")?;let y=b["inputs"].as_object().ok_or("E_TYPE")?;
+                    if !x.keys().eq(y.keys()){continue;}
+                    let differing=x.keys().filter(|k|x[*k]!=y[*k]).collect::<Vec<_>>();
+                    if differing.len()==1{
+                        let slot=variables.entry(differing[0].clone()).or_default();
+                        slot[if a["actual"]==b["actual"]{0}else{1}]+=1;
+                    }
+                }}
+                let sensitivity=variables.into_iter().map(|(name,counts)|json!({"variable":name,
+                    "sameOutputPairs":counts[0],"changedOutputPairs":counts[1]})).collect::<Vec<_>>();
+                results.push(json!({"entry":entry,"matches":matched,"counterexamples":counterexamples,"unresolved":unresolved,
+                    "observations":observations,"oneVariablePairs":sensitivity}));
+            }
+            check_cancel(c)?;
+            Ok(json!({"revision":s.revision,"results":results,"seed":seed(q)?,
+                "evidenceKind":"finite controlled execution observations; neither causal proof nor universal invariant",
+                "expectedOrigin":"caller-supplied; independence must be established by caller"}))
+        }
+        "representationPlan"=>{
+            let id=string(q,"id")?;
+            if !ident(id)||s.manifest["objects"].get(id).is_some(){return Err("E_COLLISION: representation identity".into());}
+            let address=string(q,"source")?;let env=s.env()?;
+            let o=env.resolve(env.root_id(),address)?;
+            let path=q.get("path").map_or(Some("/value"),Value::as_str).ok_or("E_TYPE: path")?;
+            if path!="/value"&&!path.starts_with("/value/"){return Err("E_SCOPE: value projection".into());}
+            let data=o.pointer(path).ok_or("E_DEFINITION: projection path")?;
+            let (block,loss)=match string(q,"projection")?{
+                "scalar" if data.is_string()||data.is_boolean()||data.is_i64()=>{
+                    (json!({"kind":"binding","source":address,"path":path,"label":string(q,"title")?,
+                        "editable":address.split_once('/').is_some_and(|(p,_)|p==env.root_id())&&o["authority"]=="editable"}),
+                    "Exact scalar binding; edit may change underlying value if authorized.")
+                }
+                "series" if data.as_array().is_some_and(|a|(2..=4096).contains(&a.len())&&a.iter().all(Value::is_i64))=>{
+                    (json!({"kind":"series","source":address,"path":path}),
+                    "Visual projection omits exact sample labels; inverse is not defined.")
+                }
+                "table" if data.as_array().is_some_and(|a|a.iter().all(Value::is_object))=>{
+                    let columns=q["columns"].as_array().filter(|a|(1..=6).contains(&a.len())&&a.iter().all(Value::is_string)).ok_or("E_TYPE: columns")?;
+                    (json!({"kind":"table","source":address,"path":path,"columns":columns}),
+                    "Selected columns and bounded displayed rows only; original records retained.")
+                }
+                _=>return Err("E_CAPABILITY: incompatible representation conversion".into()),
+            };
+            Ok(json!({"source":address,"revision":s.revision,"informationLoss":loss,"committed":false,
+                "object":{"id":id,"type":"core:representation","authority":"editable","refs":[],
+                    "value":{"kind":"publication","title":string(q,"title")?,"theme":"ivory","blocks":[block]}}}))
+        }
         "objectRef"=>{
             let address=string(q,"address")?;
             let (owner,id)=address.split_once('/').ok_or("E_SCOPE")?;

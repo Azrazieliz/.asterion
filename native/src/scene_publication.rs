@@ -101,9 +101,67 @@ fn context_info(s:&Session,b:&Value)->Result<Value>{
     Ok(json!({"target":id,"path":b["path"].as_str().unwrap_or("/value"),"value":v,
         "label":b["label"].as_str().unwrap_or("Edit value"),"revision":s.revision}))
 }
+fn command(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    s.require_root_write()?;
+    if q["expected"]!=s.revision{return Err("E_CONFLICT: stale modification request".into());}
+    let text=string(q,"text")?.trim();
+    if text.len()>1024{return Err("E_LIMIT: modification request".into());}
+    let (verb,rest)=text.split_once(' ').ok_or("E_SEMANTIC: use set, increase or decrease")?;
+    let separator=match verb{"set"=>"to ","increase"|"decrease"=>"by ",_=>return Err("E_SEMANTIC: unsupported command grammar".into())};
+    let (label,value)=if let Some(value)=rest.strip_prefix(separator){("",value)}
+        else{rest.rsplit_once(&format!(" {separator}")).ok_or("E_SEMANTIC: missing target or value")?};
+    let context=if label.is_empty(){
+        if s.context.is_null()||s.context["revision"]!=s.revision{return Err("E_SCOPE: select a value or name a label".into());}
+        s.context.clone()
+    }else{
+        let mut matches=std::collections::BTreeMap::new();
+        let index=s.manifest["objects"].as_object().ok_or("E_SCHEMA")?;
+        if index.len()>4096{return Err("E_LIMIT: label search".into());}
+        for id in index.keys(){
+            check(c)?;
+            let o=s.package.object(&s.revision,id)?;
+            if o["type"]!="core:representation"||o["value"]["kind"]!="publication"{continue;}
+            if let Some(blocks)=o["value"]["blocks"].as_array(){
+                for b in blocks.iter().take(256){
+                    if b["kind"]=="binding"&&b["label"].as_str().is_some_and(|s|s.eq_ignore_ascii_case(label.trim())){
+                        let info=context_info(s,b)?;
+                        let key=format!("{}{}",info["target"],info["path"]);
+                        matches.insert(key,info);
+                    }
+                }
+            }
+        }
+        if matches.len()!=1{return Err("E_AMBIGUOUS: label is absent or not unique".into());}
+        matches.into_values().next().ok_or("E_DEFINITION")?
+    };
+    let old=&context["value"];
+    let next=if verb=="set"{
+        match old{
+            Value::String(_)=>json!(value),
+            Value::Bool(_)=>json!(value.trim().parse::<bool>()?),
+            Value::Number(_)=>json!(value.trim().parse::<i64>()?),
+            _=>return Err("E_TYPE: scalar command".into()),
+        }
+    }else{
+        let n=old.as_i64().ok_or("E_TYPE: integer command")?;
+        let delta=value.trim().parse::<i64>()?;
+        if delta<0{return Err("E_TYPE: nonnegative change magnitude".into());}
+        json!(if verb=="increase"{n.checked_add(delta)}else{n.checked_sub(delta)}.ok_or("E_LIMIT: integer modification")?)
+    };
+    let selected=s.selected.clone();let page=s.publication_page;
+    let plan=json!({"method":if q["previewOnly"]==true{"semanticPreview"}else{"semanticModify"},
+        "expected":s.revision,"changes":[{"target":context["target"],"path":context["path"],"before":old,"value":next}],
+        "preconditions":q.get("preconditions").cloned().unwrap_or(json!([])),
+        "postconditions":q.get("postconditions").cloned().unwrap_or(json!([]))});
+    let result=crate::semantic::modify(s,&plan,c)?;
+    if result["committed"]==true&&!selected.is_empty(){s.select(&selected)?;s.publication_page=page;}
+    Ok(json!({"label":context["label"],"before":old,"after":next,"modification":result,
+        "interpretation":"controlled scalar grammar, not arbitrary natural-language intelligence"}))
+}
 pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     check(c)?;
     match string(q,"method")?{
+        "contextCommand"=>command(s,q,c),
         "presentation"=>{
             s.reading=match string(q,"mode")?{"read"=>true,"inspect"=>false,_=>return Err("E_TYPE: presentation mode".into())};
             s.contents_open=false;
