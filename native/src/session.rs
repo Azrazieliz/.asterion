@@ -44,6 +44,11 @@ pub struct Session {
     pub branch: String,
     pub(crate) root: String,
     pub(crate) cache: crate::compute::Cache,
+    pub reading: bool,
+    pub publication_page: usize,
+    pub contents_open: bool,
+    pub(crate) context: Value,
+    pub(crate) publication_results: std::collections::BTreeMap<usize, Value>,
 }
 
 pub fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
@@ -72,6 +77,11 @@ impl Session {
             writable: edit,
             branch: "main".into(),
             cache: Default::default(),
+            reading: false,
+            publication_page: 0,
+            contents_open: false,
+            context: Value::Null,
+            publication_results: Default::default(),
         };
         s.home()?;
         Ok(s)
@@ -85,6 +95,7 @@ impl Session {
             .map(|(_, k)| k.to_string())
             .or_else(|| self.manifest["objects"].as_object()?.keys().next().cloned());
         self.selected.clear();
+        self.reset_publication();
         self.active = false;
         self.playing = false;
         self.tick = 0;
@@ -105,10 +116,25 @@ impl Session {
             self.inputs[k] = o["value"]["initial"].clone()
         }
         self.selected = id.to_owned();
+        self.reset_publication();
         self.active = false;
         self.playing = false;
         self.tick = 0;
         Ok(())
+    }
+    fn reset_publication(&mut self) {
+        self.publication_page = 0;
+        self.contents_open = false;
+        self.context = Value::Null;
+        self.publication_results.clear();
+    }
+    pub fn presentation_title(&self) -> String {
+        if let Ok(o) = self.package.object(&self.revision, &self.selected) {
+            if let Some(title) = o["value"]["title"].as_str() {
+                return title.chars().take(180).collect();
+            }
+        }
+        "Asterion document".into()
     }
     pub fn env(&self) -> Result<Environment<'_>> {
         Environment::at(&self.package, &self.dependencies, &self.revision)
@@ -292,13 +318,13 @@ impl Session {
                 json!({"manifest":self.manifest,"revision":self.revision,"selected":self.selected}),
             ),
             "viewState" => Ok(
-                json!({"selected":self.selected,"active":self.active,"tick":self.tick,"playing":self.playing,"inputs":self.inputs}),
+                json!({"selected":self.selected,"active":self.active,"tick":self.tick,"playing":self.playing,"inputs":self.inputs,"reading":self.reading,"presentationTitle":self.presentation_title(),"page":self.publication_page,"contents":self.contents_open}),
             ),
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
         "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
         "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef"],
-        "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["page","table","layers","curve","mesh","rig","lattice","clip","media","board"],"entrypoints":self.manifest["entrypoints"]}),
+        "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
             "embedded" => {
@@ -420,6 +446,9 @@ impl Session {
                 let index = usize::try_from(q["index"].as_u64().ok_or("E_TYPE")?)?;
                 *group.get_mut(index).ok_or("E_RANGE")? = json!(point);
                 self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
+            }
+            "presentation" | "publicationPage" | "contents" | "contextSelect" | "contextModify" | "contextPreview" | "publicationRun" => {
+                crate::scene::presentation::request(self, q, cancel)
             }
             "semanticPreview" | "semanticModify" => crate::semantic::modify(self, q, cancel),
             "semanticDiff" => crate::semantic::diff(self, q, cancel),

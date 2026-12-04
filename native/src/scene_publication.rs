@@ -1,0 +1,397 @@
+//! Editorial reading surface, separate from the technical inspector. Publication
+//! blocks bind to authoritative objects; UI events never contain arbitrary host commands.
+use super::*;
+use crate::{canonical,executor::Environment,persistence::ident};
+use std::sync::atomic::Ordering;
+
+#[derive(Clone,Copy)]
+struct Theme { paper:Rgb, ink:Rgb, muted:Rgb, accent:Rgb, rule:Rgb, surround:Rgb }
+fn theme(v:&Value)->Theme {
+    match v["theme"].as_str(){
+        Some("midnight")=>Theme{paper:[21,31,43],ink:[236,238,238],muted:[172,185,196],accent:[220,182,115],rule:[72,86,100],surround:[12,19,29]},
+        Some("blueprint")=>Theme{paper:[237,244,249],ink:[22,47,63],muted:[75,102,115],accent:[13,97,128],rule:[181,204,217],surround:[207,221,231]},
+        _=>Theme{paper:[250,247,239],ink:[35,40,43],muted:[93,97,94],accent:[31,93,85],rule:[208,210,198],surround:[222,224,216]},
+    }
+}
+enum Item {
+    Text(String,f32,Rgb,f32),
+    Gap(f32),
+    Rule,
+    Button(String,Value),
+    Image(Value,f32),
+    Series(Vec<i64>,f32),
+    Table(Vec<String>,Vec<Vec<String>>,f32),
+}
+impl Item {
+    fn height(&self)->f32{
+        match self {
+            Self::Text(_,_,_,h)|Self::Gap(h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)=>*h,
+            Self::Rule=>18., Self::Button(_,_)=>42.,
+        }
+    }
+}
+fn check(c:&AtomicBool)->Result<()> {
+    if c.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}
+}
+fn measured(t:&str,size:f32)->f32 { t.chars().map(|ch|interface_font().metrics(ch,size).advance_width).sum() }
+fn wrap(text:&str,size:f32,width:f32)->Vec<String>{
+    let mut out=vec![];
+    let mut line=String::new();
+    let mut used=0.;
+    let blank=measured(" ",size);
+    for word in text.split_whitespace().take(8000){
+        let n=measured(word,size);
+        if !line.is_empty()&&(used+blank+n>width || line.chars().count()+word.chars().count()>330){
+            out.push(std::mem::take(&mut line));used=0.;
+        }
+        if n>width || word.chars().count()>330 {
+            for ch in word.chars().take(4096){
+                let a=interface_font().metrics(ch,size).advance_width;
+                if !line.is_empty()&&(used+a>width||line.chars().count()>=330){
+                    out.push(std::mem::take(&mut line));used=0.;
+                }
+                line.push(ch);used+=a;
+            }
+        }else{
+            if !line.is_empty(){line.push(' ');used+=blank;}
+            line.push_str(word);used+=n;
+        }
+    }
+    if !line.is_empty(){out.push(line);}
+    if out.is_empty(){out.push(String::new());}
+    out
+}
+fn add_text(items:&mut Vec<Item>,text:&str,size:f32,width:f32,color:Rgb,gap:f32){
+    for para in text.split('\n').take(1024){
+        for line in wrap(para,size,width){items.push(Item::Text(line,size,color,size*1.42));}
+    }
+    if gap>0.{items.push(Item::Gap(gap));}
+}
+fn block(s:&Session,index:usize)->Result<Value>{
+    let object=s.package.object(&s.revision,&s.selected)?;
+    if object["type"]!="core:representation"||object["value"]["kind"]!="publication"{return Err("E_SCOPE: publication block".into());}
+    object["value"]["blocks"].as_array().and_then(|b|b.get(index)).cloned().ok_or_else(||"E_DEFINITION: block".into())
+}
+fn bound(env:&Environment,b:&Value)->Result<(Value,Value)>{
+    let address=string(b,"source")?;
+    let object=env.resolve(env.root_id(),address)?;
+    let path=b.get("path").map_or(Some("/value"),Value::as_str).ok_or("E_TYPE: binding path")?;
+    if path!="/value"&&!path.starts_with("/value/"){return Err("E_SCOPE: value binding".into());}
+    let value=object.pointer(path).ok_or("E_DEFINITION: binding")?.clone();
+    Ok((object,value))
+}
+fn plain(v:&Value)->Result<String>{
+    match v {
+        Value::String(s)=>Ok(s.clone()),
+        Value::Number(_) | Value::Bool(_)=>Ok(v.to_string()),
+        _=>Err("E_TYPE: scalar text binding".into()),
+    }
+}
+fn context_info(s:&Session,b:&Value)->Result<Value>{
+    s.require_root_write()?;
+    if s.branch!="main" || b["kind"]!="binding" || b["editable"]!=true{
+        return Err("E_AUTHORITY: no contextual edit".into());
+    }
+    let address=string(b,"source")?;
+    let (owner,id)=address.split_once('/').ok_or("E_SCOPE")?;
+    if owner!=s.manifest["id"].as_str().ok_or("E_SCHEMA")? || !ident(id){return Err("E_AUTHORITY: independent source".into());}
+    let (o,v)=bound(&s.env()?,b)?;
+    if o["authority"]!="editable" || o["type"]=="core:operator" {return Err("E_AUTHORITY: protected value".into());}
+    plain(&v)?;
+    Ok(json!({"target":id,"path":b["path"].as_str().unwrap_or("/value"),"value":v,
+        "label":b["label"].as_str().unwrap_or("Edit value"),"revision":s.revision}))
+}
+pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    check(c)?;
+    match string(q,"method")?{
+        "presentation"=>{
+            s.reading=match string(q,"mode")?{"read"=>true,"inspect"=>false,_=>return Err("E_TYPE: presentation mode".into())};
+            s.contents_open=false;
+            Ok(json!({"reading":s.reading}))
+        }
+        "publicationPage"=>{
+            s.publication_page=q["page"].as_u64().filter(|n|*n<=4096).ok_or("E_LIMIT: page")? as usize;
+            s.context=Value::Null;
+            Ok(json!({"page":s.publication_page}))
+        }
+        "contents"=>{
+            s.contents_open=!s.contents_open;
+            Ok(json!({"open":s.contents_open}))
+        }
+        "contextSelect"=>{
+            if !s.reading || q["expected"]!=s.revision{return Err("E_CONFLICT: stale selection".into());}
+            let i=usize::try_from(q["block"].as_u64().ok_or("E_TYPE")?)?;
+            let context=context_info(s,&block(s,i)?)?;
+            s.context=context.clone();
+            Ok(json!({"context":{"label":context["label"],"value":context["value"],"revision":context["revision"]}}))
+        }
+        "contextPreview"|"contextModify"=>{
+            if s.context.is_null() || q["expected"]!=s.revision || s.context["revision"]!=s.revision{
+                return Err("E_CONFLICT: no current contextual selection".into());
+            }
+            let value=q.get("value").ok_or("E_TYPE: value")?;
+            if std::mem::discriminant(value)!=std::mem::discriminant(&s.context["value"]){
+                return Err("E_TYPE: preserve selected value kind".into());
+            }
+            let old=s.selected.clone();let page=s.publication_page;
+            let plan=json!({"method":if q["method"]=="contextPreview"{"semanticPreview"}else{"semanticModify"},
+                "expected":s.revision,"changes":[{"target":s.context["target"],"path":s.context["path"],"before":s.context["value"],"value":value}]});
+            let receipt=crate::semantic::modify(s,&plan,c)?;
+            if receipt["committed"]==true { s.select(&old)?;s.publication_page=page; }
+            Ok(receipt)
+        }
+        "publicationRun"=>{
+            if !s.reading||q["expected"]!=s.revision{return Err("E_CONFLICT: stale tool selection".into());}
+            let i=usize::try_from(q["block"].as_u64().ok_or("E_TYPE")?)?;
+            let b=block(s,i)?;
+            if b["kind"]!="tool"{return Err("E_TYPE: tool block".into());}
+            let (owner,id)=string(&b,"source")?.split_once('/').ok_or("E_SCOPE")?;
+            if s.manifest["id"]!=owner{return Err("E_SCOPE: local tool".into());}
+            let mut input=b["inputs"].clone();
+            if !input.is_object(){return Err("E_TYPE: tool inputs".into());}
+            if let Some(bindings)=b.get("bindings"){
+                for (key,binding) in bindings.as_object().ok_or("E_TYPE: input bindings")?{
+                    input[key]=bound(&s.env()?,binding)?.1;
+                }
+            }
+            let result=crate::compute::request(s,&json!({"method":"invokeTool","id":id,"inputs":input}),c)?;
+            let result=result["computation"]["result"].clone();
+            if canonical(&result)?.len()>65536{return Err("E_LIMIT: presentation result".into());}
+            s.publication_results.insert(i,result.clone());
+            Ok(json!({"result":result}))
+        }
+        _=>Err("E_CAPABILITY: presentation request".into()),
+    }
+}
+fn action_button(f:&mut Frame,r:[f32;4],text:&str,action:Value,t:Theme){
+    f.rect(r,t.rule);
+    f.rect([r[0]+1.,r[1]+1.,r[2]-2.,r[3]-2.],t.paper);
+    f.text(r[0]+10.,r[1]+r[3]*0.64,14.,text,t.accent,(r[2]-20.).max(1.));
+    f.hits.push(Hit{rect:r,action});
+}
+fn footer(f:&mut Frame,x:f32,w:f32,h:f32,t:Theme,page:Option<(usize,usize)>,s:&Session){
+    let y=h-48.;
+    f.rect([x,y-8.,w,1.],t.rule);
+    let buttons=if w<430.{70.}else{92.};
+    action_button(f,[x,y,buttons,32.],"Contents",json!({"method":"contents"}),t);
+    action_button(f,[x+w-buttons,y,buttons,32.],"Inspect",json!({"method":"presentation","mode":"inspect"}),t);
+    if let Some((at,total))=page{
+        let mid=x+w/2.;
+        if w>=300.{
+            if at>0 {action_button(f,[mid-68.,y,30.,32.],"<",json!({"method":"publicationPage","page":at-1}),t);}
+            if at+1<total{action_button(f,[mid+38.,y,30.,32.],">",json!({"method":"publicationPage","page":at+1}),t);}
+            let label=format!("{} / {}",at+1,total);
+            let tw=measured(&label,12.);
+            f.text(mid-tw/2.,y+21.,12.,&label,t.muted,76.);
+        }else{
+            let next=if at+1<total{at+1}else{0};
+            action_button(f,[mid-34.,y,68.,32.],&format!("{}/{} >",at+1,total),json!({"method":"publicationPage","page":next}),t);
+        }
+    }
+    let _=s;
+}
+fn image(s:&Session,env:&Environment,f:&mut Frame,b:&Value,r:[f32;4])->Result<()> {
+    let source=string(b,"source")?;
+    let (owner,_)=source.split_once('/').ok_or("E_SCOPE")?;
+    let o=env.resolve(env.root_id(),source)?;
+    let v=&o["value"];
+    if v["mime"]!="image/png"{return Err("E_CAPABILITY: publication PNG".into());}
+    let resource=string(v,"resource")?;
+    let (p,rev,m)=env.snapshot(owner)?;
+    let size=m["resources"][resource]["size"].as_u64().filter(|n|*n>=24&&*n<=16<<20).ok_or("E_LIMIT: illustration bytes")?;
+    let mut head=vec![];p.range(rev,resource,0,24,&mut head)?;
+    let width=u32::from_be_bytes(head[16..20].try_into()?);let height=u32::from_be_bytes(head[20..24].try_into()?);
+    if &head[..8]!=b"\x89PNG\r\n\x1a\n"||&head[12..16]!=b"IHDR"||width.checked_mul(height).is_none_or(|n|n==0||n>4_194_304){
+        return Err("E_LIMIT: illustration dimensions".into());
+    }
+    let mut bytes=vec![];p.range(rev,resource,0,size,&mut bytes)?;
+    let pix=Pixmap::decode_png(&bytes)?;
+    let scale=(r[2]/width as f32).min(r[3]/height as f32);
+    let transform=Transform::from_scale(scale,scale).post_translate(r[0]+(r[2]-width as f32*scale)/2.,r[1]+(r[3]-height as f32*scale)/2.);
+    f.pixels.draw_pixmap(0,0,pix.as_ref(),&tiny_skia::PixmapPaint::default(),transform,None);
+    let _=s;
+    Ok(())
+}
+fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&AtomicBool)->Result<Vec<Vec<Item>>>{
+    let v=&o["value"];let mut items=vec![];
+    let title_size=(width*0.095).clamp(24.,42.);
+    let body_size=(width*0.044).clamp(14.,19.);
+    if let Some(kicker)=v["kicker"].as_str(){add_text(&mut items,kicker,title_size*0.38,width,t.accent,9.);}
+    if let Some(title)=v["title"].as_str(){add_text(&mut items,title,title_size,width,t.ink,8.);}
+    if let Some(subtitle)=v["subtitle"].as_str(){add_text(&mut items,subtitle,body_size+2.,width,t.muted,12.);}
+    items.push(Item::Rule);
+    let blocks=v["blocks"].as_array().filter(|a|a.len()<=256).ok_or("E_LIMIT: publication blocks")?;
+    for (i,b) in blocks.iter().enumerate(){
+        check(c)?;
+        let result=(||->Result<()>{
+            match string(b,"kind")?{
+                "heading"=>add_text(&mut items,string(b,"text")?,body_size+5.,width,t.accent,7.),
+                "lead"=>add_text(&mut items,string(b,"text")?,body_size+3.,width,t.ink,12.),
+                "paragraph"|"body"=>add_text(&mut items,string(b,"text")?,body_size,width,t.ink,12.),
+                "bullet"=>add_text(&mut items,&format!("• {}",string(b,"text")?),body_size,width,t.ink,8.),
+                "quote"=>add_text(&mut items,&format!("“{}”",string(b,"text")?),body_size+2.,width,t.accent,14.),
+                "formula"=>add_text(&mut items,string(b,"text")?,body_size+4.,width,t.accent,12.),
+                "caption"=>add_text(&mut items,string(b,"text")?,body_size-3.,width,t.muted,12.),
+                "divider"=>items.push(Item::Rule),
+                "object"|"link"=>{
+                    let (p,id)=string(b,"target")?.split_once('/').ok_or("E_SCOPE")?;
+                    if s.manifest["id"]!=p||s.manifest["objects"].get(id).is_none(){return Err("E_SCOPE: local link".into());}
+                    items.push(Item::Button(string(b,"label")?.to_owned(),json!({"method":"select","id":id})));
+                }
+                "binding"=>{
+                    let (_,value)=bound(env,b)?;
+                    if let Some(label)=b["label"].as_str(){add_text(&mut items,label,body_size-2.,width,t.muted,2.);}
+                    add_text(&mut items,&plain(&value)?,body_size+1.,width,t.ink,7.);
+                    if context_info(s,b).is_ok(){
+                        items.push(Item::Button("Edit selected value".into(),json!({"method":"contextSelect","block":i,"expected":s.revision})));
+                    }
+                }
+                "image"=>{
+                    let height=b["height"].as_u64().unwrap_or(260).clamp(80,600) as f32;
+                    items.push(Item::Image(b.clone(),height.min(capacity-12.).max(25.)));
+                }
+                "series"=>{
+                    let (_,data)=bound(env,b)?;
+                    let samples=data.as_array().filter(|a|(2..=4096).contains(&a.len())).ok_or("E_TYPE: series")?.iter()
+                        .map(|n|n.as_i64().ok_or("E_TYPE: integer series")).collect::<std::result::Result<Vec<_>,_>>()?;
+                    items.push(Item::Series(samples,160f32.min(capacity-12.).max(25.)));
+                }
+                "table"=>{
+                    let (_,data)=bound(env,b)?;
+                    let rows=data.as_array().ok_or("E_TYPE: records")?;
+                    let headers=b["columns"].as_array().filter(|a|(1..=6).contains(&a.len())).ok_or("E_TYPE: table columns")?
+                        .iter().map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: column")).collect::<std::result::Result<Vec<_>,_>>()?;
+                    let count=((capacity-35.)/27.).floor().max(1.) as usize;
+                    let count=count.min(8).min(rows.len());
+                    let mut visible=vec![];
+                    for row in rows.iter().take(count){
+                        visible.push(headers.iter().map(|k|plain(&row[k]).unwrap_or_else(|_|"—".into())).collect());
+                    }
+                    items.push(Item::Table(headers,visible,(count as f32+1.)*27.+6.));
+                    if count<rows.len(){add_text(&mut items,&format!("Showing {} of {} records",count,rows.len()),body_size-3.,width,t.muted,6.);}
+                }
+                "tool"=>{
+                    let label=b["label"].as_str().unwrap_or("Run demonstration");
+                    items.push(Item::Button(label.into(),json!({"method":"publicationRun","block":i,"expected":s.revision})));
+                    if let Some(result)=s.publication_results.get(&i){
+                        let text=plain(result).unwrap_or_else(|_|"Structured result available through the computational layer.".into());
+                        add_text(&mut items,&text,body_size+2.,width,t.accent,9.);
+                    }
+                }
+                _=>return Err("E_CAPABILITY: unsupported publication block".into()),
+            }
+            Ok(())
+        })();
+        if result.is_err(){add_text(&mut items,"This section is unavailable. See inspection for computational details.",body_size-2.,width,t.muted,8.);}
+        if items.len()>16384{return Err("E_LIMIT: publication layout".into());}
+    }
+    let mut pages=vec![];let mut page=vec![];let mut used=0.;
+    for item in items{
+        let height=item.height();
+        if !page.is_empty()&&used+height>capacity{
+            pages.push(std::mem::take(&mut page));used=0.;
+            if pages.len()>4096{return Err("E_LIMIT: publication pagination".into());}
+        }
+        if used==0.&&matches!(&item,Item::Gap(_)){continue;}
+        used+=height;page.push(item);
+    }
+    if !page.is_empty()||pages.is_empty(){pages.push(page);}
+    Ok(pages)
+}
+fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y:f32,w:f32,t:Theme,c:&AtomicBool)->Result<()> {
+    for item in items{
+        check(c)?;
+        match item {
+            Item::Text(line,size,color,_)=>f.text(x,y+size,*size,line,*color,w),
+            Item::Gap(_)=>(),
+            Item::Rule=>f.rect([x,y+8.,w,1.],t.rule),
+            Item::Button(label,action)=>action_button(f,[x,y+2.,w.min(330.),34.],label,action.clone(),t),
+            Item::Image(b,h)=>if image(s,env,f,b,[x,y,w,(*h-8.).max(1.)]).is_err(){f.text(x,y+20.,15.,"Illustration unavailable",t.muted,w);},
+            Item::Series(values,h)=>{
+                let min=*values.iter().min().ok_or("E_TYPE")? as f64;
+                let max=*values.iter().max().ok_or("E_TYPE")? as f64;
+                let plot=[x+8.,y+8.,w-16.,*h-24.];
+                for i in 0..4{f.rect([plot[0],plot[1]+plot[3]*i as f32/3.,plot[2],1.],t.rule);}
+                let points=values.iter().enumerate().map(|(i,n)|[
+                    plot[0]+plot[2]*i as f32/(values.len()-1) as f32,
+                    plot[1]+plot[3]*(1.-((*n as f64-min)/(max-min).max(1.)) as f32)
+                ]).collect::<Vec<_>>();
+                f.path(&points,t.accent,false);
+            }
+            Item::Table(headers,rows,_)=>{
+                let cw=w/headers.len() as f32;
+                for (j,key) in headers.iter().enumerate(){f.text(x+cw*j as f32+4.,y+19.,13.,key,t.accent,cw-8.);}
+                f.rect([x,y+26.,w,1.],t.rule);
+                for (i,row) in rows.iter().enumerate(){
+                    let yy=y+27.+i as f32*27.;
+                    for (j,cell) in row.iter().enumerate(){f.text(x+cw*j as f32+4.,yy+19.,14.,cell,t.ink,cw-8.);}
+                    f.rect([x,yy+26.,w,1.],t.rule);
+                }
+            }
+        }
+        y+=item.height();
+    }
+    Ok(())
+}
+pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Frame>{
+    let mut f=Frame{pixels:Pixmap::new(width,height).ok_or("E_LIMIT")?,hits:vec![],diagnostic:None};
+    let (w,h)=(width as f32,height as f32);
+    let object=if s.selected.is_empty(){None}else{Some(s.package.object(&s.revision,&s.selected)?)};
+    let v=object.as_ref().map(|o|&o["value"]).unwrap_or(&Value::Null);
+    let publication=object.as_ref().is_some_and(|o|o["type"]=="core:representation"&&matches!(v["kind"].as_str(),Some("publication"|"page")));
+    let t=theme(v);
+    if publication||s.contents_open||object.as_ref().is_none_or(|o|o["type"]!="core:representation"){
+        f.pixels.fill(Color::from_rgba8(t.surround[0],t.surround[1],t.surround[2],255));
+        let paper=w.min(860.);
+        let left=(w-paper)/2.;
+        f.rect([left,0.,paper,h],t.paper);
+        let margin=(paper*0.075).clamp(17.,62.);
+        let x=left+margin;let span=paper-margin*2.;
+        if s.contents_open {
+            f.text(x,43.,25.,"Contents",t.ink,span);
+            let mut y=62.;let mut found=false;
+            for id in s.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys().take(4096){
+                check(c)?;
+                let o=s.package.object(&s.revision,id)?;
+                if o["type"]!="core:representation"{continue;}
+                let Some(title)=o["value"]["title"].as_str() else{continue};
+                if y+32.>h-60.{break;}
+                found=true;action_button(&mut f,[x,y,span,32.],title,json!({"method":"select","id":id}),t);y+=40.;
+            }
+            if !found{f.text(x,85.,15.,"No authored sections.",t.muted,span);}
+            footer(&mut f,x,span,h,t,None,s);return Ok(f);
+        }
+        if !publication{
+            f.text(x,45.,25.,"Asterion document",t.ink,span);
+            add_fallback(&mut f,x,span,h,t,object.is_none());
+            footer(&mut f,x,span,h,t,None,s);return Ok(f);
+        }
+        let env=s.env()?;
+        let top=20.;let capacity=(h-top-68.).max(90.);
+        let pages=build(s,&env,object.as_ref().ok_or("E_INTERNAL")?,span,capacity,t,c)?;
+        let at=s.publication_page.min(pages.len()-1);
+        draw_items(s,&env,&mut f,&pages[at],x,top,span,t,c)?;
+        footer(&mut f,x,span,h,t,Some((at,pages.len())),s);
+        return Ok(f);
+    }
+    // Existing specialist projections remain native; their presentation does not
+    // show object identifiers, schema or execution traces.
+    f.pixels.fill(Color::from_rgba8(BG[0],BG[1],BG[2],255));
+    let dark=Theme{paper:BG,ink:INK,muted:MUTED,accent:AQUA,rule:TILE,surround:BG};
+    let x=(w*0.05).clamp(12.,44.);let span=w-2.*x;
+    f.text(x,38.,25.,&s.presentation_title(),INK,span);
+    if let Err(e)=project(s,&mut f,object.as_ref().ok_or("E_INTERNAL")?,[x,52.,span,(h-170.).max(20.)],c){
+        f.text(x,80.,15.,"This section is unavailable.",MUTED,span);
+        f.diagnostic=Some(e.to_string());
+    }
+    // Specialist controls occupy the conventional bottom strip. Reading navigation
+    // is kept above it instead of drawing over the existing controls.
+    action_button(&mut f,[w-182.,6.,82.,27.],"Contents",json!({"method":"contents"}),dark);
+    action_button(&mut f,[w-94.,6.,82.,27.],"Inspect",json!({"method":"presentation","mode":"inspect"}),dark);
+    Ok(f)
+}
+fn add_fallback(f:&mut Frame,x:f32,w:f32,h:f32,t:Theme,empty:bool){
+    if h>130.{
+        f.text(x,82.,15.,if empty{"This document is empty."}else{"No human-facing presentation was authored for this object."},t.muted,w);
+    }
+}

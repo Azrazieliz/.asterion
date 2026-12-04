@@ -3,7 +3,7 @@
 set -euo pipefail
 out=${1:?evidence output directory}
 mkdir -p "$out"
-native/target/debug/asterion-studio samples/packages/Waves.asterion >"$out/studio.log" 2>&1 &
+native/target/debug/asterion-studio samples/packages/Waves.asterion --inspect >"$out/studio.log" 2>&1 &
 studio=$!
 trap 'kill "$studio" 2>/dev/null || true' EXIT
 id=$(timeout 30 xdotool search --sync --name 'interference.*Asterion Studio' | head -1)

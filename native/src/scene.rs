@@ -16,6 +16,12 @@ const BG: Rgb = [17, 31, 37];
 const FONT: &[u8] = include_bytes!("../assets/Interface.ttf");
 #[path = "scene_panels.rs"]
 mod panels;
+#[path = "scene_publication.rs"]
+pub(crate) mod presentation;
+fn interface_font() -> &'static fontdue::Font {
+    static FONT_CACHE: OnceLock<fontdue::Font> = OnceLock::new();
+    FONT_CACHE.get_or_init(|| fontdue::Font::from_bytes(FONT, Default::default()).expect("bundled font"))
+}
 fn paint(c: Rgb) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color_rgba8(c[0], c[1], c[2], 255);
@@ -102,10 +108,7 @@ impl Frame {
         }
     }
     fn text(&mut self, x: f32, baseline: f32, size: f32, t: &str, c: Rgb, max: f32) {
-        static FONT_CACHE: OnceLock<fontdue::Font> = OnceLock::new();
-        let font = FONT_CACHE.get_or_init(|| {
-            fontdue::Font::from_bytes(FONT, Default::default()).expect("bundled font")
-        });
+        let font = interface_font();
         let mut dx = x;
         let w = self.pixels.width() as i32;
         let h = self.pixels.height() as i32;
@@ -235,6 +238,9 @@ pub fn render(s: &Session, w: u32, h: u32, cancel: &AtomicBool) -> Result<Frame>
     if w < 260 || h < 200 || w.checked_mul(h).is_none_or(|n| n > 4_194_304) {
         return Err("E_LIMIT: viewport".into());
     }
+    if s.reading {
+        return presentation::render(s,w,h,cancel);
+    }
     let mut f = Frame {
         pixels: Pixmap::new(w, h).ok_or("E_LIMIT")?,
         hits: vec![],
@@ -300,6 +306,9 @@ pub fn render(s: &Session, w: u32, h: u32, cancel: &AtomicBool) -> Result<Frame>
     );
     let x = nav + 20.;
     let width = w - x - 17.;
+    if width > 140. {
+        f.button([w - 112., 8., 95., 26.], "Read view", json!({"method":"presentation","mode":"read"}));
+    }
     if s.selected.is_empty() {
         f.text(x, 62., 21., "Empty package", INK, width);
         return Ok(f);
@@ -356,6 +365,10 @@ fn project(s: &Session, f: &mut Frame, o: &Value, r: [f32; 4], cancel: &AtomicBo
             f.text(x, y + 18., 14., l, INK, w);
             y += 19.
         }
+        return Ok(());
+    }
+    if kind == "publication" {
+        f.paragraph(x,y+18.,w,"This publication has a dedicated reading view.");
         return Ok(());
     }
     if kind == "board" {

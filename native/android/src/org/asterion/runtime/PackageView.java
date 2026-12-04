@@ -1,6 +1,9 @@
 package org.asterion.runtime;
 
 import android.content.Context;
+import android.app.AlertDialog;
+import android.widget.EditText;
+import android.widget.Toast;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -39,7 +42,12 @@ public final class PackageView extends View implements AutoCloseable {
         int w = Math.max(260, Math.round(getWidth()*scale)), h = Math.max(200, Math.round(getHeight()*scale));
         worker.execute(() -> {
             try {
-                if (event != null) file.request(event);
+                JSONObject selection=null;
+                if (event != null) {
+                    String response=file.request(event);
+                    if(response.startsWith("{"))selection=new JSONObject(response).optJSONObject("context");
+                }
+                final JSONObject selectedContext=selection;
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
                 int clock = audio.advance(state.optInt("tick"), state.optBoolean("playing"));
                 if (clock != state.optInt("tick")) {
@@ -52,14 +60,41 @@ public final class PackageView extends View implements AutoCloseable {
                     if (closed) return;
                     bitmap=next; pending=false; invalidate();
                     tick=state.optInt("tick");
-                    setContentDescription(state.optString("selected"));
+                    setContentDescription(state.optBoolean("reading")?state.optString("presentationTitle","Asterion document"):state.optString("selected"));
+                    if(selectedContext!=null)editContext(selectedContext);
                     removeCallbacks(advance);
                     if (state.optBoolean("playing")) postDelayed(advance,50);
                 });
             } catch (Exception problem) {
-                post(() -> { if (!closed) { pending=false; setContentDescription(problem.toString()); invalidate(); }});
+                post(() -> { if (!closed) { pending=false; setContentDescription("Asterion view: action unavailable");
+                    Toast.makeText(getContext(),String.valueOf(problem.getMessage()),Toast.LENGTH_LONG).show();invalidate(); }});
             }
         });
+    }
+    /** Scalar contextual editing uses the exact selected revision and native semantic validation. */
+    private void editContext(JSONObject selection){
+        if(closed)return;
+        Object old=selection.opt("value");
+        EditText input=new EditText(getContext());
+        input.setText(String.valueOf(old));
+        input.setContentDescription(selection.optString("label","Edit selected value"));
+        if(old instanceof Number)input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+        AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle(selection.optString("label","Edit selected value"))
+            .setView(input).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            try{
+                String text=input.getText().toString();
+                Object value=text;
+                if(old instanceof Number)value=Long.parseLong(text.trim());
+                else if(old instanceof Boolean){
+                    if(!"true".equals(text)&&!"false".equals(text))throw new IllegalArgumentException("Enter true or false");
+                    value=Boolean.valueOf(text);
+                }
+                JSONObject request=new JSONObject().put("method","contextModify").put("expected",selection.getString("revision")).put("value",value);
+                dialog.dismiss();render(request.toString());
+            }catch(Exception e){input.setError(String.valueOf(e.getMessage()));}
+        }));
+        dialog.show();
     }
     @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) { render(null); }
     @Override protected void onDraw(Canvas canvas) {

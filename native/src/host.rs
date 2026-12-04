@@ -55,12 +55,13 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
             .unwrap_or("intelligence");
         crate::Package::create_blank(Path::new(path), id, profile)?;
     }
-    let s = Session::open(
+    let mut s = Session::open(
         Path::new(path),
         &dependencies,
         options["edit"] == true,
         options["wasm"] == true,
     )?;
+    s.reading = options["presentation"] != false;
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     handles().lock().map_err(|_| "E_INTERNAL")?.insert(
         id,

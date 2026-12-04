@@ -140,6 +140,7 @@ impl Session {
                     v["kind"].as_str(),
                     Some(
                         "page"
+                            | "publication"
                             | "curve"
                             | "table"
                             | "layers"

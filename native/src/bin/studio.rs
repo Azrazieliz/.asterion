@@ -10,15 +10,17 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = PathBuf::from(
         args.next()
-            .ok_or("Usage: asterion-studio FILE [--new ID] [--dep FILE] [--edit] [--wasm]")?,
+            .ok_or("Usage: asterion-studio FILE [--new ID] [--dep FILE] [--edit] [--wasm] [--inspect]")?,
     );
     let mut deps = vec![];
     let mut edit = false;
     let mut wasm = false;
     let mut new_id = None;
+    let mut reading = true;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--edit") => edit = true,
+            Some("--inspect") => reading = false,
             Some("--new") => {
                 if new_id.is_some() {
                     return Err("duplicate --new option".into());
@@ -39,6 +41,7 @@ fn main() -> Result<()> {
         )?;
     }
     let mut session = Session::open(&path, &deps, edit, wasm)?;
+    session.reading = reading;
     let cancel = AtomicBool::new(false);
     let (mut width, mut height) = (920, 560);
     let mut win = Window::new(
@@ -96,6 +99,9 @@ fn main() -> Result<()> {
             }
         }
         down = mouse;
+        if win.is_key_pressed(Key::F2, KeyRepeat::No) {
+            event = Some(json!({"method":"presentation","mode":if session.reading {"inspect"} else {"read"}}));
+        }
         if win.is_key_pressed(Key::Space, KeyRepeat::No) {
             event = Some(json!({"method":"toggle"}));
         }
@@ -141,11 +147,11 @@ fn main() -> Result<()> {
         }
         if dirty {
             frame = scene::render(&session, width as u32, height as u32, &cancel)?;
-            let title = format!(
-                "{} · {} · Asterion Studio",
-                session.manifest["id"].as_str().unwrap_or("Package"),
-                session.selected
-            );
+            let title = if session.reading {
+                format!("{} · Asterion",session.presentation_title())
+            } else {
+                format!("{} · {} · Asterion Studio",session.manifest["id"].as_str().unwrap_or("Package"),session.selected)
+            };
             win.set_title(&title);
             buffer.clear();
             buffer.extend(
