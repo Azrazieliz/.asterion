@@ -84,7 +84,7 @@ fn validate_node(n:&Value,ids:&mut BTreeSet<String>,count:&mut usize,depth:usize
             else if n.get("source").is_some(){binding(n)?;}
             else if !n["from"].as_str().is_some_and(ident){return Err("E_TYPE: workspace result source".into());}
         }
-        "relations"|"editor"|"revision"|"image"=>{label(n,"title")?;addr(n,"source")?;}
+        "relations"|"editor"|"revision"|"image"|"media"=>{label(n,"title")?;addr(n,"source")?;}
         "timeline"=>{
             label(n,"title")?;let end=n["duration"].as_u64().filter(|v|(1..=1_000_000).contains(v)).ok_or("E_LIMIT: timeline")?;
             for stage in n["stages"].as_array().filter(|a|(1..=MAX_STAGES).contains(&a.len())).ok_or("E_LIMIT: timeline stages")?{
@@ -166,7 +166,7 @@ fn restore(s:&mut Session,id:&str,section:usize,scroll:u32,tick:u32)->Result<()>
 }
 fn modify(s:&mut Session,mut plan:Value,c:&AtomicBool)->Result<Value>{
     let (id,section,scroll,tick,active,playing)=(s.selected.clone(),s.workspace_section,s.workspace_scroll,s.tick,s.active,s.playing);
-    let live=s.workspace_live.clone();let trails=s.workspace_trails.clone();let pages=s.workspace_pages.clone();
+    let live=s.workspace_live.clone();let trails=s.workspace_trails.clone();let pages=s.workspace_pages.clone();let transport=s.workspace_transport.clone();
     let source_changed=plan.get("source").is_some();
     plan["expected"]=json!(s.revision);
     let r=crate::semantic::modify(s,&plan,c)?;
@@ -180,7 +180,7 @@ fn modify(s:&mut Session,mut plan:Value,c:&AtomicBool)->Result<Value>{
                     &&change["after"]["type"]=="core:data"
                     &&change["before"]["refs"]==change["after"]["refs"]));
         if data_only{
-            s.active=active;s.playing=playing;s.workspace_live=live;
+            s.active=active;s.playing=playing;s.workspace_live=live;s.workspace_transport=transport;
             s.workspace_trails=trails;s.workspace_pages=pages;
         }
     }
@@ -195,6 +195,46 @@ fn set_value(s:&mut Session,n:&Value,next:Value,q:&Value,c:&AtomicBool)->Result<
         "postconditions":n.get("postconditions").cloned().unwrap_or(json!([]))});
     if let Some(p)=q.get("preview"){plan["preview"]=p.clone();}
     modify(s,plan,c)
+}
+fn media_source(s:&Session,n:&Value)->Result<(String,Value)>{
+    if n["type"]!="media"{return Err("E_SCOPE: media component".into());}
+    let source=addr(n,"source")?;let owner=source.split_once('/').ok_or("E_SCOPE")?.0.to_owned();
+    let env=s.env()?;let obj=env.resolve(env.root_id(),source)?;
+    if !matches!(obj["type"].as_str(),Some("media:clip"|"audio:signal")){return Err("E_CAPABILITY: workspace media source".into());}
+    Ok((owner,obj))
+}
+fn media_pcm(s:&Session,n:&Value,start:u32,frames:u32)->Result<Value>{
+    let(owner,obj)=media_source(s,n)?;let d=&obj["value"];
+    let resource=if obj["type"]=="audio:signal"{string(d,"resource")?}else{
+        if d["audio"].is_null(){return Ok(Value::Null);}
+        if d["audio"]["codec"]!="pcm16-wav"{return Err("E_CAPABILITY: audio track".into());}
+        string(&d["audio"],"resource")?
+    };
+    let env=s.env()?;let(p,rev,_)=env.snapshot(&owner)?;crate::media::pcm(p,rev,resource,start,frames)
+}
+fn transport_end(s:&Session,n:&Value)->Result<u64>{
+    let end=match n["type"].as_str(){
+        Some("timeline")=>n["duration"].as_u64().ok_or("E_TYPE: duration")?,
+        Some("media")=>{
+            let(_,o)=media_source(s,n)?;
+            if o["type"]=="media:clip"{o["value"]["durationMs"].as_u64().filter(|x|*x>0).ok_or("E_TYPE: duration")?.div_ceil(50).saturating_sub(1)}
+            else{let d=media_pcm(s,n,0,0)?;let rate=d["sampleRate"].as_u64().filter(|x|*x>0).ok_or("E_MEDIA: sample rate")?;
+                d["lengthFrames"].as_u64().ok_or("E_MEDIA: duration")?.saturating_mul(20).div_ceil(rate).saturating_sub(1)}
+        }
+        _=>return Err("E_SCOPE: transport component".into())
+    };
+    if end>=u64::from(u32::MAX){return Err("E_LIMIT: transport duration".into());}Ok(end)
+}
+pub(crate) fn audio(s:&Session,start:u32,frames:u32)->Result<Value>{
+    let Some(id)=s.workspace_transport.as_deref()else{return Ok(Value::Null);};
+    let Some(v)=current(s)?else{return Ok(Value::Null);};let n=node(s,&v,id)?;
+    if n["type"]!="media"{return Ok(Value::Null);}media_pcm(s,n,start,frames)
+}
+pub(crate) fn clock_tick(s:&Session,next:u32)->Result<u32>{
+    if !s.playing{return Ok(next);}
+    let Some(id)=s.workspace_transport.as_deref()else{return Ok(next);};
+    let Some(v)=current(s)?else{return Ok(next);};let n=node(s,&v,id)?;
+    let end=transport_end(s,n)?;Ok((u64::from(next)%(end+1))as u32)
 }
 fn inputs(s:&Session,n:&Value)->Result<Value>{
     let mut args=n.get("inputs").cloned().unwrap_or(json!({}));let env=s.env()?;
@@ -342,7 +382,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     match method{
         "workspaceSection"=>{
             let at=q["section"].as_u64().filter(|i|*i<sections(&v).map_or(0,|s|s.len())as u64).ok_or("E_SCOPE: section")?;
-            s.workspace_section=at as usize;s.workspace_scroll=0;s.context=Value::Null;s.playing=false;
+            s.workspace_section=at as usize;s.workspace_scroll=0;s.context=Value::Null;s.playing=false;s.workspace_transport=None;
             Ok(json!({"section":at}))
         }
         "workspaceScroll"|"workspacePan"=>{
@@ -356,11 +396,19 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
             s.yaw=(s.yaw+direction as f32*0.25).rem_euclid(std::f32::consts::TAU);
             Ok(json!({"rotated":true}))
         }
-        "workspaceSeek"=>{
-            let n=node(s,&v,string(q,"node")?)?;
-            if n["type"]!="timeline"{return Err("E_SCOPE: timeline".into());}
-            s.tick=q["tick"].as_u64().filter(|t|*t<=n["duration"].as_u64().unwrap_or(0)).ok_or("E_RANGE: tick")? as u32;
-            Ok(json!({"tick":s.tick}))
+        "workspaceSeek"|"workspaceToggle"=>{
+            let id=string(q,"node")?;let n=node(s,&v,id)?;let end=transport_end(s,n)?;
+            if method=="workspaceSeek"{
+                let tick=q["tick"].as_u64().filter(|t|*t<=end).ok_or("E_RANGE: tick")? as u32;
+                // Seeking pauses the device queue before changing its position.
+                s.playing=false;s.tick=tick;
+            }else if s.workspace_transport.as_deref()==Some(id){s.playing=!s.playing;}
+            else{
+                // Switching sources first pauses an already running device queue.
+                s.playing=!s.playing;s.tick=s.tick.min(end as u32);
+            }
+            s.workspace_transport=Some(id.to_owned());s.active=true;
+            Ok(json!({"tick":s.tick,"playing":s.playing,"transport":id}))
         }
         "workspaceActivate"=>{
             let n=node(s,&v,string(q,"node")?)?;
@@ -488,9 +536,9 @@ fn preferred(n:&Value,w:f32)->f32{
         }else{children.iter().map(|n|preferred(n,w)).sum::<f32>()+GAP*(children.len()-1)as f32}
     }else{
         let natural=match n["type"].as_str(){
-            Some("viewport")=>if w<500.{280}else{400},Some("binding")=>88,Some("tool"|"editor")=>92,Some("timeline")=>154,Some("relations")=>320,Some("revision")=>220,Some("image")=>260,
+            Some("viewport")=>if w<500.{280}else{400},Some("binding")=>88,Some("tool"|"editor")=>92,Some("timeline")=>186,Some("relations")=>320,Some("revision")=>220,Some("image")=>260,Some("media")=>360,
             Some("text") if n["editable"]==true=>144,_=>112};
-        let minimum=match n["type"].as_str(){Some("timeline")=>154,Some("text") if n["editable"]==true=>144,Some("text")=>112,_=>84};
+        let minimum=match n["type"].as_str(){Some("timeline")=>186,Some("media")=>240,Some("text") if n["editable"]==true=>144,Some("text")=>112,_=>84};
         n["minHeight"].as_u64().unwrap_or(natural).max(minimum)as f32
     }
 }
@@ -620,6 +668,45 @@ fn relation_view(s:&Session,f:&mut Frame,n:&Value,w:f32,h:f32)->Result<()>{
     Ok(())
 }
 
+fn scrub(s:&Session,f:&mut Frame,n:&Value,r:[f32;4],end:u64,tick:u64){
+    let [x,y,w,h]=r;
+    f.rect([x,y+h/2.-2.,w,4.],EDGE);
+    f.rect([x,y+h/2.-2.,w*tick.min(end)as f32/end.max(1)as f32,4.],ACCENT);
+    let mut a=action(s,n,"workspaceScrub");a["duration"]=json!(end);
+    f.hits.push(Hit{rect:r,action:a});
+}
+fn transport_controls(s:&Session,f:&mut Frame,n:&Value,r:[f32;4],end:u64,tick:u64,play_label:&str){
+    let [x,y,w,h]=r;let active=s.workspace_transport.as_deref()==n["id"].as_str();
+    let width=(w-76.).max(40.).min(156.);
+    button(f,[x,y,width,h],if active&&s.playing{"Pause"}else{play_label},action(s,n,"workspaceToggle"),active&&s.playing);
+    let mut prev=action(s,n,"workspaceSeek");prev["tick"]=json!(tick.saturating_sub(1));
+    let mut next=action(s,n,"workspaceSeek");next["tick"]=json!((tick+1).min(end));
+    if tick>0{button(f,[x+w-70.,y,32.,h],"-",prev,false);}
+    if tick<end{button(f,[x+w-32.,y,32.,h],"+",next,false);}
+    let summary=format!("{tick} / {end}");
+    fitted(f,[x+width+4.,y,(w-width-80.).max(1.),h],&summary,12.,10.,QUIET,true);
+    f.semantic([x+width+4.,y,(w-width-80.).max(1.),h],"text",&summary,None);
+}
+fn media_view(s:&Session,f:&mut Frame,n:&Value,w:f32,h:f32,c:&AtomicBool)->Result<()>{
+    let(owner,obj)=media_source(s,n)?;let end=transport_end(s,n)?;
+    let active=s.workspace_transport.as_deref()==n["id"].as_str();
+    let tick=if active{u64::from(s.tick).min(end)}else{0};
+    let r=[12.,42.,w-24.,(h-124.).max(16.)];f.rect(r,[15,22,32]);
+    if active&&obj["type"]=="media:clip"&&!obj["value"]["video"].is_null(){
+        let env=s.env()?;let(p,rev,_)=env.snapshot(&owner)?;
+        let frame=crate::media::video(p,rev,&obj["value"]["video"],tick*50,c)?;
+        let scale=(r[2]/frame.width()as f32).min(r[3]/frame.height()as f32);
+        let transform=Transform::from_scale(scale,scale).post_translate(r[0]+(r[2]-frame.width()as f32*scale)/2.,r[1]+(r[3]-frame.height()as f32*scale)/2.);
+        f.pixels.draw_pixmap(0,0,frame.as_ref(),&tiny_skia::PixmapPaint::default(),transform,None);
+        f.semantic(r,"image",n["alt"].as_str().unwrap_or("Decoded video frame"),None);
+    }else{
+        let text=if obj["type"]=="audio:signal"{"PCM audio recording"}else{"Indexed video and audio"};
+        words(f,r[0]+12.,r[1]+12.,r[2]-24.,r[3]-24.,text,QUIET);f.semantic(r,"text",text,None);
+    }
+    scrub(s,f,n,[12.,h-76.,w-24.,25.],end,tick);
+    transport_controls(s,f,n,[12.,h-43.,w-24.,32.],end,tick,"Play media");
+    Ok(())
+}
 fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
     let(w,h)=(f.pixels.width()as f32,f.pixels.height()as f32);
     f.pixels.fill(Color::from_rgba8(PANEL[0],PANEL[1],PANEL[2],255));
@@ -671,6 +758,7 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
             let env=s.env()?;let r=[12.,41.,w-24.,(h-51.).max(1.)];
             presentation::image(s,&env,f,n,r)?;f.semantic(r,"image",n["alt"].as_str().unwrap_or(title),None);
         }
+        "media"=>media_view(s,f,n,w,h,c)?,
         "editor"=>{
             if writable(s){
                 let d=presentation::editor(s,&json!({"kind":"editor","source":n["source"]}))?;
@@ -695,7 +783,7 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
         "timeline"=>{
             let duration=n["duration"].as_u64().ok_or("E_TYPE")?;let tick=u64::from(s.tick).min(duration);
             let span=(w-24.).max(1.);
-            f.rect([12.,54.,span,3.],EDGE);f.rect([12.,54.,span*tick as f32/duration as f32,3.],ACCENT);
+            scrub(s,f,n,[12.,42.,span,25.],duration,tick);
             let stages=n["stages"].as_array().ok_or("E_TYPE")?;
             let limit=((span/96.).floor().max(1.)as usize).min(stages.len());
             let start=s.workspace_pages.get(string(n,"id")?).copied().unwrap_or(0).min(stages.len()-1);
@@ -705,6 +793,7 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
                 let mut a=action(s,n,"workspaceSeek");a["tick"]=stage["tick"].clone();
                 button(f,[12.+i as f32*cw,70.,(cw-3.).max(1.),30.],string(stage,"title")?,a,stage["tick"]==tick);
             }
+            transport_controls(s,f,n,[12.,106.,span,30.],duration,tick,"Play timeline");
             if stages.len()>limit{page_controls(s,f,n,[12.,h-34.,span,28.],start,end,stages.len(),limit,"stages");}
         }
         _=>return Err("E_CAPABILITY: leaf".into()),

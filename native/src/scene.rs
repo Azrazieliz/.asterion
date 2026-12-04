@@ -64,6 +64,11 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
         let [x, y, w, v] = h.rect;
         start[0] >= x && start[0] < x + w && start[1] >= y && start[1] < y + v
     })?;
+    if hit.action["method"]=="workspaceScrub"{
+        let fraction=((end[0]-hit.rect[0])/hit.rect[2]).clamp(0.,1.);
+        let tick=(fraction as f64*hit.action["duration"].as_u64()? as f64).round()as u64;
+        return Some(json!({"method":"workspaceSeek","node":hit.action["node"],"expected":hit.action["expected"],"tick":tick}));
+    }
     if (start[0] - end[0]).abs() + (start[1] - end[1]).abs() >= 5. {
         if hit.action.get("inverse").is_none(){
             if let Some(pan)=hits.iter().find(|h|h.action["method"]=="workspacePan"&&start[0]>=h.rect[0]&&start[0]<h.rect[0]+h.rect[2]&&start[1]>=h.rect[1]&&start[1]<h.rect[1]+h.rect[3]){

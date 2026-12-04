@@ -195,7 +195,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
                 if(objects.length()>=256||bytes>2*1024*1024){limited=true;break;}
                 JSONObject o=query(method("object").put("id",it.next()));
                 String type=o.optString("type");
-                if(!type.startsWith("core:")&&!type.equals("media:image"))continue;
+                if(!type.startsWith("core:")&&!type.equals("media:image")&&!type.equals("media:clip")&&!type.equals("audio:signal"))continue;
                 int length=o.toString().length();
                 if(length>256*1024){limited=true;continue;}
                 objects.put(o);bytes+=length;

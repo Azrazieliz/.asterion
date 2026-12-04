@@ -284,7 +284,7 @@ fn main() -> Result<()> {
                 dirty = true
             }
         } else if session.playing && last.elapsed() >= Duration::from_millis(50) {
-            session.tick = session.tick.wrapping_add(1);
+            session.tick = session.clock_tick(session.tick.wrapping_add(1))?;
             last = Instant::now();
             dirty = true
         }

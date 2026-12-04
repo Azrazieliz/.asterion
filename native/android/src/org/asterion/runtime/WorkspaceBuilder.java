@@ -22,8 +22,8 @@ final class WorkspaceBuilder extends LinearLayout {
     interface Action { void run()throws Exception; }
     interface Pick { void apply(Source source)throws Exception; }
     interface Read { void run()throws Exception; }
-    private static final String[] TYPES={"text","binding","viewport","tool","relations","editor","revision","image","timeline","row","column"};
-    private static final String[] TITLES={"Text","Value","Viewport","Operation","Relationships","Form","Reviewed revision","Image","Timeline","Row","Column"};
+    private static final String[] TYPES={"text","binding","viewport","tool","relations","editor","revision","image","media","timeline","row","column"};
+    private static final String[] TITLES={"Text","Value","Viewport","Operation","Relationships","Form","Reviewed revision","Image","Media","Timeline","Row","Column"};
     private final String owner,id;
     private final JSONObject draft;
     private final JSONArray catalog,pending=new JSONArray();
@@ -224,7 +224,9 @@ final class WorkspaceBuilder extends LinearLayout {
             if(editable&&!writable)continue;
             String addr=owner+"/"+o.getString("id"),label=human(o);
             Object value=o.opt("value");
-            if(filter.contains(":")){
+            if("media".equals(filter)){
+                if(type.equals("media:clip")||type.equals("audio:signal"))result.add(new Source(addr,"/value",label,type,writable,value));
+            }else if(filter.contains(":")){
                 if(filter.equals(type))result.add(new Source(addr,"/value",label,type,writable,value));
             }else if("relation".equals(filter)){
                 result.add(new Source(addr,"/value",label,type,writable,value));
@@ -249,6 +251,13 @@ final class WorkspaceBuilder extends LinearLayout {
         action(into,"Choose "+title.toLowerCase(java.util.Locale.ROOT),()->pick(title,filter,editable,s->{
             n.put("source",s.address).put("path",s.path);n.remove("from");selected.setText(title+": "+s.label);
         }));
+        action(into,"Enter pinned source address",()->{
+            LinearLayout form=form();EditText address=field(form,"Package/object",n.optString("source"),false);
+            dialog("Pinned source",form,()->{String value=text(address).trim();
+                if(!value.matches("[A-Za-z][A-Za-z0-9._-]{0,127}/[A-Za-z][A-Za-z0-9._-]{0,127}"))throw new IllegalArgumentException("Expected package/object address");
+                n.put("source",value).put("path","/value");n.remove("from");selected.setText(title+": "+value);
+            });
+        });
     }
     private void newValue(JSONObject n,TextView selected)throws Exception{
         LinearLayout form=form();EditText name=field(form,"Value name",n.optString("title","Parameter"),false);
@@ -374,6 +383,7 @@ final class WorkspaceBuilder extends LinearLayout {
             }
             case "relations":sourceField(form,n,"Knowledge source","relation",false);break;
             case "image":{sourceField(form,n,"Image source","media:image",false);EditText alt=field(form,"Image description",n.optString("alt"),false);read.add(()->n.put("alt",text(alt)));break;}
+            case "media":sourceField(form,n,"Media source","media",false);break;
             case "editor":sourceField(form,n,"Form source","core:editor",false);break;
             case "revision":sourceField(form,n,"Revision source","core:revision",false);break;
             case "timeline":{

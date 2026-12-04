@@ -4,7 +4,7 @@ use super::{desktop_prompt::Prompt,workspace,Frame,Result,Session};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
-const KINDS:[&str;11]=["text","binding","viewport","tool","relations","editor","revision","image","timeline","row","column"];
+const KINDS:[&str;12]=["text","binding","viewport","tool","relations","editor","revision","image","media","timeline","row","column"];
 fn get_at<'a>(mut n:&'a Value,path:&[usize])->&'a Value{
     for i in path{n=&n["children"][*i];}n
 }
@@ -95,7 +95,7 @@ impl DraftEditor{
                 fields.push(text("from","Operation result node (optional)",&n["from"]));
                 fields.push(text("clock","Clock input name (optional)",&n["clock"]));
             }
-            if kind=="image"{fields.push(text("alt","Image description",&n["alt"]));}
+            if matches!(kind,"image"|"media"){fields.push(text("alt","Image description",&n["alt"]));}
             if kind=="timeline"{fields.push(optional_number("duration","Duration in ticks",&n["duration"]));}
         }
         self.prompt("node","Configure component",fields)
@@ -230,12 +230,12 @@ impl DraftEditor{
     fn preview_frame(&self,s:&mut Session,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
         // Render the actual draft tree over the pinned package, with no executable
         // controls, mutation authority or previously activated live components.
-        let old=(s.writable,s.workspace_section,s.workspace_scroll);
+        let old=(s.writable,s.workspace_section,s.workspace_scroll);let transport=s.workspace_transport.take();
         s.writable=false;s.workspace_section=self.section;s.workspace_scroll=0;
         let live=std::mem::take(&mut s.workspace_live);let results=std::mem::take(&mut s.workspace_results);
         let trails=std::mem::take(&mut s.workspace_trails);let pages=std::mem::take(&mut s.workspace_pages);
         let result=workspace::render(s,&self.draft,w,h,c);
-        (s.writable,s.workspace_section,s.workspace_scroll)=old;s.workspace_live=live;s.workspace_results=results;s.workspace_trails=trails;s.workspace_pages=pages;
+        (s.writable,s.workspace_section,s.workspace_scroll)=old;s.workspace_live=live;s.workspace_results=results;s.workspace_trails=trails;s.workspace_pages=pages;s.workspace_transport=transport;
         let mut f=result?;f.hits.clear();for n in &mut f.semantics{n.action=None;}
         f.button([w as f32-145.,8.,135.,32.],"Back to editor",json!({"method":"draftBack"}));Ok(f)
     }

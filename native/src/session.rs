@@ -58,6 +58,7 @@ pub struct Session {
     pub(crate) workspace_trails: std::collections::BTreeMap<String,Vec<String>>,
     pub(crate) workspace_pages: std::collections::BTreeMap<String,usize>,
     pub(crate) workspace_live: std::collections::BTreeSet<String>,
+    pub(crate) workspace_transport: Option<String>,
 }
 
 pub fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
@@ -100,6 +101,7 @@ impl Session {
             workspace_trails:Default::default(),
             workspace_pages:Default::default(),
             workspace_live:Default::default(),
+            workspace_transport:None,
         };
         s.home()?;
         Ok(s)
@@ -152,6 +154,7 @@ impl Session {
         self.workspace_trails.clear();
         self.workspace_pages.clear();
         self.workspace_live.clear();
+        self.workspace_transport=None;
     }
     /// A human-facing entrypoint is optional. Honor a declared local home;
     /// otherwise offer available representations without ranking their kinds.
@@ -227,6 +230,7 @@ impl Session {
         self.context=Value::Null;
         self.workspace_results.clear();
         self.workspace_live.clear();
+        self.workspace_transport=None;
         self.workspace_trails.clear();
         self.workspace_pages.clear();
         self.active=false;self.playing=false;
@@ -526,7 +530,7 @@ impl Session {
                 *group.get_mut(index).ok_or("E_RANGE")? = json!(point);
                 self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
             }
-            "workspaceDescribe" | "workspaceSection" | "workspaceScroll" | "workspacePan" | "workspaceSelect" | "workspaceAdjust" | "workspaceRun" | "workspaceOrbit" | "workspaceSeek" | "workspaceActivate" | "workspaceCommandPrompt" | "workspaceCommand" | "workspaceUndo" | "workspaceRedo" | "workspaceFollow" | "workspaceRelationBack" | "workspacePage" |
+            "workspaceDescribe" | "workspaceSection" | "workspaceScroll" | "workspacePan" | "workspaceSelect" | "workspaceAdjust" | "workspaceRun" | "workspaceOrbit" | "workspaceSeek" | "workspaceToggle" | "workspaceActivate" | "workspaceCommandPrompt" | "workspaceCommand" | "workspaceUndo" | "workspaceRedo" | "workspaceFollow" | "workspaceRelationBack" | "workspacePage" |
             "workspaceEditorPrompt" | "workspaceEditorApply" | "workspaceEditorPreview" | "workspaceRevisionPreview" |
             "workspaceRevisionApply" | "workspaceRevisionCancel" | "workspaceTextSelect" => {
                 crate::scene::workspace::request(self,q,cancel)
@@ -641,7 +645,7 @@ impl Session {
                 Ok(json!(self.playing))
             }
             "tick" => {
-                self.tick = u32::try_from(q["tick"].as_u64().ok_or("E_TYPE")?)?;
+                self.tick = self.clock_tick(u32::try_from(q["tick"].as_u64().ok_or("E_TYPE")?)?)?;
                 self.active = true;
                 Ok(json!(self.tick))
             }
@@ -676,6 +680,7 @@ impl Session {
         }
         result
     }
+    pub fn clock_tick(&self,next:u32)->Result<u32>{crate::scene::workspace::clock_tick(self,next)}
     pub fn audio(&self, start: u32, frames: u32) -> Result<Value> {
         let o = self.package.object(&self.revision, &self.selected)?;
         let v = &o["value"];
@@ -684,6 +689,7 @@ impl Session {
         }
         let env = self.env()?;
         match v["kind"].as_str() {
+            Some("workspace") => crate::scene::workspace::audio(self,start,frames),
             Some("clip") => {
                 let src = string(v, "source")?;
                 let obj = env.resolve(env.root_id(), src)?;
