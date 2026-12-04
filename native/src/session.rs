@@ -45,6 +45,7 @@ pub struct Session {
     pub(crate) root: String,
     pub(crate) cache: crate::compute::Cache,
     pub reading: bool,
+    pub text_scale: u32,
     pub publication_page: usize,
     pub contents_open: bool,
     pub(crate) context: Value,
@@ -78,6 +79,7 @@ impl Session {
             branch: "main".into(),
             cache: Default::default(),
             reading: false,
+            text_scale:100,
             publication_page: 0,
             contents_open: false,
             context: Value::Null,
@@ -335,8 +337,13 @@ impl Session {
             "inspect" => Ok(
                 json!({"manifest":self.manifest,"revision":self.revision,"selected":self.selected}),
             ),
+            "textScale"=>{
+                self.text_scale=u32::try_from(q["percent"].as_u64().filter(|n|(75..=200).contains(n)).ok_or("E_RANGE: text scale")?)?;
+                self.publication_page=0;
+                Ok(json!({"percent":self.text_scale}))
+            }
             "viewState" => Ok(
-                json!({"selected":self.selected,"active":self.active,"tick":self.tick,"playing":self.playing,"inputs":self.inputs,"reading":self.reading,"presentationTitle":self.presentation_title(),"page":self.publication_page,"contents":self.contents_open}),
+                json!({"selected":self.selected,"active":self.active,"tick":self.tick,"playing":self.playing,"inputs":self.inputs,"reading":self.reading,"textScale":self.text_scale,"presentationTitle":self.presentation_title(),"page":self.publication_page,"contents":self.contents_open}),
             ),
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],

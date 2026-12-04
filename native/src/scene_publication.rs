@@ -1,6 +1,7 @@
 //! Editorial reading surface, separate from the technical inspector. Publication
 //! blocks bind to authoritative objects; UI events never contain arbitrary host commands.
 use super::*;
+use super::typography::{self,Face};
 use crate::{canonical,executor::Environment,persistence::ident};
 use std::sync::atomic::Ordering;
 
@@ -14,7 +15,7 @@ fn theme(v:&Value)->Theme {
     }
 }
 enum Item {
-    Text(String,f32,Rgb,f32),
+    Text(String,f32,Rgb,f32,Face,&'static str),
     Gap(f32),
     Rule,
     Button(String,Value),
@@ -25,7 +26,7 @@ enum Item {
 impl Item {
     fn height(&self)->f32{
         match self {
-            Self::Text(_,_,_,h)|Self::Gap(h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)=>*h,
+            Self::Text(_,_,_,h,_,_)|Self::Gap(h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)=>*h,
             Self::Rule=>18., Self::Button(_,_)=>42.,
         }
     }
@@ -33,39 +34,17 @@ impl Item {
 fn check(c:&AtomicBool)->Result<()> {
     if c.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}
 }
-fn measured(t:&str,size:f32)->f32 { t.chars().map(|ch|interface_font().metrics(ch,size).advance_width).sum() }
-fn wrap(text:&str,size:f32,width:f32)->Vec<String>{
-    let mut out=vec![];
-    let mut line=String::new();
-    let mut used=0.;
-    let blank=measured(" ",size);
-    for word in text.split_whitespace().take(8000){
-        let n=measured(word,size);
-        if !line.is_empty()&&(used+blank+n>width || line.chars().count()+word.chars().count()>330){
-            out.push(std::mem::take(&mut line));used=0.;
-        }
-        if n>width || word.chars().count()>330 {
-            for ch in word.chars().take(4096){
-                let a=interface_font().metrics(ch,size).advance_width;
-                if !line.is_empty()&&(used+a>width||line.chars().count()>=330){
-                    out.push(std::mem::take(&mut line));used=0.;
-                }
-                line.push(ch);used+=a;
-            }
-        }else{
-            if !line.is_empty(){line.push(' ');used+=blank;}
-            line.push_str(word);used+=n;
-        }
-    }
-    if !line.is_empty(){out.push(line);}
-    if out.is_empty(){out.push(String::new());}
-    out
-}
-fn add_text(items:&mut Vec<Item>,text:&str,size:f32,width:f32,color:Rgb,gap:f32){
+fn measured(t:&str,size:f32)->f32{typography::measured(t,size,Face::Sans)}
+fn add_style(items:&mut Vec<Item>,text:&str,size:f32,width:f32,color:Rgb,gap:f32,face:Face,role:&'static str){
     for para in text.split('\n').take(1024){
-        for line in wrap(para,size,width){items.push(Item::Text(line,size,color,size*1.42));}
+        for line in typography::lines(para,size,width,face){
+            items.push(Item::Text(line,size,color,size*if face==Face::Sans{1.42}else{1.57},face,role));
+        }
     }
     if gap>0.{items.push(Item::Gap(gap));}
+}
+fn add_text(items:&mut Vec<Item>,text:&str,size:f32,width:f32,color:Rgb,gap:f32){
+    add_style(items,text,size,width,color,gap,Face::Sans,"text");
 }
 fn block(s:&Session,index:usize)->Result<Value>{
     let object=s.package.object(&s.revision,&s.selected)?;
@@ -233,7 +212,9 @@ fn action_button(f:&mut Frame,r:[f32;4],text:&str,action:Value,t:Theme){
     let inset=(r[2]*0.10).clamp(4.,10.);
     let available=(r[2]-2.*inset).max(1.);
     let size=(14.*available/measured(text,14.).max(1.)).clamp(10.,14.);
-    f.text(r[0]+inset,r[1]+r[3]*0.5+size*0.34,size,text,t.accent,available);
+    typography::draw(f,r[0]+inset,r[1]+r[3]*0.5+size*0.34,size,text,t.accent,available,Face::Sans);
+    let label=match text{"<"=>"Previous page",">"=>"Next page",other=>other};
+    f.semantic(r,"button",label,Some(action.clone()));
     f.hits.push(Hit{rect:r,action});
 }
 fn footer(f:&mut Frame,x:f32,w:f32,h:f32,t:Theme,page:Option<(usize,usize)>,s:&Session){
@@ -285,22 +266,24 @@ fn image(s:&Session,env:&Environment,f:&mut Frame,b:&Value,r:[f32;4])->Result<()
 }
 fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&AtomicBool)->Result<Vec<Vec<Item>>>{
     let v=&o["value"];let mut items=vec![];
-    let title_size=(width*0.095).clamp(24.,42.);
-    let body_size=(width*0.044).clamp(14.,19.);
-    if let Some(kicker)=v["kicker"].as_str(){add_text(&mut items,kicker,title_size*0.38,width,t.accent,9.);}
-    if let Some(title)=v["title"].as_str(){add_text(&mut items,title,title_size,width,t.ink,8.);}
-    if let Some(subtitle)=v["subtitle"].as_str(){add_text(&mut items,subtitle,body_size+2.,width,t.muted,12.);}
+    let scale=s.text_scale as f32/100.;
+    let title_size=((width*0.086).clamp(24.,42.)*scale).min(capacity/2.5);
+    let body_size=((width*0.043).clamp(14.,18.)*scale).min(capacity/3.);
+    if let Some(kicker)=v["kicker"].as_str(){add_style(&mut items,kicker,title_size*0.34,width,t.accent,12.,Face::Sans,"heading");}
+    if let Some(title)=v["title"].as_str(){add_style(&mut items,title,title_size,width,t.ink,10.,Face::Serif,"heading");}
+    if let Some(subtitle)=v["subtitle"].as_str(){add_style(&mut items,subtitle,body_size+2.,width,t.muted,14.,Face::Italic,"text");}
+    let body_face=if v["typography"]=="sans"{Face::Sans}else{Face::Serif};
     items.push(Item::Rule);
     let blocks=v["blocks"].as_array().filter(|a|a.len()<=256).ok_or("E_LIMIT: publication blocks")?;
     for (i,b) in blocks.iter().enumerate(){
         check(c)?;
         let result=(||->Result<()>{
             match string(b,"kind")?{
-                "heading"=>add_text(&mut items,string(b,"text")?,body_size+5.,width,t.accent,7.),
-                "lead"=>add_text(&mut items,string(b,"text")?,body_size+3.,width,t.ink,12.),
-                "paragraph"|"body"=>add_text(&mut items,string(b,"text")?,body_size,width,t.ink,12.),
+                "heading"=>add_style(&mut items,string(b,"text")?,body_size+5.,width,t.accent,9.,Face::Serif,"heading"),
+                "lead"=>add_style(&mut items,string(b,"text")?,body_size+3.,width,t.ink,14.,body_face,"text"),
+                "paragraph"|"body"=>add_style(&mut items,string(b,"text")?,body_size,width,t.ink,13.,body_face,"text"),
                 "bullet"=>add_text(&mut items,&format!("• {}",string(b,"text")?),body_size,width,t.ink,8.),
-                "quote"=>add_text(&mut items,&format!("“{}”",string(b,"text")?),body_size+2.,width,t.accent,14.),
+                "quote"=>add_style(&mut items,&format!("“{}”",string(b,"text")?),body_size+2.,width,t.accent,14.,Face::Italic,"text"),
                 "formula"=>add_text(&mut items,string(b,"text")?,body_size+4.,width,t.accent,12.),
                 "caption"=>add_text(&mut items,string(b,"text")?,body_size-3.,width,t.muted,12.),
                 "divider"=>items.push(Item::Rule),
@@ -377,11 +360,18 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
     for item in items{
         check(c)?;
         match item {
-            Item::Text(line,size,color,_)=>f.text(x,y+size,*size,line,*color,w),
+            Item::Text(line,size,color,ht,face,role)=>{
+                typography::draw(f,x,y+size,*size,line,*color,w,*face);
+                f.semantic([x,y,w,*ht],role,line,None);
+            }
             Item::Gap(_)=>(),
             Item::Rule=>f.rect([x,y+8.,w,1.],t.rule),
             Item::Button(label,action)=>action_button(f,[x,y+2.,w.min(330.),34.],label,action.clone(),t),
-            Item::Image(b,h)=>if image(s,env,f,b,[x,y,w,(*h-8.).max(1.)]).is_err(){f.text(x,y+20.,15.,"Illustration unavailable",t.muted,w);},
+            Item::Image(b,h)=>{
+                let available=image(s,env,f,b,[x,y,w,(*h-8.).max(1.)]).is_ok();
+                if !available{f.text(x,y+20.,15.,"Illustration unavailable",t.muted,w);}
+                f.semantic([x,y,w,*h],"image",if available{b["alt"].as_str().unwrap_or("Illustration: no alternative text authored")}else{"Illustration unavailable"},None);
+            }
             Item::Series(values,h)=>{
                 let min=*values.iter().min().ok_or("E_TYPE")? as f64;
                 let max=*values.iter().max().ok_or("E_TYPE")? as f64;
@@ -392,15 +382,18 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
                     plot[1]+plot[3]*(1.-((*n as f64-min)/(max-min).max(1.)) as f32)
                 ]).collect::<Vec<_>>();
                 f.path(&points,t.accent,false);
+                f.semantic([x,y,w,*h],"chart",&format!("Line series, {} samples, minimum {}, maximum {}",values.len(),min,max),None);
             }
             Item::Table(headers,rows,_)=>{
                 let cw=w/headers.len() as f32;
                 for (j,key) in headers.iter().enumerate(){f.text(x+cw*j as f32+4.,y+19.,13.,key,t.accent,cw-8.);}
                 f.rect([x,y+26.,w,1.],t.rule);
+                f.semantic([x,y,w,27.],"heading",&headers.join(", "),None);
                 for (i,row) in rows.iter().enumerate(){
                     let yy=y+27.+i as f32*27.;
                     for (j,cell) in row.iter().enumerate(){f.text(x+cw*j as f32+4.,yy+19.,14.,cell,t.ink,cw-8.);}
                     f.rect([x,yy+26.,w,1.],t.rule);
+                    f.semantic([x,yy,w,27.],"text",&headers.iter().zip(row).map(|(k,v)|format!("{k}: {v}")).collect::<Vec<_>>().join(", "),None);
                 }
             }
         }
@@ -409,7 +402,7 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
     Ok(())
 }
 pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Frame>{
-    let mut f=Frame{pixels:Pixmap::new(width,height).ok_or("E_LIMIT")?,hits:vec![],diagnostic:None};
+    let mut f=Frame{pixels:Pixmap::new(width,height).ok_or("E_LIMIT")?,hits:vec![],semantics:vec![],diagnostic:None};
     let (w,h)=(width as f32,height as f32);
     let object=if s.selected.is_empty(){None}else{Some(s.package.object(&s.revision,&s.selected)?)};
     let v=object.as_ref().map(|o|&o["value"]).unwrap_or(&Value::Null);
@@ -424,6 +417,7 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
         let x=left+margin;let span=paper-margin*2.;
         if s.contents_open {
             f.text(x,43.,25.,"Contents",t.ink,span);
+            f.semantic([x,15.,span,40.],"heading","Contents",None);
             let mut y=62.;let mut sections=vec![];
             if s.writable&&s.revision==s.root&&s.branch=="main"{
                 action_button(&mut f,[x,y,span,34.],"Request a modification",
@@ -451,6 +445,7 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
         }
         if !publication{
             f.text(x,45.,25.,"Asterion document",t.ink,span);
+            f.semantic([x,15.,span,40.],"heading","Asterion document",None);
             add_fallback(&mut f,x,span,h,t,object.is_none());
             footer(&mut f,x,span,h,t,None,s);return Ok(f);
         }
@@ -481,6 +476,8 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
 }
 fn add_fallback(f:&mut Frame,x:f32,w:f32,h:f32,t:Theme,empty:bool){
     if h>130.{
-        f.text(x,82.,15.,if empty{"This document is empty."}else{"No human-facing presentation was authored for this object."},t.muted,w);
+        let message=if empty{"This document is empty."}else{"No human-facing presentation was authored for this object."};
+        f.text(x,82.,15.,message,t.muted,w);
+        f.semantic([x,62.,w,28.],"text",message,None);
     }
 }

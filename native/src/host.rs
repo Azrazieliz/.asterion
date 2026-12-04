@@ -1,6 +1,6 @@
 //! Stable host ABI. Only host-supplied paths enter the linker. Package expressions cannot open handles.
 use crate::{
-    scene::{render, Hit},
+    scene::{render, AccessibleNode, Hit},
     session::Session,
     Result,
 };
@@ -18,6 +18,9 @@ use std::{
 struct State {
     session: Session,
     hits: Vec<Hit>,
+    semantics: Vec<AccessibleNode>,
+    frame_id: u64,
+    viewport:[u32;2],
 }
 struct Host {
     state: Mutex<State>,
@@ -70,6 +73,9 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
             state: Mutex::new(State {
                 session: s,
                 hits: vec![],
+                semantics: vec![],
+                frame_id:0,
+                viewport:[0,0],
             }),
             cancel: AtomicBool::new(false),
         }),
@@ -80,7 +86,15 @@ pub fn request(id: u64, q: &Value) -> Result<Value> {
     let host = get(id)?;
     let mut state = host.state.lock().map_err(|_| "E_INTERNAL")?;
     host.cancel.store(false, Ordering::Relaxed);
-    let q = if q["method"] == "pointer" {
+    if q["method"]=="accessibilityTree"{
+        return Ok(json!({"frame":state.frame_id,"viewport":state.viewport,
+            "nodes":state.semantics.iter().map(AccessibleNode::as_json).collect::<Vec<_>>() }));
+    }
+    let q = if q["method"]=="accessibilityAction" {
+        if q["frame"].as_u64()!=Some(state.frame_id){return Err("E_CONFLICT: stale accessibility frame".into());}
+        let at=usize::try_from(q["index"].as_u64().ok_or("E_TYPE")?)?;
+        state.semantics.get(at).and_then(|n|n.action.clone()).ok_or("E_SCOPE: unavailable accessibility action")?
+    } else if q["method"] == "pointer" {
         let x = q["x"].as_f64().ok_or("E_TYPE")? as f32;
         let y = q["y"].as_f64().ok_or("E_TYPE")? as f32;
         let start = [
@@ -99,7 +113,8 @@ pub fn request(id: u64, q: &Value) -> Result<Value> {
         q["method"].as_str(),
         Some("viewState" | "inspect" | "object" | "capabilities")
     ) {
-        state.hits.clear()
+        state.hits.clear();
+        state.semantics.clear();
     }
     Ok(result)
 }
@@ -109,6 +124,9 @@ pub fn frame(id: u64, w: u32, h: u32) -> Result<Vec<u8>> {
     host.cancel.store(false, Ordering::Relaxed);
     let result = render(&state.session, w, h, &host.cancel)?;
     state.hits = result.hits;
+    state.semantics=result.semantics;
+    state.frame_id=state.frame_id.wrapping_add(1);
+    state.viewport=[w,h];
     Ok(result.pixels.take())
 }
 pub fn range(id: u64, name: &str, start: u64, end: u64) -> Result<Vec<u8>> {

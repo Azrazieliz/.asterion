@@ -58,6 +58,7 @@ fn main() -> Result<()> {
     let mut frame = scene::render(&session, width as u32, height as u32, &cancel)?;
     let mut buffer = vec![0; width * height];
     let mut dirty = true;
+    let mut keyboard_focus:Option<usize>=None;
     let mut down = false;
     let mut press = None;
     let mut transport = None;
@@ -74,6 +75,25 @@ fn main() -> Result<()> {
             dirty = true
         }
         let mut event = None;
+        if win.is_key_pressed(Key::Tab,KeyRepeat::No){
+            let indexes=frame.semantics.iter().enumerate().filter(|(_,n)|n.action.is_some()).map(|(i,_)|i).collect::<Vec<_>>();
+            if !indexes.is_empty(){
+                let at=keyboard_focus.and_then(|k|indexes.iter().position(|v|*v==k));
+                let backwards=win.is_key_down(Key::LeftShift)||win.is_key_down(Key::RightShift);
+                let next=match at{None=>if backwards{indexes.len()-1}else{0},Some(i)=>if backwards{(i+indexes.len()-1)%indexes.len()}else{(i+1)%indexes.len()}};
+                keyboard_focus=Some(indexes[next]);dirty=true;
+            }
+        }
+        if win.is_key_pressed(Key::Enter,KeyRepeat::No){
+            if let Some(n)=keyboard_focus.and_then(|i|frame.semantics.get(i)){
+                event=n.action.clone();keyboard_focus=None;
+            }
+        }
+        for (key,delta) in [(Key::Equal,10),(Key::Minus,-10)]{
+            if win.is_key_pressed(key,KeyRepeat::No){
+                event=Some(json!({"method":"textScale","percent":(session.text_scale as i32+delta).clamp(75,200)}));
+            }
+        }
         if let Some((_, dy)) = win.get_scroll_wheel() {
             session.scroll = session
                 .scroll
@@ -125,7 +145,7 @@ fn main() -> Result<()> {
         }
         if let Some(q) = event {
             match session.request(&q, &cancel) {
-                Ok(_) => dirty = true,
+                Ok(_) => {dirty = true;keyboard_focus=None;},
                 Err(e) => eprintln!("{e}"),
             }
         }
@@ -159,6 +179,18 @@ fn main() -> Result<()> {
                 format!("{} · {} · Asterion Studio",session.manifest["id"].as_str().unwrap_or("Package"),session.selected)
             };
             win.set_title(&title);
+            if let Some(n)=keyboard_focus.and_then(|i|frame.semantics.get(i)){
+                let [x,y,w,h]=n.rect.map(|v|v.round().max(0.) as usize);
+                let data=frame.pixels.data_mut();
+                for yy in y..y.saturating_add(h).min(height){
+                    for xx in x..x.saturating_add(w).min(width){
+                        if yy<y+2||yy+2>=y+h||xx<x+2||xx+2>=x+w{
+                            let at=(yy*width+xx)*4;
+                            data[at..at+4].copy_from_slice(&[215,145,55,255]);
+                        }
+                    }
+                }
+            }
             buffer.clear();
             buffer.extend(
                 frame

@@ -8,6 +8,13 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeProvider;
+import android.os.Bundle;
+import org.json.JSONArray;
 import android.view.MotionEvent;
 import android.view.View;
 import java.io.IOException;
@@ -24,6 +31,10 @@ public final class PackageView extends View implements AutoCloseable {
     private Bitmap bitmap;
     private volatile boolean closed;
     private boolean pending;
+    private JSONObject accessibilityTree=new JSONObject();
+    private int focused=-1,keyboardFocus=-1,hovered=-1;
+    private int appliedScale=-1;
+    private final Nodes nodes=new Nodes();
     private int tick, fromX, fromY;
     private final Runnable advance = () -> render("{\"method\":\"tick\",\"tick\":" + (++tick) + "}");
     public PackageView(Context context, NativePackage file) {
@@ -31,6 +42,8 @@ public final class PackageView extends View implements AutoCloseable {
         this.file = file;
         this.audio = new AudioTransport(file);
         setFocusable(true);
+        setFocusableInTouchMode(true);
+        setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         setContentDescription("Asterion representation");
     }
     public void refresh() { render(null); }
@@ -41,9 +54,14 @@ public final class PackageView extends View implements AutoCloseable {
         pending = true;
         float scale = Math.min(1f, 960f / Math.max(getWidth(), getHeight()));
         int w = Math.max(260, Math.round(getWidth()*scale)), h = Math.max(200, Math.round(getHeight()*scale));
+        final int textScale=Math.max(75,Math.min(200,Math.round(getResources().getConfiguration().fontScale*100)));
         worker.execute(() -> {
             if(closed)return;
             try {
+                if(appliedScale!=textScale){
+                    file.request("{\"method\":\"textScale\",\"percent\":"+textScale+"}");
+                    appliedScale=textScale;
+                }
                 JSONObject selection=null,prompt=null;
                 if (event != null) {
                     String response=file.request(event);
@@ -64,9 +82,16 @@ public final class PackageView extends View implements AutoCloseable {
                 if(closed)return;
                 int[] pixels = file.frame(w,h);
                 Bitmap next = Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
+                JSONObject tree=new JSONObject(file.request("{\"method\":\"accessibilityTree\"}"));
                 post(() -> {
                     if (closed) return;
-                    bitmap=next; pending=false; invalidate();
+                    boolean changed=!tree.optJSONArray("nodes").toString().equals(String.valueOf(accessibilityTree.optJSONArray("nodes")));
+                    bitmap=next; accessibilityTree=tree;pending=false; invalidate();
+                    if(changed){
+                        if(focused>=nodeCount())focused=-1;
+                        if(keyboardFocus>=nodeCount())keyboardFocus=-1;
+                        sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+                    }
                     tick=state.optInt("tick");
                     setContentDescription(state.optBoolean("reading")?state.optString("presentationTitle","Asterion document"):state.optString("selected"));
                     if(selectedContext!=null)editContext(selectedContext);
@@ -124,6 +149,11 @@ public final class PackageView extends View implements AutoCloseable {
     @Override protected void onSizeChanged(int w,int h,int oldW,int oldH) { render(null); }
     @Override protected void onDraw(Canvas canvas) {
         if (bitmap != null) canvas.drawBitmap(bitmap,null,new Rect(0,0,getWidth(),getHeight()),paint);
+        int focus=focused>=0?focused:keyboardFocus;
+        if(focus>=0){Rect rect=bounds(focus);Paint outline=new Paint(Paint.ANTI_ALIAS_FLAG);
+            outline.setColor(0xffbf812e);outline.setStyle(Paint.Style.STROKE);outline.setStrokeWidth(3*getResources().getDisplayMetrics().density);
+            canvas.drawRect(rect,outline);}
+
     }
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (event.getActionMasked()==MotionEvent.ACTION_DOWN && bitmap!=null) {
@@ -135,6 +165,95 @@ public final class PackageView extends View implements AutoCloseable {
             render("{\"method\":\"pointer\",\"x\":"+x+",\"y\":"+y+",\"fromX\":"+fromX+",\"fromY\":"+fromY+"}");
         }
         return true;
+    }
+    private JSONArray entries(){JSONArray a=accessibilityTree.optJSONArray("nodes");return a==null?new JSONArray():a;}
+    private int nodeCount(){return entries().length();}
+    private Rect bounds(int i){
+        JSONObject node=entries().optJSONObject(i);JSONArray r=node==null?null:node.optJSONArray("rect");
+        if(r==null||bitmap==null)return new Rect();
+        float sx=(float)getWidth()/bitmap.getWidth(),sy=(float)getHeight()/bitmap.getHeight();
+        return new Rect(Math.round(r.optInt(0)*sx),Math.round(r.optInt(1)*sy),
+            Math.round((r.optInt(0)+r.optInt(2))*sx),Math.round((r.optInt(1)+r.optInt(3))*sy));
+    }
+    private boolean actionable(int i){JSONObject n=entries().optJSONObject(i);return n!=null&&n.optBoolean("actionable");}
+    private void activateNode(int i){
+        if(!actionable(i)||pending)return;
+        try{render(new JSONObject().put("method","accessibilityAction")
+            .put("frame",accessibilityTree.getLong("frame")).put("index",i).toString());}
+        catch(Exception e){Toast.makeText(getContext(),"Control unavailable",Toast.LENGTH_SHORT).show();}
+    }
+    private void notifyNode(int i,int eventType){
+        if(i<0||i>=nodeCount())return;
+        AccessibilityManager manager=(AccessibilityManager)getContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if(manager==null||!manager.isEnabled()||getParent()==null)return;
+        AccessibilityEvent e=AccessibilityEvent.obtain(eventType);
+        e.setPackageName(getContext().getPackageName());e.setClassName("android.view.View");
+        e.setSource(this,i+1);e.getText().add(entries().optJSONObject(i).optString("label"));
+        getParent().requestSendAccessibilityEvent(this,e);
+    }
+    @Override public AccessibilityNodeProvider getAccessibilityNodeProvider(){return nodes;}
+    private final class Nodes extends AccessibilityNodeProvider{
+        @Override public AccessibilityNodeInfo createAccessibilityNodeInfo(int id){
+            if(id==View.NO_ID){
+                AccessibilityNodeInfo host=AccessibilityNodeInfo.obtain(PackageView.this);
+                onInitializeAccessibilityNodeInfo(host);
+                for(int i=0;i<nodeCount();i++)host.addChild(PackageView.this,i+1);
+                return host;
+            }
+            int i=id-1;JSONObject data=entries().optJSONObject(i);if(data==null)return null;
+            AccessibilityNodeInfo n=AccessibilityNodeInfo.obtain();
+            n.setSource(PackageView.this,id);n.setParent(PackageView.this);
+            n.setPackageName(getContext().getPackageName());n.setEnabled(true);n.setVisibleToUser(isShown());
+            n.setText(data.optString("label"));n.setFocusable(true);n.setAccessibilityFocused(focused==i);
+            String role=data.optString("role");n.setClassName(actionable(i)?"android.widget.Button":role.equals("image")?"android.widget.ImageView":"android.widget.TextView");
+            if(android.os.Build.VERSION.SDK_INT>=28&&role.equals("heading"))n.setHeading(true);
+            Rect r=bounds(i);n.setBoundsInParent(r);int[] offset=new int[2];getLocationOnScreen(offset);
+            r.offset(offset[0],offset[1]);n.setBoundsInScreen(r);
+            n.addAction(focused==i?AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS:AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+            if(actionable(i)){n.setClickable(true);n.addAction(AccessibilityNodeInfo.ACTION_CLICK);}
+            return n;
+        }
+        @Override public AccessibilityNodeInfo findFocus(int type){
+            return focused<0?null:createAccessibilityNodeInfo(focused+1);
+        }
+        @Override public boolean performAction(int id,int action,Bundle args){
+            int i=id-1;if(i<0||i>=nodeCount())return false;
+            if(action==AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS){
+                if(focused==i)return false;
+                int old=focused;focused=i;invalidate();
+                if(old>=0)notifyNode(old,AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);
+                notifyNode(i,AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED);return true;
+            }
+            if(action==AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS&&focused==i){
+                focused=-1;invalidate();notifyNode(i,AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);return true;
+            }
+            if(action==AccessibilityNodeInfo.ACTION_CLICK&&actionable(i)){activateNode(i);return true;}
+            return false;
+        }
+    }
+    @Override public boolean dispatchHoverEvent(MotionEvent event){
+        AccessibilityManager manager=(AccessibilityManager)getContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
+        if(manager!=null&&manager.isTouchExplorationEnabled()){
+            int next=-1;
+            if(event.getActionMasked()!=MotionEvent.ACTION_HOVER_EXIT)
+                for(int i=nodeCount()-1;i>=0;i--)if(bounds(i).contains((int)event.getX(),(int)event.getY())){next=i;break;}
+            if(next!=hovered){int old=hovered;hovered=next;
+                if(old>=0)notifyNode(old,AccessibilityEvent.TYPE_VIEW_HOVER_EXIT);
+                if(next>=0)notifyNode(next,AccessibilityEvent.TYPE_VIEW_HOVER_ENTER);}
+            return true;
+        }
+        return super.dispatchHoverEvent(event);
+    }
+    @Override public boolean onKeyDown(int key,KeyEvent e){
+        if(key==KeyEvent.KEYCODE_TAB||key==KeyEvent.KEYCODE_DPAD_DOWN||key==KeyEvent.KEYCODE_DPAD_UP){
+            int n=nodeCount(),step=e.isShiftPressed()||key==KeyEvent.KEYCODE_DPAD_UP?-1:1;
+            if(n>0)for(int j=0;j<n;j++){
+                keyboardFocus=(keyboardFocus+step+n)%n;
+                if(actionable(keyboardFocus)){invalidate();notifyNode(keyboardFocus,AccessibilityEvent.TYPE_VIEW_FOCUSED);return true;}
+            }
+        }
+        if((key==KeyEvent.KEYCODE_ENTER||key==KeyEvent.KEYCODE_DPAD_CENTER)&&keyboardFocus>=0){activateNode(keyboardFocus);return true;}
+        return super.onKeyDown(key,e);
     }
     @Override public boolean performClick() { super.performClick(); return true; }
     @Override public void close() {

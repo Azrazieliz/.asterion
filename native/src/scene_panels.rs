@@ -33,6 +33,7 @@ pub(super) fn board(
         let mut tile = Frame {
             pixels: Pixmap::new(w, h).ok_or("E_LIMIT")?,
             hits: vec![],
+            semantics: vec![],
             diagnostic: None,
         };
         tile.pixels.fill(Color::from_rgba8(25, 45, 51, 255));
@@ -47,6 +48,10 @@ pub(super) fn board(
             Transform::identity(),
             None,
         );
+        for mut node in tile.semantics {
+            node.rect[0]+=panel[0];node.rect[1]+=panel[1];
+            if f.semantics.len()<1024{f.semantics.push(node);}
+        }
         for mut hit in tile.hits {
             hit.rect[0] += panel[0];
             hit.rect[1] += panel[1];

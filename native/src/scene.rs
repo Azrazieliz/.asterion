@@ -18,6 +18,8 @@ const FONT: &[u8] = include_bytes!("../assets/Interface.ttf");
 mod panels;
 #[path = "scene_publication.rs"]
 pub(crate) mod presentation;
+#[path = "typography.rs"]
+mod typography;
 fn interface_font() -> &'static fontdue::Font {
     static FONT_CACHE: OnceLock<fontdue::Font> = OnceLock::new();
     FONT_CACHE.get_or_init(|| fontdue::Font::from_bytes(FONT, Default::default()).expect("bundled font"))
@@ -30,7 +32,20 @@ fn paint(c: Rgb) -> Paint<'static> {
 pub struct Frame {
     pub pixels: Pixmap,
     pub hits: Vec<Hit>,
+    pub semantics: Vec<AccessibleNode>,
     pub diagnostic: Option<String>,
+}
+#[derive(Clone)]
+pub struct AccessibleNode {
+    pub rect: [f32;4],
+    pub role: &'static str,
+    pub label: String,
+    pub action: Option<Value>,
+}
+impl AccessibleNode {
+    pub fn as_json(&self) -> Value {
+        json!({"rect":self.rect.map(|n|n.round() as i32),"role":self.role,"label":self.label,"actionable":self.action.is_some()})
+    }
 }
 pub struct Hit {
     pub rect: [f32; 4],
@@ -56,6 +71,11 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
     Some(hit.action.clone())
 }
 impl Frame {
+    fn semantic(&mut self,rect:[f32;4],role:&'static str,label:&str,action:Option<Value>){
+        if self.semantics.len()<1024 && rect[2]>0. && rect[3]>0. && !label.is_empty(){
+            self.semantics.push(AccessibleNode{rect,role,label:label.chars().take(2048).collect(),action});
+        }
+    }
     pub fn hit(&self, x: f32, y: f32) -> Option<Value> {
         self.hits
             .iter()
@@ -145,6 +165,7 @@ impl Frame {
     fn button(&mut self, r: [f32; 4], label: &str, action: Value) {
         self.rect(r, TILE);
         self.text(r[0] + 10., r[1] + r[3] * 0.64, 15., label, AQUA, r[2] - 16.);
+        self.semantic(r,"button",label,Some(action.clone()));
         self.hits.push(Hit { rect: r, action })
     }
     fn paragraph(&mut self, x: f32, mut y: f32, width: f32, text: &str) -> f32 {
@@ -244,6 +265,7 @@ pub fn render(s: &Session, w: u32, h: u32, cancel: &AtomicBool) -> Result<Frame>
     let mut f = Frame {
         pixels: Pixmap::new(w, h).ok_or("E_LIMIT")?,
         hits: vec![],
+        semantics: vec![],
         diagnostic: None,
     };
     f.pixels.fill(Color::from_rgba8(BG[0], BG[1], BG[2], 255));
