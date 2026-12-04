@@ -80,18 +80,37 @@ public class DocumentWorkspaceActivity extends Activity {
         }
         throw new IOException("No unused document name");
     }
+    private static String extensionForProfile(String profile) throws IOException {
+        switch(profile){
+            case "intelligence":return ".asterion";
+            case "knowledge":return ".astk";
+            case "asset":return ".asta";
+            case "model":return ".astmodel";
+            default:throw new IOException("Unsupported document profile");
+        }
+    }
     protected final void newDocument(){
         EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Untitled");
         name.setContentDescription("Document name");
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("New Asterion document").setView(name)
+        LinearLayout form=new LinearLayout(this);form.setOrientation(LinearLayout.VERTICAL);
+        int p=(int)(16*getResources().getDisplayMetrics().density);form.setPadding(p,0,p,0);
+        form.addView(name);
+        final String[] profiles={"intelligence","knowledge","asset","model"};
+        final Spinner purpose=new Spinner(this);purpose.setContentDescription("Document purpose");
+        ArrayAdapter<String> purposes=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,
+            new String[]{"Document (.asterion)","Knowledge package (.astk)","Operational asset (.asta)","Model and state (.astmodel)"});
+        purposes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        purpose.setAdapter(purposes);form.addView(purpose);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("New Asterion document").setView(form)
             .setNegativeButton("Cancel",null).setPositiveButton("Create",(d,w)->{
                 String title=name.getText().toString();
+                String profile=profiles[purpose.getSelectedItemPosition()];
                 releaseViews();
                 work(()->{
                     closeFile();
-                    File destination=unusedDocument(title,".asterion");
+                    File destination=unusedDocument(title,extensionForProfile(profile));
                     String id="Document"+java.util.UUID.randomUUID().toString().replace("-","");
-                    file=NativePackage.create(destination,id);
+                    file=NativePackage.create(destination,id,profile);
                     workingFile=destination;
                     showEditor();
                 });
@@ -125,8 +144,7 @@ public class DocumentWorkspaceActivity extends Activity {
             JSONObject original=inspect(),m=original.getJSONObject("manifest");
             String originalRevision=original.getString("revision");
             if(m.getInt("version")!=2)throw new IOException("Migrate this historical package before editing.");
-            String ext=".asterion";
-            switch(m.getString("profile")){case "knowledge":ext=".astk";break;case "asset":ext=".asta";break;case "model":ext=".astmodel";break;}
+            String ext=extensionForProfile(m.getString("profile"));
             File destination=unusedDocument(m.getString("id")+" copy",ext);
             boolean valid=false;
             try{
@@ -157,6 +175,52 @@ public class DocumentWorkspaceActivity extends Activity {
             out.write(buffer,0,n);
         }
         out.flush();
+    }
+    /** Save As never changes the original. Local copies retain immutable package history. */
+    private void chooseSaveAs(){
+        if(workingFile==null)return;
+        new AlertDialog.Builder(this).setTitle("Save As")
+            .setItems(new String[]{"Duplicate in working documents","Export to device storage"},(d,which)->{
+                if(which==0)chooseLocalDuplicate();else chooseExport();
+            }).setNegativeButton("Cancel",null).show();
+    }
+    private void chooseLocalDuplicate(){
+        final File original=workingFile;
+        if(original==null)return;
+        String oldName=original.getName();
+        int suffix=oldName.lastIndexOf('.');
+        EditText name=new EditText(this);name.setSingleLine(true);name.setContentDescription("Copy name");
+        name.setText((suffix>0?oldName.substring(0,suffix):oldName)+" copy");
+        new AlertDialog.Builder(this).setTitle("Duplicate document").setView(name)
+            .setNegativeButton("Cancel",null).setPositiveButton("Duplicate",(d,w)->{
+                String title=name.getText().toString();
+                releaseViews();
+                work(()->duplicateLocal(original,title));
+            }).show();
+    }
+    private void duplicateLocal(File original,String title) throws Exception{
+        if(!original.equals(workingFile))throw new IOException("The open document changed");
+        query(method("root"));
+        JSONObject state=inspect();
+        String expected=state.getString("revision");
+        File destination=unusedDocument(title,extensionForProfile(state.getJSONObject("manifest").getString("profile")));
+        NativePackage copy=null;
+        boolean created=false,adopted=false;
+        try{
+            query(method("saveAs").put("expected",expected).put("path",destination.getCanonicalPath()));
+            created=true;
+            copy=new NativePackage(destination,"{\"edit\":true}");
+            JSONObject reopened=new JSONObject(copy.request("{\"method\":\"inspect\"}"));
+            if(!expected.equals(reopened.getString("revision")))throw new IOException("Copy revision does not match the source");
+            closeFile();file=copy;workingFile=destination;adopted=true;
+            showReader(false);
+            render(()->Toast.makeText(this,"Created an independent local copy",Toast.LENGTH_SHORT).show());
+        }finally{
+            if(!adopted){
+                if(copy!=null)copy.close();
+                if(created)destination.delete();
+            }
+        }
     }
     private void chooseExport(){
         if(workingFile==null)return;
@@ -258,7 +322,7 @@ public class DocumentWorkspaceActivity extends Activity {
         if(!technical){
             if(workingFile!=null){
                 toolbarButton(bar,"Edit",()->{releaseViews();work(this::showEditor);});
-                toolbarButton(bar,"Save As",this::chooseExport);
+                toolbarButton(bar,"Save As",this::chooseSaveAs);
             }else if(sourceUri!=null)toolbarButton(bar,"Edit a copy",this::editCopy);
         }
         if(!technical){
@@ -301,7 +365,7 @@ public class DocumentWorkspaceActivity extends Activity {
             LinearLayout layout=new LinearLayout(this);layout.setOrientation(LinearLayout.VERTICAL);
             LinearLayout bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);layout.addView(bar);
             toolbarButton(bar,"Read document",()->{releaseViews();work(()->showReader(false));});
-            toolbarButton(bar,"Save As",this::chooseExport);
+            toolbarButton(bar,"Save As",this::chooseSaveAs);
             toolbarButton(bar,"Library",()->{releaseViews();setContentView(scroll);home();});
             editor=new DocumentEditorView(this,file);
             layout.addView(editor,new LinearLayout.LayoutParams(-1,0,1));setContentView(layout);

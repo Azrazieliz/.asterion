@@ -17,3 +17,6 @@ Exceptional owner-approved art/editorial quality; complete specialist visual aut
 
 ## Physical owner qualification
 Use native/qa/physical_device.py on the owner-authorized paired machine, with the exact installed APK hash and verified source pin. It refuses emulators and does not install, uninstall, replace the signer, or read private corpus files. It writes a local preflight receipt only. Physical interactive checks and owner evaluation must be observed and recorded separately. No test on a hosted emulator is physical acceptance.
+
+## Shared workspace lifecycle qualification
+New Document now exposes all four neutral profiles; Save As exposes an exact local duplicate and an external export. Verify creation, opening, persistence and duplication using real Android controls on the shared SDK. New-identity reusable templates and safe in-place provider editing are not established by this increment.
