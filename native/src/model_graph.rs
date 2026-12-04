@@ -127,6 +127,38 @@ fn compatible_interface(v:&Value)->Result<()>{
     if label.is_empty()||label.len()>180||v["dtype"]!="f32le"{return Err("E_MODEL: reference conditioning interface".into());}
     shape(&v["shape"])?;Ok(())
 }
+
+#[derive(Default)]
+pub(crate) struct ActivationCache{
+    entries:std::collections::VecDeque<(String,Vec<f32>)>,
+    bytes:usize,hits:u64,misses:u64,
+}
+impl ActivationCache{
+    const LIMIT:usize=32<<20;
+    fn get(&mut self,key:&str)->Option<Vec<f32>>{
+        let at=self.entries.iter().position(|(k,_)|k==key);
+        if let Some(i)=at{
+            let entry=self.entries.remove(i)?;
+            let result=entry.1.clone();self.entries.push_back(entry);
+            self.hits=self.hits.saturating_add(1);Some(result)
+        }else{self.misses=self.misses.saturating_add(1);None}
+    }
+    fn put(&mut self,key:String,value:&[f32]){
+        let size=value.len()*4;
+        if size>Self::LIMIT{return;}
+        while self.bytes+size>Self::LIMIT||self.entries.len()>=256{
+            if let Some((_,v))=self.entries.pop_front(){self.bytes-=v.len()*4;}else{break;}
+        }
+        self.bytes+=size;self.entries.push_back((key,value.to_vec()));
+    }
+    fn stats(&self)->Value{json!({"entries":self.entries.len(),"bytes":self.bytes,"hits":self.hits,"misses":self.misses,"limitBytes":Self::LIMIT,"scope":"host session; exact decoded CPU values and operator semantics"})}
+}
+fn activation_digest(v:&[f32])->String{
+    let mut h=Sha256::new();
+    for x in v{h.update(x.to_bits().to_le_bytes());}
+    format!("{:x}",h.finalize())
+}
+
 struct Graph<'a>{
     descriptor:Value,revision:String,address:String,digest:String,
     parameters:BTreeMap<String,Tensor<'a>>,shapes:BTreeMap<String,Vec<u64>>
@@ -136,7 +168,12 @@ impl<'a> Graph<'a>{
         let o=env.resolve(caller,address)?;
         if o["type"]!="model:graph"||o["value"]["version"]!=1{return Err("E_MODEL: graph descriptor".into());}
         let owner=address.split_once('/').ok_or("E_SCOPE")?.0.to_owned();
-        let (_,rev,_)=env.snapshot(&owner)?;let descriptor=o["value"].clone();
+        let (_,rev,_)=env.snapshot(&owner)?;
+        Self::checked(env,&owner,address,rev,o,c)
+    }
+    fn checked(env:&Environment<'a>,owner:&str,address:&str,rev:&str,o:Value,c:&AtomicBool)->Result<Self>{
+        if o["type"]!="model:graph"||o["value"]["version"]!=1{return Err("E_MODEL: graph descriptor".into());}
+        let descriptor=o["value"].clone();
         if descriptor["backend"]!=BACKEND{return Err("E_CAPABILITY: graph backend unavailable".into());}
         let mut shapes=BTreeMap::new();let mut params=BTreeMap::new();
         for(k,v)in descriptor["inputs"].as_object().filter(|m|(1..=64).contains(&m.len())).ok_or("E_LIMIT: graph inputs")?{
@@ -146,7 +183,7 @@ impl<'a> Graph<'a>{
         for(k,v)in descriptor["parameters"].as_object().filter(|m|m.len()<=256).ok_or("E_LIMIT: graph parameters")?{
             check(c)?;
             if !ident(k)||shapes.contains_key(k){return Err("E_MODEL: duplicate graph parameter".into());}
-            let t=Tensor::open(env,&owner,v.as_str().ok_or("E_MODEL: parameter address")?)?;
+            let t=Tensor::open(env,owner,v.as_str().ok_or("E_MODEL: parameter address")?)?;
             shapes.insert(k.to_owned(),t.dims.clone());params.insert(k.to_owned(),t);
         }
         let nodes=descriptor["nodes"].as_array().filter(|a|a.len()<=256).ok_or("E_LIMIT: graph nodes")?;
@@ -186,6 +223,9 @@ impl<'a> Graph<'a>{
         self.execute_with(conditioning,None,c)
     }
     fn execute_with(&self,conditioning:&Value,parameters:Option<&BTreeMap<String,Vec<f32>>>,c:&AtomicBool)->Result<Value>{
+        self.execute_cached(conditioning,parameters,None,c)
+    }
+    fn execute_cached(&self,conditioning:&Value,parameters:Option<&BTreeMap<String,Vec<f32>>>,mut cache:Option<&mut ActivationCache>,c:&AtomicBool)->Result<Value>{
         let mut bytes=0usize;
         for dims in self.shapes.values(){
             let n=usize::try_from(count(dims)?)?;
@@ -207,22 +247,42 @@ impl<'a> Graph<'a>{
             if v.len()as u64!=t.n||v.iter().any(|x|!x.is_finite()){return Err("E_MODEL: parameter extent or numeric value".into());}
             values.insert(k.clone(),v);
         }
-        let mut work=WORK;
+        let mut work=WORK;let mut executed=0u64;let mut hits=0u64;let mut misses=0u64;
+        let mut fingerprints:BTreeMap<String,String>=BTreeMap::new();
         for n in self.descriptor["nodes"].as_array().ok_or("E_MODEL")?{
             check(c)?;
             let id=string(n,"id")?;let args=n["inputs"].as_array().ok_or("E_MODEL")?;
             let get=|i:usize|->Result<&Vec<f32>>{values.get(args[i].as_str().ok_or("E_MODEL")?).ok_or_else(||"E_MODEL: runtime edge".into())};
             let a=get(0)?;let op=string(n,"op")?;
+            let cost=if op=="linear"{
+                let b=&self.shapes[args[1].as_str().ok_or("E_MODEL")?];
+                (a.len()as u64).checked_mul(b[0]).ok_or("E_LIMIT: graph work")?
+            }else{a.len()as u64};
+            work=work.checked_sub(cost).ok_or("E_LIMIT: graph work")?;
+            let key=if cache.is_some(){
+                let mut deps=vec![];
+                for arg in args{
+                    let k=arg.as_str().ok_or("E_MODEL: edge")?;
+                    let d=fingerprints.entry(k.to_owned()).or_insert_with(||activation_digest(&values[k]));
+                    deps.push(json!({"shape":self.shapes[k],"value":d}));
+                }
+                Some(hash(canonical(&json!({"backend":BACKEND,"op":op,"shape":self.shapes[id],"inputs":deps}))?.as_bytes()))
+            }else{None};
+            if let (Some(k),Some(cache))=(&key,cache.as_deref_mut()){
+                if let Some(result)=cache.get(k){
+                    if result.len()as u64!=count(&self.shapes[id])?{return Err("E_INTERNAL: activation cache extent".into());}
+                    hits+=1;values.insert(id.to_owned(),result);continue;
+                }
+            }
+            misses+=1;executed=executed.checked_add(cost).ok_or("E_LIMIT: executed work")?;
             let result=match op{
-                "identity"|"reshape"=>{work=work.checked_sub(a.len()as u64).ok_or("E_LIMIT: graph work")?;a.clone()}
-                "relu"=>{work=work.checked_sub(a.len()as u64).ok_or("E_LIMIT: graph work")?;a.iter().map(|x|x.max(0.)).collect()}
-                "add"|"multiply"=>{work=work.checked_sub(a.len()as u64).ok_or("E_LIMIT: graph work")?;let b=get(1)?;
+                "identity"|"reshape"=>a.clone(),
+                "relu"=>a.iter().map(|x|x.max(0.)).collect(),
+                "add"|"multiply"=>{let b=get(1)?;
                     a.iter().zip(b).map(|(x,y)|if op=="add"{x+y}else{x*y}).collect()}
                 "linear"=>{
                     let b=get(1)?;let wd=&self.shapes[args[1].as_str().ok_or("E_MODEL")?];let(rows,cols)=(wd[0]as usize,wd[1]as usize);
                     let batch=a.len()/cols;
-                    let units=(batch as u64).checked_mul(rows as u64).and_then(|n|n.checked_mul(cols as u64)).ok_or("E_LIMIT: graph work")?;
-                    work=work.checked_sub(units).ok_or("E_LIMIT: graph work")?;
                     let bias=if args.len()==3{Some(get(2)?)}else{None};
                     let mut out=Vec::with_capacity(batch*rows);
                     for x in a.chunks_exact(cols){
@@ -237,6 +297,7 @@ impl<'a> Graph<'a>{
                 _=>return Err("E_CAPABILITY: graph op".into()),
             };
             if result.len()as u64!=count(&self.shapes[id])?||result.iter().any(|v|!v.is_finite()){return Err("E_MODEL: invalid graph result".into());}
+            if let (Some(k),Some(cache))=(key,cache.as_deref_mut()){cache.put(k,&result);}
             values.insert(id.to_owned(),result);
         }
         let mut output=serde_json::Map::new();let mut emitted=0usize;
@@ -246,7 +307,7 @@ impl<'a> Graph<'a>{
             output.insert(k.to_owned(),json!({"interface":v["interface"],"shape":v["shape"],"dtype":"f32le","values":a}));
         }
         Ok(json!({"outputs":output,"graph":self.address,"modelRevision":self.revision,"graphHash":self.digest,
-            "backend":BACKEND,"device":"cpu","work":WORK-work,"parameters":self.parameters.iter().map(|(k,t)|(k.clone(),t.digest.clone())).collect::<BTreeMap<_,_>>()}))
+            "backend":BACKEND,"device":"cpu","work":WORK-work,"executedWork":executed,"cacheHits":hits,"cacheMisses":misses,"parameters":self.parameters.iter().map(|(k,t)|(k.clone(),t.digest.clone())).collect::<BTreeMap<_,_>>()}))
     }
 }
 fn model_state(env:&Environment,address:&str,c:&AtomicBool)->Result<Value>{
@@ -562,10 +623,148 @@ pub(crate) fn checkpoint(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     Ok(json!({"revision":revision,"parent":base,"checkpoint":receipt_id,"step":step,"groupStep":group_step,"evaluation":report,"committed":true}))
 }
 
-pub(crate) fn request(s:&Session,q:&Value,c:&AtomicBool)->Result<Value>{
+
+fn port_contract(v:&Value)->Value{json!({"interface":v["interface"],"shape":v["shape"],"dtype":v["dtype"]})}
+fn public_contract(d:&Value)->Result<Value>{
+    let ports=|k:&str|->Result<Value>{
+        let mut result=serde_json::Map::new();
+        for (name,p) in d[k].as_object().ok_or("E_MODEL: graph ports")?{result.insert(name.clone(),port_contract(p));}
+        Ok(Value::Object(result))
+    };
+    Ok(json!({"inputs":ports("inputs")?,"outputs":ports("outputs")?}))
+}
+fn provenance(g:&Graph)->Value{json!({"address":g.address,"revision":g.revision,"graphHash":g.digest})}
+fn compose_graph(left:&Graph,right:&Graph,connections:&Value,keep_left:bool)->Result<Value>{
+    let l=&left.descriptor;let r=&right.descriptor;
+    let connections=connections.as_object().filter(|m|!m.is_empty()&&m.len()<=64).ok_or("E_MODEL: composition connections")?;
+    let mut inputs=serde_json::Map::new();let mut params=serde_json::Map::new();let mut nodes=vec![];let mut outputs=serde_json::Map::new();
+    let mut lm=BTreeMap::new();let mut rm=BTreeMap::new();
+    for(k,v)in l["inputs"].as_object().ok_or("E_MODEL")?{let name=format!("L.{k}");inputs.insert(name.clone(),v.clone());lm.insert(k.clone(),name);}
+    for(k,v)in r["inputs"].as_object().ok_or("E_MODEL")?{
+        if let Some(output)=connections.get(k){
+            let p=l["outputs"].get(output.as_str().ok_or("E_MODEL: composition output")?).ok_or("E_MODEL: composition output")?;
+            if port_contract(p)!=port_contract(v){return Err("E_MODEL: incompatible semantic conditioning ports".into());}
+        }else{let name=format!("R.{k}");inputs.insert(name.clone(),v.clone());rm.insert(k.clone(),name);}
+    }
+    if connections.keys().any(|k|r["inputs"].get(k).is_none()){return Err("E_MODEL: unknown destination port".into());}
+    fn append(d:&Value,prefix:&str,map:&mut BTreeMap<String,String>,params:&mut serde_json::Map<String,Value>,nodes:&mut Vec<Value>)->Result<()>{
+        for(k,v)in d["parameters"].as_object().ok_or("E_MODEL")?{
+            let name=format!("{prefix}.{k}");params.insert(name.clone(),v.clone());map.insert(k.clone(),name);
+        }
+        for n in d["nodes"].as_array().ok_or("E_MODEL")?{
+            let mut next=n.clone();let id=string(n,"id")?;let name=format!("{prefix}.{id}");
+            next["id"]=json!(name);
+            for input in next["inputs"].as_array_mut().ok_or("E_MODEL")?{
+                let mapped=map.get(input.as_str().ok_or("E_MODEL")?).ok_or("E_MODEL: composition graph edge")?.clone();
+                *input=json!(mapped);
+            }
+            nodes.push(next);map.insert(id.to_owned(),name);
+        }
+        Ok(())
+    }
+    append(l,"L",&mut lm,&mut params,&mut nodes)?;
+    for (input,output) in connections{
+        let p=&l["outputs"][output.as_str().ok_or("E_MODEL")?];
+        rm.insert(input.clone(),lm.get(string(p,"source")?).ok_or("E_MODEL: composition source")?.clone());
+    }
+    append(r,"R",&mut rm,&mut params,&mut nodes)?;
+    for (d,prefix,map) in [(l,"L",&lm),(r,"R",&rm)]{
+        if prefix=="L"&&!keep_left{continue;}
+        for(k,v)in d["outputs"].as_object().ok_or("E_MODEL")?{
+            let mut port=v.clone();port["source"]=json!(map.get(string(v,"source")?).ok_or("E_MODEL: composition output source")?);
+            outputs.insert(format!("{prefix}.{k}"),port);
+        }
+    }
+    Ok(json!({"version":1,"backend":BACKEND,"inputs":inputs,"parameters":params,"nodes":nodes,"outputs":outputs,
+        "provenance":{"kind":"typed-composition","sources":[provenance(left),provenance(right)],"connections":connections}}))
+}
+fn check_reconstruction(g:&Graph,q:&Value,c:&AtomicBool)->Result<Value>{
+    let checks=q["checks"].as_array().filter(|a|(1..=16).contains(&a.len())).ok_or("E_EVIDENCE: explicit graph checks required")?;
+    let mut work=2*WORK;let mut results=vec![];
+    for (i,row)in checks.iter().enumerate(){
+        check(c)?;let tol=numeric(row,"toleranceMicros")?;
+        if tol>1_000_000{return Err("E_EVIDENCE: tolerance too large".into());}
+        let r=g.execute(&row["conditioning"],c)?;
+        work=work.checked_sub(r["work"].as_u64().ok_or("E_MODEL")?).ok_or("E_LIMIT: graph verification work")?;
+        let expected=row["expected"].as_object().ok_or("E_EVIDENCE: expected outputs")?;
+        let actual=r["outputs"].as_object().ok_or("E_MODEL")?;
+        if expected.len()!=actual.len(){return Err("E_EVIDENCE: every output must be checked".into());}
+        let mut max_error=0f64;
+        for (k,v)in actual{
+            let observed=v["values"].as_array().ok_or("E_MODEL")?;
+            let wanted=expected.get(k).and_then(Value::as_array).filter(|a|a.len()==observed.len()).ok_or("E_EVIDENCE: output extent")?;
+            for(a,b)in observed.iter().zip(wanted){
+                let error=(a.as_f64().ok_or("E_MODEL")?-b.as_f64().filter(|x|x.is_finite()).ok_or("E_EVIDENCE: finite expected result")?).abs();
+                max_error=max_error.max(error);
+                if error>tol as f64/1_000_000.{return Err(format!("E_EVIDENCE: graph check {} failed for {k}",i+1).into());}
+            }
+        }
+        // Keep a hash of the explicit numeric test without embedding JSON floats in canonical storage.
+        results.push(json!({"case":i+1,"checkHash":hash(&serde_json::to_vec(row)?),"maxErrorMicros":(max_error*1_000_000.).ceil()as u64}));
+    }
+    Ok(json!({"cases":results,"work":2*WORK-work,"backend":BACKEND}))
+}
+pub(crate) fn reconstruct(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    check(c)?;s.require_root_write()?;
+    if q["expected"]!=s.revision||s.branch!="main"{return Err("E_CONFLICT: exact writable reconstruction head".into());}
+    let id=string(q,"id")?.to_owned();
+    if !ident(&id)||s.manifest["objects"].get(&id).is_some(){return Err("E_COLLISION: graph identity".into());}
+    let owner=string(&s.manifest,"id")?.to_owned();let address=format!("{owner}/{id}");
+    let base=s.revision.clone();
+    let (obj,receipt)={
+        let env=s.env()?;
+        let value=if q["method"]=="modelCompose"{
+            let left=Graph::open(&env,&owner,string(q,"left")?,c)?;
+            let right=Graph::open(&env,&owner,string(q,"right")?,c)?;
+            compose_graph(&left,&right,&q["connections"],q["keepLeftOutputs"]==true)?
+        }else{
+            let source=Graph::open(&env,&owner,string(q,"source")?,c)?;
+            let mut v=source.descriptor.clone();
+            if let Some(replacements)=q.get("replaceParameters"){
+                for(k,a)in replacements.as_object().ok_or("E_MODEL: parameter replacements")?{
+                    if v["parameters"].get(k).is_none(){return Err("E_MODEL: unknown parameter replacement".into());}
+                    v["parameters"][k]=json!(a.as_str().ok_or("E_MODEL: replacement address")?);
+                }
+            }
+            if let Some(replace)=q.get("graph"){
+                for(k,value)in replace.as_object().ok_or("E_MODEL: reconstruction graph")?{
+                    if !matches!(k.as_str(),"inputs"|"outputs"|"parameters"|"nodes"){return Err("E_AUTHORITY: immutable graph profile".into());}
+                    v[k]=value.clone();
+                }
+            }
+            if q["allowInterfaceChange"]!=true&&public_contract(&v)?!=public_contract(&source.descriptor)?{
+                return Err("E_MODEL: reconstruction changes the public conditioning contract".into());
+            }
+            v["provenance"]=json!({"kind":"reconstruction","sources":[provenance(&source)]});
+            v
+        };
+        let o=json!({"id":id,"type":"model:graph","authority":"fixed","refs":[],"value":value});
+        let g=Graph::checked(&env,&owner,&address,&base,o.clone(),c)?;
+        let verification=check_reconstruction(&g,q,c)?;
+        let receipt=json!({"graph":g.describe(),"verification":verification,"sourceRevision":base});
+        (o,receipt)
+    };
+    if q["previewOnly"]==true{return Ok(json!({"committed":false,"candidate":obj,"receipt":receipt}));}
+    let report_id=format!("GraphCheck.{}",hash(canonical(&json!([base,obj,receipt["verification"]]))?.as_bytes()));
+    let record=json!({"id":report_id,"type":"model:validation","authority":"fixed","refs":[],"value":{
+        "graph":address,"from":base,"graphHash":receipt["graph"]["graphHash"],"verification":receipt["verification"]}});
+    check(c)?;
+    let revision=s.package.revise("main",&base,&[obj,record],"model-reconstruction")?;
+    s.root=revision.clone();s.switch(&revision)?;
+    Ok(json!({"committed":true,"revision":revision,"validation":report_id,"receipt":receipt}))
+}
+
+pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     check(c)?;
     if q.get("device").is_some_and(|v|v!="cpu"){return Err("E_CAPABILITY: device unavailable for reference backend".into());}
     if q["method"]=="hybridRun"{return hybrid(s,q,c);}
+    if q["method"]=="modelCacheStats"{return Ok(s.model_cache.stats());}
+    if q["method"]=="modelCacheClear"{s.model_cache=ActivationCache::default();return Ok(s.model_cache.stats());}
+    if q["method"]=="modelRunCached"{
+        let env=Environment::at(&s.package,&s.dependencies,&s.revision)?;
+        let graph=Graph::open(&env,env.root_id(),string(q,"address")?,c)?;
+        return graph.execute_cached(&q["conditioning"],None,Some(&mut s.model_cache),c);
+    }
     let env=s.env()?;let address=string(q,"address")?;
     match string(q,"method")?{
         "tensorDescribe"=>Ok(Tensor::open(&env,env.root_id(),address)?.describe()),

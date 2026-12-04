@@ -44,6 +44,7 @@ pub struct Session {
     pub branch: String,
     pub(crate) root: String,
     pub(crate) cache: crate::compute::Cache,
+    pub(crate) model_cache: crate::model_graph::ActivationCache,
     pub reading: bool,
     pub text_scale: u32,
     pub publication_page: usize,
@@ -82,6 +83,7 @@ impl Session {
             writable: edit,
             branch: "main".into(),
             cache: Default::default(),
+            model_cache:Default::default(),
             reading: false,
             text_scale:100,
             publication_page: 0,
@@ -376,7 +378,7 @@ impl Session {
         "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","templateCheck","instantiateTemplate","publishLocal","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
         "platform":["mergePreview","mergeApply","profileExecution","jobPlan","jobExecute","jobCollect","compressValue","decompressValue"],
         "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
-        "models":["tensorDescribe","tensorRead","tensorVerify","modelGraph","modelRun","modelState","modelCheckpoint","hybridRun"],
+        "models":["tensorDescribe","tensorRead","tensorVerify","modelGraph","modelRun","modelRunCached","modelCacheStats","modelCacheClear","modelState","modelCheckpoint","modelCompose","modelReconstruct","hybridRun"],
         "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan"],
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board","workspace"],"entrypoints":self.manifest["entrypoints"]}),
             ),
@@ -423,7 +425,8 @@ impl Session {
                 }
             }
             "modelCheckpoint"=>crate::model_graph::checkpoint(self,q,cancel),
-            "tensorDescribe" | "tensorRead" | "tensorVerify" | "modelGraph" | "modelRun" | "modelState" | "hybridRun" => {
+            "modelCompose"|"modelReconstruct"=>crate::model_graph::reconstruct(self,q,cancel),
+            "tensorDescribe" | "tensorRead" | "tensorVerify" | "modelGraph" | "modelRun" | "modelRunCached" | "modelCacheStats" | "modelCacheClear" | "modelState" | "hybridRun" => {
                 crate::model_graph::request(self,q,cancel)
             }
             "infer" => profiles::infer(

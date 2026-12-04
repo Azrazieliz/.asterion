@@ -52,3 +52,5 @@ Native CI is green at 1ac36990; the later compatibility correction initially fai
 The model checkpoint transaction requires exact CI tests for accepted/rejected candidates, stale heads, frozen/aliased targets, source preservation, optimizer state and native reproducibility. Production-size graph training and devices remain separate from the bounded reference profile.
 
 Qualify optional PyTorch and ONNX adapters on actual engines. The supported bounded graph is not a production diffusion/attention architecture; CUDA and other real device providers are unqualified. No owner weight or dataset selection is implied.
+
+Qualify model composition, reconstruction and cache regressions. General production graph families, large device-resident shared activations and opaque model conversion remain research/engineering gates beyond the supported portable profile.
