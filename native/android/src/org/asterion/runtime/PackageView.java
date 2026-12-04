@@ -63,16 +63,17 @@ public final class PackageView extends View implements AutoCloseable {
                     file.request("{\"method\":\"textScale\",\"percent\":"+textScale+"}");
                     appliedScale=textScale;
                 }
-                JSONObject selection=null,prompt=null;
+                JSONObject selection=null,prompt=null,editor=null;
                 if (event != null) {
                     String response=file.request(event);
                     if(response.startsWith("{")){
                         JSONObject reply=new JSONObject(response);
                         selection=reply.optJSONObject("context");
                         prompt=reply.optJSONObject("commandPrompt");
+                        editor=reply.optJSONObject("editorPrompt");
                     }
                 }
-                final JSONObject selectedContext=selection,commandContext=prompt;
+                final JSONObject selectedContext=selection,commandContext=prompt,editorContext=editor;
                 if(closed)return;
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
                 int clock = audio.advance(state.optInt("tick"), state.optBoolean("playing"));
@@ -97,6 +98,7 @@ public final class PackageView extends View implements AutoCloseable {
                     setContentDescription(state.optBoolean("reading")?state.optString("presentationTitle","Asterion document"):state.optString("selected"));
                     if(selectedContext!=null)editContext(selectedContext);
                     if(commandContext!=null)editCommand(commandContext);
+                    if(editorContext!=null)editForm(editorContext);
                     removeCallbacks(advance);
                     if (state.optBoolean("playing")) postDelayed(advance,50);
                 });
@@ -105,6 +107,65 @@ public final class PackageView extends View implements AutoCloseable {
                     Toast.makeText(getContext(),String.valueOf(problem.getMessage()),Toast.LENGTH_LONG).show();invalidate(); }});
             }
         });
+    }
+    private void editForm(JSONObject descriptor){
+        if(closed)return;
+        try{
+            android.widget.LinearLayout form=new android.widget.LinearLayout(getContext());form.setOrientation(1);
+            int pad=Math.round(16*getResources().getDisplayMetrics().density);form.setPadding(pad,0,pad,0);
+            android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(form);
+            JSONArray fields=descriptor.getJSONArray("fields");
+            java.util.ArrayList<android.view.View> controls=new java.util.ArrayList<>();
+            for(int i=0;i<fields.length();i++){
+                JSONObject field=fields.getJSONObject(i);
+                String label=field.getString("label"),kind=field.getString("kind");
+                android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(label);form.addView(heading);
+                android.view.View control;
+                if(kind.equals("boolean")){
+                    android.widget.CheckBox box=new android.widget.CheckBox(getContext());box.setChecked(field.getBoolean("value"));control=box;
+                }else if(kind.equals("choice")){
+                    android.widget.Spinner choices=new android.widget.Spinner(getContext());JSONArray options=field.getJSONArray("choices");
+                    java.util.ArrayList<String> labels=new java.util.ArrayList<>();
+                    for(int j=0;j<options.length();j++)labels.add(options.getString(j));
+                    choices.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));
+                    choices.setSelection(labels.indexOf(field.getString("value")));control=choices;
+                }else{
+                    EditText input=new EditText(getContext());input.setText(String.valueOf(field.get("value")));
+                    if(kind.equals("integer")){
+                        input.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED);
+                        heading.setText(label+" ("+field.getLong("min")+" to "+field.getLong("max")+")");
+                    }
+                    control=input;
+                }
+                control.setContentDescription(label);controls.add(control);form.addView(control);
+            }
+            AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle(descriptor.getString("title")).setView(scroll)
+                .setNegativeButton("Cancel",null).setPositiveButton("Apply",null).create();
+            dialog.setOnShowListener(d->{
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setAllCaps(false);
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                    try{
+                        JSONObject values=new JSONObject();
+                        for(int i=0;i<fields.length();i++){
+                            JSONObject field=fields.getJSONObject(i);android.view.View control=controls.get(i);Object value;
+                            if(control instanceof android.widget.CheckBox)value=((android.widget.CheckBox)control).isChecked();
+                            else if(control instanceof android.widget.Spinner)value=String.valueOf(((android.widget.Spinner)control).getSelectedItem());
+                            else{
+                                String raw=((EditText)control).getText().toString();
+                                if(field.getString("kind").equals("integer")){
+                                    long number=Long.parseLong(raw.trim());
+                                    if(number<field.getLong("min")||number>field.getLong("max"))throw new IllegalArgumentException(field.getString("label")+": outside bounds");
+                                    value=number;
+                                }else value=raw;
+                            }
+                            values.put(field.getString("name"),value);
+                        }
+                        JSONObject request=new JSONObject().put("method","editorApply").put("block",descriptor.getInt("block")).put("expected",descriptor.getString("revision")).put("values",values);
+                        dialog.dismiss();render(request.toString());
+                    }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+                });
+            });dialog.show();
+        }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
     }
     private void editCommand(JSONObject prompt){
         if(closed)return;

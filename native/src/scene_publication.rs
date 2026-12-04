@@ -22,11 +22,13 @@ enum Item {
     Image(Value,f32),
     Series(Vec<i64>,f32),
     Table(Vec<String>,Vec<Vec<String>>,f32),
+    Columns(Vec<Vec<Item>>,f32),
+    Contours(Vec<Vec<[i64;2]>>,String,f32),
 }
 impl Item {
     fn height(&self)->f32{
         match self {
-            Self::Text(_,_,_,h,_,_)|Self::Gap(h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)=>*h,
+            Self::Text(_,_,_,h,_,_)|Self::Gap(h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)|Self::Columns(_,h)|Self::Contours(_,_,h)=>*h,
             Self::Rule=>18., Self::Button(_,_)=>42.,
         }
     }
@@ -79,6 +81,97 @@ fn context_info(s:&Session,b:&Value)->Result<Value>{
     plain(&v)?;
     Ok(json!({"target":id,"path":b["path"].as_str().unwrap_or("/value"),"value":v,
         "label":b["label"].as_str().unwrap_or("Edit value"),"revision":s.revision}))
+}
+// Editors are native declarations, not executable host scripts. Only exact local,
+ // editable scalar bindings may be changed. All submitted values pass one CAS.
+fn editor(s:&Session,b:&Value)->Result<Value>{
+    s.require_root_write()?;
+    if s.branch!="main"||b["kind"]!="editor"{return Err("E_AUTHORITY: editor".into());}
+    let (owner,id)=string(b,"source")?.split_once('/').ok_or("E_SCOPE")?;
+    if s.manifest["id"]!=owner||!ident(id){return Err("E_SCOPE: local editor".into());}
+    let o=s.package.object(&s.revision,id)?;
+    let v=&o["value"];
+    if o["type"]!="core:editor"||v["version"]!=1{return Err("E_CAPABILITY: editor declaration".into());}
+    let fields=v["fields"].as_array().filter(|a|(1..=24).contains(&a.len())).ok_or("E_LIMIT: editor fields")?;
+    let mut names=std::collections::BTreeSet::new();
+    let mut scopes:Vec<(String,String)>=vec![];
+    let mut result=vec![];
+    for field in fields{
+        let name=string(field,"name")?;
+        if !ident(name)||!names.insert(name){return Err("E_TYPE: duplicate editor field".into());}
+        let mut binding=field.clone();
+        binding["kind"]=json!("binding");binding["editable"]=json!(true);
+        let info=context_info(s,&binding)?;
+        let target=string(&info,"target")?.to_owned();
+        let path=string(&info,"path")?.to_owned();
+        if scopes.iter().any(|(t,p)|t==&target&&(p==&path||path.starts_with(&format!("{p}/"))||p.starts_with(&format!("{path}/")))){
+            return Err("E_CONFLICT: overlapping editor fields".into());
+        }
+        scopes.push((target,path));
+        let current=info["value"].clone();
+        let mut f=json!({"name":name,"label":string(field,"label")?,"value":current,"target":info["target"],"path":info["path"],"kind":string(field,"kind")?});
+        match f["kind"].as_str(){
+            Some("integer")=>{
+                let lo=field["min"].as_i64().ok_or("E_TYPE: minimum")?;
+                let hi=field["max"].as_i64().ok_or("E_TYPE: maximum")?;
+                let step=field.get("step").map_or(Some(1),Value::as_i64).filter(|n|*n>0).ok_or("E_TYPE: step")?;
+                if lo>hi||lo< -9_007_199_254_740_991||hi>9_007_199_254_740_991{return Err("E_RANGE: editor bounds".into());}
+                f["min"]=json!(lo);f["max"]=json!(hi);f["step"]=json!(step);
+            }
+            Some("choice")=>{
+                f["choices"]=json!(field["choices"].as_array().filter(|a|(1..=32).contains(&a.len())&&a.iter().all(Value::is_string)).ok_or("E_TYPE: editor choices")?);
+            }
+            Some("text")|Some("boolean")=>(),
+            _=>return Err("E_CAPABILITY: editor field".into()),
+        }
+        validate_field(&f,&current)?;
+        result.push(f);
+    }
+    Ok(json!({"title":string(v,"title")?,"revision":s.revision,"fields":result,"postconditions":v.get("postconditions").cloned().unwrap_or(json!([]))}))
+}
+fn validate_field(f:&Value,v:&Value)->Result<()> {
+    let ok=match f["kind"].as_str(){
+        Some("integer")=>v.as_i64().is_some_and(|n|n>=f["min"].as_i64().unwrap_or(1)&&n<=f["max"].as_i64().unwrap_or(0)),
+        Some("choice")=>v.is_string()&&f["choices"].as_array().is_some_and(|a|a.contains(v)),
+        Some("text")=>v.as_str().is_some_and(|s|s.len()<=16384),
+        Some("boolean")=>v.is_boolean(),
+        _=>false,
+    };
+    if !ok{return Err("E_RANGE: editor field value".into());}
+    Ok(())
+}
+fn editor_request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    if !s.reading||q["expected"]!=s.revision{return Err("E_CONFLICT: stale editor selection".into());}
+    let index=usize::try_from(q["block"].as_u64().ok_or("E_TYPE")?)?;
+    let mut descriptor=editor(s,&block(s,index)?)?;
+    descriptor["block"]=json!(index);
+    if q["method"]=="editorPrompt"{return Ok(json!({"editorPrompt":descriptor}));}
+    let mut values=q.get("values").cloned().unwrap_or(json!({}));
+    if q["method"]=="editorAdjust"{
+        let name=string(q,"field")?;
+        let f=descriptor["fields"].as_array().ok_or("E_INTERNAL")?.iter().find(|f|f["name"]==name).ok_or("E_DEFINITION: field")?;
+        if f["kind"]!="integer"{return Err("E_TYPE: numeric step".into());}
+        let direction=q["direction"].as_i64().filter(|n|*n==1||*n== -1).ok_or("E_TYPE: direction")?;
+        let n=f["value"].as_i64().ok_or("E_TYPE")?;
+        let step=f["step"].as_i64().ok_or("E_TYPE")?;
+        let next=n.checked_add(direction.checked_mul(step).ok_or("E_LIMIT")?).ok_or("E_LIMIT")?.clamp(f["min"].as_i64().ok_or("E_TYPE")?,f["max"].as_i64().ok_or("E_TYPE")?);
+        values=json!({(name):next});
+    }
+    let inputs=values.as_object().filter(|a|!a.is_empty()&&a.len()<=24).ok_or("E_TYPE: editor values")?;
+    let mut changes=vec![];
+    for (name,value) in inputs{
+        let f=descriptor["fields"].as_array().ok_or("E_INTERNAL")?.iter().find(|f|f["name"]==*name).ok_or("E_SCOPE: undeclared field")?;
+        validate_field(f,value)?;
+        if *value!=f["value"]{changes.push(json!({"target":f["target"],"path":f["path"],"before":f["value"],"value":value}));}
+    }
+    if changes.is_empty(){return Ok(json!({"committed":false,"revision":s.revision,"unchanged":true}));}
+    let selected=s.selected.clone();let page=s.publication_page;
+    let mut plan=json!({"method":if q["method"]=="editorPreview"{"semanticPreview"}else{"semanticModify"},
+        "expected":s.revision,"changes":changes,"postconditions":descriptor["postconditions"]});
+    if let Some(preview)=q.get("preview"){plan["preview"]=preview.clone();}
+    let result=crate::semantic::modify(s,&plan,c)?;
+    if result["committed"]==true{s.select(&selected)?;s.publication_page=page;}
+    Ok(result)
 }
 fn command(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     s.require_root_write()?;
@@ -140,6 +233,7 @@ fn command(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
 pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
     check(c)?;
     match string(q,"method")?{
+        "editorPrompt"|"editorPreview"|"editorApply"|"editorAdjust"=>editor_request(s,q,c),
         "contextCommand"=>command(s,q,c),
         "commandPrompt"=>{
             s.require_root_write()?;
@@ -264,6 +358,28 @@ fn image(s:&Session,env:&Environment,f:&mut Frame,b:&Value,r:[f32;4])->Result<()
     let _=s;
     Ok(())
 }
+fn result_items(items:&mut Vec<Item>,b:&Value,result:&Value,width:f32,capacity:f32,size:f32,t:Theme)->Result<()>{
+    match b["resultProjection"].as_str(){
+        Some("contours")=>{
+            let contours:Vec<Vec<[i64;2]>>=serde_json::from_value(result.clone())?;
+            if contours.is_empty()||contours.len()>24||contours.iter().any(|p|p.len()<3||p.len()>256||p.iter().flatten().any(|n|n.abs_diff(0)>1_000_000)){return Err("E_LIMIT: contour projection".into());}
+            items.push(Item::Contours(contours,b["alt"].as_str().unwrap_or("Generated contours").into(),capacity.min(285.).max(60.)));
+        }
+        Some("records")=>{
+            let headers=b["columns"].as_array().filter(|a|(1..=6).contains(&a.len())).ok_or("E_TYPE: result columns")?.iter().map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: column")).collect::<std::result::Result<Vec<_>,_>>()?;
+            let records=result.as_array().ok_or("E_TYPE: result records")?;
+            let count=records.len().min(12).min(((capacity-35.)/27.).floor().max(1.) as usize);
+            let rows=records.iter().take(count).map(|row|headers.iter().map(|k|plain(&row[k]).unwrap_or_else(|_|"—".into())).collect()).collect();
+            items.push(Item::Table(headers,rows,(count as f32+1.)*27.+6.));
+            if count<records.len(){add_text(items,&format!("{count} of {} results",records.len()),size-2.,width,t.muted,8.);}
+        }
+        _=>{
+            let text=plain(result).unwrap_or_else(|_|"Structured result available through the computational layer.".into());
+            add_text(items,&text,size+6.,width,t.accent,12.);
+        }
+    }
+    Ok(())
+}
 fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&AtomicBool)->Result<Vec<Vec<Item>>>{
     let v=&o["value"];let mut items=vec![];
     let scale=s.text_scale as f32/100.;
@@ -327,13 +443,42 @@ fn build(s:&Session,env:&Environment,o:&Value,width:f32,capacity:f32,t:Theme,c:&
                     items.push(Item::Table(headers,visible,(count as f32+1.)*27.+6.));
                     if count<rows.len(){add_text(&mut items,&format!("Showing {} of {} records",count,rows.len()),body_size-3.,width,t.muted,6.);}
                 }
+                "columns"=>{
+                    let parts=b["columns"].as_array().filter(|a|(2..=3).contains(&a.len())).ok_or("E_TYPE: editorial columns")?;
+                    let wide=width>=530.&&scale<=1.35;
+                    let cw=if wide{(width-20.*(parts.len()-1) as f32)/parts.len() as f32}else{width};
+                    let mut group=vec![];
+                    for part in parts{
+                        let mut column=vec![];
+                        add_style(&mut column,string(part,"heading")?,body_size+3.,cw,t.accent,7.,Face::Serif,"heading");
+                        add_style(&mut column,string(part,"text")?,body_size,cw,t.ink,10.,body_face,"text");
+                        group.push(column);
+                    }
+                    let height=group.iter().map(|col|col.iter().map(Item::height).sum::<f32>()).fold(0.,f32::max);
+                    if wide&&height<=capacity{items.push(Item::Columns(group,height));}
+                    else{for col in group{items.extend(col);}}
+                }
+                "editor"=>{
+                    if let Ok(d)=editor(s,b){
+                        items.push(Item::Button(d["title"].as_str().unwrap_or("Edit parameters").into(),json!({"method":"editorPrompt","block":i,"expected":s.revision})));
+                        for field in d["fields"].as_array().ok_or("E_INTERNAL")?{
+                            add_text(&mut items,&format!("{}  ·  {}",field["label"].as_str().unwrap_or("Value"),plain(&field["value"])?),body_size-1.,width,t.ink,4.);
+                            if field["kind"]=="integer"{
+                                let mut controls=vec![];
+                                for (label,direction) in [("Decrease",-1),("Increase",1)]{
+                                    controls.push(vec![Item::Button(format!("{label} {}",field["label"].as_str().unwrap_or("value")),json!({"method":"editorAdjust","block":i,"field":field["name"],"direction":direction,"expected":s.revision}))]);
+                                }
+                                items.push(Item::Columns(controls,42.));
+                            }
+                        }
+                    }else{add_text(&mut items,"Parameters are read-only in this view.",body_size-2.,width,t.muted,10.);}
+                }
                 "tool"=>{
                     let label=b["label"].as_str().unwrap_or("Run demonstration");
                     items.push(Item::Button(label.into(),json!({"method":"publicationRun","block":i,"expected":s.revision})));
                     if let Some(result)=s.publication_results.get(&i){
                         add_text(&mut items,b["resultLabel"].as_str().unwrap_or("Result"),body_size-2.,width,t.muted,2.);
-                        let text=plain(result).unwrap_or_else(|_|"Structured result available through the computational layer.".into());
-                        add_text(&mut items,&text,body_size+6.,width,t.accent,12.);
+                        result_items(&mut items,b,result,width,capacity,body_size,t)?;
                     }
                 }
                 _=>return Err("E_CAPABILITY: unsupported publication block".into()),
@@ -383,6 +528,23 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
                 ]).collect::<Vec<_>>();
                 f.path(&points,t.accent,false);
                 f.semantic([x,y,w,*h],"chart",&format!("Line series, {} samples, minimum {}, maximum {}",values.len(),min,max),None);
+            }
+            Item::Columns(columns,_)=>{
+                let gap=12.;let cw=(w-gap*(columns.len()-1) as f32)/columns.len() as f32;
+                for (i,column) in columns.iter().enumerate(){draw_items(s,env,f,column,x+i as f32*(cw+gap),y,cw,t,c)?;}
+            }
+            Item::Contours(contours,alt,h)=>{
+                let gap=12.;let n=contours.len();let cw=(w-gap*(n-1) as f32)/n as f32;
+                let max=contours.iter().flatten().flatten().map(|v|v.abs_diff(0)).max().unwrap_or(1).max(1) as f32;
+                for (i,contour) in contours.iter().enumerate(){
+                    let ox=x+i as f32*(cw+gap);let zoom=(cw-12.).min(*h-32.).max(1.)/(2.*max);
+                    f.rect([ox,y,cw,*h-16.],t.rule);
+                    f.rect([ox+1.,y+1.,cw-2.,*h-18.],t.surround);
+                    let mut points=contour.iter().map(|p|[ox+cw/2.+p[0] as f32*zoom,y+(*h-16.)/2.-p[1] as f32*zoom]).collect::<Vec<_>>();
+                    f.path(&points,t.accent,true);points.push(points[0]);f.path(&points,t.ink,false);
+                    f.text(ox+5.,y+*h-2.,11.,&format!("{:02}",i+1),t.muted,cw-10.);
+                }
+                f.semantic([x,y,w,*h],"image",alt,None);
             }
             Item::Table(headers,rows,_)=>{
                 let cw=w/headers.len() as f32;

@@ -114,6 +114,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         label(body,"Revision "+revision());
         if(writable){
             button(body,"New publication",()->publication(null));
+            button(body,"New document-defined editor",this::declareEditor);
             button(body,"New page",()->page(null));
             button(body,"New table",()->table(null,null));
             button(body,"New object",()->valueEditor(null));
@@ -183,6 +184,33 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
             back.setOnClickListener(v->{if(!closed&&!busy)refresh();});
         });
     }
+    private void declareEditor() throws Exception{
+        reset("New document-defined editor");button(body,"Discard / objects",this::refresh);
+        final String expected=revision();
+        EditText id=field(body,"Editor object ID","Parameters",false);
+        EditText title=field(body,"Editor title","Edit parameters",false);
+        LinearLayout rows=new LinearLayout(getContext());rows.setOrientation(VERTICAL);body.addView(rows);
+        List<EditText[]> fields=new ArrayList<>();
+        Action add=()->{
+            if(fields.size()>=24)throw new IllegalArgumentException("Maximum 24 controls");
+            LinearLayout row=new LinearLayout(getContext());row.setOrientation(VERTICAL);rows.addView(row);
+            EditText[] f={field(row,"Field name","field"+(fields.size()+1),false),field(row,"Label","Parameter",false),
+                field(row,"Local source object","",false),field(row,"Value path","/value",false),field(row,"Minimum","-100",false),field(row,"Maximum","100",false)};
+            fields.add(f);
+            button(row,"Remove control",()->{fields.remove(f);rows.removeView(row);});
+        };
+        add.run();button(body,"Add integer control",add);
+        button(body,"Save editor",()->{
+            JSONArray controls=new JSONArray();
+            for(EditText[] f:fields){
+                String source=text(f[2]).trim();if(!source.contains("/"))source=owner()+"/"+source;
+                controls.put(new JSONObject().put("kind","integer").put("name",text(f[0])).put("label",text(f[1])).put("source",source)
+                    .put("path",text(f[3])).put("min",Long.parseLong(text(f[4]))).put("max",Long.parseLong(text(f[5]))));
+            }
+            commit(mutation(expected).put("objects",new JSONArray().put(object(text(id),"core:editor",
+                new JSONObject().put("version",1).put("title",text(title)).put("fields",controls)))));
+        });
+    }
     private void source() throws Exception{
         reset("Add checked source");
         button(body,"Discard / objects",this::refresh);
@@ -248,6 +276,8 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         }else if("link".equals(kind)){
             b.label=field(row,"Link label",value.optString("label"),false);
             b.source=field(row,"Destination",value.optString("target"),false);
+        }else if("editor".equals(kind)){
+            b.source=field(row,"Editor object",value.optString("source"),false);
         }else if("binding".equals(kind)||"image".equals(kind)||"series".equals(kind)||"table".equals(kind)){
             if("binding".equals(kind))b.label=field(row,"Label",value.optString("label"),false);
             b.source=field(row,"Source object",value.optString("source"),false);
@@ -280,7 +310,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         JSONArray before=value.getJSONArray("blocks");
         if(before.length()>256)throw new IllegalArgumentException("Use structured editor for long publications");
         for(int i=0;i<before.length();i++)publicationBlock(area,blocks,before.getJSONObject(i));
-        for(String kind:new String[]{"heading","lead","paragraph","quote","caption","formula","bullet","divider","link","binding","image","series","table"}){
+        for(String kind:new String[]{"heading","lead","paragraph","quote","caption","formula","bullet","divider","link","binding","image","series","table","editor"}){
             button(body,"Add "+kind,()->publicationBlock(area,blocks,new JSONObject().put("kind",kind)));
         }
         button(body,"Save publication",()->{
