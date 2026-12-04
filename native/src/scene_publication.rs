@@ -294,7 +294,8 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
             }
             let result=crate::compute::request(s,&json!({"method":"invokeTool","id":id,"inputs":input}),c)?;
             let result=result["computation"]["result"].clone();
-            if canonical(&result)?.len()>65536{return Err("E_LIMIT: presentation result".into());}
+            let limit=if b["resultProjection"]=="mesh"{2<<20}else{65536};
+            if canonical(&result)?.len()>limit{return Err("E_LIMIT: presentation result".into());}
             s.publication_results.insert(i,result.clone());
             Ok(json!({"result":result}))
         }
@@ -537,7 +538,7 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
                 f.semantic([x,y,w,*h],"chart",&format!("Line series, {} samples, minimum {}, maximum {}",values.len(),min,max),None);
             }
             Item::Columns(columns,_)=>{
-                let gap=12.;let cw=(w-gap*(columns.len()-1) as f32)/columns.len() as f32;
+                let gap=20.;let cw=(w-gap*(columns.len()-1) as f32)/columns.len() as f32;
                 for (i,column) in columns.iter().enumerate(){draw_items(s,env,f,column,x+i as f32*(cw+gap),y,cw,t,c)?;}
             }
             Item::Mesh(mesh,alt,h)=>{
