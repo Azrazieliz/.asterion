@@ -1,5 +1,7 @@
 # Full platform architecture and acceptance plan
 
+**Historical v0.1 checkpoint.** Current wire profiles and implemented execution semantics are in [V2.md](V2.md). The current [capability ledger](../evidence/CAPABILITIES.md) supersedes the status statements below.
+
 ## Owner decisions
 The format is general-purpose; artistic theory is a specialized executable system embodying the owner's own philosophy, not a universal theory of beauty. Files may contain pages or custom visual workspaces, are not limited to methodologies, and can embed databases, assets, models and application-specific metadata. Interactivity and motion are mandatory capabilities of the full runtime. 3D is supported where relevant, not required everywhere. Hundreds of MB or larger packages are acceptable; no artificial size target. AI may enhance but must not be a fundamental dependency. Separate concepts, taxonomies, themes, characters, assets and executable intelligence remain independently versioned and temporarily composed. Machine access must expose the same objects and actions as human views.
 

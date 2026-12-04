@@ -50,7 +50,7 @@ class Environment:
                         "E_CONFLICT","Incompatible embedded dependency pin",package=dep)
                 del self.gaps[(owner,dep)]
 
-    def resolve(self,owner,target,expected=None):
+    def raw(self,owner,target):
         parts=target.split("/") if isinstance(target,str) else []
         require(len(parts)==2,"E_DEFINITION","Expected package/object address")
         name,local=parts
@@ -58,9 +58,12 @@ class Environment:
                 "E_SCOPE","Undeclared package reference",address=target)
         require(name in self.active,"E_DEP","Dependency unavailable",package=name)
         source=self.active[name]
-        obj=source.package.object(local,source.revision)
-        if expected and obj["type"]!=expected:
-            require(expected in obj.get("supertypes",[]),"E_TYPE","Relation type mismatch",address=target,expected=expected)
+        return source.package.object(local,source.revision)
+
+    def resolve(self,owner,target,expected=None):
+        from .typesystem import check_type
+        obj=self.raw(owner,target)
+        require(check_type(self,target.split("/")[0],obj,expected),"E_TYPE","Relation type mismatch",address=target,expected=expected)
         return obj
 
     def inspect(self,target):
@@ -77,7 +80,8 @@ class Environment:
         for name,s in sorted(self.active.items()):
             for local in sorted(s.manifest["objects"]):
                 obj=s.package.object(local,s.revision)
-                if type and type!=obj["type"] and type not in obj.get("supertypes",[]):
+                from .typesystem import check_type
+                if type and not check_type(self,name,obj,type):
                     continue
                 if (relation or target) and not any((not relation or r["relation"]==relation) and
                         (not target or r["target"]==target) for r in obj["refs"]):
@@ -85,13 +89,13 @@ class Environment:
                 out.append({"address":name+"/"+local,"hash":s.manifest["objects"][local],"type":obj["type"],"refs":obj["refs"]})
         return out
 
-    def run(self, address, inputs=None, *, seed=0, max_steps=10000, max_bytes=8*1024*1024, grants=()):
+    def run(self, address, inputs=None, *, seed=0, max_steps=10000, max_bytes=8*1024*1024, grants=(), cancel=None):
         root=self.active[self.root]
         require(address.startswith(self.root+"/") and address.split("/",1)[1] in root.manifest["entrypoints"],
                 "E_SCOPE","Operator is not an exported root entrypoint")
         require(type(seed) is int and 0<=seed<=0xffffffff and type(max_steps) is int and 0<max_steps<=1000000
                 and type(max_bytes) is int and 0<max_bytes<=64*1024*1024,"E_LIMIT","Invalid execution profile")
-        state=Evaluation(self,seed,max_steps,max_bytes,frozenset(grants))
+        state=Evaluation(self,seed,max_steps,max_bytes,frozenset(grants),cancel)
         inputs={} if inputs is None else inputs
         value=state.invoke(self.root,address,inputs,0)
         return {"version":2,"entrypoint":address,"inputs":inputs,"result":value,"seed":seed,
@@ -100,12 +104,14 @@ class Environment:
                 "dependencies":{k:s.revision for k,s in sorted(self.active.items())}}
 
 class Evaluation:
-    def __init__(self,env,seed,steps,size,grants):
+    def __init__(self,env,seed,steps,size,grants,cancel=None):
         self.env,self.random,self.max_steps,self.remaining,self.grants=env,seed,steps,size,grants
+        self.cancel=cancel
         self.steps=0
         self.trace=[]
 
     def charge(self,depth):
+        require(not (self.cancel and self.cancel.is_set()),"E_CANCELLED","Execution cancelled")
         self.steps+=1
         require(depth<=96 and self.steps<=self.max_steps,"E_LIMIT","Execution depth or step budget")
 
@@ -131,7 +137,7 @@ class Evaluation:
         if obj["type"]=="component:wasm":
             from .components import execute
             source=self.env.active[owner]
-            result=execute(source.package,source.revision,v,inputs,self.grants)
+            result=execute(source.package,source.revision,v,inputs,self.grants,cancel=self.cancel,trace=self.trace)
         else:
             result=ev(v["body"],inputs)
         require(matches(result,v["output"]),"E_TYPE","Output signature mismatch",address=target)
@@ -207,13 +213,22 @@ class Evaluation:
             value=go(args[0])
             require(isinstance(value,(dict,list,str)),"E_TYPE","length requires collection")
             return len(value)
+        if op=="at":
+            require(len(args)==2,"E_TYPE","Lookup needs a collection and key")
+            collection,key=map(go,args)
+            require((type(collection) is list and type(key) is int and 0<=key<len(collection)) or
+                    (type(collection) is dict and type(key) is str and key in collection),"E_DEFINITION","Collection key unavailable")
+            return self.measure(collection[key])
         operators={"add":add,"sub":sub,"mul":mul,"lt":lt}
-        require(op in operators or op in ("eq","mod"),"E_OPERATOR","Unsupported operator",operator=op)
+        require(op in operators or op in ("eq","mod","quot"),"E_OPERATOR","Unsupported operator",operator=op)
         require(len(args)==2,"E_TYPE","Binary operator arity")
         a,b=map(go,args)
         if op=="eq":
             return canonical(a)==canonical(b)
         require(type(a) is int and type(b) is int,"E_TYPE","Integer operands required")
+        if op=="quot":
+            require(b!=0,"E_CONSTRAINT","Zero divisor")
+            return self.measure((abs(a)//abs(b))*(-1 if (a<0)!=(b<0) else 1))
         if op=="mod":
             require(b>0,"E_CONSTRAINT","Modulus must be positive")
             return a%b

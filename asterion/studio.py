@@ -7,7 +7,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler,HTTPServer
 from urllib.parse import urlsplit,parse_qs
 from .store import Fault,require
-STATIC=Path(__file__).resolve().parents[1]/"studio"
+STATIC=Path(__file__).with_name("web")
 
 def serve(session,port=0,*,ready=None):
     opened=ExitStack()

@@ -19,6 +19,10 @@ contract: "requires" expr -> requires
      | "not" "(" expr ")" -> not_
      | "random32" "(" ")" -> random32
      | "length" "(" expr ")" -> length
+     | "at" "(" expr "," expr ")" -> at
+     | "quot" "(" expr "," expr ")" -> quot
+     | "struct" "(" [binding ("," binding)*] ")" -> structure
+     | "vector" "(" [expr ("," expr)*] ")" -> vector
      | "read" "(" ADDRESS path* ")" -> read
      | "field" "(" expr path+ ")" -> field
      | "call" "(" ADDRESS ("," binding)* ")" -> call

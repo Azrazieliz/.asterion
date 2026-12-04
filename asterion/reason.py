@@ -48,7 +48,18 @@ def check_formula(v,timeout_ms=1500):
             return variables[e["name"]]
         require(op in ops,"E_OPERATOR","Unsupported formal operator",operator=op)
         args=[e[k] for k in ("cond","then","else")] if op=="if" else e["args"]
-        return ops[op](*map(expr,args))
+        args=list(map(expr,args))
+        arity=1 if op=="not" else 3 if op=="if" else 2
+        require(len(args)==arity,"E_TYPE","Formal operator arity mismatch")
+        if op in ("add","sub","mul","lt"):
+            require(all(z3.is_int(x) for x in args),"E_TYPE","Formal arithmetic requires integer operands")
+        elif op in ("not","and","or"):
+            require(all(z3.is_bool(x) for x in args),"E_TYPE","Formal logic requires boolean operands")
+        elif op=="eq":
+            require(args[0].sort()==args[1].sort(),"E_TYPE","Formal equality sort mismatch")
+        elif op=="if":
+            require(z3.is_bool(args[0]) and args[1].sort()==args[2].sort(),"E_TYPE","Formal conditional sort mismatch")
+        return ops[op](*args)
     solver=z3.Solver()
     solver.set(timeout=timeout_ms,rlimit=200000,random_seed=0)
     base={"theory":"smt-integer/v1","solver":z3.get_version_string(),"obligation":digest(canonical(v))}

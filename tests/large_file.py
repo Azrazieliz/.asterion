@@ -6,7 +6,7 @@ from asterion.store import Package,CHUNK
 class Stream:
     def __init__(self):
         self.r=random.Random(3104517)
-        self.left=512*CHUNK
+        self.left=int(os.environ.get("ASTERION_BENCH_MIB","512"))*CHUNK
     def read(self,n):
         n=min(n,self.left)
         self.left-=n
@@ -19,7 +19,7 @@ def inspect(path):
         assert len(b"".join(p.stream("instrument",start=500*CHUNK-7,stop=500*CHUNK+7)))==14
     rss=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     assert rss<128*1024 # Linux KiB
-    print(json.dumps({"physicalBytes":os.stat(path).st_size,"payloadBytes":512*CHUNK,
+    print(json.dumps({"physicalBytes":os.stat(path).st_size,"payloadBytes":int(os.environ.get("ASTERION_BENCH_MIB","512"))*CHUNK,
                       "peakReaderKiB":rss,"readExtent":14,"elapsedMs":round(1000*(time.monotonic()-start))}))
 
 if __name__=="__main__":

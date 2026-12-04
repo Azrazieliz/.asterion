@@ -34,6 +34,8 @@ def lower(t):
     if kind=="pair": return json.loads(xs[0]),xs[1]
     if kind=="path": return json.loads(xs[0])
     if kind=="lit": return {"op":"lit","value":xs[0]}
+    if kind=="structure": return {"op":"record","items":unique(xs)}
+    if kind=="vector": return {"op":"array","items":xs}
     if kind=="input": return {"op":"input","name":xs[0]}
     if kind=="conditional": return dict(op="if",cond=xs[0],then=xs[1],**{"else":xs[2]})
     if kind=="read": return dict(op=kind,target=xs[0],path=xs[1:])
@@ -84,8 +86,17 @@ def infer(e,scope,resolve):
         item=infer(e["body"],{**scope,e["name"]:"json"},resolve)
         if op=="filter": expect(item,"bool")
         return "list"
+    if op=="record":
+        for x in e["items"].values():typ(x)
+        return "record"
+    if op=="array":
+        for x in e["items"]:typ(x)
+        return "list"
     if op=="random32": return "int"
     ts=[typ(x) for x in e["args"]]
+    if op=="at":
+        require(ts[0] in ("list","record","json") and ts[1] in ("int","string","json"),"E_TYPE","Invalid collection lookup")
+        return "json"
     if op=="length":
         require(ts[0] in ("list","record","string","json"),"E_TYPE","Expected collection")
         return "int"

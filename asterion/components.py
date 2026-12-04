@@ -9,12 +9,22 @@ JSON_ABI="wasm/packed-json-v1"
 
 def _worker(conn,raw,desc,args):
     try:
+        import os
+        if os.name=="posix" and __import__("sys").platform.startswith("linux"):
+            import resource
+            resource.setrlimit(resource.RLIMIT_CPU,(4,5))
+            resource.setrlimit(resource.RLIMIT_AS,(1536*1024**2,1536*1024**2))
         import wasmtime as w
         cfg=w.Config()
         cfg.consume_fuel=True
+        cfg.cranelift_nan_canonicalization=True
+        cfg.parallel_compilation=False
         cfg.wasm_threads=False
         cfg.wasm_relaxed_simd=False
         cfg.wasm_simd=False
+        cfg.memory_reservation=64*1024*1024
+        cfg.memory_reservation_for_growth=0
+        cfg.memory_guard_size=65536
         cfg.wasm_memory64=False
         cfg.wasm_multi_memory=False
         engine=w.Engine(cfg)
@@ -36,7 +46,7 @@ def _worker(conn,raw,desc,args):
             require(isinstance(memory,w.Memory) and size<=1024*1024 and start+size<=memory.data_len(store),
                     "E_LIMIT","Invalid returned memory extent")
             result=parse(bytes(memory.read(store,start,start+size)))
-        conn.send(("ok",result))
+        conn.send(("ok",(result,desc["fuel"]-store.get_fuel())))
     except Fault as e:
         conn.send((e.code,str(e)))
     except ImportError:
@@ -47,7 +57,7 @@ def _worker(conn,raw,desc,args):
     finally:
         conn.close()
 
-def execute(package,revision,d,inputs,grants,*,cancel=None,timeout=5):
+def execute(package,revision,d,inputs,grants,*,cancel=None,timeout=5,trace=None):
     require(d.get("abi") in (ABI,JSON_ABI),"E_COMPONENT","Unsupported component ABI")
     require("compute.wasm" in grants and set(d.get("capabilities",[]))<=set(grants)
             and set(d.get("capabilities",[]))<={"compute.wasm"},"E_PERMISSION","Component capability unavailable")
@@ -83,7 +93,11 @@ def execute(package,revision,d,inputs,grants,*,cancel=None,timeout=5):
         except EOFError as e:
             raise Fault("E_COMPONENT","Component worker exited") from e
         require(status=="ok",status,str(out))
-        return out
+        value,fuel=out
+        if trace is not None:
+            trace.append({"component":d["sha256"],"backend":d["backend"],"abi":d["abi"],"fuel":fuel,
+                          "memoryLimit":d["memory"],"capabilities":d["capabilities"]})
+        return value
     finally:
         recv.close()
         if worker.is_alive():

@@ -29,6 +29,9 @@ def build(dest):
             return make(code.pop("package_id"),suffix,code.pop("profile"),objects,**code,metadata={"studio":{"home":home}} if home else {})
         archive=compiled("archive",".astk",[view("index","table","Sounding archive",description="Depth and water temperature at four fictional sampling stations.",entry="Archive/deeper",parameter="limit",initial=30)],"Archive/index")
         waves=compiled("waves",".asterion",[view("interference","curve","Two travelling waves",description="Advance the clock to inspect integer displacements across 64 positions.",entry="Waves/frame",inputs={"tick":0},timeline={"name":"tick","max":63})],"Waves/interference")
+        compiled("cells",".asterion",[obj("system","simulation:system",{"initial":[0]*15+[1]+[0]*16,"maxTicks":256,"transition":"Cells/step"}),
+             view("history","lattice","Neighbour propagation",description="Inspect how one active site changes its two neighbours at every time step.",
+                  system="Cells/system",maxTicks=32)],"Cells/history")
         note=view("chapter","page","Reading a sounding",description="Field notes from a synthetic hydrographic survey.",blocks=[
             {"kind":"paragraph","text":"Each station records depth in metres and temperature in degrees Celsius. Use the archive to isolate observations below a chosen depth."},
             {"kind":"object","label":"Explore the station measurements","target":"FieldNotes/soundings"},
@@ -81,6 +84,8 @@ def build(dest):
         trained=floats(b)
         p.commit(expected=p.head(),objects=[adapter(trained),obj("training","model:training",dict(origin="procedural",samples=samples_to_json(samples),epochs=12,
             optimizer="SGD fixed-A",holdout=[{"input":[2,1],"target":[4,0]}]))],resources={"B":trained},reason="train-rank-one")
+        from samples.array_rig import instrument
+        instrument(make,obj,view)
         art(dest,make)
 def samples_to_json(samples): return [dict(input=i,target=t) for i,t in samples]
 def art(dest,make):

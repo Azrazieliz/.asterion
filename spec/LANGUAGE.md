@@ -1,5 +1,7 @@
 # Asterion language and execution contract — v0.1
 
+**Historical v0.1 checkpoint.** Current wire profiles and implemented execution semantics are in [V2.md](V2.md). The current [capability ledger](../evidence/CAPABILITIES.md) supersedes the status statements below.
+
 The long-term language is semantic, formal, procedural, relational, evaluative, visual and evolutionary. The v0.1 canonical machine representation is a small, deliberately bounded JSON expression AST. A textual DSL, static type inference, dependent types, proof checking, spatial reasoning, constraint synthesis, and component compilation are planned; none is silently claimed by the reference.
 
 ## Core object types

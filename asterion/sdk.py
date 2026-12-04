@@ -1,21 +1,25 @@
 """One session API for Studio and headless clients. Writes need explicit host grants."""
 from typing import TypedDict, Any
-from .store import Package, Fault, require, canonical
+from .store import Package, Fault, require, canonical, digest
 from .engine import Environment
 from .composition import counterfactual, fuse
-from .evolution import replay
+from .evolution import replay,experiment,evolve
+from .discovery import discover
 from .model import infer
 from .reason import verify_derivation, check_formula
 from .training import example
+from .simulation import simulate
+from .rig import pose
 
 class Request(TypedDict):
     method:str
     params:dict[str,Any]
 
 class Session:
-    def __init__(self,root,packages=(),*,edit=False,grants=()):
+    def __init__(self,root,packages=(),*,edit=False,grants=(),policy=None):
         self.root=root
         self.packages=tuple(packages)
+        self.policy=policy
         self.edit=edit
         self.grants=frozenset(grants)
         self.env=Environment(root,self.packages)
@@ -49,6 +53,34 @@ class Session:
             return counterfactual(env,p["entry"],p["inputs"],p["intervention"])
         if method=="example":
             return example(env,p["entry"],p["index"],p.get("seed",0))
+        if method=="pose": return pose(env,p["address"],p["tick"])
+        if method=="simulate":
+            return simulate(env,p["address"],p["ticks"],seed=p.get("seed",0),history=p.get("history",False))
+        if method=="discover":
+            return discover(p["train"],p["holdout"],p["features"])
+        if method in ("experiment","evolve","replay"):
+            policy=self.policy
+            if method=="replay":
+                policy=self.root.object(p["experiment"],p["revision"])["value"]["policy"]
+            require(policy is not None,"E_PERMISSION","An independent evaluation policy is required")
+            selected=next((pkg for pkg in self.packages if pkg.head()==policy["evaluator"]),None)
+            require(selected is not None,"E_DEP","Pinned evaluator package unavailable")
+            evaluator=Environment(selected,[pkg for pkg in self.packages if pkg is not selected])
+            if method=="replay": return replay(self.root,p["revision"],p["experiment"],evaluator)
+            branch=p.get("branch","main")
+            current=self.root.head(branch)
+            if method=="experiment":
+                return experiment(evaluator,policy,self.root.object(policy["target"],current)["value"])
+            require(self.edit,"E_PERMISSION","Session is read-only")
+            result=evolve(self.root,branch,p["expected"],evaluator,policy,authorize=digest(canonical(policy)))
+            self.env=Environment(self.root,self.packages)
+            return result
+        if method in ("branch","restore"):
+            require(self.edit,"E_PERMISSION","Session is read-only")
+            if method=="branch": self.root.branch(p["name"],p["revision"])
+            else: self.root.restore(p["name"],p["expected"],p["revision"])
+            self.env=Environment(self.root,self.packages)
+            return {"head":self.root.head(p["name"])}
         if method=="history":
             return [r[0] for r in self.root.db.execute("SELECT hash FROM snapshots ORDER BY hash")]
         if method=="compare":

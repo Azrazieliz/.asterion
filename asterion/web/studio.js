@@ -47,10 +47,10 @@ async function renderView(view,epoch){
     const f=el("form"),input=el("input");input.type="number";input.value=view.initial;input.setAttribute("aria-label",view.parameter);
     const output=el("div");const run=async()=>{const r=await rpc("preview",{entry:view.entry,inputs:{[view.parameter]:Number(input.value)}});if(epoch===generation)output.replaceChildren(table(r.result))};
     const label=el("label",view.parameter);label.append(input);f.append(label);f.onsubmit=e=>{e.preventDefault();run().catch(error)};input.oninput=()=>run().catch(error);surface.append(f,output);await run();
-  } else if(view.kind==="curve"||view.kind==="mesh"){
+  } else if(view.kind==="curve"||view.kind==="mesh"||view.kind==="rig"){
     const c=el("canvas");c.width=900;c.height=460;c.setAttribute("aria-label",view.title);surface.append(c);
     let seq=0;const controls={...view.inputs};
-    const render=async()=>{const n=++seq,r=await rpc(view.kind==="mesh"?"run":"preview",{entry:view.entry,inputs:controls});if(epoch!==generation||seq!==n)return;frame=r;draw(c,r.result)};
+    const render=async()=>{const n=++seq,r=view.kind==="rig"?{result:await rpc("pose",{address:view.rig,tick:controls.tick})}:await rpc(view.kind==="mesh"?"run":"preview",{entry:view.entry,inputs:controls});if(epoch!==generation||seq!==n)return;frame=r;draw(c,r.result)};
     for(const p of view.controls||[]){const l=el("label",p.name),input=el("input");input.type="range";input.min=p.min;input.max=p.max;input.value=controls[p.name];const out=el("output",input.value);l.append(input,out);surface.append(l);input.onchange=()=>{controls[p.name]=Number(input.value);out.textContent=input.value;render().catch(error)}}
     if(view.timeline){
       by("play").hidden=false;by("time").hidden=false;const t=by("tick");t.max=view.timeline.max;t.value=controls[view.timeline.name];by("clock").textContent=t.value;
@@ -61,6 +61,16 @@ async function renderView(view,epoch){
     let previous;c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);previous=[e.clientX,e.clientY]};c.onpointerup=()=>previous=null;
     c.onpointermove=e=>{if(previous&&frame?.result?.vertices){angle+=(e.clientX-previous[0])*.012;tilt+=(e.clientY-previous[1])*.012;previous=[e.clientX,e.clientY];draw(c,frame.result)}};
     if(view.kind==="mesh"){const b=action("Construct surface",render);surface.prepend(b)}else await render();
+  } else if(view.kind==="lattice"){
+    const c=el("canvas");c.width=768;c.height=384;surface.append(c);
+    const ctx=c.getContext("2d"),t=by("tick");let ticket=0;
+    by("play").hidden=false;by("time").hidden=false;t.max=view.maxTicks;t.value=12;
+    const render=async()=>{const n=++ticket;const trace=await rpc("simulate",{address:view.system,ticks:Number(t.value),history:true});
+      if(n!==ticket||epoch!==generation)return;frame=trace;by("clock").textContent=t.value;ctx.fillStyle="#101a16";ctx.fillRect(0,0,c.width,c.height);
+      trace.history.forEach((row,j)=>row.forEach((active,i)=>{if(active){ctx.fillStyle="#b0dbab";
+        ctx.fillRect(i*c.width/row.length,j*c.height/(view.maxTicks+1),c.width/row.length-1,c.height/(view.maxTicks+1)-1)}}))};
+    t.oninput=()=>render().catch(error);by("play").onclick=()=>{if(timer){stop();return}by("play").textContent="Pause";let busy=false;
+      timer=setInterval(async()=>{if(busy)return;busy=true;t.value=(Number(t.value)+1)%(view.maxTicks+1);try{await render()}catch(e){error(e);stop()}finally{busy=false}},150)};await render();
   } else if(view.kind==="media"){
     const nodes=[];
     for(const item of view.items){const n=el(item.mime.startsWith("image/")?"img":item.mime.startsWith("audio/")?"audio":"video");

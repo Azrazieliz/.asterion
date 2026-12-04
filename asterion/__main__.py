@@ -12,6 +12,7 @@ def main():
         if name in ("rpc","studio"):
             cmd.add_argument("--dep",type=Path,action="append",default=[])
             cmd.add_argument("--edit",action="store_true")
+            cmd.add_argument("--policy",type=Path,help="host-approved independent experiment policy")
             cmd.add_argument("--wasm",action="store_true")
         if name=="rpc": cmd.add_argument("request",help="JSON session request")
         if name=="studio": cmd.add_argument("--port",default=0,type=int)
@@ -34,7 +35,7 @@ def main():
             elif a.cmd=="verify": result={"revision":p.head(),"verifiedSnapshots":p.verify()}
             else:
                 from .sdk import Session
-                session=Session(p,deps,edit=a.edit,grants=["compute.wasm"] if a.wasm else [])
+                session=Session(p,deps,edit=a.edit,policy=json.loads(a.policy.read_text()) if a.policy else None,grants=["compute.wasm"] if a.wasm else [])
                 if a.cmd=="studio":
                     from .studio import serve
                     serve(session,a.port)

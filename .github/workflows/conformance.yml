@@ -17,3 +17,39 @@ jobs:
       - run: node reference/cli.mjs verify examples/generated/Concept.astk
       - run: node reference/cli.mjs run examples/generated/Executor.asterion Executor/scale '{"x":7}' examples/generated/Concept.astk
       - run: node examples/kinetic-test.mjs
+
+  v2:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: cargo build --locked --manifest-path native/Cargo.toml
+      - run: python tests/cross_language.py
+        env:
+          PYTHONPATH: .
+      - run: python tests/large_file.py
+        if: runner.os == 'Linux'
+        env:
+          PYTHONPATH: .
+      - name: Test standard ONNX receiver
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install '.[onnx]'
+          python tests/onnx_interop.py
+      - name: Exercise Studio in Chromium
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python tests/browser.py build/visual-evidence
