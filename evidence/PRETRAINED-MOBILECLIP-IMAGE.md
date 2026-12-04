@@ -35,3 +35,24 @@ The first image harness placed raw float normalization constants inside a struct
 ## Limits
 
 This establishes explicit image conditioning, pretrained model interoperability, native storage and independent package replay. It does not establish artistic fidelity, semantic understanding, character/style retention, approved Astra model inventory or owner acceptance. Inference used the explicitly optional CPU ONNX Runtime adapter; ordinary native inspection remains independent of that engine.
+
+
+## Corrected output-allocation adapter: actual-model replay
+
+A separate bounded replay qualified the corrected adapter from local commit `60512157e8d9a05cea50aeff4d2d40dfad0770bc`, exact `external_onnx.py` SHA-256 `00c6f713e57ea3e71cfce269e1b449fd7a0c0058160a17fd55d88f49a2f07930`. This later check supersedes any assumption that the first image run exercised the output-allocation fix. The replay used the same exact Windows runtime and existing final synthetic/image documents. It created no model package or result document and changed none of their bytes.
+
+Actual execution bound concrete host output buffers before ONNX Runtime execution. The combined typed input/output extent was 788,480 bytes. This budget covers model export and bound input/output buffers; it explicitly excludes ONNX Runtime's internal allocations.
+
+Both saved documents matched direct inference from the original ONNX model, the corrected adapter, and a reopened corrected adapter bitwise. The horizontal-flipped publisher image also matched direct original-model inference bitwise. `PRETRAINED-NATIVE-MOBILECLIP-BOUNDED-20261204.json` retains the full receipts, exact code hashes and raw numerical statistics.
+
+| Actual tensor | Minimum | Maximum | L2 norm |
+| --- | ---: | ---: | ---: |
+| Synthetic input | −1 | 1 | 256.0013020814 |
+| Synthetic raw embedding | −167.7785644531 | 90.4893875122 | 783.5619777920 |
+| Publisher image input | −1.7484672070 | 1.8281472921 | 366.7216574100 |
+| Publisher raw embedding | −66,019.671875 | 34,655.53125 | 243,178.6321857344 |
+| Flipped publisher raw embedding | −27,317.794921875 | 23,610.83203125 | 133,374.9390079677 |
+
+The unusual raw embedding scale is exposed without silently normalizing it or inferring semantic correctness. The result remains a numerical compatibility qualification of this existing model, not an artistic model selection or visual knowledge acceptance.
+
+The unchanged executed harness is `native/qa/mobileclip_adapter_replay.py`, SHA-256 `99fe269978e56793b13d1dc004d4782689941ff4137d14b659458d483f499c1f`. Original Windows receipt SHA-256: `4fcf74389ce2507dfbab99005f86dd057277fca19ae3dd113844e36c0c337978`. The safe Control full-result path is `results/asterion-qualification-20261204-corrected-adapter-report-mx970yhy.json`, blob `f16aadf48885a51441b9b516066aa28d01cb6dad`. The source-commit mapping to published equivalents is retained by the coordinating repository publication receipt.
