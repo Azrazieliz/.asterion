@@ -69,9 +69,21 @@ pub fn canonical(v: &Value) -> Result<String> {
     })
 }
 
-pub struct Package(Connection);
+mod legacy;
+mod schema;
+pub struct Package(Connection, Option<legacy::Legacy>);
 impl Package {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let mut file = std::fs::File::open(&path)?;
+        let mut header = [0u8; 16];
+        file.read_exact(&mut header)?;
+        if &header[..8] == b"ASTERION" {
+            return Ok(Self(
+                Connection::open_in_memory()?,
+                Some(legacy::Legacy::open(file, header)?),
+            ));
+        }
+        drop(file);
         let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let _ = c.set_limit(Limit::SQLITE_LIMIT_LENGTH, (META + CHUNK) as i32);
         c.execute_batch(
@@ -93,9 +105,15 @@ impl Package {
             return Err("E_SCHEMA".into());
         }
         drop(stmt);
-        Ok(Self(c))
+        Ok(Self(c, None))
     }
     pub fn head(&self, branch: &str) -> Result<String> {
+        if let Some(l) = &self.1 {
+            if branch == "main" {
+                return Ok(l.id.clone());
+            }
+            return Err("E_DEP: historical branch".into());
+        }
         Ok(self
             .0
             .query_row("SELECT hash FROM heads WHERE name=?", [branch], |r| {
@@ -103,12 +121,20 @@ impl Package {
             })?)
     }
     pub fn manifest(&self, rev: &str) -> Result<Value> {
+        if let Some(l) = &self.1 {
+            if rev == l.id {
+                return Ok(l.manifest.clone());
+            }
+            return Err("E_INTEGRITY: historical pin".into());
+        }
         let raw: Vec<u8> = self.0.query_row(
             "SELECT manifest FROM snapshots WHERE hash=? AND length(manifest)<=33554432",
             [rev],
             |r| r.get(0),
         )?;
-        Self::json(rev, &raw)
+        let m = Self::json(rev, &raw)?;
+        schema::manifest(&m)?;
+        Ok(m)
     }
     fn json(key: &str, data: &[u8]) -> Result<Value> {
         if format!("{:x}", Sha256::digest(data)) != key {
@@ -143,12 +169,19 @@ impl Package {
         Ok(raw)
     }
     pub fn object(&self, rev: &str, id: &str) -> Result<Value> {
+        if let Some(l) = &self.1 {
+            if rev == l.id {
+                return l.object(id);
+            }
+            return Err("E_INTEGRITY: historical pin".into());
+        }
         let m = self.manifest(rev)?;
         let key = m["objects"][id].as_str().ok_or("E_DEFINITION")?;
         let obj = Self::json(key, &self.block(key, META)?)?;
         if obj["id"].as_str() != Some(id) {
             return Err("E_INTEGRITY".into());
         }
+        schema::object(&obj)?;
         Ok(obj)
     }
     pub fn range(
@@ -160,6 +193,9 @@ impl Package {
         mut sink: impl Write,
     ) -> Result<()> {
         let m = self.manifest(rev)?;
+        if let Some(l) = &self.1 {
+            return l.range(id, start, end, sink);
+        }
         let r = &m["resources"][id];
         let size = r["size"].as_u64().ok_or("E_DEP")?;
         if start > end || end > size {
@@ -186,6 +222,10 @@ impl Package {
 mod android;
 pub mod evolution;
 pub mod host;
+mod inspection;
 pub mod media;
+pub mod migrate;
+#[cfg(feature = "desktop")]
+pub mod playback;
 pub mod scene;
 pub mod session;

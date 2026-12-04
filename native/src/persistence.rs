@@ -13,15 +13,15 @@ pub fn ident(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
-fn check_obj(o: &Value) -> Result<()> {
-    if !o["id"].as_str().is_some_and(ident)
-        || o["type"].as_str().and_then(|t| t.split_once(':')).is_none()
-        || !o["refs"].is_array()
-        || o.get("value").is_none()
-    {
-        return Err("E_TYPE: invalid object".into());
-    }
-    Ok(())
+/// A host-authorized atomic change. Resources are consumed one verified chunk at a time.
+#[derive(Default)]
+pub struct Delta<'a> {
+    pub objects: &'a [Value],
+    pub resources: Vec<(&'a str, &'a mut dyn std::io::Read)>,
+    pub embedded: Vec<(&'a Package, &'a str)>,
+    pub dependencies: Option<Value>,
+    pub metadata: Option<Value>,
+    pub entrypoints: Option<Value>,
 }
 impl Package {
     pub fn create_compiled(
@@ -31,6 +31,26 @@ impl Package {
         objects: &[Value],
         entries: &[String],
         deps: Value,
+    ) -> Result<String> {
+        Self::create(
+            path,
+            id,
+            profile,
+            "edit",
+            Delta {
+                objects,
+                dependencies: Some(deps),
+                entrypoints: Some(json!(entries)),
+                ..Default::default()
+            },
+        )
+    }
+    pub fn create(
+        path: &Path,
+        id: &str,
+        profile: &str,
+        reason: &str,
+        delta: Delta<'_>,
     ) -> Result<String> {
         if !ident(id) || !["intelligence", "knowledge", "asset", "model"].contains(&profile) {
             return Err("E_SCHEMA: profile or identity".into());
@@ -47,16 +67,8 @@ impl Package {
         for (_, sql) in TABLES {
             tx.execute(sql, [])?;
         }
-        let mut m = json!({"version":2,"id":id,"profile":profile,"objects":{},"resources":{},"dependencies":deps,"embedded":{},
-                         "entrypoints":entries,"metadata":{},"parent":null,"reason":"edit"});
-        for o in objects {
-            check_obj(o)?;
-            let name = o["id"].as_str().ok_or("E_SCHEMA")?;
-            if !m["objects"][name].is_null() {
-                return Err("E_COLLISION: duplicate object".into());
-            }
-            Self::put_object(&tx, &mut m, o)?;
-        }
+        let mut m = json!({"version":2,"id":id,"profile":profile,"objects":{},"resources":{},"dependencies":{},"embedded":{},"entrypoints":[],"metadata":{},"parent":null,"reason":reason});
+        Self::apply_delta(&tx, &mut m, delta)?;
         let rev = Self::record(&tx, "main", &m)?;
         tx.commit()?;
         drop(db);
@@ -68,7 +80,7 @@ impl Package {
         Ok(rev)
     }
     fn put_object(tx: &rusqlite::Transaction, m: &mut Value, o: &Value) -> Result<()> {
-        check_obj(o)?;
+        crate::schema::object(o)?;
         let data = canonical(o)?.into_bytes();
         if data.len() > META {
             return Err("E_LIMIT: object size".into());
@@ -80,6 +92,117 @@ impl Package {
         )?;
         m["objects"][o["id"].as_str().ok_or("E_SCHEMA")?] = json!(key);
         Ok(())
+    }
+    fn block_into(tx: &rusqlite::Transaction, data: &[u8]) -> Result<String> {
+        use std::io::Write;
+        let key = hash(data);
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
+        encoder.write_all(data)?;
+        let compressed = encoder.finish()?;
+        let (codec, encoded) = if compressed.len() < data.len() {
+            ("zlib", compressed.as_slice())
+        } else {
+            ("raw", data)
+        };
+        tx.execute(
+            "INSERT OR IGNORE INTO blocks VALUES(?,?,?,?)",
+            params![key, codec, data.len(), encoded],
+        )?;
+        Ok(key)
+    }
+    fn apply_delta(tx: &rusqlite::Transaction, m: &mut Value, delta: Delta<'_>) -> Result<()> {
+        use std::collections::BTreeSet;
+        use std::io::Read;
+        let mut seen = BTreeSet::new();
+        for o in delta.objects {
+            if !seen.insert(o["id"].as_str().ok_or("E_SCHEMA")?) {
+                return Err("E_COLLISION: duplicate object".into());
+            }
+            Self::put_object(tx, m, o)?;
+        }
+        let mut names = BTreeSet::new();
+        for (name, stream) in delta.resources {
+            if !ident(name) || !names.insert(name) {
+                return Err("E_COLLISION: resource name".into());
+            }
+            let mut chunks = vec![];
+            let mut size = 0u64;
+            let mut raw = Vec::with_capacity(crate::CHUNK);
+            loop {
+                raw.clear();
+                stream.take(crate::CHUNK as u64).read_to_end(&mut raw)?;
+                if raw.is_empty() {
+                    break;
+                }
+                size = size
+                    .checked_add(raw.len() as u64)
+                    .filter(|n| *n <= 9_007_199_254_740_991)
+                    .ok_or("E_LIMIT")?;
+                chunks.push(Self::block_into(tx, &raw)?);
+            }
+            m["resources"][name] = json!({"chunks":chunks,"size":size});
+        }
+        for (source, pin) in delta.embedded {
+            if source.1.is_some() {
+                return Err("E_COMPATIBILITY: migrate historical snapshot before embedding".into());
+            }
+            let child = source.manifest(pin)?;
+            let id = child["id"].as_str().ok_or("E_TYPE")?;
+            if m["id"] == id {
+                return Err("E_DEP: self-embedding".into());
+            }
+            let mut pending = vec![pin.to_owned()];
+            let mut visited = BTreeSet::new();
+            while let Some(rev) = pending.pop() {
+                if !visited.insert(rev.clone()) {
+                    continue;
+                }
+                let manifest = source.manifest(&rev)?;
+                for id in manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys() {
+                    let obj = source.object(&rev, id)?;
+                    let raw = canonical(&obj)?.into_bytes();
+                    Self::block_into(tx, &raw)?;
+                }
+                for desc in manifest["resources"]
+                    .as_object()
+                    .ok_or("E_SCHEMA")?
+                    .values()
+                {
+                    for k in desc["chunks"].as_array().ok_or("E_INDEX")? {
+                        let raw = source.block(k.as_str().ok_or("E_INDEX")?, crate::CHUNK)?;
+                        Self::block_into(tx, &raw)?;
+                    }
+                }
+                if let Some(parent) = manifest["parent"].as_str() {
+                    if source.manifest(parent)?["id"] != manifest["id"] {
+                        return Err("E_INTEGRITY: parent identity".into());
+                    }
+                    pending.push(parent.into())
+                }
+                for (id, k) in manifest["embedded"].as_object().ok_or("E_SCHEMA")? {
+                    let key = k.as_str().ok_or("E_INDEX")?;
+                    if source.manifest(key)?["id"] != *id {
+                        return Err("E_INTEGRITY: nested identity".into());
+                    }
+                    pending.push(key.into())
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO snapshots VALUES(?,?)",
+                    params![rev, canonical(&manifest)?.into_bytes()],
+                )?;
+            }
+            m["embedded"][id] = json!(pin);
+        }
+        for (key, value) in [
+            ("dependencies", delta.dependencies),
+            ("metadata", delta.metadata),
+            ("entrypoints", delta.entrypoints),
+        ] {
+            if let Some(v) = value {
+                m[key] = v;
+            }
+        }
+        crate::schema::manifest(m)
     }
     fn record(tx: &rusqlite::Transaction, branch: &str, m: &Value) -> Result<String> {
         let raw = canonical(m)?.into_bytes();
@@ -98,6 +221,9 @@ impl Package {
         Ok(key)
     }
     fn writer(&self) -> Result<Connection> {
+        if self.1.is_some() {
+            return Err("E_COMPATIBILITY: migrate legacy package before editing".into());
+        }
         let path = self.0.path().ok_or("E_IO")?;
         let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         c.execute_batch("PRAGMA trusted_schema=OFF;")?;
@@ -136,13 +262,28 @@ impl Package {
         objects: &[Value],
         reason: &str,
     ) -> Result<String> {
+        self.commit(
+            branch,
+            expected,
+            reason,
+            Delta {
+                objects,
+                ..Default::default()
+            },
+        )
+    }
+    pub fn commit(
+        &self,
+        branch: &str,
+        expected: &str,
+        reason: &str,
+        delta: Delta<'_>,
+    ) -> Result<String> {
         let mut db = self.writer()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         Self::guard(&tx, branch, Some(expected))?;
         let mut m = self.manifest(expected)?;
-        for o in objects {
-            Self::put_object(&tx, &mut m, o)?;
-        }
+        Self::apply_delta(&tx, &mut m, delta)?;
         m["parent"] = json!(expected);
         m["reason"] = json!(reason);
         let rev = Self::record(&tx, branch, &m)?;

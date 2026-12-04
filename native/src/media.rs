@@ -72,7 +72,7 @@ pub fn pcm(p: &Package, rev: &str, id: &str, start: u32, frames: u32) -> Result<
         .take((frames as usize) * spec.channels as usize)
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(
-        json!({"sampleRate":spec.sample_rate,"channels":spec.channels,"frames":samples.len()/spec.channels as usize,"start":start,"samples":samples}),
+        json!({"lengthFrames":wav.duration(),"sampleRate":spec.sample_rate,"channels":spec.channels,"frames":samples.len()/spec.channels as usize,"start":start,"samples":samples}),
     )
 }
 pub fn video(

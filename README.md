@@ -6,13 +6,14 @@ Asterion packages combine addressable knowledge, executable operators, assets an
 
 ## Open a package
 
-The desktop and Android builds of the native workflow publish runtime artifacts. The standalone reader takes a file directly. Rust and Cargo are needed when building the reader from source.
+The desktop and Android builds of the native workflow publish runtime artifacts. The standalone reader takes a file directly. Building the desktop reader from source uses Rust, Cargo, a C compiler and CMake. For CMake 4 set CMAKE_POLICY_VERSION_MINIMUM=3.5 when compiling bundled SDL.
 
 ```sh
 cargo build --release --locked --manifest-path native/Cargo.toml --features desktop
 native/target/release/asterion-studio samples/packages/FieldNotes.asterion
 native/target/release/asterion-studio samples/packages/Array.astk
 native/target/release/asterion-studio samples/native/Phase.astk
+native/target/release/asterion-studio samples/native/Transect.asterion
 native/target/release/asterion-store compile samples/source/archive.ast NewArchive.astk
 ```
 

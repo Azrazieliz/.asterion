@@ -38,6 +38,9 @@ jobs:
       - run: python tests/cross_language.py
         env:
           PYTHONPATH: .
+      - run: python native/qa/differential.py
+        env:
+          PYTHONPATH: .
       - run: python tests/large_file.py
         if: runner.os == 'Linux'
         env:

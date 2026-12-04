@@ -69,13 +69,14 @@ pub fn request(id: u64, q: &Value) -> Result<Value> {
     let q = if q["method"] == "pointer" {
         let x = q["x"].as_f64().ok_or("E_TYPE")? as f32;
         let y = q["y"].as_f64().ok_or("E_TYPE")? as f32;
-        let Some(hit) = state.hits.iter().rev().find(|h| {
-            let [a, b, w, v] = h.rect;
-            x >= a && x < a + w && y >= b && y < b + v
-        }) else {
+        let start = [
+            q["fromX"].as_f64().unwrap_or(x as f64) as f32,
+            q["fromY"].as_f64().unwrap_or(y as f64) as f32,
+        ];
+        let Some(action) = crate::scene::gesture(&state.hits, start, [x, y]) else {
             return Ok(Value::Null);
         };
-        hit.action.clone()
+        action
     } else {
         q.clone()
     };

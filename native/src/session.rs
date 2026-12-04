@@ -125,6 +125,9 @@ impl Session {
     pub fn request(&mut self, q: &Value, cancel: &AtomicBool) -> Result<Value> {
         let method = string(q, "method")?;
         match method {
+            "verify" | "compare" | "heads" | "requirements" | "query" | "relations" => {
+                self.inspect_request(q, cancel)
+            }
             "inspect" => Ok(
                 json!({"manifest":self.manifest,"revision":self.revision,"selected":self.selected}),
             ),
@@ -134,7 +137,7 @@ impl Session {
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
         "grants":{"compute.wasm":self.wasm,"edit":self.writable},"dependencies":self.dependencies_status(),
-        "embedded":self.manifest["embedded"],"videoBackend":"host","entrypoints":self.manifest["entrypoints"]}),
+        "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["page","table","layers","curve","mesh","rig","lattice","clip","media","board"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
             "embedded" => {
@@ -184,6 +187,10 @@ impl Session {
                 string(q, "id")?,
                 &q["conditioning"],
                 q["adapter"].as_str(),
+            ),
+            "audio" => self.audio(
+                u32::try_from(q["start"].as_u64().ok_or("E_TYPE")?)?,
+                u32::try_from(q["frames"].as_u64().ok_or("E_TYPE")?)?,
             ),
             "pcm" => crate::media::pcm(
                 &self.package,
@@ -239,6 +246,19 @@ impl Session {
                     .package
                     .object(&self.revision, string(&policy, "target")?)?;
                 crate::evolution::experiment(&env, &policy, &current["value"], cancel)
+            }
+            "vertex" => {
+                self.require_root_write()?;
+                let id = string(q, "id")?;
+                let mut o = self.package.object(&self.revision, id)?;
+                if o["type"] != "geometry:polyline" || o["authority"] != "editable" {
+                    return Err("E_AUTHORITY: inverse mapping".into());
+                }
+                let point: [i32; 2] = serde_json::from_value(q["point"].clone())?;
+                let group = o["value"]["points"].as_array_mut().ok_or("E_TYPE")?;
+                let index = usize::try_from(q["index"].as_u64().ok_or("E_TYPE")?)?;
+                *group.get_mut(index).ok_or("E_RANGE")? = json!(point);
+                self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
             }
             "edit" => self.edit(q),
             "branch" => {
@@ -304,6 +324,47 @@ impl Session {
             }
         }
         result
+    }
+    pub fn audio(&self, start: u32, frames: u32) -> Result<Value> {
+        let o = self.package.object(&self.revision, &self.selected)?;
+        let v = &o["value"];
+        if o["type"] != "core:representation" {
+            return Ok(Value::Null);
+        }
+        let env = self.env()?;
+        match v["kind"].as_str() {
+            Some("clip") => {
+                let src = string(v, "source")?;
+                let obj = env.resolve(env.root_id(), src)?;
+                let d = &obj["value"]["audio"];
+                if d.is_null() {
+                    return Ok(Value::Null);
+                }
+                if obj["type"] != "media:clip" || d["codec"] != "pcm16-wav" {
+                    return Err("E_CAPABILITY: audio track".into());
+                }
+                let (p, rev, _) = env.snapshot(src.split_once('/').ok_or("E_SCOPE")?.0)?;
+                crate::media::pcm(p, rev, string(d, "resource")?, start, frames)
+            }
+            Some("media") => {
+                let Some(item) = v["items"]
+                    .as_array()
+                    .and_then(|a| a.iter().find(|i| i["mime"] == "audio/wav"))
+                else {
+                    return Ok(Value::Null);
+                };
+                let (p, rev, m) = env.snapshot(string(item, "package")?)?;
+                let pin = if let Some(name) = item["embedded"].as_str() {
+                    m["embedded"][name]
+                        .as_str()
+                        .ok_or("E_DEP: embedded media")?
+                } else {
+                    rev
+                };
+                crate::media::pcm(p, pin, string(item, "resource")?, start, frames)
+            }
+            _ => Ok(Value::Null),
+        }
     }
     pub fn resource(&self, id: &str, start: u64, end: u64) -> Result<Vec<u8>> {
         if end.checked_sub(start).ok_or("E_RANGE")? > 4 << 20 {

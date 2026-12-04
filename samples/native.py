@@ -29,4 +29,32 @@ def build(dest):
             comp=p.object("grow");comp["value"]["compatibleBackends"]=["wasmi/0.46.0"]
             p.commit(expected=p.head(),objects=[comp],reason="qualified-portable-backend")
 
-if __name__=="__main__":build(Path(__file__).parent/"native")
+def section_board(dest):
+    import zlib, math
+    def chunk(tag, data):
+        return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data)&0xffffffff)
+    width,height=160,64
+    pixels=bytearray()
+    profile=[round(24+11*math.sin(x/22)+7*math.sin(x/10)) for x in range(width)]
+    for y in range(height):
+        pixels.append(0)
+        for x in range(width):
+            depth=y-profile[x]
+            pixels.extend((24,49,60) if depth<0 else (83+min(depth,35)*2,145+min(depth,30),128-min(depth,40)))
+    png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",width,height,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(pixels))+chunk(b"IEND",b"")
+    bed=obj("bed","survey:profile",dict(samples=profile,unit="metres",description="Depth along the authored survey transect."))
+    image=obj("section","survey:section",dict(resource="crossSection",mime="image/png"))
+    bed["refs"]=[dict(relation="portrayedBy",target="Transect/section",type=image["type"])]
+    board=view("transect","board","Survey transect",panels=[
+       dict(bounds=[0,0,640,490],source="Transect/bed",projection="series",path=["samples"]),
+       dict(bounds=[0,510,640,490],source="Transect/section",projection="raster"),
+       dict(bounds=[660,0,340,490],source="Transect/bed",projection="relations"),
+       dict(bounds=[660,510,340,490],source="Transect/bed",projection="text",path=["description"])])
+    with Package(dest/"Transect.asterion",create=True) as outer:
+        outer.commit(expected=None,package_id="Transect",profile="intelligence",objects=[bed,image,board],
+            resources={"crossSection":png},metadata={"studio":{"home":"Transect/transect"}})
+
+if __name__=="__main__":
+    dest=Path(__file__).parent/"native"
+    build(dest)
+    section_board(dest)

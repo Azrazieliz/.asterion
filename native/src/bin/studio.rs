@@ -40,6 +40,9 @@ fn main() -> Result<()> {
     let mut buffer = vec![0; width * height];
     let mut dirty = true;
     let mut down = false;
+    let mut press = None;
+    let mut transport = None;
+    let mut audio_checked = false;
     let mut last = Instant::now();
     while win.is_open() && !win.is_key_down(Key::Escape) {
         let size = win.get_size();
@@ -63,14 +66,18 @@ fn main() -> Result<()> {
                         + session.manifest["embedded"]
                             .as_object()
                             .map_or(0, |m| m.len()),
-                )
-                .saturating_sub(0);
+                );
             dirty = true
         }
         let mouse = win.get_mouse_down(MouseButton::Left);
         if mouse && !down {
-            if let Some((x, y)) = win.get_mouse_pos(MouseMode::Discard) {
-                event = frame.hit(x, y);
+            press = win.get_mouse_pos(MouseMode::Discard);
+        }
+        if !mouse && down {
+            if let (Some((ax, ay)), Some((bx, by))) =
+                (press.take(), win.get_mouse_pos(MouseMode::Discard))
+            {
+                event = scene::gesture(&frame.hits, [ax, ay], [bx, by]);
             }
         }
         down = mouse;
@@ -95,7 +102,24 @@ fn main() -> Result<()> {
                 Err(e) => eprintln!("{e}"),
             }
         }
-        if session.playing && last.elapsed() >= Duration::from_millis(70) {
+        if !session.playing {
+            transport = None;
+            audio_checked = false;
+        }
+        if session.playing && !audio_checked {
+            audio_checked = true;
+            match asterion_store::playback::Playback::start(&session) {
+                Ok(device) => transport = device,
+                Err(e) => eprintln!("Audio device: {e}"),
+            }
+        }
+        if let Some(device) = &mut transport {
+            let tick = device.pump(&session)?;
+            if tick != session.tick {
+                session.tick = tick;
+                dirty = true
+            }
+        } else if session.playing && last.elapsed() >= Duration::from_millis(50) {
             session.tick = session.tick.wrapping_add(1);
             last = Instant::now();
             dirty = true

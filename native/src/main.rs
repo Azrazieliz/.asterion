@@ -4,6 +4,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if a.len() < 2 {
         return Err("usage: inspect FILE | object FILE ID | range FILE ID START END".into());
     }
+    if a[0] == "migrate" && a.len() >= 3 {
+        let files = a[2..]
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect::<Vec<_>>();
+        println!(
+            "{}",
+            asterion_store::migrate::graph(&files, std::path::Path::new(&a[1]))?
+        );
+        return Ok(());
+    }
     if a[0] == "compile" && a.len() >= 3 {
         let deps = a[3..]
             .iter()

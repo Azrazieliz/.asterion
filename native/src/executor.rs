@@ -134,20 +134,97 @@ impl<'a> Environment<'a> {
         let (p, r, _) = self.snapshot(owner)?;
         p.object(r, id)
     }
-    pub fn resolve(&self, caller: &str, target: &str) -> Result<Value> {
+    fn raw(&self, caller: &str, target: &str) -> Result<Value> {
         let (owner, id) = target
             .split_once('/')
             .ok_or("E_DEFINITION: invalid address")?;
         let p = self.active.get(owner).ok_or("E_DEP: missing package")?;
         if caller != owner
-            && self.active[caller].manifest["dependencies"][owner].as_str() != Some(p.rev.as_str())
+            && self.snapshot(caller)?.2["dependencies"][owner].as_str() != Some(p.rev.as_str())
         {
             return Err("E_SCOPE: undeclared or incompatible import".into());
         }
-        let o = p.pkg.object(&p.rev, id)?;
-        if o.get("schema").is_some() {
-            return Err("E_CAPABILITY: native schema checker unavailable".into());
+        p.pkg.object(&p.rev, id)
+    }
+    fn check_type(&self, owner: &str, o: &Value, expected: Option<&str>) -> Result<bool> {
+        let Some(schema) = o.get("schema") else {
+            return Ok(expected.is_none_or(|t| o["type"] == t));
+        };
+        let schema = text(schema)?;
+        let mut stack = vec![(owner.to_string(), schema.to_string(), false)];
+        let mut active = BTreeSet::new();
+        let mut visited = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        let mut fields = BTreeMap::new();
+        let mut edges = 0;
+        while let Some((caller, address, exit)) = stack.pop() {
+            if exit {
+                active.remove(&address);
+                visited.insert(address);
+                continue;
+            }
+            // Check visibility even when encountering an already visited declaration.
+            let decl = self.raw(&caller, &address)?;
+            if visited.contains(&address) {
+                continue;
+            }
+            if !active.insert(address.clone()) {
+                return Err("E_CONTRADICTION: cyclic type inheritance".into());
+            }
+            if visited.len() + active.len() > 128 {
+                return Err("E_LIMIT: type traversal".into());
+            }
+            if decl["type"] != "schema:type" {
+                return Err("E_TYPE: declaration".into());
+            }
+            let v = &decl["value"];
+            let name = text(&v["name"])?;
+            if address == schema && o["type"] != name {
+                return Err("E_TYPE: declared type mismatch".into());
+            }
+            names.insert(name.to_string());
+            if let Some(fs) = v.get("fields") {
+                for (k, spec) in record(fs)? {
+                    if fields
+                        .insert(k.clone(), spec.clone())
+                        .is_some_and(|prior| prior != *spec)
+                    {
+                        return Err("E_CONTRADICTION: incompatible inherited field".into());
+                    }
+                }
+            }
+            let here = address.split_once('/').ok_or("E_SCOPE")?.0.to_string();
+            stack.push((caller, address, true));
+            if let Some(parents) = v.get("parents") {
+                for parent in array(parents)? {
+                    edges += 1;
+                    if edges > 512 {
+                        return Err("E_LIMIT: type edges".into());
+                    }
+                    stack.push((here.clone(), text(parent)?.into(), false));
+                }
+            }
         }
+        for (k, spec) in fields {
+            let Some(value) = record(&o["value"])?.get(&k) else {
+                if spec.get("required") == Some(&Value::Bool(false)) {
+                    continue;
+                }
+                return Err(format!("E_DEFINITION: missing field {k}").into());
+            };
+            if !matches(value, text(&spec["type"])?)
+                || spec
+                    .get("unit")
+                    .is_some_and(|u| o["units"].get(&k) != Some(u))
+            {
+                return Err(format!("E_TYPE: property {k}").into());
+            }
+        }
+        Ok(expected.is_none_or(|t| names.contains(t)))
+    }
+    pub fn resolve(&self, caller: &str, target: &str) -> Result<Value> {
+        let o = self.raw(caller, target)?;
+        self.check_type(target.split_once('/').ok_or("E_SCOPE")?.0, &o, None)?;
         Ok(o)
     }
     pub fn run(&self, entry: &str, inputs: &Value, seed: u32) -> Result<Value> {
@@ -222,7 +299,11 @@ impl Evaluation<'_, '_> {
         }
         for r in array(&o["refs"])? {
             let t = self.env.resolve(owner, text(&r["target"])?)?;
-            if t["type"] != r["type"] {
+            if !self.env.check_type(
+                text(&r["target"])?.split_once('/').ok_or("E_SCOPE")?.0,
+                &t,
+                Some(text(&r["type"])?),
+            )? {
                 return Err("E_TYPE: relationship mismatch".into());
             }
         }

@@ -16,13 +16,14 @@ fontdue = "0.9"
 vp8-decoder = "=0.1.3"
 hound = "3.5"
 jni = { version = "0.21", default-features = false }
+sdl2 = { version = "0.38", features = ["bundled", "static-link"], optional = true }
 minifb = { version = "0.28", default-features = false, features = ["x11"], optional = true }
 
 [lib]
 crate-type = ["rlib", "cdylib"]
 
 [features]
-desktop = ["dep:minifb"]
+desktop = ["dep:minifb","dep:sdl2"]
 
 [[bin]]
 name = "asterion-studio"

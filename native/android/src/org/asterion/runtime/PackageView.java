@@ -17,13 +17,15 @@ public final class PackageView extends View implements AutoCloseable {
     private final NativePackage file;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final AudioTransport audio;
     private Bitmap bitmap;
     private boolean closed, pending;
-    private int tick;
+    private int tick, fromX, fromY;
     private final Runnable advance = () -> render("{\"method\":\"tick\",\"tick\":" + (++tick) + "}");
     public PackageView(Context context, NativePackage file) {
         super(context);
         this.file = file;
+        this.audio = new AudioTransport(file);
         setFocusable(true);
         setContentDescription("Asterion representation");
     }
@@ -38,8 +40,13 @@ public final class PackageView extends View implements AutoCloseable {
         worker.execute(() -> {
             try {
                 if (event != null) file.request(event);
-                int[] pixels = file.frame(w,h);
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
+                int clock = audio.advance(state.optInt("tick"), state.optBoolean("playing"));
+                if (clock != state.optInt("tick")) {
+                    file.request("{\"method\":\"tick\",\"tick\":"+clock+"}");
+                    state.put("tick",clock);
+                }
+                int[] pixels = file.frame(w,h);
                 Bitmap next = Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
                 post(() -> {
                     if (closed) return;
@@ -47,7 +54,7 @@ public final class PackageView extends View implements AutoCloseable {
                     tick=state.optInt("tick");
                     setContentDescription(state.optString("selected"));
                     removeCallbacks(advance);
-                    if (state.optBoolean("playing")) postDelayed(advance,70);
+                    if (state.optBoolean("playing")) postDelayed(advance,50);
                 });
             } catch (Exception problem) {
                 post(() -> { if (!closed) { pending=false; setContentDescription(problem.toString()); invalidate(); }});
@@ -59,15 +66,18 @@ public final class PackageView extends View implements AutoCloseable {
         if (bitmap != null) canvas.drawBitmap(bitmap,null,new Rect(0,0,getWidth(),getHeight()),paint);
     }
     @Override public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked()==MotionEvent.ACTION_DOWN && bitmap!=null) {
+            fromX=(int)(event.getX()*bitmap.getWidth()/getWidth());fromY=(int)(event.getY()*bitmap.getHeight()/getHeight());
+        }
         if (event.getActionMasked()==MotionEvent.ACTION_UP && bitmap!=null) {
             performClick();
             int x=(int)(event.getX()*bitmap.getWidth()/getWidth()), y=(int)(event.getY()*bitmap.getHeight()/getHeight());
-            render("{\"method\":\"pointer\",\"x\":"+x+",\"y\":"+y+"}");
+            render("{\"method\":\"pointer\",\"x\":"+x+",\"y\":"+y+",\"fromX\":"+fromX+",\"fromY\":"+fromY+"}");
         }
         return true;
     }
     @Override public boolean performClick() { super.performClick(); return true; }
     @Override public void close() {
-        closed=true; removeCallbacks(advance); file.cancel(); worker.shutdownNow();
+        closed=true; removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
     }
 }

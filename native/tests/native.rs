@@ -223,3 +223,169 @@ fn shared_handle_closes_and_preserves_input_grants() {
     host::close(id);
     assert!(host::request(id, &json!({"method":"inspect"})).is_err());
 }
+#[test]
+fn legacy_pins_open_and_execute_directly() {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/kinetic");
+    let p = Package::open(base.join("Aperture.asterion")).unwrap();
+    let deps = [
+        Package::open(base.join("Motion.astk")).unwrap(),
+        Package::open(base.join("Mechanism.astk")).unwrap(),
+        Package::open(base.join("Palette.asta")).unwrap(),
+    ];
+    let env = Environment::new(&p, &deps).unwrap();
+    for tick in 0..21 {
+        let r = env.run("Aperture/frame", &json!({"tick":tick}), 0).unwrap();
+        assert!(r["result"].is_object());
+    }
+    assert_eq!(p.manifest(&p.head("main").unwrap()).unwrap()["version"], 1);
+}
+#[test]
+fn native_inverse_persists_only_the_selected_editable_vertex() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("section.astk");
+    std::fs::copy(sample("Section.astk"), &path).unwrap();
+    let mut s = Session::open(&path, &[], true, false).unwrap();
+    let original = s.revision.clone();
+    let f = scene::render(&s, 800, 540, &AtomicBool::new(false)).unwrap();
+    let hit = f
+        .hits
+        .iter()
+        .find(|h| h.action["inverse"]["index"] == 2)
+        .unwrap();
+    let start = [hit.rect[0] + 8., hit.rect[1] + 8.];
+    let end = [start[0] + 45., start[1] - 27.];
+    let event = scene::gesture(&f.hits, start, end).unwrap();
+    assert_eq!(event["method"], "vertex");
+    ask(&mut s, event.clone());
+    assert!(s.request(&event, &AtomicBool::new(false)).is_err());
+    let old = s.package.object(&original, "ridge").unwrap();
+    let new = s.package.object(&s.revision, "ridge").unwrap();
+    for i in [0, 1, 3, 4] {
+        assert_eq!(old["value"]["points"][i], new["value"]["points"][i])
+    }
+    assert_ne!(old["value"]["points"][2], new["value"]["points"][2]);
+}
+#[test]
+fn native_streamed_checkpoint_preserves_shared_chunks_and_survives_a_failed_write() {
+    use asterion_store::persistence::Delta;
+    use std::io::{Cursor, Read};
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("snap.astmodel");
+    let bytes = vec![0x7e; 2 * 1024 * 1024 + 7];
+    let mut stream = Cursor::new(&bytes);
+    let root = Package::create(
+        &path,
+        "Snapshot",
+        "model",
+        "initial",
+        Delta {
+            resources: vec![("weights", &mut stream)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let p = Package::open(&path).unwrap();
+    let m = p.manifest(&root).unwrap();
+    assert_eq!(
+        m["resources"]["weights"]["chunks"][0],
+        m["resources"]["weights"]["chunks"][1]
+    );
+    struct Fail;
+    impl Read for Fail {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("interrupted upstream"))
+        }
+    }
+    assert!(p
+        .commit(
+            "main",
+            &root,
+            "partial",
+            Delta {
+                resources: vec![("state", &mut Fail)],
+                ..Default::default()
+            }
+        )
+        .is_err());
+    assert_eq!(p.head("main").unwrap(), root);
+    let mut payload = Cursor::new(&bytes);
+    let next = p
+        .commit(
+            "main",
+            &root,
+            "checkpoint",
+            Delta {
+                resources: vec![("checkpoint", &mut payload)],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let n = p.manifest(&next).unwrap();
+    assert_eq!(n["resources"]["weights"], n["resources"]["checkpoint"]);
+    let mut got = vec![];
+    p.range(&next, "weights", 1048574, 1048579, &mut got)
+        .unwrap();
+    assert_eq!(got, vec![0x7e; 5]);
+}
+#[test]
+fn authored_board_binds_raster_series_and_semantic_edges() {
+    let mut s = Session::open(&fixture("native/Transect.asterion"), &[], false, false).unwrap();
+    let f = scene::render(&s, 920, 560, &AtomicBool::new(false)).unwrap();
+    assert_eq!(f.diagnostic, None);
+    let h = f
+        .hits
+        .iter()
+        .rev()
+        .find(|h| h.action["id"] == "section")
+        .unwrap();
+    ask(&mut s, f.hit(h.rect[0] + 4., h.rect[1] + 4.).unwrap());
+    assert_eq!(s.selected, "section");
+}
+#[cfg(feature = "desktop")]
+#[test]
+fn selected_clip_supplies_the_audio_device_clock() {
+    // The CI/test host can choose SDL's software dummy device. No physical speaker is required.
+    std::env::set_var("SDL_AUDIODRIVER", "dummy");
+    let mut s = Session::open(&fixture("native/Phase.astk"), &[], false, false).unwrap();
+    ask(&mut s, json!({"method":"toggle"}));
+    let mut clock = asterion_store::playback::Playback::start(&s)
+        .unwrap()
+        .unwrap();
+    let mut ticks = std::collections::BTreeSet::new();
+    for _ in 0..15 {
+        ticks.insert(clock.pump(&s).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(ticks.len() >= 2, "PCM queue did not advance");
+}
+#[test]
+fn inspect_reports_requirements_queries_revisions_and_verified_resources() {
+    let mut p = session("Cranial.asterion");
+    let req = ask(&mut p, json!({"method":"requirements","id":"grow"}));
+    assert!(req["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g["code"] == "E_PERMISSION"));
+    let m = ask(
+        &mut p,
+        json!({"method":"query","type":"core:representation"}),
+    );
+    assert_eq!(m["items"][0]["address"], "Cranial/study");
+    let q = ask(
+        &mut p,
+        json!({"method":"relations","target":"Ione/identity"}),
+    );
+    assert_eq!(q["items"][0]["address"], "Cranial/construct");
+    let mut file = session("FieldNotes.asterion");
+    let report = ask(&mut file, json!({"method":"verify"}));
+    assert!(report["snapshots"].as_u64().unwrap() >= 4);
+    let mut model = session("Projection.astmodel");
+    let parent = model.manifest["parent"].clone();
+    assert!(
+        ask(&mut model, json!({"method":"compare","revision":parent}))["objects"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("adapter"))
+    );
+}

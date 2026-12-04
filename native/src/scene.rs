@@ -14,6 +14,8 @@ const AQUA: Rgb = [111, 221, 197];
 const TILE: Rgb = [32, 52, 59];
 const BG: Rgb = [17, 31, 37];
 const FONT: &[u8] = include_bytes!("../assets/Interface.ttf");
+#[path = "scene_panels.rs"]
+mod panels;
 fn paint(c: Rgb) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color_rgba8(c[0], c[1], c[2], 255);
@@ -27,6 +29,25 @@ pub struct Frame {
 pub struct Hit {
     pub rect: [f32; 4],
     pub action: Value,
+}
+pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
+    let hit = hits.iter().rev().find(|h| {
+        let [x, y, w, v] = h.rect;
+        start[0] >= x && start[0] < x + w && start[1] >= y && start[1] < y + v
+    })?;
+    if (start[0] - end[0]).abs() + (start[1] - end[1]).abs() >= 5. {
+        let inv = hit.action.get("inverse")?;
+        let [x, y, w, h]: [f32; 4] = serde_json::from_value(inv["viewport"].clone()).ok()?;
+        let [ew, eh]: [i32; 2] = serde_json::from_value(inv["extent"].clone()).ok()?;
+        let point = [
+            ((end[0] - x) / w * ew as f32).round() as i32,
+            ((end[1] - y) / h * eh as f32).round() as i32,
+        ];
+        return Some(
+            json!({"method":"vertex","id":hit.action["id"],"expected":inv["expected"],"index":inv["index"],"point":point}),
+        );
+    }
+    Some(hit.action.clone())
 }
 impl Frame {
     pub fn hit(&self, x: f32, y: f32) -> Option<Value> {
@@ -337,6 +358,9 @@ fn project(s: &Session, f: &mut Frame, o: &Value, r: [f32; 4], cancel: &AtomicBo
         }
         return Ok(());
     }
+    if kind == "board" {
+        return panels::board(s, f, v, r, cancel);
+    }
     if kind == "page" {
         for b in v["blocks"]
             .as_array()
@@ -399,13 +423,15 @@ fn project(s: &Session, f: &mut Frame, o: &Value, r: [f32; 4], cancel: &AtomicBo
                 },
                 false,
             );
-            for p in points.iter().take(2048) {
+            for (index, p) in points.iter().take(2048).enumerate() {
                 f.rect([p[0] - 3., p[1] - 3., 6., 6.], INK);
                 if let Some((owner, id)) = address.split_once('/') {
                     if s.manifest["id"] == owner {
                         f.hits.push(Hit {
                             rect: [p[0] - 8., p[1] - 8., 16., 16.],
-                            action: json!({"method":"select","id":id}),
+                            action: if shape["authority"]=="editable"&&s.writable{
+                              json!({"method":"select","id":id,"inverse":{"index":index,"extent":ext,"viewport":[x,y,w,h],"expected":s.revision}})
+                            }else{json!({"method":"select","id":id})},
                         })
                     }
                 }
@@ -460,6 +486,16 @@ fn project(s: &Session, f: &mut Frame, o: &Value, r: [f32; 4], cancel: &AtomicBo
         return Ok(());
     }
     if kind == "media" {
+        if v["items"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|i| i["mime"] == "audio/wav"))
+        {
+            f.button(
+                [x, f.pixels.height() as f32 - 55., 98., 31.],
+                if s.playing { "Pause" } else { "Play audio" },
+                json!({"method":"toggle"}),
+            );
+        }
         for item in v["items"].as_array().ok_or("E_TYPE")?.iter().take(32) {
             f.text(
                 x,

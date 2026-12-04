@@ -11,7 +11,13 @@ public final class NativePackage implements Closeable {
     private final AtomicLong handle;
     public NativePackage(File file) throws IOException { this(file, "{}"); }
     public NativePackage(File file, String hostOptionsJson) throws IOException {
-        handle = new AtomicLong(open0(file.getCanonicalPath(), hostOptionsJson));
+        this(file.getCanonicalPath(),hostOptionsJson);
+    }
+    private NativePackage(String path,String options) throws IOException {
+        handle=new AtomicLong(open0(path,options));
+    }
+    static NativePackage openDescriptor(int fd) throws IOException {
+        return new NativePackage("/proc/self/fd/"+fd,"{}");
     }
     public String request(String json) throws IOException { return request0(handle.get(), json); }
     public int[] frame(int width, int height) throws IOException { return frame0(handle.get(), width, height); }

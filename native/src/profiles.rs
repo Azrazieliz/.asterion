@@ -309,6 +309,16 @@ pub fn pose(env: &Environment, address: &str, tick: u32) -> Result<Value> {
         }
         positions.push(xyz.map(|x| x.div_euclid(1_000_000) as i64));
     }
+    let faces = m["faces"]
+        .as_array()
+        .filter(|f| f.len() <= 200000)
+        .ok_or("E_LIMIT: skin faces")?;
+    for face in faces {
+        let tri: [usize; 3] = serde_json::from_value(face.clone())?;
+        if tri.iter().any(|i| *i >= positions.len()) {
+            return Err("E_TYPE: face index".into());
+        }
+    }
     Ok(
         json!({"vertices":positions,"faces":m["faces"],"materials":m["materials"],"joints":world,"tick":tick,"source":address}),
     )
