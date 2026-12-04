@@ -6,7 +6,7 @@ fn multi_domain_constraints_optimize_and_preserve_explicit_gaps(){
     let dir=tempfile::tempdir().unwrap();let path=dir.path().join("Design.asterion");
     let h=host::open(path.to_str().unwrap(),&json!({"create":{"id":"Design"},"edit":true})).unwrap();
     let base=ask(h,json!({"method":"inspect"}));
-    let state=ask(h,json!({"method":"compileAdd","expected":base["revision"],"source":"asterion 2; package Design intelligence; export fn valid(x:int,y:int,budget:int) -> bool = x + y < budget; export fn score(x:int,y:int,budget:int) -> int = x * y; export fn invalid(x:int,y:int,budget:int) -> bool = 1 / (x - x) < budget;"}));
+    let state=ask(h,json!({"method":"compileAdd","expected":base["revision"],"source":"asterion 2; package Design intelligence; export fn valid(x:int,y:int,budget:int) -> bool = x + y < budget; export fn score(x:int,y:int,budget:int) -> int = x * y; export fn invalid(x:int,y:int,budget:int) -> bool = at(vector(x),y) < budget;"}));
     let problem=json!({"version":1,"domains":{"x":{"min":1,"max":4},"y":[1,2,3,4]},
         "constraints":[{"entry":"Design/valid"}],"objectives":[{"entry":"Design/score","direction":"max"}]});
     let q=json!({"method":"constraintSolve","problem":problem,"inputs":{"budget":6}});
