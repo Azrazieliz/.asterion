@@ -150,6 +150,7 @@ impl Session {
                             | "clip"
                             | "media"
                             | "board"
+                            | "workspace"
                     )
                 )
             {

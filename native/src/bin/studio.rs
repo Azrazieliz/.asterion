@@ -95,6 +95,11 @@ fn main() -> Result<()> {
             }
         }
         if let Some((_, dy)) = win.get_scroll_wheel() {
+            if let Some(pan)=frame.hits.iter().find(|h|h.action["method"]=="workspacePan"){
+                let offset=pan.action["offset"].as_i64().unwrap_or(0);
+                let max=pan.action["max"].as_i64().unwrap_or(0);
+                event=Some(json!({"method":"workspaceScroll","expected":session.revision,"offset":(offset+if dy<0.{110}else{-110}).clamp(0,max)}));
+            }else{
             session.scroll = session
                 .scroll
                 .saturating_add_signed(if dy < 0. { 1 } else { -1 })
@@ -107,6 +112,7 @@ fn main() -> Result<()> {
                             .map_or(0, |m| m.len()),
                 );
             dirty = true
+            }
         }
         let mouse = win.get_mouse_down(MouseButton::Left);
         if mouse && !down {

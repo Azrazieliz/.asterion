@@ -89,3 +89,7 @@ Android hosts can also embed the shared `DocumentEditorView` for ordinary pages,
 ## Reading and contextual authoring
 
 The production native host now opens documents in reading mode by default. The native publication profile supports measured-font pagination, illustrated pages, linked knowledge, charts and record tables, bound editable values and activated document-defined tools. Choose Inspect (or start desktop Studio with --inspect) for technical objects and metadata. F2 toggles the desktop reading workspace. The shared Android editor includes an ordinary publication form.
+
+### Tailored computational workspaces
+
+A document can author a native workspace instead of a publication. The shared renderer lays out its declared sections and responsive component tree; operations bind to the same executable knowledge and transactional state exposed by the SDK. No host rebuild or web renderer is needed for a new workspace declaration. See [native workspace profile](spec/NATIVE.md) and the [remaining acceptance ledger](evidence/REMAINING_ACCEPTANCE.md) for demonstrated scope.

@@ -18,6 +18,8 @@ const FONT: &[u8] = include_bytes!("../assets/Interface.ttf");
 mod panels;
 #[path = "scene_publication.rs"]
 pub(crate) mod presentation;
+#[path = "scene_workspace.rs"]
+pub(crate) mod workspace;
 #[path = "typography.rs"]
 mod typography;
 fn interface_font() -> &'static fontdue::Font {
@@ -57,6 +59,13 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
         start[0] >= x && start[0] < x + w && start[1] >= y && start[1] < y + v
     })?;
     if (start[0] - end[0]).abs() + (start[1] - end[1]).abs() >= 5. {
+        if hit.action.get("inverse").is_none(){
+            if let Some(pan)=hits.iter().find(|h|h.action["method"]=="workspacePan"&&start[0]>=h.rect[0]&&start[0]<h.rect[0]+h.rect[2]&&start[1]>=h.rect[1]&&start[1]<h.rect[1]+h.rect[3]){
+                let offset=pan.action["offset"].as_i64()?;
+                let max=pan.action["max"].as_i64()?;
+                return Some(json!({"method":"workspaceScroll","expected":pan.action["expected"],"offset":(offset+(start[1]-end[1]).round() as i64).clamp(0,max)}));
+            }
+        }
         let inv = hit.action.get("inverse")?;
         let [x, y, w, h]: [f32; 4] = serde_json::from_value(inv["viewport"].clone()).ok()?;
         let [ew, eh]: [i32; 2] = serde_json::from_value(inv["extent"].clone()).ok()?;
@@ -268,6 +277,9 @@ pub fn render(s: &Session, w: u32, h: u32, cancel: &AtomicBool) -> Result<Frame>
         return Err("E_LIMIT: viewport".into());
     }
     if s.reading {
+        if let Some(v)=workspace::current(s)? {
+            if !s.contents_open{return workspace::render(s,&v,w,h,cancel);}
+        }
         return presentation::render(s,w,h,cancel);
     }
     let mut f = Frame {

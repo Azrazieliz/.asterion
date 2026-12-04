@@ -49,6 +49,23 @@ fn conditions(v:&mut Value,key:&str,old:&str,new:&str)->Result<()>{
         for c in a.as_array_mut().ok_or("E_TYPE: template conditions")?{field(c,"entry",old,new)?;}
     }Ok(())
 }
+fn rebind_workspace(n:&mut Value,old:&str,new:&str)->Result<()>{
+    let ty=string(n,"type")?.to_owned();
+    match ty.as_str(){
+        "row"|"column"=>{for c in n["children"].as_array_mut().ok_or("E_TYPE: workspace children")?{rebind_workspace(c,old,new)?;}}
+        "binding"|"viewport"|"relations"|"tool"=>{
+            field(n,"source",old,new)?;
+            if let Some(b)=n.get_mut("bindings"){
+                for input in b.as_object_mut().ok_or("E_TYPE: bindings")?.values_mut(){field(input,"source",old,new)?;}
+            }
+            if let Some(out)=n.get_mut("output"){field(out,"source",old,new)?;}
+            conditions(n,"postconditions",old,new)?;
+        }
+        "timeline"|"text"=>{},
+        _=>return Err("E_CAPABILITY: workspace template node".into()),
+    }
+    Ok(())
+}
 fn transform(o:&mut Value,old:&str,new:&str)->Result<()>{
     let ty=string(o,"type")?.to_owned();
     field(o,"schema",old,new)?;
@@ -91,6 +108,11 @@ fn transform(o:&mut Value,old:&str,new:&str)->Result<()>{
                             Some("heading"|"lead"|"paragraph"|"body"|"bullet"|"quote"|"formula"|"caption"|"divider"|"columns")=>{},
                             _=>return Err("E_CAPABILITY: unsupported template publication block".into()),
                         }
+                    }
+                }
+                Some("workspace")=>{
+                    for section in v["sections"].as_array_mut().ok_or("E_TYPE: workspace sections")?{
+                        rebind_workspace(&mut section["layout"],old,new)?;
                     }
                 }
                 Some("table"|"curve")=>{field(v,"entry",old,new)?;field(v,"source",old,new)?;}

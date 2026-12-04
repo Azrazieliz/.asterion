@@ -51,6 +51,9 @@ pub struct Session {
     pub(crate) context: Value,
     pub(crate) reader_redo: Vec<String>,
     pub(crate) publication_results: std::collections::BTreeMap<usize, Value>,
+    pub(crate) workspace_section: usize,
+    pub(crate) workspace_scroll: u32,
+    pub(crate) workspace_results: std::collections::BTreeMap<String,Value>,
 }
 
 pub fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
@@ -86,6 +89,9 @@ impl Session {
             context: Value::Null,
             reader_redo:Vec::new(),
             publication_results: Default::default(),
+            workspace_section:0,
+            workspace_scroll:0,
+            workspace_results:Default::default(),
         };
         s.home()?;
         Ok(s)
@@ -132,6 +138,9 @@ impl Session {
         self.contents_open = false;
         self.context = Value::Null;
         self.publication_results.clear();
+        self.workspace_section=0;
+        self.workspace_scroll=0;
+        self.workspace_results.clear();
     }
     /// A reader prefers an authored presentation if the default object is not one.
     /// No representation is synthesized by pretending a raw object is a publication.
@@ -141,13 +150,15 @@ impl Session {
         }
         let mut first=None;
         let mut publication=None;
+        let mut workspace=None;
         for id in self.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys().take(4096){
             let o=self.package.object(&self.revision,id)?;
             if o["type"]!="core:representation" {continue;}
             if first.is_none(){first=Some(id.clone());}
-            if o["value"]["kind"]=="publication"{publication=Some(id.clone());break;}
+            if o["value"]["kind"]=="workspace"{workspace=Some(id.clone());break;}
+            if o["value"]["kind"]=="publication"&&publication.is_none(){publication=Some(id.clone());}
         }
-        if let Some(id)=publication.or(first){self.select(&id)?;}
+        if let Some(id)=workspace.or(publication).or(first){self.select(&id)?;}
         Ok(())
     }
     pub fn presentation_title(&self) -> String {
@@ -346,7 +357,7 @@ impl Session {
                 Ok(json!({"percent":self.text_scale}))
             }
             "viewState" => Ok(
-                json!({"selected":self.selected,"active":self.active,"tick":self.tick,"playing":self.playing,"inputs":self.inputs,"reading":self.reading,"textScale":self.text_scale,"presentationTitle":self.presentation_title(),"page":self.publication_page,"contents":self.contents_open}),
+                json!({"selected":self.selected,"active":self.active,"tick":self.tick,"playing":self.playing,"inputs":self.inputs,"reading":self.reading,"textScale":self.text_scale,"presentationTitle":self.presentation_title(),"page":self.publication_page,"contents":self.contents_open,"workspaceSection":self.workspace_section,"workspaceScroll":self.workspace_scroll}),
             ),
             "capabilities" => Ok(
                 json!({"version":1,"profiles":["safe-int-v1","native-scene/1","mp/1","integer-sign/1","dense-linear/f32-v1",crate::component::BACKEND],
@@ -354,7 +365,7 @@ impl Session {
         "platform":["mergePreview","mergeApply","profileExecution","jobPlan","jobExecute","jobCollect","compressValue","decompressValue"],
         "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
         "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan"],
-        "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board"],"entrypoints":self.manifest["entrypoints"]}),
+        "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board","workspace"],"entrypoints":self.manifest["entrypoints"]}),
             ),
             "object" => self.package.object(&self.revision, string(q, "id")?),
             "embedded" => {
@@ -476,6 +487,15 @@ impl Session {
                 let index = usize::try_from(q["index"].as_u64().ok_or("E_TYPE")?)?;
                 *group.get_mut(index).ok_or("E_RANGE")? = json!(point);
                 self.edit(&json!({"id":id,"expected":q["expected"],"value":o["value"]}))
+            }
+            "workspaceDescribe" | "workspaceSection" | "workspaceScroll" | "workspacePan" | "workspaceSelect" | "workspaceAdjust" | "workspaceRun" | "workspaceOrbit" | "workspaceSeek" | "workspaceActivate" | "workspaceCommandPrompt" | "workspaceCommand" | "workspaceUndo" | "workspaceRedo" => {
+                crate::scene::workspace::request(self,q,cancel)
+            }
+            "contextModify" | "contextPreview" if self.context["workspace"]==true => {
+                crate::scene::workspace::request(self,q,cancel)
+            }
+            "contextCommand" if crate::scene::workspace::current(self)?.is_some() => {
+                crate::scene::workspace::request(self,q,cancel)
             }
             "presentation" | "publicationPage" | "contents" | "contextSelect" | "contextText" | "contextModify" | "contextPreview" | "publicationRun" | "contextCommand" | "commandPrompt" | "readerUndo" | "readerRedo" | "revisionPreview" | "revisionApply" | "revisionCancel" | "editorPrompt" | "editorPreview" | "editorApply" | "editorAdjust" => {
                 crate::scene::presentation::request(self, q, cancel)

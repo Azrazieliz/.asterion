@@ -23,6 +23,9 @@ pub fn object(o: &Value) -> Result<()> {
     {
         return Err("E_TYPE: object identity or type".into());
     }
+    if o["type"]=="core:representation"&&o["value"]["kind"]=="workspace"{
+        crate::scene::workspace::validate(&o["value"])?;
+    }
     for r in o["refs"].as_array().ok_or("E_TYPE: object relations")? {
         if !r["target"]
             .as_str()
