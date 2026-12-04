@@ -113,6 +113,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         reset(owner()+" · "+manifest.getString("profile"));
         label(body,"Revision "+revision());
         if(writable){
+            button(body,"New workspace",()->workspace(null));
             button(body,"New publication",()->publication(null));
             button(body,"New document-defined editor",this::declareEditor);
             button(body,"New page",()->page(null));
@@ -154,6 +155,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
             if("core:representation".equals(type)&&v!=null){
                 if("page".equals(v.optString("kind")))button(body,"Edit page",()->page(o));
                 if("publication".equals(v.optString("kind")))button(body,"Edit publication",()->publication(o));
+                if("workspace".equals(v.optString("kind")))button(body,"Edit workspace",()->workspace(o));
                 if("table".equals(v.optString("kind"))&&v.has("source")&&!v.has("entry")){
                     String address=v.getString("source"),prefix=owner()+"/";
                     if(address.startsWith(prefix))button(body,"Edit table cells",()->perform(
@@ -182,6 +184,38 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
             previewBack=back;addView(back,new LayoutParams(-1,-2));
             addView(preview,new LayoutParams(-1,0,1));
             back.setOnClickListener(v->{if(!closed&&!busy)refresh();});
+        });
+    }
+    private void workspace(JSONObject existing) throws Exception{
+        final String expected=revision(),packageId=owner();
+        final JSONObject index=manifest.getJSONObject("objects");
+        perform(()->{
+            JSONArray objects=new JSONArray();long bytes=0;boolean limited=false;
+            for(Iterator<String> it=index.keys();it.hasNext();){
+                if(objects.length()>=256||bytes>2*1024*1024){limited=true;break;}
+                JSONObject o=query(method("object").put("id",it.next()));
+                String type=o.optString("type");
+                if(!type.startsWith("core:")&&!type.equals("media:image"))continue;
+                int length=o.toString().length();
+                if(length>256*1024){limited=true;continue;}
+                objects.put(o);bytes+=length;
+            }
+            return new JSONObject().put("objects",objects).put("limited",limited);
+        },catalog->{
+            reset(existing==null?"Create a native workspace":"Edit native workspace");
+            button(body,"Discard / objects",this::refresh);
+            WorkspaceBuilder builder=new WorkspaceBuilder(getContext(),packageId,existing,catalog,(id,value,added)->{
+                JSONObject q=mutation(expected);
+                if(existing==null){
+                    added.put(object(id,"core:representation",value));
+                    q.put("objects",added);
+                }else{
+                    q.put("objects",added).put("edits",new JSONArray().put(new JSONObject().put("id",id).put("value",value)));
+                }
+                q.put("home",id);
+                commit(q);
+            });
+            body.addView(builder,new LayoutParams(-1,-2));
         });
     }
     private void declareEditor() throws Exception{
