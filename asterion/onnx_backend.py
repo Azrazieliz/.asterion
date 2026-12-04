@@ -54,8 +54,8 @@ def compile_graph(rpc,address):
         elif op=="reshape":
             key=f"aux_shape_{i}";initializers.append(numpy_helper.from_array(np.asarray(n["shape"],dtype=np.int64),key))
             nodes.append(helper.make_node("Reshape",[a[0],key],[out]))
-        elif op in ("identity","relu","add","multiply"):
-            nodes.append(helper.make_node({"identity":"Identity","relu":"Relu","add":"Add","multiply":"Mul"}[op],a,[out]))
+        elif op in ("identity","relu","add","multiply","matmul"):
+            nodes.append(helper.make_node({"identity":"Identity","relu":"Relu","add":"Add","multiply":"Mul","matmul":"MatMul"}[op],a,[out]))
         else:raise ValueError("unsupported ONNX graph operator")
     for k,p in graph["outputs"].items():nodes.append(helper.make_node("Identity",[edge(p["source"])],["o_"+k]))
     inputs=[helper.make_tensor_value_info(edge(k),TensorProto.FLOAT,v["shape"]) for k,v in graph["inputs"].items()]

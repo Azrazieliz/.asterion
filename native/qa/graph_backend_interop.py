@@ -33,6 +33,41 @@ def make(runtime,root,algorithm):
             objects=[tensor("W",0,True),tensor("F",1,False),*[tensor(s,i+2,True) for i,s in enumerate(slots)],graph,state])
     return path,data,recipe,initial["revision"]
 
+def check_matrix_backend(runtime,root,kind):
+    import numpy as np
+    path=root/"Matrix.astmodel"
+    subprocess.run([runtime,"new",str(path),"Matrix","model"],check=True,capture_output=True)
+    cases=[([2,1,16,128],[1,3,128,64]),([128],[128,32]),([16,128],[128]),([128],[128])]
+    objects=[];tests=[]
+    for i,(ash,bsh) in enumerate(cases):
+        a=(np.arange(np.prod(ash),dtype=np.float32)%7-3).reshape(ash)
+        b=(np.arange(np.prod(bsh),dtype=np.float32)%5-2).reshape(bsh)
+        target=np.matmul(a,b)
+        def port(shape,label):return {"interface":label,"shape":list(shape),"dtype":"f32le"}
+        inputs={"a":port(a.shape,"matrix/a"),"b":port(b.shape,"matrix/b")}
+        graph=object_("g"+str(i),"model:graph",{"version":1,"backend":"tensor-graph/reference-cpu-v1",
+            "inputs":inputs,"parameters":{},"nodes":[{"id":"product","op":"matmul","inputs":["a","b"]}],
+            "outputs":{"product":dict(port(target.shape,"matrix/product"),source="product")}})
+        objects.append(graph)
+        tests.append(("Matrix/g"+str(i),{k:dict(inputs[k],values=v.reshape(-1).tolist()) for k,v in (("a",a),("b",b))},target))
+    with NativeModel(runtime,path,edit=True) as rpc:
+        rpc.ask("author",expected=rpc.initial["revision"],objects=objects)
+    with NativeModel(runtime,path) as rpc:
+        for address,cond,target in tests:
+            native=rpc.ask("modelRun",address=address,conditioning=cond)
+            np.testing.assert_array_equal(np.asarray(native["outputs"]["product"]["values"]).reshape(target.shape),target)
+            if kind=="onnx":
+                from asterion.onnx_backend import run_graph
+                actual=run_graph(rpc,address,cond)["outputs"]["product"]["values"]
+            else:
+                import torch
+                from asterion.torch_backend import forward
+                from asterion.native_model import validate_conditioning
+                graph=rpc.ask("modelGraph",address=address)
+                actual=forward(graph,{k:torch.from_numpy(v) for k,v in validate_conditioning(graph,cond).items()},torch)["product"].detach().numpy()
+            np.testing.assert_array_equal(np.asarray(actual).reshape(target.shape),target)
+    print(json.dumps({"matmul":kind,"cases":len(cases),"broadcast_and_vector_parity":True}))
+
 def check_onnx(runtime,root):
     import numpy as np
     from asterion.onnx_backend import run_graph
@@ -45,10 +80,12 @@ def check_onnx(runtime,root):
             np.testing.assert_allclose(external["outputs"]["prediction"]["values"],native["outputs"]["prediction"]["values"],rtol=1e-6,atol=1e-6)
         assert rpc.ask("inspect")["revision"]==pin
     print(json.dumps({"onnx":"actual graph export and external CPU execution","cases":3}))
+    check_matrix_backend(runtime,root,"onnx")
 
 def check_torch(runtime,root):
     import numpy as np
     from asterion.torch_backend import train_checkpoint
+    check_matrix_backend(runtime,root,"torch")
     for algorithm in ("sgd-momentum/v1","adam/v1"):
         where=root/algorithm.replace("/","_");where.mkdir()
         p,data,recipe,base=make(runtime,where,algorithm);continuous=where/"Continuous.astmodel"

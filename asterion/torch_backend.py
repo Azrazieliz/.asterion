@@ -21,6 +21,7 @@ def forward(graph,values,torch):
         elif op=="relu":v=torch.relu(a[0])
         elif op=="add":v=a[0]+a[1]
         elif op=="multiply":v=a[0]*a[1]
+        elif op=="matmul":v=torch.matmul(a[0],a[1])
         elif op=="linear":v=torch.nn.functional.linear(a[0],a[1],a[2] if len(a)==3 else None)
         else:raise ValueError(f"unsupported torch graph operator: {op}")
         if list(v.shape)!=graph["shapes"][node["id"]] or not bool(torch.isfinite(v).all()):raise ValueError("backend graph result mismatch")

@@ -9,6 +9,7 @@ const BACKEND:&str="tensor-graph/reference-cpu-v1";
 const EXEC_ELEMENTS:usize=4_000_000;
 const EXEC_BYTES:usize=64<<20;
 const WORK:u64=100_000_000;
+const INLINE_OUTPUT_ELEMENTS:usize=65_536;
 fn check(c:&AtomicBool)->Result<()>{
     if c.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}
 }
@@ -61,7 +62,8 @@ impl<'a> Tensor<'a>{
         json!({"address":self.address,"revision":self.revision,"resource":self.resource,"shape":self.dims,
             "dtype":self.dtype,"elements":self.n,"offset":self.offset,"byteLength":self.bytes,"sha256":self.digest,
             "storage":"verified immutable resource ranges","device":"cpu","layout":"row-major","quantization":self.quantization,
-            "wholeTensorDigestVerified":false})
+            "wholeTensorDigestVerified":false,
+            "referenceExecution":{"elementLimit":EXEC_ELEMENTS,"withinElementLimit":self.n<=EXEC_ELEMENTS as u64}})
     }
     fn span(&self,start:u64,end:u64)->Result<Vec<u8>>{
         if start>end||end>self.bytes||end-start>4<<20{return Err("E_RANGE: tensor bytes".into());}
@@ -125,7 +127,99 @@ fn dims_at(map:&BTreeMap<String,Vec<u64>>,v:&Value)->Result<Vec<u64>>{
 fn compatible_interface(v:&Value)->Result<()>{
     let label=string(v,"interface")?;
     if label.is_empty()||label.len()>180||v["dtype"]!="f32le"{return Err("E_MODEL: reference conditioning interface".into());}
-    shape(&v["shape"])?;Ok(())
+    count(&shape(&v["shape"])?)?;Ok(())
+}
+
+// NumPy/ONNX-style matrix multiplication, including vector promotion and
+// right-aligned broadcasting of all leading dimensions. Shape arithmetic
+// never allocates a tensor or depends on the reference CPU memory budget.
+struct MatmulLayout { batch:Vec<u64>, output:Vec<u64>, rows:u64, inner:u64, cols:u64 }
+fn matmul_layout(a:&[u64],b:&[u64])->Result<MatmulLayout>{
+    if a.is_empty()||b.is_empty(){return Err("E_MODEL: matmul requires non-scalar operands".into());}
+    let av=a.len()==1;let bv=b.len()==1;
+    let rows=if av{1}else{a[a.len()-2]};
+    let inner=a[a.len()-1];
+    let (other,cols)=if bv{(b[0],1)}else{(b[b.len()-2],b[b.len()-1])};
+    if inner!=other{return Err("E_MODEL: matmul inner dimension".into());}
+    let ab=&a[..a.len().saturating_sub(2)];let bb=&b[..b.len().saturating_sub(2)];
+    let rank=ab.len().max(bb.len());
+    let mut batch=Vec::with_capacity(rank);
+    for i in 0..rank{
+        let x=if i<rank-ab.len(){1}else{ab[i-(rank-ab.len())]};
+        let y=if i<rank-bb.len(){1}else{bb[i-(rank-bb.len())]};
+        if x!=y&&x!=1&&y!=1{return Err("E_MODEL: matmul batch broadcast".into());}
+        batch.push(x.max(y));
+    }
+    let mut output=batch.clone();
+    if !av{output.push(rows);}
+    if !bv{output.push(cols);}
+    count(&output)?;
+    Ok(MatmulLayout{batch,output,rows,inner,cols})
+}
+fn batch_offset(batch:&[u64],input:&[u64],mut index:usize)->usize{
+    let mut offset=0usize;let mut stride=1usize;
+    for (i,&d) in batch.iter().rev().enumerate(){
+        let coordinate=index%d as usize;index/=d as usize;
+        if let Some(&size)=input.iter().rev().nth(i){
+            if size!=1{offset+=coordinate*stride;}
+            stride*=size as usize;
+        }
+    }
+    offset
+}
+fn matmul(a:&[f32],b:&[f32],ad:&[u64],bd:&[u64],c:&AtomicBool)->Result<Vec<f32>>{
+    let layout=matmul_layout(ad,bd)?;
+    // Called only after the reference execution extent has been checked.
+    let (rows,inner,cols)=(layout.rows as usize,layout.inner as usize,layout.cols as usize);
+    let ab=&ad[..ad.len().saturating_sub(2)];let bb=&bd[..bd.len().saturating_sub(2)];
+    let mut out=Vec::with_capacity(usize::try_from(count(&layout.output)?)?);
+    for index in 0..usize::try_from(count(&layout.batch)?)?{
+        check(c)?;
+        let ao=batch_offset(&layout.batch,ab,index)*rows*inner;
+        let bo=batch_offset(&layout.batch,bb,index)*inner*cols;
+        for r in 0..rows{
+            check(c)?;
+            for col in 0..cols{
+                let mut sum=0f64;
+                for k in 0..inner{sum+=f64::from(a[ao+r*inner+k])*f64::from(b[bo+k*cols+col]);}
+                out.push(sum as f32);
+            }
+        }
+    }
+    Ok(out)
+}
+
+// Estimates are exact counts of logical decoded values and work units, not
+// physical RAM guarantees. Large stored graphs remain inspectable.
+struct ExecutionExtent{ max_tensor:u128, decoded_bytes:u128, work:u128, inline_output:u128 }
+fn exact_extent(n:u128)->Value{
+    if n<=9_007_199_254_740_991{json!(n as u64)}else{json!(n.to_string())}
+}
+impl ExecutionExtent{
+    fn describe(&self)->Value{
+        let checks=[
+            ("tensorElements",self.max_tensor,EXEC_ELEMENTS as u128),
+            ("decodedValueBytes",self.decoded_bytes,EXEC_BYTES as u128),
+            ("workUnits",self.work,WORK as u128),
+            ("inlineOutputElements",self.inline_output,INLINE_OUTPUT_ELEMENTS as u128),
+        ];
+        let exceeded=checks.iter().filter(|(_,needed,limit)|needed>limit)
+            .map(|(metric,needed,limit)|json!({"metric":metric,"required":exact_extent(*needed),"limit":exact_extent(*limit)}))
+            .collect::<Vec<_>>();
+        json!({"backend":BACKEND,"scope":"reference execution budgets only; not a storage limit, resource verification or device qualification",
+            "required":{"tensorElements":exact_extent(self.max_tensor),"decodedValueBytes":exact_extent(self.decoded_bytes),
+                "workUnits":exact_extent(self.work),"inlineOutputElements":exact_extent(self.inline_output)},
+            "limits":{"tensorElements":EXEC_ELEMENTS,"decodedValueBytes":EXEC_BYTES,"workUnits":WORK,
+                "inlineOutputElements":INLINE_OUTPUT_ELEMENTS,"inputs":64,"outputs":64,"parameters":256,"nodes":256},
+            "withinBudgets":exceeded.is_empty(),"exceeded":exceeded})
+    }
+    fn enforce(&self)->Result<()>{
+        if self.max_tensor>EXEC_ELEMENTS as u128{return Err("E_LIMIT: reference graph tensor".into());}
+        if self.decoded_bytes>EXEC_BYTES as u128{return Err("E_LIMIT: graph memory".into());}
+        if self.work>WORK as u128{return Err("E_LIMIT: graph work".into());}
+        if self.inline_output>INLINE_OUTPUT_ELEMENTS as u128{return Err("E_LIMIT: inline model output; use external binary backend for large results".into());}
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -196,6 +290,7 @@ impl<'a> Graph<'a>{
                 "identity"|"relu" if args.len()==1=>a,
                 "reshape" if args.len()==1=>{let b=shape(&node["shape"])?;if count(&a)?!=count(&b)?{return Err("E_MODEL: reshape extent".into());}b}
                 "add"|"multiply" if args.len()==2=>{if a!=dims_at(&shapes,&args[1])?{return Err("E_MODEL: elementwise shape".into());}a}
+                "matmul" if args.len()==2=>matmul_layout(&a,&dims_at(&shapes,&args[1])?)?.output,
                 "linear" if args.len()==2||args.len()==3=>{
                     let b=dims_at(&shapes,&args[1])?;
                     if b.len()!=2||a.last()!=Some(&b[1]){return Err("E_MODEL: linear shape".into());}
@@ -213,11 +308,33 @@ impl<'a> Graph<'a>{
         }
         Ok(Self{descriptor,revision:rev.to_owned(),address:address.to_owned(),digest:hash(canonical(&o)?.as_bytes()),parameters:params,shapes})
     }
-    fn describe(&self)->Value{
-        json!({"address":self.address,"revision":self.revision,"graphHash":self.digest,"backend":BACKEND,"device":"cpu",
+    fn node_cost(&self,n:&Value)->Result<u128>{
+        let id=string(n,"id")?;let args=n["inputs"].as_array().ok_or("E_MODEL")?;
+        let a=&self.shapes[args[0].as_str().ok_or("E_MODEL")?];
+        Ok(match string(n,"op")?{
+            "linear"=>u128::from(count(a)?)*u128::from(self.shapes[args[1].as_str().ok_or("E_MODEL")?][0]),
+            "matmul"=>u128::from(count(&self.shapes[id])?)*u128::from(*a.last().ok_or("E_MODEL: matmul")?),
+            _=>u128::from(count(a)?),
+        })
+    }
+    fn extent(&self)->Result<ExecutionExtent>{
+        let mut extent=ExecutionExtent{max_tensor:0,decoded_bytes:0,work:0,inline_output:0};
+        for shape in self.shapes.values(){
+            let n=u128::from(count(shape)?);extent.max_tensor=extent.max_tensor.max(n);
+            extent.decoded_bytes+=n*4;
+        }
+        for node in self.descriptor["nodes"].as_array().ok_or("E_MODEL")?{extent.work+=self.node_cost(node)?;}
+        for output in self.descriptor["outputs"].as_object().ok_or("E_MODEL")?.values(){
+            extent.inline_output+=u128::from(count(&self.shapes[string(output,"source")?])?);
+        }
+        Ok(extent)
+    }
+    fn describe(&self)->Result<Value>{
+        Ok(json!({"address":self.address,"revision":self.revision,"graphHash":self.digest,"backend":BACKEND,"device":"cpu",
             "inputs":self.descriptor["inputs"],"outputs":self.descriptor["outputs"],"nodes":self.descriptor["nodes"],"shapes":self.shapes,
             "parameters":self.parameters.iter().map(|(k,t)|(k.clone(),t.describe())).collect::<BTreeMap<_,_>>(),
-            "validation":"reference graph topology, extents, encoding and interface; resource digest checked by tensorVerify or execution"})
+            "referenceExecution":self.extent()?.describe(),
+            "validation":"reference graph topology, extents, encoding and interface; resource digest checked by tensorVerify or execution"}))
     }
     fn execute(&self,conditioning:&Value,c:&AtomicBool)->Result<Value>{
         self.execute_with(conditioning,None,c)
@@ -226,12 +343,7 @@ impl<'a> Graph<'a>{
         self.execute_cached(conditioning,parameters,None,c)
     }
     fn execute_cached(&self,conditioning:&Value,parameters:Option<&BTreeMap<String,Vec<f32>>>,mut cache:Option<&mut ActivationCache>,c:&AtomicBool)->Result<Value>{
-        let mut bytes=0usize;
-        for dims in self.shapes.values(){
-            let n=usize::try_from(count(dims)?)?;
-            if n>EXEC_ELEMENTS{return Err("E_LIMIT: reference graph tensor".into());}
-            bytes=bytes.checked_add(n*4).filter(|b|*b<=EXEC_BYTES).ok_or("E_LIMIT: graph memory")?;
-        }
+        self.extent()?.enforce()?;
         let mut values:BTreeMap<String,Vec<f32>>=BTreeMap::new();
         let inputs=self.descriptor["inputs"].as_object().ok_or("E_MODEL")?;
         if conditioning.as_object().map_or(0,|m|m.len())!=inputs.len(){return Err("E_MODEL: conditioning names".into());}
@@ -254,10 +366,7 @@ impl<'a> Graph<'a>{
             let id=string(n,"id")?;let args=n["inputs"].as_array().ok_or("E_MODEL")?;
             let get=|i:usize|->Result<&Vec<f32>>{values.get(args[i].as_str().ok_or("E_MODEL")?).ok_or_else(||"E_MODEL: runtime edge".into())};
             let a=get(0)?;let op=string(n,"op")?;
-            let cost=if op=="linear"{
-                let b=&self.shapes[args[1].as_str().ok_or("E_MODEL")?];
-                (a.len()as u64).checked_mul(b[0]).ok_or("E_LIMIT: graph work")?
-            }else{a.len()as u64};
+            let cost=u64::try_from(self.node_cost(n)?)?;
             work=work.checked_sub(cost).ok_or("E_LIMIT: graph work")?;
             let key=if cache.is_some(){
                 let mut deps=vec![];
@@ -280,6 +389,8 @@ impl<'a> Graph<'a>{
                 "relu"=>a.iter().map(|x|x.max(0.)).collect(),
                 "add"|"multiply"=>{let b=get(1)?;
                     a.iter().zip(b).map(|(x,y)|if op=="add"{x+y}else{x*y}).collect()}
+                "matmul"=>matmul(a,get(1)?,&self.shapes[args[0].as_str().ok_or("E_MODEL")?],
+                    &self.shapes[args[1].as_str().ok_or("E_MODEL")?],c)?,
                 "linear"=>{
                     let b=get(1)?;let wd=&self.shapes[args[1].as_str().ok_or("E_MODEL")?];let(rows,cols)=(wd[0]as usize,wd[1]as usize);
                     let batch=a.len()/cols;
@@ -303,7 +414,7 @@ impl<'a> Graph<'a>{
         let mut output=serde_json::Map::new();let mut emitted=0usize;
         for(k,v)in self.descriptor["outputs"].as_object().ok_or("E_MODEL")?{
             let a=values.get(string(v,"source")?).ok_or("E_MODEL")?;
-            emitted=emitted.checked_add(a.len()).filter(|n|*n<=65536).ok_or("E_LIMIT: inline model output; use external binary backend for large results")?;
+            emitted=emitted.checked_add(a.len()).filter(|n|*n<=INLINE_OUTPUT_ELEMENTS).ok_or("E_LIMIT: inline model output; use external binary backend for large results")?;
             output.insert(k.to_owned(),json!({"interface":v["interface"],"shape":v["shape"],"dtype":"f32le","values":a}));
         }
         Ok(json!({"outputs":output,"graph":self.address,"modelRevision":self.revision,"graphHash":self.digest,
@@ -341,7 +452,7 @@ fn model_state(env:&Environment,address:&str,c:&AtomicBool)->Result<Value>{
         }
     }
     if seen.len()!=graph.parameters.len(){return Err("E_MODEL: ungrouped parameters".into());}
-    Ok(json!({"state":v,"graph":graph.describe(),"validated":true,"optimizerExecution":"host-authorized external backend; native checkpoint independently evaluates bounded reference graphs"}))
+    Ok(json!({"state":v,"graph":graph.describe()?,"validated":true,"optimizerExecution":"host-authorized external backend; native checkpoint independently evaluates bounded reference graphs"}))
 }
 fn stage_value(binding:&Value,inputs:&Value,results:&BTreeMap<String,Value>)->Result<(Value,bool)>{
     if let Some(k)=binding["input"].as_str(){
@@ -741,7 +852,7 @@ pub(crate) fn reconstruct(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         let o=json!({"id":id,"type":"model:graph","authority":"fixed","refs":[],"value":value});
         let g=Graph::checked(&env,&owner,&address,&base,o.clone(),c)?;
         let verification=check_reconstruction(&g,q,c)?;
-        let receipt=json!({"graph":g.describe(),"verification":verification,"sourceRevision":base});
+        let receipt=json!({"graph":g.describe()?,"verification":verification,"sourceRevision":base});
         (o,receipt)
     };
     if q["previewOnly"]==true{return Ok(json!({"committed":false,"candidate":obj,"receipt":receipt}));}
@@ -780,7 +891,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
             let hex=data.iter().map(|b|format!("{b:02x}")).collect::<String>();
             Ok(json!({"tensor":t.describe(),"start":start,"end":end,"encoding":"hex","bytes":hex}))
         }
-        "modelGraph"=>Ok(Graph::open(&env,env.root_id(),address,c)?.describe()),
+        "modelGraph"=>Graph::open(&env,env.root_id(),address,c)?.describe(),
         "modelRun"=>Graph::open(&env,env.root_id(),address,c)?.execute(&q["conditioning"],c),
         "modelState"=>model_state(&env,address,c),
         _=>Err("E_CAPABILITY: model request".into()),
