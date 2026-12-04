@@ -171,3 +171,27 @@ fn blank_containers_have_no_authored_structure_and_content_selects_presentation(
         host::close(reopened);
     }
 }
+
+#[test]
+fn presentation_is_optional_and_unknown_workspace_profiles_remain_inspectable(){
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("Mixed.asterion");
+    let h=host::open(path.to_str().unwrap(),&json!({"create":{"id":"Mixed"},"edit":true})).unwrap();
+    let start=ask(h,json!({"method":"inspect"}));
+    let state=ask(h,json!({"method":"author","expected":rev(&start),"objects":[
+        obj("aPublication","core:representation",json!({"kind":"publication","title":"Notebook","blocks":[{"kind":"paragraph","text":"Optional."}]}),true),
+        obj("zWorkspace","core:representation",json!({"kind":"workspace","version":77,"title":"Future interface","unknownContent":{"x":1}}),true)
+    ]}));
+    assert_eq!(ask(h,json!({"method":"viewState"}))["contents"],true);
+    assert_eq!(ask(h,json!({"method":"viewState"}))["selected"],"");
+    click(h,900,700,"Future interface");
+    assert_eq!(ask(h,json!({"method":"object","id":"zWorkspace"}))["value"]["unknownContent"]["x"],1);
+    let req=ask(h,json!({"method":"requirements","id":"zWorkspace"}));
+    assert_eq!(req["inspectable"],true);
+    assert!(!req["requirements"].as_array().unwrap().is_empty());
+    assert_eq!(host::frame(h,390,844).unwrap().len(),390*844*4);
+    assert_eq!(ask(h,json!({"method":"inspect"}))["revision"],rev(&state));
+    click(h,390,844,"Inspect");
+    assert_eq!(ask(h,json!({"method":"viewState"}))["reading"],false);
+    host::close(h);
+}

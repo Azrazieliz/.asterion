@@ -156,6 +156,11 @@ impl Session {
             {
                 gaps.push(json!({"code":"E_MATERIALIZATION","kind":v["kind"]}))
             }
+            if o["type"]=="core:representation"&&v["kind"]=="workspace"{
+                if let Err(e)=crate::scene::workspace::validate(v){
+                    gaps.push(json!({"code":"E_MATERIALIZATION","kind":"workspace","diagnostic":e.to_string()}));
+                }
+            }
             if o["type"] == "core:gap" {
                 gaps.push(json!({"code":"E_SEMANTIC","reason":v["reason"]}))
             }

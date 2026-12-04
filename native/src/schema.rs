@@ -23,9 +23,8 @@ pub fn object(o: &Value) -> Result<()> {
     {
         return Err("E_TYPE: object identity or type".into());
     }
-    if o["type"]=="core:representation"&&o["value"]["kind"]=="workspace"{
-        crate::scene::workspace::validate(&o["value"])?;
-    }
+    // Content-specific capability validation belongs to the consuming
+    // profile, not to the neutral container's object decoder.
     for r in o["refs"].as_array().ok_or("E_TYPE: object relations")? {
         if !r["target"]
             .as_str()

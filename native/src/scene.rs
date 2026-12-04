@@ -277,8 +277,17 @@ pub fn render(s: &Session, w: u32, h: u32, cancel: &AtomicBool) -> Result<Frame>
         return Err("E_LIMIT: viewport".into());
     }
     if s.reading {
-        if let Some(v)=workspace::current(s)? {
-            if !s.contents_open{return workspace::render(s,&v,w,h,cancel);}
+        if !s.contents_open{
+            match workspace::current(s){
+                Ok(Some(v))=>return workspace::render(s,&v,w,h,cancel),
+                Ok(None)=>{},
+                Err(e)=>{
+                    // A representation may be unsupported on this host. Keep
+                    // the package open, including its ordinary Inspect action.
+                    let mut frame=presentation::render(s,w,h,cancel)?;
+                    frame.diagnostic=Some(e.to_string());return Ok(frame);
+                }
+            }
         }
         return presentation::render(s,w,h,cancel);
     }

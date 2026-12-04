@@ -142,11 +142,16 @@ impl Session {
         self.workspace_scroll=0;
         self.workspace_results.clear();
     }
-    /// A reader prefers an authored presentation if the default object is not one.
-    /// No representation is synthesized by pretending a raw object is a publication.
+    /// A human-facing entrypoint is optional. Honor a declared local home;
+    /// otherwise offer available representations without ranking their kinds.
     pub fn reading_home(&mut self) -> Result<()> {
-        if !self.selected.is_empty() && self.package.object(&self.revision,&self.selected)?["type"]=="core:representation" {
-            return Ok(());
+        let home=self.manifest["metadata"]["studio"]["home"].as_str().and_then(|a|a.split_once('/'));
+        if let Some((owner,id))=home{
+            if self.manifest["id"]==owner&&self.manifest["objects"].get(id).is_some()&&
+                self.package.object(&self.revision,id)?["type"]=="core:representation"{
+                if self.selected!=id{self.select(id)?;}
+                return Ok(());
+            }
         }
         let mut first=None;
         for id in self.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys().take(4096){
@@ -235,6 +240,9 @@ impl Session {
         let mut seen = BTreeSet::new();
         for object in &objects {
             crate::schema::object(object)?;
+            if object["type"]=="core:representation"&&object["value"]["kind"]=="workspace"&&object["value"]["version"]==1{
+                crate::scene::workspace::validate(&object["value"])?;
+            }
             let id = string(object, "id")?;
             if !seen.insert(id.to_owned()) || self.manifest["objects"].get(id).is_some() {
                 return Err("E_COLLISION: use an authorized edit for existing objects".into());
