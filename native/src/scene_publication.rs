@@ -24,11 +24,12 @@ enum Item {
     Table(Vec<String>,Vec<Vec<String>>,f32),
     Columns(Vec<Vec<Item>>,f32),
     Contours(Vec<Vec<[i64;2]>>,String,f32),
+    Mesh(Value,String,f32),
 }
 impl Item {
     fn height(&self)->f32{
         match self {
-            Self::Text(_,_,_,h,_,_)|Self::Gap(h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)|Self::Columns(_,h)|Self::Contours(_,_,h)=>*h,
+            Self::Text(_,_,_,h,_,_)|Self::Gap(h)|Self::Image(_,h)|Self::Series(_,h)|Self::Table(_,_,h)|Self::Columns(_,h)|Self::Contours(_,_,h)|Self::Mesh(_,_,h)=>*h,
             Self::Rule=>18., Self::Button(_,_)=>42.,
         }
     }
@@ -363,7 +364,13 @@ fn result_items(items:&mut Vec<Item>,b:&Value,result:&Value,width:f32,capacity:f
         Some("contours")=>{
             let contours:Vec<Vec<[i64;2]>>=serde_json::from_value(result.clone())?;
             if contours.is_empty()||contours.len()>24||contours.iter().any(|p|p.len()<3||p.len()>256||p.iter().flatten().any(|n|n.abs_diff(0)>1_000_000)){return Err("E_LIMIT: contour projection".into());}
-            items.push(Item::Contours(contours,b["alt"].as_str().unwrap_or("Generated contours").into(),capacity.min(285.).max(60.)));
+            let count=if width>=500.{3}else if width>=285.{2}else{1};
+            for (i,group) in contours.chunks(count).enumerate(){
+                items.push(Item::Contours(group.to_vec(),format!("{} · group {}",b["alt"].as_str().unwrap_or("Generated contours"),i+1),capacity.min(285.).max(60.)));
+            }
+        }
+        Some("mesh")=>{
+            items.push(Item::Mesh(result.clone(),b["alt"].as_str().unwrap_or("Generated mesh").into(),capacity.min(320.).max(60.)));
         }
         Some("records")=>{
             let headers=b["columns"].as_array().filter(|a|(1..=6).contains(&a.len())).ok_or("E_TYPE: result columns")?.iter().map(|v|v.as_str().map(str::to_owned).ok_or("E_TYPE: column")).collect::<std::result::Result<Vec<_>,_>>()?;
@@ -532,6 +539,11 @@ fn draw_items(s:&Session,env:&Environment,f:&mut Frame,items:&[Item],x:f32,mut y
             Item::Columns(columns,_)=>{
                 let gap=12.;let cw=(w-gap*(columns.len()-1) as f32)/columns.len() as f32;
                 for (i,column) in columns.iter().enumerate(){draw_items(s,env,f,column,x+i as f32*(cw+gap),y,cw,t,c)?;}
+            }
+            Item::Mesh(mesh,alt,h)=>{
+                f.rect([x,y,w,*h],t.surround);
+                display_mesh(f,mesh,[x,y,w,*h],s.yaw)?;
+                f.semantic([x,y,w,*h],"image",alt,None);
             }
             Item::Contours(contours,alt,h)=>{
                 let gap=12.;let n=contours.len();let cw=(w-gap*(n-1) as f32)/n as f32;
