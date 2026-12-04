@@ -178,11 +178,14 @@ impl<'a> Graph<'a>{
     }
     fn describe(&self)->Value{
         json!({"address":self.address,"revision":self.revision,"graphHash":self.digest,"backend":BACKEND,"device":"cpu",
-            "inputs":self.descriptor["inputs"],"outputs":self.descriptor["outputs"],"shapes":self.shapes,
+            "inputs":self.descriptor["inputs"],"outputs":self.descriptor["outputs"],"nodes":self.descriptor["nodes"],"shapes":self.shapes,
             "parameters":self.parameters.iter().map(|(k,t)|(k.clone(),t.describe())).collect::<BTreeMap<_,_>>(),
             "validation":"reference graph topology, extents, encoding and interface; resource digest checked by tensorVerify or execution"})
     }
     fn execute(&self,conditioning:&Value,c:&AtomicBool)->Result<Value>{
+        self.execute_with(conditioning,None,c)
+    }
+    fn execute_with(&self,conditioning:&Value,parameters:Option<&BTreeMap<String,Vec<f32>>>,c:&AtomicBool)->Result<Value>{
         let mut bytes=0usize;
         for dims in self.shapes.values(){
             let n=usize::try_from(count(dims)?)?;
@@ -199,7 +202,11 @@ impl<'a> Graph<'a>{
             let a=a.iter().map(|v|v.as_f64().map(|v|v as f32).filter(|x|x.is_finite()).ok_or("E_MODEL: conditioning number")).collect::<std::result::Result<Vec<_>,_>>()?;
             values.insert(k.to_owned(),a);
         }
-        for(k,t)in &self.parameters{values.insert(k.clone(),t.load(c)?);}
+        for(k,t)in &self.parameters{
+            let v=if let Some(p)=parameters{p.get(k).ok_or("E_MODEL: parameter override")?.clone()}else{t.load(c)?};
+            if v.len()as u64!=t.n||v.iter().any(|x|!x.is_finite()){return Err("E_MODEL: parameter extent or numeric value".into());}
+            values.insert(k.clone(),v);
+        }
         let mut work=WORK;
         for n in self.descriptor["nodes"].as_array().ok_or("E_MODEL")?{
             check(c)?;
@@ -273,7 +280,7 @@ fn model_state(env:&Environment,address:&str,c:&AtomicBool)->Result<Value>{
         }
     }
     if seen.len()!=graph.parameters.len(){return Err("E_MODEL: ungrouped parameters".into());}
-    Ok(json!({"state":v,"graph":graph.describe(),"validated":true,"optimizerExecution":"external compatible backend required; state and parameter contract verified"}))
+    Ok(json!({"state":v,"graph":graph.describe(),"validated":true,"optimizerExecution":"host-authorized external backend; native checkpoint independently evaluates bounded reference graphs"}))
 }
 fn stage_value(binding:&Value,inputs:&Value,results:&BTreeMap<String,Value>)->Result<(Value,bool)>{
     if let Some(k)=binding["input"].as_str(){
@@ -350,6 +357,211 @@ fn hybrid(s:&Session,q:&Value,c:&AtomicBool)->Result<Value>{
     let output=results.get(string(v,"output")?).ok_or("E_SCOPE: pipeline output")?;
     Ok(json!({"pipeline":address,"revision":s.revision,"result":output,"stages":receipts,"committed":false}))
 }
+
+// The native store owns checkpoint authority; the external numerical engine
+// proposes exact parameter and optimizer bytes but cannot overwrite frozen
+// tensors or commit against a stale source revision. Evaluation runs again in
+// the independent reference executor before any persistent change.
+fn local_editable(s:&Session,address:&str,ty:&str)->Result<Value>{
+    let (owner,id)=address.split_once('/').ok_or("E_SCOPE: checkpoint address")?;
+    if owner!=s.manifest["id"]{return Err("E_AUTHORITY: independent package".into());}
+    let o=s.package.object(&s.revision,id)?;
+    if o["type"]!=ty||o["authority"]!="editable"||o.get("schema").is_some(){
+        return Err("E_AUTHORITY: checkpoint target must be an editable local typed object".into());
+    }
+    Ok(o)
+}
+fn fixed_dataset(graph:&Graph,data:&Value,c:&AtomicBool)->Result<(Vec<(Value,Vec<f64>)>,Vec<(Value,Vec<f64>)>,String)>{
+    if data["version"]!=1{return Err("E_MODEL: evaluation dataset version".into());}
+    let scale=numeric(data,"scale")?;
+    if !(1..=1_000_000_000).contains(&scale){return Err("E_MODEL: evaluation fixed point scale".into());}
+    let output=string(data,"output")?.to_owned();
+    let port=graph.descriptor["outputs"].get(&output).ok_or("E_MODEL: evaluation output")?;
+    let extent=count(&shape(&port["shape"])?)? as usize;
+    if extent>65536{return Err("E_LIMIT: evaluation output".into());}
+    let ports=graph.descriptor["inputs"].as_object().ok_or("E_MODEL: input ports")?;
+    let mut keys=BTreeSet::new();
+    let mut split=|key:&str|->Result<Vec<(Value,Vec<f64>)>>{
+        let rows=data[key].as_array().filter(|a|(1..=64).contains(&a.len())).ok_or("E_LIMIT: evaluation split")?;
+        let mut out=vec![];
+        for row in rows{
+            check(c)?;
+            if row["conditioning"].as_object().map_or(0,|m|m.len())!=ports.len(){return Err("E_MODEL: evaluation conditioning names".into());}
+            if !keys.insert(hash(canonical(&row["conditioning"])?.as_bytes())){return Err("E_EVIDENCE: duplicate or overlapping evaluation input".into());}
+            let mut args=serde_json::Map::new();
+            for(k,v)in ports{
+                let p=&row["conditioning"][k];
+                if p["interface"]!=v["interface"]||p["shape"]!=v["shape"]||p["dtype"]!=v["dtype"]{return Err("E_MODEL: evaluation conditioning interface".into());}
+                let dims=shape(&v["shape"])?;
+                let a=p["values"].as_array().filter(|a|a.len()as u64==count(&dims).unwrap_or(0)).ok_or("E_MODEL: evaluation input extent")?;
+                let x=a.iter().map(|n|n.as_i64().map(|n|n as f64/scale as f64).ok_or("E_MODEL: evaluation fixed point input")).collect::<std::result::Result<Vec<_>,_>>()?;
+                args.insert(k.clone(),json!({"interface":v["interface"],"shape":dims,"dtype":v["dtype"],"values":x}));
+            }
+            let target=row["target"].as_array().filter(|a|a.len()==extent).ok_or("E_MODEL: evaluation target extent")?;
+            let y=target.iter().map(|n|n.as_i64().map(|n|n as f64/scale as f64).ok_or("E_MODEL: evaluation fixed point target")).collect::<std::result::Result<Vec<_>,_>>()?;
+            out.push((Value::Object(args),y));
+        }
+        Ok(out)
+    };
+    let train=split("train")?;
+    let holdout=split("holdout")?;
+    Ok((train,holdout,output))
+}
+fn loss(graph:&Graph,params:&BTreeMap<String,Vec<f32>>,rows:&[(Value,Vec<f64>)],output:&str,budget:&mut u64,c:&AtomicBool)->Result<i64>{
+    let mut total=0f64;let mut n=0usize;
+    for(args,target)in rows{
+        check(c)?;
+        let r=graph.execute_with(args,Some(params),c)?;
+        *budget=budget.checked_sub(r["work"].as_u64().ok_or("E_MODEL: evaluation work")?).ok_or("E_LIMIT: aggregate evaluation work")?;
+        let a=r["outputs"][output]["values"].as_array().ok_or("E_MODEL: evaluation output")?;
+        if a.len()!=target.len(){return Err("E_MODEL: evaluation target".into());}
+        for(v,t)in a.iter().zip(target){
+            let err=v.as_f64().ok_or("E_MODEL: finite evaluation value")?-t;
+            total+=err*err;n+=1;
+        }
+    }
+    let micros=(total/n as f64*1_000_000.).round();
+    if !micros.is_finite()||micros<0.||micros>9_007_199_254_740_991f64{return Err("E_LIMIT: evaluation loss".into());}
+    Ok(micros as i64)
+}
+struct Staged {
+    object:Value,name:String,file:tempfile::NamedTempFile,values:Vec<f32>,
+}
+fn stage_tensor(s:&Session,env:&Environment,address:&str,q:&Value,resource:&str,c:&AtomicBool)->Result<Staged>{
+    use std::io::{Read,Write,Seek};
+    let mut object=local_editable(s,address,"model:tensor")?;
+    let t=Tensor::open(env,env.root_id(),address)?;
+    // The portable training profile uses FP32 master parameters and slots.
+    // Quantized and reduced-precision weights may remain frozen.
+    if t.dtype!="f32le"||t.n>EXEC_ELEMENTS as u64{return Err("E_CAPABILITY: trainable master tensor must be bounded FP32".into());}
+    let path=std::path::Path::new(string(q,"path")?);
+    if !std::fs::metadata(path)?.is_file(){return Err("E_IO: tensor update file".into());}
+    let mut source=std::fs::File::open(path)?;
+    if !source.metadata()?.is_file()||source.metadata()?.len()!=t.bytes{return Err("E_MODEL: update byte extent".into());}
+    let claimed=string(q,"sha256")?;
+    if !crate::schema::digest(&q["sha256"]){return Err("E_MODEL: update digest".into());}
+    let mut file=tempfile::NamedTempFile::new()?;let mut digest=Sha256::new();
+    let mut values=Vec::with_capacity(t.n as usize);let mut left=t.bytes;
+    let mut buffer=vec![0u8;1<<20];
+    while left>0{
+        check(c)?;
+        let n=left.min(buffer.len()as u64)as usize;let raw=&mut buffer[..n];
+        source.read_exact(raw)?;digest.update(&*raw);file.write_all(raw)?;
+        for v in raw.chunks_exact(4){
+            let x=f32::from_le_bytes(v.try_into()?);
+            if !x.is_finite(){return Err("E_MODEL: nonfinite checkpoint tensor".into());}
+            values.push(x);
+        }
+        left-=n as u64;
+    }
+    if source.read(&mut [0u8;1])?!=0||format!("{:x}",digest.finalize())!=claimed{return Err("E_INTEGRITY: proposed tensor bytes".into());}
+    file.as_file_mut().seek(std::io::SeekFrom::Start(0))?;
+    object["value"]["resource"]=json!(resource);object["value"]["offset"]=json!(0);object["value"]["sha256"]=json!(claimed);
+    Ok(Staged{object,name:resource.to_owned(),file,values})
+}
+pub(crate) fn checkpoint(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
+    use crate::persistence::Delta;
+    check(c)?;s.require_root_write()?;
+    if s.branch!="main"||q["expected"]!=s.revision||s.manifest["profile"]!="model"{return Err("E_CONFLICT: exact writable model head required".into());}
+    let address=string(q,"address")?;
+    let mut state=local_editable(s,address,"model:state")?;
+    let original=state["value"].clone();
+    let steps=numeric(q,"steps")?;
+    if !(1..=10000).contains(&steps){return Err("E_LIMIT: training steps".into());}
+    let group=string(q,"group")?;
+    let group_idx=original["groups"].as_array().ok_or("E_MODEL: groups")?.iter().position(|g|g["name"]==group&&g["trainable"]==true).ok_or("E_AUTHORITY: selected group is not trainable")?;
+    let group_desc=&original["groups"][group_idx];
+    if !crate::schema::digest(&original["dataset"])||hash(canonical(&q["dataset"])?.as_bytes())!=original["dataset"]{return Err("E_EVIDENCE: dataset pin".into());}
+    let evidence=&q["evidence"];
+    if evidence["experiment"]!=original["experiment"]||evidence["seed"]!=original["seed"]||evidence["backend"].as_str().is_none_or(|v|v.is_empty()||v.len()>120){
+        return Err("E_EVIDENCE: external training receipt".into());
+    }
+    if canonical(evidence)?.len()>65536{return Err("E_LIMIT: training receipt".into());}
+    let base=s.revision.clone();
+    let tag=hash(canonical(&json!([base,address,group,steps]))?.as_bytes());
+    let mut staged=vec![];
+    let mut bindings=BTreeMap::<String,String>::new();
+    let mut slots=BTreeMap::<(String,String),String>::new();
+    let report={
+        let env=s.env()?;
+        model_state(&env,address,c)?;
+        let graph=Graph::open(&env,env.root_id(),string(&original,"graph")?,c)?;
+        // Aliases could otherwise mutate a frozen group through a trainable name.
+        let mut used=BTreeSet::new();
+        for t in graph.parameters.values(){if !used.insert(t.address.clone()){return Err("E_AUTHORITY: aliased graph parameters require explicit reconstruction".into());}}
+        for g in original["groups"].as_array().ok_or("E_MODEL")?{
+            if let Some(all)=g["optimizer"]["slots"].as_object(){
+                for (p,ss) in all{
+                    for (slot,a) in ss.as_object().ok_or("E_MODEL: optimizer slot map")?{
+                        let addr=a.as_str().ok_or("E_MODEL: slot address")?.to_owned();
+                        if !used.insert(addr.clone()){return Err("E_AUTHORITY: aliased optimizer state".into());}
+                        if g["name"]==group{slots.insert((p.clone(),slot.clone()),addr);}
+                    }
+                }
+            }
+        }
+        for p in group_desc["members"].as_array().ok_or("E_MODEL: group members")?{
+            let p=p.as_str().ok_or("E_MODEL: member")?;
+            let t=graph.parameters.get(p).ok_or("E_MODEL: parameter")?;
+            bindings.insert(p.to_owned(),t.address.clone());
+        }
+        let updates=q["updates"].as_array().filter(|a|a.len()==bindings.len()).ok_or("E_MODEL: complete selected group update required")?;
+        let slot_updates=q["slots"].as_array().filter(|a|a.len()==slots.len()).ok_or("E_MODEL: complete selected optimizer update required")?;
+        let mut previous=BTreeMap::new();let mut total=0u64;
+        for(k,t)in &graph.parameters{
+            total=total.checked_add(t.n).filter(|n|*n<=EXEC_ELEMENTS as u64).ok_or("E_LIMIT: reference checkpoint parameters")?;
+            previous.insert(k.clone(),t.load(c)?);
+        }
+        let mut candidate=previous.clone();let mut seen=BTreeSet::new();
+        for upd in updates{
+            let p=string(upd,"parameter")?;
+            if !seen.insert(p.to_owned()){return Err("E_MODEL: repeated update".into());}
+            let target=bindings.get(p).ok_or("E_AUTHORITY: parameter outside selected group")?;
+            let item=stage_tensor(s,&env,target,upd,&format!("Tensor.{tag}.{}",staged.len()),c)?;
+            candidate.insert(p.to_owned(),item.values.clone());staged.push(item);
+        }
+        let mut seen_slots=BTreeSet::new();
+        for upd in slot_updates{
+            let key=(string(upd,"parameter")?.to_owned(),string(upd,"slot")?.to_owned());
+            if !seen_slots.insert(key.clone()){return Err("E_MODEL: repeated slot".into());}
+            let target=slots.get(&key).ok_or("E_AUTHORITY: optimizer outside selected group")?;
+            let item=stage_tensor(s,&env,target,upd,&format!("Tensor.{tag}.{}",staged.len()),c)?;
+            total=total.checked_add(item.values.len()as u64).filter(|n|*n<=2*EXEC_ELEMENTS as u64).ok_or("E_LIMIT: checkpoint optimizer state")?;
+            staged.push(item);
+        }
+        let (train,holdout,output)=fixed_dataset(&graph,&q["dataset"],c)?;
+        let mut budget=4*WORK;
+        let before=loss(&graph,&previous,&train,&output,&mut budget,c)?;
+        let after=loss(&graph,&candidate,&train,&output,&mut budget,c)?;
+        let old_holdout=loss(&graph,&previous,&holdout,&output,&mut budget,c)?;
+        let new_holdout=loss(&graph,&candidate,&holdout,&output,&mut budget,c)?;
+        if after>=before||new_holdout>old_holdout{
+            return Err(format!("E_EVIDENCE: checkpoint rejected; training {before}->{after}, holdout {old_holdout}->{new_holdout}").into());
+        }
+        json!({"evaluator":BACKEND,"loss":"mean squared error, millionths","trainBefore":before,"trainAfter":after,
+            "holdoutBefore":old_holdout,"holdoutAfter":new_holdout,"trainRows":train.len(),"holdoutRows":holdout.len(),
+            "graphHash":graph.digest,"dataset":original["dataset"],"experiment":original["experiment"],"backendEvidence":evidence})
+    };
+    let step=numeric(&original,"step")?.checked_add(steps).filter(|v|*v<=9_007_199_254_740_991).ok_or("E_LIMIT: checkpoint step")?;
+    let group_step=group_desc.get("step").map_or(Some(0),Value::as_u64).ok_or("E_MODEL: group step")?.checked_add(steps).filter(|v|*v<=9_007_199_254_740_991).ok_or("E_LIMIT: checkpoint group step")?;
+    let receipt_id=format!("Checkpoint.{tag}");
+    state["value"]["step"]=json!(step);
+    state["value"]["groups"][group_idx]["step"]=json!(group_step);
+    state["value"]["lastCheckpoint"]=json!(format!("{}/{}",s.manifest["id"].as_str().ok_or("E_MODEL")?,receipt_id));
+    let mut objects=staged.iter().map(|x|x.object.clone()).collect::<Vec<_>>();
+    objects.push(state);
+    objects.push(json!({"id":receipt_id,"type":"model:checkpoint","authority":"fixed","refs":[],"value":{
+        "version":1,"from":base,"state":address,"group":group,"steps":steps,"step":step,"evaluation":report,
+        "tensors":staged.iter().map(|x|json!({"id":x.object["id"],"sha256":x.object["value"]["sha256"]})).collect::<Vec<_>>()}}));
+    check(c)?;
+    // Files are private verified staging copies. The native SQLite transaction
+    // appends immutable chunks, updates descriptors, and advances the same CAS.
+    let resources=staged.iter_mut().map(|x|(x.name.as_str(),x.file.as_file_mut() as &mut dyn std::io::Read)).collect();
+    let revision=s.package.commit("main",&base,"model-checkpoint",Delta{objects:&objects,resources,..Default::default()})?;
+    s.root=revision.clone();s.switch(&revision)?;
+    Ok(json!({"revision":revision,"parent":base,"checkpoint":receipt_id,"step":step,"groupStep":group_step,"evaluation":report,"committed":true}))
+}
+
 pub(crate) fn request(s:&Session,q:&Value,c:&AtomicBool)->Result<Value>{
     check(c)?;
     if q.get("device").is_some_and(|v|v!="cpu"){return Err("E_CAPABILITY: device unavailable for reference backend".into());}

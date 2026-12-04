@@ -376,7 +376,7 @@ impl Session {
         "grants":{"compute.wasm":self.wasm,"edit":self.writable},"authoring":["blank","author","compileAdd","edit","saveAs","templateCheck","instantiateTemplate","publishLocal","branch","rollback","undo","redo","history","semanticPreview","semanticModify","semanticDiff","impact"],"dependencies":self.dependencies_status(),
         "platform":["mergePreview","mergeApply","profileExecution","jobPlan","jobExecute","jobCollect","compressValue","decompressValue"],
         "trust":["generateKey","signRevision","verifySignature","sealValue","openSealed","verifyComponent","certifiedRun"],
-        "models":["tensorDescribe","tensorRead","tensorVerify","modelGraph","modelRun","modelState","hybridRun"],
+        "models":["tensorDescribe","tensorRead","tensorVerify","modelGraph","modelRun","modelState","modelCheckpoint","hybridRun"],
         "computational":["runCached","virtual","tools","invokeTool","inverse","objectRef","controlledExperiment","representationPlan"],
         "embedded":self.manifest["embedded"],"videoBackends":["vp8-indexed/1","host"],"representations":["publication","page","table","layers","curve","mesh","rig","lattice","clip","media","board","workspace"],"entrypoints":self.manifest["entrypoints"]}),
             ),
@@ -422,6 +422,7 @@ impl Session {
                     profiles::simulate(&env, a, tick)
                 }
             }
+            "modelCheckpoint"=>crate::model_graph::checkpoint(self,q,cancel),
             "tensorDescribe" | "tensorRead" | "tensorVerify" | "modelGraph" | "modelRun" | "modelState" | "hybridRun" => {
                 crate::model_graph::request(self,q,cancel)
             }
