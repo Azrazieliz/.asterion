@@ -11,6 +11,12 @@ const TEXT:Rgb=[230,234,240];
 const QUIET:Rgb=[151,163,181];
 const ACCENT:Rgb=[117,208,190];
 const GAP:f32=10.;
+const MAX_SECTIONS:usize=128;
+const MAX_CHILDREN:usize=64;
+const MAX_NODES:usize=2048;
+const MAX_DEPTH:usize=24;
+const MAX_SCROLL:u32=4_194_304;
+const MAX_STAGES:usize=256;
 fn check(c:&AtomicBool)->Result<()>{
     if c.load(Ordering::Relaxed){Err("E_CANCELLED".into())}else{Ok(())}
 }
@@ -41,7 +47,7 @@ fn arguments(v:&Value)->Result<()>{
 }
 fn validate_node(n:&Value,ids:&mut BTreeSet<String>,count:&mut usize,depth:usize)->Result<()>{
     *count+=1;
-    if *count>256||depth>12{return Err("E_LIMIT: workspace tree".into());}
+    if *count>MAX_NODES||depth>MAX_DEPTH{return Err("E_LIMIT: workspace tree".into());}
     let id=string(n,"id")?;
     if !ident(id)||!ids.insert(id.to_owned()){return Err("E_TYPE: duplicate workspace node".into());}
     if n.get("weight").is_some_and(|v|!v.as_u64().is_some_and(|a|(1..=16).contains(&a)))||
@@ -56,7 +62,7 @@ fn validate_node(n:&Value,ids:&mut BTreeSet<String>,count:&mut usize,depth:usize
     }
     match kind{
         "row"|"column"=>{
-            for child in n["children"].as_array().filter(|a|(1..=12).contains(&a.len())).ok_or("E_LIMIT: workspace children")?{
+            for child in n["children"].as_array().filter(|a|(1..=MAX_CHILDREN).contains(&a.len())).ok_or("E_LIMIT: workspace children")?{
                 validate_node(child,ids,count,depth+1)?;
             }
         }
@@ -81,7 +87,7 @@ fn validate_node(n:&Value,ids:&mut BTreeSet<String>,count:&mut usize,depth:usize
         "relations"|"editor"|"revision"|"image"=>{label(n,"title")?;addr(n,"source")?;}
         "timeline"=>{
             label(n,"title")?;let end=n["duration"].as_u64().filter(|v|(1..=1_000_000).contains(v)).ok_or("E_LIMIT: timeline")?;
-            for stage in n["stages"].as_array().filter(|a|(1..=12).contains(&a.len())).ok_or("E_LIMIT: timeline stages")?{
+            for stage in n["stages"].as_array().filter(|a|(1..=MAX_STAGES).contains(&a.len())).ok_or("E_LIMIT: timeline stages")?{
                 label(stage,"title")?;
                 if !stage["tick"].as_u64().is_some_and(|t|t<=end){return Err("E_RANGE: timeline stage".into());}
             }
@@ -95,7 +101,7 @@ pub(crate) fn validate(v:&Value)->Result<()>{
     label(v,"title")?;
     if v.get("navigation").is_some_and(|v|!matches!(v.as_str(),Some("tabs"|"sidebar"))){return Err("E_CAPABILITY: workspace navigation".into());}
     let mut ids=BTreeSet::new();let mut count=0;
-    for s in v["sections"].as_array().filter(|a|(1..=12).contains(&a.len())).ok_or("E_LIMIT: workspace sections")?{
+    for s in v["sections"].as_array().filter(|a|(1..=MAX_SECTIONS).contains(&a.len())).ok_or("E_LIMIT: workspace sections")?{
         let id=string(s,"id")?;
         if !ident(id)||!ids.insert(id.to_owned()){return Err("E_TYPE: workspace section identity".into());}
         label(s,"title")?;validate_node(&s["layout"],&mut ids,&mut count,0)?;
@@ -340,7 +346,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
             Ok(json!({"section":at}))
         }
         "workspaceScroll"|"workspacePan"=>{
-            s.workspace_scroll=q["offset"].as_u64().filter(|n|*n<=65536).ok_or("E_RANGE: scroll")? as u32;
+            s.workspace_scroll=q["offset"].as_u64().filter(|n|*n<=u64::from(MAX_SCROLL)).ok_or("E_RANGE: scroll")? as u32;
             Ok(json!({"scroll":s.workspace_scroll}))
         }
         "workspaceOrbit"=>{
@@ -366,7 +372,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         "workspaceFollow"|"workspaceRelationBack"=>{let n=node(s,&v,string(q,"node")?)?;follow(s,n,q)}
         "workspacePage"=>{
             let n=node(s,&v,string(q,"node")?)?;
-            if n["type"]!="relations"&&!(n["type"]=="viewport"&&n["projection"]=="records"){return Err("E_SCOPE: pageable component".into());}
+            if !matches!(n["type"].as_str(),Some("relations"|"text"|"timeline"))&&!(n["type"]=="viewport"&&n["projection"]=="records"){return Err("E_SCOPE: pageable component".into());}
             let offset=q["offset"].as_u64().filter(|n|*n<=1_000_000).ok_or("E_LIMIT: component page")? as usize;
             s.workspace_pages.insert(string(n,"id")?.to_owned(),offset);Ok(json!({"offset":offset}))
         }
@@ -461,7 +467,14 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         _=>Err("E_CAPABILITY: workspace request".into())
     }
 }
-fn horizontal(n:&Value,w:f32)->bool{n["type"]=="row"&&w>=n["breakpoint"].as_u64().unwrap_or(620).clamp(260,1800)as f32}
+fn horizontal(n:&Value,w:f32)->bool{
+    if n["type"]!="row"||w<n["breakpoint"].as_u64().unwrap_or(620).clamp(260,1800)as f32{return false;}
+    let Some(children)=n["children"].as_array()else{return false;};
+    let span=w-GAP*children.len().saturating_sub(1)as f32;
+    let total=children.iter().map(weight).sum::<f32>();
+    // Stack instead of creating clipped or unreachable controls in narrow weighted columns.
+    children.iter().all(|child|span*weight(child)/total>=150.)
+}
 fn weight(n:&Value)->f32{n["weight"].as_u64().unwrap_or(1)as f32}
 fn stretch(n:&Value)->f32{
     if let Some(v)=n["weight"].as_u64(){return v as f32;}
@@ -475,7 +488,7 @@ fn preferred(n:&Value,w:f32)->f32{
         }else{children.iter().map(|n|preferred(n,w)).sum::<f32>()+GAP*(children.len()-1)as f32}
     }else{
         n["minHeight"].as_u64().unwrap_or(match n["type"].as_str(){
-            Some("viewport")=>if w<500.{280}else{400},Some("binding")=>88,Some("tool"|"editor")=>92,Some("timeline")=>116,Some("relations")=>320,Some("revision")=>220,Some("image")=>260,_=>112})as f32
+            Some("viewport")=>if w<500.{280}else{400},Some("binding")=>88,Some("tool"|"editor")=>92,Some("timeline")=>154,Some("relations")=>320,Some("revision")=>220,Some("image")=>260,_=>112})as f32
     }
 }
 fn fitted(f:&mut Frame,r:[f32;4],title:&str,nominal:f32,min:f32,color:Rgb,center:bool){
@@ -615,8 +628,18 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
     match string(n,"type")?{
         "text"=>{
             let t=string(n,"text")?;let edit=writable(s)&&n["editable"]==true&&s.package.object(&s.revision,&s.selected)?.get("authority")==Some(&json!("editable"));
-            words(f,12.,43.,w-24.,h-if edit{88.}else{46.},t,QUIET);
-            f.semantic([12.,40.,w-24.,(h-if edit{82.}else{42.}).max(1.)],"text",t,None);
+            let lines=typography::lines(t,14.,(w-24.).max(1.),typography::Face::Sans);
+            let footer=if edit{44.}else{0.};
+            let plain=((h-46.-footer)/20.).floor().max(1.)as usize;
+            let paged=lines.len()>plain;
+            let limit=if paged{((h-80.-footer)/20.).floor().max(1.)as usize}else{plain};
+            let start=s.workspace_pages.get(string(n,"id")?).copied().unwrap_or(0).min(lines.len().saturating_sub(1));
+            let end=(start+limit).min(lines.len());
+            for(i,line)in lines[start..end].iter().enumerate(){
+                f.text(12.,57.+i as f32*20.,14.,line,QUIET,w-24.);
+            }
+            f.semantic([12.,40.,w-24.,(limit as f32*20.).min(h-40.).max(1.)],"text",&lines[start..end].join("\n"),None);
+            if paged{page_controls(s,f,n,[12.,h-footer-32.,w-24.,28.],start,end,lines.len(),limit,"lines");}
             if edit{button(f,[12.,h-42.,(w-24.).min(146.),32.],"Edit text",action(s,n,"workspaceTextSelect"),false);}
         }
         "binding"=>{
@@ -667,11 +690,16 @@ fn leaf(s:&Session,f:&mut Frame,n:&Value,c:&AtomicBool)->Result<()>{
             let duration=n["duration"].as_u64().ok_or("E_TYPE")?;let tick=u64::from(s.tick).min(duration);
             let span=(w-24.).max(1.);
             f.rect([12.,54.,span,3.],EDGE);f.rect([12.,54.,span*tick as f32/duration as f32,3.],ACCENT);
-            let stages=n["stages"].as_array().ok_or("E_TYPE")?;let cw=span/stages.len()as f32;
-            for(i,stage)in stages.iter().enumerate(){
+            let stages=n["stages"].as_array().ok_or("E_TYPE")?;
+            let limit=((span/96.).floor().max(1.)as usize).min(stages.len());
+            let start=s.workspace_pages.get(string(n,"id")?).copied().unwrap_or(0).min(stages.len()-1);
+            let start=start/limit*limit;let end=(start+limit).min(stages.len());
+            let cw=span/(end-start)as f32;
+            for(i,stage)in stages[start..end].iter().enumerate(){
                 let mut a=action(s,n,"workspaceSeek");a["tick"]=stage["tick"].clone();
                 button(f,[12.+i as f32*cw,70.,(cw-3.).max(1.),30.],string(stage,"title")?,a,stage["tick"]==tick);
             }
+            if stages.len()>limit{page_controls(s,f,n,[12.,h-34.,span,28.],start,end,stages.len(),limit,"stages");}
         }
         _=>return Err("E_CAPABILITY: leaf".into()),
     }
@@ -717,22 +745,31 @@ pub(super) fn render(s:&Session,v:&Value,width:u32,height:u32,c:&AtomicBool)->Re
     f.semantic([14.,6.,(w-120.).max(100.),32.],"heading",string(v,"title")?,None);
     button(&mut f,[w-100.,8.,88.,32.],"Inspect",json!({"method":"presentation","mode":"inspect"}),false);
     let ss=sections(v)?;
-    let sidebar=v["navigation"]=="sidebar"&&w>=720.&&h>=ss.len() as f32*38.+75.;
+    let sidebar=v["navigation"]=="sidebar"&&w>=720.;
     let nav_w=if sidebar{170.}else{0.};
-    let columns=if w<560.{ss.len().min(3)}else{ss.len().min(8)};
-    let nav_rows=if sidebar{0}else{ss.len().div_ceil(columns)};
-    // Compress navigation vertically only in very short windows. All section
-    // targets remain inside the navigation surface.
-    let nav_step=if nav_rows>0{38f32.min(((h-112.)/nav_rows as f32).max(16.))}else{38.};
-    let top=if sidebar{51.}else{51.+nav_rows as f32*nav_step};
-    for(i,sec)in ss.iter().enumerate(){
+    let columns=if w<560.{ss.len().min(3)}else{ss.len().min(((w-24.)/112.).floor().max(1.)as usize)};
+    let rows=if sidebar{1}else if h>=340.{2}else{1};
+    let capacity=if sidebar{((h-125.)/38.).floor().max(1.)as usize}else{columns*rows};
+    let paged=ss.len()>capacity;
+    let start=s.workspace_section/capacity*capacity;
+    let end=(start+capacity).min(ss.len());
+    let nav_rows=if sidebar{0}else{(end-start).div_ceil(columns)};
+    let nav_step=38.;
+    let top=if sidebar{51.}else{51.+nav_rows as f32*nav_step+if paged{32.}else{0.}};
+    for(i,sec)in ss[start..end].iter().enumerate(){
         let cell=if sidebar{[10.,55.+i as f32*38.,nav_w-18.,33.]}
-            else{let cw=(w-24.)/columns as f32;[12.+(i%columns)as f32*cw,47.+(i/columns)as f32*nav_step,cw-5.,(nav_step-4.).max(12.)]};
-        button(&mut f,cell,string(sec,"title")?,json!({"method":"workspaceSection","section":i,"expected":s.revision}),i==s.workspace_section);
+            else{let cw=(w-24.)/columns as f32;[12.+(i%columns)as f32*cw,47.+(i/columns)as f32*nav_step,cw-5.,nav_step-4.]};
+        button(&mut f,cell,string(sec,"title")?,json!({"method":"workspaceSection","section":start+i,"expected":s.revision}),start+i==s.workspace_section);
+    }
+    if paged{
+        let (x,y,span)=if sidebar{(10.,55.+(end-start)as f32*38.,nav_w-18.)}else{(12.,top-32.,w-24.)};
+        let half=(span-6.)/2.;
+        if start>0{button(&mut f,[x,y,half,28.],"Previous sections",json!({"method":"workspaceSection","section":start.saturating_sub(capacity),"expected":s.revision}),false);}
+        if end<ss.len(){button(&mut f,[x+half+6.,y,half,28.],"Next sections",json!({"method":"workspaceSection","section":end,"expected":s.revision}),false);}
     }
     let bx=nav_w+12.;let bw=(w-bx-12.).max(1.);let bh=(h-top-56.).max(1.);
     let root=&active(s,v)?["layout"];
-    let content=preferred(root,bw).max(bh);let max=(content-bh).ceil().max(0.).min(65536.)as u32;let scroll=s.workspace_scroll.min(max);
+    let content=preferred(root,bw).max(bh);let max=(content-bh).ceil().max(0.).min(MAX_SCROLL as f32)as u32;let scroll=s.workspace_scroll.min(max);
     let mut body=Frame{pixels:Pixmap::new(bw.floor()as u32,bh.floor()as u32).ok_or("E_LIMIT")?,hits:vec![],semantics:vec![],diagnostic:None};
     body.pixels.fill(Color::from_rgba8(BASE[0],BASE[1],BASE[2],255));
     body.hits.push(Hit{rect:[0.,0.,bw,bh],action:json!({"method":"workspacePan","expected":s.revision,"offset":scroll,"max":max})});

@@ -30,6 +30,7 @@ final class WorkspaceBuilder extends LinearLayout {
     private final boolean limited;
     private final Save save;
     private TextView status;
+    private int selectedSection=0;
 
     WorkspaceBuilder(Context context,String owner,JSONObject existing,JSONObject catalog,Save save)throws Exception{
         super(context);setOrientation(VERTICAL);
@@ -116,14 +117,22 @@ final class WorkspaceBuilder extends LinearLayout {
         });
         if(limited)label(this,"Large or additional objects are not included in this visual source picker. Existing bindings are preserved.",false);
         JSONArray sections=draft.getJSONArray("sections");
-        for(int i=0;i<sections.length();i++){
-            final int at=i;JSONObject section=sections.getJSONObject(i);
-            LinearLayout panel=column(this,0);label(panel,"Section "+(i+1),true);
-            bindText(panel,"Section title",section,"title");
-            LinearLayout r=row(panel);compact(r,"Up",()->swap(sections,at,-1));compact(r,"Down",()->swap(sections,at,1));compact(r,"Remove",()->remove(sections,at));
-            node(panel,section.getJSONObject("layout"),null,-1,0);
-        }
-        action(this,"Add section",()->{if(sections.length()>=12)throw new IllegalArgumentException("Maximum 12 sections");sections.put(section("New section"));render();});
+        selectedSection=Math.min(selectedSection,sections.length()-1);
+        String[] sectionLabels=new String[sections.length()];
+        for(int i=0;i<sections.length();i++)sectionLabels[i]=(i+1)+". "+sections.getJSONObject(i).optString("title");
+        final int at=selectedSection;JSONObject currentSection=sections.getJSONObject(at);
+        action(this,"Choose section ("+(at+1)+"/"+sections.length()+")",()->
+            new AlertDialog.Builder(getContext()).setTitle("Workspace sections").setItems(sectionLabels,(d,i)->{
+                selectedSection=i;try{render();}catch(Exception e){message(e);}
+            }).show());
+        LinearLayout panel=column(this,0);label(panel,"Section "+(at+1),true);
+        bindText(panel,"Section title",currentSection,"title");
+        LinearLayout r=row(panel);
+        compact(r,"Up",()->{if(at>0){selectedSection=at-1;swap(sections,at,-1);}});
+        compact(r,"Down",()->{if(at+1<sections.length()){selectedSection=at+1;swap(sections,at,1);}});
+        compact(r,"Remove",()->remove(sections,at));
+        node(panel,currentSection.getJSONObject("layout"),null,-1,0);
+        action(this,"Add section",()->{if(sections.length()>=128)throw new IllegalArgumentException("Maximum 128 sections");sections.put(section("New section"));selectedSection=sections.length()-1;render();});
         action(this,"Save workspace",()->{
             if(draft.optString("title").trim().isEmpty())throw new IllegalArgumentException("Enter a workspace title");
             // Do not install unused draft values after a component was removed.
@@ -139,7 +148,7 @@ final class WorkspaceBuilder extends LinearLayout {
     }
     private static String name(String type){for(int i=0;i<TYPES.length;i++)if(TYPES[i].equals(type))return TITLES[i];return type;}
     private void node(LinearLayout into,JSONObject n,JSONArray siblings,int at,int depth)throws Exception{
-        if(depth>12)throw new IllegalArgumentException("Workspace nesting exceeds supported profile");
+        if(depth>24)throw new IllegalArgumentException("Workspace nesting exceeds supported profile");
         LinearLayout panel=column(into,Math.min(12,depth*3));panel.setBackgroundColor(depth%2==0?0x0d8099aa:0x168099aa);
         String type=n.getString("type");
         label(panel,name(type)+("row".equals(type)||"column".equals(type)?"":": "+n.optString("title")),true);
@@ -149,7 +158,7 @@ final class WorkspaceBuilder extends LinearLayout {
             JSONArray children=n.getJSONArray("children");
             for(int i=0;i<children.length();i++)node(panel,children.getJSONObject(i),children,i,depth+1);
             action(panel,"Add component",()->{
-                if(children.length()>=12||depth>=11)throw new IllegalArgumentException("Container limit");
+                if(children.length()>=64||depth>=24)throw new IllegalArgumentException("Container limit");
                 new AlertDialog.Builder(getContext()).setTitle("Add component").setItems(TITLES,(d,which)->{
                     try{JSONObject child=newComponent(TYPES[which]);children.put(child);render();configure(child);}catch(Exception e){message(e);}
                 }).show();
@@ -372,7 +381,7 @@ final class WorkspaceBuilder extends LinearLayout {
                 JSONArray stages=n.getJSONArray("stages");LinearLayout area=column(form,4);List<EditText[]> fields=new ArrayList<>();
                 Action add=()->{LinearLayout r=column(area,3);EditText[] pair={field(r,"Stage title","Stage",false),field(r,"Stage tick","0",false)};fields.add(pair);action(r,"Remove stage",()->{if(fields.size()<=1)throw new IllegalArgumentException("Keep one stage");fields.remove(pair);area.removeView(r);});};
                 for(int i=0;i<stages.length();i++){add.run();JSONObject st=stages.getJSONObject(i);fields.get(i)[0].setText(st.optString("title"));fields.get(i)[1].setText(st.optString("tick"));}
-                action(form,"Add stage",()->{if(fields.size()>=12)throw new IllegalArgumentException("Maximum 12 stages");add.run();});
+                action(form,"Add stage",()->{if(fields.size()>=256)throw new IllegalArgumentException("Maximum 256 stages");add.run();});
                 read.add(()->{long end=number(duration,1,1000000);JSONArray next=new JSONArray();for(EditText[] f:fields)next.put(new JSONObject().put("title",nonempty(f[0])).put("tick",number(f[1],0,end)));n.put("duration",end).put("stages",next);});break;
             }
             default:break;

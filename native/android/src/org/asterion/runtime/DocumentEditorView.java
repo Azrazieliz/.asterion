@@ -204,6 +204,10 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         },catalog->{
             reset(existing==null?"Create a native workspace":"Edit native workspace");
             button(body,"Discard / objects",this::refresh);
+            android.widget.CheckBox home=new android.widget.CheckBox(getContext());
+            home.setText("Make this the document's opening representation");
+            home.setChecked(existing!=null&&(packageId+"/"+existing.optString("id")).equals(manifest.optJSONObject("metadata")==null?"":manifest.getJSONObject("metadata").optJSONObject("studio")==null?"":manifest.getJSONObject("metadata").getJSONObject("studio").optString("home")));
+            body.addView(home,new LayoutParams(-1,-2));
             WorkspaceBuilder builder=new WorkspaceBuilder(getContext(),packageId,existing,catalog,(id,value,added)->{
                 JSONObject q=mutation(expected);
                 if(existing==null){
@@ -212,7 +216,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
                 }else{
                     q.put("objects",added).put("edits",new JSONArray().put(new JSONObject().put("id",id).put("value",value)));
                 }
-                q.put("home",id);
+                if(home.isChecked())q.put("home",id);
                 commit(q);
             });
             body.addView(builder,new LayoutParams(-1,-2));
