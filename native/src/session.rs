@@ -149,7 +149,7 @@ impl Session {
         if let Some((owner,id))=home{
             if self.manifest["id"]==owner&&self.manifest["objects"].get(id).is_some()&&
                 self.package.object(&self.revision,id)?["type"]=="core:representation"{
-                if self.selected!=id{self.select(id)?;}
+                if self.selected!=id{let id=id.to_owned();self.select(&id)?;}
                 return Ok(());
             }
         }
