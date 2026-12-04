@@ -56,3 +56,11 @@ Both saved documents matched direct inference from the original ONNX model, the 
 The unusual raw embedding scale is exposed without silently normalizing it or inferring semantic correctness. The result remains a numerical compatibility qualification of this existing model, not an artistic model selection or visual knowledge acceptance.
 
 The unchanged executed harness is `native/qa/mobileclip_adapter_replay.py`, SHA-256 `99fe269978e56793b13d1dc004d4782689941ff4137d14b659458d483f499c1f`. Original Windows receipt SHA-256: `4fcf74389ce2507dfbab99005f86dd057277fca19ae3dd113844e36c0c337978`. The safe Control full-result path is `results/asterion-qualification-20261204-corrected-adapter-report-mx970yhy.json`, blob `f16aadf48885a51441b9b516066aa28d01cb6dad`. The source-commit mapping to published equivalents is retained by the coordinating repository publication receipt.
+
+## Preprocessing authority and output interpretation
+
+A final read-only source check confirmed that the input preprocessing follows the executable quickstart in the exact [ONNX converter-maintainer's model card](https://huggingface.co/felixhrdyn/mobileclip2-s0-onnx/blob/99ca0cde6c76c0c56fcfeace07eb3a340ba17fc0/README.md), source revision `99ca0cde6c76c0c56fcfeace07eb3a340ba17fc0`, recovered README SHA-256 `6a92530ec3ce57ec2fc63a33bf4f0ca4438d52009ae3f7a83d9881c74216cc2d`. RGB conversion, shortest-edge 256 bilinear resize with integer truncation, center crop, CLIP mean/std constants, NumPy precision behavior and final FP32 NCHW layout agree with that example.
+
+The card's overview instead calls the input ImageNet-normalized. This internal inconsistency is retained explicitly; the executable quickstart was the chosen authority. Equivalence with an independently pinned upstream Apple preprocessor or original model was not qualified. The unusually large raw output scale does not identify its cause.
+
+The card applies a separate post-inference L2 normalization before cosine comparison. This qualification deliberately retains the raw ONNX output to test exact numerical transport and persistence, so that postprocessing was not applied. The result is not a semantic-similarity score or a model-quality approval. This source check reran no inference and modified no frozen package, tensor or original execution receipt.
