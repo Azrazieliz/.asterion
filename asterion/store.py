@@ -195,6 +195,8 @@ class Package:
         size=r["size"]
         stop=size if stop is None else stop
         require(type(start) is int and type(stop) is int and 0<=start<=stop<=size,"E_RANGE","Invalid half-open range")
+        if start==stop:
+            return
         for i in range(start//CHUNK, (stop+CHUNK-1)//CHUNK):
             data=self.block(r["chunks"][i],limit=CHUNK)
             offset=i*CHUNK
@@ -313,3 +315,21 @@ class Package:
                 require(self.manifest(m["parent"])["id"]==m["id"],"E_INTEGRITY","Revision lineage mismatch")
                 pending.append(m["parent"])
         return len(seen)
+
+    def export_embedded(self, name, destination, revision=None):
+        """Rehydrate a nested logical package as a standalone interchange file."""
+        parent=self.manifest(revision)
+        key=parent["embedded"].get(name)
+        require(key is not None,"E_DEP","No such embedded package")
+        require(self.manifest(key)["id"]==name,"E_INTEGRITY","Embedded namespace mismatch")
+        with Package(destination,create=True) as out:
+            try:
+                with out.transaction():
+                    out._embed(self,key,set())
+                    out.db.execute("INSERT INTO heads VALUES(?,?)",("main",key))
+                out.verify()
+            except BaseException:
+                out.close()
+                Path(destination).unlink(missing_ok=True)
+                raise
+        return key

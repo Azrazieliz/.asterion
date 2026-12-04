@@ -44,6 +44,11 @@ class Environment:
                     continue
                 visit(child,ancestors|{name})
         visit(sources[self.root],set())
+        for owner,dep in list(self.gaps):
+            if dep in self.active:
+                require(self.active[dep].revision==self.active[owner].manifest["dependencies"][dep],
+                        "E_CONFLICT","Incompatible embedded dependency pin",package=dep)
+                del self.gaps[(owner,dep)]
 
     def resolve(self,owner,target,expected=None):
         parts=target.split("/") if isinstance(target,str) else []

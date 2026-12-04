@@ -2,9 +2,10 @@
 from importlib.metadata import version
 import multiprocessing as mp
 import time
-from .store import Fault, require, digest
+from .store import Fault, require, digest, parse
 
 ABI="wasm/i32-v1"
+JSON_ABI="wasm/packed-json-v1"
 
 def _worker(conn,raw,desc,args):
     try:
@@ -27,8 +28,15 @@ def _worker(conn,raw,desc,args):
         require(isinstance(function,w.Func),"E_COMPONENT","Missing Wasm function export")
         signature=function.type(store)
         require([str(p) for p in signature.params]==["i32"]*len(args) and
-                [str(r) for r in signature.results]==["i32"],"E_TYPE","Wasm export signature mismatch")
-        conn.send(("ok",function(store,*args)))
+                [str(r) for r in signature.results]==["i64" if desc["abi"]==JSON_ABI else "i32"],"E_TYPE","Wasm export signature mismatch")
+        result=function(store,*args)
+        if desc["abi"]==JSON_ABI:
+            memory=instance.exports(store).get("memory")
+            start,size=(result & 0xffffffffffffffff)>>32,result & 0xffffffff
+            require(isinstance(memory,w.Memory) and size<=1024*1024 and start+size<=memory.data_len(store),
+                    "E_LIMIT","Invalid returned memory extent")
+            result=parse(bytes(memory.read(store,start,start+size)))
+        conn.send(("ok",result))
     except Fault as e:
         conn.send((e.code,str(e)))
     except ImportError:
@@ -40,14 +48,14 @@ def _worker(conn,raw,desc,args):
         conn.close()
 
 def execute(package,revision,d,inputs,grants,*,cancel=None,timeout=5):
-    require(d.get("abi")==ABI,"E_COMPONENT","Unsupported component ABI")
+    require(d.get("abi") in (ABI,JSON_ABI),"E_COMPONENT","Unsupported component ABI")
     require("compute.wasm" in grants and set(d.get("capabilities",[]))<=set(grants)
             and set(d.get("capabilities",[]))<={"compute.wasm"},"E_PERMISSION","Component capability unavailable")
     require(type(d.get("fuel")) is int and 1<=d["fuel"]<=10_000_000 and type(d.get("memory")) is int
             and 0<=d["memory"]<=64*1024*1024,"E_LIMIT","Component budget outside host limits")
     order=d.get("parameters")
     require(type(order) is list and len(order)==len(inputs) and set(order)==set(inputs) and
-            d["output"]=="int" and all(t=="int" for t in d["inputs"].values()),"E_TYPE","Invalid component signature")
+            d["output"]==("json" if d["abi"]==JSON_ABI else "int") and all(t=="int" for t in d["inputs"].values()),"E_TYPE","Invalid component signature")
     args=[inputs[k] for k in order]
     require(all(type(x) is int and -(2**31)<=x<2**31 for x in args),"E_TYPE","Component expects i32")
     r=package.manifest(revision)["resources"].get(d["resource"])

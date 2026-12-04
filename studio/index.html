@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Asterion Studio</title><link href="/style.css" rel="stylesheet"><script type="module" src="/studio.js"></script></head>
+<body><header><span class="brand">Asterion <b>Studio</b></span><span id="profile"></span><button id="open">Open file</button><button id="link">Link dependency</button><input id="file" type="file" hidden accept=".asterion,.astk,.asta,.astmodel"><button id="export">Export selection</button></header>
+<main><aside><h2>Objects</h2><input id="filter" type="search" placeholder="Find an object" aria-label="Find an object"><div class="switches"><button id="relations">Relationships</button><button id="revisions">Revisions</button></div><nav id="objects"></nav></aside>
+<article><div id="package"></div><h1 id="title"></h1><p id="description"></p><div id="surface"></div>
+<div class="tools"><button id="play" hidden>Play</button><label id="time" hidden>Time <input type="range" id="tick" min="0" value="0"><output id="clock">0</output></label></div>
+<details id="inspector"><summary>Object inspector</summary><pre id="inspect"></pre><div id="edit"></div></details><div role="status" id="status"></div></article></main></body></html>
