@@ -65,5 +65,26 @@ v=json.load(open(sys.argv[1])); v=v.get("ok",v)["value"]
 assert v["kind"]=="workspace" and v["title"]=="Native authoring acceptance",v
 assert [s["title"] for s in v["sections"]]==["Overview","Evidence and observations"],v
 PY
+# Host file actions must be initiated by the user, not by authored content.
+key F6
+xdotool type "$out/WindowCopy.asterion"
+sleep .35
+key Return
+test -f "$out/WindowCopy.asterion"
+key F7
+xdotool type "$out/WindowTemplate.asterion"
+sleep .35
+key Tab
+xdotool type 'WindowTemplate'
+sleep .35
+key Return
+test -f "$out/WindowTemplate.asterion"
+printf '%s\n' '{"method":"inspect"}' | native/target/debug/asterion-store rpc "$out/WindowTemplate.asterion" >"$out/window-template.json"
+python - "$out/window-template.json" <<'PY'
+import json,sys
+v=json.load(open(sys.argv[1])); v=v.get("ok",v)["manifest"]
+assert v["id"]=="WindowTemplate",v
+assert v["parent"] is None,v
+PY
 key Escape
 wait "$studio"

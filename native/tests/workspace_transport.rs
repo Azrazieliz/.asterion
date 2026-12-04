@@ -36,6 +36,16 @@ fn mixed_workspace_media_and_clock_use_actual_pinned_resources(){
     s.request(&json!({"method":"workspaceSection","section":1,"expected":s.revision}),&c).unwrap();assert!(!s.playing);
     assert!(s.request(&json!({"method":"workspaceSeek","node":"clip","tick":1,"expected":s.revision}),&c).is_err());
     assert_eq!(s.revision,state["revision"]);assert_eq!(source.head("main").unwrap(),pin);
+    // Portable instantiation keeps external media pinned while rebinding local data.
+    let target=dir.path().join("PhaseTemplate.astk");
+    let made=s.request(&json!({"method":"instantiateTemplate","expected":s.revision,"id":"PhaseTemplate","path":target}),&c).unwrap();
+    let mut t=Session::open(&target,&[],false,false).unwrap();t.reading=true;t.reading_home().unwrap();
+    let authored=t.package.object(made["revision"].as_str().unwrap(),"lab").unwrap();
+    let pair=&authored["value"]["sections"][0]["layout"]["children"][0]["children"];
+    assert_eq!(pair[0]["source"],"SignalMedia/clip");assert_eq!(pair[1]["source"],"PhaseTemplate/settings");
+    t.request(&json!({"method":"workspaceSeek","node":"clip","tick":10,"expected":t.revision}),&c).unwrap();
+    let reproduced=scene::render(&t,1200,820,&c).unwrap();assert!(reproduced.diagnostic.is_none(),"{:?}",reproduced.diagnostic);
+    assert_eq!(t.audio(0,64).unwrap(),pcm);
     if let Some(d)=std::env::var_os("ASTERION_PRESENTATION_EVIDENCE"){
         let d=PathBuf::from(d);std::fs::create_dir_all(&d).unwrap();
         video.pixels.save_png(d.join("12-signal-laboratory-desktop.png")).unwrap();std::fs::copy(&path,d.join("PhaseLab.astk")).unwrap();

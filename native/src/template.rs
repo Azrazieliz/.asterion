@@ -53,7 +53,7 @@ fn rebind_workspace(n:&mut Value,old:&str,new:&str)->Result<()>{
     let ty=string(n,"type")?.to_owned();
     match ty.as_str(){
         "row"|"column"=>{for c in n["children"].as_array_mut().ok_or("E_TYPE: workspace children")?{rebind_workspace(c,old,new)?;}}
-        "binding"|"viewport"|"relations"|"tool"|"image"|"editor"|"revision"=>{
+        "binding"|"viewport"|"relations"|"tool"|"image"|"media"|"editor"|"revision"=>{
             field(n,"source",old,new)?;
             if let Some(b)=n.get_mut("bindings"){
                 for input in b.as_object_mut().ok_or("E_TYPE: bindings")?.values_mut(){field(input,"source",old,new)?;}
@@ -127,7 +127,7 @@ fn transform(o:&mut Value,old:&str,new:&str)->Result<()>{
                         rebind_workspace(&mut section["layout"],old,new)?;
                     }
                 }
-                Some("table"|"curve")=>{field(v,"entry",old,new)?;field(v,"source",old,new)?;}
+                Some("table"|"curve"|"clip")=>{field(v,"entry",old,new)?;field(v,"source",old,new)?;}
                 _=>return Err("E_CAPABILITY: unsupported template representation".into()),
             }
         }

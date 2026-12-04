@@ -68,6 +68,7 @@ fn main() -> Result<()> {
     let chars=Rc::new(RefCell::new(Vec::new()));
     win.set_input_callback(Box::new(Characters(chars.clone())));
     let mut prompt:Option<Prompt>=None;
+    let mut file_action:Option<&str>=None;
     let mut draft:Option<DraftEditor>=None;
     let mut message:Option<String>=None;
     let mut frame = scene::render(&session, width as u32, height as u32, &cancel)?;
@@ -134,13 +135,22 @@ fn main() -> Result<()> {
             if command==Some("apply"){
                 let applied=p.request().and_then(|q|{
                     if let Some(d)=draft.as_mut(){d.apply_fields(&q).map(|_|json!({}))}
-                    else{session.request(&q,&cancel)}
+                    else if let Some(method)=file_action{
+                        let path=q["values"]["path"].as_str().filter(|x|!x.trim().is_empty()).ok_or("Enter a destination file path")?;
+                        let mut request=json!({"method":method,"expected":q["expected"],"path":path});
+                        if method=="instantiateTemplate"{
+                            request["id"]=q["values"]["id"].clone();
+                            let check=json!({"method":"templateCheck","expected":q["expected"],"id":request["id"]});
+                            session.request(&check,&cancel)?;
+                        }
+                        session.request(&request,&cancel)
+                    }else{session.request(&q,&cancel)}
                 });
                 match applied{
-                    Ok(_)=>{prompt=None;message=None;},
+                    Ok(_)=>{prompt=None;message=file_action.take().map(|_|"Destination created successfully; the source document is unchanged.".to_owned());},
                     Err(e)=>p.error=Some(e.to_string()),
                 }
-            }else if command==Some("cancel"){prompt=None;message=None;}
+            }else if command==Some("cancel"){prompt=None;file_action=None;message=None;}
             dirty=true;
         }else if draft.is_some(){
             if win.is_key_pressed(Key::Escape,KeyRepeat::No){draft=None;keyboard_focus=None;dirty=true;}
@@ -175,6 +185,12 @@ fn main() -> Result<()> {
                     keyboard_focus=None;dirty=true;
                 }
             }
+        }else if win.is_key_pressed(Key::F6,KeyRepeat::No)||win.is_key_pressed(Key::F7,KeyRepeat::No){
+            let template=win.is_key_pressed(Key::F7,KeyRepeat::No);
+            let mut fields=vec![json!({"name":"path","label":"Destination file path (must not exist)","value":"","kind":"text"})];
+            if template{fields.push(json!({"name":"id","label":"New independent package identity","value":"","kind":"text"}));}
+            prompt=Prompt::from_receipt(&json!({"editorPrompt":{"title":if template{"Instantiate independent template"}else{"Save document copy"},"node":"hostFile","revision":session.revision,"fields":fields}}))?;
+            file_action=Some(if template{"instantiateTemplate"}else{"saveAs"});session.playing=false;message=None;dirty=true;
         }else if win.is_key_pressed(Key::F4,KeyRepeat::No)||win.is_key_pressed(Key::F5,KeyRepeat::No){
             match DraftEditor::open(&session,win.is_key_pressed(Key::F5,KeyRepeat::No)){
                 Ok(d)=>{draft=Some(d);session.playing=false;keyboard_focus=None;message=None;},
@@ -298,7 +314,7 @@ fn main() -> Result<()> {
             } else {
                 format!("{} · {} · Asterion Studio",session.manifest["id"].as_str().unwrap_or("Package"),session.selected)
             };
-            let title=if draft.is_some(){format!("{title} · Workspace authoring")}else if session.writable{format!("{title} · F4 Edit workspace / F5 New workspace")}else{title};
+            let title=if draft.is_some(){format!("{title} · Workspace authoring")}else if session.writable{format!("{title} · F4 Edit / F5 New workspace / F6 Copy / F7 Template")}else{title};
             win.set_title(&title);
             if let Some(n)=keyboard_focus.and_then(|i|frame.semantics.get(i)){
                 let [x,y,w,h]=n.rect.map(|v|v.round().max(0.) as usize);
