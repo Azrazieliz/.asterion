@@ -42,6 +42,7 @@ fn main() -> Result<()> {
     }
     let mut session = Session::open(&path, &deps, edit, wasm)?;
     session.reading = reading;
+    if reading {session.reading_home()?;}
     let cancel = AtomicBool::new(false);
     let (mut width, mut height) = (920, 560);
     let mut win = Window::new(
@@ -105,11 +106,16 @@ fn main() -> Result<()> {
         if win.is_key_pressed(Key::Space, KeyRepeat::No) {
             event = Some(json!({"method":"toggle"}));
         }
-        if win.is_key_pressed(Key::Right, KeyRepeat::Yes) {
-            event = Some(json!({"method":"tick","tick":session.tick.wrapping_add(1)}));
-        }
-        if win.is_key_pressed(Key::Left, KeyRepeat::Yes) {
-            event = Some(json!({"method":"tick","tick":session.tick.saturating_sub(1)}));
+        for (key,next) in [(Key::Right,true),(Key::Left,false)] {
+            if win.is_key_pressed(key,KeyRepeat::Yes) {
+                let page = frame.hits.iter().find(|h|h.action["method"]=="publicationPage" &&
+                    h.action["page"].as_u64().is_some_and(|p|if next{p>session.publication_page as u64}else{p<session.publication_page as u64}));
+                if let Some(hit)=page{event=Some(hit.action.clone());}
+                else if !session.reading || !session.package.object(&session.revision,&session.selected).is_ok_and(|o|
+                    matches!(o["value"]["kind"].as_str(),Some("publication"|"page"))) {
+                    event=Some(json!({"method":"tick","tick":if next{session.tick.wrapping_add(1)}else{session.tick.saturating_sub(1)}}));
+                }
+            }
         }
         for (key, step) in [(Key::A, -0.12), (Key::D, 0.12)] {
             if win.is_key_pressed(key, KeyRepeat::Yes) {

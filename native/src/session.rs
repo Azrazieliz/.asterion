@@ -103,6 +103,7 @@ impl Session {
         if let Some(k) = home {
             self.select(&k)?
         }
+        if self.reading { self.reading_home()?; }
         Ok(())
     }
     pub fn select(&mut self, id: &str) -> Result<()> {
@@ -127,6 +128,23 @@ impl Session {
         self.contents_open = false;
         self.context = Value::Null;
         self.publication_results.clear();
+    }
+    /// A reader prefers an authored presentation if the default object is not one.
+    /// No representation is synthesized by pretending a raw object is a publication.
+    pub fn reading_home(&mut self) -> Result<()> {
+        if !self.selected.is_empty() && self.package.object(&self.revision,&self.selected)?["type"]=="core:representation" {
+            return Ok(());
+        }
+        let mut first=None;
+        let mut publication=None;
+        for id in self.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys().take(4096){
+            let o=self.package.object(&self.revision,id)?;
+            if o["type"]!="core:representation" {continue;}
+            if first.is_none(){first=Some(id.clone());}
+            if o["value"]["kind"]=="publication"{publication=Some(id.clone());break;}
+        }
+        if let Some(id)=publication.or(first){self.select(&id)?;}
+        Ok(())
     }
     pub fn presentation_title(&self) -> String {
         if let Ok(o) = self.package.object(&self.revision, &self.selected) {

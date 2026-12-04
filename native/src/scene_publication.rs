@@ -116,6 +116,7 @@ pub(crate) fn request(s:&mut Session,q:&Value,c:&AtomicBool)->Result<Value>{
         }
         "contents"=>{
             s.contents_open=!s.contents_open;
+            s.publication_page=0;
             Ok(json!({"open":s.contents_open}))
         }
         "contextSelect"=>{
@@ -349,17 +350,25 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
         let x=left+margin;let span=paper-margin*2.;
         if s.contents_open {
             f.text(x,43.,25.,"Contents",t.ink,span);
-            let mut y=62.;let mut found=false;
+            let mut y=62.;let mut sections=vec![];
             for id in s.manifest["objects"].as_object().ok_or("E_SCHEMA")?.keys().take(4096){
                 check(c)?;
                 let o=s.package.object(&s.revision,id)?;
                 if o["type"]!="core:representation"{continue;}
                 let Some(title)=o["value"]["title"].as_str() else{continue};
-                if y+32.>h-60.{break;}
-                found=true;action_button(&mut f,[x,y,span,32.],title,json!({"method":"select","id":id}),t);y+=40.;
+                sections.push((id.clone(),title.to_owned()));
             }
-            if !found{f.text(x,85.,15.,"No authored sections.",t.muted,span);}
-            footer(&mut f,x,span,h,t,None,s);return Ok(f);
+            if sections.is_empty(){
+                f.text(x,85.,15.,"No authored sections.",t.muted,span);
+                footer(&mut f,x,span,h,t,None,s);return Ok(f);
+            }
+            let per=((h-154.)/40.).floor().max(1.) as usize;
+            let total=sections.len().div_ceil(per);
+            let at=s.publication_page.min(total-1);
+            for (id,title) in sections.iter().skip(at*per).take(per){
+                action_button(&mut f,[x,y,span,32.],title,json!({"method":"select","id":id}),t);y+=40.;
+            }
+            footer(&mut f,x,span,h,t,Some((at,total)),s);return Ok(f);
         }
         if !publication{
             f.text(x,45.,25.,"Asterion document",t.ink,span);
@@ -379,8 +388,9 @@ pub(super) fn render(s:&Session,width:u32,height:u32,c:&AtomicBool)->Result<Fram
     f.pixels.fill(Color::from_rgba8(BG[0],BG[1],BG[2],255));
     let dark=Theme{paper:BG,ink:INK,muted:MUTED,accent:AQUA,rule:TILE,surround:BG};
     let x=(w*0.05).clamp(12.,44.);let span=w-2.*x;
-    f.text(x,38.,25.,&s.presentation_title(),INK,span);
-    if let Err(e)=project(s,&mut f,object.as_ref().ok_or("E_INTERNAL")?,[x,52.,span,(h-170.).max(20.)],c){
+    let (title_y,top)=if w<600.{(68.,84.)}else{(38.,52.)};
+    f.text(x,title_y,25.,&s.presentation_title(),INK,if w<600.{span}else{(span-180.).max(20.)});
+    if let Err(e)=project(s,&mut f,object.as_ref().ok_or("E_INTERNAL")?,[x,top,span,(h-top-118.).max(20.)],c){
         f.text(x,80.,15.,"This section is unavailable.",MUTED,span);
         f.diagnostic=Some(e.to_string());
     }

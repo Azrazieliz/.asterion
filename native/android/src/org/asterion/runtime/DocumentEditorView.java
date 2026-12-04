@@ -111,6 +111,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         reset(owner()+" · "+manifest.getString("profile"));
         label(body,"Revision "+revision());
         if(writable){
+            button(body,"New publication",()->publication(null));
             button(body,"New page",()->page(null));
             button(body,"New table",()->table(null,null));
             button(body,"New object",()->valueEditor(null));
@@ -149,6 +150,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
             JSONObject v=o.optJSONObject("value");
             if("core:representation".equals(type)&&v!=null){
                 if("page".equals(v.optString("kind")))button(body,"Edit page",()->page(o));
+                if("publication".equals(v.optString("kind")))button(body,"Edit publication",()->publication(o));
                 if("table".equals(v.optString("kind"))&&v.has("source")&&!v.has("entry")){
                     String address=v.getString("source"),prefix=owner()+"/";
                     if(address.startsWith(prefix))button(body,"Edit table cells",()->perform(
@@ -184,7 +186,7 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
         button(body,"Discard / objects",this::refresh);
         final String expected=revision();
         EditText src=field(body,"Asterion source","asterion 2; package "+owner()+" "+manifest.getString("profile")+";\n",true);
-        button(body,"Compile and save",()->commit(method("compileAdd").put("expected",expected).put("source",text(src))));
+        button(body,"Compile and save",()->commit(method("semanticModify").put("expected",expected).put("source",text(src))));
     }
     private Object parse(String raw) throws JSONException {
         JSONTokener t=new JSONTokener(raw);
@@ -228,6 +230,79 @@ public final class DocumentEditorView extends LinearLayout implements AutoClosea
             b.text=field(row,kind,value.optString("text"),"paragraph".equals(kind));
         }else label(row,"divider".equals(kind)?"Divider":"Preserved block: "+value.toString());
         button(row,"Remove block",()->{blocks.remove(b);into.removeView(row);});
+    }
+    private static final class PublicationBlock {
+        final JSONObject original; final LinearLayout row; EditText text,label,source,path,columns;
+        CheckBox editable;
+        PublicationBlock(JSONObject value,LinearLayout row){this.original=value;this.row=row;}
+    }
+    private void publicationBlock(LinearLayout into,List<PublicationBlock> blocks,JSONObject value) throws Exception{
+        if(blocks.size()>=256)throw new IllegalArgumentException("Maximum 256 blocks");
+        LinearLayout row=new LinearLayout(getContext());row.setOrientation(VERTICAL);into.addView(row,new LayoutParams(-1,-2));
+        PublicationBlock b=new PublicationBlock(value,row);blocks.add(b);
+        String kind=value.getString("kind");label(row,kind.substring(0,1).toUpperCase()+kind.substring(1));
+        if("heading".equals(kind)||"lead".equals(kind)||"paragraph".equals(kind)||"quote".equals(kind)||"caption".equals(kind)||"formula".equals(kind)||"bullet".equals(kind)){
+            b.text=field(row,"Text",value.optString("text"),true);
+        }else if("link".equals(kind)){
+            b.label=field(row,"Link label",value.optString("label"),false);
+            b.source=field(row,"Destination",value.optString("target"),false);
+        }else if("binding".equals(kind)||"image".equals(kind)||"series".equals(kind)||"table".equals(kind)){
+            if("binding".equals(kind))b.label=field(row,"Label",value.optString("label"),false);
+            b.source=field(row,"Source object",value.optString("source"),false);
+            if(!"image".equals(kind))b.path=field(row,"Value path",value.optString("path","/value"),false);
+            if("binding".equals(kind)){b.editable=new CheckBox(getContext());b.editable.setText("Allow contextual editing");b.editable.setChecked(value.optBoolean("editable"));row.addView(b.editable);}
+            if("table".equals(kind)){JSONArray cols=value.optJSONArray("columns");StringBuilder names=new StringBuilder();if(cols!=null)for(int i=0;i<cols.length();i++){if(i>0)names.append(", ");names.append(cols.getString(i));}b.columns=field(row,"Column names (comma separated)",names.toString(),false);}
+        }else if(!"divider".equals(kind))label(row,"Advanced block preserved. Use structured editor to change it.");
+        button(row,"Move up",()->{int i=blocks.indexOf(b);if(i>0){blocks.remove(i);blocks.add(i-1,b);into.removeView(row);into.addView(row,i-1);}});
+        button(row,"Remove block",()->{blocks.remove(b);into.removeView(row);});
+    }
+    private void publication(JSONObject existing) throws Exception{
+        reset(existing==null?"New publication":"Edit publication");
+        button(body,"Discard / objects",this::refresh);
+        String expected=revision();
+        JSONObject value=existing==null?new JSONObject().put("kind","publication").put("blocks",new JSONArray()):
+            new JSONObject(existing.getJSONObject("value").toString());
+        EditText id=field(body,"Publication ID",existing==null?"Publication":existing.getString("id"),false);
+        if(existing!=null)id.setEnabled(false);
+        EditText title=field(body,"Title",value.optString("title"),false);
+        EditText kicker=field(body,"Section / collection label",value.optString("kicker"),false);
+        EditText subtitle=field(body,"Subtitle",value.optString("subtitle"),true);
+        label(body,"Presentation theme");
+        Spinner themes=new Spinner(getContext());String[] names={"ivory","midnight","blueprint"};
+        themes.setAdapter(new ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,names));
+        for(int i=0;i<names.length;i++)if(names[i].equals(value.optString("theme")))themes.setSelection(i);
+        body.addView(themes);
+        CheckBox home=new CheckBox(getContext());home.setText("Use as document home");home.setChecked(existing==null);body.addView(home);
+        LinearLayout area=new LinearLayout(getContext());area.setOrientation(VERTICAL);body.addView(area);
+        List<PublicationBlock> blocks=new ArrayList<>();
+        JSONArray before=value.getJSONArray("blocks");
+        if(before.length()>256)throw new IllegalArgumentException("Use structured editor for long publications");
+        for(int i=0;i<before.length();i++)publicationBlock(area,blocks,before.getJSONObject(i));
+        for(String kind:new String[]{"heading","lead","paragraph","quote","caption","formula","bullet","divider","link","binding","image","series","table"}){
+            button(body,"Add "+kind,()->publicationBlock(area,blocks,new JSONObject().put("kind",kind)));
+        }
+        button(body,"Save publication",()->{
+            JSONArray contents=new JSONArray();
+            for(PublicationBlock b:blocks){
+                JSONObject block=new JSONObject(b.original.toString());String kind=block.getString("kind");
+                if(b.text!=null)block.put("text",text(b.text));
+                if(b.label!=null)block.put("label",text(b.label));
+                if(b.source!=null){
+                    String source=text(b.source).trim();if(!source.contains("/"))source=owner()+"/"+source;
+                    block.put("link".equals(kind)?"target":"source",source);
+                }
+                if(b.path!=null)block.put("path",text(b.path));
+                if(b.editable!=null)block.put("editable",b.editable.isChecked());
+                if(b.columns!=null){JSONArray cols=new JSONArray();for(String col:text(b.columns).split(",")){if(!col.trim().isEmpty())cols.put(col.trim());}block.put("columns",cols);}
+                contents.put(block);
+            }
+            value.put("title",text(title)).put("kicker",text(kicker)).put("subtitle",text(subtitle)).put("theme",String.valueOf(themes.getSelectedItem())).put("blocks",contents);
+            JSONObject q=mutation(expected);
+            if(existing==null)q.put("objects",new JSONArray().put(object(text(id),"core:representation",value)));
+            else q.put("edits",new JSONArray().put(new JSONObject().put("id",text(id)).put("value",value)));
+            if(home.isChecked())q.put("home",text(id));
+            commit(q);
+        });
     }
     private void page(JSONObject existing) throws Exception{
         reset(existing==null?"New page":"Edit page");

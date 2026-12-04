@@ -85,3 +85,7 @@ A neutral file begins with no content. The native C/JNI host can create it direc
 The native distribution also builds the first reusable standard library, `Core.astk`. Documents use an exact library snapshot rather than duplicating runtime code. The same authoring transaction can stream embedded resources, bundle independent pinned packages, and edit eligible object values; `history`, `undo` and explicit `redo` use the existing immutable revision graph.
 
 Android hosts can also embed the shared `DocumentEditorView` for ordinary pages, tables, structured objects and incremental checked source. The host creates or opens a writable local package through the native API and supplies its handle. Plain record tables use the same native renderer without requiring custom executable code.
+
+## Reading and contextual authoring
+
+The production native host now opens documents in reading mode by default. The native publication profile supports measured-font pagination, illustrated pages, linked knowledge, charts and record tables, bound editable values and activated document-defined tools. Choose Inspect (or start desktop Studio with --inspect) for technical objects and metadata. F2 toggles the desktop reading workspace. The shared Android editor includes an ordinary publication form.

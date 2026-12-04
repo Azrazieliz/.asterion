@@ -62,6 +62,7 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
         options["wasm"] == true,
     )?;
     s.reading = options["presentation"] != false;
+    if s.reading {s.reading_home()?;}
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     handles().lock().map_err(|_| "E_INTERNAL")?.insert(
         id,
