@@ -56,3 +56,7 @@ Qualify optional PyTorch and ONNX adapters on actual engines. The supported boun
 Qualify model composition, reconstruction and cache regressions. General production graph families, large device-resident shared activations and opaque model conversion remain research/engineering gates beyond the supported portable profile.
 
 Qualify the expanded reusable workspace components and hybrid tool UI. Desktop general text/form authoring and rich multimedia/graph authoring remain broader gates; controlled prose and named revision requests are not unrestricted language interpretation.
+
+### Integrated owner-test package
+
+The release integration test `native/tests/release_qualification.rs` builds a portable `QualificationLab.asterion` using the ordinary neutral envelope. It combines independent embedded knowledge/model packages, typed binary calibration and reduction, verified simulation windows, exact finite-domain optimization, a linear certificate, a document-defined live workspace and transactional context changes. It saves the actual package and rendered desktop/phone-size frames in the native artifact's presentation directory when `ASTERION_PRESENTATION_EVIDENCE` is set. The test verifies the copied package with no external library paths. This is a technical cross-capability qualification file, not an owner-approved specialist production methodology. Exact-commit workflow execution and physical owner interaction are still required.
