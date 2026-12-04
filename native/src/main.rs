@@ -83,6 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(value) => println!("{}", serde_json::json!({"ok":value})),
                 Err(e) => println!("{}", serde_json::json!({"error":e.to_string()})),
             }
+            std::io::Write::flush(&mut std::io::stdout())?;
         }
         if let Some(path) = output {
             let f = scene::render(&session, 920, 560, &cancel)?;

@@ -32,3 +32,50 @@ def compile_projection(package,revision,model_id,adapter_id=None):
     helper.set_model_props(result,{"asterion.revision":revision,"asterion.conditioning":model["conditioning"],"asterion.model":model_id})
     onnx.checker.check_model(result)
     return result.SerializeToString()
+
+
+def compile_graph(rpc,address):
+    """Export the native-validated typed graph to an ordinary ONNX graph."""
+    import json
+    import numpy as np
+    import onnx
+    from onnx import helper,TensorProto,numpy_helper
+    from .native_model import array_for_tensor
+    graph=rpc.ask("modelGraph",address=address);edge=lambda name:"v_"+name
+    nodes=[];initializers=[]
+    for k,d in graph["parameters"].items():initializers.append(numpy_helper.from_array(array_for_tensor(rpc,d),edge(k)))
+    for i,n in enumerate(graph["nodes"]):
+        op=n["op"];a=[edge(x) for x in n["inputs"]];out=edge(n["id"])
+        if op=="linear":
+            w=f"aux_transposed_{i}";nodes.append(helper.make_node("Transpose",[a[1]],[w],perm=[1,0]))
+            base=f"aux_linear_{i}" if len(a)==3 else out
+            nodes.append(helper.make_node("MatMul",[a[0],w],[base]))
+            if len(a)==3:nodes.append(helper.make_node("Add",[base,a[2]],[out]))
+        elif op=="reshape":
+            key=f"aux_shape_{i}";initializers.append(numpy_helper.from_array(np.asarray(n["shape"],dtype=np.int64),key))
+            nodes.append(helper.make_node("Reshape",[a[0],key],[out]))
+        elif op in ("identity","relu","add","multiply"):
+            nodes.append(helper.make_node({"identity":"Identity","relu":"Relu","add":"Add","multiply":"Mul"}[op],a,[out]))
+        else:raise ValueError("unsupported ONNX graph operator")
+    for k,p in graph["outputs"].items():nodes.append(helper.make_node("Identity",[edge(p["source"])],["o_"+k]))
+    inputs=[helper.make_tensor_value_info(edge(k),TensorProto.FLOAT,v["shape"]) for k,v in graph["inputs"].items()]
+    outputs=[helper.make_tensor_value_info("o_"+k,TensorProto.FLOAT,v["shape"]) for k,v in graph["outputs"].items()]
+    model=helper.make_model(helper.make_graph(nodes,"AsterionTypedGraph",inputs,outputs,initializers),
+        producer_name="asterion",ir_version=9,opset_imports=[helper.make_opsetid("",17)])
+    helper.set_model_props(model,{"asterion.graphHash":graph["graphHash"],"asterion.revision":graph["revision"],
+        "asterion.contract":json.dumps({"inputs":graph["inputs"],"outputs":graph["outputs"]},sort_keys=True)})
+    onnx.checker.check_model(model)
+    return model.SerializeToString(),graph
+
+def run_graph(rpc,address,conditioning,provider="CPUExecutionProvider"):
+    """Provider is explicit; report the actual provider list."""
+    import onnxruntime as ort
+    from .native_model import validate_conditioning
+    if provider not in ort.get_available_providers():raise ValueError("requested ONNX provider unavailable")
+    raw,graph=compile_graph(rpc,address);values=validate_conditioning(graph,conditioning)
+    session=ort.InferenceSession(raw,providers=[provider])
+    if not session.get_providers() or session.get_providers()[0]!=provider:raise ValueError("ONNX provider initialization failed")
+    results=session.run(["o_"+k for k in graph["outputs"]],{"v_"+k:v for k,v in values.items()})
+    return {"graphHash":graph["graphHash"],"revision":graph["revision"],"providers":session.get_providers(),
+        "outputs":{k:{"interface":p["interface"],"shape":p["shape"],"dtype":p["dtype"],"values":v.reshape(-1).tolist()}
+                   for (k,p),v in zip(graph["outputs"].items(),results)}}

@@ -1,0 +1,78 @@
+"""Actual external numerical execution, using only generated synthetic examples."""
+import argparse,hashlib,json,struct,subprocess,tempfile
+from pathlib import Path
+from asterion.store import canonical,digest
+from asterion.native_model import NativeModel,array_for_tensor
+
+def object_(id,ty,value,editable=False):
+    return {"id":id,"type":ty,"refs":[],"authority":"editable" if editable else "fixed","value":value}
+def row(x,y):return {"conditioning":{"feature":{"interface":"feature/v1","shape":[1,1],"dtype":"f32le","values":[x]}},"target":[y]}
+def make(runtime,root,algorithm):
+    path=root/"Training.astmodel";subprocess.run([runtime,"new",str(path),"Training","model"],check=True,capture_output=True)
+    data={"version":1,"scale":1000,"output":"prediction","train":[row(1000,2000),row(2000,4000)],"holdout":[row(3000,6000)]}
+    recipe={"version":1,"algorithm":algorithm,"loss":"mse","output":"prediction","seed":37,"device":"cpu",
+            "learningRate":{"numerator":1,"denominator":20}}
+    if algorithm=="sgd-momentum/v1":recipe["momentum"]={"numerator":1,"denominator":4};slots=["momentum"]
+    elif algorithm=="adam/v1":
+        recipe.update(beta1={"numerator":9,"denominator":10},beta2={"numerator":99,"denominator":100},epsilon={"numerator":1,"denominator":100_000_000});slots=["exp_avg","exp_avg_sq"]
+    else:slots=[]
+    raw=struct.pack("<"+"f"*(2+len(slots)),1,1,*[0]*len(slots));weights=root/"initial.bin";weights.write_bytes(raw)
+    def tensor(id,i,edit):
+        return object_(id,"model:tensor",{"version":1,"resource":"initial","offset":4*i,"shape":[1,1],"dtype":"f32le","sha256":hashlib.sha256(raw[4*i:4*i+4]).hexdigest()},edit)
+    graph=object_("network","model:graph",{"version":1,"backend":"tensor-graph/reference-cpu-v1",
+        "inputs":{"feature":{"interface":"feature/v1","shape":[1,1],"dtype":"f32le"}},
+        "parameters":{"W":"Training/W","F":"Training/F"},
+        "nodes":[{"id":"linear","op":"linear","inputs":["feature","W"]},{"id":"out","op":"multiply","inputs":["linear","F"]}],
+        "outputs":{"prediction":{"interface":"prediction/v1","shape":[1,1],"dtype":"f32le","source":"out"}}})
+    group={"name":"weight","trainable":True,"members":["W"],"optimizer":{"algorithm":algorithm,"slots":{"W":{s:"Training/"+s for s in slots}} if slots else {}}}
+    state=object_("state","model:state",{"version":1,"graph":"Training/network","graphHash":digest(canonical(graph)),
+        "step":0,"seed":37,"dataset":digest(canonical(data)),"experiment":digest(canonical(recipe)),
+        "groups":[group,{"name":"fixed","trainable":False,"members":["F"]}]},True)
+    with NativeModel(runtime,path,edit=True) as rpc:
+        initial=rpc.ask("author",expected=rpc.initial["revision"],resources=[{"name":"initial","path":str(weights)}],
+            objects=[tensor("W",0,True),tensor("F",1,False),*[tensor(s,i+2,True) for i,s in enumerate(slots)],graph,state])
+    return path,data,recipe,initial["revision"]
+
+def check_onnx(runtime,root):
+    import numpy as np
+    from asterion.onnx_backend import run_graph
+    p,data,recipe,pin=make(runtime,root,"sgd/v1")
+    with NativeModel(runtime,p) as rpc:
+        for x in [0,1.25,-3]:
+            cond={"feature":{"interface":"feature/v1","shape":[1,1],"dtype":"f32le","values":[x]}}
+            native=rpc.ask("modelRun",address="Training/network",conditioning=cond);external=run_graph(rpc,"Training/network",cond)
+            assert external["graphHash"]==native["graphHash"]
+            np.testing.assert_allclose(external["outputs"]["prediction"]["values"],native["outputs"]["prediction"]["values"],rtol=1e-6,atol=1e-6)
+        assert rpc.ask("inspect")["revision"]==pin
+    print(json.dumps({"onnx":"actual graph export and external CPU execution","cases":3}))
+
+def check_torch(runtime,root):
+    import numpy as np
+    from asterion.torch_backend import train_checkpoint
+    for algorithm in ("sgd-momentum/v1","adam/v1"):
+        where=root/algorithm.replace("/","_");where.mkdir()
+        p,data,recipe,base=make(runtime,where,algorithm);continuous=where/"Continuous.astmodel"
+        subprocess.run([runtime,"duplicate",str(p),str(continuous)],check=True,capture_output=True)
+        for expected_step in (2,4):
+            with NativeModel(runtime,p,edit=True) as rpc:
+                receipt=train_checkpoint(rpc,"Training/state","weight",data,recipe,2)
+                assert receipt["step"]==expected_step and receipt["committed"]
+                assert receipt["evaluation"]["trainAfter"]<receipt["evaluation"]["trainBefore"]
+                assert receipt["evaluation"]["holdoutAfter"]<=receipt["evaluation"]["holdoutBefore"]
+        with NativeModel(runtime,continuous,edit=True) as rpc:whole=train_checkpoint(rpc,"Training/state","weight",data,recipe,4)
+        with NativeModel(runtime,p) as resumed,NativeModel(runtime,continuous) as uninterrupted:
+            s=resumed.ask("modelState",address="Training/state")["state"]
+            assert s["step"]==4 and s["groups"][0]["step"]==4
+            addresses=["Training/W",*s["groups"][0]["optimizer"]["slots"]["W"].values()]
+            for address in addresses:
+                x=resumed.ask("tensorDescribe",address=address);y=uninterrupted.ask("tensorDescribe",address=address)
+                np.testing.assert_array_equal(array_for_tensor(resumed,x),array_for_tensor(uninterrupted,y))
+            fixed=resumed.ask("tensorDescribe",address="Training/F")
+            assert fixed["sha256"]==hashlib.sha256(struct.pack("<f",1)).hexdigest()
+        print(json.dumps({"backend":"pytorch","algorithm":algorithm,"initial":base,"resumed":receipt["revision"],
+            "uninterrupted":whole["revision"],"exactWeightsAndOptimizerResume":True,"evaluation":receipt["evaluation"]}))
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser();g=p.add_mutually_exclusive_group(required=True);g.add_argument("--onnx",action="store_true");g.add_argument("--torch",action="store_true");p.add_argument("runtime")
+    args=p.parse_args()
+    with tempfile.TemporaryDirectory() as d:(check_onnx if args.onnx else check_torch)(str(Path(args.runtime).resolve()),Path(d))
