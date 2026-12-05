@@ -1,18 +1,85 @@
-# Disposable native generation experiment
+# Independent native image synthesis spike
 
-Scope: independent native knowledge files, executable native resolution, and a modified pretrained-component denoiser. This does **not** implement a complete Asterion intelligence, reproduce the owner's art styles, qualify anime quality, replace the existing model, or establish that a neural architecture is the final choice.
+This replaces the discarded BK-SDM experiment. No inherited generator, denoiser,
+text encoder, pretrained parameters, model download, or external generation API
+is used. No owner media or learned parameter files are committed. This is an
+experimental independently implemented generative mechanism, **not an artistic
+acceptance, finished art intelligence, or decision about the universal format**.
 
-The test builds the existing native Rust runtime without changing it. It creates genuine, separately revision-pinned .astk layout, appearance and policy packages using native authoring, an executable .asterion resolver, and three independent .asterion application files using knowledge:composition. Native knowledgeApply executes the compiled operation, rejects protected input overrides, persists and replays its receipts. The output port is integer-valued operational controls, not a generated prompt or a reference image. The test deliberately holds the subject text and initial random latent constant.
+## What actually runs
 
-The independent U-Net, decoder and text encoder components come from nota-ai/bk-sdm-tiny (CreativeML Open RAIL-M, checked publisher revision prefix 0364108, exact revision and file digests recorded; weights only, no external dataset). No pretrained pipeline is invoked. Components are local safetensors, and no model weights or owner media are committed. The numerical host implements its own DDIM denoising loop, replaces the cross-attention computation with knowledge-dependent spatial routing, and adds a decoded-image palette/contrast gradient to the denoising estimate at selected steps. The control image uses the original attention and no feedback. Asterion native files are authoritative for the control fields; the Python host is an experimental numerical implementation, not a claim that the native kernel executes neural operators at scale.
+- `independent.py`: a local acquisition implementation, initialized randomly,
+  using PyTorch numerical operators (not pretrained models). It learns a shared
+  stochastic latent transport field with a rectified-flow objective, a
+  multiresolution spatial decoder, and independently stored per-appearance
+  depthwise and full channel convolution operators at every synthesis scale.
+  A local acquisition encoder and detail critic are not used in generation.
+  Full source frames are resized and augmented for acquisition. No reference
+  raster is supplied to the generator at inference.
+- The learned structure parameters and graph topology are authored into
+  `ImageCore.asterion`. Each experimental appearance package is a genuine
+  native `.astk` with its own typed learned parameter tensors and slot map.
+  Current extensions are legacy native runtime profiles, not an extension
+  decision for the refoundation.
+- Native `knowledgeCompose` and `knowledgeApply` resolve the exact independent
+  revisions. The graph binds the actual appearance tensors from their own
+  embedded package. Native `modelMaterialize` executes the complete unrolled
+  latent transport and spatial synthesis graph, including all learned operators.
+  Native tensor export verifies its exact output bytes before PNG serialization.
+- `render.py` is a standalone host marshaler; its only dependencies are the
+  Python standard library and the existing Asterion runtime. It reads the graph
+  and open parameter slots from the pinned native packages, validates the slot
+  contract, creates fresh seeded noise, executes the graph, writes a native
+  result file, exports the RGB image, and checks exact graph and knowledge replay.
+  It does not import the acquisition program, PyTorch, NumPy, Pillow, or any
+  generation library. The generator is genuinely executable inside the native
+  runtime, not an opaque model file or an external inference adapter.
 
-The appearance files are deliberately limited, hand-authored numeric fixtures, not the owner's production art styles. The model is a compressed general-purpose image synthesis donor, not Rin Flanime or Miaomiao. Four same-seed new images expose the baseline, independent appearance switch and independent layout switch. The trial records actual changed internal attention, feedback magnitude, output and latent differences, simple palette metrics, native source preservation and generated image resources saved into application packages. There is no automatic artistic acceptance. Spatial quality and aesthetics require inspecting the images. A change in pixels is not evidence of improvement.
+## Local execution
 
-Run from repository root with PYTHONPATH set to it:
+Build the existing runtime or use its verified compatible release. Install
+PyTorch, NumPy and Pillow locally for acquisition only. Supply authorized local
+reference files; no files are fetched by the code. Each example group needs at
+least two source frames. Do not treat arbitrary example groups as canonical styles.
 
 ```sh
-cargo build --locked --release --manifest-path native/Cargo.toml --bin asterion-store
-python experiments/native_generation/trial.py --runtime native/target/release/asterion-store --output build/native-generation-trial
+python experiments/native_generation/independent.py \
+  --runtime /path/to/asterion-store \
+  --output /new/local/acquisition \
+  --style AppearanceA=/private/a.png,/private/b.png \
+  --style AppearanceB=/private/c.png,/private/d.png \
+  --size 256 --steps 1700 --threads 4
+
+python -S experiments/native_generation/render.py \
+  --runtime /path/to/asterion-store \
+  --core /new/local/acquisition/ImageCore.asterion \
+  --appearance /new/local/acquisition/AppearanceA.astk \
+  --output /new/local/production/Production1.asterion --seed 27
 ```
 
-See the isolated GitHub Actions workflow for pinned numerical dependencies. Set ASTERION_TRIAL_COMPONENTS to an authorized local directory with the same component layout to bypass downloads; the receipt will identify it as caller-supplied rather than publisher-pinned. No fallback to random weights or an image-editing demo is permitted. If any stage fails, report.json records the actual failure when possible; partial output remains explicitly partial. The branch is disposable and must not be merged as a production architecture decision.
+The acquisition script executes two seeds against every appearance package,
+checks identical structural tensor digests when the appearance is swapped,
+different RGB digests, different structural digests for different seeds, source
+file preservation, and exact native graph replay. The standalone host also
+checks replay. These are execution and separability checks, not independent
+perceptual or aesthetic evaluation. The standalone and acquisition hosts use
+different seeded noise algorithms; their numeric seed alone is not a parity
+claim. The recorded exact noise tensor is authoritative.
+
+## Boundaries
+
+The appearance operators in this test are jointly acquired with the shared
+core and use a fixed open-slot interface. They are separate operational tensor
+resources rather than mature semantic art-style knowledge. Independent
+acquisition of new arbitrary styles, dynamically authored graph fragments,
+native acquisition/evolution, large-scale visual learning, semantically
+controlled character and scene construction, and competitive artwork generation
+are not established. The small private reference set cannot establish
+generalization or originality. This experiment performs no 3D, sound, or
+realistic-domain qualification. Do not merge this spike as an approved
+production architecture.
+
+The older donor-based workflow has been removed. The local execution uses the
+actual repository runtime rather than creating another format or a standalone
+Python image synthesizer. No private references, derived visual weights, or
+artworks are included in Git.
