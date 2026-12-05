@@ -1,0 +1,47 @@
+{
+  "source_revision": "f246248a8e67bddf37c1ce45f964f38ae168c73b",
+  "runtime_sha256": "e2249223e7db5b6987a8097952f5b12d9226ee2d2ce74a20c8d7decc1187ebd8",
+  "implementation_commit": "0a94be6453f95d5a3540dfeeb8ad3687b8e665a9",
+  "status": "native_generation_executed",
+  "independent_architecture": true,
+  "pretrained_generative_components": 0,
+  "external_inference": false,
+  "generation_backend": "native modelMaterialize",
+  "reference_count": 7,
+  "acquisition_steps": 1700,
+  "transport_steps": 3500,
+  "acquisition_seconds": 236.78,
+  "resolution": [
+    256,
+    256
+  ],
+  "parameters_total_both_appearances": 307863,
+  "graph_nodes": 175,
+  "native_graph_parameter_objects": 74,
+  "outputs": [
+    {
+      "seed": 27,
+      "native_seconds": 1.117
+    },
+    {
+      "seed": 27,
+      "native_seconds": 1.141
+    },
+    {
+      "seed": 613,
+      "native_seconds": 1.159
+    },
+    {
+      "seed": 613,
+      "native_seconds": 1.09
+    }
+  ],
+  "same_seed_appearance_intervention": true,
+  "different_seed_content_intervention": true,
+  "native_exact_replay": true,
+  "standalone_python_no_site_packages": true,
+  "standalone_native_seconds": 1.145,
+  "standalone_exact_replay": true,
+  "artistic_quality": "failed: blurred, incoherent shapes; no high-quality original artwork established",
+  "scope": "Private local acquisition from supplied illustrations; appearance operators jointly learned with shared core; no independent arbitrary-style acquisition or semantic generation established."
+}
