@@ -288,6 +288,7 @@ def identify(model, tokenizer, observed, native, *, context, request, assets, so
     from .identification_default import acquired_default_taxonomy,traverse_default
     from .perceptual_measurements import measure,measurement_summary,measurement_catalog
     from .construction import direct_context
+    from .identification_partitions import partitions,grouped_decisions
     taxonomy = None
     default=acquired_default_taxonomy(assets.get("default_taxonomy"))
     record=default["taxonomy"]
@@ -376,10 +377,17 @@ def identify(model, tokenizer, observed, native, *, context, request, assets, so
                 {"subject":graph["identity"],"identity":None,"status":"characterized-with-owned-default","canonical_write":False,
                  "characterization":traverse_default(default,graph["observations"],subject=graph["identity"]),"taxonomyRevision":default["revision"],"corpusIdentityAuthority":False})
         scene=context.invoke(request["taxonomy_traverse_contract"],{"subject":None,"observations":checked["imageObservations"],"sceneryOnly":True}) if taxonomy is not None else traverse_default(default,checked["imageObservations"],subject=None,scenery=True)
-        interpretations.append({**checked,"identifications":decisions,"scene":scene,"proposal":reading["proposal"]})
-    unique=decoder_complete and len(interpretations)==1
+        partition=partitions(checked["subjects"],masks,measured,observed["features"][0].detach().cpu().numpy(),source=source,
+            policy=assets["partition_calibration"],budget=context.budget,retention=retention)
+        for alternative in partition["alternatives"]:
+            alternative["identifications"]=grouped_decisions(alternative,decisions)
+        retention.claim(partition)
+        interpretations.append({**checked,"identifications":decisions,"scene":scene,"proposal":reading["proposal"],"partitions":partition})
+    unique=decoder_complete and len(interpretations)==1 and interpretations[0]["partitions"]["complete"] and len(interpretations[0]["partitions"]["alternatives"])==1
     selected=interpretations[0] if unique else None
-    result={"subjects":selected["subjects"] if unique else [],"identifications":selected["identifications"] if unique else [],
+    selected_partition=selected["partitions"]["alternatives"][0] if unique else None
+    result={"subjects":selected_partition["subjects"] if unique else [],"identifications":selected_partition["identifications"] if unique else [],
+        "regionSubjects":interpretations[0]["subjects"] if len(interpretations)==1 else [],
         "scene":selected["scene"] if unique else None,"scene_relations":selected["sceneRelations"] if unique else [],
         "interpretations":interpretations,"correction":{"trace":traces,"counterexamples":errors,"decoderComplete":decoder_complete},
         "measurements":{"measurements":measured,"catalog":catalog,"summary":summary,"calibration":assets["measurement_policy"]["revision"]},

@@ -5,18 +5,18 @@ use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 
 struct Constraint<'a>{source:&'a Value,id:&'a str,alpha:f64,scale:f64,unilateral:bool}
-#[derive(Clone,Copy)]struct Residual{value:f64,compliant:f64,scaled:f64,satisfied:bool}
-struct Projection{coordinates:Vec<f64>,velocity:Vec<f64>,velocity_change:Vec<f64>,multipliers:Vec<f64>,impulses:Vec<f64>,residuals:Vec<Residual>,trace:Vec<f64>,converged:bool}
+#[derive(Clone,Copy)]struct Residual{value:f64,compliant:f64,scaled:f64,satisfied:bool,friction:Option<super::friction::Residual>}
+struct Projection{coordinates:Vec<f64>,velocity:Vec<f64>,velocity_change:Vec<f64>,multipliers:Vec<f64>,friction:Vec<[f64;2]>,impulses:Vec<f64>,residuals:Vec<Residual>,trace:Vec<f64>,converged:bool}
 impl Projection{
     fn bytes(&self)->Result<u64>{let numeric=self.coordinates.capacity().checked_add(self.velocity.capacity()).and_then(|v|v.checked_add(self.velocity_change.capacity())).and_then(|v|v.checked_add(self.multipliers.capacity())).and_then(|v|v.checked_add(self.impulses.capacity())).and_then(|v|v.checked_add(self.trace.capacity())).ok_or("E_LIMIT: retained physical projection extent")?;
-        bytes(numeric,8)?.checked_add(bytes(self.residuals.capacity(),std::mem::size_of::<Residual>())?).ok_or_else(||"E_LIMIT: retained mechanical projection".into())}
+        bytes(numeric,8)?.checked_add(bytes(self.residuals.capacity(),std::mem::size_of::<Residual>())?).and_then(|v|v.checked_add(bytes(self.friction.capacity(),16).ok()?)).ok_or_else(||"E_LIMIT: retained mechanical projection".into())}
 }
 fn sparse_bytes(values:&Vec<(usize,f64)>)->Result<u64>{bytes(values.capacity(),std::mem::size_of::<(usize,f64)>())}
 fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&[f64],predicted:&[f64],metric:&metric::Metric,time:Option<f64>,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<Projection>{
     let n=previous.len();let iterations=size(&program["maximumIterations"])?;let tolerance=real(&program["residualTolerance"])?;
     if iterations==0||tolerance<=0.{return Err("E_TYPE: actual constraint convergence policy".into());}
-    b.reserve(bytes(n,32)?.checked_add(bytes(constraints.len(),8+std::mem::size_of::<Residual>())?).and_then(|v|v.checked_add(bytes(iterations,8).ok()?)).ok_or("E_LIMIT: physical projection admission")?)?;
-    let mut coordinates=previous.iter().zip(predicted).map(|(q,v)|q+dt*v).collect::<Vec<_>>();let mut velocity=predicted.to_vec();let mut multipliers=vec![0.;constraints.len()];let mut impulses=vec![0.;n];
+    b.reserve(bytes(n,32)?.checked_add(bytes(constraints.len(),24+std::mem::size_of::<Residual>())?).and_then(|v|v.checked_add(bytes(iterations,8).ok()?)).ok_or("E_LIMIT: physical projection admission")?)?;
+    let mut coordinates=previous.iter().zip(predicted).map(|(q,v)|q+dt*v).collect::<Vec<_>>();let mut velocity=predicted.to_vec();let mut multipliers=vec![0.;constraints.len()];let mut friction=vec![[0.;2];constraints.len()];let mut impulses=vec![0.;n];
     let mut residuals=Vec::new();residuals.try_reserve_exact(constraints.len())?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
     if coordinates.iter().any(|q|!q.is_finite()){return Err("E_NUMERIC: actual unconstrained coordinate prediction".into());}
     let update=|coordinates:&mut[f64],velocity:&mut[f64],impulses:&mut[f64],gradient:&[(usize,f64)],direction:&[(usize,f64)],delta:f64,b:&mut Budget|->Result<()>{
@@ -31,6 +31,15 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
                 let(_,direction)=metric.direction(&gradient,b,c)?;update(&mut coordinates,&mut velocity,&mut impulses,&gradient,&direction,value,b)?;
                 let held=sparse_bytes(&gradient)?.checked_add(sparse_bytes(&direction)?).ok_or("E_LIMIT: warm projection scratch")?;drop(gradient);drop(direction);b.release(held);}
         }
+        if constraints.iter().any(|constraint|super::optional(constraint.source,"friction").is_some()){
+            let source=inputs["state"]["frictionMultipliers"].as_array().filter(|v|v.len()==constraints.len()).ok_or("E_TYPE: complete actual tangential multiplier warm start")?;
+            for(index,constraint)in constraints.iter().enumerate(){let Some(law)=super::optional(constraint.source,"friction")else{continue;};let row=source[index].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual tangent warm-start pair")?;
+                friction[index]=[real(&row[0])?,real(&row[1])?];let expressions=law["expressions"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual tangent equations")?;
+                for axis in 0..2{let(_,gradient)=expression::position_gradient(&expressions[axis],expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,program,b,c)?;
+                    let(_,direction)=metric.direction(&gradient,b,c)?;update(&mut coordinates,&mut velocity,&mut impulses,&gradient,&direction,friction[index][axis],b)?;
+                    let held=sparse_bytes(&gradient)?.checked_add(sparse_bytes(&direction)?).ok_or("E_LIMIT: actual friction warm scratch")?;drop(gradient);drop(direction);b.release(held);}
+            }
+        }
     }
     let mut converged=false;
     for _ in 0..iterations{b.charge(1,c)?;
@@ -38,22 +47,31 @@ fn project(inputs:&Value,program:&Value,constraints:&[Constraint<'_>],previous:&
             let(value,gradient)=expression::position_gradient(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},1./dt,program,b,c)?;
             let(weight,direction)=metric.direction(&gradient,b,c)?;let denominator=weight+constraint.alpha;let desired=-value-constraint.alpha*multipliers[index];
             if !denominator.is_finite()||!desired.is_finite(){return Err("E_NUMERIC: actual compliant projection denominator or residual".into());}
-            if denominator<=0.{if (if constraint.unilateral{value.min(0.)}else{value}).abs()>tolerance*constraint.scale{return Err("E_INCONSISTENT: actual fixed coordinates cannot satisfy a required constraint".into());}}
-            else{let proposed=multipliers[index]+desired/denominator;let next=if constraint.unilateral{proposed.max(0.)}else{proposed};let delta=next-multipliers[index];
+            // A finite immovable violated equation is a real unclosed
+            // candidate. Preserve its residual for the owned correction
+            // mechanism; do not erase it by aborting numerical search.
+            if denominator>0.{let proposed=multipliers[index]+desired/denominator;let next=if constraint.unilateral{proposed.max(0.)}else{proposed};let delta=next-multipliers[index];
                 if !next.is_finite()||!delta.is_finite(){return Err("E_NUMERIC: actual constraint multiplier update".into());}multipliers[index]=next;update(&mut coordinates,&mut velocity,&mut impulses,&gradient,&direction,delta,b)?;}
             let held=sparse_bytes(&gradient)?.checked_add(sparse_bytes(&direction)?).ok_or("E_LIMIT: local constraint scratch")?;drop(gradient);drop(direction);b.release(held);
+        }
+        for(index,constraint)in constraints.iter().enumerate(){let Some(law)=super::optional(constraint.source,"friction")else{continue;};
+            let actual=super::friction::project(law,constraint.source,multipliers[index],friction[index],expression::State{coordinates:&coordinates,velocity:&velocity,time},metric,dt,program,b,c)?;
+            for axis in 0..2{update(&mut coordinates,&mut velocity,&mut impulses,&actual.gradients[axis],&actual.directions[axis],actual.delta[axis],b)?;}friction[index]=actual.multipliers;
+            let held=actual.bytes()?;drop(actual);b.release(held);
         }
         residuals.clear();let mut maximum=0f64;
         for(index,constraint)in constraints.iter().enumerate(){let value=expression::scalar(&constraint.source["expression"],expression::State{coordinates:&coordinates,velocity:&velocity,time},program,b,c)?;
             let compliant=value+constraint.alpha*multipliers[index];let residual=if constraint.unilateral&&multipliers[index]==0.{compliant.min(0.).abs()}else{compliant.abs()};let scaled=residual/constraint.scale;
             if !compliant.is_finite()||!scaled.is_finite(){return Err("E_NUMERIC: actual compliant residual verification".into());}maximum=maximum.max(scaled);
-            residuals.push(Residual{value,compliant,scaled,satisfied:if constraint.unilateral{value>=0.}else{value==0.}});
+            let tangent=super::optional(constraint.source,"friction").map(|law|super::friction::residual(law,constraint.source,multipliers[index],friction[index],expression::State{coordinates:&coordinates,velocity:&velocity,time},dt,program,b,c)).transpose()?;
+            if let Some(tangent)=tangent{maximum=maximum.max(tangent.maximum);}
+            residuals.push(Residual{value,compliant,scaled,satisfied:if constraint.unilateral{value>=0.}else{value==0.},friction:tangent});
         }
         trace.push(maximum);if maximum<=tolerance{converged=true;break;}
     }
     let mut velocity_change=Vec::new();velocity_change.try_reserve_exact(n)?;
     for (actual,prediction) in velocity.iter().zip(predicted){b.charge(1,c)?;let value=actual-prediction;if !value.is_finite(){return Err("E_NUMERIC: retained constraint velocity change".into());}velocity_change.push(value);}
-    Ok(Projection{coordinates,velocity,velocity_change,multipliers,impulses,residuals,trace,converged})
+    Ok(Projection{coordinates,velocity,velocity_change,multipliers,friction,impulses,residuals,trace,converged})
 }
 fn same_state_verification(inputs:&Value,program:&Value,state:expression::State<'_>,previous_velocity:&[f64],damping_factor:f64,dt:f64,impulses:&[f64],scale:&[f64],b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<f64>,f64)>{
     let metric=metric::Metric::parse(inputs,state,program,b,c)?;let forces=metric::forces(inputs,state,program,b,c)?;b.reserve(bytes(state.velocity.len(),16)?)?;
@@ -69,6 +87,7 @@ pub(super) fn step(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Re
 pub(super) fn trial(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{integrate(program,inputs,b,c,false)}
 fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_continuous:bool)->Result<Value>{
     b.charge(1,c)?;let rows=inputs["state"]["coordinates"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual mechanical coordinate state")?;let n=rows.len();
+    if inputs.get("clock").is_some(){b.charge(32,c)?;super::cycle::validate_step_clock(inputs)?;}
     b.charge((n as u64).checked_mul(8).ok_or("E_LIMIT: mechanical state work")?,c)?;
     let previous=vector(&inputs["state"]["coordinates"],n,b)?;let old_velocity=vector(&inputs["state"]["velocity"],n,b)?;
     let units=inputs["coordinateUnits"].as_array().filter(|v|v.len()==n&&v.iter().all(|u|u.as_str().is_some_and(|s|!s.is_empty()))).ok_or("E_TYPE: actual generalized coordinate units")?;
@@ -112,18 +131,21 @@ fn integrate(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool,verify_con
         selected=Some(projection);evaluated_forces=forces;force_residual=residual;if ready{break;}
     }
     let selected=selected.ok_or("E_INVARIANT: actual coupled physical candidate is absent")?;let force_converged=force_maximum<=tolerance&&(!dependent||super::optional(inputs,"massMatrix").is_none()||state_maximum<=tolerance);
-    let output_bytes=bytes(n,1024)?.checked_add(bytes(source.len(),1024)?).and_then(|v|v.checked_add(bytes(iterations.checked_add(selected.trace.len())?,512).ok()?)).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: actual mechanical output projection")?;b.reserve(output_bytes)?;
+    let output_bytes=bytes(n,1024)?.checked_add(bytes(source.len(),4096)?).and_then(|v|v.checked_add(bytes(iterations.checked_add(selected.trace.len())?,2048).ok()?)).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: actual mechanical output projection")?;b.reserve(output_bytes)?;
     for constraint in &constraints{b.reserve(u64::try_from(constraint.id.len())?.checked_mul(4).ok_or("E_LIMIT: actual constraint label extent")?)?;}
     for unit in units{b.charge(1,c)?;b.reserve(u64::try_from(unit.as_str().ok_or("E_TYPE: actual coordinate unit")?.len())?.checked_mul(2).ok_or("E_LIMIT: coordinate unit projection")?)?;}
     let continuous=if verify_continuous{super::continuous::verify(program,inputs,&previous,&old_velocity,&selected.coordinates,&selected.velocity,b,c)?}
         else{b.reserve(2048)?;json!({"schema":"asterion.mechanical-continuous-verification/1","state":"trial-not-certified","scope":"numerical-shooting-trial-only"})};
     let continuous_converged=!verify_continuous||program.get("continuous").is_none()||continuous["state"]=="proved";
-    let residuals=constraints.iter().zip(&selected.residuals).enumerate().map(|(index,(constraint,residual))|json!({"id":constraint.id,"value":residual.value,"compliantResidual":residual.compliant,"scaledResidual":residual.scaled,"multiplier":selected.multipliers[index],"geometricallySatisfied":residual.satisfied})).collect::<Vec<_>>();
-    Ok(json!({"state":{"coordinates":selected.coordinates,"velocity":selected.velocity,"multipliers":selected.multipliers},"coordinateUnits":units,
+    let source_clock=inputs.get("clock").map(|value|super::copy(value,b,c)).transpose()?;
+    let residuals=constraints.iter().zip(&selected.residuals).enumerate().map(|(index,(constraint,residual))|json!({"id":constraint.id,"value":residual.value,"compliantResidual":residual.compliant,"scaledResidual":residual.scaled,"multiplier":selected.multipliers[index],"geometricallySatisfied":residual.satisfied,
+        "friction":residual.friction.map(|value|json!({"multipliers":value.multiplier,"coneRadius":value.radius,"stationarity":value.stationarity,"complementarity":value.complementarity,"coneViolation":value.cone_violation,"maximumScaledResidual":value.maximum,"basisResidual":value.basis_residual,"basisScope":"actual-corrected-state"}))})).collect::<Vec<_>>();
+    Ok(json!({"state":{"coordinates":selected.coordinates,"velocity":selected.velocity,"multipliers":selected.multipliers,"frictionMultipliers":selected.friction},"coordinateUnits":units,
         "converged":selected.converged&&force_converged&&continuous_converged,"residuals":residuals,"trace":selected.trace.iter().enumerate().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledResidual":maximum})).collect::<Vec<_>>(),
         "constraintVelocityChange":selected.velocity_change,"constraintGeneralizedImpulse":selected.impulses,
         "forceVerification":{"state":if force_converged{"converged"}else{"unresolved"},"evaluatedForces":evaluated_forces,"discreteBalanceResidual":force_residual,"maximumScaledResidual":force_maximum,"maximumScaledStateChange":state_maximum,
             "trace":force_trace.iter().map(|(iteration,force,state)|json!({"iteration":iteration,"maximumScaledForceResidual":force,"maximumScaledStateChange":state})).collect::<Vec<_>>(),"time":time,"residualScale":force_scale,"integrationTruncationErrorBounded":false},
         "continuousVerification":continuous,
-        "integration":{"method":"same-state-force-and-sparse-compliant-position-projection","dt":dt,"startTime":start_time,"endTime":time,"forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}}))
+        "integration":{"method":"same-state-force-and-sparse-compliant-position-projection","dt":dt,"startTime":start_time,"endTime":time,"sourceClock":source_clock,
+            "clockProjection":"explicit-binary64-start-and-dt; exact-source-clock-retained","forceOwnership":"actual-file-owned-expression-at-common-state","expressionOwnership":"file-owned-native-construction","empiricalAcceptance":"pending"}}))
 }

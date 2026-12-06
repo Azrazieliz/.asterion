@@ -34,6 +34,7 @@ def imported_geometry_functions(namespace,plan,entries):
         metallic=get(material,"/pbrMetallicRoughness/metallicFactor",1.),roughness=get(material,"/pbrMetallicRoughness/roughnessFactor",1.)))
     functions["geometry.world-scene"] = function(["imported"],record(components=map_(get(var("imported"),"/posed/parts"),"part",component),materials=materials,
         joints=const([]),inverse_bind_matrices=const([]),frame=get(var("imported"),"/posed/frame"),
+        lengthUnit=const("m"),matrixConvention=const("row-major"),componentCoordinates=const("final-world"),skinConvention=const("already-posed-source-retained"),
         sourceGltf=record(document=get(var("imported"),"/original/document"),images=get(var("imported"),"/original/images")),
         originalGeometry=var("imported"),sourceRigRetainedIndependently=const(True),worldComponentsAreDerived=const(True)))
     return functions

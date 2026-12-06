@@ -7,7 +7,7 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 use sha2::{Digest,Sha256};
-#[path="native_assignment.rs"]mod assignment;
+#[path="native_assignment.rs"]pub(crate) mod assignment;
 type Scope=BTreeMap<String,Value>;
 /// Only this interpreter's explicit owned assertion can be handled by the
 /// pure attempt form. A string returned by a native provider, cancellation,

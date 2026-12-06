@@ -8,7 +8,8 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[derive(Clone,Copy,Debug,Eq,PartialEq,Ord,PartialOrd)]
 struct Cursor { atom:usize, offset:usize }
 #[derive(Clone)]
-enum Atom { Literal(Vec<u8>), Bytes(BTreeSet<u8>), Choice(Vec<Vec<Cursor>>), Repeat{value:Vec<Cursor>,minimum:usize,maximum:usize} }
+enum Atom { Literal(Vec<u8>), Bytes(BTreeSet<u8>), Choice(Vec<Vec<Cursor>>), Repeat{value:Vec<Cursor>,minimum:usize,maximum:usize},
+    Fields{values:Vec<Vec<Cursor>>,required:Vec<bool>,comma:Cursor} }
 type State=Vec<Cursor>;
 type States=BTreeSet<State>;
 struct Grammar { atoms:Vec<Atom>,root:Vec<Cursor>,max_states:usize }
@@ -27,12 +28,26 @@ impl Grammar {
         if let Some(values)=s["oneOf"].as_array(){let mut alternatives=Vec::new();for value in values{alternatives.push(self.schema(value,depth-1)?);}return Ok(vec![self.atom(Atom::Choice(alternatives))]);}
         match s["type"].as_str().ok_or("E_SCHEMA: value type")?{
             "object"=>{
-                let properties=s["properties"].as_object().ok_or("E_SCHEMA: fields")?;
-                let required=s.get("required").and_then(Value::as_array).map(|xs|xs.iter().filter_map(Value::as_str).collect::<BTreeSet<_>>()).unwrap_or_else(||properties.keys().map(String::as_str).collect());
-                if required!=properties.keys().map(String::as_str).collect()||s["additionalProperties"]==true{return Err("E_SCHEMA: bounded declared object fields required".into());}
-                let mut sequence=vec![self.literal(b"{")];let sorted:BTreeMap<_,_>=properties.iter().collect();
-                for(index,(key,value))in sorted.into_iter().enumerate(){if index>0{sequence.push(self.literal(b","));}let mut key=serde_json::to_vec(key)?;key.push(b':');sequence.push(self.atom(Atom::Literal(key)));sequence.extend(self.schema(value,depth-1)?);}
-                sequence.push(self.literal(b"}"));Ok(sequence)
+                let empty=serde_json::Map::new();let properties=match s.get("properties"){Some(value)=>value.as_object().ok_or("E_SCHEMA: fields")?,None=>&empty};
+                let required=if let Some(source)=s.get("required"){source.as_array().ok_or("E_SCHEMA: required field list")?.iter()
+                    .map(|value|value.as_str().ok_or("E_SCHEMA: required field name")).collect::<std::result::Result<BTreeSet<_>,_>>()?}
+                    else{properties.keys().map(String::as_str).collect()};
+                if required.iter().any(|key|!properties.contains_key(*key)){return Err("E_SCHEMA: required field is undeclared".into());}
+                if let Some(additional)=s.get("additionalProperties").filter(|value|value.is_object()){
+                    if !properties.is_empty()||!required.is_empty()||s["propertyNames"]["type"]!="string"{return Err("E_SCHEMA: exclusive bounded native map schema".into());}
+                    let minimum=usize::try_from(s["minProperties"].as_u64().unwrap_or(0))?;let maximum=size(s,"maxProperties")?;
+                    if minimum>maximum{return Err("E_SCHEMA: native map bounds".into());}if maximum==0{return Ok(vec![self.literal(b"{}")]);}
+                    let mut element=self.schema(&s["propertyNames"],depth-1)?;element.push(self.literal(b":"));element.extend(self.schema(additional,depth-1)?);
+                    let mut continuation=vec![self.literal(b",")];continuation.extend(element.clone());
+                    let repeated=self.atom(Atom::Repeat{value:continuation,minimum:minimum.saturating_sub(1),maximum:maximum-1});let mut nonempty=element;nonempty.push(repeated);
+                    let middle=if minimum==0{vec![self.atom(Atom::Choice(vec![Vec::new(),nonempty]))]}else{nonempty};
+                    let mut sequence=vec![self.literal(b"{")];sequence.extend(middle);sequence.push(self.literal(b"}"));return Ok(sequence);
+                }
+                if s.get("additionalProperties").is_some_and(|value|value!=&Value::Bool(false)){return Err("E_SCHEMA: untyped additional fields".into());}
+                let mut fields=Vec::new();let mut mandatory=Vec::new();let sorted:BTreeMap<_,_>=properties.iter().collect();
+                for(key,value)in sorted{let mut encoded=serde_json::to_vec(key)?;encoded.push(b':');let mut field=vec![self.atom(Atom::Literal(encoded))];
+                    field.extend(self.schema(value,depth-1)?);fields.push(field);mandatory.push(required.contains(key.as_str()));}
+                let open=self.literal(b"{");let comma=self.literal(b",");let fields=self.atom(Atom::Fields{values:fields,required:mandatory,comma});let close=self.literal(b"}");Ok(vec![open,fields,close])
             },
             "array"=>{
                 let minimum=s["minItems"].as_u64().unwrap_or(0)as usize;let maximum=size(s,"maxItems")?;
@@ -44,6 +59,12 @@ impl Grammar {
             },
             "string"=>{
                 let minimum=s["minLength"].as_u64().unwrap_or(0)as usize;let maximum=size(s,"maxLength")?;if minimum>maximum{return Err("E_SCHEMA: string bounds".into());}
+                if s["format"]=="canonical-uint64"{
+                    if maximum==0{return Err("E_SCHEMA: canonical integer text extent".into());}let digit=self.bytes(b"0123456789");let nonzero=self.bytes(b"123456789");
+                    let rest=self.atom(Atom::Repeat{value:vec![digit],minimum:0,maximum:maximum.min(20)-1});let zero=self.literal(b"0");
+                    let integer=self.atom(Atom::Choice(vec![vec![zero],vec![nonzero,rest]]));let open=self.literal(b"\"");let close=self.literal(b"\"");return Ok(vec![open,integer,close]);
+                }
+                if s.get("format").is_some(){return Err("E_SCHEMA: unknown native string format".into());}
                 let plain=self.atom(Atom::Bytes((32..=255).filter(|x|*x!=b'"'&&*x!=b'\\').collect()));
                 let escape=vec![self.literal(b"\\"),self.bytes(b"\"\\/bfnrt")];let mut unicode=vec![self.literal(b"\\u")];for _ in 0..4{unicode.push(self.bytes(b"0123456789abcdefABCDEF"));}
                 let character=self.atom(Atom::Choice(vec![vec![plain],escape,unicode]));let repeat=self.atom(Atom::Repeat{value:vec![character],minimum,maximum});
@@ -75,6 +96,16 @@ impl Grammar {
                     if first.offset>=*minimum{queue.push(rest.to_vec());}
                     if first.offset<*maximum{let mut next=value.clone();next.push(Cursor{atom:first.atom,offset:first.offset+1});next.extend_from_slice(rest);queue.push(next);}
                 },
+                Atom::Fields{values,required,comma}=>{
+                    let index=first.offset/2;let nonempty=first.offset%2!=0;
+                    if index==values.len(){queue.push(rest.to_vec());}
+                    else{
+                        let offset=index.checked_add(1).and_then(|index|index.checked_mul(2)).ok_or("E_LIMIT: native field cursor")?;
+                        if !required[index]{let mut next=vec![Cursor{atom:first.atom,offset:offset+usize::from(nonempty)}];next.extend_from_slice(rest);queue.push(next);}
+                        let mut next=Vec::new();if nonempty{next.push(*comma);}next.extend_from_slice(&values[index]);
+                        next.push(Cursor{atom:first.atom,offset:offset+1});next.extend_from_slice(rest);queue.push(next);
+                    }
+                },
                 Atom::Literal(bytes)if first.offset==bytes.len()=>queue.push(rest.to_vec()),
                 _=>{result.insert(state);},
             }
@@ -99,12 +130,28 @@ fn valid(value:&Value,s:&Value)->bool{
     if let Some(values)=s["enum"].as_array(){return values.contains(value);}
     if let Some(values)=s["oneOf"].as_array(){return values.iter().filter(|s|valid(value,s)).count()==1;}
     match s["type"].as_str(){
-        Some("object")=>value.as_object().zip(s["properties"].as_object()).is_some_and(|(v,p)|v.len()==p.len()&&p.iter().all(|(k,s)|v.get(k).is_some_and(|v|valid(v,s)))),
+        Some("object")=>value.as_object().is_some_and(|v|{
+            let empty=serde_json::Map::new();let p=match s.get("properties"){Some(value)=>match value.as_object(){Some(value)=>value,None=>return false},None=>&empty};
+            let required=if let Some(source)=s.get("required"){let Some(source)=source.as_array()else{return false;};let mut required=BTreeSet::new();
+                for key in source{let Some(key)=key.as_str()else{return false;};required.insert(key);}required}else{p.keys().map(String::as_str).collect()};
+            if let Some(additional)=s.get("additionalProperties").filter(|value|value.is_object()){
+                return p.is_empty()&&required.is_empty()&&(v.len()as u64)>=s["minProperties"].as_u64().unwrap_or(0)
+                    &&s["maxProperties"].as_u64().is_some_and(|maximum|(v.len()as u64)<=maximum)
+                    &&v.iter().all(|(key,value)|valid(&json!(key),&s["propertyNames"])&&valid(value,additional));
+            }
+            !s.get("additionalProperties").is_some_and(|value|value!=&Value::Bool(false))&&required.iter().all(|key|v.contains_key(*key))
+                &&v.iter().all(|(key,value)|p.get(key).is_some_and(|schema|valid(value,schema)))
+        }),
         Some("array")=>value.as_array().is_some_and(|v|v.len()>=s["minItems"].as_u64().unwrap_or(0)as usize&&v.len()<=s["maxItems"].as_u64().unwrap_or(0)as usize&&v.iter().all(|v|valid(v,&s["items"]))),
-        Some("string")=>value.as_str().is_some_and(|v|v.len()>=s["minLength"].as_u64().unwrap_or(0)as usize&&v.len()<=s["maxLength"].as_u64().unwrap_or(0)as usize),
+        Some("string")=>value.as_str().is_some_and(|v|v.len()>=s["minLength"].as_u64().unwrap_or(0)as usize&&v.len()<=s["maxLength"].as_u64().unwrap_or(0)as usize
+            &&if s["format"]=="canonical-uint64"{v.parse::<u64>().is_ok_and(|number|number.to_string()==v)}else{s.get("format").is_none()}),
         Some("integer")|Some("number")=>{
             if s["type"]=="integer"&&value.as_i64().is_none()&&value.as_u64().is_none(){return false;}
-            value.as_f64().is_some_and(|v|v.is_finite()&&v>=s["minimum"].as_f64().unwrap_or(f64::NEG_INFINITY)&&v<=s["maximum"].as_f64().unwrap_or(f64::INFINITY))
+            if !value.is_number()||value.as_f64().is_none_or(|value|!value.is_finite()){return false;}
+            for(key,lower,exclusive)in[("minimum",true,false),("maximum",false,false),("exclusiveMinimum",true,true),("exclusiveMaximum",false,true)]{
+                if let Some(bound)=s.get(key){let Ok(Some(order))=crate::operative::contracts::exact_real_compare(value,bound)else{return false;};
+                    if order==std::cmp::Ordering::Equal&&exclusive||order==if lower{std::cmp::Ordering::Less}else{std::cmp::Ordering::Greater}{return false;}}
+            }true
         },Some("boolean")=>value.is_boolean(),Some("null")=>value.is_null(),_=>false,
     }
 }
@@ -235,7 +282,7 @@ pub fn decode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&m
             let start=(beam.tokens.len()-1)*vocabulary;let row=&logits.values[start..start+vocabulary];let max=row.iter().copied().fold(f32::NEG_INFINITY,f32::max)as f64;
             let normalizer=libm::log(row.iter().map(|x|libm::exp(*x as f64-max)).sum::<f64>())+max;
             if beam.states.contains(&Vec::new()){
-                if let Ok(value)=serde_json::from_slice::<Value>(&beam.raw){if valid(&value,schema){let mut tokens=beam.tokens.clone();tokens.push(eos);finished.push(Finished{score:beam.score+row[eos]as f64-normalizer,value,tokens});}}
+                if let Ok(crate::owned_json::StrictValue(value))=serde_json::from_slice(&beam.raw){if valid(&value,schema){let mut tokens=beam.tokens.clone();tokens.push(eos);finished.push(Finished{score:beam.score+row[eos]as f64-normalizer,value,tokens});}}
             }
             for (&token,piece)in &pieces{
                 if token>=vocabulary{return Err("E_MODEL: owned tokenizer exceeds output vocabulary".into());}

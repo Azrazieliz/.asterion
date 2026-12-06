@@ -69,8 +69,8 @@ impl Wide{
         Ok((if round_up{upper}else{lower},lower,upper))
     }
 }
-pub(super) struct Requirements{pub memory:u64,pub work:u64,n:usize,m:usize,origin:i32,words:usize}
-pub(super) fn requirements(costs:&Value,b:&mut Budget<'_>)->Result<Requirements>{
+pub(crate) struct Requirements{pub memory:u64,pub work:u64,n:usize,m:usize,origin:i32,words:usize}
+pub(crate) fn requirements(costs:&Value,b:&mut Budget<'_>)->Result<Requirements>{
     let rows=costs.as_array().ok_or("E_TYPE: rectangular assignment matrix")?;let n=rows.len();let m=rows.first().map_or(Ok(0),|row|row.as_array().map(Vec::len).ok_or("E_SHAPE: assignment row"))?;
     if n>m{return Err("E_INFEASIBLE: fewer assignment columns than rows".into());}
     let mut origin=i32::MAX;let mut highest=i32::MIN;
@@ -90,8 +90,8 @@ pub(super) fn requirements(costs:&Value,b:&mut Budget<'_>)->Result<Requirements>
     let work=cells.checked_mul(n as u64).and_then(|v|v.checked_add(cells.checked_mul(2)?)).and_then(|v|v.checked_mul(edge_work)).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: assignment work")?;
     Ok(Requirements{memory,work,n,m,origin,words})
 }
-pub(super) struct Assignment{pub columns:Vec<usize>,pub cost:f64,pub lower:f64,pub upper:f64,pub mantissa:String,pub exponent:i32}
-pub(super) fn solve(costs:&Value,r:&Requirements,b:&Budget<'_>)->Result<Assignment>{
+pub(crate) struct Assignment{pub columns:Vec<usize>,pub cost:f64,pub lower:f64,pub upper:f64,pub mantissa:String,pub exponent:i32}
+pub(crate) fn solve(costs:&Value,r:&Requirements,b:&Budget<'_>)->Result<Assignment>{
     let(n,m,words)=(r.n,r.m,r.words);let rows=costs.as_array().ok_or("E_TYPE: assignment matrix")?;
     let mut cost=Vec::with_capacity(n.checked_mul(m).ok_or("E_LIMIT: assignment cells")?);
     for row in rows{b.check()?;for value in row.as_array().ok_or("E_SHAPE: assignment row")?{cost.push(atom(value)?);}}
@@ -125,8 +125,8 @@ pub(super) fn solve(costs:&Value,r:&Requirements,b:&Budget<'_>)->Result<Assignme
 
 /// Generic exact reduction over the numbers supplied by a file. No semantic
 /// factor, matching policy, tolerance or incumbent rule is supplied by the host.
-pub(super) struct SumRequirements{pub memory:u64,pub work:u64,origin:i32,words:usize}
-pub(super) fn sum_requirements(left:&Value,right:Option<&Value>,b:&mut Budget<'_>)->Result<SumRequirements>{
+pub(crate) struct SumRequirements{pub memory:u64,pub work:u64,origin:i32,words:usize}
+pub(crate) fn sum_requirements(left:&Value,right:Option<&Value>,b:&mut Budget<'_>)->Result<SumRequirements>{
     let mut origin=i32::MAX;let mut highest=i32::MIN;let mut count=0u64;
     for array in std::iter::once(left).chain(right){
         let values=array.as_array().ok_or("E_TYPE: exact sum requires a numeric array")?;
@@ -151,14 +151,14 @@ fn sum(values:&Value,r:&SumRequirements,b:&Budget<'_>)->Result<Wide>{
     }
     b.check()?;Ok(total)
 }
-pub(super) struct Sum{pub value:f64,pub lower:f64,pub upper:f64,pub negative:bool,pub mantissa:String,pub exponent:i32}
-pub(super) fn sum_display(values:&Value,r:&SumRequirements,b:&Budget<'_>)->Result<Sum>{
+pub(crate) struct Sum{pub value:f64,pub lower:f64,pub upper:f64,pub negative:bool,pub mantissa:String,pub exponent:i32}
+pub(crate) fn sum_display(values:&Value,r:&SumRequirements,b:&Budget<'_>)->Result<Sum>{
     let total=sum(values,r,b)?;let magnitude=if total.negative{total.negate(r.words)}else{total};
     let(value,lower,upper)=magnitude.display(r.origin,r.words)?;
     let(value,lower,upper)=if total.negative{(-value,-upper,-lower)}else{(value,lower,upper)};
     Ok(Sum{value,lower,upper,negative:total.negative,mantissa:total.hex(r.words),exponent:r.origin})
 }
-pub(super) fn compare_sums(left:&Value,right:&Value,r:&SumRequirements,b:&Budget<'_>)->Result<i32>{
+pub(crate) fn compare_sums(left:&Value,right:&Value,r:&SumRequirements,b:&Budget<'_>)->Result<i32>{
     // Comparison never rounds through binary64 and remains available even if
     // a mathematically finite sum exceeds the binary64 display range.
     Ok(match sum(left,r,b)?.cmp(&sum(right,r,b)?,r.words){Ordering::Less=>-1,Ordering::Equal=>0,Ordering::Greater=>1})

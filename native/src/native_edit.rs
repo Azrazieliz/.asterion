@@ -134,29 +134,44 @@ impl NativeSession{
             .filter(|bytes|*bytes<=budget.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: retained before/candidate staging context")?;
         let memory=budget.limits.memory_bytes.checked_sub(extent).filter(|bytes|*bytes>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: actual candidate staging reservation")?;
         let limits=read_limits(memory)?;let parent=self.path.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let temporary=tempfile::Builder::new().prefix(".asterion-reconcile-").tempdir_in(parent)?;let path=temporary.path().join("candidate.asterion");
-        let policy=neutral::closure::Limits{chunks:limits.directory_entries,bytes:budget.limits.read_bytes.saturating_sub(budget.read_bytes),memory_bytes:memory/2,
-            include_replay:true,include_optional:false,depth:budget.limits.depth as usize};
-        {
-            let source=self.source.reader.checked(|reference|{budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;Ok(memory/2)},&cancel);
-            Writer::materialize_checked(&self.source.reader,&source,&path,limits,policy,|manifest|self.trust.authorize(manifest),&cancel)?;
-        }
-        let mut writer=Writer::append(&path,limits,Digest::from_str(self.source.revision())?,|manifest|self.trust.authorize(manifest))?;
+        let copied_metadata=self.source.reader.resident_bytes()?;
+        let writer_ceiling=(limits.directory_entries as u64).checked_mul(256).and_then(|bytes|bytes.checked_add(copied_metadata)).ok_or("E_LIMIT: private writer metadata ceiling")?;
+        let writer_reservation=self.reserve_external(writer_ceiling)?;
+        budget.charge(copied_metadata.div_ceil(16)+1,0)?;
+        let mut writer=Writer::private_append(self.source.reader.clone(),parent,limits,|manifest|self.trust.authorize(manifest),&cancel)?;
         let(signed,writes)=self.write_snapshot(&mut writer,candidate,self.source.revision(),budget)?;
-        let revision=signed.manifest.digest()?;writer.commit(signed,|manifest|self.trust.authorize(manifest),&cancel)?;drop(writer);
-        let reader=Reader::open_bounded(&path,limits,|manifest|self.trust.authorize(manifest),budget.limits.read_bytes.saturating_sub(budget.read_bytes),&cancel)?;
+        let revision=signed.manifest.digest()?;
+        let metadata=writer.directory_resident_bytes()?;
+        budget.charge(metadata.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: private locator publication work")?,0)?;
+        let checking_memory=memory.checked_sub(metadata).filter(|bytes|*bytes>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: private writer and closure-check workspace")?;
+        writer.commit_checked(signed,|manifest|self.trust.authorize(manifest),&cancel,|reference|{
+            budget.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(checking_memory/2)
+        })?;
+        let maximum_read=budget.limits.read_bytes.saturating_sub(budget.read_bytes)
+            .min(budget.limits.work.saturating_sub(budget.work).saturating_sub(1).saturating_mul(64));
+        let reader=writer.into_private_reader(|manifest|self.trust.authorize(manifest),maximum_read,&cancel)?;
         budget.charge(reader.recovery().metadata_read_bytes.div_ceil(64)+1,reader.recovery().metadata_read_bytes)?;
+        drop(writer_reservation);
         let resident=reader.resident_bytes()?;
+        let scope=self.staged_read_scope(&reader,budget,memory.checked_sub(resident).ok_or("E_RESOURCE_EXHAUSTED: private staged read scope")?)?;
+        let scope_bytes=scope.as_ref().map(|value|value.resident_bytes()).unwrap_or(0);
+        let private_retention=resident.checked_add(scope_bytes).ok_or("E_LIMIT: private validation retention")?;
+        let _private_memory=self.reserve_external(private_retention)?;
         let actual=Arc::new(reader);let pinned=PackageSnapshot::new(actual.clone());
         let mut router=self.router(cancel.clone());router.root=self.source.namespace().into();router.root_revision=revision.to_string();
+        router.staged_reads=scope.clone();
         router.sources.insert((router.root.clone(),router.root_revision.clone()),actual);
         // Candidate checks cannot consume transient producer outputs or stale
         // session frontiers as if they were part of the candidate's closure.
         router.transients.clear();router.continuations=Arc::new(Mutex::new(BTreeMap::new()));
-        let execution_memory=memory.checked_sub(resident).filter(|bytes|*bytes>1<<20).ok_or("E_RESOURCE_EXHAUSTED: staged reader and execution memory")?;
+        let execution_memory=memory.checked_sub(private_retention).filter(|bytes|*bytes>1<<20).ok_or("E_RESOURCE_EXHAUSTED: staged reader, read scope and execution memory")?;
         let prior_memory=budget.limits.memory_bytes;budget.limits.memory_bytes=execution_memory;
         let read=self.snapshot_source_bounded(&pinned,None,budget);budget.limits.memory_bytes=prior_memory;let snapshot=read?;
-        let admission=crate::derivatives::validate(&snapshot,&json!({"method":"derivativeValidate"}))?;
+        let snapshot_bytes=crate::native_program::value_bytes(&snapshot,execution_memory,0)?;
+        budget.limits.memory_bytes=execution_memory.checked_sub(snapshot_bytes).filter(|bytes|*bytes>=65536)
+            .ok_or("E_RESOURCE_EXHAUSTED: private profile state and structural validation")?;
+        let admitted=crate::derivatives::validate_bounded(&snapshot,&json!({"method":"derivativeValidate"}),budget);
+        budget.limits.memory_bytes=prior_memory;let admission=admitted?;
         if admission["state"]!="structurally-admissible"{return Err(format!("E_PENDING: actual staged derivative profile is incomplete: {admission}").into());}
         drop(snapshot);
         let mut invocation_limits=budget.limits.clone();invocation_limits.work=invocation_limits.work.saturating_sub(budget.work);
@@ -181,12 +196,15 @@ impl NativeSession{
             observations.push(json!({"operation":operation,"mechanism":invocation["mechanism"],"receipt":receipt,
                 "resultDigest":operative::digest("staged-coherence-result",result)?,"complete":true,"valid":true}));
         }
-        // Temporary files disappear only after every borrowed Reader has been
-        // released. The final publication independently reconstructs and checks
-        // this exact revision, so a staging file path never grants authority.
+        // The private suffix disappears after every borrowed Reader has been
+        // released. Publication independently reconstructs and checks this
+        // exact revision; a temporary byte view never grants file authority.
+        let read_scope=scope.as_ref().map(|scope|scope.witness(budget)).transpose()?;
         let result=json!({"protocol":"asterion.staged-coherence/1","namespace":pinned.namespace(),"baseline":self.source.revision(),"candidate":revision.to_string(),
             "recordsDigest":expected_records,"writes":writes,"observations":observations,"profileAdmission":admission,
+            "privateQueryScope":read_scope,
+            "storage":"private-native-append-view",
             "localCoherence":true,"empiricalReleaseVerified":false,"independentEvolutionRequiredForChangedCompetence":true});
-        drop(router);drop(pinned);drop(temporary);budget.output(&result)?;Ok(result)
+        drop(router);drop(pinned);budget.output(&result)?;Ok(result)
     }
 }

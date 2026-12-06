@@ -37,7 +37,15 @@ impl Path<'_>{
 #[derive(Clone,Copy)]struct Segment{low:f64,high:f64,depth:usize}
 #[derive(Clone,Copy)]struct Enclosed{segment:Segment,bound:Range,class:&'static str}
 pub(super) fn verify(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let Some(policy)=program.get("continuous")else{b.reserve(2048)?;return Ok(json!({"schema":"asterion.mechanical-continuous-verification/1","state":"not-requested","scope":"no-between-sample-proof-claimed"}));};
+    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,true)
+}
+pub(super) fn verify_basis(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    verify_with_frames(program,inputs,previous,previous_velocity,current,current_velocity,b,c,false)
+}
+fn verify_with_frames(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool,include_frames:bool)->Result<Value>{
+    let Some(policy)=program.get("continuous")else{
+        if super::optional(program,"collision").is_some(){return Err("E_TYPE: requested swept collision verification requires the actual continuous trajectory policy".into());}
+        b.reserve(2048)?;return Ok(json!({"schema":"asterion.mechanical-continuous-verification/1","state":"not-requested","scope":"no-between-sample-proof-claimed"}));};
     let maximum=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;let tolerance=real(&policy["scaledTolerance"])?;
     if maximum==0||depth==0||depth>53||width<=0.||width>1.||tolerance<0.{return Err("E_TYPE: actual continuous verification admission and tolerance".into());}
     let cubic=match inputs["trajectory"]["interpolation"].as_str(){Some("linear")=>false,Some("cubic-hermite")=>true,_=>return Err("E_TYPE: continuous verification needs the actual retained coordinate interpolation".into())};
@@ -76,18 +84,25 @@ pub(super) fn verify(program:&Value,inputs:&Value,previous:&[f64],previous_veloc
         let proved=intervals.iter().all(|v|v.class=="proved");let violating=intervals.iter().any(|v|v.class=="violating");all_proved&=proved;any_violating|=violating;
         b.reserve(bytes(intervals.len(),2048)?.checked_add(u64::try_from(id.len())?.checked_mul(2).ok_or("E_LIMIT: predicate identity retention")?).and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: actual interval certificate output")?)?;
         let expression=copy(&constraint["expression"],b,c)?;
-        let result=json!({"id":id,"index":index,"expressionDigest":digest,"expression":expression,"kind":constraint["kind"],"allowedResidual":{"minimum":-allowed,"maximum":if unilateral{None}else{Some(allowed)}},
+        let mut result=json!({"id":id,"index":index,"expressionDigest":digest,"kind":constraint["kind"],"allowedResidual":{"minimum":-allowed,"maximum":if unilateral{None}else{Some(allowed)}},
             "intervals":intervals.iter().map(|value|json!({"parameter":[value.segment.low,value.segment.high],"depth":value.segment.depth,"bound":if value.bound.defined{Some([value.bound.low,value.bound.high])}else{None},"classification":value.class})).collect::<Vec<_>>(),
             "coverageComplete":true,"state":if proved{"proved"}else if violating{"violating"}else{"unresolved"}});
+        result.as_object_mut().ok_or("E_INVARIANT: actual continuous predicate certificate")?.insert("expression".into(),expression);
         drop(intervals);b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;constraints.push(result);
     }
     let geometry=super::collision::verify(program,inputs,&path,start,b,c)?;
     let geometry_proved=geometry.as_ref().is_none_or(|value|value["state"]=="proved");all_proved&=geometry_proved;
-    let units=copy(&inputs["coordinateUnits"],b,c)?;
-    Ok(json!({"schema":"asterion.mechanical-continuous-verification/1","numericPolicy":"outward-interval-binary64-series-v1",
-        "expressionSemantics":"real-functions-over-exact-binary64-literals","scope":"all-zero-compliance-input-constraints","geometryCoverage":if geometry.is_some(){"complete-bound-triangle-pairs; source-enumeration-check-required"}else{"requires-independent-complete-surface-and-contact-set-binding"},"geometry":geometry,
+    let friction=if include_frames{super::friction::verify_frame_path(program,inputs,previous,previous_velocity,current,current_velocity,b,c)?}else{None};
+    all_proved&=friction.as_ref().is_none_or(|value|value["state"]=="proved");any_violating|=friction.as_ref().is_some_and(|value|value["state"]=="violating");
+    let units=copy(&inputs["coordinateUnits"],b,c)?;let source_clock=inputs.get("clock").map(|value|copy(value,b,c)).transpose()?;
+    let mut result=json!({"schema":"asterion.mechanical-continuous-verification/1","numericPolicy":"outward-interval-binary64-series-v1",
+        "expressionSemantics":"real-functions-over-exact-binary64-literals","scope":"all-zero-compliance-input-constraints","geometryCoverage":if geometry.is_some(){"complete-bound-triangle-pairs; source-enumeration-check-required"}else{"requires-independent-complete-surface-and-contact-set-binding"},
         "path":{"kind":if cubic{"cubic-hermite-coordinate"}else{"linear-coordinate"},"parameter":[0.,1.],"startTime":start,"dt":dt,
-            "startCoordinates":previous,"endCoordinates":current,"startVelocity":previous_velocity,"endVelocity":current_velocity,"coordinateUnits":units,
+            "startCoordinates":previous,"endCoordinates":current,"startVelocity":previous_velocity,"endVelocity":current_velocity,
             "velocitySemantics":"derivative-of-the-same-retained-coordinate-path"},
-        "constraints":constraints,"coverageComplete":true,"state":if all_proved{"proved"}else if any_violating{"violating"}else{"unresolved"},"empiricalAcceptance":"pending"}))
+        "coverageComplete":true,"state":if all_proved{"proved"}else if any_violating{"violating"}else{"unresolved"},"empiricalAcceptance":"pending"});
+    let path=result["path"].as_object_mut().ok_or("E_INVARIANT: actual retained certificate path")?;
+    path.insert("coordinateUnits".into(),units);path.insert("sourceClock".into(),source_clock.unwrap_or(Value::Null));
+    let output=result.as_object_mut().ok_or("E_INVARIANT: actual continuous certificate")?;output.insert("constraints".into(),Value::Array(constraints));
+    output.insert("geometry".into(),geometry.unwrap_or(Value::Null));output.insert("frictionFrames".into(),friction.unwrap_or(Value::Null));Ok(result)
 }

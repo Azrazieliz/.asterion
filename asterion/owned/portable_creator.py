@@ -140,7 +140,7 @@ class NativeConstructionProvider:
         objective = deepcopy(item.objective["portable_objective"])
         if objective["namespace"] != item.authority or objective["namespace"] != item.objective["namespace"]:
             raise OwnedFault("authority_mismatch", "Portable objective names a different independent target")
-        fields = {"namespace", "identities", "profile_contract", "export_policy", "goals", "constraints", "nativeInputs", "existingFile", "immutableEvidence", "repair", "original"}
+        fields = {"namespace", "identities", "profile_contract", "export_policy", "goals", "constraints", "nativeInputs", "existingFile", "immutableEvidence", "repair", "original", "collectionSource"}
         if set(objective) - fields:
             raise OwnedFault("permission_denied", "A file-owned constructor receives only its declared native objective, never host authority paths", fields=sorted(set(objective)-fields))
         evidence = self.evidence_resolver(item.evidence_roots, item.grant, budget) if self.source_records is None else self.source_records
@@ -163,6 +163,8 @@ class NativeConstructionProvider:
         native = result["nativeCandidate"]
         if native.get("namespace") != item.authority or native.get("portableClosure") is not True:
             raise OwnedFault("invalid_candidate", "Owned compiler omitted its real independent neutral file construction")
+        if item.objective.get("collectionSource") is not None and native.get("data",{}).get("collectionSource")!=item.objective["collectionSource"]:
+            raise OwnedFault("invalid_candidate", "Owned constructor lost the actual canonical collection source pin")
         directory = self.candidate_root / digest({"work":item.identity, "derivative":item.derivative, "objective":objective,
                                                   "evidence":list(item.evidence_roots), "seed":item.seed, "provider":context.backend.revision})
         native = copy_owned_assets(native, context.backend, budget, directory, maximum_chunk_bytes=self.maximum_chunk_bytes, admitted_assets={**self.acquired_assets,**media_assets})

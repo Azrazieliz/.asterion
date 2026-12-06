@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_mechanics_interval.rs"]mod interval;
 #[path="owned_mechanics_continuous.rs"]mod continuous;
 #[path="owned_mechanics_collision.rs"]mod collision;
+#[path="owned_mechanics_friction.rs"]mod friction;
 
 fn real(value:&Value)->Result<f64>{let number=value.as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: finite actual mechanical scalar")?;
     if value.as_i64().is_some_and(|i|number as i128!=i as i128)||value.as_u64().is_some_and(|i|number as i128!=i as i128){return Err("E_NUMERIC: mechanical integer is not exactly representable in binary64".into());}Ok(number)}
@@ -31,6 +32,7 @@ fn held(value:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<u64>{
     budget.charge(amount/16+1,cancel)?;Ok(amount)
 }
 fn copy(value:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{let amount=held(value,budget,cancel)?;budget.reserve(amount)?;Ok(value.clone())}
+pub(crate) fn clock_projection(start:&Value,end:&Value)->Result<(f64,f64)>{cycle::clock_projection(start,end)}
 
 pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
     budget.charge(1,cancel)?;

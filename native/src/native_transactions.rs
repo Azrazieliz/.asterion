@@ -36,14 +36,20 @@ fn closure(reader:&Reader,roots:&BTreeSet<Digest>,b:&mut Budget<'_>)->Result<cra
 pub fn publish_local(journal:&Journal,participant:&str,parent:HeadVector,namespace:&str,revision:&str,
     files:BTreeMap<String,PathBuf>,trust:TrustedKeys,key:&ed25519_dalek::SigningKey,
     writes:BTreeSet<String>,limits:Limits,cancel:&AtomicBool)->Result<HeadVector>{
+    let mut budget=Budget::new(limits,cancel);
+    publish_local_bounded(journal,participant,parent,namespace,revision,files,trust,key,writes,&mut budget)
+}
+pub fn publish_local_bounded(journal:&Journal,participant:&str,parent:HeadVector,namespace:&str,revision:&str,
+    files:BTreeMap<String,PathBuf>,trust:TrustedKeys,key:&ed25519_dalek::SigningKey,
+    writes:BTreeSet<String>,budget:&mut Budget<'_>)->Result<HeadVector>{
     use ed25519_dalek::Signer;
     if writes.is_empty(){return Err("E_TYPE: empty canonical publication".into());}
     let admission=PackageAdmission{files,trust,participant:participant.into(),coordinators:BTreeSet::from([namespace.into()]),independent_evaluators:BTreeSet::new()};
-    let mut budget=Budget::new(limits,cancel);let source=admission.reader(namespace,revision,&mut budget)?;
+    let source=admission.reader(namespace,revision,budget)?;
     let mut reads=Vec::new();
     for(name,old)in &parent.heads{
         if admission.files.contains_key(name){
-            let reader=admission.reader(name,old,&mut budget)?;
+            let reader=admission.reader(name,old,budget)?;
             reads.push(ReadGuard{namespace:name.clone(),revision:old.clone(),records:BTreeMap::new(),
                 ranges:reader.manifest().manifest.semantic_roots.iter().map(|(table,root)|(table.clone(),root.to_string())).collect(),constraints:BTreeSet::new()});
         }
@@ -59,7 +65,7 @@ pub fn publish_local(journal:&Journal,participant:&str,parent:HeadVector,namespa
     };
     let mut body=serde_json::to_value(&proposal)?;body.as_object_mut().ok_or("E_TYPE: proposal")?.remove("authority");
     proposal.authority=json!({"grants":[{"namespace":namespace,"proof":sign("transaction-proposal",&body)?}]});
-    let proposal_digest=journal.prepare(&proposal,&admission,&mut budget)?;
+    let proposal_digest=journal.prepare(&proposal,&admission,budget)?;
     let votes=BTreeMap::from([(participant.to_owned(),proposal_digest.clone())]);
     let common=json!({"transaction":id,"decision":"commit","proposals":votes,"votes":votes});
     journal.record_coordinator(&id,&json!({"coordinator":namespace,"body":common,"proof":sign("coordinator-decision",&common)?}))?;
@@ -67,7 +73,7 @@ pub fn publish_local(journal:&Journal,participant:&str,parent:HeadVector,namespa
         decision:crate::operative::transactions::Decision::Commit,participants:BTreeMap::from([(participant.into(),proposal_digest)]),signature:Value::Null};
     let mut body=serde_json::to_value(&receipt)?;body.as_object_mut().ok_or("E_TYPE: decision")?.remove("signature");
     receipt.signature=sign("transaction-decision",&body)?;
-    journal.decide_bounded(&receipt,&admission,&mut budget)
+    journal.decide_bounded(&receipt,&admission,budget)
 }
 impl PackageAdmission{
     fn limits(b:&Budget<'_>)->Result<ReadLimits>{

@@ -240,7 +240,7 @@ fn graph_correspondence_uses_joint_relations_beyond_the_unary_assignment(){
         "unmatchedCost":10.,"relationMismatchCost":5.,"maximumSearchWork":1000})).unwrap();
     assert_eq!(result["bestCost"],0.);assert_eq!(result["relations"][0]["state"],"corresponds");
     assert_eq!(result["identityEstablished"],false);
-    assert_eq!(result["completeness"],"complete-under-declared-cost-unknown-policy-and-numeric-tolerance");
+    assert_eq!(result["completeness"],"complete-under-owned-scalar-cost-and-exact-dyadic-sum-policy");
     assert_eq!(result["globalOptimumWithinTolerance"],true);
 }
 

@@ -15,6 +15,7 @@ pub mod owned_inference;
 pub mod owned_decode;
 pub mod owned_codec;
 pub mod owned_video;
+pub(crate) mod owned_json;
 pub mod owned_signal;
 pub mod owned_mechanics;
 pub mod owned_transport;

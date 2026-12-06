@@ -5,7 +5,11 @@
 use super::{closure::{self, ChunkRef}, identity::{Digest, Genesis, SignedManifest}, Chunk, ChunkKind, ChunkRead, ChunkWrite};
 use crate::Result;
 use std::{cell::RefCell,collections::{BTreeMap, BTreeSet}, fs::{File, OpenOptions}, io::{Cursor, Read, Seek, SeekFrom, Write}, path::Path,
-    sync::{Mutex, atomic::{AtomicBool, Ordering}}};
+    sync::{Arc,Mutex, atomic::{AtomicBool, Ordering}}};
+#[path="container_storage.rs"]mod storage;
+use storage::Backing;
+#[cfg(test)]
+#[path="container_private_tests.rs"]mod private_append_tests;
 
 pub const HEADER_BYTES: u64 = 32;
 pub const RECORD_BYTES: u64 = 56;
@@ -78,7 +82,7 @@ pub struct Recovery {
 }
 
 pub struct Reader {
-    file: Mutex<File>,
+    file: Mutex<Backing>,
     limits: ReadLimits,
     directory: BTreeMap<Digest, Location>,
     manifest: SignedManifest,
@@ -106,6 +110,17 @@ impl<F:FnMut(ChunkRef)->Result<u64>> ChunkRead for CheckedRead<'_,F>{
     }
 }
 
+struct CheckedWriterRead<'a,F>{writer:&'a Writer,charge:RefCell<F>,cancel:&'a AtomicBool}
+impl<F:FnMut(ChunkRef)->Result<u64>> ChunkRead for CheckedWriterRead<'_,F>{
+    fn get(&self,digest:Digest)->Result<Chunk>{self.get_bounded(digest,u64::MAX,self.cancel)}
+    fn get_bounded(&self,digest:Digest,maximum:u64,cancel:&AtomicBool)->Result<Chunk>{
+        if self.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native publication read".into());}
+        let reference=self.writer.reference(digest)?;
+        let memory=(self.charge.borrow_mut())(reference)?;
+        self.writer.get_bounded(digest,memory.min(maximum),cancel)
+    }
+}
+
 fn crc32c(bytes: &[u8]) -> u32 {
     let mut crc = !0u32;
     for byte in bytes {
@@ -114,7 +129,7 @@ fn crc32c(bytes: &[u8]) -> u32 {
     }
     !crc
 }
-struct OpeningRead<'a>{file:&'a mut File,read:u64,maximum:u64,cancel:&'a AtomicBool}
+struct OpeningRead<'a>{file:&'a mut Backing,read:u64,maximum:u64,cancel:&'a AtomicBool}
 impl Read for OpeningRead<'_>{fn read(&mut self,bytes:&mut[u8])->std::io::Result<usize>{
     if self.cancel.load(Ordering::Acquire){return Err(std::io::Error::other("E_CANCELLED: native opening metadata"));}
     if bytes.is_empty(){return Ok(0);}
@@ -323,10 +338,14 @@ impl Reader {
     pub fn inspect_revision_bounded(path:impl AsRef<Path>,limits:ReadLimits,revision:Digest,maximum_read:u64,cancel:&AtomicBool)->Result<Self>{
         Self::from_file(File::open(path)?,limits,&SignedManifest::verify_origin,AuthorityState::VerifiedOriginOnly,Some(revision),Some((maximum_read,cancel)))
     }
-    fn from_file(mut file: File, limits: ReadLimits, authorize: &dyn Fn(&SignedManifest) -> Result<()>,
+    fn from_file(file: File, limits: ReadLimits, authorize: &dyn Fn(&SignedManifest) -> Result<()>,
         authority: AuthorityState, required: Option<Digest>,grant:Option<(u64,&AtomicBool)>) -> Result<Self> {
+        Self::from_backing(Backing::physical(file),limits,authorize,authority,required,grant)
+    }
+    fn from_backing(mut file:Backing,limits:ReadLimits,authorize:&dyn Fn(&SignedManifest)->Result<()>,
+        authority:AuthorityState,required:Option<Digest>,grant:Option<(u64,&AtomicBool)>)->Result<Self>{
         limits.validate()?;
-        let physical = file.metadata()?.len();
+        let physical = file.len()?;
         let uncancelled=AtomicBool::new(false);let(maximum,cancel)=grant.unwrap_or((u64::MAX,&uncancelled));
         let mut source=OpeningRead{file:&mut file,read:0,maximum,cancel};header(&mut source)?;
         if physical < HEADER_BYTES + TRAILER_BYTES { return Err("E_CONTAINER: no complete commit".into()); }
@@ -403,6 +422,11 @@ impl Reader {
     pub fn commit(&self) -> &Commit { &self.commit }
     pub fn authority(&self) -> AuthorityState { self.authority }
     pub fn recovery(&self) -> &Recovery { &self.recovery }
+    /// An unpublished private reader shares a real committed source prefix.
+    /// Its own resident allocation does not include that separately retained
+    /// Arc. Aggregate owners count this source once using `shared_prefix`.
+    pub fn is_private(&self)->Result<bool>{Ok(self.file.lock().map_err(|_|"E_INTERNAL: native storage kind")?.is_private())}
+    pub fn shared_prefix(&self)->Result<Option<Arc<Reader>>>{Ok(self.file.lock().map_err(|_|"E_INTERNAL: native shared prefix")?.prefix())}
     pub fn inventory(&self) -> &BTreeMap<Digest, Location> { &self.directory }
     /// Conservative retained host allocation for one independently pinned
     /// reader. It excludes payloads that have not been consumed and includes
@@ -495,7 +519,7 @@ impl Write for BoundedBytes {
 }
 
 pub struct Writer {
-    file: Mutex<File>,
+    file: Mutex<Backing>,
     limits: ReadLimits,
     directory: BTreeMap<Digest, Location>,
     previous: Option<Commit>,
@@ -511,17 +535,62 @@ impl Writer {
         let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
         fs2::FileExt::try_lock_exclusive(&file)?;
         file.write_all(&header_bytes())?; file.sync_all()?;
-        Ok(Self { file: Mutex::new(file), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false })
+        Ok(Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false })
     }
     pub fn append(path: impl AsRef<Path>, limits: ReadLimits, expected: Digest, authorize: impl Fn(&SignedManifest) -> Result<()>) -> Result<Self> {
+        Ok(Self::append_granted(path,limits,expected,&authorize,None)?.0)
+    }
+    pub fn append_bounded(path:impl AsRef<Path>,limits:ReadLimits,expected:Digest,authorize:impl Fn(&SignedManifest)->Result<()>,
+        maximum_read:u64,cancel:&AtomicBool)->Result<(Self,u64)>{
+        Self::append_granted(path,limits,expected,&authorize,Some((maximum_read,cancel)))
+    }
+    fn append_granted(path:impl AsRef<Path>,limits:ReadLimits,expected:Digest,authorize:&dyn Fn(&SignedManifest)->Result<()>,
+        grant:Option<(u64,&AtomicBool)>)->Result<(Self,u64)>{
         limits.validate()?;
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         fs2::FileExt::try_lock_exclusive(&file)?;
-        let reader = Reader::from_file(file.try_clone()?, limits, &authorize, AuthorityState::Authorized, None,None)?;
+        let file=Backing::physical(file);
+        let reader = Reader::from_backing(file.fork(), limits, authorize, AuthorityState::Authorized, None,grant)?;
         if reader.revision != expected { return Err("E_CONFLICT: native append head differs".into()); }
-        let end = file.metadata()?.len();
-        Ok(Self { file: Mutex::new(file), limits, directory: reader.directory, previous: Some(reader.commit), head: Some(reader.manifest), logical_parent:None, end, stage_start: end, publication_uncertain: false })
+        let end = file.len()?;
+        let observed=reader.recovery.metadata_read_bytes;
+        Ok((Self { file: Mutex::new(file), limits, directory: reader.directory, previous: Some(reader.commit), head: Some(reader.manifest), logical_parent:None, end, stage_start: end, publication_uncertain: false },observed))
     }
+    /// Validate one private child without copying unchanged media, parameters
+    /// or history. Every borrowed prefix read still uses the real pinned
+    /// bytes and ordinary hash/framing checks. The suffix has no public path
+    /// and can never overwrite its source, even on cleanup or failed writes.
+    pub fn private_append(source:Arc<Reader>,temporary_directory:&Path,limits:ReadLimits,
+        authorize:impl Fn(&SignedManifest)->Result<()>,cancel:&AtomicBool)->Result<Self>{
+        limits.validate()?;
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: private append admission".into());}
+        if source.authority()!=AuthorityState::Authorized{return Err("E_AUTHORITY: private append requires an authorized exact source".into());}
+        authorize(source.manifest())?;
+        if source.directory.len()>limits.directory_entries||source.resident_bytes()?>limits.live_decode_bytes/2{
+            return Err("E_RESOURCE_EXHAUSTED: private append actual directory and manifest copy".into());
+        }
+        let tail=tempfile::tempfile_in(temporary_directory)?;fs2::FileExt::try_lock_exclusive(&tail)?;
+        let end=source.commit.committed_end;
+        let directory=source.directory.clone();let previous=Some(source.commit.clone());let head=Some(source.manifest.clone());
+        let file=Backing::private(source,tail)?;
+        Ok(Self{file:Mutex::new(file),limits,directory,previous,head,logical_parent:None,end,stage_start:end,publication_uncertain:false})
+    }
+    /// Reopen the actual private footer/locator/manifest through exactly the
+    /// same parser as a physical file. A private suffix is never delivered as
+    /// an independent Asterion file; publication reconstructs the exact signed
+    /// revision against the canonical source under its normal writer lock.
+    pub fn into_private_reader(self,authorize:impl Fn(&SignedManifest)->Result<()>,maximum_read:u64,cancel:&AtomicBool)->Result<Reader>{
+        if self.publication_uncertain||self.head.is_none(){return Err("E_RECOVERY: private footer is not complete".into());}
+        let file=self.file.into_inner().map_err(|_|"E_INTERNAL: private append byte ownership")?;
+        if !file.is_private(){return Err("E_SCOPE: private reader requires a private append".into());}
+        // The serialized locator replaces the writer's mutable map. Release
+        // that map before decoding the reader's verified one.
+        drop(self.directory);drop(self.head);drop(self.previous);
+        Reader::from_backing(file,self.limits,&authorize,AuthorityState::Authorized,None,Some((maximum_read,cancel)))
+    }
+    /// Conservative retained locator allocation. The signed manifest's actual
+    /// owned fields are admitted by the caller when it constructs that root.
+    pub fn directory_resident_bytes(&self)->Result<u64>{(self.directory.len()as u64).checked_mul(256).and_then(|bytes|bytes.checked_add(4096)).ok_or_else(||"E_LIMIT: writer locator memory".into())}
     /// Host-only candidate staging for a coherently published head vector.
     /// `expected_storage_head` guards the physical append under its writer lock;
     /// `logical_parent` must be an authenticated retained revision of the same
@@ -530,9 +599,19 @@ impl Writer {
     /// choose a different parent. Ordinary `append` remains strictly linear.
     pub fn append_branch(path:impl AsRef<Path>,limits:ReadLimits,expected_storage_head:Digest,logical_parent:Digest,
         authorize:impl Fn(&SignedManifest)->Result<()>)->Result<Self>{
-        let mut writer=Self::append(path,limits,expected_storage_head,&authorize)?;
-        let clone=writer.file.lock().map_err(|_|"E_INTERNAL: native writer mutex")?.try_clone()?;
-        let parent=Reader::from_file(clone,limits,&authorize,AuthorityState::Authorized,Some(logical_parent),None)?;
+        Ok(Self::append_branch_granted(path,limits,expected_storage_head,logical_parent,&authorize,None)?.0)
+    }
+    pub fn append_branch_bounded(path:impl AsRef<Path>,limits:ReadLimits,expected_storage_head:Digest,logical_parent:Digest,
+        authorize:impl Fn(&SignedManifest)->Result<()>,maximum_read:u64,cancel:&AtomicBool)->Result<(Self,u64)>{
+        Self::append_branch_granted(path,limits,expected_storage_head,logical_parent,&authorize,Some((maximum_read,cancel)))
+    }
+    fn append_branch_granted(path:impl AsRef<Path>,limits:ReadLimits,expected_storage_head:Digest,logical_parent:Digest,
+        authorize:&dyn Fn(&SignedManifest)->Result<()>,grant:Option<(u64,&AtomicBool)>)->Result<(Self,u64)>{
+        let(mut writer,mut observed)=Self::append_granted(path,limits,expected_storage_head,authorize,grant)?;
+        let clone=writer.file.lock().map_err(|_|"E_INTERNAL: native writer mutex")?.fork();
+        let remaining=grant.map(|(maximum,cancel)|(maximum.saturating_sub(observed),cancel));
+        let parent=Reader::from_backing(clone,limits,authorize,AuthorityState::Authorized,Some(logical_parent),remaining)?;
+        observed=observed.checked_add(parent.recovery.metadata_read_bytes).ok_or("E_LIMIT: actual branch opening reads")?;
         let storage=writer.head.as_ref().ok_or("E_CONTAINER: branch storage head absent")?;
         if parent.manifest.manifest.namespace!=storage.manifest.namespace||parent.manifest.manifest.genesis!=storage.manifest.genesis{
             return Err("E_IDENTITY: branch parent changes namespace genesis".into());
@@ -548,7 +627,7 @@ impl Writer {
                 writer.directory.insert(digest,location);
             }
         }
-        writer.logical_parent=Some(logical_parent);Ok(writer)
+        writer.logical_parent=Some(logical_parent);Ok((writer,observed))
     }
     pub fn staged_bytes(&self) -> u64 { self.end - self.stage_start }
     pub fn head(&self) -> Option<&SignedManifest> { self.head.as_ref() }
@@ -581,7 +660,7 @@ impl Writer {
         prefix[..2].copy_from_slice(&kind.0.to_le_bytes()); prefix[2..4].copy_from_slice(&codec.code().to_le_bytes());
         prefix[8..16].copy_from_slice(&(bytes.len() as u64).to_le_bytes()); prefix[16..24].copy_from_slice(&(stored.len() as u64).to_le_bytes()); prefix[24..].copy_from_slice(&digest.0);
         let mut file = self.file.lock().map_err(|_| "E_INTERNAL: native writer mutex")?;
-        if file.metadata()?.len() != self.end { return Err("E_CONFLICT: native physical tail changed under writer".into()); }
+        if file.len()? != self.end { return Err("E_CONFLICT: native physical tail changed under writer".into()); }
         file.seek(SeekFrom::Start(self.end))?; file.write_all(&prefix)?; file.write_all(stored)?;
         let location = Location { offset: self.end, length, kind, raw_bytes: bytes.len() as u64 }; self.end = end;
         Ok((digest, location))
@@ -607,7 +686,7 @@ impl Writer {
     pub fn discard_staged(&mut self) -> Result<()> {
         if self.publication_uncertain { return Err("E_RECOVERY: reconcile the footer before discarding a possibly committed revision".into()); }
         let file = self.file.lock().map_err(|_| "E_INTERNAL: native writer mutex")?;
-        if file.metadata()?.len() < self.stage_start { return Err("E_CONFLICT: native tail truncated externally".into()); }
+        if file.len()? < self.stage_start { return Err("E_CONFLICT: native tail truncated externally".into()); }
         file.set_len(self.stage_start)?; file.sync_all()?;
         self.directory.retain(|_, entry| entry.offset < self.stage_start);
         self.end = self.stage_start; Ok(())
@@ -619,6 +698,14 @@ impl Writer {
         Ok(ChunkRef{digest,kind:entry.kind,raw_bytes:entry.raw_bytes})
     }
     pub fn commit(&mut self, manifest: SignedManifest, authorize: impl Fn(&SignedManifest) -> Result<()>, cancel: &AtomicBool) -> Result<Commit> {
+        let memory=self.limits.live_decode_bytes;
+        self.commit_checked(manifest,authorize,cancel,|_|Ok(memory))
+    }
+    /// The caller meters every actual semantic/closure/genesis payload read
+    /// before it is performed. This does not substitute metadata assertions
+    /// for the ordinary complete publication checks.
+    pub fn commit_checked(&mut self, manifest:SignedManifest,authorize:impl Fn(&SignedManifest)->Result<()>,cancel:&AtomicBool,
+        charge:impl FnMut(ChunkRef)->Result<u64>)->Result<Commit>{
         if self.publication_uncertain { return Err("E_RECOVERY: reopen the writer after an interrupted publication".into()); }
         if cancel.load(Ordering::Acquire) { return Err("E_CANCELLED: native publication".into()); }
         manifest.verify_origin()?; authorize(&manifest)?;
@@ -628,16 +715,18 @@ impl Writer {
                 return Err("E_CONFLICT: revision does not extend expected namespace head".into());
             }
         }
-        let genesis_chunk = self.get(manifest.manifest.genesis)?;
+        let checked=CheckedWriterRead{writer:self,charge:RefCell::new(charge),cancel};
+        let genesis_chunk = checked.get(manifest.manifest.genesis)?;
         if genesis_chunk.kind != ChunkKind::AUTHORITY { return Err("E_AUTHORITY: genesis type".into()); }
         if Genesis::from_bytes(&genesis_chunk.bytes)?.namespace != manifest.manifest.namespace { return Err("E_AUTHORITY: genesis namespace".into()); }
         for root in manifest.manifest.semantic_roots.values() {
-            super::merkle::MerkleMap { root: Some(*root) }.verify(self, self.limits.directory_entries, cancel)?;
+            super::merkle::MerkleMap { root: Some(*root) }.verify(&checked, self.limits.directory_entries, cancel)?;
         }
-        closure::plan(self, &manifest.manifest.required_roots(false), closure::Limits {
+        closure::plan(&checked, &manifest.manifest.required_roots(false), closure::Limits {
             chunks: self.limits.directory_entries, bytes: self.limits.closure_bytes,
             memory_bytes:self.limits.live_decode_bytes.saturating_sub((self.directory.len()as u64).saturating_mul(256).saturating_add(4096)),..closure::Limits::default()
         }, cancel)?;
+        drop(checked);
         let signed_bytes = manifest.bytes()?;
         let manifest_ref = self.put_chunk(ChunkKind::MANIFEST, &signed_bytes, Codec::Raw)?;
         let locator_bytes = locator_bytes(&self.directory,self.limits)?;
@@ -646,7 +735,7 @@ impl Writer {
             manifest_digest: manifest_ref.digest, previous_trailer: self.previous.as_ref().map(|c| c.trailer_offset),
             committed_end: self.end.checked_add(TRAILER_BYTES).ok_or("E_LIMIT: native commit extent")? };
         let mut file = self.file.lock().map_err(|_| "E_INTERNAL: native writer mutex")?;
-        if file.metadata()?.len() != self.end { return Err("E_CONFLICT: native staged tail changed".into()); }
+        if file.len()? != self.end { return Err("E_CONFLICT: native staged tail changed".into()); }
         file.sync_all()?;
         if cancel.load(Ordering::Acquire) { return Err("E_CANCELLED: native publication promotion revoked".into()); }
         // Recheck authorizer after expensive closure validation: a revoked
@@ -692,7 +781,7 @@ impl Writer {
         // created temporary file and initializes it under the same lock.
         let mut file = staging.reopen()?; fs2::FileExt::try_lock_exclusive(&file)?;
         file.write_all(&header_bytes())?; file.sync_all()?;
-        let mut sink = Self { file: Mutex::new(file), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false };
+        let mut sink = Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false };
         for(digest,reference)in &plan.chunks{
             if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: materialization promotion revoked".into());}
             let metadata=retained.checked_add((sink.directory.len()as u64).checked_mul(256).ok_or("E_LIMIT: materialized locator extent")?).ok_or("E_LIMIT: materialization metadata")?;

@@ -139,12 +139,13 @@ class OwnedNeutralMaterializer:
     signing-key mechanism, trust roots, destination and capability boundaries.
     It is not inferred from a model path or granted by a clipped file.
     """
-    def __init__(self, native_library, publication, association_committer, *, session=None, registration=None):
+    def __init__(self, native_library, publication, association_committer, *, session=None, registration=None, checkpoint=None):
         self.library = native_library
         self.publication = dict(publication)
         self.association_committer = association_committer
         self.session = session
         self.registration = None if registration is None else dict(registration)
+        self.checkpoint = checkpoint
         if self.registration is not None and (session is None or self.registration.get("registrationGrant") is not True):
             raise OwnedFault("permission_denied", "Constructed-file inspection requires the authorized host registration scope")
         if self.publication.get("construct") is not True or self.publication.get("edit") is not True:
@@ -358,12 +359,21 @@ class OwnedNeutralMaterializer:
             for descriptor in native["production_plans"]:
                 if descriptor.get("kind") == "native-neutral-file":
                     descriptor = {**descriptor, "construction_asset_catalog": construction_assets}
+                # Continuation bodies bind their own exact entry identity in
+                # authenticated taskContext. Allocate it before compilation;
+                # never embed an unmaterialized or future revision digest.
+                identity = descriptor.get("identity") or self._identity()
+                descriptor = {**descriptor, "mechanism_identity": identity}
                 program = compile_production(item.derivative, self.namespace, descriptor, operations)
-                operations[descriptor["operation"]] = mechanism(program, "native.program", descriptor["contract"], descriptor["max_input_bytes"])
+                operations[descriptor["operation"]] = mechanism(program, "native.program", descriptor["contract"], descriptor["max_input_bytes"], identity=identity)
                 operation_exports[descriptor["operation"]] = {"object": operations[descriptor["operation"]], "contract": descriptor["contract"],
                     "policy": descriptor["export_policy"], "closureRoots": [{"table": "mechanisms", "id": operations[descriptor["operation"]]}]}
                 records["mechanisms"][operations[descriptor["operation"]]]["payload"]["mode"] = descriptor.get("mode", "creative")
                 records["mechanisms"][operations[descriptor["operation"]]]["payload"]["inputDefaults"] = descriptor.get("input_defaults", {})
+                if descriptor.get("continuation_protocol") is not None:
+                    if descriptor["continuation_protocol"] != "asterion.continuation/1":
+                        raise OwnedFault("unsupported_protocol", "Owned production task uses an unknown continuation protocol")
+                    records["mechanisms"][identity]["payload"]["continuationProtocol"] = descriptor["continuation_protocol"]
         for descriptor in native.get("studies", ()):
             from ..knowledge_providers import native_study
             names = descriptor["operations"]
@@ -373,6 +383,9 @@ class OwnedNeutralMaterializer:
             identity = resource("owned:mechanism-study", payload, identity=descriptor["id"])
             native["content"].setdefault("executable.mechanisms", []).append(identity)
         profile_id = native.get("profile_id") or self._identity()
+        native["data"]={**native["data"],"constructionIdentityMap":dict(native.get("identities",{}))}
+        if "collectionSource" in item.objective:
+            native["data"]["collectionSource"]=dict(item.objective["collectionSource"])
         records["objects"][profile_id] = {"id": profile_id, "kind": "Object", "type": "asterion:profile",
             "payload": {"content": native["content"], "data": native["data"], "operations": operations}}
         exports = {**native.get("exports", {}), **operation_exports}
@@ -475,6 +488,12 @@ class OwnedNeutralMaterializer:
         if any(not actual.get(key) for key in ("candidateFile","candidateSha256","namespace","revision","object","manifestChunk")):
             raise OwnedFault("invalid_staging", "Native candidate omitted its actual signed closure and byte identity")
         prepared["candidate"]=actual
+        prepared["candidateMetadata"]={"owned_model_revision":candidate.get("owned_model_revision"),
+            "evidence":candidate.get("evidence",list(item.evidence_roots)),"uncertainty":candidate.get("uncertainty",[]),
+            "identities":candidate.get("native",{}).get("identities",{}),"status":candidate.get("status"),
+            "construction":candidate.get("native",{}).get("construction"),"repair_attempts":candidate.get("repair_attempts",0)}
+        if self.checkpoint is not None:
+            self.checkpoint("prepared",prepared)
         return prepared
 
     def admit(self, prepared, verification):
@@ -485,7 +504,10 @@ class OwnedNeutralMaterializer:
         witnesses = verification.get("witnesses", {})
         if verification.get("independent") is not True or witnesses.get("profile_valid", {}).get("verdict") != "true":
             raise OwnedFault("unaccepted_candidate", "Actual native profile has no independent admitted witness")
-        return {**prepared, "independent_witnesses": verification, "native_profile_valid": True}
+        admitted={**prepared,"independent_witnesses":verification,"native_profile_valid":True}
+        if self.checkpoint is not None:
+            self.checkpoint("admitted",admitted)
+        return admitted
 
     def commit(self, staged, expected_revision, authority, grant):
         item = staged["work_item"]
@@ -519,6 +541,8 @@ class OwnedNeutralMaterializer:
             result["inspection"] = "registered"
         else:
             result["inspection"] = "unregistered"
+        if self.checkpoint is not None:
+            self.checkpoint("published",{**staged,"published":result})
         return result
 
     def associate(self, taxonomy, expected_revision, entry, character_revision, receipt):

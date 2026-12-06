@@ -15,6 +15,7 @@ import heapq
 import json
 import math
 import sqlite3
+import threading
 import uuid
 
 from .contracts import Architecture, Budget, OwnedFault, canonical, digest
@@ -275,12 +276,15 @@ class Creator:
                 published = self.materializer.commit(staged, item.expected_revision, item.authority, item.grant)
                 return {"status": "operationally_complete_with_uncertainty" if candidate.get("uncertainty") else "operationally_complete",
                         "file": published, "targetFile": published["targetFile"],
-                        "verification": verification, "work_item": asdict(item)}
+                        "verification": verification, "work_item": asdict(item),
+                        "uncertainty": candidate.get("uncertainty", []), "evidence": candidate.get("evidence", list(item.evidence_roots)),
+                        "identities": candidate.get("native", {}).get("identities", {})}
             if attempts >= item.objective.get("repair_budget", 0) or not verification.get("counterexamples"):
                 return {"status": "incomplete_candidate", "candidate": candidate, "verification": verification,
                         "missing": missing, "failed": failed, "work_item": asdict(item)}
             candidate = provider.repair(candidate, verification["counterexamples"], item, self.context, self.context.budget)
             attempts += 1
+            candidate={**candidate,"repair_attempts":attempts}
 
 
 class OwnedModelProvider:
@@ -334,9 +338,29 @@ class CollectionJobs:
         self.journal.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.execute("CREATE TABLE IF NOT EXISTS jobs (key TEXT PRIMARY KEY, identity TEXT NOT NULL, entry_revision TEXT NOT NULL, work TEXT NOT NULL, status TEXT NOT NULL, attempt INTEGER NOT NULL DEFAULT 0, owner TEXT, lease_until INTEGER, next_attempt INTEGER NOT NULL DEFAULT 0, result TEXT, error TEXT, UNIQUE(identity,entry_revision))")
-            db.execute("CREATE INDEX IF NOT EXISTS job_status ON jobs(status,identity)")
-            db.execute("CREATE TABLE IF NOT EXISTS cursors (taxonomy TEXT PRIMARY KEY, revision TEXT NOT NULL, cursor TEXT, complete INTEGER NOT NULL DEFAULT 0)")
+            db.execute("PRAGMA synchronous=FULL")
+            db.execute("CREATE TABLE IF NOT EXISTS collection_jobs (key TEXT PRIMARY KEY, scope TEXT NOT NULL, identity TEXT NOT NULL, entry_revision TEXT NOT NULL, source TEXT NOT NULL, work TEXT, status TEXT NOT NULL, phase TEXT NOT NULL DEFAULT 'construct', attempt INTEGER NOT NULL DEFAULT 0, owner TEXT, lease_until INTEGER, next_attempt INTEGER NOT NULL DEFAULT 0, constructed TEXT, result TEXT, error TEXT, UNIQUE(scope,identity), UNIQUE(scope,entry_revision,identity))")
+            db.execute("CREATE INDEX IF NOT EXISTS collection_job_status ON collection_jobs(scope,status,identity)")
+            db.execute("CREATE TABLE IF NOT EXISTS collection_cursors (scope TEXT PRIMARY KEY, taxonomy TEXT NOT NULL, revision TEXT NOT NULL, cursor TEXT, complete INTEGER NOT NULL DEFAULT 0, entries INTEGER NOT NULL DEFAULT 0)")
+            legacy = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone()
+            if legacy and db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0] and not db.execute("SELECT COUNT(*) FROM collection_jobs").fetchone()[0]:
+                # The earlier queue had no source-entry payload and cannot
+                # establish a canonical association after recovery. Preserve
+                # every row, and require a fresh pinned enumeration to fill it.
+                cursors = db.execute("SELECT * FROM cursors").fetchall()
+                if len(cursors) != 1:
+                    raise OwnedFault("ambiguous_legacy_scope", "Old collection rows have no unique frozen taxonomy source")
+                cursor = cursors[0]
+                scope = self.scope(cursor["taxonomy"], cursor["revision"])
+                for row in db.execute("SELECT * FROM jobs"):
+                    db.execute("INSERT INTO collection_jobs(key,scope,identity,entry_revision,source,work,status,phase,attempt,constructed,result,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (row["key"], scope, row["identity"], row["entry_revision"], "null", row["work"], "needs_source_reconciliation", "construct", row["attempt"], None, row["result"], "legacy-source-entry-not-retained"))
+                db.execute("INSERT INTO collection_cursors(scope,taxonomy,revision,cursor,complete) VALUES(?,?,?,?,0)", (scope,cursor["taxonomy"],cursor["revision"],None))
+        self.active_scope = None
+
+    @staticmethod
+    def scope(taxonomy, revision):
+        return digest({"taxonomy":taxonomy,"revision":revision})
 
     def _connect(self):
         db = sqlite3.connect(self.journal, timeout=30)
@@ -344,97 +368,207 @@ class CollectionJobs:
         return db
 
     def enumerate(self, taxonomy, revision, query_page, make_item, *, page_size=256):
+        if type(page_size) is not int or not 1 <= page_size < 100000:
+            raise OwnedFault("invalid_budget", "Collection page size exceeds the declared native query boundary")
+        scope = self.scope(taxonomy, revision)
+        self.active_scope = scope
         with self._connect() as db:
-            previous = db.execute("SELECT * FROM cursors WHERE taxonomy=?", (taxonomy,)).fetchone()
-            if previous and previous["revision"] != revision:
-                raise OwnedFault("rebase_required", "Taxonomy changed during collection traversal")
+            previous = db.execute("SELECT * FROM collection_cursors WHERE scope=?", (scope,)).fetchone()
             if previous and previous["complete"]:
                 return
-            cursor = previous["cursor"] if previous else None
+            cursor = json.loads(previous["cursor"]) if previous and previous["cursor"] is not None else None
         while True:
             page = query_page(taxonomy, revision, cursor, page_size)
-            if page.get("revision") != revision:
+            if page.get("revision") != revision or page.get("canonical_order") is not True:
                 raise OwnedFault("stale_receipt", "Collection page is not the pinned taxonomy")
             entries, next_cursor = page["entries"], page.get("next_cursor")
+            if len(entries) > page_size or next_cursor is not None and next_cursor == cursor:
+                raise OwnedFault("invalid_query", "Collection native cursor did not advance within its exact page extent")
+            prepared = []
+            for entry in entries:
+                if not all(isinstance(entry.get(key),str) and entry[key] for key in ("identity","revision","object")):
+                    raise OwnedFault("invalid_query", "Canonical collection entry has no actual identity, entry revision or object")
+                try:
+                    item = make_item(entry)
+                    if isinstance(item, WorkItem):
+                        work, result, status, error = asdict(item), None, "queued", None
+                    elif isinstance(item,dict) and item.get("status")=="up_to_date" and item.get("targetFile") and item.get("verification"):
+                        work, result, status, error = None, item, "up_to_date", None
+                    else:
+                        raise OwnedFault("invalid_work_item", "Collection preparation returned no actual work or verified unchanged target")
+                except OwnedFault as failure:
+                    if failure.code in ("cancelled","resource_exhausted","resumable_pause"):
+                        raise
+                    work, status, error = None, "blocked", str(failure)
+                    result = {"status":status,"code":failure.code,"details":failure.details,"source":entry,
+                              "uncertainty":entry.get("uncertainty",[]),"characterUnchanged":True}
+                key = digest({"scope":scope,"entry":entry,"work":work})
+                prepared.append((entry,key,work,result,status,error))
+            # Entry preparation can allocate its durable target identity in the
+            # same journal. It therefore happens before this page transaction.
             with self._connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                for entry in entries:
-                    item = make_item(entry)
-                    key = digest({"identity": entry["identity"], "revision": entry["revision"], "work": asdict(item)})
-                    existing = db.execute("SELECT key FROM jobs WHERE identity=? AND entry_revision=?", (entry["identity"], entry["revision"])).fetchone()
-                    if existing and existing["key"] != key:
+                for entry,key,work,result,status,error in prepared:
+                    existing = db.execute("SELECT * FROM collection_jobs WHERE scope=? AND identity=?", (scope,entry["identity"])).fetchone()
+                    if existing and existing["status"] == "needs_source_reconciliation":
+                        if existing["entry_revision"] != entry["revision"] or existing["work"] != (None if work is None else canonical(work).decode()):
+                            raise OwnedFault("conflicting_work", "Legacy work differs from the actual pinned entry or original objective")
+                        db.execute("DELETE FROM collection_jobs WHERE key=?", (existing["key"],))
+                        existing = None
+                    if existing and (existing["key"] != key or existing["source"] != canonical(entry).decode()):
                         raise OwnedFault("conflicting_work", "Same entry revision has a different construction objective")
-                    db.execute("INSERT OR IGNORE INTO jobs(key,identity,entry_revision,work,status) VALUES(?,?,?,?,?)",
-                               (key, entry["identity"], entry["revision"], canonical(asdict(item)).decode(), "queued"))
-                db.execute("INSERT INTO cursors(taxonomy,revision,cursor,complete) VALUES(?,?,?,?) ON CONFLICT(taxonomy) DO UPDATE SET cursor=excluded.cursor, complete=excluded.complete", (taxonomy, revision, next_cursor, int(next_cursor is None)))
+                    db.execute("INSERT OR IGNORE INTO collection_jobs(key,scope,identity,entry_revision,source,work,status,result,error) VALUES(?,?,?,?,?,?,?,?,?)",
+                        (key,scope,entry["identity"],entry["revision"],canonical(entry).decode(),None if work is None else canonical(work).decode(),status,
+                         None if result is None else canonical(result).decode(),error))
+                count = db.execute("SELECT COUNT(*) FROM collection_jobs WHERE scope=?", (scope,)).fetchone()[0]
+                db.execute("INSERT INTO collection_cursors(scope,taxonomy,revision,cursor,complete,entries) VALUES(?,?,?,?,?,?) ON CONFLICT(scope) DO UPDATE SET cursor=excluded.cursor,complete=excluded.complete,entries=excluded.entries",
+                    (scope,taxonomy,revision,None if next_cursor is None else canonical(next_cursor).decode(),int(next_cursor is None),count))
+                if next_cursor is None and type(page.get("count")) is int and page["count"] != count:
+                    raise OwnedFault("incomplete_enumeration", "Actual canonical candidate count differs from enumerated unique entries", expected=page["count"],actual=count)
             if next_cursor is None:
                 return
-            if next_cursor == cursor:
-                raise OwnedFault("invalid_query", "Collection traversal cursor did not advance")
             cursor = next_cursor
 
     def claim(self, now, lease_seconds):
+        if type(now) is not int or type(lease_seconds) is not int or lease_seconds <= 0 or self.active_scope is None:
+            raise OwnedFault("invalid_budget", "Collection work needs its frozen scope and positive actual wall-clock lease")
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("UPDATE jobs SET status='retry',owner=NULL WHERE status='running' AND lease_until<?", (now,))
-            row = db.execute("SELECT * FROM jobs WHERE status IN ('queued','retry') AND next_attempt<=? ORDER BY identity,key LIMIT 1", (now,)).fetchone()
+            db.execute("UPDATE collection_jobs SET status='retry',owner=NULL WHERE scope=? AND status='running' AND lease_until<?", (self.active_scope,now))
+            row = db.execute("SELECT * FROM collection_jobs WHERE scope=? AND status IN ('queued','retry') AND next_attempt<=? ORDER BY identity,key LIMIT 1", (self.active_scope,now)).fetchone()
             if row is None:
                 return None
             owner = uuid.uuid4().hex
-            db.execute("UPDATE jobs SET status='running',owner=?,lease_until=?,attempt=attempt+1 WHERE key=?", (owner, now + lease_seconds, row["key"]))
-            return {**dict(row), "owner": owner}
+            db.execute("UPDATE collection_jobs SET status='running',owner=?,lease_until=?,attempt=attempt+1 WHERE key=?", (owner,now+lease_seconds,row["key"]))
+            return {**dict(row),"owner":owner,"attempt":row["attempt"]+1}
 
     def renew(self, job, now, lease_seconds):
         with self._connect() as db:
-            db.execute("UPDATE jobs SET lease_until=? WHERE key=? AND owner=? AND status='running'", (now + lease_seconds, job["key"], job["owner"]))
+            changed = db.execute("UPDATE collection_jobs SET lease_until=? WHERE key=? AND owner=? AND status='running'", (now+lease_seconds,job["key"],job["owner"])).rowcount
+            if changed != 1:
+                terminal=db.execute("SELECT status,owner FROM collection_jobs WHERE key=?",(job["key"],)).fetchone()
+                if terminal is not None and terminal["status"]!="running" and terminal["owner"] is None:
+                    return False
+                raise OwnedFault("stale_receipt", "Collection worker no longer owns its actual work lease")
+            return True
+
+    def retain_constructed(self, job, result):
+        if not result.get("status","").startswith("operationally_complete") or not result.get("targetFile"):
+            raise OwnedFault("invalid_publication", "Only actual independently admitted publication enters association recovery")
+        with self._connect() as db:
+            changed=db.execute("UPDATE collection_jobs SET constructed=?,phase='associate' WHERE key=? AND owner=? AND status='running'",
+                (canonical(result).decode(),job["key"],job["owner"])).rowcount
+            if changed != 1:
+                raise OwnedFault("stale_receipt", "Collection work lease changed before retaining its published target")
 
     def complete(self, job, result, *, error=None, next_attempt=0):
         status = result.get("status", "unavailable") if result else "retry"
         with self._connect() as db:
-            changed = db.execute("UPDATE jobs SET status=?,result=?,error=?,next_attempt=?,owner=NULL,lease_until=NULL WHERE key=? AND owner=? AND status='running'",
+            changed = db.execute("UPDATE collection_jobs SET status=?,result=?,error=?,next_attempt=?,owner=NULL,lease_until=NULL WHERE key=? AND owner=? AND status='running'",
                                  (status, None if result is None else canonical(result).decode(), error, next_attempt, job["key"], job["owner"])).rowcount
             if changed != 1:
                 raise OwnedFault("stale_receipt", "Work lease changed before result publication")
 
     def run(self, creator_factory, now, *, parallelism, lease_seconds, associate, cancelled):
-        if parallelism <= 0:
+        if type(parallelism) is not int or parallelism <= 0:
             raise OwnedFault("invalid_budget", "Collection parallelism must be positive")
+        active, lock, stop = {}, threading.RLock(), threading.Event()
         def execute(job):
-            creator = creator_factory()
-            item = WorkItem(**json.loads(job["work"]))
+            creator = None
             try:
-                result = creator.construct(item)
+                if cancelled() or stop.is_set():
+                    raise OwnedFault("cancelled", "Collection promotion was cancelled")
+                creator = creator_factory()
+                with lock:
+                    active[job["key"]] = creator
+                item = WorkItem(**json.loads(job["work"]))
+                if job["phase"] == "associate":
+                    if job["constructed"] is None:
+                        raise OwnedFault("corrupt_journal", "Association recovery has no actual retained published result")
+                    result = json.loads(job["constructed"])
+                else:
+                    result = creator.construct(item)
                 if result["status"].startswith("operationally_complete"):
-                    # The callback must use expected taxonomy revision/authority
-                    # and the existing serializable multi-owner transaction path.
+                    self.retain_constructed(job,result)
+                    if cancelled() or stop.is_set():
+                        raise OwnedFault("cancelled", "Published target retained; canonical association cancelled")
                     result["association"] = associate(job, result)
                 self.complete(job, result)
-            except OwnedFault as error:
-                status = "retry" if error.code in ("resource_exhausted", "resumable_pause", "unavailable_dependency", "cancelled") else "conflict"
-                self.complete(job, {"status": status, "code": error.code, "details": error.details}, error=str(error),
-                              next_attempt=now() + min(86400, 2 ** min(job["attempt"] + 1, 16)) if status == "retry" else 0)
             except Exception as error:
-                self.complete(job, {"status": "failed", "code": "provider_failure"}, error=type(error).__name__)
+                code=getattr(error,"code","provider_failure")
+                retry=code in ("resource_exhausted","resumable_pause","unavailable_dependency","cancelled","E_RESOURCE_EXHAUSTED","E_CANCELLED","E_LIMIT","E_BUSY")
+                status="retry" if retry else "conflict" if isinstance(error,OwnedFault) or code.startswith("E_") else "failed"
+                self.complete(job,{"status":status,"code":code,"details":getattr(error,"details",{}),
+                    "publishedTargetRetained":job["phase"]=="associate" or bool(locals().get("result",{}).get("targetFile"))},
+                    error=str(error) if isinstance(error,OwnedFault) else type(error).__name__,
+                    next_attempt=now()+min(86400,2**min(job["attempt"],16)) if retry else 0)
+            finally:
+                with lock:
+                    active.pop(job["key"],None)
+                if creator is not None and hasattr(creator,"close"):
+                    creator.close()
         with ThreadPoolExecutor(max_workers=parallelism) as pool:
             pending = {}
-            while not cancelled():
-                while len(pending) < parallelism:
-                    job = self.claim(now(), lease_seconds)
-                    if job is None:
-                        break
-                    pending[pool.submit(execute, job)] = job
-                if not pending:
-                    return self.status()
-                finished, _ = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
-                for future in finished:
-                    future.result()
-                    del pending[future]
-                for job in pending.values():
-                    self.renew(job, now(), lease_seconds)
-            for future in pending:
-                future.cancel()
+            try:
+                while not cancelled() and not stop.is_set():
+                    while len(pending) < parallelism:
+                        job = self.claim(now(), lease_seconds)
+                        if job is None:
+                            break
+                        pending[pool.submit(execute, job)] = job
+                    if not pending:
+                        return self.status()
+                    finished, _ = wait(pending, timeout=1, return_when=FIRST_COMPLETED)
+                    for future in finished:
+                        future.result()
+                        del pending[future]
+                    for job in pending.values():
+                        self.renew(job,now(),lease_seconds)
+            finally:
+                stop.set()
+                with lock:
+                    for worker in active.values():
+                        if hasattr(worker,"cancel"):
+                            worker.cancel()
+                for future in pending:
+                    future.cancel()
         return self.status()
 
     def status(self):
         with self._connect() as db:
-            return {row["status"]: row["count"] for row in db.execute("SELECT status,COUNT(*) AS count FROM jobs GROUP BY status")}
+            return {row["status"]:row["count"] for row in db.execute("SELECT status,COUNT(*) AS count FROM collection_jobs WHERE scope=? GROUP BY status",(self.active_scope,))}
+
+    def entries(self, *, after=None, limit=256):
+        if type(limit) is not int or limit <= 0 or self.active_scope is None:
+            raise OwnedFault("invalid_budget", "Collection inspection requires an actual scope and bounded page")
+        with self._connect() as db:
+            rows=db.execute("SELECT * FROM collection_jobs WHERE scope=? AND (? IS NULL OR identity>?) ORDER BY identity LIMIT ?",
+                (self.active_scope,after,after,limit)).fetchall()
+            return [dict(row) for row in rows]
+
+    def retry_blocked(self,make_item,*,limit=256):
+        """Revisit actual unavailable entries without repeating successful work."""
+        after=None
+        while True:
+            with self._connect() as db:
+                rows=db.execute("SELECT * FROM collection_jobs WHERE scope=? AND status='blocked' AND (? IS NULL OR identity>?) ORDER BY identity LIMIT ?",
+                    (self.active_scope,after,after,limit)).fetchall()
+            if not rows:return
+            for row in rows:
+                entry=json.loads(row["source"])
+                try:
+                    item=make_item(entry)
+                    if not isinstance(item,WorkItem):
+                        raise OwnedFault("invalid_work_item","Blocked canonical entry did not produce actual scoped work")
+                except OwnedFault as failure:
+                    if failure.code in ("cancelled","resource_exhausted","resumable_pause"):raise
+                    after=row["identity"]
+                    continue
+                encoded=canonical(asdict(item)).decode()
+                key=digest({"scope":self.active_scope,"entry":entry,"work":asdict(item)})
+                with self._connect() as db:
+                    changed=db.execute("UPDATE collection_jobs SET key=?,work=?,status='queued',result=NULL,error=NULL,next_attempt=0 WHERE key=? AND status='blocked'",
+                        (key,encoded,row["key"])).rowcount
+                    if changed!=1:
+                        raise OwnedFault("stale_receipt","Blocked entry changed during its actual resumed preparation")
+                after=row["identity"]

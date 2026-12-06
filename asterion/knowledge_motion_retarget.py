@@ -12,9 +12,50 @@ from copy import deepcopy
 from .knowledge_providers import (
     C, V, I, G, A, Z, Q, R, L, T, At, List, Call, Map, Filter, Fold, Len,
     Merge, Concat, Both, Either, Require, Range, Entries, Obj, Program,
-    finite, fail,
+    finite, fail, native_request_scope,
 )
 from .knowledge_style import style_math
+
+
+def receiver_state_functions(functions, prefix="motion.receiver"):
+    """Admit actual task-local receiving state without minting file authority.
+
+    The complete supplied state, including its original provenance and q
+    bindings, is content bound. A correspondence can refer to that digest, but
+    cannot turn it into a canonical file revision or a permission grant.
+    """
+    define = lambda name, parameters, body: functions.update({prefix + "." + name: {"parameters": parameters, "body": body}})
+    call = lambda name, *args: Call(prefix + "." + name, *args)
+    kind = lambda value, name: G({"op": "match", "value": value, "pattern": {"$var": "typed", "$type": name}}, "/matched")
+    nonempty_text = lambda value: Both(kind(value, "string"), Q("gt", Len(value), C(0)))
+    frame_valid = lambda value: Either(nonempty_text(value), Both(kind(value, "object"), Q("gt", Len({"op": "keys", "value": value}), C(0))))
+    provenance_valid = lambda value: Both(Either(kind(value, "array"), kind(value, "object")), Q("gt", Len(value), C(0)))
+    define("units", ["value", "extent"], Require(Both(kind(V("value"), "array"), Q("eq", Len(V("value")), V("extent")),
+        Q("eq", Len(Filter(V("value"), nonempty_text(V("item")))), V("extent"))), V("value"), "actual-supplied-receiver-unit-vector"))
+    define("field-units", ["value", "extent"], T(kind(V("value"), "array"), call("units", V("value"), V("extent")),
+        Require(nonempty_text(V("value")), Map(Range(C(0), V("extent")), V("value")), "actual-supplied-native-field-unit")))
+    define("frames", ["value", "extent"], T(kind(V("value"), "array"), Require(Both(Q("eq", Len(V("value")), V("extent")),
+        Q("eq", Len(Filter(V("value"), frame_valid(V("item")))), V("extent"))), V("value"), "actual-supplied-receiver-frame-vector"),
+        Require(frame_valid(V("value")), Map(Range(C(0), V("extent")), V("value")), "actual-supplied-receiver-common-frame")))
+    binding = G(V("state"), "/qBinding")
+    numeric = lambda values: Both(kind(values, "array"), Q("eq", Len(Filter(values, kind(V("item"), "number"))), Len(values)))
+    admitted = L([("extent", Len(G(binding, "/coordinates")))], Require(Both(Q("gt", V("extent"), C(0)),
+        Q("eq", Len(G(binding, "/velocity")), V("extent"))), L([
+            ("coordinateUnits", call("units", G(binding, "/coordinateUnits"), V("extent"))),
+            ("velocityUnits", call("units", G(binding, "/velocityUnits"), V("extent"))),
+            ("forceUnits", call("units", G(binding, "/forceUnits"), V("extent"))),
+            ("frames", call("frames", G(binding, "/frame"), V("extent")))], V("state")), "actual-supplied-receiver-q-extent"))
+    define("state", ["state"], Require(Both(Q("eq", G(V("state"), "/schema", C(None)), C("asterion.motion-receiver-state/1")),
+        kind(G(V("state"), "/native", C(None)), "object"), kind(binding, "object"), provenance_valid(G(V("state"), "/provenance", C(None))),
+        numeric(G(binding, "/coordinates", C(None))), numeric(G(binding, "/velocity", C(None)))), admitted,
+        "actual-supplied-receiver-native-state-and-provenance"))
+    define("identity", ["state"], R(kind=C("supplied-native-state"),
+        digest={"op": "digest", "domain": "motion-receiver-state/v1", "value": V("state")}))
+    define("correspondence", ["value", "source", "receiver"], Require(Both(
+        Q("eq", G(V("value"), "/schema", C(None)), C("asterion.motion-correspondence/1")),
+        Q("eq", G(V("value"), "/source"), V("source")), Q("eq", G(V("value"), "/receiver"), V("receiver")),
+        kind(G(V("value"), "/bindings", C(None)), "object"), provenance_valid(G(V("value"), "/provenance", C(None)))), V("value"),
+        "actual-supplied-correspondence-source-and-complete-receiver-digest"))
 
 
 def retarget_functions(functions, policy, prefix="motion.retarget"):
@@ -156,10 +197,11 @@ def retarget_functions(functions, policy, prefix="motion.retarget"):
     basis_column = lambda column: Map(G(V("projection"), "/basis"), At(V("item"), column))
     weighted_dot = lambda a, b: scalar_sum(Map(Range(C(0), Len(V("value"))), A("mul", At(a, V("axis")), At(b, V("axis")),
         At(G(V("projection"), "/weights"), V("axis"))), "axis"))
-    matrix = Map(Range(C(0), V("rank")), Map(Range(C(0), V("rank")), weighted_dot(basis_column(V("row")), basis_column(V("column"))), "column"), "row")
-    right = Map(Range(C(0), V("rank")), weighted_dot(basis_column(V("column")), V("value")), "column")
+    matrix = Map(Range(C(0), V("rank")), Map(Range(C(0), V("rank")), weighted_dot(At(V("columns"), V("row")), At(V("columns"), V("column"))), "column"), "row")
+    right = Map(Range(C(0), V("rank")), weighted_dot(At(V("columns"), V("column")), V("value")), "column")
     reconstruction = Map(G(V("projection"), "/basis"), Call("style.dot", V("item"), V("coordinates")))
-    projected = L([("coordinates", {"op": "linear.solve", "matrix": matrix, "right": right}), ("reconstruction", reconstruction),
+    projected = L([("columns", Map(Range(C(0), V("rank")), basis_column(V("column")), "column")),
+        ("coordinates", {"op": "linear.solve", "matrix": matrix, "right": right}), ("reconstruction", reconstruction),
         ("residual", Fold(Range(C(0), Len(V("value"))), C(0.0), A("max", V("acc"), A("abs", A("sub", At(V("value"), V("item")), At(V("reconstruction"), V("item")))))))],
         Require(Q("le", V("residual"), G(V("projection"), "/maximumResidual")),
             R(coordinates=V("coordinates"), reconstructed=V("reconstruction"), maximumResidual=V("residual"), originalField=V("value")),
@@ -195,18 +237,20 @@ def compile_motion_retarget(motion, profile_id):
         fail("invalid_motion_retargeting", "A UV map needs its explicit native chart-coordinate residual envelope")
     functions = {}
     retarget_functions(functions, policy)
+    receiver_state_functions(functions)
     call = lambda name, *args: Call("motion.retarget." + name, *args)
+    request = lambda name: G(I(), "/" + name, C(None))
     pin = lambda value: R(namespace=G(value, "/namespace"), revision=G(value, "/revision"), object=G(value, "/object"))
-    read = lambda handle: {"op": "native.query", "request": Merge(Obj(Filter(Entries(handle), Q("in", At(V("item"), C(0)),
-        C(["namespace", "revision", "lease", "lease_epoch", "generation", "binding"])))), R(operation=C("get"), kind=C("objects"), id=G(handle, "/object"), limit=C(1)))}
+    read = lambda handle: {"op": "native.query", "request": Merge(native_request_scope(handle, required=("namespace", "revision")),
+        R(operation=C("get"), kind=C("objects"), id=G(handle, "/object"), limit=C(1)))}
     one = lambda page: Require(Q("eq", Len(G(page, "/records")), C(1)), At(G(page, "/records"), C(0)), "one-actual-pinned-native-motion-record")
     native = lambda record: G(record, "/payload/native", G(record, "/payload"))
     self_query = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}
     self_pin = R(namespace=G(V("selfPage"), "/namespace"), revision=G(V("selfPage"), "/revision"), object=C(profile_id))
     source_query = read(R(namespace=G(V("selfPage"), "/namespace"), revision=G(V("selfPage"), "/revision"),
         object=At(G(V("policy"), "/prototypes"), V("identity"))))
-    source_record = G(V("sourceNative"), G(V("binding"), "/sourceRecord"))
-    receiver_record = G(V("receiverNative"), G(V("binding"), "/receiverRecord"))
+    source_record = G(V("sourceNative"), G(V("binding"), "/sourceRecord"), C(None))
+    receiver_record = G(V("receiverNative"), G(V("binding"), "/receiverRecord"), C(None))
     source_origin = call("locate", V("sourceRecord"), G(V("binding"), "/sourceOrigin"), C(policy["weightSumTolerance"]))
     receiver_origin = call("locate", V("receiverRecord"), G(V("binding"), "/receiverOrigin"), C(policy["weightSumTolerance"]))
     length = lambda record, pointer: Call("style.norm", Call("style.sub", call("locate", record, At(G(V("binding"), pointer), C(0)), C(policy["weightSumTolerance"])),
@@ -232,6 +276,7 @@ def compile_motion_retarget(motion, profile_id):
     channel_metadata = T(Q("eq", G(V("binding"), "/receiverChannels", C(None)), C(None)), C({}), R(channels=G(V("binding"), "/receiverChannels")))
     state_laws = T(Q("eq", G(V("driver"), "/stateLaw", C(None)), C(None)), C({}), Require(Both(
         Q("eq", G(V("driver"), "/effect"), C("force")), Q("eq", G(V("rule"), "/valueKind"), C("offset")),
+        Q("eq", G(V("rule"), "/stateQuantityKind"), C("length")),
         Q("eq", G(V("binding"), "/sourceStateLawUnits"), G(V("driver"), "/stateLawUnits")),
         Q("eq", G(V("binding"), "/receiverStateLawUnits"), G(V("receiverRecord"), "/stateLawUnits"))),
         R(stateLaw=call("laws", G(V("driver"), "/stateLaw"), V("transform"), V("dimension"), G(V("rule"), "/stateCoordinateKind")),
@@ -253,16 +298,36 @@ def compile_motion_retarget(motion, profile_id):
             R(order=G(V("term"), "/order"), sin=call("project", G(V("term"), "/sin"), projection), cos=call("project", G(V("term"), "/cos"), projection)), "term")),
         R(controls=Map(G(V("mapped"), "/controls"), call("project", V("item"), projection)))))
     channel_extent = Len(T(Q("eq", G(V("mapped"), "/basis"), C("harmonic")), G(V("mapped"), "/offset"), At(G(V("mapped"), "/controls"), C(0))))
-    channels_valid = T(Q("eq", G(V("binding"), "/receiverChannels", C(None)), C(None)), C(True), Both(
+    channels = G(V("binding"), "/receiverChannels", C(None))
+    supplied_units = T(Q("eq", G(V("driver"), "/effect"), C("force")), G(V("receiverState"), "/qBinding/forceUnits"),
+        G(V("receiverState"), "/qBinding/coordinateUnits"))
+    supplied_checks = Both(Q("eq", G(V("receiverRecord"), "/channelCapacity"), Len(G(V("receiverState"), "/qBinding/coordinates"))),
+        Q("eq", Call("motion.receiver.field-units", G(V("binding"), "/receiverUnits"), channel_extent), Map(channels, At(supplied_units, V("item")))),
+        Q("eq", Map(channels, At(V("receiverFrames"), V("item"))), Map(channels, G(V("receiverRecord"), "/frame"))))
+    channels_valid = T(Q("eq", channels, C(None)), C(True), Both(
         Q("eq", Len(G(V("binding"), "/receiverChannels")), channel_extent),
         Q("eq", Len({"op": "unique", "value": G(V("binding"), "/receiverChannels")}), channel_extent),
         Q("eq", Len(Filter(G(V("binding"), "/receiverChannels"), Both(Q("ge", V("item"), C(0)),
-            Q("lt", V("item"), G(V("receiverRecord"), "/channelCapacity")), Q("eq", Z("rem", V("item"), C(1)), C(0))))), channel_extent)))
+            Q("lt", V("item"), G(V("receiverRecord"), "/channelCapacity")), Q("eq", Z("rem", V("item"), C(1)), C(0))))), channel_extent),
+        T(V("supplied"), supplied_checks, C(True))))
+    receiver_binding = T(V("supplied"), R(scope=C("supplied-native-state"), identity=V("receiverPin"),
+        provenance=G(V("receiverState"), "/provenance"),
+        qBindingDigest={"op": "digest", "domain": "motion-receiver-q/v1", "value": G(V("receiverState"), "/qBinding")},
+        coordinateUnits=T(Q("eq", channels, C(None)), C(None), Map(channels, At(G(V("receiverState"), "/qBinding/coordinateUnits"), V("item")))),
+        velocityUnits=T(Q("eq", channels, C(None)), C(None), Map(channels, At(G(V("receiverState"), "/qBinding/velocityUnits"), V("item")))),
+        forceUnits=T(Q("eq", channels, C(None)), C(None), Map(channels, At(G(V("receiverState"), "/qBinding/forceUnits"), V("item")))),
+        frames=T(Q("eq", channels, C(None)), C(None), Map(channels, At(V("receiverFrames"), V("item")))),
+        canonicalAuthority=C(False)), R(scope=C("pinned-file-object"), identity=V("receiverPin")))
     mapped = L([("coefficients", coefficients), ("mapped", Merge(ordinary_driver, V("coefficients"), channel_metadata, state_laws, response,
-        R(target=G(V("binding"), "/receiverRole"), frame=G(V("receiverRecord"), "/frame"), units=G(V("binding"), "/receiverUnits"))))], Require(channels_valid,
+        R(id=V("identity"), source=V("selfPin"), receiver=V("receiverPin"), correspondence=V("correspondencePin"), receiverBinding=receiver_binding,
+            target=G(V("binding"), "/receiverRole"), frame=G(V("receiverRecord"), "/frame"), units=G(V("binding"), "/receiverUnits"))))], Require(channels_valid,
         R(id=V("identity"), driver=V("mapped"), reduction=projected, targetLocators=Map(V("rows"), G(V("item"), "/target")),
             state=C("native-correspondence-transferred"), transform=V("transform"), transfer=V("rows"),
-            source=V("selfPin"), receiver=pin(I("/receiver")), correspondence=pin(I("/correspondence")), originalDriver=V("driver"),
+            source=V("selfPin"), receiver=V("receiverPin"), correspondence=V("correspondencePin"), originalDriver=V("driver"),
+            sourceGeometryScope=R(role=G(V("sourceRecord"), "/role"), frame=G(V("sourceRecord"), "/frame"), units=G(V("sourceRecord"), "/units"),
+                velocityUnits=G(V("sourceRecord"), "/velocityUnits", C(None))),
+            receiverGeometryScope=R(role=G(V("receiverRecord"), "/role"), frame=G(V("receiverRecord"), "/frame"), units=G(V("receiverRecord"), "/units"),
+                velocityUnits=G(V("receiverRecord"), "/velocityUnits", C(None))),
             originalSourcePrototype=At(G(V("policy"), "/prototypes"), V("identity")), originalReceiverUnchanged=C(True),
             empiricalMorphologyAcceptance=C("required")), "actual-receiving-native-channel-incidence"))
     regional = Q("eq", G(V("rule"), "/valueKind"), C("regional-offset"))
@@ -274,8 +339,9 @@ def compile_motion_retarget(motion, profile_id):
                 call("transfer-row", V("item"), V("binding"), V("sourceRecord"), V("receiverRecord"), V("transform"), V("dimension"))), C([])))], mapped),
             "actual-Motion-retarget-scale-within-its-owned-admitted-envelope"))
     applicable = deepcopy(policy["applicability"])
-    transfer = L([("binding", At(G(V("correspondence"), "/bindings"), V("identity"))), ("sourcePage", source_query),
-        ("sourceNative", native(one(V("sourcePage")))), ("sourceRecord", source_record), ("receiverRecord", receiver_record), ("rule", G(V("driver"), "/retarget"))],
+    pure_transfer = Require(Both(
+        G({"op": "match", "value": V("sourceRecord"), "pattern": {"$var": "source", "$type": "object"}}, "/matched"),
+        G({"op": "match", "value": V("receiverRecord"), "pattern": {"$var": "receiver", "$type": "object"}}, "/matched")),
         Require(Both(Q("in", G(V("binding"), "/method"), G(V("policy"), "/methods")),
             Q("eq", G(V("binding"), "/sourceRole"), G(V("driver"), "/target")), Q("eq", G(V("sourceRecord"), "/role"), G(V("binding"), "/sourceRole")),
             Q("eq", G(V("receiverRecord"), "/role"), G(V("binding"), "/receiverRole")), Q("eq", G(V("driver"), "/frame"), G(V("sourceRecord"), "/frame")),
@@ -295,7 +361,19 @@ def compile_motion_retarget(motion, profile_id):
             Either(Both(regional, Q("in", G(V("binding"), "/method"), C(["barycentric", "uv", "cage"]))),
                 Both({"op": "not", "value": regional}, Q("eq", G(V("binding"), "/method"), C("basis")))), applicable),
             T(Q("eq", G(V("rule"), "/valueKind"), C("scalar")), L([("dimension", C(1)), ("transform", scalar_transform), ("rows", C([]))], mapped), geometry),
-            "actual-independent-Motion-semantic-frame-and-applicability-scope"))
+            "actual-independent-Motion-semantic-frame-and-applicability-scope"), "actual-native-Motion-prototype-and-receiving-role-records")
+    # Scoped source reads are completed before the pure geometric attempt.
+    # Its actual owned predicate counterexample can drive a new correspondence
+    # proposal. Access, cancellation, budget and numerical failures remain real
+    # failures; none is reclassified as an artistic or geometric rejection.
+    transfer = L([("binding", At(G(V("correspondence"), "/bindings"), V("identity"))), ("sourcePage", source_query),
+        ("sourceNative", native(one(V("sourcePage")))), ("sourceRecord", source_record), ("receiverRecord", receiver_record),
+        ("rule", G(V("driver"), "/retarget")), ("attempt", {"op": "attempt", "value": pure_transfer})],
+        T(G(V("attempt"), "/accepted"), G(V("attempt"), "/value"),
+            R(id=V("identity"), state=C("out-of-domain"), required=G(V("rule"), "/required"),
+                reason=C("actual-native-Motion-correspondence-predicate-failed"), counterexample=G(V("attempt"), "/error"),
+                binding=V("binding"), source=V("selfPin"), receiver=V("receiverPin"), correspondence=V("correspondencePin"),
+                sourcePrototype=At(G(V("policy"), "/prototypes"), V("identity")), sourceAuthorityUnchanged=C(True), receiverModified=C(False))))
     row = L([("driver", At(G(V("own"), "/drivers"), V("identity")))],
         T(Q("in", V("identity"), {"op": "keys", "value": G(V("correspondence"), "/bindings")}), transfer,
             R(id=V("identity"), state=C("out-of-domain"), required=G(V("driver"), "/retarget/required"),
@@ -303,12 +381,26 @@ def compile_motion_retarget(motion, profile_id):
     selection = T(Q("eq", I("/drivers"), C(None)), {"op": "keys", "value": G(V("own"), "/drivers")}, I("/drivers"))
     missing_dependencies = Fold(V("selected"), C([]), Concat(V("acc"), Map(Filter(G(At(G(V("own"), "/drivers"), V("identity")), "/dependencies", C([])),
         {"op": "not", "value": Q("in", V("item"), V("selected"))}), R(driver=V("identity"), requiredDriver=V("item")))), "identity")
-    body = L([("selfPage", self_query), ("selfPin", self_pin), ("own", G(one(V("selfPage")), "/payload/data/motion")), ("policy", G(V("own"), "/retargeting")),
-        ("receiverPage", read(I("/receiver"))), ("receiverRecordRoot", one(V("receiverPage"))), ("receiverNative", native(V("receiverRecordRoot"))),
-        ("correspondencePage", read(I("/correspondence"))), ("correspondenceRecord", one(V("correspondencePage"))), ("correspondence", G(V("correspondenceRecord"), "/payload"))],
+    routes = Either(Both(Q("ne", request("receiver"), C(None)), Q("ne", request("correspondence"), C(None)),
+        Q("eq", request("receiverState"), C(None)), Q("eq", request("correspondenceState"), C(None))),
+        Both(Q("eq", request("receiver"), C(None)), Q("eq", request("correspondence"), C(None)),
+            Q("ne", request("receiverState"), C(None)), Q("ne", request("correspondenceState"), C(None))))
+    body = L([("selfPage", self_query), ("selfPin", self_pin), ("own", G(one(V("selfPage")), "/payload/data/motion")), ("policy", G(V("own"), "/retargeting"))], Require(routes, L([
+        ("supplied", Q("ne", request("receiverState"), C(None))),
+        ("receiverState", T(V("supplied"), Call("motion.receiver.state", request("receiverState")), C(None))),
+        ("receiverRecordRoot", T(V("supplied"), C(None), one(read(request("receiver"))))),
+        ("receiverNative", T(V("supplied"), G(V("receiverState"), "/native"), native(V("receiverRecordRoot")))),
+        ("receiverPin", T(V("supplied"), Call("motion.receiver.identity", V("receiverState")), pin(request("receiver")))),
+        ("receiverFrames", T(V("supplied"), Call("motion.receiver.frames", G(V("receiverState"), "/qBinding/frame"),
+            Len(G(V("receiverState"), "/qBinding/coordinates"))), C(None))),
+        ("correspondenceRecord", T(V("supplied"), C(None), one(read(request("correspondence"))))),
+        ("correspondence", T(V("supplied"), Call("motion.receiver.correspondence", request("correspondenceState"), V("selfPin"), V("receiverPin")),
+            G(V("correspondenceRecord"), "/payload"))),
+        ("correspondencePin", T(V("supplied"), R(kind=C("supplied-native-state"), digest={"op": "digest", "domain": "motion-correspondence-state/v1", "value": V("correspondence")}),
+            pin(request("correspondence"))))],
         Require(Both(Q("eq", V("policy"), C(policy)), Q("eq", G(V("correspondence"), "/schema"), C("asterion.motion-correspondence/1")),
-            Q("eq", G(V("correspondenceRecord"), "/authority"), G(I("/receiver"), "/namespace")),
-            Q("eq", G(V("correspondence"), "/source"), V("selfPin")), Q("eq", G(V("correspondence"), "/receiver"), pin(I("/receiver")))),
+            T(V("supplied"), C(True), Q("eq", G(V("correspondenceRecord"), "/authority"), G(request("receiver"), "/namespace"))),
+            Q("eq", G(V("correspondence"), "/source"), V("selfPin")), Q("eq", G(V("correspondence"), "/receiver"), V("receiverPin"))),
             L([("selected", selection)], Require(Both(Q("gt", Len(V("selected")), C(0)),
                 Q("eq", Len({"op": "unique", "value": V("selected")}), Len(V("selected"))),
                 Q("eq", Len(Filter(V("selected"), Q("in", V("item"), {"op": "keys", "value": G(V("own"), "/drivers")}))), Len(V("selected")))),
@@ -316,7 +408,8 @@ def compile_motion_retarget(motion, profile_id):
                     ("missing", Filter(V("mapped"), Both(Q("eq", G(V("item"), "/state"), C("out-of-domain")), G(V("item"), "/required"))))],
                     R(state=T(Both(Q("eq", Len(V("missing")), C(0)), Q("eq", Len(V("missingDependencies")), C(0))),
                         C("native-retarget-candidate"), C("out-of-domain")), mapped=V("mapped"), missing=V("missing"), missingDependencies=V("missingDependencies"),
-                        source=V("selfPin"), receiver=pin(I("/receiver")), correspondence=pin(I("/correspondence")),
+                        source=V("selfPin"), receiver=V("receiverPin"), correspondence=V("correspondencePin"),
                         receiverModified=C(False), sourceAuthorityUnchanged=C(True), empiricalMorphologyAcceptance=C("required"))),
-                "actual-selected-native-Motion-driver-set")), "pinned-native-Motion-correspondence-authorities"))
+                "actual-selected-native-Motion-driver-set")), "native-Motion-correspondence-source-and-receiver-binding")),
+        "one-paired-pinned-or-supplied-native-Motion-receiver-route"))
     return Program(body, functions)

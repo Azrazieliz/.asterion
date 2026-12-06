@@ -92,7 +92,7 @@ impl NativeRouter{
         let mut path=self.path.clone();path.push(call_id);
         let calls=NativeRouter{sources:self.sources.clone(),root:namespace.into(),root_revision:revision.into(),path,now:self.now,caller:self.caller.clone(),
             trust:self.trust.clone(),leases:self.leases.clone(),clips:self.clips.clone(),mechanism:Some(id.clone()),cancel:cancel.clone(),continuations:self.continuations.clone(),live_clock:self.live_clock,
-            consumption:self.consumption.clone(),transients:self.transients.clone(),resources:self.resources.clone(),reads:self.reads.clone(),task_read:self.task_read.clone()};
+            consumption:self.consumption.clone(),transients:self.transients.clone(),resources:self.resources.clone(),reads:self.reads.clone(),task_read:self.task_read.clone(),staged_reads:self.staged_reads.clone()};
         use sha2::Digest as _;
         let hash=format!("{:x}",sha2::Sha256::digest(&body.bytes));
         let mut result=operative::sandbox::invoke(&body.bytes,&hash,mechanism["entry"].as_str().unwrap_or("invoke"),vec![input],policy,Box::new(calls),cancel.clone())?;

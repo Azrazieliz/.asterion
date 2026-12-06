@@ -48,7 +48,9 @@ def spatial_schema(limits):
         "uv":array(vec(2),limits["vertices"],3),"material":integer,
         "weights":array(array({**number,"minimum":0,"maximum":1},limits["skin_influences"],1),limits["vertices"]),
         "joint_indices":array(array(integer,limits["skin_influences"],1),limits["vertices"])})
-    return object_schema({"components":array(component,limits["components"],1),"materials":array(material,limits["materials"],1),
+    return object_schema({"lengthUnit":{"const":"m"},"frame":{"const":"world"},"matrixConvention":{"const":"row-major"},
+        "componentCoordinates":{"const":"bind-world"},"skinConvention":{"const":"world-joint-times-inverse-bind"},
+        "components":array(component,limits["components"],1),"materials":array(material,limits["materials"],1),
         "joints":array(joint,limits["joints"]),"inverse_bind_matrices":array(array(vec(4),4,4),limits["joints"])})
 
 
@@ -234,14 +236,16 @@ class ExecutableNativeConstructor:
                         native_entries["spatial_plan"]=decoder(prefix+"spatial-motion",mechanical_schema(spatial["mechanical_limits"]),"spatial_plan",
                             {**profile,"decode_policy":spatial["decode_policy"]},native_capacity)
                         for operation_kind,key,inputs_,outputs_ in (
-                            ("constrained-step","mechanical_step",["state","coordinateUnits","dt","damping","forces","inverseMass","constraints","controlReceipts"],
+                            ("constrained-step","mechanical_step",["state","time","dt","damping","forces","forceExpressions","potentialExpression","coordinateUnits",
+                                "inverseMass","massMatrix","stateScale","forceScale","constraints","controlReceipts","trajectory","collisionGeometry","clock"],
                                 ["state","coordinateUnits","converged","residuals","trace","constraintVelocityChange","constraintGeneralizedImpulse","forceVerification","continuousVerification","integration"]),
                             ("periodic-cycle","mechanical_cycle",["initial","stateScale","fixed","steps"],
                                 ["initial","final","converged","maximumScaledClosureResidual","scaledClosureResidual","maximumScaledShootingResidual","scaledShootingResidual","trace","frames","forceVerification","continuousVerification","method","endpointBlending","empiricalAcceptance"])):
                             native_entries[key]=prefix+key
                             codecs.append({"operation":native_entries[key],"program":{**spatial["mechanics"],"schema":"asterion.mechanics/1",
                                 "numericPolicy":"strict-reference-v1","operation":operation_kind,"warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
-                                "contract":contract(native_entries[key],inputs_,outputs_)})
+                                "contract":contract(native_entries[key],inputs_,outputs_,
+                                    nullable=["forceExpressions","potentialExpression","inverseMass","massMatrix"] if operation_kind=="constrained-step" else [])})
                         native_entries["spatial_render"]=prefix+"spatial-render"
                         codecs.append({"operation":native_entries["spatial_render"],"program":{"schema":"asterion.render/1","layout":"native-scene","input":"scene",
                             "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
@@ -268,19 +272,41 @@ class ExecutableNativeConstructor:
                         native_entries["physical_scene"]=decoder(prefix+"physical-scene",physical_schema(physical["scene_limits"],len(physical["transport"]["wavelengthsNm"])),
                             "radiance_scene",{**profile,"decode_policy":physical["decode_policy"]},native_capacity+physical_context_count)
                         native_entries["transport"]=prefix+"spectral-transport"
+                        checkpoint_input=physical["transport"].get("checkpointInput")
+                        stage_limit=physical["transport"].get("maximumSamplesPerStage")
+                        if (checkpoint_input is None)!=(stage_limit is None) or (checkpoint_input is not None and
+                            (not isinstance(checkpoint_input,str) or not checkpoint_input or checkpoint_input in {"scene","camera","extent","seed"}
+                             or type(stage_limit) is not int or stage_limit<=0)):
+                            raise OwnedFault("invalid_resource_profile","Physical stages require an actual distinct checkpoint role and positive sample slice")
+                        for declared,owned in (("triangles","maximumTriangles"),("materials","maximumMaterials"),("media","maximumMedia"),
+                            ("point_lights","maximumPointLights"),("textures","maximumTextures"),("texture_values","maximumTextureValues"),
+                            ("volume_values","maximumVolumeValues"),("motion_keys","maximumMotionKeys")):
+                            if type(physical["transport"].get(owned)) is not int or physical["scene_limits"][declared]>physical["transport"][owned]:
+                                raise OwnedFault("invalid_resource_profile","Physical decoder extent exceeds its actual transport admission",field=declared)
                         codecs.append({"operation":native_entries["transport"],"program":{**physical["transport"],"schema":"asterion.transport/1",
                             "numericPolicy":"strict-reference-v1","sceneInput":"scene","cameraInput":"camera","extentInput":"extent",
                             "maximumExtent":[extent[1],extent[0]]},"kernel":"media.transport","max_input_bytes":maximum_input,
-                            "contract":contract(native_entries["transport"],["scene","camera","extent","seed"],["radiance","varianceOfMean","clock","transport"])})
+                            "contract":contract(native_entries["transport"],["scene","camera","extent","seed"]+([checkpoint_input] if checkpoint_input else []),
+                                ["radiance","varianceOfMean","sampleCounts","checkpoint","clock","transport"],nullable=[checkpoint_input] if checkpoint_input else [])})
                         native_entries["physical_export"]=codec(prefix+"physical-png","png",layout="NCHW",sampleDomain="unit")
                         physical_defaults={**defaults,"physicalScene":None,"exposure":physical["display_exposure"],"toneMapping":physical["tone_mapping"]}
                         physical_operation="produce/physical/"+label
                         plans.append({**plan,"operation":physical_operation,"kind":"native-spectral-image","physical_context_count":physical_context_count,
+                            "checkpoint_input":checkpoint_input,
                             "input_defaults":physical_defaults,"contract":contract(physical_operation,["instruction","seed","revision",*physical_defaults],
                                 ["artifacts","objects","outputs","construction","state"],nullable=physical_defaults)})
+                        physical_action={"operation":physical_operation,"mode":"creative"}
+                        if checkpoint_input:
+                            task_operation="produce/physical-task/"+label
+                            plans.append({**plan,"operation":task_operation,"kind":"native-spectral-image","physical_context_count":physical_context_count,
+                                "checkpoint_input":checkpoint_input,"mode":"deterministic","continuation_protocol":"asterion.continuation/1",
+                                "input_defaults":{},"request_defaults":physical_defaults,
+                                "contract":contract(task_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                    ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                            physical_action.update(taskOperation=task_operation,continuationProtocol="asterion.continuation/1")
                         assembly.object("production/physical/"+label,"owned:production-interface",{
                             "title":"Physical image realization","description":"Actual camera, independent spectral materials, lighting and spatial construction",
-                            "actions":{"produce":{"operation":physical_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct physical image"},
+                            "actions":{"produce":physical_action},"actionLabels":{"produce":"Construct physical image"},
                             "inputSlots":[{"id":"source","label":"Calibrated source or reference","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
                                 "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
                             "parameterControls":[{"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
@@ -392,6 +418,7 @@ class ExecutableNativeConstructor:
                     default_taxonomy=default_taxonomy,
                     observation_limits=assets["observation_limits"],mask_calibration=assets["mask_calibration"],
                     measurement_policy=assets["measurement_policy"],knownness_calibration=assets["knownness_calibration"],
+                    partition_calibration=assets["partition_calibration"],
                     observation_repair_limits=assets["observation_repair_limits"],
                     observation_calibration=assets["observation_calibration"],identity_calibration=assets["identity_calibration"],
                     candidate_page_size=profile["candidate_page_size"],maximum_candidate_pages=profile["maximum_candidate_pages"],

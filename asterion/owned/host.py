@@ -163,10 +163,10 @@ class FileCreatorRuntime:
         for derivative in (f"E{i:02}" for i in range(1,10)):
             self.providers[derivative]=OwnedModelProvider(derivative,corpus_resolver,Path(candidate_root)/derivative,constructor)
 
-    def creator(self, item, *, context=None, session=None):
+    def creator(self, item, *, context=None, session=None, publication=None, checkpoint=None):
         context=self.context if context is None else context
         session=self.session if session is None else session
-        publication=self.publication_resolver(item,self.authority)
+        publication=self.publication_resolver(item,self.authority) if publication is None else publication
         envelope=publication["construction"]
         if envelope["namespace"]!=item.objective["namespace"] or item.authority!=envelope["namespace"]:
             raise OwnedFault("permission_denied", "Host construction authority differs from the independent target file")
@@ -175,7 +175,7 @@ class FileCreatorRuntime:
         if item.derivative.startswith("E") and portable_operation is None and self.authority.get("trainingAuthorized") is not True:
             raise OwnedFault("permission_denied", "Owned model acquisition/training requires its separate explicit phase grant")
         materializer=OwnedNeutralMaterializer(self.library,envelope,self.association_committer,
-            session=session,registration=publication.get("registration"))
+            session=session,registration=publication.get("registration"),checkpoint=checkpoint)
         verifier=self.verifier_factory(item,context)
         providers=self.providers
         if architecture_operation is not None:
@@ -190,11 +190,11 @@ class FileCreatorRuntime:
                 self.candidate_root/"portable",maximum_chunk_bytes=self.authority["maximumTransferChunkBytes"],authority=self.authority)}
         return Creator(self.bundle,context,providers,materializer,verifier)
 
-    def construct(self, item, *, context=None, session=None):
+    def construct(self, item, *, context=None, session=None, publication=None, checkpoint=None):
         item=WorkItem(**item) if isinstance(item,dict) else item
         actual_context=self.context if context is None else context
         before=self.bundle.parameter_digest(budget=actual_context.budget)
-        result=self.creator(item,context=context,session=session).construct(item)
+        result=self.creator(item,context=context,session=session,publication=publication,checkpoint=checkpoint).construct(item)
         if self.bundle.parameter_digest(budget=actual_context.budget)!=before:
             raise OwnedFault("receiver_adaptation", "Constructing another independent file changed the E09 producer")
         return result
@@ -219,4 +219,20 @@ class FileCreatorRuntime:
                     raise OwnedFault("stale_receipt", "Worker context does not preserve the exact collection authority and source pins")
             def construct(self,item):
                 return runtime.construct(item,context=self.context,session=self.session)
+            def cancel(self):
+                self.session.cancel()
+            def close(self):
+                if self.session is not runtime.session:
+                    self.session.close()
         return jobs.run(Worker,now,parallelism=parallelism,lease_seconds=lease_seconds,associate=associate,cancelled=cancelled)
+
+    def maintain_native_collection(self,journal,taxonomy,*,authority,policy,now,cancelled,parallelism,lease_seconds):
+        """Use the real indexed K07 operations and owner publication boundary.
+
+        The explicit host authority supplies destinations, owner key grants,
+        native read/compute limits and the independently frozen verification
+        policy. Canonical entries never supply host paths or signing rights.
+        """
+        from .collection import NativeCharacterCollection
+        with NativeCharacterCollection(self,journal,taxonomy,authority=authority,policy=policy,now=now,cancelled=cancelled) as collection:
+            return collection.run(parallelism=parallelism,lease_seconds=lease_seconds)

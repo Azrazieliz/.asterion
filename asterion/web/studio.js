@@ -48,16 +48,16 @@ function display(value) {
 }
 function entries(value) { return Array.isArray(value) ? value.map(v => [v.id, v]) : Object.entries(value || {}); }
 function sourceButton(id, label, owner) { return button(label || id?.label || id?.object || id, () => selectNative(id, owner), "source-link"); }
-function valueView(value) {
+function valueView(value, owner) {
   const box = el("div");
   if (value == null || typeof value !== "object") { box.append(el("p", display(value), "copy")); return box; }
-  if (Array.isArray(value)) { const list = el("ul", null, "data-list"); for (const v of value) { const row = el("li"); row.append(valueView(v)); list.append(row); } box.append(list); return box; }
+  if (Array.isArray(value)) { const list = el("ul", null, "data-list"); for (const v of value) { const row = el("li"); row.append(valueView(v, owner)); list.append(row); } box.append(list); return box; }
   if (value.text || value.description) box.append(el("p", value.text || value.description, "copy"));
   const list = el("dl");
   for (const [key, item] of Object.entries(value)) {
     if (["text", "description", "id", "sha256", "digest", "body", "weights", "optimizer", "resource", "media", "actions"].includes(key)) continue;
     const row = el("div", null, "pair"), dd = el("dd"); row.append(el("dt", words(key)));
-    if (item?.object) dd.append(sourceButton(item.object, item.label)); else dd.textContent = display(item);
+    if (item?.object) dd.append(sourceButton(item, item.label, owner)); else dd.textContent = display(item);
     row.append(dd); list.append(row);
   } box.append(list); return box;
 }
@@ -193,6 +193,10 @@ function drawing(card, expanded) {
   const v = card.native, extent = v.extent || [v.width, v.height];
   if (!extent.every(n => Number.isFinite(n) && n > 0) || (!Array.isArray(v.paths) && !Array.isArray(v.regions)) || v.layers?.length) return null;
   const scene = svg("svg", { viewBox: `0 0 ${extent[0]} ${extent[1]}`, role: "img", "aria-label": card.title });
+  // This is a bounded viewing projection. Native binary64 source quantities
+  // remain untouched; browser SVG and the native rasterizer own their separate
+  // rasterization precision, within the same admitted stroke-style domain.
+  scene.dataset.renderProjection = JSON.stringify({ renderer: "browser-svg", sourceNumeric: "binary64", sourceUnchanged: true, miterLimitDomain: [1, 1000000] });
   const bindFeature = (node, path) => {
     if (!path.feature) return;
     node.dataset.feature = path.feature; node.setAttribute("tabindex", "0"); node.setAttribute("role", "button");
@@ -216,7 +220,7 @@ function drawing(card, expanded) {
     if (!d) throw new Error("The retained native stroke has no actual path construction.");
     if (path.linecap != null && !["butt", "square", "round"].includes(path.linecap)) throw new Error("This native path declares an unsupported line cap.");
     if (path.linejoin != null && !["bevel", "miter", "round"].includes(path.linejoin)) throw new Error("This native path declares an unsupported line join.");
-    if (path.miterlimit != null && (!Number.isFinite(path.miterlimit) || path.miterlimit < 1)) throw new Error("The native miter limit must be finite and at least one.");
+    if (path.miterlimit != null && (!Number.isFinite(path.miterlimit) || path.miterlimit < 1 || path.miterlimit > 1000000)) throw new Error("This view supports finite native miter limits from 1 to 1,000,000.");
     if (path.fillRule != null && !["nonzero", "winding", "evenodd"].includes(path.fillRule)) throw new Error("This native path declares an unsupported fill rule.");
     const node = svg("g", { opacity: path.opacity ?? 1 }), line = svg("path", { d, fill: nativePaint(path.fill), "fill-rule": path.fillRule === "evenodd" ? "evenodd" : "nonzero", stroke: nativePaint(path.strokeColor ?? path.stroke), "stroke-width": path.width ?? 1, "stroke-linecap": path.linecap || "round", "stroke-linejoin": path.linejoin || "round", "stroke-miterlimit": path.miterlimit ?? 4 });
     if (path.widths != null && (!Array.isArray(path.widths) || !Array.isArray(path.points) || path.widths.length !== path.points.length || path.commands != null)) throw new Error("Variable native stroke widths must correspond to one explicit centreline point construction.");
@@ -791,6 +795,121 @@ function production(card, expanded) {
   }, "primary")); box.append(actions, output); } else box.append(el("p", v.unavailabilityReason || "The file has no available production operation in this revision.", "copy"));
   if (state.file.profile.startsWith("E") && state.file.clips?.length) { const clips = el("details", null, "native-details"); clips.append(el("summary", "Knowledge in this task")); for (const clip of state.file.clips) { const row = el("div", null, "clipped-knowledge"); row.append(button(clip.title || clip.namespace, () => selectNative(clip.object || clip.namespace)), button("Detach", async () => { await rpc("clipDetach", { namespace: clip.namespace, revision: clip.revision }); await load(); })); clips.append(row); } box.append(clips); } return box;
 }
+function identificationView(card, expanded) {
+  const v = card.native, box = el("div", null, "identification-result"), toolbar = el("div", null, "view-controls"),
+    stateLabel = el("p", words(v.interpretationState || "unresolved interpretation"), "caption"),
+    layout = el("div", null, "identification-layout"), viewport = el("div", null, "identification-evidence image-viewport"),
+    stage = el("div", null, "identification-stage"), detail = el("section", null, "identification-detail"), choices = el("div", null, "identification-subjects");
+  const interpretations = Array.isArray(v.interpretations) ? v.interpretations : [], measurements = v.measurements?.measurements || [],
+    shape = v.pixels?.shape, sourceExtent = measurements[0]?.support?.sourceExtent,
+    height = sourceExtent?.[0] ?? (shape?.length === 4 ? shape[2] : null), width = sourceExtent?.[1] ?? (shape?.length === 4 ? shape[3] : null),
+    maskShape = measurements[0]?.support?.maskShape ?? v.observations?.mask_logits?.shape?.slice(2),
+    maskHeight = maskShape?.[0], maskWidth = maskShape?.[1];
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) throw new Error("Identification evidence lacks its actual source image extent.");
+  stage.style.aspectRatio = `${width}/${height}`;
+  const source = v.source, sourceObject = source?.object || source?.object_id;
+  if (source?.resource && source?.mime?.startsWith("image/")) {
+    const image = el("img"); image.alt = "Original identification evidence"; image.src = mediaURL(source, { ...card, handle: { ...source, object: sourceObject } }); stage.append(image);
+  } else {
+    if (!Array.isArray(shape) || shape.length !== 4 || shape[0] !== 1 || ![3, 4].includes(shape[1]) || shape[2] !== height || shape[3] !== width ||
+      !Array.isArray(v.pixels?.values) || v.pixels.values.length !== shape[1] * height * width) throw new Error("Identification evidence has no retained readable source or actual decoded pixel tensor.");
+    const canvas = el("canvas"), area = width * height; canvas.width = width; canvas.height = height;
+    const context = canvas.getContext("2d"); if (!context) throw new Error("The source evidence canvas is unavailable."); const pixels = context.createImageData(width, height);
+    for (let index = 0; index < area; index++) for (let channel = 0; channel < 4; channel++) {
+      const sample = channel < shape[1] ? v.pixels.values[channel * area + index] : 1;
+      if (!Number.isFinite(sample) || sample < -1 || sample > 1) throw new Error("Decoded evidence pixels exceed their declared signed-unit domain.");
+      pixels.data[4 * index + channel] = Math.round((sample + 1) * 127.5);
+    }
+    context.putImageData(pixels, 0, 0); canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", "Retained decoded evidence pixels"); stage.append(canvas);
+  }
+  const maskCanvas = el("canvas", null, "identification-mask"), landmarks = svg("svg", { viewBox: `0 0 ${width} ${height}`, "aria-label": "Actual measured source landmarks" });
+  landmarks.classList.add("identification-landmarks"); stage.append(maskCanvas, landmarks); viewport.append(stage, choices); layout.append(viewport, detail);
+  let readingIndex = 0, partitionIndex = null, subjects = [], subjectsPath = "", decisions = [], decisionsPath = "";
+  const nativePath = parts => "/" + parts.map(part => String(part).replaceAll("~", "~0").replaceAll("/", "~1")).join("/");
+  const selectPath = path => selectFeature(card, { nativePath: path });
+  const table = (values, path, title) => { const section = el("section", null, "detail-section"), rows = el("table", null, "evidence-table"); section.append(el("h3", title));
+    const head = el("thead"), header = el("tr"); for (const text of ["Observed role", "Retained value", "Evidence state"]) header.append(el("th", text)); head.append(header); rows.append(head);
+    const body = el("tbody"); for (const [key, value] of Object.entries(values || {})) { const row = el("tr"), name = el("td"), observed = el("td"), status = el("td");
+      name.append(button(words(key), () => selectPath(path + "/" + key.replaceAll("~", "~0").replaceAll("/", "~1")), "source-link"));
+      observed.textContent = display(value?.values ?? value?.value ?? value?.identity ?? value); status.textContent = words(value?.status || value?.state || "retained evidence");
+      row.append(name, observed, status); body.append(row); } rows.append(body); section.append(rows); return section; };
+  const maskFor = subject => { if (Array.isArray(subject.mask)) return subject.mask;
+    const regionIDs = Array.isArray(subject.regions) ? subject.regions : Number.isSafeInteger(subject.region) ? [subject.region] : [];
+    if (!regionIDs.length) return null;
+    const masks = regionIDs.map(region => v.masks?.[region]); if (masks.some(mask => !Array.isArray(mask))) return null;
+    const count = maskWidth * maskHeight; if (!Number.isSafeInteger(count) || count <= 0 || masks.some(mask => mask.length !== count)) throw new Error("Subject masks disagree with their actual native extent.");
+    if (masks.length === 1) return masks[0];
+    return Array.from({ length: count }, (_, pixel) => masks.some(mask => mask[pixel] === true)); };
+  const clearMask = () => { const context = maskCanvas.getContext("2d"); if (context) context.clearRect(0, 0, maskCanvas.width, maskCanvas.height); landmarks.replaceChildren(); };
+  const highlight = subject => { clearMask(); const mask = maskFor(subject);
+    if (mask && Number.isSafeInteger(maskWidth) && Number.isSafeInteger(maskHeight) && maskWidth > 0 && maskHeight > 0) {
+      if (mask.length !== maskWidth * maskHeight || mask.some(value => typeof value !== "boolean")) throw new Error("The selected subject has no exact Boolean native region mask.");
+      maskCanvas.width = maskWidth; maskCanvas.height = maskHeight; const context = maskCanvas.getContext("2d"); if (!context) throw new Error("The evidence mask canvas is unavailable.");
+      const pixels = context.createImageData(maskWidth, maskHeight); for (let index = 0; index < mask.length; index++) if (mask[index]) pixels.data.set([217, 199, 155, 90], index * 4); context.putImageData(pixels, 0, 0);
+    }
+    const regionIDs = subject.regions || (Number.isSafeInteger(subject.region) ? [subject.region] : []);
+    for (const region of regionIDs) { const measurementIndex = measurements.findIndex(value => value.region === region), measured = measurements[measurementIndex];
+      for (let index = 0; index < (measured?.landmarks?.length || 0); index++) { const landmark = measured.landmarks[index], point = landmark.position;
+        if (landmark.status !== "observed-inferred" || !Array.isArray(point) || point.length !== 2 || !point.every(Number.isFinite)) continue;
+        const node = svg("circle", { cx: point[0] * width, cy: point[1] * height, r: Math.max(width, height) / 180,
+          tabindex: 0, role: "button", "aria-label": `Measured landmark ${landmark.index ?? index + 1}` });
+        const select = () => selectPath(nativePath(["measurements", "measurements", measurementIndex, "landmarks", index])); node.onclick = event => { event.stopPropagation(); select().catch(error); };
+        node.onkeydown = event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); select().catch(error); } }; landmarks.append(node);
+      }
+    }
+  };
+  const showSubject = async (index, inspect = true) => { if (card.viewScope.disposed) return; const subject = subjects[index]; if (!subject) return;
+    for (const [ordinal, node] of [...choices.children].entries()) node.setAttribute("aria-pressed", ordinal === index ? "true" : "false");
+    highlight(subject); detail.replaceChildren(el("h3", subject.label || subject.name || `Subject ${index + 1}`));
+    const decisionIndex = decisions.findIndex(value => value.subject === subject.identity), decision = decisions[decisionIndex];
+    detail.append(el("p", decision?.identity ? `Identity: ${display(decision.identity)}` : "Identity remains unresolved.", "identification-status"));
+    if (decision) { const section = el("section", null, "detail-section"); section.append(el("h3", words(decision.status || "Identification evidence")),
+      button("Inspect identity evidence", () => selectPath(`${decisionsPath}/${decisionIndex}`), "source-link"), valueView(decision, card)); detail.append(section); }
+    const members = subject.members?.length ? subject.members : [subject];
+    for (const [memberIndex, member] of members.entries()) { const path = subject.members?.length ? `${subjectsPath}/${index}/members/${memberIndex}` : `${subjectsPath}/${index}`;
+      detail.append(table(member.observations, `${path}/observations`, members.length > 1 ? `Region ${member.region + 1}` : "Subject observations"));
+      const measurementIndex = measurements.findIndex(value => value.region === member.region);
+      if (measurementIndex >= 0) { const measured = measurements[measurementIndex], section = el("details", null, "native-details"); section.append(el("summary", "Source measurements"));
+        for (const field of ["color", "shape", "landmarks", "ratios", "support"]) if (measured[field] != null) section.append(button(words(field), () => selectPath(nativePath(["measurements", "measurements", measurementIndex, field])), "source-link"), valueView(measured[field], card)); detail.append(section); }
+    }
+    if (inspect) await selectPath(`${subjectsPath}/${index}`);
+  };
+  const readingSelect = el("select"), partitionSelect = el("select"); readingSelect.setAttribute("aria-label", "Retained interpretation"); partitionSelect.setAttribute("aria-label", "Subject partition");
+  const imageFacts = el("section", null, "identification-image-facts");
+  const update = () => { clearMask(); choices.replaceChildren(); detail.replaceChildren(); const reading = interpretations[readingIndex]; imageFacts.replaceChildren();
+    if (!reading) { unavailable(detail, "The owned analysis retained no complete interpretation. Its source evidence and correction record remain available."); return; }
+    const alternatives = reading.partitions?.alternatives || []; partitionSelect.replaceChildren();
+    const regions = el("option", "Individual region observations"); regions.value = ""; partitionSelect.append(regions);
+    alternatives.forEach((value, index) => { const option = el("option", `Subject partition ${index + 1} · ${value.subjects?.length ?? 0} subjects`); option.value = String(index); partitionSelect.append(option); });
+    if (partitionIndex !== null && !alternatives[partitionIndex]) partitionIndex = null;
+    partitionSelect.value = partitionIndex === null ? "" : String(partitionIndex);
+    const partition = partitionIndex === null ? null : alternatives[partitionIndex]; subjects = partition?.subjects || reading.subjects || []; decisions = partition?.identifications || reading.identifications || [];
+    subjectsPath = nativePath(partition ? ["interpretations", readingIndex, "partitions", "alternatives", partitionIndex, "subjects"] : ["interpretations", readingIndex, "subjects"]);
+    decisionsPath = nativePath(partition ? ["interpretations", readingIndex, "partitions", "alternatives", partitionIndex, "identifications"] : ["interpretations", readingIndex, "identifications"]);
+    subjects.forEach((subject, index) => { const node = button(subject.label || subject.name || `Subject ${index + 1}`, () => showSubject(index)); node.setAttribute("aria-pressed", "false"); choices.append(node); });
+    stateLabel.textContent = `${words(v.interpretationState || "unresolved interpretation")} · Viewing interpretation ${readingIndex + 1} of ${interpretations.length}` +
+      (reading.partitions?.complete === false ? " · Subject partition search is incomplete" : "");
+    imageFacts.append(table(reading.imageObservations, nativePath(["interpretations", readingIndex, "imageObservations"]), "Image observations"));
+    for (const [index, relation] of (reading.sceneRelations || []).entries()) imageFacts.append(button(relation.label || relation.type || relation.predicate || `Scene relation ${index + 1}`,
+      () => selectPath(nativePath(["interpretations", readingIndex, "sceneRelations", index])), "source-link"), valueView(relation, card));
+    if (subjects.length === 1) showSubject(0, false).catch(error); else detail.append(el("p", subjects.length ? "Select an actual subject region to inspect its evidence and identity alternatives." : "This interpretation retains no established subject region.", "copy"));
+  };
+  interpretations.forEach((value, index) => { const option = el("option", `Interpretation ${index + 1}`); option.value = String(index); readingSelect.append(option); });
+  readingSelect.onchange = () => { readingIndex = Number(readingSelect.value); partitionIndex = null; update(); selectPath(nativePath(["interpretations", readingIndex])).catch(error); };
+  partitionSelect.onchange = () => { partitionIndex = partitionSelect.value === "" ? null : Number(partitionSelect.value); update(); if (partitionIndex !== null) selectPath(nativePath(["interpretations", readingIndex, "partitions", "alternatives", partitionIndex])).catch(error); };
+  let press = null; stage.addEventListener("pointerdown", event => { press = [event.clientX, event.clientY]; });
+  stage.onclick = event => { if (press && Math.hypot(event.clientX - press[0], event.clientY - press[1]) > 4) return;
+    if (!Number.isSafeInteger(maskWidth) || !Number.isSafeInteger(maskHeight)) return; const rect = stage.getBoundingClientRect(),
+    x = Math.floor((event.clientX - rect.left) / rect.width * maskWidth), y = Math.floor((event.clientY - rect.top) / rect.height * maskHeight);
+    if (x < 0 || y < 0 || x >= maskWidth || y >= maskHeight) return;
+    const matches = subjects.map((subject, index) => maskFor(subject)?.[y * maskWidth + x] === true ? index : null).filter(index => index !== null);
+    if (matches.length === 1) showSubject(matches[0]).catch(error);
+    else if (matches.length > 1) { detail.replaceChildren(el("h3", "Overlapping subject evidence")); for (const index of matches) detail.append(button(subjects[index].label || `Subject ${index + 1}`, () => showSubject(index))); }
+  };
+  toolbar.append(readingSelect, partitionSelect); if (sourceObject && source?.namespace && source?.revision) toolbar.append(sourceButton({ ...source, object: sourceObject }, "Open source evidence", card));
+  const correction = el("details", null, "native-details"); correction.append(el("summary", "Correction and evidence search"), button("Inspect recorded corrections", () => selectPath("/correction"), "source-link"), valueView(v.correction, card));
+  box.append(toolbar, stateLabel, layout, imageFacts, correction); imageExploration(stage, expanded, null, card.viewGroup, card.viewScope); update(); return box;
+}
 async function renderNative(card, expanded = false) {
   if (!card?.native) return el("p", "The referenced native content is unavailable.", "unavailable");
   const key = `${card.handle?.namespace}:${card.handle?.revision}:${card.id}`;
@@ -821,7 +940,7 @@ async function renderNative(card, expanded = false) {
     case "mechanism": { const box = el("div", null, "card-body"); if (card.native.description) box.append(el("p", card.native.description, "copy")); for (const value of card.native.examples || []) box.append(await renderNative(await resolveCard(value, card), expanded));
       box.append(valueView(card.native.rules || card.native.observables || card.native.grammar || Object.fromEntries(Object.entries(card.native).filter(([key]) => !["actions", "examples", "description"].includes(key)))));
       const actions = el("div", null, "actions"); for (const [name, action] of Object.entries(card.actions || {})) if (action.state === "bound") actions.append(button(words(name), () => contextualAction(card, action))); box.append(actions); return box; }
-    case "result": case "native": { const v = card.native, media = items(card); if (v.blocks || v.text) return textView(card); if (v.vertices || v.assetType === "gltf" || media.some(i => i.mime?.startsWith("model/"))) return mesh(card, expanded); if (media.some(i => i.mime?.startsWith("audio/"))) return audioView(card, expanded); if (v.frames || media.some(i => i.mime?.startsWith("video/"))) return animation(card, expanded); if (v.paths || v.regions || v.layers || media.some(i => i.mime?.startsWith("image/"))) return illustration(card, expanded);
+    case "result": case "native": { const v = card.native, media = items(card); if (Array.isArray(v.interpretations) && v.pixels && v.measurements) return identificationView(card, expanded); if (v.blocks || v.text) return textView(card); if (v.vertices || v.assetType === "gltf" || media.some(i => i.mime?.startsWith("model/"))) return mesh(card, expanded); if (media.some(i => i.mime?.startsWith("audio/"))) return audioView(card, expanded); if (v.frames || media.some(i => i.mime?.startsWith("video/"))) return animation(card, expanded); if (v.paths || v.regions || v.layers || media.some(i => i.mime?.startsWith("image/"))) return illustration(card, expanded);
       if (v.score?.events) { const box = el("div", null, "card-body"); box.append(scoreView(v.score, (_, index) => selectFeature(card, { nativePath: `/score/events/${index}` }).catch(error)), valueView(v.clock), valueView(v.source)); return box; }
       if (v.targetFile) { const handle = typeof v.targetFile === "object" ? v.targetFile : { object: v.targetFile };
         if (!handle.namespace || !handle.revision || !handle.object) throw new Error("The constructed file has no independent pinned inspection handle.");

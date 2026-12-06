@@ -89,18 +89,18 @@ def measurement_functions(policy):
     ],record(index=var("index"),position=array(var("x"),var("y")),visibilityProbability=var("probability"),maskSupported=var("supported"),
         status=branch(and_(var("supported"),compare("ge",var("probability"),const(calibration["minimum_visibility"]))),const("observed-inferred"),const("insufficient-evidence")),
         covariance=const([[calibration["coordinate_sigma"][0]**2,0.0],[0.0,calibration["coordinate_sigma"][1]**2]]),units=const("normalized-image"),frame=var("source"))))
-    functions["measure.distance"]=function(["landmarks","pair"],bind([
+    functions["measure.distance"]=function(["landmarks","pair","metric"],bind([
         ("left",get(at(var("landmarks"),at(var("pair"),const(0))),"/position")),
         ("right",get(at(var("landmarks"),at(var("pair"),const(1))),"/position")),
-    ],arithmetic("sqrt",total(map_(const([0,1]),"axis",square(arithmetic("sub",at(var("left"),var("axis")),at(var("right"),var("axis")))))))))
-    functions["measure.ratio"]=function(["declaration","landmarks","source"],bind([
+    ],arithmetic("sqrt",total(map_(const([0,1]),"axis",square(arithmetic("mul",arithmetic("sub",at(var("left"),var("axis")),at(var("right"),var("axis"))),at(var("metric"),var("axis")))))))))
+    functions["measure.ratio"]=function(["declaration","landmarks","source","extent","metric"],bind([
         ("ids",concat(get(var("declaration"),"/numerator"),get(var("declaration"),"/denominator"))),
         ("supported",all_(var("ids"),"index",branch(compare("lt",var("index"),length(var("landmarks"))),
             compare("eq",get(at(var("landmarks"),var("index")),"/status"),const("observed-inferred")),const(False)))),
     ],branch(var("supported"),bind([
-        ("numerator",call("measure.distance",var("landmarks"),get(var("declaration"),"/numerator"))),
-        ("denominator",call("measure.distance",var("landmarks"),get(var("declaration"),"/denominator"))),
-        ("displacement",const(2*(calibration["coordinate_sigma"][0]**2+calibration["coordinate_sigma"][1]**2)**.5)),
+        ("numerator",call("measure.distance",var("landmarks"),get(var("declaration"),"/numerator"),var("metric"))),
+        ("denominator",call("measure.distance",var("landmarks"),get(var("declaration"),"/denominator"),var("metric"))),
+        ("displacement",arithmetic("mul",const(2.0),arithmetic("sqrt",total(map_(const([0,1]),"axis",square(arithmetic("mul",at(const(calibration["coordinate_sigma"]),var("axis")),at(var("metric"),var("axis"))))))))),
     ],branch(and_(compare("ge",var("denominator"),get(var("declaration"),"/minimum_denominator")),compare("gt",var("denominator"),var("displacement"))),bind([
         ("value",arithmetic("div",var("numerator"),var("denominator"))),
         ("lower",arithmetic("div",arithmetic("max",const(0.0),arithmetic("sub",var("numerator"),var("displacement"))),arithmetic("add",var("denominator"),var("displacement")))),
@@ -108,7 +108,8 @@ def measurement_functions(policy):
         ("uncertainty",arithmetic("add",arithmetic("max",arithmetic("sub",var("value"),var("lower")),arithmetic("sub",var("upper"),var("value"))),get(var("declaration"),"/perspective_uncertainty"))),
     ],record(status=const("observed-inferred"),value=var("value"),uncertainty=var("uncertainty"),
         interval=array(arithmetic("max",const(0.0),arithmetic("sub",var("value"),var("uncertainty"))),arithmetic("add",var("value"),var("uncertainty"))),
-        units=const("ratio"),frame=var("source"),landmarks=var("ids"),perspectiveResolved=compare("le",get(var("declaration"),"/perspective_uncertainty"),const(0)))),
+        units=const("ratio"),frame=var("source"),landmarks=var("ids"),projection=record(metric=const("source-pixel-diagonal"),sourceExtent=var("extent")),
+        perspectiveResolved=compare("le",get(var("declaration"),"/perspective_uncertainty"),const(0)))),
         const({"status":"insufficient-evidence","value":None}))),const({"status":"insufficient-evidence","value":None}))))
     functions["measure.region"]=function(["pixels","masks","maskHeight","maskWidth","landmarks","region","source"],bind([
         ("mask",at(var("masks"),var("region"))),
@@ -126,6 +127,9 @@ def measurement_functions(policy):
                 arithmetic("sub",at(var("point"),var("right")),at(var("centroid"),var("right")))))),length(var("points"))))))),
         ("observed_landmarks",map_(range_(at(get(var("landmarks"),"/shape"),const(2))),"index",
             call("measure.landmark",var("landmarks"),var("region"),var("index"),var("mask"),var("maskHeight"),var("maskWidth"),var("source")))),
+        ("extent",array(at(get(var("pixels"),"/shape"),const(2)),at(get(var("pixels"),"/shape"),const(3)))),
+        ("diagonal",arithmetic("sqrt",total(map_(var("extent"),"size",square(var("size")))))),
+        ("metric",array(arithmetic("div",at(var("extent"),const(1)),var("diagonal")),arithmetic("div",at(var("extent"),const(0)),var("diagonal")))),
     ],record(region=var("region"),source=var("source"),
         support=record(sourcePixelIndices=var("indices"),maskIndices=var("support"),coreMaskIndices=var("core"),
             maskShape=array(var("maskHeight"),var("maskWidth")),sourceExtent=array(at(get(var("pixels"),"/shape"),const(2)),at(get(var("pixels"),"/shape"),const(3))),
@@ -138,7 +142,7 @@ def measurement_functions(policy):
             centroid=var("centroid"),covariance=var("covariance"),boundaryLength=total(map_(var("support"),"pixel",call("measure.boundary",var("mask"),var("pixel"),var("maskHeight"),var("maskWidth")))),
             units=const("normalized-image"),perspectiveResolved=const(False)),
         landmarks=var("observed_landmarks"),ratios=object_(const(policy.get("ratios",[])),"declaration",get(var("declaration"),"/id"),
-            call("measure.ratio",var("declaration"),var("observed_landmarks"),var("source"))),
+            call("measure.ratio",var("declaration"),var("observed_landmarks"),var("source"),var("extent"),var("metric"))),
         calibration=const(policy["revision"]),canonicalWrite=const(False))))
     functions["measure.all"]=function(["pixels","masks","maskShape","landmarks","source"],bind([
         ("shape",get(var("pixels"),"/shape")),

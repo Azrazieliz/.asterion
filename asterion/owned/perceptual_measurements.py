@@ -61,7 +61,8 @@ def _measure(pixels, masks, landmarks, *, source, policy, budget):
     """pixels=NCHW code values, masks=QHW booleans, landmarks=QL3."""
     import numpy as np
     policy = measurement_policy(policy)
-    pixels, masks, landmarks = np.asarray(pixels), np.asarray(masks), np.asarray(landmarks)
+    if not all(isinstance(value,np.ndarray) for value in (pixels,masks,landmarks)):
+        raise OwnedFault("invalid_native_value","Measurement arrays must already be decoded and admitted by their source owner")
     if pixels.ndim != 4 or pixels.shape[0] != 1 or pixels.shape[1] not in (3, 4) or masks.ndim != 3 or masks.dtype != np.bool_:
         raise OwnedFault("invalid_native_value", "Actual pixel/mask representation differs")
     _, channels, height, width = pixels.shape
@@ -70,12 +71,12 @@ def _measure(pixels, masks, landmarks, *, source, policy, budget):
         raise OwnedFault("resource_exhausted", "Actual complete measurement extent exceeds its source profile")
     if landmarks.ndim != 3 or landmarks.shape[0] != regions or landmarks.shape[2] != 3 or landmarks.shape[1] > policy["maximum_landmarks"]:
         raise OwnedFault("invalid_native_value", "Actual labeled landmark extent differs")
-    if not np.isfinite(pixels).all() or not np.isfinite(landmarks).all() or (pixels < -1).any() or (pixels > 1).any():
-        raise OwnedFault("invalid_native_value", "Actual pixel/landmark value domain differs")
     # Actual source arrays remain retained by the caller. Admit numerical and
     # observation-list scratch before selecting or sorting their observations.
     budget.charge(work=height * width * regions,
         reserve=height * width * regions * 512 + mh * mw * regions * 512 + regions * landmarks.shape[1] * 2048)
+    if not np.isfinite(pixels).all() or not np.isfinite(landmarks).all() or (pixels < -1).any() or (pixels > 1).any():
+        raise OwnedFault("invalid_native_value", "Actual pixel/landmark value domain differs")
     radius = policy["erosion_radius"]
     result = []
     for region in range(regions):
@@ -139,6 +140,7 @@ def _measure(pixels, masks, landmarks, *, source, policy, budget):
                 "covariance": [[calibration["coordinate_sigma"][0]**2, 0.], [0., calibration["coordinate_sigma"][1]**2]],
                 "units": "normalized-image", "frame": source})
         ratios = {}
+        metric=(width/math.hypot(width,height),height/math.hypot(width,height))
         for declaration in policy.get("ratios", ()):
             budget.charge(work=32)
             ids = [*declaration["numerator"], *declaration["denominator"]]
@@ -147,7 +149,7 @@ def _measure(pixels, masks, landmarks, *, source, policy, budget):
                 continue
             def distance(pair):
                 left, right = (actual_landmarks[index]["position"] for index in pair)
-                return math.hypot(left[0]-right[0], left[1]-right[1])
+                return math.hypot((left[0]-right[0])*metric[0], (left[1]-right[1])*metric[1])
             numerator, denominator = distance(declaration["numerator"]), distance(declaration["denominator"])
             if denominator < declaration["minimum_denominator"]:
                 ratios[declaration["id"]] = {"status": "insufficient-evidence", "value": None}
@@ -155,7 +157,7 @@ def _measure(pixels, masks, landmarks, *, source, policy, budget):
             value = numerator/denominator
             # A conservative first-order perturbation bound under the actual
             # calibrated coordinate radius, plus declared perspective support.
-            displacement = 2*math.hypot(*calibration["coordinate_sigma"])
+            displacement = 2*math.hypot(*(calibration["coordinate_sigma"][axis]*metric[axis] for axis in (0,1)))
             if denominator <= displacement:
                 ratios[declaration["id"]] = {"status": "insufficient-evidence", "value": None}
                 continue
@@ -164,6 +166,7 @@ def _measure(pixels, masks, landmarks, *, source, policy, budget):
             uncertainty = max(value-lower, upper-value)+declaration["perspective_uncertainty"]
             ratios[declaration["id"]] = {"status": "observed-inferred", "value": value, "uncertainty": uncertainty,
                 "interval": [max(0., value-uncertainty), value+uncertainty], "units": "ratio", "frame": source, "landmarks": ids,
+                "projection":{"metric":"source-pixel-diagonal","sourceExtent":[height,width]},
                 "perspectiveResolved": declaration["perspective_uncertainty"] == 0}
         result.append({"region": region, "source": source, "support": {"sourcePixelIndices": indices, "maskIndices": supported, "coreMaskIndices": core,
             "maskShape": [mh, mw], "sourceExtent": [height, width], "mapping": "pixel-center-to-mask-cell; excludes competing subject support"},

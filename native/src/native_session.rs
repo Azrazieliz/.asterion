@@ -16,6 +16,8 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_conformance.rs"]mod conformance;
 #[path="native_invocation.rs"]mod invocation;
 #[path="native_wire.rs"]mod wire;
+#[path="native_graph.rs"]mod graph;
+#[path="native_staged_reads.rs"]mod staged_reads;
 
 pub(crate) fn decode_hex<const N:usize>(text:&str)->Result<[u8;N]> {
     if text.len()!=N*2{return Err("E_TYPE: key/digest extent".into());}
@@ -593,7 +595,11 @@ impl NativeSession {
             return Err("E_PERMISSION: retained production view conveys inspection/export rights, not source owner authority".into());
         }
         if q.get("consumerRevision").is_some_and(|revision|revision!=self.source.revision()){return Err("E_STALE: receiver revision changed".into());}
-        let receiver_operation=matches!(method.as_str(),"clipIssue"|"clipAttach"|"clipDetach"|"clipRevoke"|"nativeRegisterConstructed"|"nativeImport");
+        // Host construction/task/evolution envelopes name their target owner,
+        // not an already clipped foreign invocation. Their own typed target
+        // CAS, authority and transaction guards remain in the native handler.
+        let receiver_operation=matches!(method.as_str(),"clipIssue"|"clipAttach"|"clipDetach"|"clipRevoke"|"nativeRegisterConstructed"|"nativeImport"|
+            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask");
         let selected_revision=if !receiver_operation&&self.foreign_request(&q){
             q["revision"].as_str().ok_or("E_STALE: foreign request needs an exact revision")?
         }else{self.source.revision()};
@@ -663,7 +669,7 @@ impl NativeSession {
                     results.push(json!({"id":item["id"],"verdict":match truth{operative::contracts::Truth::True=>"true",operative::contracts::Truth::False=>"false",operative::contracts::Truth::Unknown=>"unknown"}}));
                 }Ok(json!({"results":results,"revision":self.source.revision(),"budget":b.receipt()}))
             }
-            "characterGraphMatch"=>self.graph_match(&q,&cancel),
+            "characterGraphMatch"=>self.graph_match(&q,&mut b,cancel.clone()),
             "clipIssue"=>self.issue_clip(&q),
             "clipAttach"=>self.attach_clip(&q,cancel),
             "clipRevoke"=>self.revoke_clip(&q),
@@ -749,12 +755,12 @@ impl NativeSession {
                     "seed":invocation["seed"],"inputsDigest":operative::digest("derivative-bound-native-input",&invocation["inputs"])? ,"accounting":binding_accounting});
                 let mut retained=self.accept_production_metered(&result,&mut b,&cancel)?;retained["inputBinding"]=result["hostInputBinding"].clone();Ok(retained)
             },
-            "conversationResolve"|"contextCommand"=>self.resolve(&q,cancel),
-            "conversationCommit"=>self.commit_conversation(&q,cancel),
+            "conversationResolve"|"contextCommand"=>self.resolve(&q,&mut b,cancel),
+            "conversationCommit"=>self.commit_conversation(&q,&mut b,cancel),
             "nativeStagePatch"=>{
                 if !self.edit{return Err("E_PERMISSION: host candidate write grant".into());}
                 let patch:operative::conversation::Patch=serde_json::from_value(q["patch"].clone())?;
-                let snapshot=self.patch_snapshot(&patch,&cancel)?;
+                let snapshot=self.patch_snapshot(&patch,&mut b)?;
                 let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},&mut b)?;
                 let id=operative::field(&staged,"patchId")?.to_owned();self.staged.insert(id,staged.clone());Ok(staged)
             }
@@ -763,9 +769,9 @@ impl NativeSession {
                 let id=operative::field(&q,"patchId")?;
                 let recorded=self.staged.get(id).ok_or("E_CONTEXT: staged native patch unavailable")?;
                 let patch:operative::conversation::Patch=serde_json::from_value(recorded["patch"].clone())?;
-                let snapshot=self.patch_snapshot(&patch,&cancel)?;
+                let snapshot=self.patch_snapshot(&patch,&mut b)?;
                 let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},&mut b)?;
-                self.publish(&staged["snapshot"],&patch.expected_revision,&cancel)?;
+                self.publish(&staged["snapshot"],&patch.expected_revision,&mut b)?;
                 Ok(json!({"status":"committed","namespace":self.source.namespace(),"revision":self.source.revision(),"patchId":id}))
             }
             "conversationPrompt"=>Ok(json!({"commandPrompt":{"native":true,"revision":self.source.revision(),
@@ -784,43 +790,11 @@ impl NativeSession {
             _=>crate::knowledge_native::request(&self.snapshot(&cancel)?,&q),
         }
     }
-    fn graph_match(&mut self,q:&Value,cancel:&AtomicBool)->Result<Value>{
-        let mut request=q.clone();let mut authenticated=false;
-        if let Some(token)=q["continuation"].as_str(){
-            let stored=self.continuations.lock().map_err(|_|"E_INTERNAL: continuation storage")?.get(token).cloned().ok_or("E_CONTEXT: graph continuation is unavailable in this session")?;
-            if stored["namespace"]!=self.source.namespace()||stored["revision"]!=self.source.revision(){return Err("E_STALE: graph continuation revision".into());}
-            let mut original=stored["request"].clone();
-            // The caller may change only the next work slice. The canonical
-            // observations, identity graph, costs and retained frontier stay
-            // exactly those from the prior actual computation.
-            if let Some(work)=q.get("maximumSearchWork"){original["maximumSearchWork"]=work.clone();}
-            original["resume"]=stored["resume"].clone();request=original;authenticated=true;
-        }
-        let snapshot=self.snapshot(cancel)?;
-        let mut result=if authenticated{crate::knowledge_native::character_graph_match_authenticated(&snapshot,&request)?}
-            else{crate::knowledge_native::character_graph_match(&snapshot,&request)?};
-        if let Some(resume)=result.get("resume").filter(|resume|!resume.is_null()).cloned(){
-            // An untrusted caller's arbitrary frontier can never be upgraded
-            // to a complete search merely by passing through the host once.
-            let covered=authenticated||request.get("resume").is_none_or(|value|value.is_null());
-            if covered{
-                let mut original=request.clone();original.as_object_mut().ok_or("E_TYPE: graph request")?.remove("resume");
-                original.as_object_mut().ok_or("E_TYPE: graph request")?.remove("continuation");
-                let state=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"request":original,"resume":resume});
-                // The digest names a host-retained computed frontier. It is
-                // never a certificate supplied by the caller: lookup and all
-                // scope checks still require the actual registered state.
-                let token=operative::digest("host-retained-graph-frontier",&state)?;
-                let mut continuations=self.continuations.lock().map_err(|_|"E_INTERNAL: continuation storage")?;
-                let held=continuations.values().try_fold(operative::canonical(&state)?.len() as u64,|sum,value|->Result<u64>{
-                    sum.checked_add(operative::canonical(value)?.len() as u64).ok_or_else(||"E_RESOURCE_EXHAUSTED: continuation memory".into())
-                })?;
-                if held>self.host_limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: retained continuation memory".into());}
-                continuations.insert(token.clone(),state);result["continuation"]=json!(token);
-                result["continuationRetention"]=json!("this session at the exact pinned revision");
-            }
-        }
-        Ok(result)
+    fn graph_match(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let extent=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?.checked_add(4096).ok_or("E_LIMIT: graph host envelope")?;
+        let _copy=self.reserve_external(extent)?;budget.charge(extent.div_ceil(32)+1,0)?;
+        let mut selected=q.clone();selected["operation"]=json!("characterGraphMatch");
+        self.query_metered(&selected,budget,cancel)
     }
     fn router(&self,cancel:Arc<AtomicBool>)->NativeRouter{
         let mut sources=self.pinned_sources.clone();sources.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
@@ -829,7 +803,7 @@ impl NativeSession {
         NativeRouter{sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
             caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
-            consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None}
+            consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,staged_reads:None}
     }
     fn import_resource(&mut self,q:&Value,cancel:&AtomicBool)->Result<Value>{
         use std::io::Read;use sha2::Digest as _;use ed25519_dalek::Signer;
@@ -967,11 +941,12 @@ impl NativeSession {
             .ok_or("E_PERMISSION: active clip has no declared operation")?.to_owned();
         let old=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.insert(key.clone(),policy.clone());
         let admitted=self.router(cancel).foreign_lease_for(&recipient,&recipient_revision,&namespace,&revision,&operation,"");
-        if let Err(error)=admitted{
+        let admitted=match admitted{Ok(lease)=>lease,Err(error)=>{
             let mut clips=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?;
             if let Some(old)=old{clips.insert(key,old);}else{clips.remove(&key);}return Err(error);
-        }
-        Ok(json!({"attached":true,"namespace":namespace,"revision":revision,"lease":policy["activeLease"],
+        }};
+        let generation=self.leases.lock().map_err(|_|"E_INTERNAL: admitted clip generation")?.generation();
+        Ok(json!({"attached":true,"namespace":namespace,"revision":revision,"lease":admitted.id,"lease_epoch":admitted.epoch,"generation":generation,
             "recipient":{"namespace":recipient,"revision":recipient_revision},"receiverUnchanged":true}))
     }
     fn revoke_clip(&mut self,q:&Value)->Result<Value>{
@@ -1116,15 +1091,19 @@ impl NativeSession {
         let book=self.leases.lock().map_err(|_|"E_INTERNAL: output lease accounting")?;
         production::validate_retention(dependencies,retention,now,&book)
     }
-    fn resolve(&mut self,q:&Value,cancel:Arc<AtomicBool>)->Result<Value>{
+    fn resolve(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let resolver=self.source.reader.manifest().manifest.exports.get("asterion.request.resolve")
             .ok_or("E_UNAVAILABLE: file-owned language resolver closure")?.object.to_string();
-        let resolver_hash=self.source.index("mechanisms").get(self.source.reader.as_ref(),&SemanticId::from_str(&resolver)?.key())?
-            .ok_or("E_INCOMPLETE: owned resolver record")?;
+        let resolver_hash={
+            let memory=budget.limits.memory_bytes;let maximum=usize::try_from(budget.limits.work.saturating_sub(budget.work))?;
+            let checked=self.source.reader.checked(|reference|{budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;Ok(memory/2)},&cancel);
+            self.source.reader.verify_semantic_index("mechanisms",&checked,maximum,usize::try_from(memory/2)?,&cancel)?;
+            self.source.index("mechanisms").get(&checked,&SemanticId::from_str(&resolver)?.key())?.ok_or("E_INCOMPLETE: owned resolver record")?
+        };
         let pin=format!("{}:{}",self.source.revision(),resolver_hash);
-        let lease=self.lease();let mut budget=Budget::new(self.limits_for(q)?,&cancel);
+        let lease=self.lease();
         let mut context=if q["context"]["revisions"].is_object(){serde_json::from_value::<operative::conversation::Context>(q["context"].clone())?}
-            else{self.capture_context(q,&pin,&lease,&mut budget)?};
+            else{self.capture_context(q,&pin,&lease,budget)?};
         if context.resolver_revision!=pin{return Err("E_STALE: exact owned resolver revision".into());}
         let mut confirmed=None;
         if let Some(choice)=q["clarification"]["choice"].as_str(){
@@ -1139,7 +1118,7 @@ impl NativeSession {
                 .ok_or("E_CONTEXT: choice is not a recorded interpretation")?.clone();
             context.confirmed=before.confirmed;context.confirmed.push(json!({"resolution":previous,"operation":choice}));
             let typed:operative::conversation::Interpretation=serde_json::from_value(selected.clone())?;
-            operative::conversation::ground(&typed,&context,&self.source,&lease,&mut budget)?;
+            operative::conversation::ground(&typed,&context,&self.source,&lease,budget)?;
             confirmed=Some(json!({"status":"resolved","context":context,"contextId":context.fingerprint()?,"operationId":choice,"operation":selected}));
         }
         let mut callback=|input:&Value,call_budget:&mut Budget<'_>|{
@@ -1147,25 +1126,25 @@ impl NativeSession {
             Ok(result["result"].clone())
         };
         let mut language=operative::conversation::NativeResolver{pin,invoke:&mut callback};
-        let result=match confirmed{Some(result)=>result,None=>operative::conversation::resolve(context.clone(),&mut language,&self.source,&lease,&mut budget)?};
+        let result=match confirmed{Some(result)=>result,None=>operative::conversation::resolve(context.clone(),&mut language,&self.source,&lease,budget)?};
         drop(language);drop(callback);
         let id=operative::field(&result,"contextId")?.to_owned();self.resolved.insert(id.clone(),result.clone());
         if result["status"]=="resolved" {
             let operation:operative::conversation::Interpretation=serde_json::from_value(result["operation"].clone())?;
             if let operative::conversation::Interpretation::Query{query,..}=operation {
-                let typed=operative::query(&self.source,&query,&lease,self.now,&mut budget)?;
+                let typed=operative::query(&self.source,&query,&lease,self.now,budget)?;
                 let answer=operative::conversation::render_answer(&context,&typed)?;
                 return Ok(json!({"resolution":id,"record":result,"state":"answered","answer":answer,"revision":self.source.revision()}));
             }else if let operative::conversation::Interpretation::Edit{patch}=operation{
-                let selected=self.patch_snapshot(&patch,&cancel)?;
-                let staged=operative::conversation::stage_patch(&selected,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},&mut budget)?;
+                let selected=self.patch_snapshot(&patch,budget)?;
+                let staged=operative::conversation::stage_patch(&selected,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},budget)?;
                 self.staged.insert(id.clone(),staged);
                 return Ok(json!({"resolution":id,"record":result,"state":"awaiting-authorization","patch":patch,
                     "answer":{"text":patch.interpreted_intent},"revision":self.source.revision()}));
             }else if let operative::conversation::Interpretation::Creative{operation,inputs,..}=operation{
                 let seed=context.creative_authorization.as_ref().map(|a|json!(a.seed));
-                let production=self.invoke_metered(&json!({"operation":operation,"inputs":inputs,"seed":seed}),&mut budget,cancel.clone())?;
-                let produced=self.accept_production_metered(&production,&mut budget,&cancel)?;
+                let production=self.invoke_metered(&json!({"operation":operation,"inputs":inputs,"seed":seed}),budget,cancel.clone())?;
+                let produced=self.accept_production_metered(&production,budget,&cancel)?;
                 return Ok(json!({"resolution":id,"record":result,"state":"produced","result":produced,"revision":self.source.revision()}));
             }
         }
@@ -1173,62 +1152,98 @@ impl NativeSession {
         Ok(json!({"resolution":id,"record":result,"state":if result["status"]=="clarification_required"{"ambiguous"}else{"unresolved"},
             "alternatives":alternatives,"question":result["question"],"reason":result["reasons"],"revision":self.source.revision()}))
     }
-    fn commit_conversation(&mut self,q:&Value,cancel:Arc<AtomicBool>)->Result<Value>{
+    fn commit_conversation(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if !self.edit{return Err("E_PERMISSION: host edit grant".into());}
         let id=q["contextId"].as_str().or_else(||q["resolution"].as_str()).ok_or("E_CONTEXT: resolution identity")?.to_owned();
         let resolved=self.resolved.get(&id).ok_or("E_CONTEXT: recorded resolution missing")?;
         let operation:operative::conversation::Interpretation=serde_json::from_value(resolved["operation"].clone())?;
         let operative::conversation::Interpretation::Edit{patch}=operation else{return Err("E_CONTEXT: not a resolved edit".into());};
         if q.get("patch").is_some_and(|submitted|serde_json::to_value(&patch).is_ok_and(|recorded|*submitted!=recorded)){return Err("E_CONTEXT: submitted patch differs from recorded interpretation".into());}
-        let snapshot=self.patch_snapshot(&patch,&cancel)?;let mut budget=Budget::new(self.limits_for(q)?,&cancel);
+        let snapshot=self.patch_snapshot(&patch,budget)?;
         let authority=NativeEditAuthority{session:self,cancel:cancel.clone()};
-        let staged=operative::conversation::stage_patch(&snapshot,&patch,&authority,&mut budget)?;
+        let staged=operative::conversation::stage_patch(&snapshot,&patch,&authority,budget)?;
         let candidate=operative::field(&staged,"patchId")?.to_owned();
         self.staged.insert(candidate.clone(),staged.clone());
         // Reconciled authoritative publication uses the actual signed package
         // append, whose guard checks the expected head under the writer lock.
-        self.publish(&staged["snapshot"],&patch.expected_revision,&cancel)?;
+        self.publish(&staged["snapshot"],&patch.expected_revision,budget)?;
         Ok(json!({"status":"committed","revision":self.source.revision(),"operation":candidate,"contextId":id}))
     }
-    fn patch_snapshot(&self,patch:&operative::conversation::Patch,cancel:&AtomicBool)->Result<Value>{
-        let mut snapshot=self.snapshot(cancel)?;let mut budget=Budget::new(self.limits_for(&json!({}))?,cancel);
+    fn patch_snapshot(&self,patch:&operative::conversation::Patch,budget:&mut Budget<'_>)->Result<Value>{
+        if self.output_only{return Err("E_PERMISSION: a transient production view is not canonical edit authority".into());}
+        // Canonical reconciliation needs actual native records and explicitly
+        // named targets. Contextual menu offers, media caches and generated
+        // task outputs are not canonical records and cannot authorize edits.
+        let mut snapshot=self.snapshot_source_bounded(&self.source,None,budget)?;
+        if let Some(publication)=&self.publication{
+            snapshot["publicationEpoch"]=json!(publication.vector.epoch);snapshot["publicationHeads"]=json!(publication.vector.heads);
+        }
         for change in &patch.targets{
             let present=match &snapshot[&change.kind]{Value::Object(records)=>records.contains_key(&change.id),
                 Value::Array(records)=>records.iter().any(|record|record["id"]==change.id),_=>false};
             if present{continue;}
-            let record=self.source.record(&change.kind,&change.id,&mut budget)?.ok_or("E_REFERENT: selected patch record")?;
+            let held=crate::native_program::value_bytes(&snapshot,budget.limits.memory_bytes,0)?;
+            let maximum=budget.limits.memory_bytes;
+            budget.limits.memory_bytes=maximum.checked_sub(held).filter(|bytes|*bytes>=65536).ok_or("E_RESOURCE_EXHAUSTED: patch snapshot and target record")?;
+            let record=self.source.record(&change.kind,&change.id,budget);budget.limits.memory_bytes=maximum;
+            let record=record?.ok_or("E_REFERENT: selected patch record")?;
+            let added=crate::native_program::value_bytes(&record,maximum,0)?.checked_add(change.id.len()as u64+1024).ok_or("E_LIMIT: selected patch target")?;
+            if held.checked_add(added).is_none_or(|bytes|bytes>maximum){return Err("E_RESOURCE_EXHAUSTED: retained canonical patch targets".into());}
+            budget.charge(added.div_ceil(32)+1,0)?;
             if change.kind=="relations"{snapshot[&change.kind].as_array_mut().ok_or("E_TYPE: relation snapshot")?.push(record);}
             else{snapshot[&change.kind][&change.id]=record;}
         }
         Ok(snapshot)
     }
-    fn publish(&mut self,snapshot:&Value,expected:&str,cancel:&AtomicBool)->Result<()> {
-        let mut budget=Budget::new(self.host_limits.clone(),cancel);
+    fn publish(&mut self,snapshot:&Value,expected:&str,budget:&mut Budget<'_>)->Result<()> {
+        let cancel=budget.cancellation();
+        let held=crate::native_program::value_bytes(snapshot,budget.limits.memory_bytes,0)?;
+        let _snapshot=self.reserve_external(held)?;
+        let available=self.available_memory()?;
+        budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(held).map(|memory|memory.min(available))
+            .filter(|memory|*memory>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: publication snapshot and actual native writer")?;
+        let limits=edit::read_limits(budget.limits.memory_bytes/2)?;
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: host signing capability unavailable")?;
         if let Some(publication)=&self.publication{
             if operative::transactions::Journal::open(&publication.journal)?.current()?!=publication.vector{
                 return Err("E_CONFLICT: common publication vector moved; reconcile the pinned edit".into());
             }
         }
-        let mut writer=if self.publication.is_some(){
-            let storage=Reader::open(&self.path,ReadLimits::default(),|m|self.trust.authorize(m))?;
-            Writer::append_branch(&self.path,ReadLimits::default(),storage.revision(),Digest::from_str(expected)?,|m|self.trust.authorize(m))?
-        }else{Writer::append(&self.path,ReadLimits::default(),Digest::from_str(expected)?,|m|self.trust.authorize(m))?};
-        let(signed,writes)=self.write_snapshot(&mut writer,snapshot,expected,&mut budget)?;
+        let storage_revision=if self.publication.is_some(){
+            let storage=memory::open_reader(&self.path,None,false,&self.trust,0,budget)?;Some(storage.revision())
+        }else{None};
+        let maximum=budget.limits.read_bytes.saturating_sub(budget.read_bytes)
+            .min(budget.limits.work.saturating_sub(budget.work).saturating_sub(1).saturating_mul(64));
+        let writer_ceiling=(limits.directory_entries as u64).checked_mul(512).and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: publication locator workspace")?;
+        let writer_memory=self.reserve_external(writer_ceiling)?;
+        let(mut writer,reads)=if let Some(storage)=storage_revision{
+            Writer::append_branch_bounded(&self.path,limits,storage,Digest::from_str(expected)?,|m|self.trust.authorize(m),maximum,cancel)?
+        }else{Writer::append_bounded(&self.path,limits,Digest::from_str(expected)?,|m|self.trust.authorize(m),maximum,cancel)?};
+        budget.charge(reads.div_ceil(64)+1,reads)?;
+        budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(writer_ceiling).filter(|bytes|*bytes>=1<<20)
+            .ok_or("E_RESOURCE_EXHAUSTED: publication writer and record transformation")?;
+        let(signed,writes)=self.write_snapshot(&mut writer,snapshot,expected,budget)?;
         let revision=signed.manifest.digest()?;
         let admission=&snapshot["stagedBehaviorAdmission"];
         if admission["protocol"]!="asterion.staged-coherence/1"||admission["baseline"]!=expected||admission["candidate"]!=revision.to_string()||admission["localCoherence"]!=true{
             return Err("E_PENDING: exact staged native behavior admission is required before publication".into());
         }
-        writer.commit(signed,|m|self.trust.authorize(m),cancel)?;drop(writer);
+        let checking_memory=budget.limits.memory_bytes;
+        budget.charge(writer.directory_resident_bytes()?.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: native publication locator work")?,0)?;
+        writer.commit_checked(signed,|m|self.trust.authorize(m),cancel,|reference|{
+            budget.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(checking_memory/2)
+        })?;drop(writer);drop(writer_memory);
         if let Some(publication)=&mut self.publication{
             let mut files=self.dependency_paths.clone();files.insert(self.source.namespace().into(),self.path.clone());
-            publication.vector=crate::native_transactions::publish_local(&operative::transactions::Journal::open(&publication.journal)?,
-                &publication.participant,publication.vector.clone(),self.source.namespace(),&revision.to_string(),files,self.trust.as_ref().clone(),key,writes,self.host_limits.clone(),cancel)?;
+            publication.vector=crate::native_transactions::publish_local_bounded(&operative::transactions::Journal::open(&publication.journal)?,
+                &publication.participant,publication.vector.clone(),self.source.namespace(),&revision.to_string(),files,self.trust.as_ref().clone(),key,writes,budget)?;
             if let Some(coherence)=&mut publication.coherence{coherence["status"]=json!("reconciliation_pending");coherence["historical"]=json!(true);}
         }
         self.pinned_sources.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
-        self.source=PackageSnapshot::new(Arc::new(Reader::open_revision(&self.path,ReadLimits::default(),revision,|m|self.trust.authorize(m))?));
+        let opened=memory::open_reader(&self.path,Some(&revision.to_string()),false,&self.trust,0,budget)?;
+        if opened.resident_bytes()?.checked_add(self.resident_bytes()?).and_then(|bytes|bytes.checked_add(self.external_memory.load(Ordering::Acquire)))
+            .is_none_or(|bytes|bytes>self.host_limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: committed revision needs a fresh bounded session to inspect its head".into());}
+        self.source=PackageSnapshot::new(Arc::new(opened));
         self.scene_cache=Default::default();self.media_cache=Default::default();self.view_state["selected"]=Value::Null;
         self.resolved.clear();self.staged.clear();self.continuations.lock().map_err(|_|"E_INTERNAL: continuation storage")?.clear();self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.invalidate_handles()?;
         Ok(())
@@ -1292,6 +1307,9 @@ struct NativeRouter {
     transients:BTreeMap<(String,String),TaskObjects>,
     resources:Limits,reads:Arc<operative::ReadMeter>,
     task_read:Option<Arc<operative::tasks::TaskReadBinding>>,
+    // Exists only while the host validates one owner-authorized private
+    // revision. It never mutates the canonical or session clip registry.
+    staged_reads:Option<Arc<staged_reads::StagedReadScope>>,
 }
 #[derive(Clone)]
 struct TaskObjects{records:Arc<BTreeMap<String,Value>>,buffers:Arc<BTreeMap<String,Vec<u8>>>}
@@ -1330,66 +1348,34 @@ impl NativeRouter {
     fn observed_authority_time(&self)->Result<u64>{
         if self.live_clock{Ok(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs())}else{Ok(self.now)}
     }
-    fn graph_query(&self,snapshot:&PackageSnapshot,q:&Value,lease:&operative::leases::Lease,b:&mut Budget<'_>)->Result<Value>{
-        lease.check(snapshot.namespace(),snapshot.revision(),"query",self.now)?;
-        if snapshot.reader.manifest().manifest.profile!=Some(Profile::Knowledge(1)){return Err("E_TYPE: Character graph query requires actual K01 knowledge".into());}
-        let export=snapshot.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: Character native profile")?;
-        lease.select(&export.object.to_string(),"")?;
-        let profile=snapshot.record("objects",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: Character graph profile")?;
-        let data=&profile["payload"]["data"];
-        let graph=&data["character"]["graph"];
-        if !graph.is_object(){return Err("E_INCOMPLETE: actual Character graph missing".into());}
-        for field in ["nodes","relations"]{
-            if let Some(records)=graph[field].as_object(){for id in records.keys(){
-                if SemanticId::from_str(id).is_ok(){lease.select(id,"")?;}
-            }}
-        }
-        let state=json!({"namespace":snapshot.namespace(),"revision":snapshot.revision(),"data":data});
-        let scope=json!({"caller":self.root,"consumerRevision":self.root_revision,"namespace":snapshot.namespace(),"revision":snapshot.revision(),
-            "lease":lease.id,"epoch":lease.epoch,"generation":self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation()});
-        let mut request=q.clone();let mut authenticated=false;
-        if let Some(token)=q["continuation"].as_str(){
-            let stored=self.continuations.lock().map_err(|_|"E_INTERNAL: continuation storage")?.get(token).cloned().ok_or("E_CONTEXT: graph continuation unavailable")?;
-            if stored["scope"]!=scope{return Err("E_PERMISSION: graph continuation scope changed".into());}
-            request=stored["request"].clone();request["resume"]=stored["resume"].clone();
-            if let Some(work)=q.get("maximumSearchWork"){request["maximumSearchWork"]=work.clone();}
-            authenticated=true;
-        }else if q.get("canonical").is_some(){return Err("E_PERMISSION: canonical Character graph must come from the pinned file".into());}
-        request["canonical"]=graph.clone();
-        let count=|value:&Value|value.as_object().map_or_else(||value.as_array().map_or(0,Vec::len),serde_json::Map::len) as u64;
-        let observed=count(&request["observed"]["nodes"]);let candidate=count(&graph["nodes"]);
-        let base=observed.checked_mul(observed).and_then(|n|n.checked_mul(candidate.saturating_add(observed))).ok_or("E_RESOURCE_EXHAUSTED: graph assignment work")?;
-        b.charge(base,0)?;
-        let unit=observed.saturating_add(count(&request["observed"]["relations"]).saturating_mul(candidate.saturating_add(count(&graph["relations"]))).saturating_add(1)).max(1);
-        let limit=(b.limits.work.saturating_sub(b.work)/unit).min(request["maximumSearchWork"].as_u64().unwrap_or(u64::MAX));
-        if limit==0{return Err("E_RESOURCE_EXHAUSTED: graph search work reservation".into());}
-        request["maximumSearchWork"]=json!(limit);
-        let mut result=if authenticated{crate::knowledge_native::character_graph_match_authenticated(&state,&request)?}
-            else{crate::knowledge_native::character_graph_match(&state,&request)?};
-        b.charge(result["searchWork"].as_u64().unwrap_or(0).min(limit).saturating_mul(unit),0)?;
-        if let Some(resume)=result.get("resume").filter(|value|!value.is_null()).cloned(){
-            if authenticated||request.get("resume").is_none_or(|value|value.is_null()){
-                request.as_object_mut().ok_or("E_TYPE: graph request")?.remove("resume");
-                request.as_object_mut().ok_or("E_TYPE: graph request")?.remove("continuation");
-                let retained=json!({"scope":scope,"namespace":snapshot.namespace(),"revision":snapshot.revision(),"request":request,"resume":resume});
-                let token=operative::digest("host-retained-graph-frontier",&retained)?;
-                let mut continuations=self.continuations.lock().map_err(|_|"E_INTERNAL: continuation storage")?;
-                let mut memory=operative::canonical(&retained)?.len() as u64;
-                for value in continuations.values(){memory=memory.checked_add(operative::canonical(value)?.len() as u64).ok_or("E_RESOURCE_EXHAUSTED: graph continuation memory")?;}
-                if memory>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: graph continuation memory".into());}
-                continuations.insert(token.clone(),retained);result["continuation"]=json!(token);
-                result["continuationRetention"]=json!("this session under the exact source lease and revision");
-            }
-        }
-        b.output(&result)?;Ok(result)
-    }
     fn foreign_lease(&self,namespace:&str,revision:&str,operation:&str,id:&str,_maximum_work:u64)->Result<operative::leases::Lease>{
         self.foreign_lease_for(&self.root,&self.root_revision,namespace,revision,operation,id)
+    }
+    fn foreign_policy_extent(&self,namespace:&str,revision:&str,maximum:u64)->Result<u64>{
+        let source=self.source(namespace,revision)?;let owner=self.source(&self.root,&self.root_revision)?;
+        if let Some(policy)=self.clips.lock().map_err(|_|"E_INTERNAL: scoped policy extent")?.get(&(self.root.clone(),self.root_revision.clone(),namespace.into(),revision.into())){
+            return crate::native_program::value_bytes(policy,maximum,0);
+        }
+        if let Some(pin)=owner.manifest().manifest.dependencies.iter().find(|pin|pin.namespace.to_string()==namespace&&pin.revision==source.revision()){
+            // Canonical dependency resolution also reencodes/verifies the
+            // source's signed manifest to check its exact manifest pin. Its
+            // discovery/signature payload can be larger than the clip policy.
+            let directory=(source.inventory().len()as u64).checked_mul(256)
+                .and_then(|bytes|bytes.checked_add(if source.inventory().is_empty(){0}else{1024})).ok_or("E_LIMIT: source locator extent")?;
+            let manifest=source.resident_bytes()?.checked_sub(directory).ok_or("E_INVARIANT: source manifest ownership")?;
+            return projected_bytes(&pin.policy,maximum,0)?.checked_add(manifest).filter(|bytes|*bytes<=maximum)
+                .ok_or_else(||"E_RESOURCE_EXHAUSTED: exact source manifest and clip policy".into());
+        }
+        if let Some(scope)=&self.staged_reads{
+            if let Some(extent)=scope.policy_extent(self,&self.root,&self.root_revision,namespace,revision,maximum)?{return Ok(extent);}
+        }
+        Err("E_PERMISSION: actual scoped foreign source policy is unavailable".into())
     }
     fn foreign_lease_for(&self,recipient:&str,recipient_revision:&str,namespace:&str,revision:&str,operation:&str,id:&str)->Result<operative::leases::Lease>{
         self.source(recipient,recipient_revision)?;
         let source=self.source(namespace,revision)?;
-        let policy=self.foreign_policy_for(recipient,recipient_revision,namespace,revision)?;
+        let(policy,staged_query)=self.foreign_policy_resolution(recipient,recipient_revision,namespace,revision)?;
+        if staged_query&&operation!="query"{return Err("E_PERMISSION: private staged read scope cannot invoke or delegate".into());}
         let chain=policy["leases"].as_array().ok_or("E_PERMISSION: authenticated lease chain missing")?;
         let mut book=self.leases.lock().map_err(|_|"E_INTERNAL: lease lock")?;
         for signed in chain {
@@ -1410,13 +1396,20 @@ impl NativeRouter {
         self.foreign_policy_for(&self.root,&self.root_revision,namespace,revision)
     }
     fn foreign_policy_for(&self,recipient:&str,recipient_revision:&str,namespace:&str,revision:&str)->Result<Value>{
+        Ok(self.foreign_policy_resolution(recipient,recipient_revision,namespace,revision)?.0)
+    }
+    fn foreign_policy_resolution(&self,recipient:&str,recipient_revision:&str,namespace:&str,revision:&str)->Result<(Value,bool)>{
         let source=self.source(namespace,revision)?;
         let owner=self.source(recipient,recipient_revision)?;
-        if let Some(policy)=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.get(&(recipient.into(),recipient_revision.into(),namespace.into(),source.revision().to_string())){return Ok(policy.clone());}
-        let pin=owner.manifest().manifest.dependencies.iter().find(|p|p.namespace.to_string()==namespace&&p.revision==source.revision())
-            .ok_or("E_PERMISSION: dependency clip pin unavailable")?;
-        if pin.manifest_chunk!=source.manifest().chunk_digest()?{return Err("E_INTEGRITY: dependency manifest pin".into());}
-        projection(&pin.policy)
+        if let Some(policy)=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.get(&(recipient.into(),recipient_revision.into(),namespace.into(),source.revision().to_string())){return Ok((policy.clone(),false));}
+        if let Some(pin)=owner.manifest().manifest.dependencies.iter().find(|p|p.namespace.to_string()==namespace&&p.revision==source.revision()){
+            if pin.manifest_chunk!=source.manifest().chunk_digest()?{return Err("E_INTEGRITY: dependency manifest pin".into());}
+            return Ok((projection(&pin.policy)?,false));
+        }
+        if let Some(scope)=&self.staged_reads{
+            if let Some(policy)=scope.policy(self,recipient,recipient_revision,namespace,revision)?{return Ok((policy,true));}
+        }
+        Err("E_PERMISSION: dependency clip pin unavailable".into())
     }
     fn bind_foreign(&self,namespace:&str,revision:&str,operation:&str,lease:&operative::leases::Lease,b:&mut Budget<'_>)->Result<Value>{
         self.bind_foreign_for(&self.root,&self.root_revision,namespace,revision,operation,lease,b)
@@ -1463,11 +1456,13 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         let codec=cbor::Limits{bytes:(32<<20).min(size/8),items:1_000_000.min(size/1024),depth:128};
         let mut q=decode_projection(input,maximum_memory)?;
         let decoded=crate::native_program::value_bytes(&q,maximum_memory,0)?.checked_add(input.len() as u64).ok_or("E_RESOURCE_EXHAUSTED: nested projection extent")?;
-        let available=maximum_memory.checked_sub(decoded).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: nested projection memory")?;
+        let mut available=maximum_memory.checked_sub(decoded).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: nested projection memory")?;
         let namespace=q["namespace"].as_str().unwrap_or(&self.root).to_owned();
         if namespace==self.root&&(q["revision"]=="self"||q.get("revision").is_none()){q["revision"]=json!(self.root_revision);}
         let revision=operative::field(&q,"revision")?.to_owned();let source=self.source(&namespace,&revision)?.clone();
         if (kind!=2||q.get("revision").is_some())&&q["revision"]!=source.revision().to_string(){return Err("E_STALE: native call revision".into());}
+        let mut limits=self.resources.clone();limits.work=maximum_work;limits.memory_bytes=available;limits.output_bytes=limits.output_bytes.min(available/4);
+        let mut b=Budget::with_reads(limits,cancel,self.reads.clone());b.charge(decoding_work,0)?;
         let foreign=if namespace!=self.root||revision!=self.root_revision{
             if kind==2{return Err("E_PERMISSION: kernels execute only the caller's owned program".into());}
             let operation=if kind==0{"query"}else{"invoke"};
@@ -1475,7 +1470,19 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 source.manifest().manifest.exports.get(operative::field(&q,"operation")?).map(|e|e.object.to_string())
                     .unwrap_or_else(||q["operation"].as_str().unwrap_or("").into())
             };
-            Some(self.foreign_lease(&namespace,&revision,operation,&id,maximum_work)?)
+            let extent=self.foreign_policy_extent(&namespace,&revision,available)?;
+            let peak=extent.checked_mul(12).and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: exact foreign authority admission")?;
+            if peak>available{return Err("E_RESOURCE_EXHAUSTED: signed foreign policy and lease projection workspace".into());}
+            // These are declared primitive work units for canonical hashing,
+            // signature checks, exact policy copies and lease ancestry. They
+            // are part of the caller grant, not an unmetered authority side
+            // channel or an assertion of measured CPU/process cost.
+            b.charge(extent.checked_mul(128).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: actual foreign authority work")?,0)?;
+            let lease=self.foreign_lease(&namespace,&revision,operation,&id,maximum_work)?;
+            let retention=extent.checked_mul(4).and_then(|bytes|bytes.checked_add(16384)).ok_or("E_LIMIT: live foreign lease metadata")?;
+            available=available.checked_sub(retention).filter(|bytes|*bytes>=65536).ok_or("E_RESOURCE_EXHAUSTED: admitted foreign grant and callee workspace")?;
+            b.limits.memory_bytes=available;b.limits.output_bytes=b.limits.output_bytes.min(available/4);
+            Some(lease)
         }else{None};
         let mut charge=LeaseCharge{book:self.leases.clone(),reservation:None};
         let mut observed_generation=None;
@@ -1491,10 +1498,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
             charge.reservation=Some(book.reserve_cost(&lease.id,&self.root,operation,self.observed_authority_time()?,maximum_work)?);
             observed_generation=Some(book.generation());
         }
-        let snapshot=PackageSnapshot::new(source);let mut limits=self.resources.clone();limits.work=maximum_work;limits.memory_bytes=available;
-        limits.output_bytes=limits.output_bytes.min(available/4);
-        let mut b=Budget::with_reads(limits,cancel,self.reads.clone());
-        b.charge(decoding_work,0)?;
+        let snapshot=PackageSnapshot::new(source);
         let mut result=match kind {
             0=>{
                 let lease=foreign.clone().unwrap_or_else(||operative::leases::Lease{id:"native-call".into(),namespace:namespace.clone(),revision:snapshot.revision().into(),

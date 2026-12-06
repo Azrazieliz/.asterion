@@ -7,6 +7,8 @@
 use crate::{derivatives::body, Result};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#[cfg(test)]
+#[path="native_graph_tests.rs"]mod graph_tests;
 
 const MAX_ITEMS: usize = 200_000;
 const MAX_WORK: usize = 2_000_000;
@@ -1187,12 +1189,14 @@ pub fn taxonomy_narrow(snapshot:&Value,q:&Value)->Result<Value>{
         "indexMode":"canonical-scan","missingKnowledgeDoesNotEliminate":true}))
 }
 
-fn role_distance(observed:&Value,canonical:&Value)->Result<Option<f64>>{
+fn role_distance(observed:&Value,canonical:&Value,budget:&mut crate::operative::Budget<'_>)->Result<Option<f64>>{
+    budget.charge(4,0)?;
     for key in ["role","type","side"]{
         if observed.get(key).is_some()&&canonical.get(key).is_some()&&observed[key]!=canonical[key]{return Ok(None);}
     }
     let mut distance=0.;
     if let Some(quantities)=observed["quantities"].as_object(){for(id,quantity)in quantities{
+        budget.charge(16,0)?;
         let expected=&canonical["quantities"][id];if expected.is_null(){continue;}
         if [quantity,expected].iter().any(|value|matches!(value["status"].as_str(),Some("unknown"|"conflicted"|"unavailable"|"missing-evidence"|"inapplicable"))){continue;}
         if quantity["units"]!=expected["units"]||quantity["frame"]!=expected["frame"]{return Ok(None);}
@@ -1202,143 +1206,188 @@ fn role_distance(observed:&Value,canonical:&Value)->Result<Option<f64>>{
         if !distance.is_finite(){return Err("E_NUMERIC: native correspondence cost exceeds its finite numeric domain".into());}
     }}Ok(Some(distance))
 }
-/// Minimum-cost role assignment with explicit unmatched observations. This is a
-/// unary bound; native relation checks below remain necessary for identity.
-fn assignment(cost:&[Vec<f64>])->Result<(Vec<usize>,f64)>{
-    let n=cost.len();if n==0{return Ok((vec![],0.));}let m=cost[0].len();
-    if n>m||n>512||cost.iter().any(|r|r.len()!=m){return Err("E_LIMIT: role assignment dimensions".into());}
-    let mut u=vec![0.;n+1];let mut v=vec![0.;m+1];let mut p=vec![0usize;m+1];let mut way=vec![0usize;m+1];
-    for i in 1..=n{p[0]=i;let mut j0=0;let mut minv=vec![f64::INFINITY;m+1];let mut used=vec![false;m+1];
-        loop{used[j0]=true;let i0=p[j0];let mut delta=f64::INFINITY;let mut j1=0;
-            for j in 1..=m{if !used[j]{let cur=cost[i0-1][j-1]-u[i0]-v[j];if cur<minv[j]{minv[j]=cur;way[j]=j0;}
-                if minv[j]<delta{delta=minv[j];j1=j;}}}
-            if !delta.is_finite(){return Err("E_INFEASIBLE: graph role assignment".into());}
-            for j in 0..=m{if used[j]{u[p[j]]+=delta;v[j]-=delta;}else{minv[j]-=delta;}}
-            j0=j1;if p[j0]==0{break;}
-        }
-        loop{let j1=way[j0];p[j0]=p[j1];j0=j1;if j0==0{break;}}
-    }
-    let mut map=vec![0;n];for j in 1..=m{if p[j]>0{map[p[j]-1]=j-1;}}
-    let sum=map.iter().enumerate().map(|(i,j)|cost[i][*j]).sum();Ok((map,sum))
+/// The same generic exact dyadic assignment/sum kernels used by owned
+/// Character programs also serve this compatibility query. Scalar quantities
+/// retain the declared binary64 cost policy; search comparisons never add a
+/// scale-dependent floating epsilon or round a partial lower bound upward.
+fn assignment(cost:&[Vec<f64>],budget:&mut crate::operative::Budget<'_>,available:u64)->Result<crate::native_program::assignment::Assignment>{
+    use crate::native_program::assignment;
+    let cells=cost.iter().try_fold(0u64,|sum,row|sum.checked_add(row.len()as u64).ok_or("E_LIMIT: graph assignment cells"))?;
+    let projection=cells.checked_mul(std::mem::size_of::<Value>()as u64).and_then(|bytes|bytes.checked_add((cost.len()as u64).checked_mul(128)?))
+        .and_then(|bytes|bytes.checked_add(8192)).ok_or("E_LIMIT: actual graph assignment projection")?;
+    if projection>available{return Err("E_RESOURCE_EXHAUSTED: exact graph assignment input projection".into());}
+    budget.charge(cells.checked_mul(4).and_then(|work|work.checked_add(1)).ok_or("E_LIMIT: graph assignment input work")?,0)?;
+    let values=Value::Array(cost.iter().map(|row|Value::Array(row.iter().map(|value|if value.is_finite(){json!(value)}else{Value::Null}).collect())).collect());
+    let requirements=assignment::requirements(&values,budget)?;
+    if projection.checked_add(requirements.memory).is_none_or(|bytes|bytes>available){return Err("E_RESOURCE_EXHAUSTED: exact graph assignment workspace".into());}
+    budget.charge(requirements.work,0)?;assignment::solve(&values,&requirements,budget)
+}
+fn graph_compare(left:&[f64],right:&[f64],budget:&mut crate::operative::Budget<'_>)->Result<i32>{
+    use crate::native_program::assignment;
+    let extent=(left.len()as u64).checked_add(right.len()as u64).and_then(|values|values.checked_mul(std::mem::size_of::<Value>()as u64)).and_then(|bytes|bytes.checked_add(32768))
+        .ok_or("E_LIMIT: exact graph sum comparison")?;
+    if extent>budget.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact graph sum comparison workspace".into());}
+    let left=json!(left);let right=json!(right);let requirements=assignment::sum_requirements(&left,Some(&right),budget)?;
+    if requirements.memory>32768{return Err("E_INVARIANT: exact sum workspace declaration changed".into());}
+    budget.charge(requirements.work,0)?;assignment::compare_sums(&left,&right,&requirements,budget)
+}
+fn graph_display(values:&[f64],budget:&mut crate::operative::Budget<'_>)->Result<crate::native_program::assignment::Sum>{
+    use crate::native_program::assignment;
+    let extent=(values.len()as u64).checked_mul(std::mem::size_of::<Value>()as u64).and_then(|bytes|bytes.checked_add(32768)).ok_or("E_LIMIT: exact graph sum display")?;
+    if extent>budget.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: exact graph sum display workspace".into());}
+    let values=json!(values);let requirements=assignment::sum_requirements(&values,None,budget)?;
+    if requirements.memory>32768{return Err("E_INVARIANT: exact sum workspace declaration changed".into());}
+    budget.charge(requirements.work,0)?;assignment::sum_display(&values,&requirements,budget)
 }
 pub fn character_graph_match(snapshot:&Value,q:&Value)->Result<Value>{
-    character_graph_match_internal(snapshot,q,false)
+    let cancel=std::sync::atomic::AtomicBool::new(false);let mut budget=crate::operative::Budget::new(crate::operative::Limits::default(),&cancel);
+    character_graph_match_bounded(snapshot,q,false,&mut budget)
 }
 /// Only a host-held continuation token verified against its exact source pin
 /// may enter this route. No caller-provided JSON flag confers this authority.
 pub(crate) fn character_graph_match_authenticated(snapshot:&Value,q:&Value)->Result<Value>{
-    character_graph_match_internal(snapshot,q,true)
+    let cancel=std::sync::atomic::AtomicBool::new(false);let mut budget=crate::operative::Budget::new(crate::operative::Limits::default(),&cancel);
+    character_graph_match_bounded(snapshot,q,true,&mut budget)
 }
-fn character_graph_match_internal(snapshot:&Value,q:&Value,authenticated_continuation:bool)->Result<Value>{
-    let observed=keyed(&q["observed"]["nodes"])?;
+pub(crate) fn character_graph_match_bounded(snapshot:&Value,q:&Value,authenticated_continuation:bool,budget:&mut crate::operative::Budget<'_>)->Result<Value>{
+    budget.check()?;
     let character=knowledge(snapshot,"character");let graph=q.get("canonical").unwrap_or(&character["graph"]);
+    let native=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(graph,budget.limits.memory_bytes,0)?).ok_or("E_LIMIT: actual graph input extent")?;
+    let count=|value:&Value|value.as_object().map_or_else(||value.as_array().map_or(0,Vec::len),Map::len)as u64;
+    let n=count(&q["observed"]["nodes"]);let m=count(&graph["nodes"]);let edges=count(&q["observed"]["relations"])+count(&graph["relations"]);
+    let matrix=n.checked_mul(m.checked_add(n).ok_or("E_LIMIT: actual graph columns")?).and_then(|v|v.checked_mul(16)).ok_or("E_LIMIT: actual graph cost matrix")?;
+    let fixed=native.checked_mul(6).and_then(|v|v.checked_add(matrix)).and_then(|v|v.checked_add(n.checked_add(m)?.checked_add(edges)?.checked_mul(2048)?)).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: actual graph working state")?;
+    let available=budget.limits.memory_bytes.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: actual graph input, tables, assignment and output memory")?;
+    let state_bytes=n.checked_add(1).and_then(|v|v.checked_mul(384)).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: actual graph frontier entry")?;
+    // Both the active native frontier and its complete JSON continuation can
+    // coexist at return. No serialized-byte estimate replaces live storage.
+    let maximum_frontier=usize::try_from(available/(state_bytes.checked_mul(2).ok_or("E_LIMIT: graph continuation projection")?))?;
+    if maximum_frontier==0{return Err("E_RESOURCE_EXHAUSTED: no complete graph frontier fits the actual caller grant".into());}
+    budget.charge(native.div_ceil(16)+1,0)?;
+    let observed=keyed(&q["observed"]["nodes"])?;
     let canonical=keyed(&graph["nodes"])?;
-    if observed.len()>256||canonical.len()>256{return Err("E_RESOURCE: partition Character roles before detailed matching".into());}
     let observations=observed.iter().collect::<Vec<_>>();let candidates=canonical.iter().collect::<Vec<_>>();
     let unmatched=number(&q["unmatchedCost"])?;if unmatched<0.{return Err("E_RANGE: unmatched cost".into());}
     let mut costs=Vec::new();for (_,o) in &observations{
-        let mut row=Vec::new();for(_,c)in &candidates{row.push(role_distance(o,c)?.unwrap_or(f64::INFINITY));}
+        let mut row=Vec::new();row.try_reserve_exact(candidates.len()+observations.len())?;for(_,c)in &candidates{row.push(role_distance(o,c,budget)?.unwrap_or(f64::INFINITY));}
         row.extend((0..observations.len()).map(|_|unmatched));costs.push(row);
     }
-    let (initial,lower_bound)=assignment(&costs)?;
+    let assigned=assignment(&costs,budget,available)?;let initial=assigned.columns;let lower_bound=assigned.lower;
+    let lower_factors=initial.iter().enumerate().map(|(i,j)|costs[i][*j]).collect::<Vec<_>>();
     let canonical_edges=keyed(&graph["relations"])?;let observed_edges=keyed(&q["observed"]["relations"])?;
     let relation_cost=q["relationMismatchCost"].as_f64().unwrap_or(1.);
     let unknown_cost=q["unmatchedRelationCost"].as_f64().unwrap_or(0.);
     if !relation_cost.is_finite()||!unknown_cost.is_finite()||relation_cost<0.||unknown_cost<0.{return Err("E_RANGE: graph relation costs".into());}
     let closed_types:BTreeSet<_>=strings(&graph["closedRelationTypes"])?.into_iter().collect();
-    let evaluate=|chosen:&Vec<Option<usize>>,settled:&BTreeSet<usize>|->Result<(f64,Vec<Value>)>{
+    let evaluate=|chosen:&Vec<Option<usize>>,settled:&BTreeSet<usize>,budget:&mut crate::operative::Budget<'_>|->Result<(Vec<f64>,Vec<Value>)>{
+        budget.charge(observations.len()as u64+1,0)?;
         let mapping=observations.iter().enumerate().map(|(i,(id,_))|((*id).clone(),i)).collect::<BTreeMap<_,_>>();
-        let mut penalty=0.;let mut details=Vec::new();
+        let mut factors=Vec::new();let mut details=Vec::new();
         for(id,edge)in &observed_edges{
+            budget.charge(1,0)?;
             let ports=edge["ports"].as_object().ok_or("E_TYPE: observed graph ports")?;let mut mapped=Map::new();let mut unknown=false;let mut pending=false;
             for(role,value)in ports{let source=value.as_str().ok_or("E_TYPE: graph port ID")?;
+                budget.charge(1,0)?;
                 let i=*mapping.get(source).ok_or("E_IDENTITY: observed relation references absent role")?;
                 if !settled.contains(&i){pending=true;break;}
                 if let Some(j)=chosen[i]{mapped.insert(role.clone(),json!(candidates[j].0));}else{unknown=true;}}
             if pending{continue;}
-            if unknown{penalty+=unknown_cost;details.push(json!({"observed":id,"state":"unmatched-role","cost":unknown_cost}));continue;}
-            let found=canonical_edges.iter().find(|(_,candidate)|candidate["type"]==edge["type"]&&candidate["ports"]==Value::Object(mapped.clone()));
-            if let Some((target,candidate))=found{
-                let distance=role_distance(edge,candidate)?.unwrap_or(relation_cost);penalty+=distance;
-                details.push(json!({"observed":id,"canonical":target,"state":"corresponds","cost":distance}));
+            if unknown{factors.push(unknown_cost);details.push(json!({"observed":id,"state":"unmatched-role","cost":unknown_cost}));continue;}
+            let mut found=None::<(&String,f64)>;
+            for(target,candidate)in &canonical_edges{budget.charge((ports.len()as u64).checked_mul(4).and_then(|v|v.checked_add(4)).ok_or("E_LIMIT: native graph relation comparison")?,0)?;
+                if candidate["type"]==edge["type"]&&candidate["ports"].as_object()==Some(&mapped){
+                    let distance=role_distance(edge,candidate,budget)?.unwrap_or(relation_cost);
+                    if found.is_none_or(|(_,cost)|distance<cost){found=Some((target,distance));}
+                }}
+            if let Some((target,distance))=found{
+                factors.push(distance);details.push(json!({"observed":id,"canonical":target,"state":"corresponds","cost":distance}));
             }else{
                 let closed=edge["type"].as_str().is_some_and(|kind|closed_types.contains(kind));
-                let cost=if closed{relation_cost}else{unknown_cost};penalty+=cost;
+                let cost=if closed{relation_cost}else{unknown_cost};factors.push(cost);
                 details.push(json!({"observed":id,"state":if closed{"closed-graph-disagreement"}else{"unresolved-relation"},"cost":cost}));
             }
-        }Ok((penalty,details))
+        }Ok((factors,details))
     };
     let all_settled=(0..observations.len()).collect::<BTreeSet<_>>();
     let mut best=initial.iter().map(|j|if *j<candidates.len(){Some(*j)}else{None}).collect::<Vec<_>>();
-    let mut best_cost=lower_bound+evaluate(&best,&all_settled)?.0;
+    let mut best_factors=lower_factors.clone();best_factors.extend(evaluate(&best,&all_settled,budget)?.0);
     let mut permutation=(0..observations.len()).collect::<Vec<_>>();
+    budget.charge((observations.len()as u64).checked_mul((observed_edges.len()as u64).checked_add(candidates.len()as u64).and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: graph branch ordering")?).and_then(|v|v.checked_mul((usize::BITS-observations.len().max(1).leading_zeros())as u64+1)).ok_or("E_LIMIT: graph branch ordering work")?,0)?;
     permutation.sort_by_key(|i|{
         let degree=observed_edges.values().filter(|edge|graph_incident(edge,observations[*i].0)).count();
-        (costs[*i][..candidates.len()].iter().filter(|v|**v<1e14).count(),usize::MAX-degree,*i)
+        (costs[*i][..candidates.len()].iter().filter(|v|v.is_finite()).count(),usize::MAX-degree,*i)
     });
-    let maximum=q["maximumSearchWork"].as_u64().unwrap_or(MAX_WORK as u64).min(MAX_WORK as u64) as usize;
-    let mut frontier=vec![(0usize,vec![None;observations.len()],BTreeSet::<usize>::new(),0f64)];
+    let maximum=usize::try_from(q["maximumSearchWork"].as_u64().unwrap_or(budget.limits.work.saturating_sub(budget.work)).min(budget.limits.work.saturating_sub(budget.work)))?;
+    let mut frontier=vec![(0usize,vec![None;observations.len()],BTreeSet::<usize>::new(),Vec::<f64>::new())];
     let context=crate::operative::digest("character-graph-search",&json!({"pin":pin(snapshot),"observed":q["observed"],
-        "canonical":graph,"unmatched":unmatched,"relationCost":relation_cost,"unknownCost":unknown_cost}))?;
+        "canonical":graph,"unmatched":unmatched,"relationCost":relation_cost,"unknownCost":unknown_cost,"costArithmetic":"binary64-components-exact-dyadic-sums/v1"}))?;
     let has_continuation=q.get("resume").is_some_and(|value|!value.is_null());
     if let Some(resume)=q.get("resume").filter(|value|!value.is_null()){
         if resume["context"]!=context{return Err("E_STALE: Character graph search context changed".into());}
-        let decode=|value:&Value,position:usize|->Result<(Vec<Option<usize>>,BTreeSet<usize>,f64)>{
+        let decode=|value:&Value,position:usize|->Result<(Vec<Option<usize>>,BTreeSet<usize>,Vec<f64>)>{
             let rows=array(value)?;if rows.len()!=observations.len()||position>rows.len(){return Err("E_SHAPE: graph search continuation".into());}
             let assigned=permutation[..position].iter().copied().collect::<BTreeSet<_>>();
-            let mut selected=vec![None;rows.len()];let mut used=BTreeSet::new();let mut cost=0.;
+            let mut selected=vec![None;rows.len()];let mut used=BTreeSet::new();let mut factors=Vec::new();
             for(i,value)in rows.iter().enumerate(){
                 if !value.is_null(){let j=value.as_u64().filter(|j|*j<candidates.len() as u64).ok_or("E_RANGE: graph continuation role")? as usize;
                     if !assigned.contains(&i)||!used.insert(j)||!costs[i][j].is_finite(){return Err("E_MATCH: invalid continuation assignment".into());}
                     selected[i]=Some(j);}
-                if assigned.contains(&i){cost+=selected[i].map(|j|costs[i][j]).unwrap_or(unmatched);}
-            }Ok((selected,used,cost))
+                if assigned.contains(&i){factors.push(selected[i].map(|j|costs[i][j]).unwrap_or(unmatched));}
+            }Ok((selected,used,factors))
         };
         let(candidate,_,unary)=decode(&resume["best"],observations.len())?;
-        let total=unary+evaluate(&candidate,&all_settled)?.0;
-        if total<best_cost{best=candidate;best_cost=total;}
-        frontier.clear();
+        let mut total=unary;total.extend(evaluate(&candidate,&all_settled,budget)?.0);
+        if graph_compare(&total,&best_factors,budget)?<0{best=candidate;best_factors=total;}
+        if array(&resume["frontier"])?.len()>maximum_frontier{return Err("E_RESOURCE_EXHAUSTED: retained graph continuation exceeds the actual caller memory grant".into());}
+        frontier.clear();frontier.try_reserve_exact(array(&resume["frontier"])?.len())?;
         for state in array(&resume["frontier"])?{
+            budget.charge(observations.len()as u64+1,0)?;
             let position=state["position"].as_u64().filter(|p|*p<=observations.len() as u64).ok_or("E_RANGE: graph continuation position")? as usize;
             let(chosen,used,unary)=decode(&state["chosen"],position)?;frontier.push((position,chosen,used,unary));
         }
     }
     let mut explored=0usize;let mut bounded=false;
-    let independent_lower_bound_reached=(best_cost-lower_bound).abs()<=1e-12;
+    let independent_lower_bound_reached=graph_compare(&best_factors,&lower_factors,budget)?==0;
     if independent_lower_bound_reached{frontier.clear();}
-    while let Some((position,chosen,used,unary))=frontier.pop(){
-        explored+=1;if explored>maximum{frontier.push((position,chosen,used,unary));bounded=true;break;}
+    while !frontier.is_empty(){
+        if explored>=maximum{bounded=true;break;}
+        budget.branch()?;let(position,chosen,used,unary)=frontier.pop().ok_or("E_INVARIANT: actual graph frontier")?;explored+=1;
         let settled=permutation[..position].iter().copied().collect::<BTreeSet<_>>();
-        let relation=evaluate(&chosen,&settled)?.0;
-        let mut bound=unary+relation;
-        for i in &permutation[position..]{bound+=costs[*i][..candidates.len()].iter().enumerate().filter(|(j,_)|!used.contains(j))
-            .map(|(_,value)|*value).fold(unmatched,f64::min);}
-        if bound>=best_cost-1e-12{continue;}
-        if position==permutation.len(){best=chosen;best_cost=unary+relation;continue;}
-        let i=permutation[position];let mut choices=(0..candidates.len()).filter(|j|!used.contains(j)&&costs[i][*j]<1e14)
+        let relation=evaluate(&chosen,&settled,budget)?.0;
+        let mut bound=unary.clone();bound.extend(relation);
+        for i in &permutation[position..]{budget.charge(candidates.len()as u64+1,0)?;bound.push(costs[*i][..candidates.len()].iter().enumerate().filter(|(j,_)|!used.contains(j))
+            .map(|(_,value)|*value).fold(unmatched,f64::min));}
+        if graph_compare(&bound,&best_factors,budget)?>=0{continue;}
+        if position==permutation.len(){best=chosen;best_factors=bound;continue;}
+        let i=permutation[position];budget.charge(candidates.len()as u64+1,0)?;let mut choices=(0..candidates.len()).filter(|j|!used.contains(j)&&costs[i][*j].is_finite())
             .map(|j|(Some(j),costs[i][j])).collect::<Vec<_>>();choices.push((None,unmatched));
         choices.sort_by(|a,b|b.1.total_cmp(&a.1).then_with(||b.0.cmp(&a.0)));
-        if frontier.len().checked_add(choices.len()).and_then(|n|n.checked_mul(observations.len().max(1))).is_none_or(|n|n>MAX_WORK){
+        budget.charge((choices.len()as u64).checked_mul((usize::BITS-choices.len().max(1).leading_zeros())as u64+1).ok_or("E_LIMIT: graph branch choices work")?,0)?;
+        if frontier.len().checked_add(choices.len()).is_none_or(|n|n>maximum_frontier){
             frontier.push((position,chosen,used,unary));bounded=true;break;
         }
-        for(choice,cost)in choices{let mut next=chosen.clone();next[i]=choice;let mut reserved=used.clone();if let Some(j)=choice{reserved.insert(j);}
-            frontier.push((position+1,next,reserved,unary+cost));}
+        frontier.try_reserve_exact(choices.len())?;
+        for(choice,cost)in choices{budget.charge(observations.len()as u64+used.len()as u64+1,0)?;let mut next=chosen.clone();next[i]=choice;let mut reserved=used.clone();if let Some(j)=choice{reserved.insert(j);}
+            let mut factors=unary.clone();factors.push(cost);frontier.push((position+1,next,reserved,factors));}
     }
     let mut pairs=Vec::new();
     for(i,j)in best.iter().enumerate(){let observed_id=observations[i].0;
+        budget.charge(1,0)?;
         if let Some(j)=j{let canonical_id=candidates[*j].0;
             pairs.push(json!({"observed":observed_id,"canonical":canonical_id,"cost":costs[i][*j],"state":"assigned"}));}
         else{pairs.push(json!({"observed":observed_id,"canonical":Value::Null,"cost":unmatched,"state":"unmatched-observation"}));}
     }
-    let relations=evaluate(&best,&all_settled)?.1;
+    let relations=evaluate(&best,&all_settled,budget)?.1;
     let covered=!has_continuation||authenticated_continuation||independent_lower_bound_reached;
+    let total=graph_display(&best_factors,budget)?;
     Ok(json!({"pin":pin(snapshot),"assignments":pairs,"relations":relations,"unaryLowerBound":lower_bound,
-        "bestCost":best_cost,"searchWork":explored,"unexpandedStates":frontier.len(),
+        "bestCost":total.value,"costBounds":{"lower":total.lower,"upper":total.upper},
+        "exactCost":{"negative":total.negative,"mantissaHex":total.mantissa,"binaryExponent":total.exponent},"searchWork":explored,"unexpandedStates":frontier.len(),
         "state":if bounded{"bounded-partial-correspondence"}else if !covered{"continuation-frontier-exhausted"}else{"minimum-cost-native-graph-correspondence"},
         "identityEstablished":false,"equivalentMappingsEnumerated":false,
-        "globalOptimumWithinTolerance":!bounded&&covered,"numericTolerance":1e-12,
+        "globalOptimumWithinTolerance":!bounded&&covered,"numericTolerance":0.0,"costArithmetic":"binary64-components-exact-dyadic-sums/v1",
         "continuationCoverageAuthenticated":!has_continuation||authenticated_continuation,
-        "completeness":if bounded{"resource-bound-frontier-retained"}else if !covered{"caller-frontier-coverage-unverified"}else{"complete-under-declared-cost-unknown-policy-and-numeric-tolerance"},
+        "completeness":if bounded{"resource-bound-frontier-retained"}else if !covered{"caller-frontier-coverage-unverified"}else{"complete-under-owned-scalar-cost-and-exact-dyadic-sum-policy"},
         "resume":if bounded{json!({"context":context,"best":best,"frontier":frontier.into_iter().map(|(position,chosen,_,_)|
             json!({"position":position,"chosen":chosen})).collect::<Vec<_>>()})}else{Value::Null}}))
 }

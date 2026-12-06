@@ -6,6 +6,7 @@ use super::{bytes,continuous::Path,copy,interval,real,size,Budget,Result};
 use interval::Range;
 use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
+#[path="owned_mechanics_solid.rs"]mod solid;
 
 type Point=[Range;3];
 #[derive(Clone,Copy)]struct Bounds{lower:[f64;3],upper:[f64;3],valid:bool}
@@ -165,12 +166,15 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     b.reserve(bytes(triangles.len(),std::mem::size_of::<Value>())?)?;let mut primitive_validity=Vec::new();primitive_validity.try_reserve_exact(triangles.len())?;let mut primitives_complete=true;
     for(index,triangle)in triangles.iter().enumerate(){let baseline=b.live_bytes;let result=primitive(index,triangle,vertices_source,path,time,program,policy,b,c)?;primitives_complete&=result["state"]=="proved";
         b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;primitive_validity.push(result);}
-    let hierarchy=Hierarchy::build(&triangles,leaf,b,c)?;let maximum_cells=triangles.len().checked_mul(triangles.len()).ok_or("E_LIMIT: collision pair cell bound")?.min(pairs.checked_mul(4).ok_or("E_LIMIT: swept collision pair policy")?);
+    let hierarchy=Hierarchy::build(&triangles,leaf,b,c)?;
+    let solid=solid::verify(source,&triangles,&hierarchy,vertices_source,path,time,program,policy,b,c)?;
+    let maximum_cells=triangles.len().checked_mul(triangles.len()).ok_or("E_LIMIT: collision pair cell bound")?.min(size(&policy["maximumCoverageCells"])?);
+    if maximum_cells==0&&!triangles.is_empty(){return Err("E_TYPE: positive actual collision coverage-cell admission".into());}
     b.reserve(bytes(maximum_cells,2048)?.checked_add(bytes(hierarchy.nodes.len().checked_mul(4).ok_or("E_LIMIT: collision traversal depth")?,std::mem::size_of::<(usize,usize)>())?).ok_or("E_LIMIT: actual pair coverage admission")?)?;
     let mut pending=Vec::new();pending.try_reserve_exact(hierarchy.nodes.len().checked_mul(4).ok_or("E_LIMIT: actual pair traversal capacity")?)?;if !hierarchy.nodes.is_empty(){pending.push((0usize,0usize));}
     let possible_pairs=triangles.len().checked_mul(triangles.len().saturating_sub(1)).ok_or("E_LIMIT: actual unordered primitive pair extent")?/2;
     let admitted_pairs=pairs.min(possible_pairs);b.reserve(bytes(admitted_pairs,std::mem::size_of::<Value>())?)?;
-    let mut cells=Vec::new();cells.try_reserve_exact(maximum_cells)?;let mut pair_results=Vec::new();pair_results.try_reserve_exact(admitted_pairs)?;let mut tested=0usize;let mut complete=primitives_complete;
+    let mut cells=Vec::new();cells.try_reserve_exact(maximum_cells)?;let mut pair_results=Vec::new();pair_results.try_reserve_exact(admitted_pairs)?;let mut tested=0usize;let mut complete=primitives_complete&&solid["state"]=="proved-initially-outside";
     while let Some((first,second))=pending.pop(){b.charge(1,c)?;let a=&hierarchy.nodes[first];let z=&hierarchy.nodes[second];
         if first!=second{if let Some(axis)=a.bounds.separated(z.bounds){if cells.len()>=maximum_cells{return Err("E_BUDGET: complete swept collision coverage record extent".into());}cells.push(json!({"nodes":[first,second],"classification":"proved-separated-swept-box","axis":axis}));continue;}}
         match(a.children,z.children){
@@ -186,9 +190,11 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     }
     b.reserve(bytes(hierarchy.nodes.len(),2048)?.checked_add(bytes(hierarchy.order.len(),128)?).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: actual swept hierarchy certificate")?)?;
     let original=copy(source,b,c)?;
-    Ok(Some(json!({"schema":"asterion.mechanical-collision-verification/1","state":if complete{"proved"}else{"unresolved"},"coverageComplete":true,
-        "scope":"every-unordered-pair-of-the-bound-native-triangle-set","geometry":original,"sourceBinding":"requires-independent-complete-native-surface-enumeration-check",
+    let mut result=json!({"schema":"asterion.mechanical-collision-verification/1","state":if complete{"proved"}else{"unresolved"},"coverageComplete":true,
+        "scope":"every-unordered-pair-of-the-bound-native-triangle-set-and-declared-solid-domains","sourceBinding":"requires-independent-complete-native-surface-enumeration-check",
         "hierarchy":{"order":hierarchy.order,"nodes":hierarchy.nodes.iter().map(|node|json!({"bounds":node.bounds.value(),"range":[node.start,node.end],"children":node.children})).collect::<Vec<_>>()},
-        "coverage":cells,"pairs":pair_results,"primitiveValidity":primitive_validity,"testedPrimitivePairs":tested,"excludedPairs":[],
-        "sharedTopology":"proved-shared-edge-distinct-planes-or-opposite-halfplanes; proved-shared-vertex-separating-halfspaces","empiricalAcceptance":"pending"})))
+        "testedPrimitivePairs":tested,"excludedPairs":[],
+        "sharedTopology":"proved-shared-edge-distinct-planes-or-opposite-halfplanes; proved-shared-vertex-separating-halfspaces","empiricalAcceptance":"pending"});
+    let output=result.as_object_mut().ok_or("E_INVARIANT: actual collision certificate")?;output.insert("geometry".into(),original);output.insert("solids".into(),solid);
+    output.insert("coverage".into(),Value::Array(cells));output.insert("pairs".into(),Value::Array(pair_results));output.insert("primitiveValidity".into(),Value::Array(primitive_validity));Ok(Some(result))
 }

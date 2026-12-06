@@ -34,25 +34,39 @@ def surface_functions():
     normalized=branch(compare("eq",get(binding,"/kind"),const("component")),
         record(kind=get(binding,"/kind"),id=get(binding,"/id"),vertex=get(binding,"/vertex"),axis=get(binding,"/axis"),frame=get(binding,"/frame"),unit=get(binding,"/unit")),
         record(kind=get(binding,"/kind"),id=get(binding,"/id"),path=get(binding,"/path"),axis=get(binding,"/axis"),frame=get(binding,"/frame"),unit=get(binding,"/unit")))
+    functions["surface.binding-normalized"] = function(["binding"],normalized)
     functions["surface.binding-key"] = function(["binding"],keyed(normalized))
     functions["surface.binding-index"] = function(["bindings"],{"op":"object","entries":map_(range_(length(var("bindings"))),"index",
-        array(call("surface.binding-key",at(var("bindings"),var("index"))),record(binding=at(var("bindings"),var("index")),index=var("index"))))})
+        array(call("surface.binding-key",at(var("bindings"),var("index"))),record(binding=call("surface.binding-normalized",at(var("bindings"),var("index"))),sourceBinding=at(var("bindings"),var("index")),index=var("index"))))})
     functions["surface.coordinate"] = function(["index","requested","original"],bind([
         ("found",optional(var("index"),call("surface.binding-key",var("requested")))),
     ],branch(compare("eq",var("found"),const(None)),scalar(var("original")),
-        record(op=const("coordinate"),index=get(var("found"),"/index")))))
-    functions["surface.matrix"] = function(["actual","column_major"],map_(range_(const(4)),"row",map_(range_(const(4)),"column",
-        scalar(branch(var("column_major"),at(at(var("actual"),var("column")),var("row")),at(at(var("actual"),var("row")),var("column"))))))
+        require(compare("eq",get(var("found"),"/binding"),var("requested")),record(op=const("coordinate"),index=get(var("found"),"/index")),"exact-native-coordinate-identity-after-key-lookup"))))
+    matrix_value=branch(var("column_major"),at(at(var("actual"),var("column")),var("row")),at(at(var("actual"),var("row")),var("column")))
+    matrix_rows=map_(range_(const(4)),"row",map_(range_(const(4)),"column",scalar(matrix_value)))
+    functions["surface.matrix"] = function(["actual","column_major"],matrix_rows)
     functions["surface.identity"] = function([],const([[{"op":"constant","value":float(row==column)} for column in range(4)] for row in range(4)]))
     functions["surface.multiply"] = function(["left","right"],map_(range_(const(4)),"row",map_(range_(const(4)),"column",
         record(op=const("add"),args=map_(range_(const(4)),"k",term("mul",at(at(var("left"),var("row")),var("k")),at(at(var("right"),var("k")),var("column"))))))))
-    functions["surface.transform"] = function(["matrix","point"],map_(range_(const(3)),"row",
-        record(op=const("add"),args=concat(map_(range_(const(3)),"axis",term("mul",at(at(var("matrix"),var("row")),var("axis")),at(var("point"),var("axis")))),
-            array(at(at(var("matrix"),var("row")),const(3)))))))
+    linear=map_(range_(const(3)),"axis",term("mul",at(at(var("matrix"),var("row")),var("axis")),at(var("point"),var("axis"))))
+    homogeneous=at(at(var("matrix"),var("row")),const(3))
+    transformed=record(op=const("add"),args=concat(linear,array(homogeneous)))
+    functions["surface.transform"] = function(["matrix","point"],map_(range_(const(3)),"row",transformed))
     joint=var("joint")
+    angle_rotation=bind([("axis",get(joint,"/axis")),("angle",get(joint,"/angle")),
+        ("norm",arithmetic("sqrt",fold(var("axis"),"value",const(0.),arithmetic("add",var("acc"),arithmetic("mul",var("value"),var("value")))))),
+        ("axis_valid",require(and_(compare("eq",length(var("axis")),const(3)),compare("gt",var("norm"),const(0.))),const(True),"actual-native-angle-axis")),
+        ("limits",get(joint,"/limits",None)),
+        ("limits_valid",require(branch(compare("eq",var("limits"),const(None)),const(True),and_(compare("eq",length(var("limits")),const(2)),
+            compare("ge",var("angle"),at(var("limits"),const(0))),compare("le",var("angle"),at(var("limits"),const(1))))),const(True),"actual-original-joint-limit")),
+        ("half",arithmetic("mul",var("angle"),const(0.5)))],
+        concat(map_(var("axis"),"value",arithmetic("mul",arithmetic("div",var("value"),var("norm")),arithmetic("sin",var("half")))),array(arithmetic("cos",var("half")))))
+    functions["surface.rotation"] = function(["joint"],branch(compare("ne",get(joint,"/rotation",None),const(None)),get(joint,"/rotation"),
+        branch(compare("ne",get(joint,"/angle",None),const(None)),angle_rotation,const([0.,0.,0.,1.]))))
     def joint_value(path,axis,unit):
+        original=call("surface.rotation",joint) if path=="rotation" else get(joint,"/"+path,[0.,0.,0.] if path=="translation" else [1.,1.,1.])
         return call("surface.coordinate",var("index"),record(kind=const("joint"),id=get(joint,"/id"),path=const(path),axis=const(axis),frame=const("local"),unit=const(unit)),
-            at(get(joint,"/"+path),const(axis)))
+            at(original,const(axis)))
     q=var("q")
     x,y,z,w=(at(q,const(axis)) for axis in range(4))
     two,one,zero=scalar(const(2.)),scalar(const(1.)),scalar(const(0.))
@@ -86,8 +100,9 @@ def surface_functions():
         require(get(var("resolved"),"/complete"),get(var("resolved"),"/state/world"),"actual-native-rig-is-acyclic-and-complete")))
     component=var("component")
     # `get` defaults below are actual expressions, not literal schema objects.
-    targets={"op":"get","value":component,"path":"/morphTargets","default":get(component,"/morph_targets",[])}
-    weights={"op":"get","value":component,"path":"/morphWeights","default":{"op":"get","value":component,"path":"/morph_weights","default":map_(var("targets"),"target",const(0.))}}
+    final_world=and_(compare("eq",get(component,"/space",None),const("world")),compare("eq",get(component,"/deformation",None),const("final")))
+    targets=branch(final_world,const([]),{"op":"get","value":component,"path":"/morphTargets","default":get(component,"/morph_targets",[])})
+    weights=branch(final_world,const([]),{"op":"get","value":component,"path":"/morphWeights","default":{"op":"get","value":component,"path":"/morph_weights","default":map_(var("targets"),"target",const(0.))}})
     morphed=map_(range_(const(3)),"axis",record(op=const("add"),args=concat(array(scalar(at(at(get(component,"/vertices"),var("vertex")),var("axis")))),
         map_(range_(length(var("targets"))),"morph",branch(compare("eq",get(at(var("targets"),var("morph")),"/positions",None),const(None)),zero,
             term("mul",scalar(at(var("morph_weights"),var("morph"))),scalar(at(at(get(at(var("targets"),var("morph")),"/positions"),var("vertex")),var("axis")))))))))
@@ -100,17 +115,26 @@ def surface_functions():
         ("morph_extent",require(compare("eq",length(var("targets")),length(var("morph_weights"))),const(True),"complete-original-morph-weights")),
         ("point",morphed),
         ("skin",get(component,"/weights",[])),
+        ("skin_extent",require(and_(compare("eq",length(get(component,"/joint_indices",[])),length(var("skin"))),
+            {"op":"or","items":[compare("eq",length(var("skin")),const(0)),compare("eq",length(var("skin")),length(get(component,"/vertices")))]}),const(True),"complete-original-skin-attribute-rows")),
         ("matrix",branch(compare("eq",length(var("skin")),const(0)),
             branch(compare("eq",get(component,"/transform",None),const(None)),call("surface.identity"),call("surface.matrix",get(component,"/transform"),compare("eq",get(component,"/matrixConvention",None),const("column-major")))),
             bind([("weights",at(var("skin"),var("vertex"))),("palette",at(get(component,"/joint_indices"),var("vertex"))),
                 ("paired",require(compare("eq",length(var("weights")),length(var("palette"))),const(True),"complete-actual-skin-influences")),
+                ("nonnegative",require(compare("eq",length({"op":"filter","value":var("weights"),"itemName":"weight","body":
+                    {"op":"not","value":and_(compare("ge",var("weight"),const(0.)),compare("le",var("weight"),const(1.)))}}),const(0)),const(True),"actual-skin-influences-are-nonnegative")),
                 ("weight_total",fold(var("weights"),"weight",const(0.),arithmetic("add",var("acc"),var("weight")))),
-                ("positive",require(compare("gt",var("weight_total"),const(0.)),const(True),"positive-complete-skin-weight")),
+                ("positive",require(and_(compare("gt",var("weight_total"),const(0.)),compare("le",arithmetic("abs",arithmetic("sub",var("weight_total"),const(1.))),const(1e-5))),const(True),"complete-skin-weight-normalization-with-native-display-admission")),
             ],weighted_matrix))),
         ("world",call("surface.transform",var("matrix"),var("point"))),
     ],map_(range_(const(3)),"axis",bind([("found",optional(var("index"),call("surface.binding-key",requested)))],
-        branch(compare("eq",var("found"),const(None)),at(var("world"),var("axis")),record(op=const("coordinate"),index=get(var("found"),"/index")))))))
+        branch(compare("eq",var("found"),const(None)),at(var("world"),var("axis")),
+            require(compare("eq",get(var("found"),"/binding"),requested),record(op=const("coordinate"),index=get(var("found"),"/index")),"exact-final-surface-coordinate-after-key-lookup"))))))
     functions["surface.geometry"] = function(["scene","motion"],bind([
+        ("units",require(and_(compare("eq",get(var("scene"),"/lengthUnit"),const("m")),
+            compare("in",get(var("scene"),"/matrixConvention"),const(["row-major","column-major"])),
+            compare("in",get(var("scene"),"/componentCoordinates"),const(["bind-world","final-world"])),
+            compare("in",get(var("scene"),"/skinConvention"),const(["world-joint-times-inverse-bind","already-posed-source-retained"]))),const(True),"actual-source-coordinate-and-skin-convention")),
         ("index",call("surface.binding-index",get(var("motion"),"/bindings"))),
         ("joints",get(var("scene"),"/joints",[])),("world",call("surface.world-joints",var("joints"),var("index"))),
         ("inverse",get(var("scene"),"/inverse_bind_matrices",[])),
@@ -129,5 +153,7 @@ def surface_functions():
                     integer("add",var("offset"),var("vertex")),"actual-native-face-vertex-index"))))),
         ],record(vertices=concat(get(var("acc"),"/vertices"),var("vertices")),triangles=concat(get(var("acc"),"/triangles"),var("triangles")))))),
     ],merge(record(schema=const("asterion.mechanical-collision-geometry/1"),positionUnit=const("m"),frame=const("world"),
-        sourceBindings=get(var("motion"),"/bindings"),surfacePhysics=get(var("motion"),"/surfacePhysics")),var("assembled"))))
+        sourceBindings=get(var("motion"),"/bindings"),surfacePhysics=get(var("motion"),"/surfacePhysics"),
+        sourceFrame=get(var("scene"),"/frame"),sourceLengthUnit=get(var("scene"),"/lengthUnit"),
+        sourceSkinConvention=get(var("scene"),"/skinConvention"),worldMapping=const("identity-on-the-declared-native-scene-world-coordinates")),var("assembled"))))
     return functions

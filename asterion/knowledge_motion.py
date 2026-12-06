@@ -182,18 +182,9 @@ def continuous_driver_functions(functions):
                 continuous=C(True), numericPolicy=C("strict-reference-v1"))), "positive-native-driver-substep-domain"))}
 
 
-def nonlinear_functions(functions, mechanism):
-    """Compile actual same-state force and nonlinear contact composition.
-
-    The receiving native system supplies its independently owned physical
-    model. Every source Motion contributes its own local law and sampled phase
-    field. The mathematical kernel evaluates their sum at the same q/v state.
-    A failed shooting or force/contact residual remains an unclosed candidate.
-    """
+def native_law_functions(functions):
+    """Bind owned local state/field equations to explicit native channels."""
     define = lambda name, parameters, body: functions.update({"motion." + name: {"parameters": parameters, "body": body}})
-    continuous_driver_functions(functions)
-    number = lambda value: R(op=C("constant"), value=value)
-    operation = lambda name, *values: R(op=C(name), args=List(*values))
     is_array = lambda value: G({"op": "match", "value": value, "pattern": {"$var": "array", "$type": "array"}}, "/matched")
     is_text = lambda value: G({"op": "match", "value": value, "pattern": {"$var": "text", "$type": "string"}}, "/matched")
     define("units", ["units", "count"], T(is_array(V("units")),
@@ -216,6 +207,21 @@ def nonlinear_functions(functions, mechanism):
                 R(args=Map(G(V("expression"), "/args"), Call("motion.rebind-law", V("item"), V("driver"), V("field"))))),
                 "actual-owned-native-force-expression")))))
     define("rebind-law", ["expression", "driver", "field"], lowered)
+
+
+def nonlinear_functions(functions, mechanism):
+    """Compile actual same-state force and nonlinear contact composition.
+
+    The receiving native system supplies its independently owned physical
+    model. Every source Motion contributes its own local law and continuous
+    phase field. The mathematical kernel evaluates their sum at the same q/v
+    state. A failed shooting or residual remains an unclosed candidate.
+    """
+    define = lambda name, parameters, body: functions.update({"motion." + name: {"parameters": parameters, "body": body}})
+    continuous_driver_functions(functions)
+    native_law_functions(functions)
+    number = lambda value: R(op=C("constant"), value=value)
+    operation = lambda name, *values: R(op=C(name), args=List(*values))
     channel_units = G(V("dynamics"), "/forceUnits")
     driver_units = Call("motion.units", G(V("driver"), "/units"), Len(G(V("driver"), "/channels")))
     compatible_units = Q("eq", driver_units, Map(G(V("driver"), "/channels"), At(T(Q("eq", G(V("driver"), "/effect"), C("force")),
@@ -303,7 +309,7 @@ def nonlinear_functions(functions, mechanism):
         T(Q("eq", native_constant, C(None)), C(True), Q("eq", Len(native_constant), V("extent"))),
         Q("ge", G(V("dynamics"), "/stepDamping"), C(0.0)), Q("ne", G(V("system"), "/authority", C(None)), C(None)),
         Q("eq", Len(G(V("dynamics"), "/unresolved")), C(0)))
-    continuous_required = Q("gt", Len(Filter(G(At(V("definitions"), C(0)), "/constraints"), Q("eq", G(V("item"), "/compliance"), C(0.0)))), C(0))
+    continuous_required = Q("gt", Len(Filter(G(At(V("definitions"), C(0)), "/constraints"), Q("le", G(V("item"), "/compliance"), C(0.0)))), C(0))
     continuous_ready = Either({"op": "not", "value": continuous_required}, Q("eq", G(V("response"), "/continuousVerification/state"), C("proved")))
     result = R(trajectory=trajectory, initial=G(V("response"), "/initial"), final=G(V("response"), "/final"),
         basis=C("native-nonlinear-constrained-periodic-state"), samples=V("frames"), period=V("period"),
@@ -319,4 +325,109 @@ def nonlinear_functions(functions, mechanism):
         Require(shape, L([("bound", bound), ("definitions", Map(Range(C(0), V("frames")), definition, "sample")),
             ("invoked", invoked), ("response", G(V("invoked"), "/result"))], result),
             "actual-native-nonlinear-state-model-and-physical-scope")))
+
+
+def compile_motion_mechanical_fields(motion, profile_id, retarget_operation):
+    """Export continuous owned laws for one actual coupled receiving solve.
+
+    No force, contact or phase law becomes a held sample. The consumer receives
+    native scalar ASTs with actual coordinate bindings and complete source
+    clocks. Source-local bindings must be mapped by the receiving native scene;
+    receiver-native bindings retain the exact queried correspondence authority.
+    """
+    from .knowledge_providers import motion_program_functions
+    functions = motion_program_functions()
+    continuous_driver_functions(functions)
+    native_law_functions(functions)
+    period_functions(functions)
+    request = lambda name: G(I(), "/" + name, C(None))
+    number = lambda value: R(op=C("constant"), value=value)
+    operation = lambda name, *values: R(op=C(name), args=List(*values))
+    profile_query = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}
+    pin = R(namespace=G(V("page"), "/namespace"), revision=G(V("page"), "/revision"), object=C(profile_id))
+    selected = T(Q("eq", I("/drivers"), C(None)), {"op": "keys", "value": G(V("own"), "/drivers")}, I("/drivers"))
+    original = Map(V("selected"), Merge(At(G(V("own"), "/drivers"), V("identity")), R(id=V("identity"), source=V("pin"), receiver=C(None))), "identity")
+    dependency_conflicts = Fold(V("selected"), C([]), Concat(V("acc"), Map(Filter(G(At(G(V("own"), "/drivers"), V("identity")), "/dependencies", C([])),
+        {"op": "not", "value": Q("in", V("item"), V("selected"))}), R(driver=V("identity"), requiredDriver=V("item")))), "identity")
+    retarget = G({"op": "native.invoke", "request": R(operation=C(retarget_operation), revision=C("self"), inputs=R(
+        receiver=request("receiver"), correspondence=request("correspondence"), receiverState=request("receiverState"),
+        correspondenceState=request("correspondenceState"), drivers=V("selected")))}, "/result")
+    mapped_drivers = Map(Filter(G(V("retargeting"), "/mapped"), Q("eq", G(V("item"), "/state"), C("native-correspondence-transferred"))), G(V("item"), "/driver"))
+    # Driver IDs may contain JSON-pointer punctuation; keyed access preserves
+    # them exactly rather than interpreting an ID as a path.
+    requested_period = T(Q("eq", request("periods"), C(None)), G(V("driver"), "/period"),
+        T(Q("in", G(V("driver"), "/id"), {"op": "keys", "value": request("periods")}), At(request("periods"), G(V("driver"), "/id")), G(V("driver"), "/period")))
+    retimed = L([("originalPeriod", Call("motion.period", G(V("driver"), "/period"))),
+        ("selectedPeriod", Call("motion.period", requested_period)), ("interval", G(V("driver"), "/periodInterval", C(None)))],
+        Require(T(Q("eq", V("interval"), C(None)), Q("eq", V("originalPeriod"), V("selectedPeriod")), Both(
+            Q("eq", Len(V("interval")), C(2)),
+            Q("ge", Call("motion.rational-period", V("selectedPeriod")), Call("motion.rational-period", At(V("interval"), C(0)))),
+            Q("le", Call("motion.rational-period", V("selectedPeriod")), Call("motion.rational-period", At(V("interval"), C(1)))))),
+            Merge(V("driver"), R(period=V("selectedPeriod"), periodRetiming=R(originalPeriod=V("originalPeriod"), selectedPeriod=V("selectedPeriod"),
+                admittedInterval=V("interval"), scope=C("derived-native-task-clock"), sourceAuthorityUnchanged=C(True)))), "actual-owned-Motion-period-variation-envelope"))
+    extent = Len(T(Q("eq", G(V("driver"), "/basis"), C("harmonic")), G(V("driver"), "/offset"), At(G(V("driver"), "/controls"), C(0))))
+    expressions = Map(Range(C(0), V("extent")), Call("motion.continuous-driver", V("driver"), V("dimension"), V("startTime"), V("endTime")), "dimension")
+    value = G(At(G(V("driver"), "/phaseExpressions"), V("dimension")), "/value")
+    derivative = G(At(G(V("driver"), "/phaseExpressions"), V("dimension")), "/derivative")
+    coordinate = R(op=C("coordinate"), index=At(V("channels"), V("dimension")))
+    velocity = R(op=C("velocity"), index=At(V("channels"), V("dimension")))
+    force = T(Q("eq", G(V("driver"), "/stateLaw", C(None)), C(None)), value,
+        Call("motion.rebind-law", At(G(V("driver"), "/stateLaw"), V("dimension")), V("driver"), C(None)))
+    soft = Require(Both(Q("ge", G(V("driver"), "/stiffness"), C(0.0)), Q("ge", G(V("driver"), "/damping"), C(0.0))),
+        operation("add", operation("mul", number(G(V("driver"), "/stiffness")), operation("sub", value, coordinate)),
+            operation("mul", number(G(V("driver"), "/damping")), operation("sub", derivative, velocity))),
+        "actual-native-trajectory-response-coefficients")
+    forces = T(Q("eq", G(V("driver"), "/effect"), C("force")), Map(Range(C(0), V("extent")), force, "dimension"),
+        T(Q("eq", G(V("driver"), "/effect"), C("soft-trajectory")), Map(Range(C(0), V("extent")), soft, "dimension"), C([])))
+    tolerance = G(V("driver"), "/continuousTolerance", C(None))
+    contacts = T(Q("eq", G(V("driver"), "/effect"), C("hard-contact")), Require(Q("gt", G(V("driver"), "/contactResidualScale"), C(0.0)),
+        Map(Range(C(0), V("extent")), Merge(R(
+            id=Concat(C("motion-contact:"), {"op": "digest", "domain": "owned-motion-contact/v1", "value": R(source=G(V("driver"), "/source"),
+                id=G(V("driver"), "/id"), channel=At(V("channels"), V("dimension")))}),
+            kind=C("equal"), compliance=C(0.0), residualScale=G(V("driver"), "/contactResidualScale"), expression=operation("sub", coordinate, value),
+            source=R(driver=G(V("driver"), "/id"), pin=G(V("driver"), "/source"), target=G(V("driver"), "/target"))),
+            T(Q("eq", tolerance, C(None)), C({}), Require(Q("ge", tolerance, C(0.0)), R(continuousTolerance=tolerance),
+                "actual-native-continuous-contact-tolerance"))), "dimension"), "actual-native-contact-residual-unit-scale"), C([]))
+    row = L([("extent", extent), ("channels", G(V("driver"), "/channels", Range(C(0), V("extent")))),
+        ("coordinateScope", T(Q("eq", G(V("driver"), "/receiver", C(None)), C(None)), C("source-role-local"), C("receiver-native"))),
+        ("driver", Merge(V("driver"), R(channels=V("channels"), phaseExpressions=expressions)))],
+        Require(Both(Q("gt", V("extent"), C(0)), Q("eq", Len(V("channels")), V("extent")),
+            Q("eq", Len({"op": "unique", "value": V("channels")}), V("extent")),
+            Q("eq", Len(Filter(V("channels"), Both(Q("ge", V("item"), C(0)), Q("eq", Z("rem", V("item"), C(1)), C(0))))), V("extent")),
+            T(Q("eq", G(V("driver"), "/stateLaw", C(None)), C(None)), C(True), Q("eq", Len(G(V("driver"), "/stateLaw")), V("extent")))),
+            R(id=G(V("driver"), "/id"), source=G(V("driver"), "/source"), target=G(V("driver"), "/target"),
+                receiver=G(V("driver"), "/receiver", C(None)), frame=G(V("driver"), "/frame"), units=G(V("driver"), "/units"), effect=G(V("driver"), "/effect"),
+                coordinateBinding=R(scope=V("coordinateScope"), indices=V("channels"), receiver=G(V("driver"), "/receiver", C(None)),
+                    sourceBinding=G(V("driver"), "/receiverBinding", C(None))),
+                phaseExpressions=G(V("driver"), "/phaseExpressions"), forceExpressions=forces, constraints=contacts, nativeDriver=V("driver")),
+            "actual-owned-continuous-Motion-channel-incidence"))
+    clock = R(start=V("start"), end=V("end"), interval=V("interval"), units=C("s"),
+        numerical=R(start=V("startTime"), end=V("endTime"), dt=V("dt"), policy=C("strict-reference-v1")))
+    direct = Both(*[Q("eq", request(name), C(None)) for name in ("receiver", "correspondence", "receiverState", "correspondenceState")])
+    pinned = Both(Q("ne", request("receiver"), C(None)), Q("ne", request("correspondence"), C(None)),
+        Q("eq", request("receiverState"), C(None)), Q("eq", request("correspondenceState"), C(None)))
+    supplied = Both(Q("eq", request("receiver"), C(None)), Q("eq", request("correspondence"), C(None)),
+        Q("ne", request("receiverState"), C(None)), Q("ne", request("correspondenceState"), C(None)))
+    return Program(L([("page", profile_query), ("pin", pin),
+        ("own", Require(Q("eq", Len(G(V("page"), "/records")), C(1)), G(At(G(V("page"), "/records"), C(0)), "/payload/data/motion"), "one-owned-native-Motion-profile")),
+        ("selected", selected), ("start", _rational(I("/start"))), ("end", _rational(I("/end"))),
+        ("interval", _rational(V("end"), offset=_rational(V("start"), scale=C(-1)))), ("startTime", _rational(V("start"), floating=True)),
+        ("dt", _rational(V("interval"), floating=True)), ("endTime", A("add", V("startTime"), V("dt")))],
+        Require(Both(Q("gt", V("end"), V("start")), Q("gt", Len(V("selected")), C(0)),
+            Q("eq", Len({"op": "unique", "value": V("selected")}), Len(V("selected"))),
+            Q("eq", Len(Filter(V("selected"), Q("in", V("item"), {"op": "keys", "value": G(V("own"), "/drivers")}))), Len(V("selected"))),
+            Either(direct, pinned, supplied)), L([
+                ("dependencyConflicts", dependency_conflicts),
+                ("retargeting", T(direct, T(Q("eq", Len(V("dependencyConflicts")), C(0)), C(None),
+                    R(state=C("out-of-domain"), missingDependencies=V("dependencyConflicts"), scope=C("actual-owned-source-role-selection"))), retarget)),
+                ("admitted", Either(Q("eq", V("retargeting"), C(None)), Q("eq", G(V("retargeting"), "/state"), C("native-retarget-candidate")))),
+                ("originalDrivers", T(V("admitted"), T(Q("eq", V("retargeting"), C(None)), original, mapped_drivers), C([]))),
+                ("periodScope", Require(T(Q("eq", request("periods"), C(None)), C(True), Q("eq",
+                    Len(Filter({"op": "keys", "value": request("periods")}, Q("in", V("item"), V("selected")))), Len({"op": "keys", "value": request("periods")}))),
+                    C(True), "actual-selected-Motion-period-map")),
+                ("drivers", Map(V("originalDrivers"), retimed, "driver"))],
+                R(state=T(V("admitted"), C("native-continuous-fields"), C("out-of-domain")), clock=clock,
+                    fields=Map(V("drivers"), row, "driver"), retargeting=V("retargeting"), source=V("pin"),
+                    receiverModified=C(False), sourceAuthorityUnchanged=C(True), empiricalAcceptance=C("required"))),
+            "actual-owned-Motion-selection-and-positive-exact-substep-clock")), functions)
 

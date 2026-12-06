@@ -14,7 +14,7 @@ from .knowledge_providers import (
     C, V, I, G, A, Z, Q, R, L, T, At, List, Call, Map, Filter, Fold, Len,
     Merge, Concat, Both, Either, Require, Range, Entries, Obj, Program,
     finite, fail, keyed, dependency_order, owned_profile_domain,
-    theme_program_functions, resolve_theme,
+    theme_program_functions, resolve_theme, native_request_scope,
 )
 
 
@@ -551,8 +551,7 @@ def compile_theme_production(namespace, construct_operation):
         retainedBindings=G(V("solution"), "/bindings"), support=G(V("solution"), "/support"), authority=G(V("solution"), "/authority"), source=source)
     inputs = Merge(G(I("/producer"), "/inputs"), R(instruction=I("/instruction"), seed=R(seed=I("/seed"), candidate=V("index"))),
         Obj(List(List(G(I("/producer"), "/constructionRole"), native_state))))
-    request = Merge(Obj(Filter(Entries(I("/producer")), Q("in", At(V("item"), C(0)),
-        C(["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "binding"])))), R(inputs=inputs))
+    request = Merge(native_request_scope(I("/producer")), R(inputs=inputs))
     rows = Map(G(V("construction"), "/solutions"), L([
         ("identity", {"op": "identity", "namespace": C(namespace), "seed": R(source=source, solution=V("solution"), seed=I("/seed")), "stream": "Theme-native-construction"}),
         ("production", {"op": "native.invoke", "request": request})],

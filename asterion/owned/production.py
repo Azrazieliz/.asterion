@@ -658,9 +658,9 @@ class ProductionSession:
         from PIL import Image
         if self.device.type!="cpu" or next(self.model.parameters()).dtype!=torch.float32:
             raise OwnedFault("unsupported_numeric_policy","Deterministic owned Identification requires its declared CPU float32 reference profile")
-        raw=np.asarray(request["pixels"])
+        raw=request["pixels"]
         extent=request.get("perception_extent",self.assets.get("perception_extent"))
-        if raw.dtype!=np.uint8 or raw.ndim!=3 or raw.shape[2]!=4 or extent is None or len(extent)!=2 or any(type(n) is not int or n<=0 for n in extent):
+        if not isinstance(raw,np.ndarray) or raw.dtype!=np.uint8 or raw.ndim!=3 or raw.shape[2]!=4 or extent is None or len(extent)!=2 or any(type(n) is not int or n<=0 for n in extent):
             raise OwnedFault("invalid_native_value","Identification needs actual RGBA8 source pixels and an explicit acquired conditioning extent")
         if raw.shape[0]*raw.shape[1]>self.assets["measurement_policy"]["maximum_pixels"]:
             raise OwnedFault("resource_exhausted","Full source pixels exceed the actual admitted measurement profile")

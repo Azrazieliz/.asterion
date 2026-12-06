@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from .contracts import OwnedFault
 from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,concat,merge,require,function
-from .production_native import length,arithmetic,integer,native_invocation,native_result,uuid_functions,value_functions,resource_functions
+from .production_native import length,arithmetic,integer,native_invocation,native_result,uuid_functions,value_functions,resource_functions,scoped_request
 from .identification_native import filter_,all_,keys,object_
 
 
@@ -147,8 +147,8 @@ def sound_program(namespace,plan,operations):
         branch(compare("in",get(var("source"),"/id"),keys(var("original"))),at(var("original"),get(var("source"),"/id")),const([])),
         branch(compare("in",get(var("source"),"/id"),keys(var("additional"))),at(var("additional"),get(var("source"),"/id")),const([]))))))
     source_binding=var("binding")
-    external={"op":"native.invoke","request":record(namespace=get(source_binding,"/namespace"),revision=get(source_binding,"/revision"),operation=get(source_binding,"/operation"),
-        lease=get(source_binding,"/lease"),lease_epoch=get(source_binding,"/lease_epoch"),generation=get(source_binding,"/generation"),binding=get(source_binding,"/binding",None),
+    external={"op":"native.invoke","request":scoped_request(source_binding,operation=get(source_binding,"/operation"),
+        lease=get(source_binding,"/lease"),lease_epoch=get(source_binding,"/lease_epoch"),generation=get(source_binding,"/generation"),
         inputs={"op":"object","entries":array(array(get(source_binding,"/performanceRole"),record(score=var("native_score"),realization=var("score"),source=var("source"),
             sampleRate=const(plan["sample_rate"]),sampleCount=call("score_samples",var("score")),seed=var("seed"))))})}
     functions["artist.source"]=function(["binding","native_score","score","source","seed"],bind([

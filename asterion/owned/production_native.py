@@ -37,12 +37,25 @@ def native_invocation(namespace, operation, inputs):
                                                        operation=const(operation), inputs=inputs)}
 
 
+def scoped_request(handle, **fields):
+    """Preserve actual optional scope assertions without inventing their values.
+
+    An omitted lease/generation lets the router use the already admitted exact
+    source scope. A supplied value remains an assertion checked by the router;
+    null or a fabricated zero must never replace absence.
+    """
+    entry = var("native_scope_entry")
+    selected = {"op": "filter", "value": {"op": "entries", "value": handle}, "itemName": "native_scope_entry",
+                "body": {"op": "and", "items": [compare("in", at(entry, const(0)),
+                    const(["lease", "lease_epoch", "generation", "selector", "binding"])), compare("ne", at(entry, const(1)), const(None))]}}
+    return merge({"op": "object", "entries": selected},
+                 record(namespace=get(handle, "/namespace"), revision=get(handle, "/revision"), **fields))
+
+
 def resource_functions():
     handle = var("handle")
     def request(operation, **fields):
-        return {"op": "native.query", "request": record(namespace=get(handle, "/namespace"), revision=get(handle, "/revision"),
-            operation=const(operation), id=get(handle, "/object"), lease=get(handle,"/lease",None),
-            lease_epoch=get(handle,"/lease_epoch",0), generation=get(handle,"/generation",0), selector=get(handle,"/selector",""), **fields)}
+        return {"op": "native.query", "request": scoped_request(handle, operation=const(operation), id=get(handle, "/object"), **fields)}
     return {"read_resource": function(["handle"], bind([
         ("info", get(request("resourceInfo"), "/info")),
         ("size", get(var("info"), "/size")),

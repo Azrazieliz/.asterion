@@ -24,7 +24,9 @@ impl Tally{
         if self.seen.contains(&key){return Ok(false);}self.add(128)?;self.seen.insert(key);Ok(true)}
     fn value(&mut self,value:&Value)->Result<()>{let bytes=crate::native_program::value_bytes(value,self.maximum.saturating_sub(self.used),0)?;self.add(bytes)}
     fn values(&mut self,values:&BTreeMap<String,Value>)->Result<()>{self.tree(values.len(),128)?;for(key,value)in values{self.add(key.capacity()as u64)?;self.value(value)?;}Ok(())}
-    fn reader(&mut self,reader:&Arc<Reader>)->Result<()>{if self.unique(0,reader)?{self.add(reader.resident_bytes()?)?;}Ok(())}
+    fn reader(&mut self,reader:&Arc<Reader>)->Result<()>{if self.unique(0,reader)?{self.add(reader.resident_bytes()?)?;
+        if let Some(prefix)=reader.shared_prefix()?{self.reader(&prefix)?;}
+    }Ok(())}
     fn session(&mut self,session:&NativeSession,depth:u32)->Result<()>{
         if depth>64{return Err("E_LIMIT: retained native view depth".into());}
         self.add(std::mem::size_of::<NativeSession>()as u64)?;self.reader(&session.source.reader)?;

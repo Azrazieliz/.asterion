@@ -1,0 +1,110 @@
+"""Future numerical/source-boundary checks, not acquired calibration evidence.
+
+These fixed boundary values exercise the actual algorithms. They are never
+installed in a constructed file as learned parameters or accepted policies.
+No test in this module was executed during the code-only phase.
+"""
+from copy import deepcopy
+import numpy as np
+import pytest
+
+from asterion.owned.contracts import Budget,OwnedFault
+from asterion.owned.ownership import MemoryOwner
+from asterion.owned.perceptual_measurements import measure,measurement_catalog
+from asterion.owned.identification import grounded_quantities,observation_schema,_knownness
+from asterion.owned.identification_default import acquired_default_taxonomy
+from asterion.owned.identification_partitions import partitions,grouped_decisions
+
+
+def budget():
+    return Budget(max_bytes=32_000_000,max_work=8_000_000,max_outputs=8_000_000)
+
+
+def measurement_policy():
+    return {"revision":"boundary-fixture-only","evidence":["test-source"],"independent":True,
+        "maximum_pixels":256,"maximum_regions":8,"maximum_landmarks":4,"minimum_pixels":1,"erosion_radius":0,
+        "opacity_threshold":.5,"minimum_chromatic_sum":.01,"quantiles":[0.,.5,1.],
+        "landmark":{"temperature":1.,"offset":0.,"coordinate_sigma":[.001,.001],"minimum_visibility":.8},
+        "uncertainty_floors":{"code_value":1/255,"chromaticity":.01,"area":.01,"centroid":.01,"boundary_length":.02},
+        "ratios":[{"id":"pair-length","numerator":[0,1],"denominator":[2,3],"minimum_denominator":.1,"perspective_uncertainty":.02}]}
+
+
+def pixels_masks():
+    pixels=np.full((1,4,4,4),-1.,dtype=np.float32)
+    pixels[:,3]=1
+    pixels[0,0,:,:2]=1
+    pixels[0,2,:,2:]=1
+    masks=np.zeros((2,4,4),dtype=np.bool_)
+    masks[0,:,:3]=True
+    masks[1,:,2:]=True
+    landmarks=np.array([[[.125,.125,12],[.375,.125,12],[.125,.625,12],[.375,.625,12]],
+                        [[.625,.125,12],[.875,.125,12],[.625,.625,12],[.875,.625,12]]],dtype=np.float32)
+    return pixels,masks,landmarks
+
+
+def test_actual_colors_exclude_overlapping_other_subject_pixels_and_keep_sources():
+    b=budget();source={"namespace":"source","revision":"actual-revision","object":"image"}
+    pixels,masks,landmarks=pixels_masks()
+    with MemoryOwner(b) as owner:
+        rows=measure(pixels,masks,landmarks,source=source,policy=measurement_policy(),budget=b,retention=owner)
+        assert rows[0]["support"]["sourcePixelIndices"]==[0,1,4,5,8,9,12,13]
+        assert rows[1]["support"]["sourcePixelIndices"]==[3,7,11,15]
+        assert rows[0]["color"]["channels"][0]["median"]==1
+        assert rows[0]["color"]["channels"][2]["median"]==0
+        assert rows[1]["color"]["channels"][2]["median"]==1
+        assert rows[0]["source"]==source
+        assert rows[0]["ratios"]["pair-length"]["value"]==pytest.approx(1)
+        assert not rows[0]["ratios"]["pair-length"]["perspectiveResolved"]
+        assert b.reservations>0
+    assert b.reservations==0
+
+
+def test_measurement_binding_cannot_invent_values_or_transfer_another_subject():
+    b=budget();pixels,masks,landmarks=pixels_masks()
+    with MemoryOwner(b) as owner:
+        rows=measure(pixels,masks,landmarks,source={"object":"actual-image"},policy=measurement_policy(),budget=b,retention=owner)
+        catalog=measurement_catalog(rows,measurement_policy())
+        bound=grounded_quantities([{"id":"observed-hair-code-red","measurement":"region/0/color/channels/0"}],catalog,0)
+        assert bound["observed-hair-code-red"]["value"]==1
+        with pytest.raises(OwnedFault):
+            grounded_quantities([{"id":"red","measurement":"region/1/color/channels/2"}],catalog,0)
+        schema=observation_schema({},instances=2,maximum_nodes=4,maximum_relations=4,maximum_quantities=4,measurements=catalog)
+        quantity=schema["properties"]["subjects"]["items"]["properties"]["nodes"]["items"]["properties"]["quantities"]["items"]
+        assert set(quantity["properties"])=={"id","measurement"}
+
+
+def test_occluded_landmarks_do_not_supply_ratios_or_false_measured_support():
+    b=budget();pixels,masks,landmarks=pixels_masks();landmarks[0,3,2]=-12
+    with MemoryOwner(b) as owner:
+        rows=measure(pixels,masks,landmarks,source={"object":"actual-image"},policy=measurement_policy(),budget=b,retention=owner)
+        assert rows[0]["ratios"]["pair-length"]=={"status":"insufficient-evidence","value":None}
+        assert "region/0/ratio/pair-length" not in measurement_catalog(rows,measurement_policy())
+
+
+def test_missing_default_is_an_acquisition_dependency_and_knownness_is_not_identity():
+    with pytest.raises(OwnedFault) as failure:
+        acquired_default_taxonomy(None)
+    assert failure.value.code=="unacquired"
+    policy={"revision":"fixture-only","evidence":["test"],"independent":True,"temperature":1.,"offset":0.,
+        "minimum_known_probability":.9,"maximum_unknown_probability":.1,"minimum_visible_fraction":.1}
+    result=_knownness(-12,np.ones((4,4),dtype=np.bool_),policy)
+    assert result["openSetUnknown"] and not result["permitsIdentity"] and "identity" not in result
+
+
+def test_ambiguous_partitions_retain_both_splits_and_do_not_claim_pruned_completeness():
+    b=budget();pixels,masks,landmarks=pixels_masks()
+    subjects=[{"region":i,"identity":f"source-region-{i}"} for i in range(2)]
+    policy={"revision":"fixture-only","evidence":["test"],"independent":True,"logistic_coefficients":[0.,0.,0.,0.,0.],
+        "minimum_shared_landmarks":2,"maximum_frontier_states":4,"maximum_pairs_per_stage":4,
+        "maximum_distinct_probability":.1,"minimum_duplicate_probability":.9}
+    with MemoryOwner(b) as owner:
+        rows=measure(pixels,masks,landmarks,source={"object":"actual-image"},policy=measurement_policy(),budget=b,retention=owner)
+        result=partitions(subjects,masks,rows,np.ones((2,4)),source={"object":"actual-image"},policy=policy,budget=b,retention=owner)
+        assert result["complete"] and sorted(len(p["groups"]) for p in result["alternatives"])==[1,2]
+        blocked=partitions(subjects,masks,rows,np.ones((2,4)),source={"object":"actual-image"},policy={**policy,"maximum_frontier_states":1},budget=b,retention=owner)
+        assert not blocked["complete"] and blocked["continuation"]["pairIndex"]==0
+        assert len(blocked["continuation"]["frontier"])==1 and not blocked["alternatives"]
+        merged=next(p for p in result["alternatives"] if len(p["groups"])==1)
+        decision=grouped_decisions(merged,[{"subject":subjects[0]["identity"],"identity":"one","status":"identified-inferred"},
+                                          {"subject":subjects[1]["identity"],"identity":"two","status":"identified-inferred"}])
+        assert decision[0]["identity"] is None

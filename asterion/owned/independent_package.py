@@ -1015,6 +1015,94 @@ class IndependentPackageReader:
         return {role: self.merkle(root, semantic_namespace=info["namespace"] if role in kinds else None, expected_kind=kinds.get(role))
                 for role, root in info["roots"].items()}
 
+    @contextmanager
+    def semantic_record(self, table, identity):
+        """Read one actual typed record through its authenticated AVL path.
+
+        The returned CBOR ``Node`` remains borrowed until this context closes.
+        No JSON projection, native runtime or domain mechanism is involved.
+        Each visited node and its immediate child summaries are read from their
+        real hashed chunks; ordering, height, count and namespace are checked.
+        This is a selective path observation. A claim about the consistency of
+        *every* unvisited branch still requires ``verify_semantic_tables``.
+        """
+        kinds = {"objects": (2, "Object"), "assertions": (3, "Assertion"),
+                 "relations": (4, "Relation"), "mechanisms": (5, "Mechanism")}
+        if self.closed or table not in kinds or not isinstance(identity, str):
+            fail("invalid_identity", "Selective observation requires an open reader and an actual semantic table")
+        try:
+            parts = identity.split(":")
+            if len(parts) != 2:
+                raise ValueError("semantic identity arity")
+            components = tuple(uuid.UUID(value) for value in parts)
+            key = b"".join(value.bytes for value in components)
+        except (ValueError, AttributeError) as error:
+            raise OwnedFault("invalid_identity", "Selective semantic identity is malformed") from error
+        if identity != ":".join(str(value) for value in components) or not valid_uuid(key[:16]) or not valid_uuid(key[16:]):
+            fail("invalid_identity", "Selective semantic key requires its exact canonical UUIDv4 components")
+        info = self.selected.info
+        if key[:16] != info["namespace"]:
+            fail("invalid_identity", "Selective record belongs to a different independent namespace")
+        root = info["roots"].get(table)
+        if root is None:
+            yield None
+            return
+        expected_kind, expected_name = kinds[table]
+        with Allocation(self.budget) as retained:
+            retained.reserve(65536)
+            seen, depth, visited = set(), 0, 0
+
+            def read_node(digest):
+                nonlocal visited
+                self.budget.charge(work=1)
+                visited += 1
+                if visited > self.limits.closure_chunks:
+                    fail("resource_exhausted", "Selective AVL path read grant exhausted")
+                with self.chunk(digest) as payload:
+                    if payload.kind != 7 or len(payload.data) > 16 << 10:
+                        fail("invalid_merkle", "Selective AVL node kind or encoded extent differs")
+                    with CborDocument(payload.data, self.budget, self.limits, borrowed=True) as document:
+                        node = self._merkle_node(document.root)
+                for field in ("key", "minimum", "maximum"):
+                    value = node[field]
+                    if len(value) != 32 or value[:16] != info["namespace"] or not valid_uuid(value[:16]) or not valid_uuid(value[16:]):
+                        fail("invalid_merkle", "Selective AVL semantic range contains a different namespace or malformed identity")
+                return node
+
+            current, lower, upper = root, None, None
+            while current is not None:
+                if depth > 128 or current in seen:
+                    fail("invalid_merkle", "Selective AVL path is cyclic or exceeds its height bound")
+                retained.reserve(128)
+                seen.add(current)
+                node = read_node(current)
+                if lower is not None and node["minimum"] <= lower or upper is not None and node["maximum"] >= upper:
+                    fail("invalid_merkle", "Selective AVL subtree crosses an authenticated ancestor boundary")
+                left = read_node(node["left"]) if node["left"] is not None else None
+                right = read_node(node["right"]) if node["right"] is not None else None
+                lh, rh = (left["height"] if left else 0), (right["height"] if right else 0)
+                if abs(lh-rh) > 1 or node["height"] != 1+max(lh,rh) or node["count"] != 1+(left["count"] if left else 0)+(right["count"] if right else 0):
+                    fail("invalid_merkle", "Selective AVL child height/count/balance witness is false")
+                if left and left["maximum"] >= node["key"] or right and right["minimum"] <= node["key"]:
+                    fail("invalid_merkle", "Selective AVL child ordering is false")
+                if node["minimum"] != (left["minimum"] if left else node["key"]) or node["maximum"] != (right["maximum"] if right else node["key"]):
+                    fail("invalid_merkle", "Selective AVL extrema differ from actual child summaries")
+                if key == node["key"]:
+                    with self.chunk(node["value"]) as payload:
+                        if payload.kind != expected_kind:
+                            fail("invalid_merkle", "Selective semantic record has a different native chunk kind")
+                        with CborDocument(payload.data, self.budget, self.limits, borrowed=True) as document:
+                            if semantic(document.root.field("id")) != key or expect(document.root.field("kind"), "text") != expected_name:
+                                fail("invalid_merkle", "Selective semantic record identity or four-kind declaration differs")
+                            yield document.root
+                    return
+                if key < node["key"]:
+                    current, upper = node["left"], node["key"]
+                else:
+                    current, lower = node["right"], node["key"]
+                depth += 1
+            yield None
+
     def unchanged_source(self):
         status = os.fstat(self.fd)
         if self.original != (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns):

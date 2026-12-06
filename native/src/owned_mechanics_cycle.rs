@@ -3,6 +3,30 @@
 use super::{bytes,copy,dot,held,integration,real,size,vector,Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
+use crate::operative::contracts::Rational;
+
+fn rational(value:&Value)->Result<Rational>{
+    let fields=value.as_object().filter(|v|v.len()==2&&v.contains_key("numerator")&&v.contains_key("denominator")).ok_or("E_CLOCK: exact native rational clock fields")?;
+    let numerator=fields["numerator"].as_i64().ok_or("E_CLOCK: signed exact native clock numerator")?;
+    let denominator=fields["denominator"].as_u64().ok_or("E_CLOCK: exact native clock denominator")?;let result=Rational::new(numerator,denominator)?;
+    if result.numerator!=numerator||result.denominator!=denominator{return Err("E_CLOCK: actual source clock must use reduced rational values".into());}Ok(result)
+}
+fn clock_duration(start:Rational,end:Rational)->Result<f64>{
+    let numerator=i128::from(end.numerator).checked_mul(i128::from(start.denominator)).and_then(|v|v.checked_sub(i128::from(start.numerator).checked_mul(i128::from(end.denominator))?)).filter(|n|*n>0).ok_or("E_CLOCK: positive representable rational step interval")?;
+    let denominator=u128::from(start.denominator)*u128::from(end.denominator);let(mut a,mut z)=(numerator as u128,denominator);while z!=0{let r=a%z;a=z;z=r;}
+    let numerator=numerator/(a as i128);let denominator=denominator/a;
+    // This is the same explicit rational-to-binary64 projection as the native
+    // expression bridge; it does not silently compare against a decimal clock.
+    let duration=numerator as f64/denominator as f64;if !duration.is_finite()||duration<=0.{return Err("E_CLOCK: numerical projection of source interval".into());}Ok(duration)
+}
+pub(super) fn validate_step_clock(input:&Value)->Result<()>{
+    let Some(source)=input.get("clock")else{return Ok(());};if source["units"]!="s"{return Err("E_CLOCK: exact mechanical clock units".into());}
+    let start=rational(&source["start"])?;let end=rational(&source["end"])?;
+    if real(&input["time"])?!=start.numerator as f64/start.denominator as f64||real(&input["dt"])?!=clock_duration(start,end)?{
+        return Err("E_CLOCK: retained numerical start/dt is not the actual exact source clock projection".into());}Ok(())
+}
+pub(super) fn clock_projection(start:&Value,end:&Value)->Result<(f64,f64)>{let start=rational(start)?;let end=rational(end)?;
+    Ok((start.numerator as f64/start.denominator as f64,clock_duration(start,end)?))}
 
 fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
     for column in 0..n{b.charge(n.checked_mul(n).ok_or("E_LIMIT: periodic Newton elimination")? as u64,c)?;
@@ -19,7 +43,7 @@ fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budge
         if !right[row].is_finite(){return Err("E_NUMERIC: periodic Newton solution overflow".into());}}Ok(())
 }
 
-struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64}
+struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64,clocks:Option<Vec<(f64,f64)>>}
 impl Schedule<'_>{
     fn integrate(&self,state:&[f64],retain:bool,b:&mut Budget,c:&AtomicBool)->Result<(Vec<f64>,Vec<Value>,bool)>{
         let baseline=b.live_bytes;
@@ -32,10 +56,12 @@ impl Schedule<'_>{
                     let count=definition["constraints"].as_array().ok_or("E_TYPE: actual cycle constraints")?.len();
                     b.reserve(bytes(state.len().checked_add(count).ok_or("E_LIMIT: periodic state record")?,80)?.checked_add(8192).ok_or("E_LIMIT: periodic state input")?)?;
                     input["state"]=json!({"coordinates":&current[..self.n],"velocity":&current[self.n..],"multipliers":vec![0.;count]});
-                    if let Some(declared)=input.get("time"){if real(declared)?!=time{return Err("E_CLOCK: actual cycle step is not contiguous with its preceding time".into());}}else{input["time"]=json!(time);}
+                    let actual_time=self.clocks.as_ref().map_or(time,|clocks|clocks[sample].0);
+                    if let Some(declared)=input.get("time"){if real(declared)?!=actual_time{return Err("E_CLOCK: actual step time disagrees with its admitted exact source clock".into());}}else{input["time"]=json!(actual_time);}
                     if input.get("stateScale").is_none(){b.reserve(bytes(self.scale.len(),64)?.checked_add(1024).ok_or("E_LIMIT: periodic scales")?)?;input["stateScale"]=json!(self.scale);}
                     if input.get("forceScale").is_none(){if let Some(source)=self.inputs.get("forceScale"){input["forceScale"]=copy(source,b,c)?;}}
-                    let dt=real(&input["dt"])?;let next=time+dt;if dt<=0.||!next.is_finite()||next<=time{return Err("E_CLOCK: representable increasing actual cycle time".into());}
+                    let dt=real(&input["dt"])?;if self.clocks.as_ref().is_some_and(|clocks|clocks[sample].1!=dt){return Err("E_CLOCK: numerical step differs from the actual rational source interval".into());}
+                    let next=actual_time+dt;if dt<=0.||!next.is_finite()||next<=actual_time{return Err("E_CLOCK: representable increasing actual cycle time".into());}
                     let response=if retain{integration::step(self.program,&input,b,c)?}else{integration::trial(self.program,&input,b,c)?};
                     Ok((response,next))
                 })()?;
@@ -81,7 +107,17 @@ pub(super) fn solve(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->R
     let fixed=inputs["fixed"].as_array().ok_or("E_TYPE: actual periodic gauges")?;b.reserve(bytes(fixed.len(),160)?)?;let mut fixed_values=Vec::new();fixed_values.try_reserve_exact(fixed.len())?;let mut unique=BTreeSet::new();
     for boundary in fixed{b.charge(1,c)?;let index=size(&boundary["index"])?;let value=real(&boundary["value"])?;if index>=variables||!unique.insert(index){return Err("E_TYPE: actual periodic boundary identity".into());}fixed_values.push((index,value));}
     let start_time=inputs.get("time").map(real).transpose()?.unwrap_or(0.);
-    let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time};
+    let clocks=if steps.iter().any(|step|step.get("clock").is_some()){
+        b.reserve(bytes(steps.len(),std::mem::size_of::<(f64,f64)>())?)?;let mut result=Vec::new();result.try_reserve_exact(steps.len())?;let mut previous=None;
+        for definition in steps{b.charge(32,c)?;let source=&definition["clock"];if source["units"]!="s"{return Err("E_CLOCK: every exact step clock must declare seconds".into());}
+            let start=rational(&source["start"])?;let end=rational(&source["end"])?;if previous.is_some_and(|last|last!=start){return Err("E_CLOCK: exact source schedule has a gap or overlap".into());}
+            let numeric=start.numerator as f64/start.denominator as f64;if !numeric.is_finite()||result.is_empty()&&numeric!=start_time{return Err("E_CLOCK: exact source origin differs from the actual initial time".into());}
+            let duration=clock_duration(start,end)?;if real(&definition["dt"])?!=duration{return Err("E_CLOCK: actual numerical dt is not the source rational interval projection".into());}
+            if definition.get("time").is_some_and(|value|value.as_f64()!=Some(numeric)){return Err("E_CLOCK: step time is not the source rational start projection".into());}
+            result.push((numeric,duration));previous=Some(end);
+        }Some(result)
+    }else{None};
+    let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks};
     b.reserve(bytes(iterations,std::mem::size_of::<(usize,f64)>())?)?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
     let matrix_count=variables.checked_mul(variables).ok_or("E_LIMIT: periodic Jacobian extent")?;
     for iteration in 0..iterations{let before=b.live_bytes;

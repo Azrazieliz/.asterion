@@ -72,3 +72,84 @@ fn exhausted_continuous_partition_retains_unknown_instead_of_accepting(){
     let result=run(&program,&input);assert_eq!(result["continuousVerification"]["state"],"unresolved");assert_eq!(result["converged"],false);
     assert_eq!(result["continuousVerification"]["constraints"][0]["coverageComplete"],true);
 }
+
+fn contact_input(coefficient:f64,horizontal_force:f64)->Value{
+    let coordinate=|index|json!({"op":"coordinate","index":index});
+    let displacement=json!([coordinate(0),coordinate(1),coordinate(2)]);
+    // t0 × t1 = n: x cross -z is +y. All identities and source
+    // equations remain in the contact record consumed by the numerical path.
+    let tangents=json!([[constant(1.),constant(0.),constant(0.)],[constant(0.),constant(0.),constant(-1.)]]);
+    let normal=json!([constant(0.),constant(1.),constant(0.)]);
+    let dot=|basis:&Value|json!({"op":"add","args":(0..3).map(|axis|product(basis[axis].clone(),displacement[axis].clone())).collect::<Vec<_>>()});
+    let constraint=json!({"id":"actual-plane-contact","kind":"nonnegative","compliance":0.,"residualScale":1.,"continuousTolerance":0.,"unit":"m",
+        "expression":{"op":"add","args":[dot(&normal),constant(0.)]},
+        "friction":{"basis":"orthonormal-material-displacement","unit":"m","frame":"world","basisVectors":tangents,
+            "normalVector":normal,"relativeDisplacement":displacement,"normalOffset":constant(0.),
+            "expressions":[dot(&tangents[0]),dot(&tangents[1])],"coefficient":coefficient,"compliance":0.,"residualScale":1.,"multiplierScale":1.}});
+    json!({"state":{"coordinates":[0.,0.,0.],"velocity":[0.,0.,0.],"multipliers":[]},"coordinateUnits":["m","m","m"],"time":0.,"dt":0.1,"damping":0.,
+        "inverseMass":{"diagonal":[1.,1.,1.]},"forces":[horizontal_force,-10.,0.],"stateScale":[1.,1.,1.,1.,1.,1.],"forceScale":[1.,1.,1.],"constraints":[constraint]})
+}
+fn friction_policy()->Value{let mut result=policy();result["frictionSolve"]=json!({"pivotTolerance":1e-14,"maximumIterations":256,"multiplierTolerance":1e-13,"basisTolerance":1e-13});result}
+
+#[test]
+fn material_contact_sticks_only_inside_its_actual_coulomb_disk(){
+    let input=contact_input(0.5,1.);let result=run(&friction_policy(),&input);
+    assert_eq!(result["converged"],true);assert!(result["state"]["coordinates"][0].as_f64().unwrap().abs()<1e-11);
+    assert!((result["state"]["multipliers"][0].as_f64().unwrap()-0.1).abs()<1e-11);
+    assert!((result["state"]["frictionMultipliers"][0][0].as_f64().unwrap()+0.01).abs()<1e-11);
+    assert_eq!(result["residuals"][0]["friction"]["basisResidual"],0.);
+    let slip=run(&friction_policy(),&contact_input(0.,1.));assert_eq!(slip["converged"],true);
+    assert!((slip["state"]["coordinates"][0].as_f64().unwrap()-0.01).abs()<1e-11);
+    let limited=run(&friction_policy(),&contact_input(0.5,20.));assert_eq!(limited["converged"],true);
+    assert!((limited["state"]["coordinates"][0].as_f64().unwrap()-0.15).abs()<1e-10);
+    assert!((limited["state"]["frictionMultipliers"][0][0].as_f64().unwrap()+0.05).abs()<1e-10);
+}
+
+#[test]
+fn contact_basis_and_expression_binding_cannot_be_asserted_by_a_label(){
+    let mut input=contact_input(0.5,1.);input["constraints"][0]["friction"]["basisVectors"][0][0]=constant(2.);
+    assert!(owned_mechanics::execute(&friction_policy(),&input,&mut Budget::new(1<<28,1<<30),&AtomicBool::new(false)).is_err());
+    let mut input=contact_input(0.5,1.);input["constraints"][0]["friction"]["expressions"][0]=constant(0.);
+    assert!(owned_mechanics::execute(&friction_policy(),&input,&mut Budget::new(1<<28,1<<30),&AtomicBool::new(false)).is_err());
+    let mut program=friction_policy();program["collision"]=json!({});
+    assert!(owned_mechanics::execute(&program,&contact_input(0.5,1.),&mut Budget::new(1<<28,1<<30),&AtomicBool::new(false)).is_err());
+}
+
+fn solid_geometry(displacement:f64)->Value{
+    let positions=[[0.,0.,0.],[4.,0.,0.],[0.,4.,0.],[0.,0.,4.],
+        [0.5+displacement,0.5,0.5],[1.+displacement,0.5,0.5],[0.5+displacement,1.,0.5],[0.5+displacement,0.5,1.]];
+    let vertices=positions.iter().enumerate().map(|(index,position)|json!({"id":{"component":if index<4{"outer"}else{"other"},"vertex":index%4},
+        "source":{"component":if index<4{"outer"}else{"other"},"vertex":index%4},"position":position.iter().map(|value|constant(*value)).collect::<Vec<_>>()})).collect::<Vec<_>>();
+    let faces=[[0usize,2,1],[0,1,3],[0,3,2],[1,2,3]];
+    let triangles=(0..2).flat_map(|component|faces.iter().enumerate().map(move |(face,indices)|json!({"id":{"component":if component==0{"outer"}else{"other"},"triangle":face},
+        "source":{"component":if component==0{"outer"}else{"other"},"triangle":face},"vertices":indices.map(|index|index+4*component),"thickness":0.}))).collect::<Vec<_>>();
+    json!({"schema":"asterion.mechanical-collision-geometry/1","positionUnit":"m","frame":"world","vertices":vertices,"triangles":triangles,
+        "surfacePhysics":{"outer":{"domain":"solid","solidRule":"nonzero","thickness":0.},"other":{"domain":"solid","solidRule":"nonzero","thickness":0.}}})
+}
+fn solid_policy()->Value{let mut result=policy();certify(&mut result);result["collision"]=json!({"maximumVertices":1024,"maximumTriangles":1024,"leafTriangles":2,
+    "maximumPairs":4096,"maximumCoverageCells":4096,"maximumIntervals":256,"maximumDepth":16,"minimumParameterWidth":1./4096.,
+    "maximumContainmentTests":64,"containmentDirections":[[1.,2.,3.],[3.,5.,7.],[-5.,3.,1.]]});result}
+
+#[test]
+fn initially_nested_solids_are_rejected_even_when_their_boundaries_do_not_meet(){
+    let mut input=base();input["collisionGeometry"]=solid_geometry(0.);let result=run(&solid_policy(),&input);
+    assert_eq!(result["continuousVerification"]["geometry"]["solids"]["state"],"interpenetrating");assert_eq!(result["converged"],false);
+    let containment=result["continuousVerification"]["geometry"]["solids"]["containment"].as_array().unwrap();
+    assert!(containment.iter().any(|row|row["source"]=="other"&&row["target"]=="outer"&&row["state"]=="inside"));
+}
+
+#[test]
+fn solid_topology_and_initial_outside_classification_are_actual_source_checks(){
+    let mut input=base();input["collisionGeometry"]=solid_geometry(10.);let result=run(&solid_policy(),&input);
+    assert_eq!(result["continuousVerification"]["geometry"]["solids"]["state"],"proved-initially-outside");
+    input["collisionGeometry"]["triangles"].as_array_mut().unwrap().remove(0);let result=run(&solid_policy(),&input);
+    assert_eq!(result["continuousVerification"]["geometry"]["solids"]["state"],"invalid-topology");assert_eq!(result["converged"],false);
+}
+
+#[test]
+fn material_frame_invariants_cover_the_retained_interval_separately_from_force_closure(){
+    let mut program=friction_policy();certify(&mut program);let mut input=contact_input(0.5,0.);input["forces"]=json!([0.,0.,0.]);input["trajectory"]=json!({"interpolation":"cubic-hermite"});
+    let result=run(&program,&input);let frames=&result["continuousVerification"]["frictionFrames"];
+    assert_eq!(frames["state"],"proved");assert_eq!(frames["proof"]["constraints"].as_array().unwrap().len(),7);
+    assert_eq!(frames["continuousFrictionForceBalance"],"not-established-by-frame-proof");
+}

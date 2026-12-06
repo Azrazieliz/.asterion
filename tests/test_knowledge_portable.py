@@ -26,8 +26,10 @@ from asterion.knowledge_providers import (
 from asterion.knowledge_scene import scene_math, compile_solver, compile_theme_construction
 from asterion.knowledge_geometry import gltf_pose_functions, articulation_functions
 from asterion.knowledge_character import compile_shape_reconstruction, compile_shape_verification
-from asterion.knowledge_motion import period_functions, continuous_driver_functions
+from asterion.knowledge_motion import period_functions, continuous_driver_functions, native_law_functions
 from asterion.knowledge_methodology import compile_role_fitting
+from asterion.knowledge_motion_retarget import retarget_functions, receiver_state_functions, compile_motion_retarget
+from asterion.knowledge_motion_closure import closure_functions, compile_motion_cycle_verification, CATEGORIES as MOTION_CLOSURE_CATEGORIES
 from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate, compile_whole_form_search
 from asterion.knowledge_style import style_math, contour_functions
 from asterion.knowledge_style_acquisition import robust_regression, induce_rule_tree, acquire_style_rules
@@ -309,6 +311,234 @@ class PortableKnowledgeTests(unittest.TestCase):
             ["time", "drivers", "scope", "receiverModified"], data={"motion": updated})
         self.assertAlmostEqual(result["drivers"][0]["value"][0], 6.0, places=9)
         self.assertAlmostEqual(result["drivers"][0]["derivative"][0], 0.0, places=9)
+
+    def test_motion_numeric_seam_preserves_exact_wide_integer_difference(self):
+        functions = {}
+        closure_functions(functions)
+        result = self.invoke(Program(R(comparison=Call("motion.closure.numeric", I("/left"), I("/right"), C(0.0), C(0.0), C([]))), functions),
+            {"left": [[(1 << 63) + 1]], "right": [[1 << 63]]}, ["comparison"])
+        self.assertFalse(result["comparison"]["passed"])
+        self.assertEqual(result["comparison"]["compared"], 1)
+        self.assertEqual(result["comparison"]["differences"][0]["left"], (1 << 63) + 1)
+
+    def test_motion_event_cycle_preserves_multiplicity_and_periodic_phase(self):
+        functions = {}
+        closure_functions(functions)
+        policy = {"keyPaths": ["/role", "/transition"], "phasePath": "/phase", "modulus": 1.0, "absoluteTolerance": 0.03}
+        program = Program(R(comparison=Call("motion.closure.events", I("/left"), I("/right"), C(policy))), functions)
+        left = [{"role": "actual-layer", "transition": "visible", "phase": 0.99}, {"role": "actual-layer", "transition": "visible", "phase": 0.4}]
+        right = [{"role": "actual-layer", "transition": "visible", "phase": 0.4}, {"role": "actual-layer", "transition": "visible", "phase": 0.01}]
+        result = self.invoke(program, {"left": left, "right": right}, ["comparison"])
+        self.assertTrue(result["comparison"]["passed"])
+        self.assertTrue(result["comparison"]["multiplicityPreserved"])
+        missing = self.invoke(program, {"left": left, "right": right[:1]}, ["comparison"])
+        self.assertFalse(missing["comparison"]["passed"])
+        self.assertIsNotNone(missing["comparison"]["matching"]["deficiency"])
+
+    def test_motion_conserved_observable_flow_uses_complete_integrated_ledger(self):
+        functions = {}
+        closure_functions(functions)
+        rule = {"units": "m3", "frame": "art-observation-region", "absoluteTolerance": 0.0,
+            "channels": [{"id": "upstream", "kind": "inflow"}, {"id": "downstream", "kind": "outflow"}]}
+        def channel(identity, kind, amount):
+            return {"id": identity, "kind": kind, "intervals": [{"start": {"numerator": 0, "denominator": 1}, "end": {"numerator": 1, "denominator": 1},
+                "quantity": "integrated", "units": "m3", "frame": "art-observation-region", "status": "observed", "amount": [amount]}]}
+        observed = {"storedStart": [4.0], "storedEnd": [4.0], "units": "m3", "frame": "art-observation-region",
+            "channels": [channel("upstream", "inflow", 2.0), channel("downstream", "outflow", 2.0)]}
+        program = Program(R(comparison=Call("motion.closure.conservation", I("/value"), C(rule),
+            C({"numerator": 0, "denominator": 1}), C({"numerator": 1, "denominator": 1}))), functions)
+        result = self.invoke(program, {"value": observed}, ["comparison"])
+        self.assertTrue(result["comparison"]["passed"])
+        self.assertFalse(result["comparison"]["materialParticleIdentityRequired"])
+        observed["storedEnd"] = [4.125]
+        failed = self.invoke(program, {"value": observed}, ["comparison"])
+        self.assertFalse(failed["comparison"]["passed"])
+        observed["channels"][0]["intervals"][0]["end"] = {"numerator": 1, "denominator": 2}
+        with self.assertRaisesRegex(Exception, "full-required-loop"):
+            self.invoke(program, {"value": observed}, ["comparison"])
+
+    def test_motion_owned_closure_checks_native_clock_even_if_supplied_values_repeat(self):
+        requirements = [{"id": category, "category": category, "operator": "exact", "selector": "/actual", "units": "native",
+            "frame": "authored-mathematical-frame", "applicability": C(category == "pose")} for category in sorted(MOTION_CLOSURE_CATEGORIES)]
+        motion = {"drivers": {"authored": {"period": [2, 1]}},
+            "closure": {"schema": "asterion.motion-closure/1", "evidence": ["authored-mathematical-obligation"], "requirements": requirements}}
+        program = compile_motion_cycle_verification(motion, self.profile_id)
+        # The wrapper binds the actual immutable fixture revision at execution;
+        # no caller string is accepted as its canonical source revision.
+        body = program["body"]
+        body["bindings"][2]["value"] = {"op": "merge", "replace": True, "args": [I("/observation"),
+            R(motions=List(R(namespace=G(V("page"), "/namespace"), revision=G(V("page"), "/revision"), object=C(self.profile_id))),
+                receiver=R(namespace=G(V("page"), "/namespace"), revision=G(V("page"), "/revision"), object=C(self.profile_id)))]}
+        state = {"actual": {"status": "observed", "value": {"retained-native-role": "same"}, "units": "native", "frame": "authored-mathematical-frame"}}
+        observation = {"schema": "asterion.motion-cycle-observation/1", "drivers": ["authored"], "periods": None,
+            "provenance": [{"kind": "authored-native-mathematics"}],
+            "clock": {"start": {"numerator": 0, "denominator": 1}, "end": {"numerator": 4, "denominator": 1}, "units": "s"}, "start": state, "end": deepcopy(state)}
+        outputs = ["state", "complete", "localCoherent", "obligations", "phaseClocks", "source", "receiver", "observationDigest", "clock", "inputAuthority", "canonicalAdmission", "empiricalAcceptance"]
+        first = self.invoke(program, {"observation": observation}, outputs, data={"motion": motion})
+        self.assertTrue(first["localCoherent"])
+        self.assertFalse(first["canonicalAdmission"])
+        observation["clock"]["end"] = {"numerator": 3, "denominator": 1}
+        partial = self.invoke(program, {"observation": observation}, outputs, data={"motion": motion})
+        self.assertFalse(partial["localCoherent"])
+        self.assertEqual(partial["phaseClocks"][0]["exactCycleRatio"], {"numerator": 3, "denominator": 2})
+        observation["clock"]["end"] = {"numerator": 4, "denominator": 1}
+        observation["end"]["actual"]["status"] = "unknown"
+        unknown = self.invoke(program, {"observation": observation}, outputs, data={"motion": motion})
+        self.assertFalse(unknown["complete"])
+        self.assertEqual(unknown["state"], "unresolved-native-cycle-obligations")
+
+    def test_motion_supplied_receiver_digest_binds_actual_state_and_not_canonical_authority(self):
+        functions = {}
+        receiver_state_functions(functions)
+        state = {"schema": "asterion.motion-receiver-state/1", "native": {"points": [[0.0, 0.0]]},
+            "provenance": [{"kind": "authored-mathematical-state", "namespace": self.namespace}],
+            "qBinding": {"coordinates": [0.0, 0.0], "velocity": [0.0, 0.0],
+                "coordinateUnits": ["m", "m"], "velocityUnits": ["m/s", "m/s"], "forceUnits": ["N", "N"], "frame": "world"}}
+        body = L([("state", Call("motion.receiver.state", I("/state"))),
+            ("identity", Call("motion.receiver.identity", V("state")))],
+            R(identity=V("identity"), frames=Call("motion.receiver.frames", G(V("state"), "/qBinding/frame"), C(2))))
+        first = self.invoke(Program(body, functions), {"state": state}, ["identity", "frames"])
+        self.assertEqual(first["identity"]["kind"], "supplied-native-state")
+        self.assertNotIn("namespace", first["identity"])
+        self.assertNotIn("revision", first["identity"])
+        self.assertEqual(first["frames"], ["world", "world"])
+        changed = deepcopy(state)
+        changed["qBinding"]["coordinates"][1] = 0.125
+        second = self.invoke(Program(body, functions), {"state": changed}, ["identity", "frames"])
+        self.assertNotEqual(first["identity"]["digest"], second["identity"]["digest"])
+        source = {"namespace": self.namespace, "revision": "mathematical-source-pin", "object": self.profile_id}
+        correspondence = {"schema": "asterion.motion-correspondence/1", "source": source,
+            "receiver": first["identity"], "bindings": {}, "provenance": [{"kind": "authored-mathematical-map"}]}
+        checking = Program(L([("state", Call("motion.receiver.state", I("/state")))],
+            R(value=Call("motion.receiver.correspondence", I("/correspondence"), C(source), Call("motion.receiver.identity", V("state"))))), functions)
+        with self.assertRaisesRegex(Exception, "(?i)receiver-digest"):
+            self.invoke(checking, {"state": changed, "correspondence": correspondence}, ["value"])
+        malformed = deepcopy(state)
+        malformed["qBinding"]["forceUnits"] = ["N"]
+        with self.assertRaisesRegex(Exception, "(?i)unit-vector"):
+            self.invoke(Program(body, functions), {"state": malformed}, ["identity", "frames"])
+
+    def test_motion_actual_owned_retarget_accepts_state_without_fabricated_receiver_object(self):
+        prototype = self.assembly.object("regression-motion-prototype", "native:illustration", {
+            "role": "source-region", "frame": "world", "units": "m", "points": [[0.0, 0.0], [1.0, 0.0]],
+            "localFrame": {"basis": [[1.0, 0.0], [0.0, 1.0]], "layout": "columns"}})
+        motion = {"drivers": {"force": {"target": "source-region", "effect": "force", "frame": "world", "units": "N",
+            "basis": "harmonic", "period": [2, 1], "phase": 0.0, "offset": [1.0, 0.0], "harmonics": [],
+            "retarget": {"required": True, "valueKind": "offset", "scaleBehavior": "invariant", "dimension": 2, "admittedScale": [1.0, 3.0]}}},
+            "retargeting": {"schema": "asterion.motion-retargeting/1", "evidence": ["authored-mathematical-source"],
+                "basisTolerance": 1e-12, "weightSumTolerance": 1e-12, "fidelityTolerance": 1e-12,
+                "methods": ["basis"], "applicability": C(True), "prototypes": {"force": prototype}}}
+        state = {"schema": "asterion.motion-receiver-state/1", "native": {"role": "receiver-region", "frame": "world", "units": "m",
+            "points": [[0.0, 0.0], [0.0, 2.0]], "localFrame": {"basis": [[0.0, 1.0], [-1.0, 0.0]], "layout": "columns"}, "channelCapacity": 2},
+            "provenance": [{"kind": "authored-mathematical-state", "namespace": self.namespace}],
+            "qBinding": {"coordinates": [0.0, 0.0], "velocity": [0.0, 0.0], "coordinateUnits": ["m", "m"],
+                "velocityUnits": ["m/s", "m/s"], "forceUnits": ["N", "N"], "frame": "world"}}
+        binding = {"method": "basis", "sourceRole": "source-region", "receiverRole": "receiver-region", "sourceRecord": "", "receiverRecord": "",
+            "sourceOrigin": {"kind": "point", "index": 0}, "receiverOrigin": {"kind": "point", "index": 0},
+            "sourceLengthAnchors": [{"kind": "point", "index": 0}, {"kind": "point", "index": 1}],
+            "receiverLengthAnchors": [{"kind": "point", "index": 0}, {"kind": "point", "index": 1}],
+            "sourceUnits": "N", "receiverUnits": "N", "quantityUnitScale": 1.0, "positionUnitScale": 1.0,
+            "receiverChannels": [0, 1], "evidence": ["authored-mathematical-correspondence"]}
+        outputs = ["state", "mapped", "missing", "missingDependencies", "source", "receiver", "correspondence", "receiverModified", "sourceAuthorityUnchanged", "empiricalMorphologyAcceptance"]
+        def setup(assembly):
+            assembly.program("motion.retarget", compile_motion_retarget(motion, self.profile_id), ordinary_contract("motion", "retarget",
+                ["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"], outputs,
+                nullable=["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"]), dependencies=[prototype, self.profile_id])
+        query = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(self.profile_id), limit=C(1))}
+        program = Program(L([("page", query), ("pin", R(namespace=G(V("page"), "/namespace"), revision=G(V("page"), "/revision"), object=C(self.profile_id))),
+            ("receiver", R(kind=C("supplied-native-state"), digest={"op": "digest", "domain": "motion-receiver-state/v1", "value": I("/receiverState")})),
+            ("correspondence", R(schema=C("asterion.motion-correspondence/1"), source=V("pin"), receiver=V("receiver"),
+                bindings=C({"force": binding}), provenance=C([{"kind": "authored-mathematical-correspondence"}])))], C(None)))
+        program["body"]["body"] = G({"op": "native.invoke", "request": R(operation=C(self.assembly.identity("mechanism/motion.retarget")), revision=C("self"),
+            inputs=R(receiver=C(None), correspondence=C(None), receiverState=I("/receiverState"), correspondenceState=V("correspondence"), drivers=C(None)))}, "/result")
+        result = self.invoke(program, {"receiverState": state}, outputs, data={"motion": motion}, setup=setup)
+        self.assertEqual(result["state"], "native-retarget-candidate")
+        self.assertEqual(result["mapped"][0]["driver"]["offset"], [0.0, 1.0])
+        self.assertEqual(result["mapped"][0]["driver"]["receiverBinding"]["coordinateUnits"], ["m", "m"])
+        self.assertFalse(result["mapped"][0]["driver"]["receiverBinding"]["canonicalAuthority"])
+        self.assertEqual(result["receiver"]["kind"], "supplied-native-state")
+        self.assertNotIn("namespace", result["receiver"])
+        self.assertFalse(result["receiverModified"])
+        incompatible = deepcopy(state)
+        incompatible["qBinding"]["forceUnits"] = ["N", "Pa"]
+        rejected = self.invoke(program, {"receiverState": incompatible}, outputs, data={"motion": motion}, setup=setup)
+        self.assertEqual(rejected["state"], "out-of-domain")
+        self.assertIn("channel-incidence", str(rejected["mapped"][0]["counterexample"]))
+        self.assertFalse(rejected["mapped"][0]["receiverModified"])
+
+    def test_motion_retarget_uses_actual_rotated_basis_and_preserves_nonlength_quantity(self):
+        functions = {}
+        retarget_functions(functions, {"basisTolerance": 1e-12, "weightSumTolerance": 1e-12, "fidelityTolerance": 1e-12})
+        body = L([("source", Call("motion.retarget.basis", I("/source"), C(2), C(1e-12))),
+            ("receiver", Call("motion.retarget.basis", I("/receiver"), C(2), C(1e-12))),
+            ("rotation", Call("motion.retarget.rotation", V("source"), V("receiver"), C(2)))],
+            R(displacement=Call("motion.retarget.linear", C([1.0, 0.0]), R(rotation=V("rotation"), factor=C(2.0))),
+                force=Call("motion.retarget.linear", C([1.0, 0.0]), R(rotation=V("rotation"), factor=C(1.0))),
+                point=Call("motion.retarget.point", C([2.0, 0.0]), R(rotation=V("rotation"), factor=C(1.0), positionFactor=C(2.0),
+                    sourceOrigin=C([1.0, 0.0]), receiverOrigin=C([10.0, 20.0])))))
+        result = self.invoke(Program(body, functions), {"source": {"localFrame": {"basis": [[1, 0], [0, 1]], "layout": "columns"}},
+            "receiver": {"localFrame": {"basis": [[0, 1], [-1, 0]], "layout": "columns"}}}, ["displacement", "force", "point"])
+        self.assertEqual(result["displacement"], [0.0, 2.0])
+        self.assertEqual(result["force"], [0.0, 1.0])
+        self.assertEqual(result["point"], [10.0, 22.0])
+
+    def test_motion_uv_field_transfer_uses_actual_chart_incidence_without_replacing_native_geometry(self):
+        functions = {}
+        retarget_functions(functions, {"basisTolerance": 1e-12, "weightSumTolerance": 1e-12, "fidelityTolerance": 1e-12, "uvTolerance": 1e-12})
+        transform = {"rotation": [[0, -1], [1, 0]], "factor": 2.0, "positionFactor": 2.0, "sourceCount": 3,
+            "sourceOrigin": [0, 0], "receiverOrigin": [2, 3]}
+        body = L([("row", Call("motion.retarget.transfer-row", I("/row"), I("/binding"), I("/source"), I("/receiver"), C(transform), C(2)))],
+            R(transfer=V("row"), field=Call("motion.retarget.field", C([0, 0, 2, 0, 0, 2]), C(False),
+                C({"valueKind": "regional-offset"}), C(transform), List(V("row")), C(2))))
+        source = {"points": [[0, 0], [1, 0], [0, 1]], "faces": [[0, 1, 2]], "uvSets": {"authored": [[0, 0], [1, 0], [0, 1]]}, "units": "px"}
+        receiver = {"vertices": [[50, 60]], "uvSets": {"authored": [[0.25, 0.25]]}, "units": "px"}
+        result = self.invoke(Program(body, functions), {"row": {"sourceTriangle": 0, "receiverVertex": 0},
+            "binding": {"method": "uv", "sourceUVSet": "authored", "receiverUVSet": "authored"}, "source": source, "receiver": receiver}, ["transfer", "field"])
+        self.assertEqual(result["transfer"]["weights"], [0.5, 0.25, 0.25])
+        self.assertEqual(result["field"], [-1.0, 1.0])
+        self.assertEqual(result["transfer"]["fidelity"]["targetPoint"], [50, 60])
+        self.assertGreater(result["transfer"]["fidelity"]["residual"], 1.0)
+        self.assertLessEqual(result["transfer"]["chart"]["residual"], 1e-12)
+
+    def test_motion_reduced_projection_rejects_lost_required_native_components(self):
+        functions = {}
+        retarget_functions(functions, {"basisTolerance": 1e-12, "weightSumTolerance": 1e-12, "fidelityTolerance": 1e-12})
+        program = Program(R(projection=Call("motion.retarget.project", I("/field"), I("/basis"))), functions)
+        basis = {"basis": [[1.0], [0.0]], "weights": [1.0, 1.0], "maximumResidual": 0.0}
+        result = self.invoke(program, {"field": [2.0, 0.0], "basis": basis}, ["projection"])["projection"]
+        self.assertEqual(result["coordinates"], [2.0]); self.assertEqual(result["originalField"], [2.0, 0.0])
+        with self.assertRaisesRegex(Exception, "(?i)fidelity"):
+            self.invoke(program, {"field": [2.0, 1.0], "basis": basis}, ["projection"])
+
+    def test_motion_state_dependent_force_retargets_its_actual_coordinate_arguments(self):
+        functions = {}
+        retarget_functions(functions, {"basisTolerance": 1e-12, "weightSumTolerance": 1e-12, "fidelityTolerance": 1e-12})
+        native_law_functions(functions)
+        gradient_id = self.assembly.identity("mechanism/authored-force-gradient")
+        original = [
+            {"op": "add", "args": [{"op": "neg", "args": [{"op": "coordinate", "index": 0}]},
+                {"op": "mul", "args": [{"op": "constant", "value": -2.0}, {"op": "velocity", "index": 0}]},
+                {"op": "mul", "args": [{"op": "constant", "value": 3.0}, {"op": "field", "index": 0}]}]},
+            {"op": "sub", "args": [{"op": "field", "index": 1}, {"op": "coordinate", "index": 1}]}]
+        transform = {"rotation": [[0, -1], [1, 0]], "factor": 1.0, "positionFactor": 2.0,
+            "sourceOrigin": [1.0, 2.0], "receiverOrigin": [10.0, 20.0]}
+        actual_driver = {"channels": [0, 1], "phaseExpressions": [
+            {"value": {"op": "constant", "value": value}, "derivative": {"op": "constant", "value": 0.0}}
+            for value in (-5.0, 3.0)]}
+        body = L([("laws", Call("motion.retarget.laws", C(original), C(transform), C(2), C("point"))),
+            ("bound", Map(V("laws"), Call("motion.rebind-law", V("item"), C(actual_driver), C(None))))],
+            R(evaluated=Map(V("bound"), G({"op": "native.invoke", "request": R(operation=C(gradient_id), revision=C("self"),
+                inputs=R(expression=V("item"), coordinates=C([6.0, 26.0]), velocity=C([-2.0, 4.0]), time=C(0.0)))}, "/result")),
+                original=C(original), laws=V("laws")))
+        def setup(assembly):
+            assembly.program("authored-force-gradient", {"schema": "asterion.mechanics/1", "numericPolicy": "strict-reference-v1",
+                "operation": "expression-gradient", "maximumExpressionNodes": 4096, "maximumExpressionDepth": 64},
+                ordinary_contract("motion", "authored-gradient", ["expression", "coordinates", "velocity", "time"], ["value", "gradient"]))
+        result = self.invoke(Program(body, functions), {}, ["evaluated", "original", "laws"], setup=setup)
+        self.assertEqual([row["value"] for row in result["evaluated"]], [-1.0, 1.0])
+        self.assertEqual(result["evaluated"][0]["gradient"], [-0.5, 0.0])
+        self.assertEqual(result["evaluated"][1]["gradient"], [0.0, -0.5])
+        self.assertEqual(result["original"], original)
 
     def _authored_role_fitting(self, maximum_assignments=8):
         """An explicit incompatible cheapest binding, not artistic knowledge."""
@@ -991,6 +1221,99 @@ class StyleAcquisitionSourceTests(unittest.TestCase):
             "observations": [{"id": "sealed-entry", "sourceWork": "held-out-work", "partition": "test", "evidence": ["root"], "target": [1.0]}]}
         with self.assertRaisesRegex(Exception, "Untouched test works may expose only"):
             acquire_style_rules(style, [{"id": "root"}], budget=Budget(1 << 20, 1000, 1 << 20))
+
+
+class MotionAcquisitionSourceTests(unittest.TestCase):
+    """Actual later-phase numerical/evidence regressions, never demonstrations."""
+
+    def test_alignment_retains_real_monotone_path_and_cannot_bridge_missing_visibility(self):
+        from asterion.knowledge_motion_acquisition import bounded_cycle_alignment
+        def rows(values):
+            return [{"value": [value], "sigma": [0.1], "visible": [True], "support": [{"observation": index, "weight": 1.0}]}
+                for index, value in enumerate(values)]
+        reference, observed = rows([0.0, 0.5, 1.0, 0.0]), rows([0.0, 0.0, 1.0, 0.0])
+        policy = {"maximumRepeatedSteps": 1, "maximumCells": 1024, "maximumPhaseDeviation": 0.5, "minimumSharedDimensions": 1}
+        result = bounded_cycle_alignment(reference, observed, policy, budget=Budget(2 << 20, 100000, 2 << 20))
+        self.assertEqual(result["state"], "bounded-native-cycle-alignment")
+        self.assertEqual(result["path"][0], [0, 0])
+        self.assertEqual(result["path"][-1], [3, 3])
+        self.assertTrue(all((b[0] - a[0], b[1] - a[1]) in ((0, 1), (1, 0), (1, 1)) for a, b in zip(result["path"], result["path"][1:])))
+        invisible = deepcopy(observed)
+        invisible[0]["visible"] = [False]
+        rejected = bounded_cycle_alignment(reference, invisible, policy, budget=Budget(2 << 20, 100000, 2 << 20))
+        self.assertEqual(rejected["state"], "out-of-domain")
+        self.assertEqual(rejected["path"], [])
+
+    def test_native_harmonic_acquisition_uses_masked_actual_coordinate_observations(self):
+        from asterion.knowledge_motion_acquisition import fit_aligned_motion_basis
+        rows = [{"phase": index / 32, "value": [1 + 2*math.sin(math.tau*index/32), -3 + 0.5*math.cos(2*math.tau*index/32)],
+            "sigma": [0.1, 0.2], "visible": [index % 5 != 0, index % 7 != 0], "track": "authored-track",
+            "sourceWork": "authored-independent-work", "condition": "authored-condition", "support": [{"observation": index, "weight": 1.0}]} for index in range(32)]
+        policy = {"rankTolerance": 1e-12, "maximumConditionNumber": 1e8}
+        result = fit_aligned_motion_basis(rows, {"kind": "harmonic", "order": 2, "regularization": 0.0}, policy,
+            budget=Budget(16 << 20, 1000000, 16 << 20))
+        self.assertEqual(result["state"], "native-coefficients-fitted")
+        self.assertAlmostEqual(result["native"]["offset"][0], 1.0, places=10)
+        self.assertAlmostEqual(result["native"]["harmonics"][0]["sin"][0], 2.0, places=10)
+        self.assertAlmostEqual(result["native"]["harmonics"][1]["cos"][1], 0.5, places=10)
+        self.assertEqual(result["heldoutAmplitudeMorphologyInteractionAndSeamAcceptance"], "required")
+        for row in rows:
+            row["phase"] = 0.0
+        rank_failure = fit_aligned_motion_basis(rows, {"kind": "harmonic", "order": 2, "regularization": 100.0}, policy,
+            budget=Budget(16 << 20, 1000000, 16 << 20))
+        self.assertEqual(rank_failure["state"], "unidentified-native-field")
+        self.assertNotIn("native", rank_failure)
+
+    def test_period_inference_combines_actual_spectral_and_lag_support(self):
+        from asterion.knowledge_motion_acquisition import _normalize_tracks, infer_motion_periods
+        track = {"id": "authored-period-track", "source": {"record": "authored-native-mathematical-evidence"}, "sourceWork": "authored-work",
+            "partition": "fit", "condition": "authored-clock", "representation": "native-2d", "frame": "art", "units": "px",
+            "evidence": ["authored-source"], "maximumInterpolationGap": 0.1, "interpolationSigma": [0.01],
+            "observations": [{"time": {"numerator": index, "denominator": 16}, "value": [math.sin(math.tau*index/32)], "sigma": 0.01,
+                "status": "observed", "evidence": ["authored-source"]} for index in range(97)]}
+        policy = {"maximumObservations": 128, "minimumTrackSamples": 16, "minimumPeriod": 1, "maximumPeriod": 4,
+            "spectralBins": 7, "spectralOrder": 1, "maximumCandidates": 8, "minimumObservedCycles": 2,
+            "spectralWeight": 1.0, "autocorrelationWeight": 1.0, "rankTolerance": 1e-12, "maximumConditionNumber": 1e8,
+            "minimumSpectralVariance": 1e-12, "minimumLagPairs": 16, "minimumPeakSeparation": 0.01}
+        budget = Budget(32 << 20, 10000000, 32 << 20)
+        normalized = _normalize_tracks([track], policy, budget)
+        result = infer_motion_periods(normalized, policy, budget=budget)
+        best = result["candidates"][0]
+        self.assertEqual(best["period"], {"numerator": 2, "denominator": 1})
+        self.assertGreater(best["sources"][0]["spectral"]["score"], 0.99)
+        self.assertGreater(best["sources"][0]["autocorrelation"]["score"], 0.99)
+        self.assertTrue(best["sources"][0]["autocorrelation"]["support"][0]["sourceIndices"])
+
+    def test_confounded_physical_force_and_response_remain_an_actual_nullspace(self):
+        from asterion.knowledge_motion_acquisition import fit_motion_physical_parameters
+        parameters = [{"id": identity, "units": "kg", "bounds": [0.1, 10.0], "initial": 1.0,
+            "terms": [{"equation": 0, "signal": "acceleration", "component": 0, "signalUnits": "m/s2", "factor": 1.0}]}
+            for identity in ("mass", "indistinguishable-mass")]
+        observations = [{"kind": "observed", "condition": f"condition-{index}", "sourceWork": f"work-{index}", "source": {"id": index},
+            "evidence": ["authored-measurement"], "frame": "world", "equationUnits": ["N"], "right": [2.0 * acceleration], "sigma": [0.1],
+            "signals": {"acceleration": {"value": [acceleration], "units": "m/s2", "evidence": ["authored-derivative"]}}}
+            for index, acceleration in enumerate((1.0, 2.0, 3.0))]
+        result = fit_motion_physical_parameters(observations, {"parameters": parameters, "minimumIndependentObservedConditions": 2,
+            "equationUnits": ["N"], "frame": "world"}, {"rankTolerance": 1e-12, "maximumConditionNumber": 1e8},
+            budget=Budget(4 << 20, 1000000, 4 << 20))
+        self.assertEqual(result["state"], "unidentified-physical-parameters")
+        self.assertEqual(result["rank"], 1)
+        self.assertEqual(len(result["nullspace"]), 1)
+        self.assertAlmostEqual(sum(result["nullspace"][0]), 0.0, places=10)
+
+    def test_motion_measurement_cannot_claim_altered_values_or_open_untouched_test_work(self):
+        from asterion.knowledge_motion_acquisition import grounded_motion_evidence
+        record = {"id": "observed-region", "sourceWork": "source-work", "partition": "fit", "evidence": ["root"], "value": [1.0],
+            "measurementProvenance": {"sourceRoot": "root", "nativeObject": "actual-measurement", "extractorRevision": "actual-extractor-pin"}}
+        original = {key: value for key, value in record.items() if key not in ("partition", "measurementProvenance")}
+        evidence = [{"id": "root", "nativeMeasurements": {"actual-measurement": {"schema": "asterion.motion-observation/1", "sourceWork": "source-work",
+            "extractorRevision": "actual-extractor-pin", "sourceRoots": ["root"], "observation": original}}}]
+        record["value"] = [2.0]
+        with self.assertRaisesRegex(Exception, "Proposed Motion values differ"):
+            grounded_motion_evidence([record], evidence, schema="asterion.motion-observation/1", context=None, budget=Budget(1 << 20, 1000, 1 << 20))
+        record["partition"] = "test"
+        with self.assertRaisesRegex(Exception, "Untouched test works expose only"):
+            grounded_motion_evidence([record], evidence, schema="asterion.motion-observation/1", context=None, budget=Budget(1 << 20, 1000, 1 << 20))
 
 
 if __name__ == "__main__":

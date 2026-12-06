@@ -12,7 +12,7 @@ import math
 from .contracts import OwnedFault
 from .identification import observation_schema, require_calibration
 from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function, schema_object
-from .production_native import integer, arithmetic, length, native_invocation, native_result, uuid_functions, value_functions, resource_functions
+from .production_native import integer, arithmetic, length, native_invocation, native_result, uuid_functions, value_functions, resource_functions, scoped_request
 
 
 def filter_(value, name, condition):
@@ -33,12 +33,6 @@ def object_(rows, name, key, value):
 
 def bounded_array(item, maximum, minimum=0):
     return record(type=const("array"),items=item,minItems=const(minimum),maxItems=maximum)
-
-
-def scoped_request(handle, **fields):
-    return record(namespace=get(handle,"/namespace"),revision=get(handle,"/revision"),
-        lease=get(handle,"/lease",None),lease_epoch=get(handle,"/lease_epoch",0),generation=get(handle,"/generation",0),
-        selector=get(handle,"/selector",""),**fields)
 
 
 def observation_functions(plan):
@@ -243,6 +237,7 @@ def identification_program(namespace, plan, operations):
         ("interpretation",call("identify.interpret",var("encoded"),var("perception"),var("measurement"),var("taxonomy"),var("source"),var("masks"))),
         ("interpretations",map_(get(var("interpretation"),"/readings"),"reading",bind([
             ("observed",get(var("reading"),"/checked/value")),
+            ("partition",call("partition.all",get(var("observed"),"/subjects"),var("masks"),get(var("measurement"),"/measurements"),get(var("perception"),"/features"),var("source"))),
             ("identifications",map_(get(var("observed"),"/subjects"),"subject",branch(compare("eq",var("taxonomy_handle"),const(None)),
             record(subject=get(var("subject"),"/identity"),identity=const(None),status=const("characterized-with-owned-default"),canonical_write=const(False),
                 characterization=get(native_invocation(namespace,entries["default_taxonomy"],record(subject=get(var("subject"),"/identity"),observations=get(var("subject"),"/observations"),sceneryOnly=const(False))),"/result"),
@@ -251,13 +246,18 @@ def identification_program(namespace, plan, operations):
                 const(plan["candidate_page_size"]),const(plan["maximum_candidate_pages"]),const(plan["graph_work_per_candidate"]))))),
             ("scene",branch(compare("eq",var("taxonomy_handle"),const(None)),get(native_invocation(namespace,entries["default_taxonomy"],record(subject=const(None),observations=get(var("observed"),"/imageObservations"),sceneryOnly=const(True))),"/result"),get({"op":"native.invoke","request":scoped_request(var("taxonomy_handle"),
                 operation=at(get(var("taxonomy_profile"),"/operations"),const("taxonomy.traverse")),inputs=record(subject=const(None),observations=get(var("observed"),"/imageObservations"),sceneryOnly=const(True)))},"/result"))),
-        ],merge(var("observed"),record(identifications=var("identifications"),scene=var("scene"),proposal=get(var("reading"),"/proposal")))))),
-        ("unique",{"op":"and","items":[get(var("interpretation"),"/decoderComplete"),compare("eq",length(var("interpretations")),const(1))]}),
+        ],merge(var("observed"),record(identifications=var("identifications"),scene=var("scene"),proposal=get(var("reading"),"/proposal"),
+            partitions=merge(var("partition"),record(alternatives=map_(get(var("partition"),"/alternatives"),"alternative",merge(var("alternative"),
+                record(identifications=call("partition.decisions",var("alternative"),var("identifications")))))))))))),
+        ("unique",{"op":"and","items":[get(var("interpretation"),"/decoderComplete"),compare("eq",length(var("interpretations")),const(1)),
+            get(at(var("interpretations"),const(0)),"/partitions/complete"),compare("eq",length(get(at(var("interpretations"),const(0)),"/partitions/alternatives")),const(1))]}),
     ]
     only=at(var("interpretations"),const(0))
     retained=record(source=var("source"),pixels=var("pixels"),observations=var("perception"),masks=var("masks"),measurements=var("measurement"),
         interpretations=var("interpretations"),correction=var("interpretation"),
-        subjects=branch(var("unique"),get(only,"/subjects"),const([])),identifications=branch(var("unique"),get(only,"/identifications"),const([])),
+        regionSubjects=branch(compare("eq",length(var("interpretations")),const(1)),get(only,"/subjects"),const([])),
+        subjects=branch(var("unique"),get(at(get(only,"/partitions/alternatives"),const(0)),"/subjects"),const([])),
+        identifications=branch(var("unique"),get(at(get(only,"/partitions/alternatives"),const(0)),"/identifications"),const([])),
         scene=branch(var("unique"),get(only,"/scene"),const(None)),scene_relations=branch(var("unique"),get(only,"/sceneRelations"),const([])),
         interpretationState=branch(var("unique"),const("grounded-interpretation"),branch(compare("gt",length(var("interpretations")),const(1)),const("ambiguous-interpretation"),const("unresolved-interpretation"))),
         taxonomy=var("taxonomy_handle"),ownedDefault=branch(compare("eq",var("taxonomy_handle"),const(None)),const(default_taxonomy),const(None)),canonical_write=const(False),calibrations=const({k:plan[k] for k in ("mask_calibration","observation_calibration","identity_calibration")}),
@@ -265,6 +265,7 @@ def identification_program(namespace, plan, operations):
     body=bind(values,native_result("E08",namespace,plan,payload=retained,construction=retained))
     from .construction_native import native_functions
     from .identification_correction_native import correction_functions
+    from .identification_partitions_native import partition_functions
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{
         **uuid_functions(),**value_functions(),**resource_functions(),**schema_functions(plan),**observation_functions(plan),**comparison_functions(plan),
-        **native_functions(namespace,plan,entries),**correction_functions(namespace,plan,entries)},"body":body}
+        **native_functions(namespace,plan,entries),**correction_functions(namespace,plan,entries),**partition_functions(plan["partition_calibration"])},"body":body}

@@ -146,13 +146,15 @@
         "native/src/native_invocation.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_staged_reads.rs",
         "native/src/native_wire.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/sandbox.rs",
         "native/tests/checkpoint19_leases.rs"
       ],
       "future_tests": [
-        "native/tests/checkpoint19_leases.rs"
+        "native/tests/checkpoint19_leases.rs",
+        "tests/test_owned_collection_native.py"
       ],
       "omissions": [
         "Source paths expanded; full clause-level coverage and resource/authority edge-case audit remain pending. No runtime execution or acceptance evidence exists."
@@ -186,10 +188,12 @@
         "native/src/native_production.rs",
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral/container_storage.rs",
         "native/src/operative/sandbox.rs",
         "native/src/owned_inference.rs"
       ],
       "future_tests": [
+        "native/src/neutral/container_private_tests.rs",
         "tests/test_knowledge_portable.py"
       ],
       "omissions": [
@@ -240,13 +244,16 @@
       "sources": [
         "asterion/native_transactions.py",
         "native/src/native_construct.rs",
+        "native/src/native_edit.rs",
         "native/src/native_session.rs",
         "native/src/native_transactions.rs",
         "native/src/operative/durable.rs",
         "native/src/operative/transactions.rs"
       ],
       "future_tests": [
-        "native/tests/checkpoint19_transactions.rs"
+        "native/src/neutral/container_private_tests.rs",
+        "native/tests/checkpoint19_transactions.rs",
+        "tests/test_owned_collection_native.py"
       ],
       "omissions": [
         "Cross-store reader resolution of a common coordinator decision remains to be connected; crash, skew, recovery and rollback execution remain unauthorized."
@@ -260,7 +267,9 @@
       "source_line": 715,
       "state": "partial-source",
       "sources": [
+        "native/src/native_edit.rs",
         "native/src/native_session.rs",
+        "native/src/native_staged_reads.rs",
         "native/src/native_transactions.rs",
         "native/src/neutral/container.rs",
         "native/src/operative/transactions.rs"
@@ -442,18 +451,23 @@
       "sources": [
         "asterion/owned/creator.py",
         "asterion/owned/training.py",
+        "native/src/native_graph.rs",
         "native/src/native_invocation.rs",
         "native/src/native_kernels.rs",
+        "native/src/native_memory.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
         "native/src/native_wire.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral/container_storage.rs",
         "native/src/neutral/merkle.rs",
         "native/src/operative/sandbox.rs",
         "native/src/owned_inference.rs"
       ],
       "future_tests": [
+        "native/src/native_graph_tests.rs",
         "native/src/native_program.rs",
+        "native/src/neutral/container_private_tests.rs",
         "native/src/operative/sandbox.rs"
       ],
       "omissions": [
@@ -474,11 +488,13 @@
         "native/src/native_memory.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_staged_reads.rs",
         "native/src/native_wire.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/sandbox.rs",
         "native/src/operative/tasks_vfs.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "native/src/owned_json.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -693,9 +709,14 @@
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
+        "native/src/native_assignment.rs",
+        "native/src/native_graph.rs",
         "native/src/neutral_view.rs"
       ],
-      "future_tests": [],
+      "future_tests": [
+        "native/src/native_graph_tests.rs",
+        "native/tests/derivative_profiles.rs"
+      ],
       "omissions": [
         "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
       ],
@@ -929,6 +950,8 @@
       "state": "partial-source",
       "sources": [
         "asterion/knowledge_motion.py",
+        "asterion/knowledge_motion_acquisition.py",
+        "asterion/knowledge_motion_closure.py",
         "asterion/knowledge_motion_retarget.py",
         "asterion/knowledge_providers.py",
         "asterion/owned/independent_mechanics.py",
@@ -947,10 +970,12 @@
       ],
       "future_tests": [
         "native/tests/checkpoint19_mechanics.rs",
-        "tests/test_independent_mechanics.py"
+        "tests/test_independent_mechanics.py",
+        "tests/test_knowledge_portable.py"
       ],
       "omissions": [
-        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+        "K06: actual authorized-native-observation period/lag/DTW/phase/clock/physical fitting, exact schedules, nonlinear ASTs, typed in-flight receiver/correspondence retargeting and cycle seam/conservation checks are written. Finish constrained cage fitting, generalized retarget state laws, end-effector/contact coupling, full integrated flux observations, periodic fallback, multiple target authority and all nonlinear source regimes.",
+        "Independent directed integer interval verification checks actual continuous constraint ASTs/partitions/path semantics. Complete independent geometric pair-set/solid-set enumeration, contact coverage, rendered-surface binding and motion verification. Input-predicate proof is not scene collision completeness."
       ],
       "key": "K06.1@745",
       "runtime_verified": false
@@ -965,6 +990,7 @@
         "asterion/knowledge_motion_retarget.py",
         "asterion/knowledge_providers.py",
         "asterion/owned/independent_mechanics.py",
+        "asterion/owned/mechanical_cooperation.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
@@ -980,10 +1006,12 @@
       ],
       "future_tests": [
         "native/tests/checkpoint19_mechanics.rs",
-        "tests/test_independent_mechanics.py"
+        "tests/test_independent_mechanics.py",
+        "tests/test_knowledge_portable.py"
       ],
       "omissions": [
-        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+        "K06: actual authorized-native-observation period/lag/DTW/phase/clock/physical fitting, exact schedules, nonlinear ASTs, typed in-flight receiver/correspondence retargeting and cycle seam/conservation checks are written. Finish constrained cage fitting, generalized retarget state laws, end-effector/contact coupling, full integrated flux observations, periodic fallback, multiple target authority and all nonlinear source regimes.",
+        "Independent directed integer interval verification checks actual continuous constraint ASTs/partitions/path semantics. Complete independent geometric pair-set/solid-set enumeration, contact coverage, rendered-surface binding and motion verification. Input-predicate proof is not scene collision completeness."
       ],
       "key": "K06.2@746",
       "runtime_verified": false
@@ -995,14 +1023,21 @@
       "state": "partial-source",
       "sources": [
         "asterion/knowledge_providers.py",
+        "asterion/owned/collection.py",
+        "asterion/owned/creator.py",
+        "asterion/owned/independent_package.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
         "native/src/neutral_view.rs"
       ],
-      "future_tests": [],
+      "future_tests": [
+        "tests/test_owned_collection_native.py"
+      ],
       "omissions": [
-        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+        "E09: all-derivative closure/model construction, training/import and concrete taxonomy paging, signed host candidate recovery, per-entry owner allocation, fresh association sessions and independent typed-byte sweep exist. Finish full queue/result/observation budget accounting, unchanged-target maintenance, authorized evidence discovery, broader typed analytic/acquired Knowledge fitting, variable topology/new abstraction and comprehensive cross-representation semantic correction.",
+        "Private staged coherence now uses actual committed-prefix/private-tail bytes through the ordinary container parser, and checked commit reads share the caller grant. Canonical files are not copied or modified by this private view. Full semantic-index admission, closure traversal and locator publication remain material collection-scale costs; incremental verification/retained-history efficiency is not yet closed.",
+        "Native experiment sequences, exact owner/receiver pins, conservative aggregate session memory, first-run durable observations, independent decoded conventional content and a full frozen-plan runner exist. Complete OS-confined offline CPU/process evidence, task/construction/evolution experiments, all fixture-specific independent instruments, Annex action/device bindings and final authority/owner review. Concrete E09 association/sweep source and future real-container regressions exist, unrun."
       ],
       "key": "K07.1@747",
       "runtime_verified": false
@@ -1131,6 +1166,8 @@
         "asterion/knowledge_motion_retarget.py",
         "asterion/owned/geometry_import.py",
         "asterion/owned/independent_mechanics.py",
+        "asterion/owned/mechanical_cooperation.py",
+        "asterion/owned/mechanical_surface.py",
         "asterion/owned/motion_native.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
@@ -1144,16 +1181,20 @@
         "native/src/owned_mechanics_continuous.rs",
         "native/src/owned_mechanics_cycle.rs",
         "native/src/owned_mechanics_expression.rs",
+        "native/src/owned_mechanics_friction.rs",
         "native/src/owned_mechanics_interval.rs",
         "native/src/owned_mechanics_metric.rs",
-        "native/src/owned_mechanics_step.rs"
+        "native/src/owned_mechanics_solid.rs",
+        "native/src/owned_mechanics_step.rs",
+        "native/src/scene_coordinate.rs"
       ],
       "future_tests": [
         "native/tests/checkpoint19_mechanics.rs",
         "tests/test_independent_mechanics.py"
       ],
       "omissions": [
-        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+        "E04: actual source-position AST binding and playback, sparse coupled metric/force/XPBD/periodic solve, Coulomb tangent projection, interval triangle coverage and oriented solid-shell/containment checks exist. Complete supported composite-weld/contact manifolds, integration-error/continuous-force bounds, internal-material/periodic histories, SO(3) multi-chart transitions, conventional coordinatePath exports, authenticated recovery and independent rendered-surface equivalence.",
+        "Independent directed integer interval verification checks actual continuous constraint ASTs/partitions/path semantics. Complete independent geometric pair-set/solid-set enumeration, contact coverage, rendered-surface binding and motion verification. Input-predicate proof is not scene collision completeness."
       ],
       "key": "E04.1@753",
       "runtime_verified": false
@@ -1240,6 +1281,8 @@
         "asterion/owned/identification_correction_native.py",
         "asterion/owned/identification_default.py",
         "asterion/owned/identification_native.py",
+        "asterion/owned/identification_partitions.py",
+        "asterion/owned/identification_partitions_native.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/perceptual_measurements.py",
@@ -1248,11 +1291,15 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
+        "native/src/native_graph.rs",
         "native/src/owned_inference.rs"
       ],
-      "future_tests": [],
+      "future_tests": [
+        "tests/test_owned_identification_evidence.py"
+      ],
       "omissions": [
-        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+        "E08: actual masked pixel/color/silhouette/landmark measurements, owned default-taxonomy acquisition, bounded repair and ambiguous split/duplicate partition alternatives exist. Finish empirical calibration fitting/admission, authenticated partial partition/collection continuation and canonical-geometry-to-observed-image-frame comparison.",
+        "Complete clause-by-clause source audit of every inventory/Annex requirement and all 85 ARC/INT/NCA plus 8 selected-alternative rows. File presence is not discharge."
       ],
       "key": "E08.1@757",
       "runtime_verified": false
@@ -1264,8 +1311,11 @@
       "state": "partial-source",
       "sources": [
         "asterion/owned/closure_native.py",
+        "asterion/owned/collection.py",
+        "asterion/owned/creator.py",
         "asterion/owned/graph_contract.py",
         "asterion/owned/graph_training.py",
+        "asterion/owned/host.py",
         "asterion/owned/networks.py",
         "asterion/owned/observations.py",
         "asterion/owned/package.py",
@@ -1279,10 +1329,13 @@
         "native/src/owned_inference.rs"
       ],
       "future_tests": [
+        "tests/test_owned_collection_native.py",
         "tests/test_owned_graph_acquisition.py"
       ],
       "omissions": [
-        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+        "E09: all-derivative closure/model construction, training/import and concrete taxonomy paging, signed host candidate recovery, per-entry owner allocation, fresh association sessions and independent typed-byte sweep exist. Finish full queue/result/observation budget accounting, unchanged-target maintenance, authorized evidence discovery, broader typed analytic/acquired Knowledge fitting, variable topology/new abstraction and comprehensive cross-representation semantic correction.",
+        "Private staged coherence now uses actual committed-prefix/private-tail bytes through the ordinary container parser, and checked commit reads share the caller grant. Canonical files are not copied or modified by this private view. Full semantic-index admission, closure traversal and locator publication remain material collection-scale costs; incremental verification/retained-history efficiency is not yet closed.",
+        "Native experiment sequences, exact owner/receiver pins, conservative aggregate session memory, first-run durable observations, independent decoded conventional content and a full frozen-plan runner exist. Complete OS-confined offline CPU/process evidence, task/construction/evolution experiments, all fixture-specific independent instruments, Annex action/device bindings and final authority/owner review. Concrete E09 association/sweep source and future real-container regressions exist, unrun."
       ],
       "key": "E09.1@758",
       "runtime_verified": false
@@ -1312,7 +1365,9 @@
         "tests/test_owned_graph_acquisition.py"
       ],
       "omissions": [
-        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+        "E09: all-derivative closure/model construction, training/import and concrete taxonomy paging, signed host candidate recovery, per-entry owner allocation, fresh association sessions and independent typed-byte sweep exist. Finish full queue/result/observation budget accounting, unchanged-target maintenance, authorized evidence discovery, broader typed analytic/acquired Knowledge fitting, variable topology/new abstraction and comprehensive cross-representation semantic correction.",
+        "Private staged coherence now uses actual committed-prefix/private-tail bytes through the ordinary container parser, and checked commit reads share the caller grant. Canonical files are not copied or modified by this private view. Full semantic-index admission, closure traversal and locator publication remain material collection-scale costs; incremental verification/retained-history efficiency is not yet closed.",
+        "Native experiment sequences, exact owner/receiver pins, conservative aggregate session memory, first-run durable observations, independent decoded conventional content and a full frozen-plan runner exist. Complete OS-confined offline CPU/process evidence, task/construction/evolution experiments, all fixture-specific independent instruments, Annex action/device bindings and final authority/owner review. Concrete E09 association/sweep source and future real-container regressions exist, unrun."
       ],
       "key": "E09.2@759",
       "runtime_verified": false
@@ -1324,8 +1379,10 @@
       "state": "partial-source",
       "sources": [
         "asterion/owned/closure_native.py",
+        "asterion/owned/collection.py",
         "asterion/owned/graph_contract.py",
         "asterion/owned/graph_training.py",
+        "asterion/owned/independent_package.py",
         "asterion/owned/networks.py",
         "asterion/owned/observations.py",
         "asterion/owned/package.py",
@@ -1339,10 +1396,13 @@
         "native/src/owned_inference.rs"
       ],
       "future_tests": [
+        "tests/test_owned_collection_native.py",
         "tests/test_owned_graph_acquisition.py"
       ],
       "omissions": [
-        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+        "E09: all-derivative closure/model construction, training/import and concrete taxonomy paging, signed host candidate recovery, per-entry owner allocation, fresh association sessions and independent typed-byte sweep exist. Finish full queue/result/observation budget accounting, unchanged-target maintenance, authorized evidence discovery, broader typed analytic/acquired Knowledge fitting, variable topology/new abstraction and comprehensive cross-representation semantic correction.",
+        "Private staged coherence now uses actual committed-prefix/private-tail bytes through the ordinary container parser, and checked commit reads share the caller grant. Canonical files are not copied or modified by this private view. Full semantic-index admission, closure traversal and locator publication remain material collection-scale costs; incremental verification/retained-history efficiency is not yet closed.",
+        "Native experiment sequences, exact owner/receiver pins, conservative aggregate session memory, first-run durable observations, independent decoded conventional content and a full frozen-plan runner exist. Complete OS-confined offline CPU/process evidence, task/construction/evolution experiments, all fixture-specific independent instruments, Annex action/device bindings and final authority/owner review. Concrete E09 association/sweep source and future real-container regressions exist, unrun."
       ],
       "key": "E09.3@760",
       "runtime_verified": false
@@ -1372,7 +1432,9 @@
         "tests/test_owned_graph_acquisition.py"
       ],
       "omissions": [
-        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+        "E09: all-derivative closure/model construction, training/import and concrete taxonomy paging, signed host candidate recovery, per-entry owner allocation, fresh association sessions and independent typed-byte sweep exist. Finish full queue/result/observation budget accounting, unchanged-target maintenance, authorized evidence discovery, broader typed analytic/acquired Knowledge fitting, variable topology/new abstraction and comprehensive cross-representation semantic correction.",
+        "Private staged coherence now uses actual committed-prefix/private-tail bytes through the ordinary container parser, and checked commit reads share the caller grant. Canonical files are not copied or modified by this private view. Full semantic-index admission, closure traversal and locator publication remain material collection-scale costs; incremental verification/retained-history efficiency is not yet closed.",
+        "Native experiment sequences, exact owner/receiver pins, conservative aggregate session memory, first-run durable observations, independent decoded conventional content and a full frozen-plan runner exist. Complete OS-confined offline CPU/process evidence, task/construction/evolution experiments, all fixture-specific independent instruments, Annex action/device bindings and final authority/owner review. Concrete E09 association/sweep source and future real-container regressions exist, unrun."
       ],
       "key": "E09.4@761",
       "runtime_verified": false
@@ -2285,32 +2347,34 @@
   "training_or_acquisition_executed": false,
   "source_review": "Static source review and lexical token/delimiter inspection only; no product imports, builds, compilation, tests or execution. New integration and acceptance paths remain incomplete and unverified.",
   "outstanding_source_obligations": [
-    "Continue complete source reconciliation of scheduler, authenticated task continuation, invalidation/replay and cross-store decisions; no full-product execution evidence exists.",
-    "Finish aggregate operation-memory/work/read/branch/output accounting, parser/codec/FFI peaks, untrusted worker confinement and sink verification. Source now includes callback/zero-handle/random metadata, one invocation grant across preconditions/VM/postconditions, bounded host/native transport and shared read meters. These reservations are not a verified whole-process bound.",
-    "Finish staged-edit and canonical CAS cases, Evolution experience/candidate/promotion/rollback and complete independent evidence bindings. Reconciliation now uses the actual parent invocation meter with retained input/witness accounting.",
-    "Finish scoped foreign refinement and automatic grant/source enrollment with exact consumer/source revision authority. Existing observed producer lineage and atomic local output retention are implemented source, not evidence of complete interfile behavior.",
-    "Pure caching intentionally admits only the sound implemented request-free subset. Broader cache admission still requires a real purity/trace proof.",
-    "Finish exact 2D hit predicates, mixed-script shaping/fallback, per-derivative binding/task/race audit and UI resource profiles. Native/web variable stroke cap/join/miter/width behavior is connected in source; pixel and UX behavior is unexecuted.",
-    "K01: intrinsic native-buffer validation, acquired polynomial reconstruction and independent source-equation/normal/topology verification are written; broader intrinsic reconstruction and all independent 2D/voice source regimes remain incomplete.",
-    "K03: complete numerical branch recovery and broader semantic constraint/reconciliation coverage, full contextual solver/UI and shared-version behavioral audit.",
-    "K05: complete-form search/beam widening/alternative-form backtracking and authenticated compose-task continuation are written; broader expressive/source-regime acquisition, timbre and nonlinear E05 graph interaction remain.",
-    "K07: complete independent scale/maintenance edge-case reconciliation with E09 and exact observation scope audit.",
-    "Audit every Annex A content, card, menu, action and source binding; approved operational content, source studies and fitted/learned parameters remain unacquired.",
-    "K02: nonlinear role incidence, joint fit and disjoint alternate-assignment search are written with honest local failure/frontiers. Finish complete portable acquisition/repair, all-subset/fusion/population intervention and local taxonomy audit.",
-    "K04: command-curve/point-width/cap/join source parity and source-separated fitting are written. Finish material/sheens/shadow/adjacency/repair induction and portable E09 fitting.",
-    "K06: exact scheduling, native nonlinear equation assembly, coupled periodic solve and retargeting are connected in source. Complete source-to-rendered-trajectory/contact response integration and full nonlinear retargeting/domain coverage.",
+    "Finish scheduler/authenticated continuation/invalidation/replay and cross-store decisions; no runtime evidence. Host construction/task/evolution target envelopes now retain receiver guards while typed handlers enforce their target authority/CAS.",
+    "Complete aggregate operation-memory/work/read/branch/output accounting, native registration/import, parser/codec/FFI peaks and OS worker confinement. Current canonical resolution/staging/publication and local transaction source shares the parent Budget; complete branch and retained-state accounting is still under audit.",
+    "Private staged coherence now uses actual committed-prefix/private-tail bytes through the ordinary container parser, and checked commit reads share the caller grant. Canonical files are not copied or modified by this private view. Full semantic-index admission, closure traversal and locator publication remain material collection-scale costs; incremental verification/retained-history efficiency is not yet closed.",
+    "Owner-authorized private staged revisions can query already admitted baseline clips through an exact candidate-only scope. Original lease signatures, source pins, selectors, revocation and shared cost remain authoritative; invocation bindings are not inherited. Complete all foreign refinement/enrollment and staged-edit/CAS/recovery cases.",
+    "Host Character graph queries now share the caller budget and use existing exact dyadic assignment/sum kernels, actual retained frontier scope and minimum supported parallel-relation costs. Complete native/portable long-task continuation and all general graph acquisition/projection comparisons.",
+    "Pure caching admits only the sound implemented request-free subset; broader cache admission requires a real purity/trace proof.",
+    "Finish exact 2D hit predicates, mixed-script shaping/fallback, per-derivative binding/task/race audit, UI resource profiles and all native/web parity. Variable stroke behavior is connected in source; pixel/UX behavior is unexecuted.",
+    "K01: broader independent 2D/vocal acquisition and complete cross-representation intrinsic-edit reconciliation remain; actual intrinsic-buffer/polynomial reconstruction and source-equation checks are written.",
+    "K02: nonlinear incidence/joint fit/disjoint alternate assignment search is written. Finish durable authenticated continuation, broader portable acquisition/constructor/repair, all-subset/fusion/population intervention and local taxonomy audit.",
+    "K03: complete physical and semantic constraint compilation across native producers and full contextual solver/version reconciliation/UI.",
+    "K04: actual curve/cap/join source parity and source-separated fitting are written. Finish portable E09 fitting assembly and broader material/sheen/shadow/adjacency/repair induction.",
+    "K05: complete-form search and authenticated continuation are written. Broader expressive/timbre acquisition and nonlinear/branching acoustic regimes remain.",
+    "K06: actual authorized-native-observation period/lag/DTW/phase/clock/physical fitting, exact schedules, nonlinear ASTs, typed in-flight receiver/correspondence retargeting and cycle seam/conservation checks are written. Finish constrained cage fitting, generalized retarget state laws, end-effector/contact coupling, full integrated flux observations, periodic fallback, multiple target authority and all nonlinear source regimes.",
+    "K07: concrete E09 indexed maintenance/association and independent sweep source is connected. Complete collection resource accounting, selective unchanged-target maintenance, source-scale recovery/efficiency and broad edit/evolution reconciliation.",
+    "Audit every Annex A content/card/menu/action/native binding and native+web reachability. Native E08 evidence chrome still differs from current web masks/landmarks/partition views. Operational content and approved fitted/learned assets remain unacquired.",
     "E01: finish analytic projective drawing/anatomical construction and all selected contour/material operators alongside the owned neural route.",
+    "E02: spectral fields, grid tracking, moving-shutter BVH, emission and radiometric stage moments exist. Authenticated task continuation/controller/export gating is actively being connected; strict optional-field/map scene grammar and duplicate-key decoding are active source changes. Complete calibration/retention integration; no optical quality evidence. GRIN/transient light-travel are not claimed; current media require nested boundaries.",
     "E03: finish robust automatic inverse fitting, topology/retopology/UV correction and variable-topology architecture specialization.",
+    "E04: actual source-position AST binding and playback, sparse coupled metric/force/XPBD/periodic solve, Coulomb tangent projection, interval triangle coverage and oriented solid-shell/containment checks exist. Complete supported composite-weld/contact manifolds, integration-error/continuous-force bounds, internal-material/periodic histories, SO(3) multi-chart transitions, conventional coordinatePath exports, authenticated recovery and independent rendered-surface equivalence.",
     "E05: finish general branching/nonlinear and greater-than-two-channel production graphs. E06: finish broad coarticulatory/acoustic/source acquisition, multilingual frontend and semantic-control coverage.",
-    "E07: exact guarded graph revisions/replay, duplex full-passage semantic parsing and bounded source-span/plan repair are written. Finish weighted synchronous grammar/TAG, lexical/morphology induction and full long-document context continuation.",
-    "E09: actual graph-model acquisition, raw-source observations, neutral closure assembly and real acquired/media chunk transfer are written. Finish authorized evidence discovery, broader typed analytic/provider synthesis (all specialized K acquisition), variable topology/new abstraction induction and comprehensive cross-representation semantic correction and collection maintenance.",
-    "E02: spectral texture fields, grid delta/ratio tracking, moving-shutter BVH refit, staged/adaptive radiometric moments and actual homogeneous/heterogeneous emission are written. Finish authenticated stage/controller/export integration and independent calibration machinery. GRIN and transient light-travel are not claimed; current media require nested boundaries.",
-    "E04: state-dependent coupled forces/mass, sparse XPBD, periodic solving, explicit retained paths and continuous predicate/triangle-set partitions are written. Complete scene-to-position-expression binding, rendered trajectory agreement, contact/friction correction and broad cloth/body interaction.",
-    "E08: actual masked pixel/color/silhouette/landmark measurements, owned default-taxonomy acquisition and bounded observation repair are written. Complete portable/host production integration, ambiguous split/duplicate hypotheses, complete open-set calibration and continuation.",
-    "Native PNG/APNG/ZIP/MOV/WebM source metadata, allocation and timing checks are hardened, unexecuted. Finish cross-domain lifetime accounting and complete static integration reconciliation.",
-    "Complete clause-by-clause source audit, including all 85 ARC/INT/NCA and 8 selected-alternative rows. Source presence is not discharge.",
-    "Actual native experiment sequences, exact owner/receiver pins, conservative aggregate session memory, first-run durable observations, independent decoded conventional content and a full frozen-plan runner are written. Complete OS-confined offline CPU/process evidence, native task/construction/evolution experiments, E09 collection sweep, every fixture-specific independent instrument, all Annex A action/device bindings and final authority/owner review paths. No full-product source completeness or acceptance is claimed.",
-    "Independent directed integer interval verification checks actual continuous constraint ASTs/partitions/path semantics with explicit unknown bounds. Complete independent geometric pair-set enumeration/CCD, surface binding and final rendered-motion verification; input-constraint proof is not scene collision completeness."
+    "E07: exact guarded graph replay, full-passage semantic parsing and bounded repair exist. Finish weighted synchronous grammar/TAG, lexical/morphology induction and full long-document context continuation.",
+    "E08: actual masked pixel/color/silhouette/landmark measurements, owned default-taxonomy acquisition, bounded repair and ambiguous split/duplicate partition alternatives exist. Finish empirical calibration fitting/admission, authenticated partial partition/collection continuation and canonical-geometry-to-observed-image-frame comparison.",
+    "E09: all-derivative closure/model construction, training/import and concrete taxonomy paging, signed host candidate recovery, per-entry owner allocation, fresh association sessions and independent typed-byte sweep exist. Finish full queue/result/observation budget accounting, unchanged-target maintenance, authorized evidence discovery, broader typed analytic/acquired Knowledge fitting, variable topology/new abstraction and comprehensive cross-representation semantic correction.",
+    "Complete static integration reconciliation of all shared native request scopes, codecs, outputs and resource lifetimes. Optional source-grant fields now copy actual present non-null values; zero generations are never fabricated as defaults.",
+    "Complete clause-by-clause source audit of every inventory/Annex requirement and all 85 ARC/INT/NCA plus 8 selected-alternative rows. File presence is not discharge.",
+    "Native experiment sequences, exact owner/receiver pins, conservative aggregate session memory, first-run durable observations, independent decoded conventional content and a full frozen-plan runner exist. Complete OS-confined offline CPU/process evidence, task/construction/evolution experiments, all fixture-specific independent instruments, Annex action/device bindings and final authority/owner review. Concrete E09 association/sweep source and future real-container regressions exist, unrun.",
+    "Independent directed integer interval verification checks actual continuous constraint ASTs/partitions/path semantics. Complete independent geometric pair-set/solid-set enumeration, contact coverage, rendered-surface binding and motion verification. Input-predicate proof is not scene collision completeness.",
+    "Future private-container and scoped/exact Character graph regressions are written only. No product build, compilation, tests, inference, training, acquisition, benchmark, output demonstration, deployment or full-product acceptance has run."
   ],
   "assets_state": "No owned trained models/corpora acquired. Actual acquisition/training code is written but unexecuted; no fake weights or operational demonstration media constructed.",
   "changed_source_locations": [
@@ -2319,6 +2383,8 @@
     "asterion/knowledge_geometry.py",
     "asterion/knowledge_methodology.py",
     "asterion/knowledge_motion.py",
+    "asterion/knowledge_motion_acquisition.py",
+    "asterion/knowledge_motion_closure.py",
     "asterion/knowledge_motion_retarget.py",
     "asterion/knowledge_music.py",
     "asterion/knowledge_providers.py",
@@ -2329,24 +2395,32 @@
     "asterion/native_tasks.py",
     "asterion/owned",
     "asterion/owned/closure_native.py",
+    "asterion/owned/collection.py",
     "asterion/owned/conformance.py",
     "asterion/owned/conventional_observation.py",
+    "asterion/owned/creator.py",
     "asterion/owned/discourse.py",
     "asterion/owned/discourse_native.py",
     "asterion/owned/document_revision.py",
     "asterion/owned/document_revision_native.py",
     "asterion/owned/executable_providers.py",
     "asterion/owned/full_product_validation.py",
+    "asterion/owned/geometry_import.py",
     "asterion/owned/graph_contract.py",
     "asterion/owned/graph_training.py",
+    "asterion/owned/host.py",
     "asterion/owned/identification.py",
     "asterion/owned/identification_correction_native.py",
     "asterion/owned/identification_default.py",
     "asterion/owned/identification_native.py",
+    "asterion/owned/identification_partitions.py",
+    "asterion/owned/identification_partitions_native.py",
     "asterion/owned/independent_glb.py",
     "asterion/owned/independent_mechanics.py",
     "asterion/owned/independent_package.py",
+    "asterion/owned/mechanical_cooperation.py",
     "asterion/owned/mechanical_surface.py",
+    "asterion/owned/motion_native.py",
     "asterion/owned/narrative.py",
     "asterion/owned/narrative_native.py",
     "asterion/owned/native_evaluation.py",
@@ -2355,31 +2429,43 @@
     "asterion/owned/observation_native.py",
     "asterion/owned/observations.py",
     "asterion/owned/ownership.py",
+    "asterion/owned/package.py",
     "asterion/owned/package_observation.py",
     "asterion/owned/perceptual_measurements.py",
     "asterion/owned/perceptual_native.py",
     "asterion/owned/portable.py",
     "asterion/owned/portable_creator.py",
     "asterion/owned/preparation.py",
+    "asterion/owned/production.py",
+    "asterion/owned/production_native.py",
+    "asterion/owned/radiance_native.py",
     "asterion/owned/semantic.py",
     "asterion/owned/semantic_native.py",
+    "asterion/owned/sound_native.py",
+    "asterion/owned/structured.py",
     "asterion/owned/synthesis.py",
     "asterion/owned/synthesis_native.py",
     "asterion/owned/training.py",
+    "asterion/owned/voice_native.py",
     "asterion/studio.py",
     "asterion/web",
     "asterion/web/studio.js",
+    "asterion/web/style.css",
     "native/Cargo.toml",
     "native/android",
     "native/src/derivatives.rs",
     "native/src/derivatives_bounded.rs",
     "native/src/host.rs",
     "native/src/knowledge_native.rs",
+    "native/src/lib.rs",
+    "native/src/native_assignment.rs",
     "native/src/native_callbacks.rs",
     "native/src/native_conformance.rs",
     "native/src/native_construct.rs",
     "native/src/native_edit.rs",
     "native/src/native_geometry.rs",
+    "native/src/native_graph.rs",
+    "native/src/native_graph_tests.rs",
     "native/src/native_invocation.rs",
     "native/src/native_kernels.rs",
     "native/src/native_memory.rs",
@@ -2387,11 +2473,16 @@
     "native/src/native_program.rs",
     "native/src/native_session.rs",
     "native/src/native_snapshot.rs",
+    "native/src/native_staged_reads.rs",
     "native/src/native_task_cache.rs",
     "native/src/native_task_stage.rs",
     "native/src/native_tasks.rs",
+    "native/src/native_transactions.rs",
     "native/src/native_wire.rs",
     "native/src/neutral",
+    "native/src/neutral/container.rs",
+    "native/src/neutral/container_private_tests.rs",
+    "native/src/neutral/container_storage.rs",
     "native/src/neutral_view",
     "native/src/neutral_view.rs",
     "native/src/neutral_view/media.rs",
@@ -2401,13 +2492,16 @@
     "native/src/owned_codec.rs",
     "native/src/owned_decode.rs",
     "native/src/owned_inference.rs",
+    "native/src/owned_json.rs",
     "native/src/owned_mechanics.rs",
     "native/src/owned_mechanics_collision.rs",
     "native/src/owned_mechanics_continuous.rs",
     "native/src/owned_mechanics_cycle.rs",
     "native/src/owned_mechanics_expression.rs",
+    "native/src/owned_mechanics_friction.rs",
     "native/src/owned_mechanics_interval.rs",
     "native/src/owned_mechanics_metric.rs",
+    "native/src/owned_mechanics_solid.rs",
     "native/src/owned_mechanics_step.rs",
     "native/src/owned_transport.rs",
     "native/src/owned_transport_fields.rs",
@@ -2416,11 +2510,13 @@
     "native/src/owned_transport_volume.rs",
     "native/src/owned_video.rs",
     "native/src/scene_asset.rs",
+    "native/src/scene_coordinate.rs",
     "native/src/scene_dynamic.rs",
     "native/tests",
     "native/tests/checkpoint19_budget.rs",
     "native/tests/checkpoint19_mechanics.rs",
     "native/tests/checkpoint19_transport.rs",
+    "native/tests/derivative_profiles.rs",
     "native/verification/independent_reader.mjs",
     "native/verification/independent_reader.test.mjs",
     "native/verification/independent_worker.mjs",
@@ -2429,44 +2525,48 @@
     "tests/test_independent_mechanics.py",
     "tests/test_independent_package.py",
     "tests/test_knowledge_portable.py",
+    "tests/test_owned_collection_native.py",
     "tests/test_owned_conformance.py",
-    "tests/test_owned_graph_acquisition.py"
+    "tests/test_owned_graph_acquisition.py",
+    "tests/test_owned_identification_evidence.py"
   ],
   "source_status": "active incomplete source implementation; checkpoint preservation is not an intermediate product or acceptance",
   "current_resumption": {
     "native_shared": [
-      "Continue complete source reconciliation of scheduler, authenticated task continuation, invalidation/replay and cross-store decisions; no full-product execution evidence exists.",
-      "Finish aggregate operation-memory/work/read/branch/output accounting, parser/codec/FFI peaks, untrusted worker confinement and sink verification. Source now includes callback/zero-handle/random metadata, one invocation grant across preconditions/VM/postconditions, bounded host/native transport and shared read meters. These reservations are not a verified whole-process bound.",
-      "Finish staged-edit and canonical CAS cases, Evolution experience/candidate/promotion/rollback and complete independent evidence bindings. Reconciliation now uses the actual parent invocation meter with retained input/witness accounting.",
-      "Finish scoped foreign refinement and automatic grant/source enrollment with exact consumer/source revision authority. Existing observed producer lineage and atomic local output retention are implemented source, not evidence of complete interfile behavior.",
-      "Pure caching intentionally admits only the sound implemented request-free subset. Broader cache admission still requires a real purity/trace proof.",
-      "Finish exact 2D hit predicates, mixed-script shaping/fallback, per-derivative binding/task/race audit and UI resource profiles. Native/web variable stroke cap/join/miter/width behavior is connected in source; pixel and UX behavior is unexecuted."
+      "Finish scheduler/authenticated continuation/invalidation/replay and cross-store decisions; no runtime evidence. Host construction/task/evolution target envelopes now retain receiver guards while typed handlers enforce their target authority/CAS.",
+      "Complete aggregate operation-memory/work/read/branch/output accounting, native registration/import, parser/codec/FFI peaks and OS worker confinement. Current canonical resolution/staging/publication and local transaction source shares the parent Budget; complete branch and retained-state accounting is still under audit.",
+      "Private staged coherence now uses actual committed-prefix/private-tail bytes through the ordinary container parser, and checked commit reads share the caller grant. Canonical files are not copied or modified by this private view. Full semantic-index admission, closure traversal and locator publication remain material collection-scale costs; incremental verification/retained-history efficiency is not yet closed.",
+      "Owner-authorized private staged revisions can query already admitted baseline clips through an exact candidate-only scope. Original lease signatures, source pins, selectors, revocation and shared cost remain authoritative; invocation bindings are not inherited. Complete all foreign refinement/enrollment and staged-edit/CAS/recovery cases.",
+      "Host Character graph queries now share the caller budget and use existing exact dyadic assignment/sum kernels, actual retained frontier scope and minimum supported parallel-relation costs. Complete native/portable long-task continuation and all general graph acquisition/projection comparisons.",
+      "Pure caching admits only the sound implemented request-free subset; broader cache admission requires a real purity/trace proof.",
+      "Finish exact 2D hit predicates, mixed-script shaping/fallback, per-derivative binding/task/race audit, UI resource profiles and all native/web parity. Variable stroke behavior is connected in source; pixel/UX behavior is unexecuted."
     ],
     "knowledge": [
-      "K01: intrinsic native-buffer validation, acquired polynomial reconstruction and independent source-equation/normal/topology verification are written; broader intrinsic reconstruction and all independent 2D/voice source regimes remain incomplete.",
-      "K03: complete numerical branch recovery and broader semantic constraint/reconciliation coverage, full contextual solver/UI and shared-version behavioral audit.",
-      "K05: complete-form search/beam widening/alternative-form backtracking and authenticated compose-task continuation are written; broader expressive/source-regime acquisition, timbre and nonlinear E05 graph interaction remain.",
-      "K07: complete independent scale/maintenance edge-case reconciliation with E09 and exact observation scope audit.",
-      "Audit every Annex A content, card, menu, action and source binding; approved operational content, source studies and fitted/learned parameters remain unacquired.",
-      "K02: nonlinear role incidence, joint fit and disjoint alternate-assignment search are written with honest local failure/frontiers. Finish complete portable acquisition/repair, all-subset/fusion/population intervention and local taxonomy audit.",
-      "K04: command-curve/point-width/cap/join source parity and source-separated fitting are written. Finish material/sheens/shadow/adjacency/repair induction and portable E09 fitting.",
-      "K06: exact scheduling, native nonlinear equation assembly, coupled periodic solve and retargeting are connected in source. Complete source-to-rendered-trajectory/contact response integration and full nonlinear retargeting/domain coverage."
+      "K01: broader independent 2D/vocal acquisition and complete cross-representation intrinsic-edit reconciliation remain; actual intrinsic-buffer/polynomial reconstruction and source-equation checks are written.",
+      "K02: nonlinear incidence/joint fit/disjoint alternate assignment search is written. Finish durable authenticated continuation, broader portable acquisition/constructor/repair, all-subset/fusion/population intervention and local taxonomy audit.",
+      "K03: complete physical and semantic constraint compilation across native producers and full contextual solver/version reconciliation/UI.",
+      "K04: actual curve/cap/join source parity and source-separated fitting are written. Finish portable E09 fitting assembly and broader material/sheen/shadow/adjacency/repair induction.",
+      "K05: complete-form search and authenticated continuation are written. Broader expressive/timbre acquisition and nonlinear/branching acoustic regimes remain.",
+      "K06: actual authorized-native-observation period/lag/DTW/phase/clock/physical fitting, exact schedules, nonlinear ASTs, typed in-flight receiver/correspondence retargeting and cycle seam/conservation checks are written. Finish constrained cage fitting, generalized retarget state laws, end-effector/contact coupling, full integrated flux observations, periodic fallback, multiple target authority and all nonlinear source regimes.",
+      "K07: concrete E09 indexed maintenance/association and independent sweep source is connected. Complete collection resource accounting, selective unchanged-target maintenance, source-scale recovery/efficiency and broad edit/evolution reconciliation.",
+      "Audit every Annex A content/card/menu/action/native binding and native+web reachability. Native E08 evidence chrome still differs from current web masks/landmarks/partition views. Operational content and approved fitted/learned assets remain unacquired."
     ],
     "executables": [
       "E01: finish analytic projective drawing/anatomical construction and all selected contour/material operators alongside the owned neural route.",
+      "E02: spectral fields, grid tracking, moving-shutter BVH, emission and radiometric stage moments exist. Authenticated task continuation/controller/export gating is actively being connected; strict optional-field/map scene grammar and duplicate-key decoding are active source changes. Complete calibration/retention integration; no optical quality evidence. GRIN/transient light-travel are not claimed; current media require nested boundaries.",
       "E03: finish robust automatic inverse fitting, topology/retopology/UV correction and variable-topology architecture specialization.",
+      "E04: actual source-position AST binding and playback, sparse coupled metric/force/XPBD/periodic solve, Coulomb tangent projection, interval triangle coverage and oriented solid-shell/containment checks exist. Complete supported composite-weld/contact manifolds, integration-error/continuous-force bounds, internal-material/periodic histories, SO(3) multi-chart transitions, conventional coordinatePath exports, authenticated recovery and independent rendered-surface equivalence.",
       "E05: finish general branching/nonlinear and greater-than-two-channel production graphs. E06: finish broad coarticulatory/acoustic/source acquisition, multilingual frontend and semantic-control coverage.",
-      "E07: exact guarded graph revisions/replay, duplex full-passage semantic parsing and bounded source-span/plan repair are written. Finish weighted synchronous grammar/TAG, lexical/morphology induction and full long-document context continuation.",
-      "E09: actual graph-model acquisition, raw-source observations, neutral closure assembly and real acquired/media chunk transfer are written. Finish authorized evidence discovery, broader typed analytic/provider synthesis (all specialized K acquisition), variable topology/new abstraction induction and comprehensive cross-representation semantic correction and collection maintenance.",
-      "E02: spectral texture fields, grid delta/ratio tracking, moving-shutter BVH refit, staged/adaptive radiometric moments and actual homogeneous/heterogeneous emission are written. Finish authenticated stage/controller/export integration and independent calibration machinery. GRIN and transient light-travel are not claimed; current media require nested boundaries.",
-      "E04: state-dependent coupled forces/mass, sparse XPBD, periodic solving, explicit retained paths and continuous predicate/triangle-set partitions are written. Complete scene-to-position-expression binding, rendered trajectory agreement, contact/friction correction and broad cloth/body interaction.",
-      "E08: actual masked pixel/color/silhouette/landmark measurements, owned default-taxonomy acquisition and bounded observation repair are written. Complete portable/host production integration, ambiguous split/duplicate hypotheses, complete open-set calibration and continuation.",
-      "Native PNG/APNG/ZIP/MOV/WebM source metadata, allocation and timing checks are hardened, unexecuted. Finish cross-domain lifetime accounting and complete static integration reconciliation."
+      "E07: exact guarded graph replay, full-passage semantic parsing and bounded repair exist. Finish weighted synchronous grammar/TAG, lexical/morphology induction and full long-document context continuation.",
+      "E08: actual masked pixel/color/silhouette/landmark measurements, owned default-taxonomy acquisition, bounded repair and ambiguous split/duplicate partition alternatives exist. Finish empirical calibration fitting/admission, authenticated partial partition/collection continuation and canonical-geometry-to-observed-image-frame comparison.",
+      "E09: all-derivative closure/model construction, training/import and concrete taxonomy paging, signed host candidate recovery, per-entry owner allocation, fresh association sessions and independent typed-byte sweep exist. Finish full queue/result/observation budget accounting, unchanged-target maintenance, authorized evidence discovery, broader typed analytic/acquired Knowledge fitting, variable topology/new abstraction and comprehensive cross-representation semantic correction.",
+      "Complete static integration reconciliation of all shared native request scopes, codecs, outputs and resource lifetimes. Optional source-grant fields now copy actual present non-null values; zero generations are never fabricated as defaults."
     ],
     "acceptance": [
-      "Complete clause-by-clause source audit, including all 85 ARC/INT/NCA and 8 selected-alternative rows. Source presence is not discharge.",
-      "Actual native experiment sequences, exact owner/receiver pins, conservative aggregate session memory, first-run durable observations, independent decoded conventional content and a full frozen-plan runner are written. Complete OS-confined offline CPU/process evidence, native task/construction/evolution experiments, E09 collection sweep, every fixture-specific independent instrument, all Annex A action/device bindings and final authority/owner review paths. No full-product source completeness or acceptance is claimed.",
-      "Independent directed integer interval verification checks actual continuous constraint ASTs/partitions/path semantics with explicit unknown bounds. Complete independent geometric pair-set enumeration/CCD, surface binding and final rendered-motion verification; input-constraint proof is not scene collision completeness."
+      "Complete clause-by-clause source audit of every inventory/Annex requirement and all 85 ARC/INT/NCA plus 8 selected-alternative rows. File presence is not discharge.",
+      "Native experiment sequences, exact owner/receiver pins, conservative aggregate session memory, first-run durable observations, independent decoded conventional content and a full frozen-plan runner exist. Complete OS-confined offline CPU/process evidence, task/construction/evolution experiments, all fixture-specific independent instruments, Annex action/device bindings and final authority/owner review. Concrete E09 association/sweep source and future real-container regressions exist, unrun.",
+      "Independent directed integer interval verification checks actual continuous constraint ASTs/partitions/path semantics. Complete independent geometric pair-set/solid-set enumeration, contact coverage, rendered-surface binding and motion verification. Input-predicate proof is not scene collision completeness.",
+      "Future private-container and scoped/exact Character graph regressions are written only. No product build, compilation, tests, inference, training, acquisition, benchmark, output demonstration, deployment or full-product acceptance has run."
     ],
     "later_phases": [
       "No product build, compilation, tests, inference, training, acquisition, benchmark or deployment has been performed.",
@@ -2521,6 +2621,7 @@
       "sources": [
         "asterion/native_transactions.py",
         "native/src/native_construct.rs",
+        "native/src/native_edit.rs",
         "native/src/native_session.rs",
         "native/src/native_transactions.rs",
         "native/src/neutral/cbor.rs",
@@ -2571,6 +2672,7 @@
       "sources": [
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral/container_storage.rs",
         "native/src/operative/sandbox.rs",
         "native/src/owned_inference.rs"
       ],
@@ -2590,6 +2692,7 @@
         "native/src/native_session.rs",
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral/container_storage.rs",
         "native/src/operative/sandbox.rs",
         "native/src/owned_codec.rs",
         "native/src/owned_inference.rs"
@@ -2608,6 +2711,7 @@
         "native/src/native_invocation.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_staged_reads.rs",
         "native/src/native_wire.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/sandbox.rs"
@@ -2675,6 +2779,7 @@
       "sources": [
         "asterion/native_transactions.py",
         "native/src/native_construct.rs",
+        "native/src/native_edit.rs",
         "native/src/native_session.rs",
         "native/src/native_transactions.rs",
         "native/src/operative/durable.rs",
@@ -2771,12 +2876,15 @@
         "native/src/native_invocation.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_staged_reads.rs",
         "native/src/native_wire.rs",
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral/container_storage.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/sandbox.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "native/src/owned_json.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -2833,6 +2941,9 @@
         "E09.2"
       ],
       "sources": [
+        "asterion/owned/collection.py",
+        "asterion/owned/creator.py",
+        "asterion/owned/host.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
@@ -2870,6 +2981,9 @@
       ],
       "sources": [
         "asterion/knowledge_providers.py",
+        "asterion/owned/collection.py",
+        "asterion/owned/creator.py",
+        "asterion/owned/independent_package.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
@@ -2957,12 +3071,15 @@
         "asterion/owned/networks.py",
         "asterion/owned/production.py",
         "asterion/owned/training.py",
+        "native/src/native_graph.rs",
         "native/src/native_invocation.rs",
         "native/src/native_kernels.rs",
+        "native/src/native_memory.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
         "native/src/native_wire.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral/container_storage.rs",
         "native/src/neutral/merkle.rs",
         "native/src/operative/sandbox.rs",
         "native/src/owned_inference.rs"
@@ -3140,13 +3257,19 @@
         "R02"
       ],
       "sources": [
+        "asterion/owned/mechanical_cooperation.py",
+        "asterion/owned/mechanical_surface.py",
+        "asterion/owned/motion_native.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "native/src/owned_mechanics_friction.rs",
+        "native/src/owned_mechanics_solid.rs",
+        "native/src/scene_coordinate.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -3222,12 +3345,15 @@
         "E08.1"
       ],
       "sources": [
+        "asterion/owned/identification_partitions.py",
+        "asterion/owned/identification_partitions_native.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
+        "native/src/native_graph.rs",
         "native/src/owned_inference.rs"
       ],
       "state": "source-reconciliation-pending",
@@ -3242,6 +3368,9 @@
         "E09.2"
       ],
       "sources": [
+        "asterion/owned/collection.py",
+        "asterion/owned/creator.py",
+        "asterion/owned/host.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
@@ -3395,13 +3524,16 @@
       "sources": [
         "asterion/owned/creator.py",
         "asterion/owned/training.py",
+        "native/src/native_graph.rs",
         "native/src/native_invocation.rs",
         "native/src/native_kernels.rs",
+        "native/src/native_memory.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
         "native/src/native_wire.rs",
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral/container_storage.rs",
         "native/src/neutral/merkle.rs",
         "native/src/operative/sandbox.rs",
         "native/src/owned_inference.rs"
@@ -3420,7 +3552,9 @@
       "sources": [
         "asterion/native_transactions.py",
         "native/src/native_construct.rs",
+        "native/src/native_edit.rs",
         "native/src/native_session.rs",
+        "native/src/native_staged_reads.rs",
         "native/src/native_transactions.rs",
         "native/src/neutral/container.rs",
         "native/src/operative/durable.rs",
@@ -3593,6 +3727,7 @@
         "native/src/native_invocation.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_staged_reads.rs",
         "native/src/native_wire.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/sandbox.rs"
@@ -3664,6 +3799,7 @@
       "sources": [
         "asterion/native_transactions.py",
         "native/src/native_construct.rs",
+        "native/src/native_edit.rs",
         "native/src/native_session.rs",
         "native/src/native_transactions.rs",
         "native/src/operative/durable.rs",
@@ -3797,11 +3933,16 @@
         "K06.2"
       ],
       "sources": [
+        "asterion/knowledge_motion.py",
+        "asterion/knowledge_motion_retarget.py",
         "asterion/knowledge_providers.py",
+        "asterion/owned/mechanical_cooperation.py",
         "asterion/owned/native_backend.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
+        "native/src/native_assignment.rs",
+        "native/src/native_graph.rs",
         "native/src/native_invocation.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
@@ -3824,6 +3965,11 @@
       ],
       "sources": [
         "asterion/knowledge_providers.py",
+        "asterion/owned/collection.py",
+        "asterion/owned/creator.py",
+        "asterion/owned/identification_partitions.py",
+        "asterion/owned/identification_partitions_native.py",
+        "asterion/owned/independent_package.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
@@ -3832,6 +3978,7 @@
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
+        "native/src/native_graph.rs",
         "native/src/neutral_view.rs",
         "native/src/owned_inference.rs"
       ],
@@ -3912,6 +4059,9 @@
         "E09.2"
       ],
       "sources": [
+        "asterion/owned/collection.py",
+        "asterion/owned/creator.py",
+        "asterion/owned/host.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
@@ -3988,6 +4138,7 @@
       "sources": [
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral/container_storage.rs",
         "native/src/operative/sandbox.rs",
         "native/src/owned_inference.rs"
       ],
@@ -4006,12 +4157,15 @@
         "native/src/native_invocation.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_staged_reads.rs",
         "native/src/native_wire.rs",
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral/container_storage.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/sandbox.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "native/src/owned_json.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -4027,7 +4181,9 @@
       "sources": [
         "asterion/native_transactions.py",
         "native/src/native_construct.rs",
+        "native/src/native_edit.rs",
         "native/src/native_session.rs",
+        "native/src/native_staged_reads.rs",
         "native/src/native_transactions.rs",
         "native/src/neutral/container.rs",
         "native/src/operative/durable.rs",
@@ -4074,6 +4230,7 @@
       "sources": [
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral/container_storage.rs",
         "native/src/operative/sandbox.rs",
         "native/src/owned_inference.rs"
       ],
@@ -6472,11 +6629,20 @@
     "Independent continuous verification uses bounded directed integer/dyadic arithmetic and real series remainder enclosures, checks original constraint ASTs and full path partitions, and preserves unknown/false outcomes. Geometry/contact-set completeness remains separate and open.",
     "K02 alternate incidence assignments now undergo owned nonlinear fitting and actual joint checks with bounded disjoint search/frontiers. K06 connects exact phase scheduling, continuous drivers and same-state nonlinear coupled periodic mechanics source.",
     "E04 generic source includes sparse derivatives, state-dependent metric/force solves and complete supplied-predicate/triangle-set interval certificates. Render/contact integration is still active.",
-    "E08 masked perceptual measurement/default taxonomy/acquired correction source and native video parser hardening are present; E08 full integration and E09 concrete taxonomy/association adapters remain active."
+    "E08 masked perceptual measurement/default taxonomy/acquired correction source and native video parser hardening are present; E08 full integration and E09 concrete taxonomy/association adapters remain active.",
+    "Private canonical candidate validation now appends only changed bytes into an anonymous bounded suffix over the real pinned committed prefix. The ordinary container parser reopens the exact staged footer/locator/manifest; canonical publication remains independent and exact. Prefix overwrite/truncation is prohibited in source, with future actual-byte regressions.",
+    "Canonical resolver/staging/publication and local transaction code shares the parent work/read grant; append opening and full commit closure reads have bounded APIs. Source and temporary records remain unverified at runtime, and full-index/closure/locator scale costs are not declared solved.",
+    "Private query scope binds one owner-authorized child revision to already admitted baseline clip policies, preserves actual signed source leases/shared costs/revocation, and clears invocation bindings. clipAttach returns actual epoch/generation. Host construction target envelopes no longer require a fictitious preexisting foreign revision.",
+    "Host Character graph matching now uses existing exact dyadic assignment and sum kernels, no finite-cost cutoff or floating epsilon pruning, and minimum supported parallel-relation costs. Frontier memory, search work and source-scope continuation are caller bounded. Future large-unary/small-relation and denial regressions are written.",
+    "Concrete E09 collection source connects actual taxonomy.page/update, durable per-entry UUID/key allocation, signed host checkpoints, independent Character construction, separate resumable association, fresh owner sessions and final independent byte-backed semantic-record sweep. Remaining budget/selective-maintenance/scale obligations are explicit.",
+    "K06 source acquires period/phase/clock/track/physical fits from exact authorized native observation Objects, preserves rank/alias uncertainty, and checks owned cycle seams/events/integrated conservation. Actual in-flight receiver/correspondence values retain source provenance and require exact digests/units/frames.",
+    "E04 source adds actual native scene-to-coordinate expressions and matching playback, Coulomb tangent projection, complete supplied-boundary interval partitions, oriented solid topology/shell checks and initial containment. Composite manifolds, integration-error bounds and independent rendered-solid validation remain open.",
+    "E08 source retains actual ambiguous subject partitions/duplicate alternatives and exposes masks/landmarks/alternative selections in existing web results. Empirical knownness calibration and full geometric projection comparisons remain incomplete.",
+    "Owned and Knowledge native request builders preserve only real non-null optional scope values; no default zero generations or null leases are injected. Existing generic Ed25519 dependency is declared for owned construction; no dependency was installed."
   ],
   "prior_preserved_source": {
-    "local_commit": "d1afbf254ed8e6cb821c84f9bdc02b0d630871cc",
-    "remote_commit": "82260037e70570e66d95b282405d4512cc2ac78a",
-    "tree": "f2bfbf1f4e82c883497be4e20a897d5dcb0b5c88"
+    "local_commit": "502fd809b5466195e779ecca2e51d95315eb09bc",
+    "remote_commit": "3d3bd5e3b91c4acc3f63c76a8efe06c382bccaa6",
+    "tree": "e0781068cadae377e5a8440a2b2edb343e226d17"
   }
 }

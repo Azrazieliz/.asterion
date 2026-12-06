@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from .contracts import OwnedFault
 from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function
-from .production_native import length, integer, native_invocation, value_functions
+from .production_native import length, integer, native_invocation, value_functions, scoped_request
 from .construction_native import kind_is, and_, or_, flat, range_, fold
 from .identification_native import all_, keys, object_
 
@@ -101,9 +101,8 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
         ("scope", require(and_(compare("eq", get(var("asset"), "/origin"), const("observed-input")),
             compare("eq", get(var("asset"), "/state"), const("materialized-evidence")), compare("eq", get(var("asset"), "/claimsCanonicalTruth"), const(False)),
             compare("gt", length(get(var("asset"), "/evidence")), const(0))), const(True), "actual-authorized-native-media-input")),
-        ("info", get({"op":"native.query", "request":record(namespace=get(var("handle"), "/namespace"), revision=get(var("handle"), "/revision"),
-            id=get(var("handle"), "/object"), operation=const("resourceInfo"), lease=get(var("handle"), "/lease", None),
-            lease_epoch=get(var("handle"), "/lease_epoch", 0), generation=get(var("handle"), "/generation", 0), selector=get(var("handle"), "/selector", ""))}, "/info")),
+        ("info", get({"op":"native.query", "request":scoped_request(var("handle"),
+            id=get(var("handle"), "/object"), operation=const("resourceInfo"))}, "/info")),
         ("actual", require(and_(compare("eq", get(var("info"), "/size"), get(var("asset"), "/descriptor/size")),
             compare("eq", get(var("info"), "/size"), get(var("asset"), "/descriptor/bytes")),
             compare("eq", get(var("info"), "/sha256"), get(var("asset"), "/descriptor/sha256")),
@@ -118,9 +117,8 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
             compare("gt", length(get(var("acquisition"), "/objectives")), const(0))), const(True), "actual-acquired-owned-parameter")),
         ("handle", branch(kind_is(get(var("asset"), "/resource"), "string"),
             record(namespace=const(namespace), revision=var("source_revision"), object=get(var("asset"), "/resource")), get(var("asset"), "/resource"))),
-        ("info", get({"op":"native.query", "request":record(namespace=get(var("handle"), "/namespace"), revision=get(var("handle"), "/revision"),
-            id=get(var("handle"), "/object"), operation=const("resourceInfo"), lease=get(var("handle"), "/lease", None),
-            lease_epoch=get(var("handle"), "/lease_epoch", 0), generation=get(var("handle"), "/generation", 0), selector=get(var("handle"), "/selector", ""))}, "/info")),
+        ("info", get({"op":"native.query", "request":scoped_request(var("handle"),
+            id=get(var("handle"), "/object"), operation=const("resourceInfo"))}, "/info")),
         ("actual", require(and_(compare("eq", get(var("info"), "/size"), get(var("asset"), "/descriptor/bytes")),
             compare("eq", get(var("info"), "/sha256"), get(var("asset"), "/descriptor/sha256")),
             compare("eq", get(var("info"), "/chunks"), get(var("asset"), "/descriptor/chunks"))), const(True), "actual-immutable-acquired-resource-bytes")),
@@ -197,6 +195,9 @@ def full_file_program(namespace, plan, operations):
         ("operations", call("closure.bind-value", get(proposal, "/operations"), var("ids"))),
         ("content", call("closure.bind-value", get(proposal, "/content"), var("ids"))),
         ("data", call("closure.bind-value", get(proposal, "/data"), var("ids"))),
+        ("data", merge(var("data"),record(constructionIdentityMap=var("ids")),
+            branch(compare("eq",get(inputs,"/objective/collectionSource",None),const(None)),const({}),
+                record(collectionSource=get(inputs,"/objective/collectionSource"))))),
         ("profile_record", record(id=var("profile_id"), kind=const("Object"), type=const("asterion:profile"), payload=record(content=var("content"), data=var("data"), operations=var("operations")))),
         ("objects", concat(var("objects"), array(var("profile_record")))),
         ("mechanism_rows", map_(var("mechanisms"), "item", get(var("item"), "/mechanism"))),
@@ -208,7 +209,7 @@ def full_file_program(namespace, plan, operations):
         ("records", record(**{name: object_(var("mechanism_rows") if name == "mechanisms" else var(name), "row", get(var("row"), "/id"), var("row")) for name in groups})),
     ]
     constructed = record(portableClosure=const(True), namespace=var("target_namespace"), derivative=const(derivative), records=var("records"), content=var("content"), data=var("data"),
-        operations=var("operations"), profile_id=var("profile_id"), exports=var("exports"),
+        operations=var("operations"), profile_id=var("profile_id"), identities=var("ids"), exports=var("exports"),
         chunks=map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/chunk")),
         ownedRoots=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/ownedRoot")),
             flat(map_(var("assets"), "asset", map_(get(var("asset"), "/descriptor/chunks"), "chunk", get(var("chunk"), "/chunk"))))),

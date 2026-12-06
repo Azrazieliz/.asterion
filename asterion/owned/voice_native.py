@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from .contracts import OwnedFault
 from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function
-from .production_native import length, arithmetic, integer, native_invocation, native_result, uuid_functions, value_functions, resource_functions
+from .production_native import length, arithmetic, integer, native_invocation, native_result, uuid_functions, value_functions, resource_functions, scoped_request
 from .construction_native import and_, or_, fold, range_, flat, kind_is
 
 
@@ -202,10 +202,8 @@ def identity_functions(namespace, plan, entries):
     result = branch(compare("eq", get(state, "/mode"), const("waveform")), record(signal=call("voice.character-waveform", state), state=const(None), measurement=const(None)),
         require(compare("eq", get(state, "/mode"), const("articulatory-source-filter")), call("voice.character-filter", state, var("seed")), "actual-Character-vocal-realization-mode"))
     functions["voice.character"] = function(["binding", "performance", "seed"], bind([
-        ("reply", {"op": "native.invoke", "request": record(namespace=get(var("binding"), "/namespace"), revision=get(var("binding"), "/revision"),
-            operation=get(var("binding"), "/operation"), inputs=record(performance=var("performance")),
-            lease=get(var("binding"), "/lease", None), lease_epoch=get(var("binding"), "/lease_epoch", None), generation=get(var("binding"), "/generation", None),
-            binding=get(var("binding"), "/binding", None))}),
+        ("reply", {"op": "native.invoke", "request": scoped_request(var("binding"),
+            operation=get(var("binding"), "/operation"), inputs=record(performance=var("performance")))}),
         ("vocal", get(var("reply"), "/result/vocalState")),
         ("same_clock", require(and_(compare("eq", rate, get(var("performance"), "/sampleRate")), compare("eq", samples, get(var("performance"), "/sampleCount"))),
             const(True), "Character-preserves-exact-performance-clock")),
@@ -239,12 +237,13 @@ def performance_functions(plan):
         arithmetic("add", var("acc"), at(get(var("performance"), "/duration/values"), var("i"))))
     end = branch(compare("eq", integer("add", var("index"), const(1)), length(var("units"))), var("samples"),
         get(clock(arithmetic("floor", arithmetic("mul", arithmetic("div", cumulative, duration_sum), var("samples")))), "/numerator"))
+    interval_row = record(phone_index=var("index"), phone=get(var("unit"), "/phone"),
+        start_sample=get(var("acc"), "/boundary"), end_sample=var("end"), frequency_hz=at(get(var("performance"), "/hz/values"), var("index")),
+        effort=at(get(var("performance"), "/effort/values"), var("index")), register=call("voice.register", var("performance"), var("index")))
     interval_fold = fold(var("units"), "unit", record(boundary=const(0), rows=const([])), bind([
         ("end", end),
         ("unit", require(compare("gt", var("end"), get(var("acc"), "/boundary")), var("unit"), "actual-phone-sample-support")),
-    ], record(boundary=var("end"), rows=concat(get(var("acc"), "/rows"), array(record(phone_index=var("index"), phone=get(var("unit"), "/phone"),
-        start_sample=get(var("acc"), "/boundary"), end_sample=var("end"), frequency_hz=at(get(var("performance"), "/hz/values"), var("index")),
-        effort=at(get(var("performance"), "/effort/values"), var("index")), register=call("voice.register", var("performance"), var("index")))))))
+    ], record(boundary=var("end"), rows=concat(get(var("acc"), "/rows"), array(interval_row)))))
     functions["voice.speech-timeline"] = function(["units", "performance"], bind([
         ("samples", actual_samples), ("allocation", interval_fold),
     ], record(segments=get(var("allocation"), "/rows"), samples=var("samples"), sampleRate=const(plan["sample_rate"]))))

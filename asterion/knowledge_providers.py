@@ -540,7 +540,12 @@ def G(value, path, default=None):
     return result
 def A(operator, *args): return {"op": "arithmetic", "operator": operator, "args": list(args)}
 def Z(operator, left, right): return {"op": "integer", "operator": operator, "args": [left, right]}
-def Q(operator, left, right): return {"op": "compare", "operator": operator, "args": [left, right]}
+def Q(operator, left, right):
+    # Relational native mathematics compares the actual represented integers,
+    # rationals and binary64 numbers exactly. Equality remains canonical typed
+    # identity; no integer is silently rounded through a floating conversion.
+    return {"op": "compare", "operator": operator, "args": [left, right],
+            **({"numeric": "exact-real"} if operator in ("lt", "le", "gt", "ge") else {})}
 def R(**fields): return {"op": "record", "fields": fields}
 def L(bindings, body): return {"op": "let", "bindings": [{"name": name, "value": value} for name, value in bindings], "body": body}
 def T(condition, yes, no): return {"op": "if", "condition": condition, "then": yes, "else": no}
@@ -557,6 +562,10 @@ def Concat(*args): return {"op": "concat", "args": list(args)}
 def Both(*items): return {"op": "and", "items": list(items)}
 def Either(*items): return {"op": "or", "items": list(items)}
 def Require(condition, value, code): return {"op": "assert", "condition": condition, "value": value, "code": code}
+def native_request_scope(handle, *, required=("namespace", "revision", "operation")):
+    """Copy actual optional scope assertions without inventing null assertions."""
+    return Merge(R(**{name: G(handle, "/" + name) for name in required}), Obj(Filter(Entries(handle), Both(
+        Q("in", At(V("item"), C(0)), C(["lease", "lease_epoch", "generation", "binding"])), Q("ne", At(V("item"), C(1)), C(None))))))
 def Range(start, end): return {"op": "range", "start": start, "end": end}
 def Entries(value): return {"op": "entries", "value": value}
 def Obj(entries): return {"op": "object", "entries": entries}
@@ -1366,10 +1375,7 @@ def compile_methodology_production(methodology, operation_ids):
           source=R(authority=C(methodology["authority"]), operation=C(operation_ids["methodology.construct"])),
           retainedBindings=G(V("candidate"), "/bindings"))))), R(seed=G(V("candidate"), "/seed"), revision=G(producer, "/revision"), instruction=I("/instruction")))
     outputs = Map(G(V("final"), "/population"), R(index=G(V("candidate"), "/index"),
-        production={"op": "native.invoke", "request": R(namespace=G(producer, "/namespace"), revision=G(producer, "/revision"),
-            operation=G(producer, "/operation"), inputs=production_inputs, lease=G(producer, "/lease", C(None)),
-            lease_epoch=G(producer, "/lease_epoch", C(None)), generation=G(producer, "/generation", C(None)),
-            binding=G(producer, "/binding", C(None)))}), "candidate")
+        production={"op": "native.invoke", "request": Merge(native_request_scope(producer), R(inputs=production_inputs))}), "candidate")
     return Program(Require(Both(Q("ge", I("/maximumRepairs"), C(0)), Q("gt", I("/count"), C(0))), L([
         ("selectionCall", invoke("methodology.select", R(selections=I("/selections"), count=I("/count"), seed=I("/seed")))),
         ("selection", G(V("selectionCall"), "/result"))],
@@ -2144,8 +2150,7 @@ def compile_artist_audition(namespace, profile_id, compose_operation, extent_ope
         Q("eq", G(V("sourceOffer"), "/namespace"), C(namespace)), Q("eq", G(V("sourceOffer"), "/revision"), G(V("page"), "/revision")),
         Q("eq", G(V("sourceOffer"), "/contract/inputs/performance/semantic_id"), C("asterion:sound/performance")),
         Q("eq", G(V("sourceOffer"), "/contract/outputs/waveform/semantic_id"), C("asterion:audio/waveform"))),
-        Merge(Obj(Filter(Entries(V("sourceOffer")), Q("in", At(V("item"), C(0)),
-            C(["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "binding"])))), R(performanceRole=C("performance"), signalRole=C("waveform"))),
+        Merge(native_request_scope(V("sourceOffer")), R(performanceRole=C("performance"), signalRole=C("waveform"))),
         "actual-independently-bound-Artist-instrument-contract")
     realized_score = Merge(V("compositionScore"), R(arrangement=Merge(G(V("compositionScore"), "/arrangement"),
         R(sourceOperators=Obj(Map(G(V("compositionScore"), "/arrangement/voices"), List(G(V("item"), "/role"), V("sourceOperator"))))))))
@@ -2155,8 +2160,7 @@ def compile_artist_audition(namespace, profile_id, compose_operation, extent_ope
     duration = A("div", A("mul", C(60.0), I("/bars"), G(V("era"), "/metre/beatsPerBar")), I("/tempoBeatsPerMinute"))
     inputs = Merge(G(I("/producer"), "/inputs"), R(instruction=C(""), duration=duration, seed=I("/seed")),
         Obj(List(List(G(I("/producer"), "/constructionRole"), native_score))))
-    produce = {"op": "native.invoke", "request": Merge(Obj(Filter(Entries(I("/producer")),
-        Q("in", At(V("item"), C(0)), C(["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "binding"])))), R(inputs=inputs))}
+    produce = {"op": "native.invoke", "request": Merge(native_request_scope(I("/producer")), R(inputs=inputs))}
     return Program(Require(Both(Q("gt", I("/tempoBeatsPerMinute"), C(0.0)), Q("gt", I("/ticksPerBeat"), C(0)), Q("gt", I("/bars"), C(0))),
         L([("page", page)], Require(Q("eq", Len(G(V("page"), "/records")), C(1)), L([
             ("artist", G(At(G(V("page"), "/records"), C(0)), "/payload/data/artist")), ("era", At(G(V("artist"), "/eras"), I("/era"))),
@@ -2634,7 +2638,7 @@ def validate_native_candidate(request, value, context):
             "K03": ("shared", "versions"),
             "K04": ("identity", "illustrations", "rules", "studies", "variation"),
             "K05": ("identity", "examples", "demonstrations", "eras", "studies", "variation"),
-            "K06": ("identity", "drivers", "loops", "interactions", "variation"),
+            "K06": ("identity", "drivers", "loops", "interactions", "variation", "retargeting", "closure"),
             "K07": ("families", "terms", "candidates"),
         }[profile]
         missing = [field for field in required if field not in knowledge]
@@ -3604,15 +3608,79 @@ class KnowledgeProvider:
         if not drivers:
             fail("unacquired_motion", "Motion has no actual native time field")
         for identity, driver in drivers.items():
-            if driver.get("observations"):
-                fit = fit_periodic_observations(driver["observations"], period=driver["period"], order=driver["fitOrder"],
+            if driver.get("acquisition") is not None:
+                from .knowledge_motion_acquisition import acquire_motion_driver
+                source = driver["acquisition"]
+                acquired = acquire_motion_driver(source["tracks"], source["basis"], source["policy"], evidence=evidence, context=context, budget=budget)
+                if acquired["native"] is None:
+                    fail("unresolved_motion_acquisition", "Actual source evidence retains competing or unidentified native Motion readings", driver=identity, acquisition=acquired)
+                driver.update(acquired["native"])
+                driver["acquisitionRecord"] = acquired
+            elif driver.get("observations"):
+                from .knowledge_motion_acquisition import grounded_motion_evidence
+                grounded, untouched = grounded_motion_evidence(driver["observations"], evidence,
+                    schema="asterion.motion-observation/1", context=context, budget=budget)
+                fit = fit_periodic_observations([row for row in grounded if row["partition"] == "fit"], period=driver["period"], order=driver["fitOrder"],
                     regularization=driver.get("regularization", 0), budget=budget)
+                fit["fit"]["untouchedTestWorks"] = untouched
                 driver.update(fit)
+            if driver.get("physicalAcquisition") is not None:
+                from .knowledge_motion_acquisition import grounded_motion_evidence, fit_motion_physical_parameters
+                source = driver["physicalAcquisition"]
+                grounded, untouched = grounded_motion_evidence(source["observations"], evidence,
+                    schema="asterion.motion-physical-measurement/1", context=context, budget=budget)
+                fitted = fit_motion_physical_parameters([row for row in grounded if row["partition"] == "fit"], source["model"], source["policy"], budget=budget)
+                fitted["untouchedTestWorks"] = untouched
+                if fitted["state"] != "native-physical-parameters-fitted":
+                    fail("unresolved_motion_physics", "Actual force and response evidence does not identify a unique native physical interpretation", driver=identity, acquisition=fitted)
+                bindings = source["bindings"]
+                if set(bindings) != set(fitted["parameters"]):
+                    fail("incomplete_motion_physical_binding", "Every acquired physical parameter needs its actual native operative destination", driver=identity)
+                assigned = set()
+                for parameter, destinations in bindings.items():
+                    if not isinstance(destinations, list) or not destinations:
+                        fail("incomplete_motion_physical_binding", "An acquired parameter has no actual operative destination", parameter=parameter)
+                    for destination in destinations:
+                        pointer = destination["pointer"]
+                        if pointer in assigned or not pointer.startswith("/") or pointer.split("/")[1] not in (
+                                "stiffness", "damping", "contactResidualScale", "compliance", "stateLaw", "materialResponse"):
+                            fail("invalid_motion_physical_binding", "Acquired physical values may bind only their declared actual driver response fields", pointer=pointer)
+                        assigned.add(pointer)
+                        if canonical(at_pointer(driver, pointer)) != canonical(destination["expected"]):
+                            fail("stale_motion_physical_binding", "The actual native parameter destination changed before acquisition assembly", pointer=pointer)
+                        value = fitted["parameters"][parameter]
+                        if value["units"] != destination["units"]:
+                            fail("incompatible_motion_physical_binding", "Actual parameter units differ from their native destination", pointer=pointer)
+                        parent_pointer, component = pointer.rsplit("/", 1)
+                        parent = at_pointer(driver, parent_pointer)
+                        component = component.replace("~1", "/").replace("~0", "~")
+                        if isinstance(parent, list):
+                            parent[int(component)] = value["value"]
+                        else:
+                            parent[component] = value["value"]
+                driver["physicalAcquisitionRecord"] = fitted
             if driver.get("representation") not in ("native-2d", "native-3d", "appearance"):
                 fail("incomplete_motion", "Motion driver must retain its actual native representation domain", driver=identity)
             assembly.object("motion/dynamics/" + identity, "motion:periodic-field", {**driver, "id": identity,
                 "actions": {"Evaluate field": "motion.evaluate", "Inspect trajectory": "motion.trace"}}, role="motion.dynamics", binding="/drivers/" + pointer_segment(identity), preserve=["id", "actions", "demonstrations"])
         motion["drivers"] = drivers
+        retargeting = motion["retargeting"]
+        prototypes = keyed(retargeting["prototypes"])
+        if set(prototypes) != set(drivers):
+            fail("incomplete_motion_correspondence", "Every native Motion driver requires its actual source anchor/prototype representation")
+        prototype_objects = {}
+        for identity, descriptor_name in prototypes.items():
+            if not isinstance(descriptor_name, str) or not descriptor_name:
+                fail("unacquired_motion_prototype", "A Motion prototype must resolve an actual owned native representation", driver=identity)
+            descriptor = self._represent(descriptor_name, descriptors, item, motion, context, budget)
+            native = descriptor.get("native", {})
+            if not any(native.get(field) for field in ("paths", "regions", "vertices", "layers", "controls")):
+                fail("unacquired_motion_prototype", "Retargeting needs actual native source construction and anchors, not only a rendered loop", driver=identity)
+            prototype_objects[identity] = assembly.asset("motion/prototype/" + identity, descriptor)
+            rule = drivers[identity].get("retarget")
+            if not isinstance(rule, dict) or type(rule.get("required")) is not bool:
+                fail("unacquired_motion_correspondence", "A driver must own its actual required-role and retargeting scope", driver=identity)
+        retargeting["prototypes"] = prototype_objects
         assembly.object("motion/identity", "motion:identity", motion["identity"], role="motion.identity", binding="/identity")
         if len(motion["loops"]) < 2:
             fail("incomplete_motion_examples", "Motion requires multiple actual representative cyclic clips")
@@ -3648,6 +3716,20 @@ class KnowledgeProvider:
             dependencies=[profile_id, *([mechanical_operation] if mechanical_operation is not None else [])])
         assembly.program("motion.trace", compile_motion_trace(profile_id), ordinary_contract("motion", "trace", ["driver", "samples", "start", "end"],
             ["driver", "period", "points", "frame", "units", "scope", "includesInspectionEndpoint"]), dependencies=[profile_id])
+        from .knowledge_motion_retarget import compile_motion_retarget
+        assembly.program("motion.retarget", compile_motion_retarget(motion, profile_id), ordinary_contract("motion", "retarget",
+            ["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"], ["state", "mapped", "missing", "missingDependencies", "source", "receiver", "correspondence",
+                "receiverModified", "sourceAuthorityUnchanged", "empiricalMorphologyAcceptance"], nullable=["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"]),
+            dependencies=[profile_id, *prototype_objects.values()])
+        from .knowledge_motion import compile_motion_mechanical_fields
+        assembly.program("motion.mechanical-fields", compile_motion_mechanical_fields(motion, profile_id, assembly.operation("motion.retarget")),
+            ordinary_contract("motion", "mechanical-fields", ["start", "end", "receiver", "correspondence", "receiverState", "correspondenceState", "drivers", "periods"],
+                ["state", "clock", "fields", "retargeting", "source", "receiverModified", "sourceAuthorityUnchanged", "empiricalAcceptance"],
+                nullable=["receiver", "correspondence", "receiverState", "correspondenceState", "drivers", "periods"]), dependencies=[profile_id, assembly.operation("motion.retarget")])
+        from .knowledge_motion_closure import compile_motion_cycle_verification
+        assembly.program("motion.verify-cycle", compile_motion_cycle_verification(motion, profile_id, assembly.operation("motion.retarget")),
+            ordinary_contract("motion", "verify-cycle", ["observation"], ["state", "complete", "localCoherent", "obligations", "phaseClocks", "source", "receiver",
+                "observationDigest", "clock", "inputAuthority", "canonicalAdmission", "empiricalAcceptance"]), dependencies=[profile_id, assembly.operation("motion.retarget")])
 
     def _taxonomy(self, assembly, taxonomy, descriptors, item, evidence, context, budget):
         families = keyed(taxonomy["families"])

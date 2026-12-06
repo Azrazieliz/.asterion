@@ -1,6 +1,7 @@
 //! glTF-owned articulation, morphs and animation evaluation. The bind state is
 //! immutable; time selection produces disposable geometry for the exact frame.
 use super::*;
+#[path="scene_coordinate.rs"]mod coordinate;
 
 #[derive(Clone,Default)]
 pub(super) struct Deformation{
@@ -117,7 +118,7 @@ struct Channel{node:usize,property:Property,interpolation:Interpolation,times:Ve
 #[derive(Clone)]
 struct SurfaceTrack{node:usize,primitive:usize,times:Vec<f64>,positions:Vec<Vec<V3>>,interpolation:Interpolation}
 #[derive(Clone)]
-struct Animation{name:String,channels:Vec<Channel>,surfaces:Vec<SurfaceTrack>,start:f64,end:f64,clock:Option<Value>}
+struct Animation{name:String,channels:Vec<Channel>,surfaces:Vec<SurfaceTrack>,coordinate:Option<coordinate::Track>,start:f64,end:f64,clock:Option<Value>}
 pub(super) struct Rig{nodes:Vec<Node>,order:Vec<usize>,skins:Vec<Skin>,animations:Vec<Animation>,bytes:usize}
 
 fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool)->Result<Animation>{
@@ -202,12 +203,17 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTr
         for frame in frames{if frame.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: retained cloth topology extent".into());}positions.push(native::floats::<3>(frame,c)?);}
         surfaces.push(SurfaceTrack{node:instance.node,primitive:instance.primitive,times:times.clone(),positions,interpolation});
     }
-    if channels.is_empty()&&surfaces.is_empty(){return Err("E_INCOMPLETE: retained timeline has no owned channels or surfaces".into());}
+    let coordinate=value.get("coordinatePath").map(|source|coordinate::Track::load(source,&times,&value["times"],parts,instances,names,joint_start,nodes,bytes,limit,c)).transpose()?;
+    if let Some(track)=&coordinate{
+        for(node,property)in track.joint_properties(){if used.contains(&(node,property as u8)){return Err("E_CONFLICT: actual coordinate path and keyframe channel both own the same joint property".into());}}
+        for(node,primitive)in &surface_ids{if track.surface(*node,*primitive).is_some(){return Err("E_CONFLICT: actual coordinate path and sampled cloth both own the same surface".into());}}
+    }
+    if channels.is_empty()&&surfaces.is_empty()&&coordinate.is_none(){return Err("E_INCOMPLETE: retained timeline has no owned channels, surfaces or coordinate path".into());}
     let clock_bytes=crate::native_program::value_bytes(&value["times"],limit.saturating_sub(*bytes)as u64,0)?
         .checked_add(crate::native_program::value_bytes(&value["duration"],limit.saturating_sub(*bytes)as u64,0)?).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: retained exact clock metadata")?;
     reserve(bytes,usize::try_from(clock_bytes)?,limit)?;
     let name=value["name"].as_str().unwrap_or("Native animation");reserve(bytes,name.len(),limit)?;
-    Ok(Animation{name:name.into(),channels,surfaces,start:0.,end,clock:Some(json!({"times":value["times"],"duration":value["duration"],"units":"s","encoding":"rational"}))})
+    Ok(Animation{name:name.into(),channels,surfaces,coordinate,start:0.,end,clock:Some(json!({"times":value["times"],"duration":value["duration"],"units":"s","encoding":"rational"}))})
 }
 impl Rig{
     pub(super) fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64);
@@ -217,7 +223,7 @@ impl Rig{
             for channel in &animation.channels{retained.vec(&channel.times)?;retained.vec(&channel.values)?;}
             retained.vec(&animation.surfaces)?;for surface in &animation.surfaces{retained.vec(&surface.times)?;retained.vec(&surface.positions)?;
                 for frame in &surface.positions{retained.vec(frame)?;}}
-            if let Some(clock)=&animation.clock{retained.value(clock)?;}}
+            if let Some(track)=&animation.coordinate{track.resident(&mut retained)?;}if let Some(clock)=&animation.clock{retained.value(clock)?;}}
         Ok(retained.0)
     }
     pub fn native(value:&Value,parts:&[&Value],instances:&[Instance],budget:&RenderBudget,limit:usize,c:&AtomicBool)->Result<Option<Self>>{
@@ -338,12 +344,12 @@ impl Rig{
                 start=start.min(times[0]);end=end.max(times[count-1]);channels.push(Channel{node,property,interpolation,times,values,components});
             }
             if channels.is_empty(){return Err("E_INTEGRITY: empty native animation".into());}
-            animations.push(Animation{name:animation.name().unwrap_or("Animation").into(),channels,surfaces:Vec::new(),start,end,clock:None});
+            animations.push(Animation{name:animation.name().unwrap_or("Animation").into(),channels,surfaces:Vec::new(),coordinate:None,start,end,clock:None});
         }
         Ok(Self{nodes,order,skins,animations,bytes})
     }
     pub fn describe(&self)->Value{json!({"nodes":self.nodes.len(),"skins":self.skins.len(),"decodedBytes":self.bytes,
-        "clips":self.animations.iter().enumerate().map(|(i,a)|json!({"index":i,"name":a.name,"start":a.start,"end":a.end,"channels":a.channels.len(),"surfaceTracks":a.surfaces.len(),"clock":a.clock})).collect::<Vec<_>>(),
+        "clips":self.animations.iter().enumerate().map(|(i,a)|json!({"index":i,"name":a.name,"start":a.start,"end":a.end,"channels":a.channels.len(),"surfaceTracks":a.surfaces.len(),"mechanicalCoordinatePath":a.coordinate.is_some(),"clock":a.clock})).collect::<Vec<_>>(),
         "interpolation":["STEP","LINEAR","CUBICSPLINE"],"rotation":"quaternion spherical interpolation; normalized cubic output",
         "deformation":"authored morph deltas followed by normalized linear blend skinning","canonicalState":"original bind buffers and transforms retained"})}
     fn pose(&self,view:&NativeView,c:&AtomicBool)->Result<(Vec<Node>,Vec<M4>)>{
@@ -357,6 +363,7 @@ impl Rig{
                     Property::Rotation=>node.rotation=quaternion(value.try_into().map_err(|_|"E_SHAPE: rotation")?)?,
                     Property::Scale=>node.scale=value.try_into().map_err(|_|"E_SHAPE: scale")?,Property::Weights=>node.weights=value,}
             }
+            if let Some(track)=&animation.coordinate{let coordinates=track.sample(time,c)?;track.pose(&coordinates,&mut nodes)?;}
         }
         let mut world=vec![IDENTITY;nodes.len()];
         for &i in &self.order{check(c)?;let node=&nodes[i];let local=match node.matrix{Some(m)=>m,None=>trs(node.translation,quaternion(node.rotation)?,node.scale)};
@@ -403,7 +410,8 @@ fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
 
 pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<Asset>{
     let Some(rig)=&asset.rig else{return Ok(asset.clone())};
-    let scratch=rig.nodes.len().checked_mul(256).and_then(|n|n.checked_add(rig.nodes.iter().map(|n|n.weights.len()*4).sum::<usize>())).ok_or("E_LIMIT: posed rig scratch")?;
+    let mut coordinate_scratch=0usize;for animation in &rig.animations{if let Some(track)=&animation.coordinate{coordinate_scratch=coordinate_scratch.max(track.scratch_bytes()?);}}
+    let scratch=rig.nodes.len().checked_mul(256).and_then(|n|n.checked_add(rig.nodes.iter().map(|n|n.weights.len()*4).sum::<usize>())).and_then(|n|n.checked_add(coordinate_scratch)).ok_or("E_LIMIT: posed rig scratch")?;
     let metadata=crate::native_program::value_bytes(&asset.description,budget.decoded_bytes as u64,0)?
         .checked_add(crate::native_program::value_bytes(&asset.bindings,budget.decoded_bytes as u64,0)?).ok_or("E_LIMIT: posed metadata")?;
     let mut retained=RetainedScene(0);retained.asset(asset)?;
@@ -411,12 +419,15 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
         .filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: posed aggregate memory")?;
     let(nodes,world)=rig.pose(view,c)?;let mut result=asset.clone();result.rig=None;
     let animation=view.animation.map(|index|rig.animations.get(index).ok_or("E_RANGE: native animation index")).transpose()?;
+    let coordinate_track=animation.and_then(|clip|clip.coordinate.as_ref());
+    let coordinates=if let(Some(clip),Some(track))=(animation,coordinate_track){Some(track.sample(animation_time(clip,view),c)?)}else{None};
     let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];
     for instance in &mut result.instances{
         check(c)?;let node=&nodes[instance.node];let source=&instance.geometry;
         let surface=animation.and_then(|clip|clip.surfaces.iter().find(|track|track.node==instance.node&&track.primitive==instance.primitive).map(|track|(track,animation_time(clip,view))));
+        let coordinate_surface=coordinate_track.and_then(|track|track.surface(instance.node,instance.primitive));
         let has_deformation=node.skin.is_some()||!source.deformation.morphs.is_empty();
-        if let Some((track,time))=surface{
+        if surface.is_some()||coordinate_surface.is_some(){
             // Cloth samples already contain the final world-space solution.
             // Applying the owning joint or component transform again would
             // incorrectly double the file's solved motion.
@@ -425,11 +436,16 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
                 .and_then(|n|n.checked_add(source.deformation.bytes())).ok_or("E_LIMIT: posed final surface bytes")?;
             bytes=bytes.checked_add(extent).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: posed final surface memory")?;
             let mut geometry=(**source).clone();
-            let lower=track.times.partition_point(|t|*t<=time).saturating_sub(1).min(track.times.len()-1);let upper=(lower+1).min(track.times.len()-1);
-            let span=track.times[upper]-track.times[lower];let u=if span>0.&&track.interpolation==Interpolation::Linear{((time-track.times[lower])/span).clamp(0.,1.)}else{0.};
-            for(index,target)in geometry.positions.iter_mut().enumerate(){if index%4096==0{check(c)?;}
-                for axis in 0..3{target[axis]=((1.-u)*track.positions[lower][index][axis]as f64+u*track.positions[upper][index][axis]as f64)as f32;}
-                if target.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: retained surface interpolation overflow".into());}
+            if let Some(bindings)=coordinate_surface{let values=coordinates.as_deref().ok_or("E_INVARIANT: actual sampled coordinate state")?;
+                if bindings.len()!=geometry.positions.len(){return Err("E_SHAPE: actual mechanical surface binding extent".into());}
+                for(index,target)in geometry.positions.iter_mut().enumerate(){if index%4096==0{check(c)?;}for axis in 0..3{let value=values[bindings[index][axis]];if value.abs()>f32::MAX as f64{return Err("E_RANGE: actual mechanical surface exceeds display precision range".into());}target[axis]=value as f32;}}
+            }else{let(track,time)=surface.ok_or("E_INVARIANT: selected actual surface path")?;
+                let lower=track.times.partition_point(|t|*t<=time).saturating_sub(1).min(track.times.len()-1);let upper=(lower+1).min(track.times.len()-1);
+                let span=track.times[upper]-track.times[lower];let u=if span>0.&&track.interpolation==Interpolation::Linear{((time-track.times[lower])/span).clamp(0.,1.)}else{0.};
+                for(index,target)in geometry.positions.iter_mut().enumerate(){if index%4096==0{check(c)?;}
+                    for axis in 0..3{target[axis]=((1.-u)*track.positions[lower][index][axis]as f64+u*track.positions[upper][index][axis]as f64)as f32;}
+                    if target.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: retained surface interpolation overflow".into());}
+                }
             }
             let normals=geometry.normals.get_or_insert_with(||vec![[0.;3];geometry.positions.len()]);normals.fill([0.;3]);
             for(index,triangle)in geometry.triangles.iter().enumerate(){if index%4096==0{check(c)?;}
