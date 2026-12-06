@@ -169,7 +169,8 @@ class SessionBackend:
                         "generation": handle.generation, "selector": handle.selector}, budget)
                     if result.get("revision") != handle.revision:
                         raise OwnedFault("stale_receipt", "Clipped resource range pin changed")
-                    raw.extend(bytes(result["bytes"]))
+                    native_bytes = result["bytes"]
+                    raw.extend(bytes(native_bytes["nativeBytes"] if isinstance(native_bytes, dict) else native_bytes))
             if len(raw) != size or metadata.get("sha256") and sha256(raw).hexdigest() != metadata["sha256"]:
                 raise OwnedFault("corrupt_resource", "Native resource bytes differ from their exact descriptor")
             return {"bytes": bytes(raw), "metadata": metadata, "handle": handle, "sha256": sha256(raw).hexdigest()}
@@ -177,6 +178,7 @@ class SessionBackend:
             budget.release(size)
 
     def context(self, *, pins, handles, offers, grants, budget):
-        if pins.get(self.namespace) != self.revision:
+        context = NativeContext(self, dict(pins), tuple(handles), tuple(offers), frozenset(grants), budget)
+        if not context.is_pinned(self.namespace, self.revision):
             raise OwnedFault("stale_receipt", "Native production context omits its exact consumer revision")
-        return NativeContext(self, dict(pins), tuple(handles), tuple(offers), frozenset(grants), budget)
+        return context

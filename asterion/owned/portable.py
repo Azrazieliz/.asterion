@@ -332,12 +332,18 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
         expanded = builder.reshape("media", (batch, channels, 1, height, width))
         expanded = builder.node("expand", (expanded,), (batch, channels, frames, height, width), shape=[batch, channels, frames, height, width])
         result = {"latent": codec_encode(builder, expanded, spec, root)}
-    elif entry == "voice.alignment":
+    elif entry == "realistic.source.context":
+        latent = codec_encode(builder, "media", spec)
+        batch, channels, *extent = builder.shapes[latent]
+        fields = builder.transpose(builder.reshape(latent, (batch, channels, math.prod(extent))), (0,2,1))
+        result = {"context": builder.linear(fields, "radiance_source_context")}
+    elif entry in ("voice.alignment", "voice.transcription.context"):
         state = "media"
         for i in range(len(spec.codec_widths)):
             state = builder.unary("silu", builder.convolution(state, f"alignment_features.{i*2}", stride=4, padding=4))
         state = builder.transpose(state, (0, 2, 1))
-        result = {"logits": builder.linear(state, "alignment_logits")}
+        result = {"logits": builder.linear(state, "alignment_logits")} if entry == "voice.alignment" else {
+            "context": builder.linear(state, "transcription_context")}
     elif entry in ("sound.context", "sequence.context"):
         member = "structure" if entry == "sound.context" else root
         hidden = sequence_hidden(builder, "tokens", "native", spec, member,

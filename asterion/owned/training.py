@@ -38,7 +38,7 @@ class TrainingPlan:
     owned_assets: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        if self.objective not in ("codec", "flow", "sequence", "geometry", "perception", "voice-performance", "voice-alignment", "writing-entailment", "creator"):
+        if self.objective not in ("codec", "flow", "sequence", "geometry", "perception", "voice-performance", "voice-alignment", "speech-transcription", "writing-entailment", "creator"):
             raise OwnedFault("invalid_training_plan", "Unknown objective")
         if min(self.steps, self.accumulation, self.checkpoint_every, self.max_sample_bytes) <= 0:
             raise OwnedFault("invalid_training_plan", "Invalid training bounds")
@@ -46,7 +46,7 @@ class TrainingPlan:
             raise OwnedFault("invalid_training_plan", "Invalid optimization policy")
         if self.dtype not in ("float32", "bfloat16"):
             raise OwnedFault("invalid_training_plan", "Unsupported acquisition dtype")
-        if self.sequence_root not in ("", "structure", "program", "frontend", "planner", "entailment", "linguistic", "knowledge", "native_structure", "voice_score", "singing_alignment", "identity_structure"):
+        if self.sequence_root not in ("", "structure", "program", "frontend", "planner", "entailment", "linguistic", "knowledge", "native_structure", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "transcription", "radiance_scene"):
             raise OwnedFault("invalid_training_plan", "Sequence acquisition target is not an owned native component")
         if self.media_root not in ("", "audio", "waveform", "surface_texture"):
             raise OwnedFault("invalid_training_plan", "Media acquisition target is not an owned component")
@@ -145,6 +145,10 @@ def perception_loss(result, sample):
 
 
 def loss_for(model, sample, plan, generator):
+    if plan.objective == "speech-transcription":
+        acoustic, acoustic_mask = model.speech_context(sample["media"], sample["sample_lengths"])
+        logits = model.transcription(sample["tokens"].long(), acoustic, native_mask=acoustic_mask)
+        return F.cross_entropy(logits.flatten(0, 1), sample["targets"].long().flatten(), ignore_index=-100)
     native = sample.get("native")
     native_mask = None
     if "brief_tokens" in sample:
@@ -184,6 +188,8 @@ def loss_for(model, sample, plan, generator):
         native = model.native_evidence_context(observations, native)
         if native_mask is not None:
             native_mask = torch.cat((native_mask, torch.ones((native.shape[0], 1, 1, model.spec.instances), device=native.device, dtype=torch.bool)), -1)
+    if model.spec.profile == "E02" and plan.sequence_root == "radiance_scene" and "media" in sample:
+        native, native_mask = model.physical_context(sample["media"], native, native_mask)
     if plan.media_root == "surface_texture" and "material" in sample:
         material_context = model.material_context(sample["material"])
         native = torch.cat((native, material_context), 1)
@@ -403,11 +409,11 @@ class Trainer:
 
 REQUIRED_ACQUISITION_COMPONENTS = {
     "E01": frozenset({"codec", "image-flow", "native-conditioning"}),
-    "E02": frozenset({"codec", "realistic-image-flow", "native-conditioning"}),
+    "E02": frozenset({"codec", "realistic-image-flow", "native-conditioning", "radiometric-construction"}),
     "E03": frozenset({"geometry", "native-surface", "surface-codec", "surface-flow", "native-conditioning"}),
-    "E04": frozenset({"temporal-codec", "temporal-flow", "native-conditioning"}),
-    "E05": frozenset({"sound-structure", "audio-codec", "audio-flow"}),
-    "E06": frozenset({"phonology", "singing-score", "singing-alignment", "vocal-identity-construction", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
+    "E04": frozenset({"temporal-codec", "temporal-flow", "spatial-motion", "spatial-construction", "native-conditioning"}),
+    "E05": frozenset({"sound-structure", "audio-codec", "audio-flow", "native-conditioning"}),
+    "E06": frozenset({"phonology", "singing-score", "singing-alignment", "vocal-identity-construction", "speech-transcription", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
     "E07": frozenset({"discourse-plan", "language-realization", "semantic-entailment"}),
     "E08": frozenset({"perception", "native-observation"}),
     "E09": frozenset({"native-construction", "operator-induction"}),
@@ -445,8 +451,12 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             "geometry": ("geometry", "", ""), "native-surface": ("sequence", "native_structure", ""), "surface-codec": ("codec", "", "surface_texture"),
             "surface-flow": ("flow", "", "surface_texture"), "temporal-codec": ("codec", "", ""),
             "temporal-flow": ("flow", "", ""), "sound-structure": ("sequence", "structure", ""),
+            "spatial-motion": ("sequence", "spatial_plan", ""),
+            "spatial-construction": ("sequence", "spatial_scene", ""),
+            "radiometric-construction": ("sequence", "radiance_scene", ""),
             "audio-codec": ("codec", "", "audio"), "audio-flow": ("flow", "", "audio"),
             "phonology": ("sequence", "frontend", ""), "acoustic-alignment": ("voice-alignment", "", ""),
+            "speech-transcription": ("speech-transcription", "transcription", ""),
             "singing-score": ("sequence", "voice_score", ""), "singing-alignment": ("sequence", "singing_alignment", ""),
             "vocal-identity-construction": ("sequence", "identity_structure", ""),
             "performance": ("voice-performance", "", ""), "waveform-codec": ("codec", "", "waveform"),
@@ -454,7 +464,7 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             "language-realization": ("sequence", "", ""), "semantic-entailment": ("writing-entailment", "", ""),
             "perception": ("perception", "", ""), "native-observation": ("sequence", "knowledge", ""), "native-construction": ("sequence", "program", ""),
             "operator-induction": ("creator", "", ""),
-            "native-conditioning": ("sequence", "native_structure", "") if architecture.profile == "E03" else ("flow", "", ""),
+            "native-conditioning": ("sequence", "native_structure", "") if architecture.profile == "E03" else ("flow", "", "audio" if architecture.profile == "E05" else ""),
         }
         expected = objectives[component]
         if (plan.objective, plan.sequence_root, plan.media_root) != expected:

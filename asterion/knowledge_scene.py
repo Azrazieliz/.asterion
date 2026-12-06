@@ -1,0 +1,535 @@
+"""Compile a Theme's owned scene grammar and continuous construction closure.
+
+The source grammar, native operands, geometry, artistic objectives, ownership,
+and numerical tolerances belong to the Theme file. No scene vocabulary or
+creative model is installed in the host by this module. Compilation emits the
+same portable native programs used by all other independently owned closures.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+import math
+
+from .knowledge_providers import (
+    C, V, I, G, A, Z, Q, R, L, T, At, List, Call, Map, Filter, Fold, Len,
+    Merge, Concat, Both, Either, Require, Range, Entries, Obj, Program,
+    finite, fail, keyed, dependency_order, owned_profile_domain,
+    theme_program_functions, resolve_theme,
+)
+
+
+def scene_math():
+    """Owned vector, projection, polygon and physical light equations."""
+    functions = {}
+    functions["scene.dot"] = {"parameters": ["a", "b"], "body": Require(Q("eq", Len(V("a")), Len(V("b"))),
+        Fold(Range(C(0), Len(V("a"))), C(0.0), A("add", V("acc"), A("mul", At(V("a"), V("item")), At(V("b"), V("item"))))), "same-native-vector-frame")}
+    functions["scene.subtract"] = {"parameters": ["a", "b"], "body": Require(Q("eq", Len(V("a")), Len(V("b"))),
+        Map(Range(C(0), Len(V("a"))), A("sub", At(V("a"), V("item")), At(V("b"), V("item")))), "same-native-vector-extent")}
+    functions["scene.normalize"] = {"parameters": ["a"], "body": L([("length", A("sqrt", Call("scene.dot", V("a"), V("a"))))],
+        Require(Q("gt", V("length"), C(0.0)), Map(V("a"), A("div", V("item"), V("length"))), "nonzero-native-direction"))}
+    functions["scene.cross"] = {"parameters": ["a", "b"], "body": Require(Both(Q("eq", Len(V("a")), C(3)), Q("eq", Len(V("b")), C(3))), List(*[
+        A("sub", A("mul", At(V("a"), C(i)), At(V("b"), C(j))), A("mul", At(V("a"), C(j)), At(V("b"), C(i))))
+        for i, j in ((1, 2), (2, 0), (0, 1))]), "three-dimensional-native-cross-product")}
+    projected = Map(V("matrix"), A("add", At(V("row"), C(3)), Call("scene.dot", Map(C([0, 1, 2]), At(V("row"), V("item"))), V("point"))), "row")
+    functions["scene.project"] = {"parameters": ["matrix", "point", "depthSign", "minimumDepth"], "body": Require(Both(
+        Q("eq", Len(V("point")), C(3)), Q("eq", Len(V("matrix")), C(3)), Q("eq", Len(Filter(V("matrix"), Q("eq", Len(V("item")), C(4)))), C(3))), L([("q", projected),
+        ("denominator", A("mul", V("depthSign"), A("max", V("minimumDepth"), A("mul", At(V("q"), C(2)), V("depthSign")))))],
+        R(screen=List(A("div", At(V("q"), C(0)), V("denominator")), A("div", At(V("q"), C(1)), V("denominator"))),
+          depth=At(V("q"), C(2)), depthResidual=A("max", C(0.0), A("sub", V("minimumDepth"), A("mul", At(V("q"), C(2)), V("depthSign")))))), "explicit-native-3D-to-projective-camera-extent")}
+    axis = L([("edge", Call("scene.subtract", At(V("polygon"), Z("rem", Z("add", V("i"), C(1)), Len(V("polygon")))), At(V("polygon"), V("i"))))],
+        Call("scene.normalize", List(A("neg", At(V("edge"), C(1))), At(V("edge"), C(0)))))
+    functions["scene.axes"] = {"parameters": ["polygon"], "body": Require(Q("ge", Len(V("polygon")), C(3)),
+        Map(Range(C(0), Len(V("polygon"))), axis, "i"), "native-polygon-has-three-vertices")}
+    halfplane = L([("start", At(V("polygon"), V("i"))),
+        ("edge", Call("scene.subtract", At(V("polygon"), Z("rem", Z("add", V("i"), C(1)), Len(V("polygon")))), V("start"))),
+        ("delta", Call("scene.subtract", V("point"), V("start")))],
+        A("sub", A("mul", At(V("edge"), C(0)), At(V("delta"), C(1))), A("mul", At(V("edge"), C(1)), At(V("delta"), C(0)))))
+    functions["scene.convex"] = {"parameters": ["polygon"], "body": L([("sides", Fold(Range(C(0), Len(V("polygon"))), C([]),
+        Concat(V("acc"), Map(V("polygon"), halfplane, "point")), "i"))],
+        Both(Q("ge", Len(V("polygon")), C(3)), Q("eq", Len(Filter(V("polygon"), Q("eq", Len(V("item")), C(2)))), Len(V("polygon"))),
+            Q("gt", Len(Filter(V("sides"), Q("ne", V("item"), C(0.0)))), C(0)),
+            Either(Q("eq", Len(Filter(V("sides"), Q("ge", V("item"), C(0.0)))), Len(V("sides"))),
+                   Q("eq", Len(Filter(V("sides"), Q("le", V("item"), C(0.0)))), Len(V("sides"))))))}
+    interval = L([("values", Map(V("polygon"), Call("scene.dot", V("axis"), V("item"))))],
+        R(minimum=Fold(V("values"), At(V("values"), C(0)), A("min", V("acc"), V("item"))),
+          maximum=Fold(V("values"), At(V("values"), C(0)), A("max", V("acc"), V("item")))))
+    functions["scene.interval"] = {"parameters": ["polygon", "axis"], "body": interval}
+    separation = L([("left", Call("scene.interval", V("a"), V("axis"))), ("right", Call("scene.interval", V("b"), V("axis")))],
+        A("max", A("sub", G(V("right"), "/minimum"), G(V("left"), "/maximum")), A("sub", G(V("left"), "/minimum"), G(V("right"), "/maximum"))))
+    functions["scene.separation"] = {"parameters": ["a", "b"], "body": Require(Both(Call("scene.convex", V("a")), Call("scene.convex", V("b"))), L([
+        ("axes", Concat(Call("scene.axes", V("a")), Call("scene.axes", V("b")))), ("gaps", Map(V("axes"), separation, "axis"))],
+        Fold(V("gaps"), At(V("gaps"), C(0)), A("max", V("acc"), V("item")))), "actual-convex-native-polygon-incidence")}
+    illuminance = L([("direction", Call("scene.subtract", V("light"), V("sample"))), ("distanceSquared", Call("scene.dot", V("direction"), V("direction")))],
+        Require(Both(Q("gt", V("distanceSquared"), C(0.0)), Q("ge", V("intensity"), C(0.0))), A("div", A("mul", V("intensity"), A("max", C(0.0),
+            Call("scene.dot", Call("scene.normalize", V("normal")), Call("scene.normalize", V("direction"))))), V("distanceSquared")), "noncoincident-point-light-and-sample"))
+    functions["scene.illuminance"] = {"parameters": ["light", "sample", "normal", "intensity"], "body": illuminance}
+    functions["scene.cross2"] = {"parameters": ["a", "b"], "body": A("sub", A("mul", At(V("a"), C(0)), At(V("b"), C(1))),
+        A("mul", At(V("a"), C(1)), At(V("b"), C(0))))}
+    plane = Fold(C([0, 1, 2]), C(0), T(Q("gt", A("abs", At(V("normal"), V("item"))), A("abs", At(V("normal"), V("acc")))), V("item"), V("acc")))
+    project2 = lambda point: Map(V("axes"), At(point, V("item")))
+    clip = L([("a", At(V("projectedTriangle"), V("edgeIndex"))),
+        ("b", At(V("projectedTriangle"), Z("rem", Z("add", V("edgeIndex"), C(1)), C(3)))),
+        ("edge", Call("scene.subtract", V("b"), V("a"))),
+        ("offset", A("mul", V("orientation"), Call("scene.cross2", V("edge"), Call("scene.subtract", V("projectedOrigin"), V("a"))))),
+        ("slope", A("mul", V("orientation"), Call("scene.cross2", V("edge"), V("projectedDirection"))))],
+        T(Q("eq", V("slope"), C(0.0)), Merge(V("interval"), R(valid=Both(G(V("interval"), "/valid"), Q("ge", V("offset"), A("neg", V("epsilon")))))),
+            L([("crossing", A("div", A("sub", A("neg", V("epsilon")), V("offset")), V("slope")))],
+                Merge(V("interval"), R(minimum=T(Q("gt", V("slope"), C(0.0)), A("max", G(V("interval"), "/minimum"), V("crossing")), G(V("interval"), "/minimum")),
+                    maximum=T(Q("lt", V("slope"), C(0.0)), A("min", G(V("interval"), "/maximum"), V("crossing")), G(V("interval"), "/maximum")))))))
+    functions["scene.coplanar-hit"] = {"parameters": ["origin", "direction", "triangle", "normal", "barycentricTolerance", "startFraction", "endFraction"], "body": L([
+        ("drop", plane), ("axes", Filter(C([0, 1, 2]), Q("ne", V("item"), V("drop")))),
+        ("projectedTriangle", Map(V("triangle"), project2(V("point")), "point")),
+        ("projectedOrigin", project2(V("origin"))), ("projectedDirection", project2(V("direction"))),
+        ("signedArea", Call("scene.cross2", Call("scene.subtract", At(V("projectedTriangle"), C(1)), At(V("projectedTriangle"), C(0))),
+            Call("scene.subtract", At(V("projectedTriangle"), C(2)), At(V("projectedTriangle"), C(0))))),
+        ("orientation", Require(Q("ne", V("signedArea"), C(0.0)), T(Q("gt", V("signedArea"), C(0.0)), C(1.0), C(-1.0)), "nondegenerate-native-occluder")),
+        ("epsilon", A("mul", V("barycentricTolerance"), A("abs", V("signedArea")))),
+        ("interval", Fold(C([0, 1, 2]), R(minimum=V("startFraction"), maximum=V("endFraction"), valid=C(True)), clip, "edgeIndex", "interval"))],
+        Both(G(V("interval"), "/valid"), Q("le", G(V("interval"), "/minimum"), G(V("interval"), "/maximum")),
+            Q("lt", G(V("interval"), "/minimum"), V("endFraction")), Q("gt", G(V("interval"), "/maximum"), V("startFraction"))))}
+    intersection = L([("u", A("div", Call("scene.dot", V("offset"), V("p")), V("determinant"))),
+        ("q", Call("scene.cross", V("offset"), V("edge1"))),
+        ("v", A("div", Call("scene.dot", V("direction"), V("q")), V("determinant"))),
+        ("t", A("div", Call("scene.dot", V("edge2"), V("q")), V("determinant")))],
+        Both(Q("ge", V("u"), A("neg", V("barycentricTolerance"))), Q("ge", V("v"), A("neg", V("barycentricTolerance"))),
+            Q("le", A("add", V("u"), V("v")), A("add", C(1.0), V("barycentricTolerance"))),
+            Q("gt", V("t"), V("startFraction")), Q("lt", V("t"), V("endFraction"))))
+    functions["scene.ray-obstructed"] = {"parameters": ["origin", "target", "triangle", "determinantTolerance", "planeTolerance", "barycentricTolerance", "startFraction", "endFraction"],
+        "body": L([("direction", Call("scene.subtract", V("target"), V("origin"))),
+            ("edge1", Call("scene.subtract", At(V("triangle"), C(1)), At(V("triangle"), C(0)))),
+            ("edge2", Call("scene.subtract", At(V("triangle"), C(2)), At(V("triangle"), C(0)))),
+            ("offset", Call("scene.subtract", V("origin"), At(V("triangle"), C(0)))),
+            ("p", Call("scene.cross", V("direction"), V("edge2"))), ("determinant", Call("scene.dot", V("edge1"), V("p"))),
+            ("normal", Call("scene.cross", V("edge1"), V("edge2")))],
+            T(Q("le", A("abs", V("determinant")), V("determinantTolerance")),
+                Both(Q("le", A("abs", Call("scene.dot", V("offset"), Call("scene.normalize", V("normal")))), V("planeTolerance")),
+                    Call("scene.coplanar-hit", V("origin"), V("direction"), V("triangle"), V("normal"), V("barycentricTolerance"), V("startFraction"), V("endFraction"))),
+                intersection))}
+    return functions
+
+
+def operand(value, variable_ids):
+    """Resolve an explicitly typed operand without inventing units or frames."""
+    if not isinstance(value, dict):
+        fail("invalid_scene_operand", "A native scene operand needs an explicit source/variable/value declaration")
+    if "variable" in value:
+        if value["variable"] not in variable_ids:
+            fail("unbound_scene_variable", "Native constraint references an absent owned scalar", variable=value["variable"])
+        return At(V("values"), C(variable_ids.index(value["variable"])))
+    if "vector" in value:
+        return List(*(operand(child, variable_ids) for child in value["vector"]))
+    if "value" in value:
+        return C(value["value"])
+    if "expression" in value:
+        if not isinstance(value["expression"], dict) or not value["expression"].get("op"):
+            fail("unmaterialized_scene_operand", "A scene expression must contain an actual owned native term")
+        return deepcopy(value["expression"])
+    fail("invalid_scene_operand", "Unknown native scene operand source")
+
+
+def constraint_terms(constraint, variable_ids):
+    """Compile actual semantic residuals; all quantities retain their own units."""
+    get = lambda name: operand(constraint[name], variable_ids)
+    kind = constraint["kind"]
+    if kind in ("contact", "vector-equality"):
+        return Call("scene.subtract", get("left"), get("right"))
+    if kind == "scalar-range":
+        if finite(constraint["minimum"]) > finite(constraint["maximum"]):
+            fail("empty_native_interval", "A Theme scalar interval has incompatible lower/upper obligations")
+        value = get("quantity")
+        return List(A("max", C(0.0), A("sub", C(finite(constraint["minimum"])), value)),
+                    A("max", C(0.0), A("sub", value, C(finite(constraint["maximum"])))))
+    if kind == "projected-point":
+        window = constraint["window"]
+        if len(window) != 4 or any(not math.isfinite(finite(v)) for v in window) or window[0] > window[1] or window[2] > window[3]:
+            fail("invalid_projection_window", "Theme framing requires its actual ordered screen-coordinate intervals")
+        projection = Call("scene.project", get("camera"), get("point"), C(constraint["depthSign"]), C(constraint["minimumDepth"]))
+        if constraint["depthSign"] not in (-1, 1) or finite(constraint["minimumDepth"]) <= 0:
+            fail("invalid_camera_depth_scope", "Theme projection needs its actual positive minimum depth and signed camera halfspace")
+        return L([("projection", projection), ("projected", G(V("projection"), "/screen"))], List(
+                A("max", C(0.0), A("sub", C(window[0]), At(V("projected"), C(0)))),
+                A("max", C(0.0), A("sub", At(V("projected"), C(0)), C(window[1]))),
+                A("max", C(0.0), A("sub", C(window[2]), At(V("projected"), C(1)))),
+                A("max", C(0.0), A("sub", At(V("projected"), C(1)), C(window[3]))),
+                A("div", G(V("projection"), "/depthResidual"), C(constraint["minimumDepth"]))))
+    if kind == "depth-order":
+        return List(A("max", C(0.0), A("sub", C(finite(constraint["margin"])), A("sub", get("back"), get("front")))))
+    if kind in ("viewing-angle", "eye-line"):
+        if not 0 <= finite(constraint["maximumRadians"]) <= math.pi:
+            fail("invalid_viewing_angle", "A native viewing-angle envelope must lie in the declared [0, pi] angular domain")
+        cosine = math.cos(finite(constraint["maximumRadians"]))
+        target = Call("scene.normalize", Call("scene.subtract", get("target"), get("origin")))
+        return List(A("max", C(0.0), A("sub", C(cosine), Call("scene.dot", Call("scene.normalize", get("direction")), target))))
+    if kind == "convex-screen-separation":
+        return List(A("max", C(0.0), A("sub", C(finite(constraint["margin"])), Call("scene.separation", get("left"), get("right")))))
+    if kind == "light-ratio":
+        key = Call("scene.illuminance", get("keyPosition"), get("sample"), get("normal"), get("keyCandela"))
+        fill = Call("scene.illuminance", get("fillPosition"), get("sample"), get("normal"), get("fillCandela"))
+        minimum_fill = finite(constraint["minimumFillLux"])
+        if minimum_fill <= 0:
+            fail("invalid_light_ratio", "An actual light ratio requires a declared positive fill illumination domain")
+        if not 0 <= finite(constraint["minimum"]) <= finite(constraint["maximum"]):
+            fail("invalid_light_ratio", "Actual nonnegative key/fill illumination intervals must be ordered")
+        return L([("fill", fill), ("ratio", A("div", key, A("max", V("fill"), C(minimum_fill))))], List(
+            A("max", C(0.0), A("sub", C(finite(constraint["minimum"])), V("ratio"))),
+            A("max", C(0.0), A("sub", V("ratio"), C(finite(constraint["maximum"])))),
+            A("div", A("max", C(0.0), A("sub", C(minimum_fill), V("fill"))), C(minimum_fill))))
+    if kind == "ray-visibility":
+        tolerances = [finite(constraint[name]) for name in ("determinantTolerance", "planeTolerance", "barycentricTolerance", "startFraction", "endFraction")]
+        if any(value < 0 for value in tolerances[:3]) or not 0 <= tolerances[3] < tolerances[4] <= 1:
+            fail("invalid_visibility_scope", "Native visibility requires explicit ray intervals and geometric tolerance units")
+        return Map(get("triangles"), T(Call("scene.ray-obstructed", get("origin"), get("target"), V("triangle"), *(C(value) for value in tolerances)), C(1.0), C(0.0)), "triangle")
+    if kind == "predicate":
+        condition = get("condition")
+        if constraint["obligation"] == "prohibited":
+            condition = {"op": "not", "value": condition}
+        return List(T(condition, C(0.0), C(1.0)))
+    if kind == "owned-residual":
+        return get("residual")
+    fail("unsupported_native_constraint", "Theme constraint has no implemented native residual", kind=kind)
+
+
+def compile_solver(prefix, construction, functions):
+    """Feasibility-first bounded Gauss–Newton with guarded soft improvement.
+
+    A failed or truncated local solve is explicitly unresolved. It never proves
+    global infeasibility or permits a soft objective to erase a hard obligation.
+    """
+    variables = keyed(construction["variables"])
+    names = sorted(variables)
+    constraints = keyed(construction["constraints"])
+    policy = construction["solver"]
+    for name, variable in variables.items():
+        if not variable.get("units") or not variable.get("frame") or finite(variable["step"]) <= 0 or finite(variable["minimum"]) > finite(variable["maximum"]):
+            fail("invalid_scene_variable", "Native scene variable lacks bounds, physical scope or a differentiation step", variable=name)
+        if not isinstance(variable.get("initial"), dict) or not variable["initial"].get("op"):
+            fail("unmaterialized_scene_variable", "Native initial value must be an actual owned expression", variable=name)
+    for field in ("iterations", "lineSearchSteps"):
+        if type(policy[field]) is not int or policy[field] <= 0:
+            fail("invalid_scene_solver", "Theme solver needs explicit positive bounded iteration counts", field=field)
+    if finite(policy["damping"]) <= 0 or finite(policy["stepTolerance"]) < 0:
+        fail("invalid_scene_solver", "Theme solver damping/tolerance is outside its numeric domain")
+    rows = []
+    for identity, constraint in constraints.items():
+        if constraint.get("obligation") not in ("mandatory", "prohibited", "preferred", "optional") or not constraint.get("authority") or not constraint.get("scope"):
+            fail("unscoped_theme_constraint", "A native construction constraint needs actual authority, scope and obligation", constraint=identity)
+        if constraint["obligation"] == "prohibited" and constraint["kind"] != "predicate" and constraint.get("interpretation") != "admissible-complement":
+            fail("ambiguous_prohibited_geometry", "A prohibited geometric rule must explicitly encode its admissible complement, rather than enforce the prohibited condition", constraint=identity)
+        components = constraint.get("components")
+        for component in components or [constraint]:
+            if not component.get("units") or not component.get("frame") or finite(component["scale"]) <= 0 or finite(component["tolerance"]) < 0 or finite(component["weight"]) <= 0:
+                fail("invalid_theme_residual", "Constraint scale, tolerance, weight or units are absent/invalid", constraint=identity)
+        if constraint["kind"] in ("projected-point", "light-ratio") and not components:
+            fail("untyped_mixed_residual", "Projection/illumination constraints require explicit per-component units, scales and tolerances", constraint=identity)
+        if constraint["kind"] == "projected-point" and (len(components) != 5 or finite(components[4]["tolerance"]) >= 1):
+            fail("invalid_projection_depth_tolerance", "A projection constraint must retain its positive camera halfspace independently of screen tolerances", constraint=identity)
+        residual = constraint_terms(constraint, names)
+        parameters = At(C(components), V("index")) if components else C(constraint)
+        scaled = Map(V("residual"), A("mul", A("div", V("item"), G(parameters, "/scale")), A("sqrt", G(parameters, "/weight"))))
+        satisfied = Q("eq", Len(Filter(Map(V("residual"), Q("le", A("abs", V("item")), G(parameters, "/tolerance"))), V("item"))), Len(V("residual")))
+        if components:
+            scaled = Require(Q("eq", Len(V("residual")), C(len(components))), scaled, "typed-native-residual-component-count")
+        rows.append(L([("residual", residual)], R(id=C(identity), raw=V("residual"),
+            values=scaled,
+            hard=C(constraint["obligation"] in ("mandatory", "prohibited")),
+            satisfied=satisfied, units=C([row["units"] for row in components] if components else constraint["units"]),
+            frame=C([row["frame"] for row in components] if components else constraint["frame"]), authority=C(constraint["authority"]), scope=C(constraint["scope"]))))
+    factor = lambda hard: Fold(Filter(V("rows"), Q("eq", G(V("item"), "/hard"), C(hard))), C([]),
+        Concat(V("acc"), Map(G(V("item"), "/values"), A("mul", V("component"), V("component")), "component")))
+    functions[prefix + "/evaluate"] = {"parameters": ["values", "state", "context"], "body": L([
+        ("rows", List(*rows)), ("hardFactors", factor(True)), ("softFactors", factor(False))],
+        R(rows=V("rows"), hardValid=Q("eq", Len(Filter(V("rows"), Both(G(V("item"), "/hard"), {"op": "not", "value": G(V("item"), "/satisfied")}))), C(0)),
+          hardFactors=V("hardFactors"), softFactors=V("softFactors"),
+          hardCost=G({"op": "numeric.sum", "values": V("hardFactors")}, "/value"),
+          softCost=G({"op": "numeric.sum", "values": V("softFactors")}, "/value")))}
+    flatten = Fold(Filter(G(V("evaluation"), "/rows"), Either(V("softPhase"), G(V("item"), "/hard"))), C([]), Concat(V("acc"), G(V("item"), "/values")))
+    functions[prefix + "/residual"] = {"parameters": ["values", "state", "context", "softPhase"], "body": L([
+        ("evaluation", Call(prefix + "/evaluate", V("values"), V("state"), V("context")))], flatten)}
+    minimum = C([variables[name]["minimum"] for name in names])
+    maximum = C([variables[name]["maximum"] for name in names])
+    steps = C([variables[name]["step"] for name in names])
+    shifted = lambda sign: Map(Range(C(0), C(len(names))), A("min", At(maximum, V("j")), A("max", At(minimum, V("j")),
+        A("add", At(V("values"), V("j")), T(Q("eq", V("j"), V("column")), A("mul", C(sign), At(steps, V("j"))), C(0.0))))), "j")
+    column = L([("plus", shifted(1.0)), ("minus", shifted(-1.0)),
+        ("extent", A("sub", At(V("plus"), V("column")), At(V("minus"), V("column"))))],
+        T(Q("eq", V("extent"), C(0.0)), Map(V("residual"), C(0.0)), L([
+            ("a", Call(prefix + "/residual", V("plus"), V("state"), V("context"), V("softPhase"))),
+            ("b", Call(prefix + "/residual", V("minus"), V("state"), V("context"), V("softPhase")))],
+            Require(Both(Q("eq", Len(V("a")), Len(V("residual"))), Q("eq", Len(V("b")), Len(V("residual")))),
+                Map(Range(C(0), Len(V("residual"))), A("div", A("sub", At(V("a"), V("row")), At(V("b"), V("row"))), V("extent")), "row"), "fixed-native-residual-incidence"))))
+    hessian = Map(Range(C(0), C(len(names))), Map(Range(C(0), C(len(names))), A("add", Call("scene.dot", At(V("jacobian"), V("row")), At(V("jacobian"), V("column"))),
+        T(Q("eq", V("row"), V("column")), C(policy["damping"]), C(0.0))), "column"), "row")
+    right = Map(V("jacobian"), A("neg", Call("scene.dot", V("item"), V("residual"))))
+    trial_values = Map(Range(C(0), C(len(names))), A("min", At(maximum, V("j")), A("max", At(minimum, V("j")),
+        A("add", At(V("values"), V("j")), A("mul", A("pow", C(0.5), V("line")), At(V("delta"), V("j")))))), "j")
+    improves = lambda factors: Q("lt", {"op": "numeric.compare-sums", "left": G(V("candidateEvaluation"), "/" + factors), "right": G(V("previous"), "/" + factors)}, C(0))
+    acceptable = T(G(V("previous"), "/hardValid"), Both(G(V("candidateEvaluation"), "/hardValid"), improves("softFactors")),
+        Either(G(V("candidateEvaluation"), "/hardValid"), improves("hardFactors")))
+    line_search = Fold(Range(C(0), C(policy["lineSearchSteps"])), C(None), T(Q("ne", V("chosen"), C(None)), V("chosen"),
+        L([("candidateValues", trial_values), ("candidateEvaluation", Call(prefix + "/evaluate", V("candidateValues"), V("state"), V("context")))],
+            T(acceptable, R(values=V("candidateValues"), evaluation=V("candidateEvaluation")), C(None)))), "line", "chosen")
+    step = L([("values", G(V("iterate"), "/values")), ("previous", G(V("iterate"), "/evaluation")),
+        ("softPhase", G(V("previous"), "/hardValid")), ("residual", Call(prefix + "/residual", V("values"), V("state"), V("context"), V("softPhase"))),
+        ("jacobian", Map(Range(C(0), C(len(names))), column, "column")), ("delta", {"op": "linear.solve", "matrix": hessian, "right": right}),
+        ("chosen", line_search)],
+        T(Q("eq", V("chosen"), C(None)), Merge(V("iterate"), R(stopped=C(True), reason=C("no-admitted-local-step"))),
+            Merge(V("chosen"), R(stopped=Q("le", A("sqrt", Call("scene.dot", V("delta"), V("delta"))), C(policy["stepTolerance"])),
+                reason=C("numerical-step-limit"), iterations=Z("add", G(V("iterate"), "/iterations"), C(1))))))
+    initial = List(*(Require(Both(Q("ge", variables[name]["initial"], C(variables[name]["minimum"])), Q("le", variables[name]["initial"], C(variables[name]["maximum"]))),
+        variables[name]["initial"], "initial-native-variable-within-declared-scope") for name in names))
+    solve = L([("initial", initial), ("evaluation", Call(prefix + "/evaluate", V("initial"), V("state"), V("context")))],
+        Fold(Range(C(0), C(policy["iterations"])), R(values=V("initial"), evaluation=V("evaluation"), iterations=C(0), stopped=C(False), reason=C("iteration-budget")),
+            T(G(V("iterate"), "/stopped"), V("iterate"), step) if names else V("iterate"), "iteration", "iterate"))
+    materialize = construction["materialize"]
+    if not isinstance(materialize, dict) or not materialize.get("op"):
+        fail("unmaterialized_scene", "A Theme construction must own its actual native state materialization program")
+    functions[prefix + "/materialize"] = {"parameters": ["values", "state", "context"], "body": deepcopy(materialize)}
+    functions[prefix + "/solve"] = {"parameters": ["state", "context"], "body": L([("solution", solve)],
+        R(native=Call(prefix + "/materialize", G(V("solution"), "/values"), V("state"), V("context")),
+          parameters=Obj(Map(C(list(enumerate(names))), List(At(V("item"), C(1)), At(G(V("solution"), "/values"), At(V("item"), C(0)))))),
+          units=C({name: {"units": value["units"], "frame": value["frame"]} for name, value in variables.items()}),
+          verification=G(V("solution"), "/evaluation"), iterations=G(V("solution"), "/iterations"),
+          state=T(G(G(V("solution"), "/evaluation"), "/hardValid"), C("native-hard-obligations-satisfied"), C("unresolved-continuous-construction")),
+          globalInfeasibilityProved=C(False), numericalMethod=C("bounded-feasibility-first-Gauss-Newton-with-guarded-soft-steps")))}
+
+
+def compile_support(prefix, construction, slots, functions):
+    support = construction["support"]
+    roots, required = support["rootRoles"], support["requiredRoles"]
+    if any(role not in slots for role in (*roots, *required)) or required and not roots:
+        fail("unbound_Theme_support", "Theme support roots/requirements must refer to actual declared roles")
+    semantics = support["relations"]
+    if required and not semantics:
+        fail("unmaterialized_Theme_support", "Theme support connectivity needs actual typed relation incidence")
+    reference = lambda value: T(Both(Q("ne", G(value, "/namespace", C(None)), C(None)), Q("ne", G(value, "/revision", C(None)), C(None))),
+        R(namespace=G(value, "/namespace"), revision=G(value, "/revision"), object=G(value, "/object")), G(value, "/object", value))
+    role_objects = lambda roles: Fold(C(roles), C([]), Concat(V("acc"), Map(T(Q("in", V("role"), {"op": "keys", "value": G(V("state"), "/bindings")}),
+        At(G(V("state"), "/bindings"), V("role")), C([])),
+        reference(G(V("item"), "/candidate/object")))), "role")
+    edges = Fold(Entries(G(G(V("state"), "/native"), "/relations", C({}))), C([]), L([
+        ("relation", G(At(V("entry"), C(1)), "/payload", At(V("entry"), C(1))))],
+        Concat(V("acc"), Map(Filter(C(semantics), Q("eq", G(V("item"), "/type"), G(V("relation"), "/type"))),
+            R(source=At(G(V("relation"), "/ports"), G(V("kind"), "/from")), target=At(G(V("relation"), "/ports"), G(V("kind"), "/to")),
+              relation=At(V("entry"), C(0))), "kind"))), "entry")
+    closure = Fold(Range(C(0), Z("add", Len(V("edges")), C(1))), V("roots"), {"op": "unique", "value": Concat(V("reachable"),
+        Map(Filter(V("edges"), Q("in", reference(G(V("edge"), "/source")), V("reachable")), "edge"), reference(G(V("edge"), "/target")), "edge"))}, "pass", "reachable")
+    additional = support.get("additionalPredicate", C(True))
+    if not isinstance(additional, dict) or not additional.get("op"):
+        fail("unmaterialized_Theme_support", "Additional support obligations need an actual owned predicate")
+    functions[prefix + "/support"] = {"parameters": ["state", "context"], "body": L([
+        ("roots", role_objects(roots)), ("required", role_objects(required)), ("edges", edges), ("reachable", closure)],
+        R(valid=Both(Q("eq", Len(Filter(V("required"), Q("in", V("item"), V("reachable")))), Len(V("required"))), deepcopy(additional)),
+          roots=V("roots"), required=V("required"), reachable=V("reachable"), relations=Map(V("edges"), G(V("item"), "/relation")),
+          scope=C(support["scope"]))) }
+
+
+def compile_authority(prefix, construction, functions):
+    """Keep every foreign subject's pinned canonical verification operative.
+
+    A source-bound check invokes the independently owned declared verifier. Its
+    native request and accepted result field are actual contract metadata; a
+    Theme cannot replace that verification with a caller-provided success flag.
+    """
+    checks = keyed(construction["authorityChecks"])
+    rows = []
+    for identity, check in sorted(checks.items()):
+        if not isinstance(check.get("request"), dict) or not check["request"].get("op") or not check.get("acceptedRole"):
+            fail("unimplemented_Theme_authority", "A Theme subject authority check needs its actual native invocation and accepted output role", check=identity)
+        rows.append(L([("request", deepcopy(check["request"]))], Require(Both(
+            Q("ne", G(V("request"), "/namespace", C(None)), C(None)), Q("ne", G(V("request"), "/revision", C(None)), C(None)),
+            Q("ne", G(V("request"), "/operation", C(None)), C(None))), L([
+                ("answer", {"op": "native.invoke", "request": V("request")})],
+            R(id=C(identity), namespace=G(V("request"), "/namespace"), revision=G(V("request"), "/revision"),
+              operation=G(V("request"), "/operation"), result=G(V("answer"), "/result"),
+              accepted=Q("eq", At(G(V("answer"), "/result"), C(check["acceptedRole"])), C(True)))), "pinned-independent-subject-verification")))
+    candidates = Fold(Entries(G(V("state"), "/bindings")), C([]), Concat(V("acc"), Map(At(V("item"), C(1)), G(V("binding"), "/candidate"), "binding")))
+    foreign = Filter(V("candidates"), Q("ne", G(V("candidate"), "/authority"), V("authority")), "candidate")
+    covered = L([("handle", G(V("candidate"), "/object"))], Q("gt", Len(Filter(V("checks"), Both(
+        Q("eq", G(V("check"), "/namespace"), G(V("handle"), "/namespace")),
+        Q("eq", G(V("check"), "/revision"), G(V("handle"), "/revision")),
+        Q("in", G(V("check"), "/id"), G(V("candidate"), "/authorityChecks")), G(V("check"), "/accepted")), "check")), C(0)))
+    functions[prefix + "/authority"] = {"parameters": ["solution", "state", "context", "authority"], "body": L([
+        ("checks", List(*rows)), ("candidates", candidates), ("foreign", foreign)],
+        R(accepted=Both(Q("eq", Len(Filter(V("checks"), G(V("item"), "/accepted"))), Len(V("checks"))),
+            Q("eq", Len(Filter(V("foreign"), covered, "candidate")), Len(V("foreign")))),
+          checks=V("checks"), independentlyPinnedSubjects=Map(V("foreign"), G(V("item"), "/object")),
+          canonicalMutation=C(False)))}
+
+
+def compile_theme_construction(theme, profile_id, *, task_operation=None):
+    """Emit typed guarded forward search and the Theme's own geometric solves."""
+    functions = {**theme_program_functions(), **scene_math()}
+    dispatch = Require(C(False), C(None), "unknown-complete-Theme-version")
+    resolved_versions = resolve_theme(theme)
+    for version_id, version in reversed(sorted(keyed(theme["versions"]).items())):
+        construction = version.get("construction")
+        if not construction:
+            fail("unacquired_Theme_construction", "Each complete Theme version needs its actual guarded native scene construction grammar", version=version_id)
+        constraints = keyed(construction["constraints"])
+        rule_bindings = construction["ruleBindings"]
+        for rule_id, rule in resolved_versions[version_id]["rules"].items():
+            if rule.get("obligation") not in ("mandatory", "prohibited"):
+                continue
+            bound = rule_bindings.get(rule_id, ())
+            if not bound or any(identity not in constraints for identity in bound):
+                fail("unimplemented_Theme_obligation", "An actual mandatory/prohibited Theme rule has no native construction residual", version=version_id, rule=rule_id)
+            for identity in bound:
+                row = constraints[identity]
+                if row["authority"] != rule["authority"] or row["scope"] != rule["scope"] or row["obligation"] != rule["obligation"]:
+                    fail("Theme_constraint_authority_mismatch", "A rule's actual native residual must retain its scope, obligation and independent authority", version=version_id, rule=rule_id, constraint=identity)
+        prefix = "theme.scene/" + version_id
+        compile_solver(prefix, construction, functions)
+        slots, productions = keyed(construction["slots"]), keyed(construction["productions"])
+        dependency_order(slots)
+        compile_support(prefix, construction, slots, functions)
+        compile_authority(prefix, construction, functions)
+        for slot_id, slot in slots.items():
+            if type(slot["minimum"]) is not int or type(slot["maximum"]) is not int or not 0 <= slot["minimum"] <= slot["maximum"] or not slot.get("nativeType"):
+                fail("invalid_Theme_role", "Native Theme role cardinality/type is absent or invalid", role=slot_id)
+        choose_dispatch = Require(C(False), C(None), "unknown-Theme-role")
+        apply_dispatch = Require(C(False), C(None), "unknown-Theme-production")
+        for production_id, production in reversed(sorted(productions.items())):
+            if production["slot"] not in slots or not isinstance(production.get("guard"), dict) or not isinstance(production.get("apply"), dict) or not production["guard"].get("op") or not production["apply"].get("op"):
+                fail("unmaterialized_Theme_production", "A guarded Theme production lacks an actual role, predicate or native transition", production=production_id)
+            apply_dispatch = T(Q("eq", V("production"), C(production_id)), deepcopy(production["apply"]), apply_dispatch)
+            functions[prefix + "/guard/" + production_id] = {"parameters": ["candidate", "state", "context", "seed"], "body": deepcopy(production["guard"])}
+        functions[prefix + "/apply"] = {"parameters": ["production", "candidate", "state", "context", "seed"], "body": apply_dispatch}
+        for slot_id, slot in reversed(sorted(slots.items())):
+            if not isinstance(slot.get("candidates"), dict) or not slot["candidates"].get("op"):
+                fail("unmaterialized_Theme_role", "Theme role candidates must be evaluated by an actual owned native operation", role=slot_id)
+            applicable = [(identity, production) for identity, production in sorted(productions.items()) if production["slot"] == slot_id]
+            if slot["maximum"] and not applicable:
+                fail("unmaterialized_Theme_role", "A native Theme role has no actual construction production", role=slot_id)
+            alternatives = Concat(*(Map(Filter(V("pool"), Both(Q("eq", G(V("candidate"), "/nativeType"), C(slot["nativeType"])),
+                {"op": "not", "value": Q("in", G(V("candidate"), "/id"), Map(V("bound"), G(V("item"), "/candidate/id")))},
+                Call(prefix + "/guard/" + identity, V("candidate"), V("state"), V("context"), V("seed"))), "candidate"),
+                R(production=C(identity), candidate=V("candidate")), "candidate") for identity, _ in applicable))
+            body = L([("bound", G(G(V("state"), "/bindings"), "/" + slot_id.replace("~", "~0").replace("/", "~1"), C([]))),
+                ("pool", deepcopy(slot["candidates"]))], Require(Q("eq", Len({"op": "unique", "value": Map(V("pool"), G(V("item"), "/id"))}), Len(V("pool"))),
+                    Concat(T(Q("lt", Len(V("bound")), C(slot["maximum"])), alternatives, C([])),
+                           T(Q("ge", Len(V("bound")), C(slot["minimum"])), List(C({"settle": True})), C([]))), "unique-actual-Theme-role-candidates"))
+            choose_dispatch = T(Q("eq", V("role"), C(slot_id)), body, choose_dispatch)
+        functions[prefix + "/options"] = {"parameters": ["role", "state", "context", "seed"], "body": choose_dispatch}
+        if not isinstance(construction.get("initial"), dict) or not construction["initial"].get("op"):
+            fail("unmaterialized_Theme_scene", "A Theme version needs its actual native scene initialization program")
+        functions[prefix + "/initial"] = {"parameters": ["resolved", "context", "seed"], "body": deepcopy(construction["initial"])}
+        ready = Filter(C(sorted(slots)), Both({"op": "not", "value": Q("in", V("role"), G(V("current"), "/settled"))},
+            Q("eq", Len(Filter(G(At(C(slots), V("role")), "/dependencies", C([])), Q("in", V("item"), G(V("current"), "/settled")))),
+              Len(G(At(C(slots), V("role")), "/dependencies", C([]))))), "role")
+        first = Fold(Map(ready, R(role=V("role"), choices=Call(prefix + "/options", V("role"), V("current"), I("/context"), I("/seed"))), "role"),
+            C(None), T(Either(Q("eq", V("best"), C(None)), Q("lt", Len(G(V("item"), "/choices")), Len(G(V("best"), "/choices")))), V("item"), V("best")), accumulator="best")
+        bound = T(Q("in", G(V("first"), "/role"), {"op": "keys", "value": G(V("current"), "/bindings")}),
+            At(G(V("current"), "/bindings"), G(V("first"), "/role")), C([]))
+        binding_key = Obj(List(List(G(V("first"), "/role"), Concat(bound, List(V("choice"))))))
+        child = T(G(V("choice"), "/settle", C(False)), Merge(V("current"), R(settled=Concat(G(V("current"), "/settled"), List(G(V("first"), "/role"))))),
+            Merge(V("current"), R(native=Call(prefix + "/apply", G(V("choice"), "/production"), G(V("choice"), "/candidate"), V("current"), I("/context"), I("/seed")),
+                bindings=Merge(G(V("current"), "/bindings"), binding_key),
+                trace=Concat(G(V("current"), "/trace"), List(R(role=G(V("first"), "/role"), production=G(V("choice"), "/production"),
+                    candidate=G(G(V("choice"), "/candidate"), "/id")))))))
+        accepted = Merge(V("next"), R(solutions={"op": "unique", "key": G(V("item"), "/native"),
+            "value": Concat(G(V("search"), "/solutions"), List(Merge(V("solution"), R(
+                bindings=G(V("current"), "/bindings"), constructionTrace=G(V("current"), "/trace"),
+                support=V("support"), authority=V("authorityResult")))))}))
+        unresolved = Merge(V("next"), R(unresolved=Concat(G(V("search"), "/unresolved"), List(V("solution")))))
+        unsupported = Merge(V("next"), R(rejected=Concat(G(V("search"), "/rejected"), List(R(
+            reason=C("unreachable-native-support-or-environment"), evidence=V("support"))))))
+        foreign_conflict = Merge(V("next"), R(rejected=Concat(G(V("search"), "/rejected"), List(R(
+            reason=C("independent-canonical-subject-obligation"), solution=V("solution"), evidence=V("authorityResult"))))))
+        completed = L([("support", Call(prefix + "/support", V("current"), I("/context")))],
+            T(G(V("support"), "/valid"), L([("solution", Call(prefix + "/solve", V("current"), I("/context")))],
+                T(G(G(V("solution"), "/verification"), "/hardValid"), L([
+                    ("authorityResult", Call(prefix + "/authority", V("solution"), V("current"), I("/context"), G(V("theme"), "/authority")))],
+                    T(G(V("authorityResult"), "/accepted"), accepted, foreign_conflict)), unresolved)), unsupported))
+        expand = L([("first", first)], Require(Q("ne", V("first"), C(None)),
+            T(Q("le", Z("add", Len(V("rest")), Len(G(V("first"), "/choices"))), I("/maximumFrontierStates")),
+              Merge(V("next"), R(frontier=Concat(V("rest"), Map(G(V("first"), "/choices"), child, "choice")),
+                rejected=T(Q("eq", Len(G(V("first"), "/choices")), C(0)), Concat(G(V("search"), "/rejected"), List(R(
+                    role=G(V("first"), "/role"), reason=C("no-guarded-native-role-binding")))), G(V("search"), "/rejected")))),
+              Merge(V("search"), R(resourceBound=C(True)))), "acyclic-ready-Theme-roles"))
+        step = L([("frontier", G(V("search"), "/frontier")), ("current", At(V("frontier"), Z("sub", Len(V("frontier")), C(1)))),
+            ("rest", Map(Range(C(0), Z("sub", Len(V("frontier")), C(1))), At(V("frontier"), V("item")))),
+            ("next", Merge(V("search"), R(frontier=V("rest"), explored=Z("add", G(V("search"), "/explored"), C(1)))))],
+            T(Q("eq", Len(G(V("current"), "/settled")), C(len(slots))), completed, expand))
+        context_digest = {"op": "digest", "domain": "owned-Theme-scene-context/v1", "value": R(version=C(version_id),
+            revision=G(V("themePage"), "/revision"), construction=C(construction), resolved=V("resolved"), context=I("/context"), seed=I("/seed"))}
+        initial = R(frontier=List(R(native=Call(prefix + "/initial", V("resolved"), I("/context"), I("/seed")),
+            bindings=C({}), settled=C([]), trace=C([]))), solutions=C([]), unresolved=C([]), rejected=C([]), explored=C(0), resourceBound=C(False))
+        if task_operation is not None:
+            initial = T(Q("eq", G(V("taskContext"), "/checkpoint/stage"), C(0)), initial,
+                L([("retained", G(V("taskContext"), "/continuation"))], Require(Q("eq", G(V("retained"), "/context"), context_digest),
+                    Merge(G(V("retained"), "/search"), R(resourceBound=C(False))), "authenticated-Theme-search-frontier-context")))
+        search = Fold(Range(C(0), I("/maximumBranches")), initial,
+            T(Both(Q("gt", Len(G(V("search"), "/frontier")), C(0)), Q("lt", Len(G(V("search"), "/solutions")), I("/maximumSolutions")),
+                {"op": "not", "value": G(V("search"), "/resourceBound")}), step, V("search")), "branch", "search")
+        lower = Q("le", {"op": "numeric.compare-sums", "left": G(V("ranked"), "/verification/softFactors"),
+            "right": G(V("solution"), "/verification/softFactors")}, C(0))
+        ranked = Fold(G(V("search"), "/solutions"), C([]), Concat(Filter(V("ordered"), lower, "ranked"), List(V("solution")),
+            Filter(V("ordered"), {"op": "not", "value": lower}, "ranked")), "solution", "ordered")
+        complete = Q("eq", Len(G(V("search"), "/frontier")), C(0))
+        result = L([("search", search)], R(version=C(version_id), solutions=ranked, unresolved=G(V("search"), "/unresolved"),
+            rejected=G(V("search"), "/rejected"), explored=G(V("search"), "/explored"), remainingBranches=Len(G(V("search"), "/frontier")),
+            completeDiscreteSearch=complete, requestedSolutionsReached=Q("ge", Len(G(V("search"), "/solutions")), I("/maximumSolutions")),
+            globalContinuousInfeasibilityProved=C(False),
+            state=T(Q("gt", Len(G(V("search"), "/solutions")), C(0)), C("native-constructions-available"), C("unresolved-native-construction")),
+            source=R(profile=C(profile_id), version=C(version_id), revision=G(V("themePage"), "/revision")), receiverModified=C(False),
+            resourceLimit=T(complete, C(None), T(G(V("search"), "/resourceBound"), C("frontier-capacity"), C("search-work-slice"))),
+            continuation=T(complete, C(None), R(context=context_digest, search=V("search"),
+                coverage=C("authenticated-durable-task-state" if task_operation is not None else "requires-authorized-pinned-task-state"))),
+            requiredAcceptance=C("independent-thematic-fidelity-rendering-and-authority-verification")))
+        current_source = Both(Q("eq", G(At(G(V("theme"), "/versions"), I("/version")), "/construction"), C(construction)),
+            Q("eq", G(V("resolved"), "/rules"), C(resolved_versions[version_id]["rules"])))
+        dispatch = T(Q("eq", I("/version"), C(version_id)), Require(current_source, result, "Theme-construction-closure-must-match-current-native-rules"), dispatch)
+    program = Program(Require(Both(Q("gt", I("/maximumBranches"), C(0)), Q("gt", I("/maximumSolutions"), C(0)), Q("gt", I("/maximumFrontierStates"), C(0))),
+        L([("themePage", {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}),
+            ("theme", Require(Q("eq", Len(G(V("themePage"), "/records")), C(1)), G(At(G(V("themePage"), "/records"), C(0)), "/payload/data/theme"), "owned-Theme-source-must-resolve")),
+            ("resolved", Call("theme_resolve", V("theme"), I("/version")))],
+            Require(Q("eq", G(V("resolved"), "/state"), C("resolved")), dispatch, "complete-coherent-Theme-version")), "positive-Theme-construction-search-budget"), functions)
+    if task_operation is None:
+        return program
+    def task_input(value):
+        if isinstance(value, list):
+            return [task_input(child) for child in value]
+        if not isinstance(value, dict) or value.get("op") == "const":
+            return value
+        if value.get("op") == "input":
+            return G(I("/request"), value.get("path", ""))
+        return {key: task_input(child) for key, child in value.items()}
+    program = task_input(program)
+    program["body"] = L([("taskContext", {"op": "native.query", "request": C({"operation": "taskContext"})})],
+        Require(Both(Q("eq", G(V("taskContext"), "/protocol"), C("asterion.task-context/1")), Q("eq", G(V("taskContext"), "/authenticated"), C(True)),
+            Q("eq", G(V("taskContext"), "/entry/mechanism"), C(task_operation)), Q("eq", G(V("taskContext"), "/request"), I("/request"))),
+            L([("result", program["body"])], R(protocol=C("asterion.continuation/1"),
+                status=T(Either(G(V("result"), "/completeDiscreteSearch"), G(V("result"), "/requestedSolutionsReached")), C("completed"),
+                    T(Q("eq", G(V("result"), "/resourceLimit"), C("frontier-capacity")), C("paused"), C("yielded"))),
+                phase=G(V("result"), "/state"), nativeState=V("result"), continuation=G(V("result"), "/continuation"), retainedArtifacts=C([]))),
+            "live-host-authenticated-Theme-task"))
+    return program
+
+
+def compile_theme_production(namespace, construct_operation):
+    """Realize the Theme's verified native states through a scoped producer.
+
+    Exact scene objects, rule residuals, support/authority witnesses, and source
+    bindings cross the declared native role directly. The receiving executable
+    owns realization and output authority; the Theme owns the retained staging.
+    """
+    construct = {"op": "native.invoke", "request": R(operation=C(construct_operation), revision=C("self"), inputs=R(
+        version=I("/version"), context=I("/context"), seed=I("/seed"), maximumBranches=I("/maximumBranches"),
+        maximumSolutions=I("/maximumSolutions"), maximumFrontierStates=I("/maximumFrontierStates")))}
+    source = R(namespace=C(namespace), revision=G(V("construction"), "/source/revision"), version=I("/version"), operation=C(construct_operation))
+    native_state = R(native=G(V("solution"), "/native"), constraints=G(V("solution"), "/verification"),
+        retainedBindings=G(V("solution"), "/bindings"), support=G(V("solution"), "/support"), authority=G(V("solution"), "/authority"), source=source)
+    inputs = Merge(G(I("/producer"), "/inputs"), R(instruction=I("/instruction"), seed=R(seed=I("/seed"), candidate=V("index"))),
+        Obj(List(List(G(I("/producer"), "/constructionRole"), native_state))))
+    request = Merge(Obj(Filter(Entries(I("/producer")), Q("in", At(V("item"), C(0)),
+        C(["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "binding"])))), R(inputs=inputs))
+    rows = Map(G(V("construction"), "/solutions"), L([
+        ("identity", {"op": "identity", "namespace": C(namespace), "seed": R(source=source, solution=V("solution"), seed=I("/seed")), "stream": "Theme-native-construction"}),
+        ("production", {"op": "native.invoke", "request": request})],
+        R(production=R(index=V("index"), production=V("production")),
+          object=R(id=V("identity"), kind=C("Object"), type=C("theme:constructed-scene"), authority=C(namespace),
+            payload=Merge(V("solution"), R(title=C("Native Theme construction"), source=source, constructionReceipt=G(V("constructCall"), "/receipt")))))), "solution")
+    return Program(L([("constructCall", construct), ("construction", G(V("constructCall"), "/result")), ("rows", rows)],
+        R(construction=V("construction"), outputs=Map(V("rows"), G(V("item"), "/production")),
+          objects=Map(V("rows"), G(V("item"), "/object")), constructionReceipt=G(V("constructCall"), "/receipt"),
+          scope=C("task-state"), receiverModified=C(False))))

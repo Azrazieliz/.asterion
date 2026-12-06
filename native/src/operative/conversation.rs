@@ -177,8 +177,9 @@ pub fn render_answer(context:&Context,result:&Value)->Result<Value> {
     }
     if parts.is_empty(){parts.push("No supported value is available in the selected scope.".to_owned());}
     if result["complete"]!=true{parts.push("The result is incomplete within the recorded query budget.".to_owned());}
+    let mut grounded=result.clone();if let Some(fields)=grounded.as_object_mut(){fields.remove("budget");}
     Ok(json!({"text":parts.join("\n"),"locale":context.locale,"renderer":context.renderer_revision,
-        "contextId":context.fingerprint()?,"result":result,"resultId":digest("question-result",result)?}))
+        "contextId":context.fingerprint()?,"result":grounded,"resultId":digest("question-result",&grounded)?}))
 }
 pub trait EditAuthority {
     fn authorize(&self,change:&Change)->Result<()>;

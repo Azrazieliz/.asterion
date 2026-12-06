@@ -7,6 +7,7 @@ use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use unicode_normalization::UnicodeNormalization;
 use sha2::{Digest,Sha256};
+#[path="native_assignment.rs"]mod assignment;
 type Scope=BTreeMap<String,Value>;
 /// The fourth argument is an ambient host memory grant, never a field of the
 /// file-visible request. A nested call must fit its input projection, runtime,
@@ -436,6 +437,8 @@ impl Machine<'_,'_,'_>{
                     "max"=>args.iter().copied().reduce(f64::max).ok_or("E_TYPE: empty maximum")?,
                     "neg"=>-unary()?,"abs"=>unary()?.abs(),"sqrt"=>libm::sqrt(unary()?),
                     "sin"=>libm::sin(unary()?),"cos"=>libm::cos(unary()?),"exp"=>libm::exp(unary()?),"log"=>libm::log(unary()?),
+                    "acos"=>{if args.len()!=1||!(-1.0..=1.0).contains(&args[0]){return Err("E_RANGE: acos requires one finite operand in [-1,1]".into());}libm::acos(args[0])},
+                    "atan2"=>{let(y,x)=binary()?;if y==0.&&x==0.{return Err("E_RANGE: atan2 has no direction at the origin".into());}libm::atan2(y,x)},
                     "floor"=>libm::floor(unary()?),"ceil"=>libm::ceil(unary()?),
                     _=>return Err("E_UNSUPPORTED: arithmetic operator".into()),
                 };finite(answer)?
@@ -445,15 +448,83 @@ impl Machine<'_,'_,'_>{
                 let tolerance=match e.get("pivotTolerance"){None=>1e-12,Some(v)=>numeric(v)?};
                 self.solve(&matrix,&right,tolerance)?
             }
+            "linear.assign"=>{
+                let costs=self.eval(&e["costs"],scope,depth+1)?;
+                let requirements=assignment::requirements(&costs,self.budget)?;
+                self.memory.reserve(requirements.memory)?;self.account_memory_work()?;self.budget.charge(requirements.work,0)?;
+                let assignment=assignment::solve(&costs,&requirements,self.budget)?;
+                self.memory.reserve((assignment.columns.len()as u64).checked_mul(VALUE_BYTES).and_then(|n|n.checked_add(3*MAP_BASE+10*MAP_ENTRY+2048)).ok_or("E_LIMIT: assignment output memory")?)?;
+                json!({"columns":assignment.columns,"cost":assignment.cost,"lowerBound":assignment.lower,"upperBound":assignment.upper,
+                    "exactCost":{"mantissaHex":assignment.mantissa,"binaryExponent":assignment.exponent},"tieOrder":"ascending columns with stable augmenting predecessors"})
+            }
+            "numeric.sum"=>{
+                let values=self.eval(&e["values"],scope,depth+1)?;
+                let requirements=assignment::sum_requirements(&values,None,self.budget)?;
+                self.memory.reserve(requirements.memory)?;self.account_memory_work()?;self.budget.charge(requirements.work,0)?;
+                let sum=assignment::sum_display(&values,&requirements,self.budget)?;
+                self.memory.reserve(2*MAP_BASE+8*MAP_ENTRY+2048)?;
+                json!({"value":sum.value,"lowerBound":sum.lower,"upperBound":sum.upper,
+                    "exactCost":{"negative":sum.negative,"mantissaHex":sum.mantissa,"binaryExponent":sum.exponent}})
+            }
+            "numeric.compare-sums"=>{
+                let left=self.eval(&e["left"],scope,depth+1)?;let right=self.eval(&e["right"],scope,depth+1)?;
+                let requirements=assignment::sum_requirements(&left,Some(&right),self.budget)?;
+                self.memory.reserve(requirements.memory)?;self.account_memory_work()?;self.budget.charge(requirements.work,0)?;
+                json!(assignment::compare_sums(&left,&right,&requirements,self.budget)?)
+            }
+            "text.chars"|"text.slice"=>{
+                let value=self.eval(&e["value"],scope,depth+1)?;let text=value.as_str().ok_or("E_TYPE: native Unicode text")?;
+                self.budget.charge((text.len()as u64).saturating_mul(3),0)?;
+                let count=text.chars().count();
+                if e["op"]=="text.chars"{
+                    self.memory.reserve((count as u64).checked_mul(VALUE_BYTES+4).ok_or("E_RESOURCE_EXHAUSTED: Unicode scalar array")?)?;
+                    let mut scalars=Vec::with_capacity(count);
+                    for(index,scalar)in text.chars().enumerate(){if index%4096==0{self.budget.check()?;}scalars.push(Value::String(scalar.to_string()));}
+                    Value::Array(scalars)
+                }else{
+                    let start=self.eval(&e["start"],scope,depth+1)?;let end=self.eval(&e["end"],scope,depth+1)?;
+                    let start=usize::try_from(start.as_u64().ok_or("E_TYPE: exact Unicode scalar start")?)?;
+                    let end=usize::try_from(end.as_u64().ok_or("E_TYPE: exact Unicode scalar end")?)?;
+                    if start>end||end>count{return Err("E_RANGE: Unicode scalar slice outside actual text".into());}
+                    let byte_start=if start==count{text.len()}else{text.char_indices().nth(start).ok_or("E_RANGE: Unicode scalar start")?.0};
+                    let byte_end=if end==count{text.len()}else{text.char_indices().nth(end).ok_or("E_RANGE: Unicode scalar end")?.0};
+                    self.memory.reserve((byte_end-byte_start)as u64+VALUE_BYTES)?;Value::String(text[byte_start..byte_end].to_owned())
+                }
+            }
+            "bytes.concat"=>{
+                let arguments=self.arguments(e,scope,depth)?;
+                let mut length=0usize;
+                for argument in &arguments{
+                    let values=if argument.as_object().is_some_and(|object|object.len()==1&&object.contains_key("nativeBytes")){
+                        list(&argument["nativeBytes"])?
+                    }else{list(argument)?};
+                    length=length.checked_add(values.len()).ok_or("E_RESOURCE_EXHAUSTED: native byte concatenation extent")?;
+                }
+                self.memory.reserve((length as u64).checked_mul(VALUE_BYTES).and_then(|bytes|bytes.checked_add(2*VALUE_BYTES+MAP_BASE+MAP_ENTRY+11))
+                    .ok_or("E_RESOURCE_EXHAUSTED: native byte concatenation memory")?)?;
+                self.account_memory_work()?;self.budget.charge(length as u64,0)?;
+                let mut bytes=Vec::new();bytes.try_reserve_exact(length)?;
+                for argument in &arguments{
+                    let values=if argument.is_object(){list(&argument["nativeBytes"])?}else{list(argument)?};
+                    for chunk in values.chunks(65536){self.budget.check()?;
+                        for value in chunk{bytes.push(json!(u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?));}
+                    }
+                }
+                let mut wrapper=serde_json::Map::new();wrapper.insert("nativeBytes".into(),Value::Array(bytes));Value::Object(wrapper)
+            }
             "chunk.digest"|"bytes.length"=>{
                 let bytes=self.eval(&e["bytes"],scope,depth+1)?;
                 let values=if bytes.as_object().is_some_and(|object|object.len()==1&&object.contains_key("nativeBytes")){
                     list(&bytes["nativeBytes"])?
                 }else{list(&bytes)?};
-                if e["op"]=="bytes.length"{json!(values.len())}else{
+                self.budget.charge(values.len()as u64,0)?;
+                if e["op"]=="bytes.length"{
+                    for chunk in values.chunks(65536){self.budget.check()?;for value in chunk{u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?;}}
+                    json!(values.len())
+                }else{
                     let kind=self.eval(&e["kind"],scope,depth+1)?;
                     let kind=crate::neutral::ChunkKind(u16::try_from(kind.as_u64().ok_or("E_TYPE: native chunk kind")?)?);
-                    self.memory.reserve(values.len()as u64)?;self.budget.charge(values.len()as u64,0)?;
+                    self.memory.reserve(values.len()as u64)?;
                     let mut raw=Vec::with_capacity(values.len());
                     for chunk in values.chunks(65536){self.budget.check()?;for value in chunk{raw.push(u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?);}}
                     let digest=crate::neutral::identity::Digest::chunk(kind,&raw).to_string();
@@ -611,6 +682,63 @@ mod tests{
         assert_eq!(result,json!([-1.0,2.0]));assert_eq!(input,before);
         let result=run(&source,&json!({"matrix":matrix,"right":[[4.0,2.0],[5.0,4.0]]}),limits(),&AtomicBool::new(false))?;
         assert_eq!(result,json!([[-1.0,1.0],[2.0,1.0]]));Ok(())
+    }
+    #[test]
+    fn exact_rectangular_assignment_preserves_forbidden_edges_and_returns_certified_cost_bounds()->Result<()>{
+        let source=program(json!({"op":"linear.assign","costs":{"op":"input","path":"/costs"}}));
+        let input=json!({"costs":[[null,1,1],[0,2,null]]});let before=input.clone();
+        let result=run(&source,&input,limits(),&AtomicBool::new(false))?;
+        assert_eq!(result["columns"],json!([1,0]));assert_eq!(result["cost"],1.0);assert_eq!(result["lowerBound"],result["upperBound"]);assert_eq!(input,before);
+        let equal=run(&source,&json!({"costs":[[1,1,1],[1,1,1]]}),limits(),&AtomicBool::new(false))?;assert_eq!(equal["columns"],json!([0,1]));
+        let large=run(&source,&json!({"costs":[[9007199254740992u64,9007199254740993u64],[9007199254740994u64,9007199254740996u64]]}),limits(),&AtomicBool::new(false))?;
+        assert_eq!(large["columns"],json!([1,0]),"dyadic assignment must not lose the cheaper choice by rounding integer costs");
+        assert_eq!(large["exactCost"]["mantissaHex"],format!("{:x}",18014398509481987u64));assert_eq!(large["exactCost"]["binaryExponent"],0);
+        assert!(large["lowerBound"].as_f64().unwrap()<large["upperBound"].as_f64().unwrap());
+        for costs in [json!([[null,1],[null,2]]),json!([[1],[2]]),json!([[-1,0]]),json!([[1,2],[3]])]{assert!(run(&source,&json!({"costs":costs}),limits(),&AtomicBool::new(false)).is_err());}
+        assert_eq!(run(&source,&json!({"costs":[]}),limits(),&AtomicBool::new(false))?["cost"],0.0);
+        assert!(run(&source,&input,limits(),&AtomicBool::new(true)).is_err());
+        let mut bounded=limits();bounded.work=100;assert!(run(&source,&input,bounded,&AtomicBool::new(false)).is_err());Ok(())
+    }
+    #[test]
+    fn exact_numeric_sums_preserve_integer_units_cancellation_and_directed_bounds()->Result<()>{
+        let source=program(json!({"op":"numeric.sum","values":{"op":"input"}}));
+        let sum=run(&source,&json!([1e20,1,-1e20]),limits(),&AtomicBool::new(false))?;
+        assert_eq!(sum["value"],1.0);assert_eq!(sum["lowerBound"],sum["upperBound"]);
+        let exact=run(&source,&json!([9007199254740993u64,-9007199254740992i64]),limits(),&AtomicBool::new(false))?;
+        assert_eq!(exact["value"],1.0);assert_eq!(exact["exactCost"]["negative"],false);
+        let negative=run(&source,&json!([-9007199254740993i64]),limits(),&AtomicBool::new(false))?;
+        assert_eq!(negative["lowerBound"],-9007199254740994.0);assert_eq!(negative["upperBound"],-9007199254740992.0);
+        assert_eq!(negative["exactCost"]["negative"],true);
+        let subnormal=f64::from_bits(1);let tiny=run(&source,&json!([subnormal,subnormal,-subnormal]),limits(),&AtomicBool::new(false))?;
+        assert_eq!(tiny["value"].as_f64(),Some(subnormal));assert_eq!(tiny["lowerBound"],tiny["upperBound"]);
+        let zero=run(&source,&json!([]),limits(),&AtomicBool::new(false))?;assert_eq!(zero["value"],0.0);assert_eq!(zero["exactCost"]["negative"],false);
+        for invalid in [json!([null]),json!(["1"]),json!([[1]])]{assert!(run(&source,&invalid,limits(),&AtomicBool::new(false)).is_err());}
+        assert!(run(&source,&json!([f64::MAX,f64::MAX]),limits(),&AtomicBool::new(false)).is_err(),"finite display overflow must be explicit");Ok(())
+    }
+    #[test]
+    fn exact_sum_comparison_is_order_independent_and_does_not_round_large_totals()->Result<()>{
+        let source=program(json!({"op":"numeric.compare-sums","left":{"op":"input","path":"/left"},"right":{"op":"input","path":"/right"}}));
+        for(left,right,order)in [
+            (json!([1e20,1,-1e20]),json!([1]),0),
+            (json!([9007199254740993u64]),json!([9007199254740992u64]),1),
+            (json!([-9007199254740993i64]),json!([-9007199254740992i64]),-1),
+            (json!([f64::MAX,f64::MAX]),json!([f64::MAX]),1),
+            (json!([1.0,f64::from_bits(1),-1.0]),json!([]),1),
+        ]{assert_eq!(run(&source,&json!({"left":left,"right":right}),limits(),&AtomicBool::new(false))?,order);}
+        assert!(run(&source,&json!({"left":[1],"right":[]}),limits(),&AtomicBool::new(true)).is_err());
+        let mut bounded=limits();bounded.work=200;assert!(run(&source,&json!({"left":[1],"right":[]}),bounded,&AtomicBool::new(false)).is_err());Ok(())
+    }
+    #[test]
+    fn inverse_angle_kernels_keep_radians_and_reject_undefined_domains()->Result<()>{
+        let acos=program(json!({"op":"arithmetic","operator":"acos","args":[{"op":"input"}]}));
+        assert_eq!(run(&acos,&json!(1),limits(),&AtomicBool::new(false))?,0.0);
+        let right=run(&acos,&json!(0),limits(),&AtomicBool::new(false))?.as_f64().ok_or("angle")?;
+        assert!((right-std::f64::consts::FRAC_PI_2).abs()<1e-14);
+        assert!(run(&acos,&json!(1.001),limits(),&AtomicBool::new(false)).is_err());
+        let angle=program(json!({"op":"arithmetic","operator":"atan2","args":[{"op":"input","path":"/y"},{"op":"input","path":"/x"}]}));
+        assert_eq!(run(&angle,&json!({"y":0,"x":-1}),limits(),&AtomicBool::new(false))?.as_f64(),Some(std::f64::consts::PI));
+        assert!(run(&angle,&json!({"y":0,"x":0}),limits(),&AtomicBool::new(false)).is_err());
+        assert!(run(&angle,&json!({"y":1,"x":0}),limits(),&AtomicBool::new(true)).is_err());Ok(())
     }
     #[test]
     fn singular_condition_work_and_cancellation_gates_are_explicit()->Result<()>{

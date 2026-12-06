@@ -65,7 +65,8 @@ class ExecutableNativeConstructor:
     def __call__(self, item, model, context, budget):
         from ..knowledge_providers import Assembly, ordinary_contract
         from .sound import structure_schema
-        from .phonology import inventory_record, frontend_schema
+        from .phonology import inventory_record, frontend_schema, score_schema
+        from .speech import transcription_schema
         from .discourse import NarrativeMemory, plan_schema
         from .identification import observation_schema
         from ..knowledge_providers import native_candidate_schema
@@ -92,6 +93,9 @@ class ExecutableNativeConstructor:
             if "nativeConstruction" in value["inputs"]:
                 value["inputs"]["nativeConstruction"]["semantic_id"] = "asterion:native/construction"
                 value["inputs"]["nativeConstruction"]["native_type"] = "asterion:native-construction"
+            if "nativeScore" in value["inputs"]:
+                value["inputs"]["nativeScore"]["semantic_id"] = "asterion:sound/score"
+                value["inputs"]["nativeScore"]["native_type"] = "asterion:native-score"
             return value
 
         def tensor(name, entry, shapes, *, root="", output_extent=None, outputs=()):
@@ -111,11 +115,12 @@ class ExecutableNativeConstructor:
 
         def codec(name, format_, *, input_="media", kernel="media.encode", **settings):
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
+                "audio":["audio","sampleRate","sourceSha256","native"],
                 "text":["text"],"glb":["parts","nodes","skins","animations","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
-                "contract":contract(name,["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","ugoira","mov") else [input_],
-                    outputs)})
+                "contract":contract(name,["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","ugoira","mov") else [input_],
+                    outputs,nullable=("track",) if kernel=="media.decode" and format_=="audio" else ())})
             return name
 
         def signal(name,operation,inputs,**settings):
@@ -139,9 +144,10 @@ class ExecutableNativeConstructor:
             context_capacity=profile["context_capacity"]
             context_shape=[1,context_capacity,spec.context_width]
             context_entry=prefix+"context"
-            entries.append({"operation":context_entry,"entry":"sequence.encode","tokenizer":tokenizer,
+            context_descriptor={"operation":context_entry,"entry":"sequence.encode","tokenizer":tokenizer,
                 "context_capacity":context_capacity,"max_input_bytes":maximum_input,"input_name":"text","text_only":True,
-                "contract":contract(context_entry,["text"],["context","mask","tokenCount"])})
+                "contract":contract(context_entry,["text"],["context","mask","tokenCount"])}
+            entries.append(context_descriptor)
             operation="produce/"+label
             native_entries={"context":context_entry}
             defaults={"namespace":assembly.namespace,"task":{},"selection":None,"deterministic":False,"nativeInputs":{}}
@@ -150,9 +156,9 @@ class ExecutableNativeConstructor:
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
             elif item.derivative=="E05":
-                defaults["processing"]={}
+                defaults.update(processing={},nativeScore=None)
             elif item.derivative=="E06":
-                defaults.update(transcript=None,voiceIdentity=None,score=None,alignment=None)
+                defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True)
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[])
@@ -162,7 +168,7 @@ class ExecutableNativeConstructor:
                 "export_policy":policy,"input_defaults":defaults,"context_shape":context_shape,"context_width":spec.context_width,
                 "contract":contract(operation,["instruction","seed","revision",*defaults],["artifacts","objects","outputs","construction","state"],nullable=defaults)}
             native_capacity=context_capacity
-            if item.derivative in ("E01","E02","E03","E04"):
+            if item.derivative in ("E01","E02","E03","E04","E05"):
                 construction_profile=profile["construction"]
                 nodes,labels=construction_profile["nodes"],construction_profile["label_tokens"]
                 plan["construction_profile"]=construction_profile
@@ -195,12 +201,68 @@ class ExecutableNativeConstructor:
                         controls=[{"id":"duration","label":"Duration","type":"number","minimum":0.001,"units":"seconds","default":profile["duration"]}]
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit")
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
+                        from .motion_native import mechanical_schema
+                        spatial=profile["spatial"]
+                        native_entries["spatial_scene"]=decoder(prefix+"spatial-scene",spatial_schema(spatial["surface_limits"]),"spatial_scene",
+                            {**profile,"decode_policy":spatial["decode_policy"]},native_capacity)
+                        native_entries["spatial_plan"]=decoder(prefix+"spatial-motion",mechanical_schema(spatial["mechanical_limits"]),"spatial_plan",
+                            {**profile,"decode_policy":spatial["decode_policy"]},native_capacity)
+                        for operation_kind,key,inputs_,outputs_ in (
+                            ("constrained-step","mechanical_step",["state","coordinateUnits","dt","damping","forces","inverseMass","constraints","controlReceipts"],
+                                ["state","coordinateUnits","converged","residuals","trace","constraintVelocityChange","integration"]),
+                            ("periodic-cycle","mechanical_cycle",["initial","stateScale","fixed","steps"],
+                                ["initial","final","converged","maximumScaledClosureResidual","scaledClosureResidual","trace","frames","method","endpointBlending","empiricalAcceptance"])):
+                            native_entries[key]=prefix+key
+                            codecs.append({"operation":native_entries[key],"program":{**spatial["mechanics"],"schema":"asterion.mechanics/1",
+                                "numericPolicy":"strict-reference-v1","operation":operation_kind,"warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
+                                "contract":contract(native_entries[key],inputs_,outputs_)})
+                        native_entries["spatial_render"]=prefix+"spatial-render"
+                        codecs.append({"operation":native_entries["spatial_render"],"program":{"schema":"asterion.render/1","layout":"native-scene","input":"scene",
+                            "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
+                            "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
+                        native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb")
+                        for name in ("apng","ugoira","mov"):
+                            native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0)
+                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[]}
+                        spatial_operation="produce/spatial/"+label
+                        plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,
+                            "contract":contract(spatial_operation,["instruction","seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
+                        assembly.object("production/spatial/"+label,"owned:production-interface",{
+                            "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",
+                            "actions":{"produce":{"operation":spatial_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct spatial animation"},
+                            "inputSlots":[],"parameterControls":controls,"inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
+                    elif item.derivative=="E02":
+                        from .radiance_native import physical_schema
+                        physical=profile["physical"]
+                        physical_context_count=math.prod(profile["latent_shape"][2:])
+                        native_entries["physical_source"]=tensor(prefix+"physical-source","realistic.source.context",
+                            {"media":[1,spec.input_channels,*extent]},outputs=["context"])
+                        native_entries["physical_scene"]=decoder(prefix+"physical-scene",physical_schema(physical["scene_limits"],len(physical["transport"]["wavelengthsNm"])),
+                            "radiance_scene",{**profile,"decode_policy":physical["decode_policy"]},native_capacity+physical_context_count)
+                        native_entries["transport"]=prefix+"spectral-transport"
+                        codecs.append({"operation":native_entries["transport"],"program":{**physical["transport"],"schema":"asterion.transport/1",
+                            "numericPolicy":"strict-reference-v1","sceneInput":"scene","cameraInput":"camera","extentInput":"extent",
+                            "maximumExtent":[extent[1],extent[0]]},"kernel":"media.transport","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["transport"],["scene","camera","extent","seed"],["radiance","varianceOfMean","clock","transport"])})
+                        native_entries["physical_export"]=codec(prefix+"physical-png","png",layout="NCHW",sampleDomain="unit")
+                        physical_defaults={**defaults,"physicalScene":None,"exposure":physical["display_exposure"],"toneMapping":physical["tone_mapping"]}
+                        physical_operation="produce/physical/"+label
+                        plans.append({**plan,"operation":physical_operation,"kind":"native-spectral-image","physical_context_count":physical_context_count,
+                            "input_defaults":physical_defaults,"contract":contract(physical_operation,["instruction","seed","revision",*physical_defaults],
+                                ["artifacts","objects","outputs","construction","state"],nullable=physical_defaults)})
+                        assembly.object("production/physical/"+label,"owned:production-interface",{
+                            "title":"Physical image realization","description":"Actual camera, independent spectral materials, lighting and spatial construction",
+                            "actions":{"produce":{"operation":physical_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct physical image"},
+                            "inputSlots":[{"id":"source","label":"Calibrated source or reference","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
+                                "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
+                            "parameterControls":[{"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
+                            "inputDefaults":physical_defaults,"nativeStateRetained":True},role="executable.production")
                 elif item.derivative=="E05":
                     plan.update(kind="native-score-audio",structure_capacity=profile["token_capacity"],samples=extent[0],sample_rate=spec.sample_rate,
-                        channels=spec.input_channels,master_ceiling=profile["master_ceiling"])
-                    native_entries["structure"]=decoder(prefix+"structure",structure_schema(**assets["sound_structure_limits"]),"structure",profile,context_capacity)
-                    native_entries["structure_context"]=tensor(prefix+"score-context","sound.context",{"tokens":[1,profile["token_capacity"]],"native":context_shape,"native_mask":[1,1,1,context_capacity]},outputs=["context","mask"])
-                    native_entries["flow"]=flow(prefix+"flow",profile,context_capacity+profile["token_capacity"],root=root)
+                        channels=spec.input_channels,master_ceiling=profile["master_ceiling"],maximum_output_samples=profile["maximum_output_samples"])
+                    native_entries["structure"]=decoder(prefix+"structure",structure_schema(**assets["sound_structure_limits"]),"structure",profile,native_capacity)
+                    native_entries["structure_context"]=tensor(prefix+"score-context","sound.context",{"tokens":[1,profile["token_capacity"]],"native":[1,native_capacity,spec.context_width],"native_mask":[1,1,1,native_capacity]},outputs=["context","mask"])
+                    native_entries["flow"]=flow(prefix+"flow",profile,native_capacity+profile["token_capacity"],root=root)
                     native_entries["export"]=codec(prefix+"wav","wav",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,bitDepth=24)
                     native_entries["score_tokens"]=prefix+"score-tokens"
                     entries.append({"operation":native_entries["score_tokens"],"entry":"sequence.tokenize","tokenizer":tokenizer,
@@ -213,19 +275,47 @@ class ExecutableNativeConstructor:
                     native_entries["filter"]=signal(prefix+"filter","biquad",["signal","sampleRate","coefficients","state"])
                     native_entries["convolve"]=signal(prefix+"convolve","convolve",["signal","sampleRate","impulse"],block=profile["convolution_block"])
                     native_entries["resample"]=signal(prefix+"resample","resample",["signal","sourceRate","sampleRate"],support=profile["reconstruction_support"])
-                    native_entries["impulse_decode"]=codec(prefix+"impulse-wav","wav",kernel="media.decode")
+                    native_entries["impulse_decode"]=codec(prefix+"impulse-audio","audio",kernel="media.decode",**profile["source_audio"])
+                    native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
+                        bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])
                 else:
                     capacity=profile["phone_capacity"]
-                    plan.update(kind="native-phonology-voice",phone_capacity=capacity,samples=extent[0],sample_rate=spec.sample_rate)
+                    plan.update(kind="native-phonology-voice",phone_capacity=capacity,samples=extent[0],sample_rate=spec.sample_rate,
+                        acoustic_hop_samples=assets["acoustic_hop_samples"],voice_registers=assets["voice_registers"],
+                        score_limits=assets["voice_score_limits"],register_count=spec.region_classes,channels=spec.input_channels,
+                        source_feature_factor=4**len(spec.codec_widths),maximum_transcript_characters=profile["maximum_transcript_characters"])
                     inventory=inventory_record(assets["phone_inventory"],spec.vocabulary)
+                    plan["inventory"]={str(key):value for key,value in inventory.items()}
+                    context_descriptor.update(input_name="captured_context",text_only=False,
+                        contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                     schema=frontend_schema(inventory," "*profile["maximum_transcript_characters"],capacity)
                     native_entries["phonology"]=decoder(prefix+"phonology",schema,"frontend",profile,context_capacity)
-                    native_entries["performance"]=tensor(prefix+"performance","voice.performance",{"tokens":[1,capacity],"native":context_shape,"native_mask":[1,1,1,context_capacity]},outputs=["duration","hz","voiced","acoustic"])
+                    native_entries["score"]=decoder(prefix+"vocal-score",score_schema(**assets["voice_score_limits"]),"voice_score",profile,context_capacity,captured=True)
+                    native_entries["singing"]=decoder(prefix+"singing-alignment",{"type":"null"},"singing_alignment",profile,context_capacity,dynamic_schema="value_schema",captured=True)
+                    performance_outputs=["duration","hz","voiced","acoustic","effort","register_logits"]
+                    shapes={"tokens":[1,capacity],"native":context_shape,"native_mask":[1,1,1,context_capacity]}
+                    native_entries["performance"]=tensor(prefix+"performance","voice.performance",shapes,outputs=performance_outputs)
+                    native_entries["singing_performance"]=tensor(prefix+"singing-performance","voice.performance",{
+                        **shapes,"note_hz":[1,capacity],"note_frames":[1,capacity]},outputs=performance_outputs)
                     native_entries["performance_context"]=tensor(prefix+"performance-context","voice.context",{
                         "duration":[1,capacity],"hz":[1,capacity],"voiced":[1,capacity],"acoustic":[1,capacity,spec.context_width],"identity":[1,capacity,spec.context_width],
+                        "start":[1,capacity],"end":[1,capacity],"effort":[1,capacity],"register_logits":[1,capacity,spec.region_classes],
                         "native":context_shape,"native_mask":[1,1,1,context_capacity],"phone_mask":[1,1,1,capacity]},outputs=["context","mask"])
                     native_entries["flow"]=flow(prefix+"flow",profile,context_capacity+capacity,root=root)
+                    native_entries["flow_source"]=flow(prefix+"flow-source",profile,context_capacity+capacity,root=root,source=True)
+                    native_entries["source_decode"]=codec(prefix+"source-audio","audio",kernel="media.decode",**profile["source_audio"])
+                    native_entries["source_codec"]=tensor(prefix+"source-encode","codec.encode",{"media":[1,spec.input_channels,*extent]},root=root,outputs=["latent"])
+                    native_entries["alignment"]=tensor(prefix+"alignment","voice.alignment",{"media":[1,spec.input_channels,*extent]},outputs=["logits"])
+                    speech_frames=math.ceil(extent[0]/(4**len(spec.codec_widths)))
+                    native_entries["speech_context"]=tensor(prefix+"speech-context","voice.transcription.context",{"media":[1,spec.input_channels,*extent]},outputs=["context"])
+                    native_entries["transcription"]=decoder(prefix+"transcription",transcription_schema(**assets["speech_transcription_limits"]),
+                        "transcription",{**profile,"decode_policy":"speech_transcription_decode"},speech_frames)
+                    plan["speech_context_capacity"]=speech_frames
+                    native_entries["resample"]=signal(prefix+"resample","resample",["signal","sourceRate","sampleRate"],support=profile["reconstruction_support"])
+                    native_entries["waveguide"]=signal(prefix+"waveguide","waveguide",["sampleRate","samples","delaysSamples","frames","noise","state"],solveTolerance=profile["waveguide_solve_tolerance"])
                     native_entries["export"]=codec(prefix+"wav","wav",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,bitDepth=24)
+                    native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
+                        bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])
             elif item.derivative=="E03":
                 plan["kind"]="native-editable-surface"
                 native_entries["structure"]=decoder(prefix+"surface",spatial_schema(profile["surface_limits"]),"native_structure",profile,native_capacity)
@@ -233,7 +323,7 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E07":
                 plan.update(kind="native-discourse-document",plan_capacity=profile["token_capacity"],
                     discourse_limits=assets["discourse_limits"],semantic_calibration=assets["semantic_calibration"])
-                entries[-1].update(input_name="captured_context",text_only=False,
+                context_descriptor.update(input_name="captured_context",text_only=False,
                     contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                 memory=NarrativeMemory.from_record({"entities":{},"assertions":{},"events":{}})
                 native_entries["plan"]=decoder(prefix+"plan",plan_schema(memory,**assets["discourse_limits"]),"planner",profile,context_capacity,dynamic_schema="value_schema")
@@ -252,8 +342,8 @@ class ExecutableNativeConstructor:
                     observation_limits=assets["observation_limits"],mask_calibration=assets["mask_calibration"],
                     observation_calibration=assets["observation_calibration"],identity_calibration=assets["identity_calibration"],
                     candidate_page_size=profile["candidate_page_size"],maximum_candidate_pages=profile["maximum_candidate_pages"],
-                    graph_work_per_candidate=profile["graph_work_per_candidate"])
-                entries[-1].update(input_name="captured_context",text_only=False,
+                    graph_work_per_candidate=profile["graph_work_per_candidate"],graph_frontier_states=profile["graph_frontier_states"])
+                context_descriptor.update(input_name="captured_context",text_only=False,
                     contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                 native_entries["source_decode"]=codec(prefix+"source-image","image",kernel="media.decode")
                 native_entries["perception"]=tensor(prefix+"perception","perception",{"image":[1,spec.input_channels,*profile["extent"]],"native":context_shape},

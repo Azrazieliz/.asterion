@@ -606,6 +606,10 @@ impl Writer {
     }
     /// The caller supplies authority and cancellation policy. Payload/locator
     /// flush precedes the final footer write; only that footer promotes a head.
+    pub fn reference(&self,digest:Digest)->Result<ChunkRef>{
+        let entry=self.directory.get(&digest).ok_or("E_UNAVAILABLE: native staged chunk")?;
+        Ok(ChunkRef{digest,kind:entry.kind,raw_bytes:entry.raw_bytes})
+    }
     pub fn commit(&mut self, manifest: SignedManifest, authorize: impl Fn(&SignedManifest) -> Result<()>, cancel: &AtomicBool) -> Result<Commit> {
         if self.publication_uncertain { return Err("E_RECOVERY: reopen the writer after an interrupted publication".into()); }
         if cancel.load(Ordering::Acquire) { return Err("E_CANCELLED: native publication".into()); }
@@ -649,9 +653,29 @@ impl Writer {
     }
     pub fn materialize(source: &Reader, destination: impl AsRef<Path>, limits: ReadLimits, include_replay: bool,
         authorize: impl Fn(&SignedManifest) -> Result<()>, cancel: &AtomicBool) -> Result<Commit> {
+        Self::materialize_checked(source,source,destination,limits,closure::Limits{
+            chunks:limits.directory_entries,bytes:limits.closure_bytes,include_replay,
+            memory_bytes:limits.live_decode_bytes.saturating_sub(source.resident_bytes()?),..closure::Limits::default()
+        },authorize,cancel)
+    }
+    /// Materialize an independently owned revision through the caller's exact
+    /// read grant. Both closure discovery and payload copying use `checked`;
+    /// a cached locator or a previous verification never bypasses that grant.
+    /// The caller reserves the already-live source Reader separately. This
+    /// operation creates a destination and never replaces an existing file.
+    pub fn materialize_checked(source:&Reader,checked:&impl ChunkRead,destination:impl AsRef<Path>,
+        mut limits:ReadLimits,mut closure_limits:closure::Limits,
+        authorize:impl Fn(&SignedManifest)->Result<()>,cancel:&AtomicBool)->Result<Commit>{
         limits.validate()?;
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native materialization".into());}
         authorize(source.manifest())?;
-        let plan = source.verify_closure(include_replay, cancel)?;
+        closure_limits.chunks=closure_limits.chunks.min(limits.directory_entries);
+        closure_limits.bytes=closure_limits.bytes.min(limits.closure_bytes);
+        closure_limits.memory_bytes=closure_limits.memory_bytes.min(limits.live_decode_bytes);
+        limits.live_decode_bytes=closure_limits.memory_bytes;
+        let plan=closure::plan(checked,&source.manifest.manifest.required_roots(closure_limits.include_replay),closure_limits,cancel)?;
+        let retained=(plan.roots.len()as u64).checked_mul(160).and_then(|n|n.checked_add((plan.chunks.len()as u64).checked_mul(256)?))
+            .and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: retained materialization plan")?;
         let path = destination.as_ref();
         if path.exists() { return Err("E_COLLISION: native materialization destination exists".into()); }
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
@@ -661,11 +685,21 @@ impl Writer {
         let mut file = staging.reopen()?; fs2::FileExt::try_lock_exclusive(&file)?;
         file.write_all(&header_bytes())?; file.sync_all()?;
         let mut sink = Self { file: Mutex::new(file), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false };
-        closure::materialize(source, &mut sink, &plan, cancel)?;
+        for(digest,reference)in &plan.chunks{
+            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: materialization promotion revoked".into());}
+            let metadata=retained.checked_add((sink.directory.len()as u64).checked_mul(256).ok_or("E_LIMIT: materialized locator extent")?).ok_or("E_LIMIT: materialization metadata")?;
+            let memory=closure_limits.memory_bytes.checked_sub(metadata).ok_or("E_LIMIT: materialization live memory")?;
+            let chunk=checked.get_bounded(*digest,memory,cancel)?;reference.verify(&chunk)?;
+            // A raw write retains its source bytes and hashes them in place;
+            // no encoded payload copy or unbounded compression scratch exists.
+            if sink.put(chunk.kind,&chunk.bytes)?!=*digest{return Err("E_INTEGRITY: materialization sink changed identity".into());}
+        }
+        drop(plan);
         let commit = sink.commit(source.manifest().clone(), &authorize, cancel)?;
         drop(sink);
         if cancel.load(Ordering::Acquire) { return Err("E_CANCELLED: native export promotion revoked".into()); }
         staging.persist_noclobber(path)?;
+        File::open(parent)?.sync_all()?;
         Ok(commit)
     }
 }

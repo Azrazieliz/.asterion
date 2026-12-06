@@ -383,12 +383,14 @@ fn sample(image:&TextureImage,texture:&Texture,coord:Coord,srgb:bool)->[f32;4]{
     std::array::from_fn(|c|a[c]*(1.-f)+b[c]*f)
 }
 #[derive(Clone,Copy)]
-struct Screen{xy:[f32;2],inverse_depth:f32,world:V3,normal:V3}
+struct Screen{xy:[f32;2],inverse_depth:f32,camera_depth:f32,world:V3,normal:V3}
 struct Triangle<'a>{screen:[Screen;3],indices:[usize;3],geometry:&'a Geometry,instance:&'a Instance,
-    derivative_x:[f32;3],derivative_y:[f32;3],front:bool}
+    derivative_x:[f32;3],derivative_y:[f32;3],front:bool,basis:[[f32;3];3]}
 impl Triangle<'_>{
+    fn uv(&self,set:u32)->[[f32;2];3]{let uvs=&self.geometry.uvs[&set];let values=self.indices.map(|i|uvs[i]);
+        std::array::from_fn(|vertex|std::array::from_fn(|axis|(0..3).map(|i|f64::from(values[i][axis])*f64::from(self.basis[vertex][i])).sum::<f64>()as f32))}
     fn coord(&self,set:u32,weights:[f32;3],lambda:[f32;3])->Coord{
-        let uvs=&self.geometry.uvs[&set];let values=self.indices.map(|i|uvs[i]);
+        let values=self.uv(set);
         let uv=std::array::from_fn(|axis|(0..3).map(|i|f64::from(values[i][axis])*f64::from(weights[i])).sum::<f64>()
             .clamp(-f64::from(f32::MAX),f64::from(f32::MAX))as f32);
         let denominator=(0..3).map(|i|lambda[i]*self.screen[i].inverse_depth).sum::<f32>();
@@ -402,8 +404,9 @@ impl Triangle<'_>{
         if let Some(colors)=&self.geometry.colors{std::array::from_fn(|c|(0..3).map(|i|colors[self.indices[i]][c]*weights[i]).sum())}else{[1.;4]}
     }
 }
-fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3)->Option<[u8;4]>{
-    let material=&asset.materials[triangle.instance.material];let vertex=triangle.color(weights);
+fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,lighting:&NativeLighting)->Option<[u8;4]>{
+    let original=std::array::from_fn(|i|(0..3).map(|k|triangle.basis[k][i]*weights[k]).sum());
+    let material=&asset.materials[triangle.instance.material];let vertex=triangle.color(original);
     let mut base=std::array::from_fn::<_,4,_>(|c|material.base[c]*vertex[c]);
     let tex=|texture:&Texture,srgb:bool|sample(&asset.images[texture.image],texture,triangle.coord(texture.texcoord,weights,lambda),srgb);
     if let Some(texture)=&material.base_texture{let t=tex(texture,true);for c in 0..4{base[c]*=t[c];}}
@@ -414,12 +417,12 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3)
     if let Some((texture,scale))=&material.normal_texture{
         let sampled=tex(texture,false);let n=norm([(sampled[0]*2.-1.)*scale,(sampled[1]*2.-1.)*scale,sampled[2]*2.-1.]);
         let (tangent,bitangent)=if let Some(tangents)=&triangle.geometry.tangents{
-            let t=std::array::from_fn::<_,4,_>(|c|(0..3).map(|i|tangents[triangle.indices[i]][c]*weights[i]).sum());
+            let t=std::array::from_fn::<_,4,_>(|c|(0..3).map(|i|tangents[triangle.indices[i]][c]*original[i]).sum());
             let t3=direction(triangle.instance.world,[t[0],t[1],t[2]]);let tangent=norm(sub(t3,mul(normal,dot(normal,t3))));
             let w=triangle.instance.world;let sign=dot([w[0][0],w[0][1],w[0][2]],cross([w[1][0],w[1][1],w[1][2]],[w[2][0],w[2][1],w[2][2]])).signum();
             (tangent,mul(cross(normal,tangent),t[3].signum()*sign))
         }else{
-            let uv=triangle.indices.map(|i|triangle.geometry.uvs[&texture.texcoord][i]);
+            let uv=triangle.uv(texture.texcoord);
             let e1=sub(triangle.screen[1].world,triangle.screen[0].world);let e2=sub(triangle.screen[2].world,triangle.screen[0].world);
             let d1=[uv[1][0]-uv[0][0],uv[1][1]-uv[0][1]];let d2=[uv[2][0]-uv[0][0],uv[2][1]-uv[0][1]];
             let determinant=d1[0]*d2[1]-d1[1]*d2[0];
@@ -440,10 +443,9 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3)
         let view=norm(sub(eye,world));let ndv=dot(normal,view).max(0.0001);
         let f0=std::array::from_fn::<_,3,_>(|c|0.04*(1.-metallic)+rgb[c]*metallic);
         let occlusion=material.occlusion_texture.as_ref().map_or(1.,|(texture,strength)|1.+strength*(tex(texture,false)[0]-1.));
-        let ambient=(0.10+0.12*(normal[1]*0.5+0.5))*occlusion;
-        let mut light=std::array::from_fn::<_,3,_>(|c|(rgb[c]*(1.-metallic)+f0[c]*0.2)*ambient);
-        for (direction,radiance) in [([0.45,0.8,0.65],[3.1,2.95,2.8]),([-0.7,0.2,0.3],[0.65,0.85,1.15])]{
-            let l=norm(direction);let ndl=dot(normal,l).max(0.);if ndl==0.{continue;}
+        let mut light=std::array::from_fn::<_,3,_>(|c|(rgb[c]*(1.-metallic)+f0[c]*0.2)*(lighting.ambient[c]+lighting.hemisphere[c]*(normal[1]*0.5+0.5))*occlusion);
+        for (direction,radiance) in &lighting.directional{
+            let l=*direction;let ndl=dot(normal,l).max(0.);if ndl==0.{continue;}
             let half=norm(add(view,l));let ndh=dot(normal,half).max(0.);let vdh=dot(view,half).max(0.);
             let a=roughness*roughness;let a2=a*a;let d=a2/(std::f32::consts::PI*(ndh*ndh*(a2-1.)+1.).powi(2)).max(1e-8);
             let k=(roughness+1.).powi(2)/8.;let g=(ndl/(ndl*(1.-k)+k))*(ndv/(ndv*(1.-k)+k));
@@ -452,7 +454,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3)
                 let specular=fresnel*d*g/(4.*ndl*ndv).max(1e-8);light[c]+=(diffuse+specular)*ndl*radiance[c];}
         }
         let mut emission=material.emissive;if let Some(texture)=&material.emissive_texture{let t=tex(texture,true);for c in 0..3{emission[c]*=t[c];}}
-        for c in 0..3{let x=(light[c]+emission[c]).max(0.);rgb[c]=((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.);}
+        for c in 0..3{let x=((f64::from(light[c])+f64::from(emission[c]))*f64::from(lighting.exposure)).max(0.);rgb[c]=if lighting.aces{((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.)as f32}else{x.clamp(0.,1.)as f32};}
     }
     Some([(srgb_encode(rgb[0]).clamp(0.,1.)*255.).round()as u8,(srgb_encode(rgb[1]).clamp(0.,1.)*255.).round()as u8,
         (srgb_encode(rgb[2]).clamp(0.,1.)*255.).round()as u8,if material.blend{(base[3].clamp(0.,1.)*255.).round()as u8}else{255}])
@@ -461,14 +463,52 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3)
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum NativeMode{Surface,Topology,Uv,CrossSection}
 #[derive(Clone,Debug)]
+pub struct NativeCamera{pub position:[f32;3],pub target:[f32;3],pub up:[f32;3],pub vertical_fov_degrees:f32,pub near:f32,pub far:f32,pub orthographic_height:Option<f32>}
+fn vector3(value:&Value)->Result<V3>{let array=value.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: camera/light vector extent")?;
+    let mut out=[0.;3];for(k,v)in array.iter().enumerate(){out[k]=v.as_f64().filter(|n|n.is_finite()&&n.abs()<=f32::MAX as f64).ok_or("E_TYPE: finite camera/light vector")?as f32;}Ok(out)}
+impl NativeCamera{
+    fn from_value(v:&Value)->Result<Self>{let scalar=|name:&str|->Result<f32>{Ok(v[name].as_f64().filter(|n|n.is_finite()&&n.abs()<=f32::MAX as f64).ok_or("E_TYPE: explicit finite camera scalar")?as f32)};
+        let projection=v["projection"].as_str().ok_or("E_TYPE: explicit camera projection")?;
+        let orthographic_height=match projection{"perspective"=>None,"orthographic"=>Some(scalar("height")?),_=>return Err("E_CAPABILITY: camera projection".into())};
+        let out=Self{position:vector3(&v["position"])?,target:vector3(&v["target"])?,up:vector3(&v["up"])?,
+            vertical_fov_degrees:if orthographic_height.is_none(){scalar("verticalFovDegrees")?}else{45.},near:scalar("near")?,far:scalar("far")?,orthographic_height};
+        if out.near<=0.||out.far<=out.near||out.orthographic_height.is_some_and(|h|h<=0.)||!(0.01..179.).contains(&out.vertical_fov_degrees){return Err("E_RANGE: explicit camera frustum".into());}
+        let direction=sub(out.target,out.position);let basis=cross(direction,out.up);
+        if direction.iter().chain(basis.iter()).any(|n|!n.is_finite())||dot(direction,direction)<=1e-20||dot(basis,basis)<=1e-20{return Err("E_RANGE: degenerate camera direction/up".into());}Ok(out)
+    }
+    fn value(&self)->Value{json!({"position":self.position,"target":self.target,"up":self.up,"near":self.near,"far":self.far,
+        "projection":if self.orthographic_height.is_some(){"orthographic"}else{"perspective"},"height":self.orthographic_height,"verticalFovDegrees":self.vertical_fov_degrees})}
+}
+#[derive(Clone,Debug)]
+pub struct NativeLighting{pub ambient:[f32;3],pub hemisphere:[f32;3],pub directional:Vec<([f32;3],[f32;3])>,pub exposure:f32,pub aces:bool}
+impl Default for NativeLighting{fn default()->Self{Self{ambient:[0.1;3],hemisphere:[0.12;3],directional:vec![(norm([0.45,0.8,0.65]),[3.1,2.95,2.8]),(norm([-0.7,0.2,0.3]),[0.65,0.85,1.15])],exposure:1.,aces:true}}}
+impl NativeLighting{
+    fn from_value(v:&Value)->Result<Self>{
+        if v["shadows"]==true||v.get("environmentMap").is_some()||v.get("globalIllumination").is_some_and(|x|*x!=false&& !x.is_null()){
+            return Err("E_CAPABILITY: this direct native raster has no shadows, environment convolution or global illumination".into());
+        }
+        let mut out=Self{ambient:vector3(&v["ambient"])?,hemisphere:v.get("hemisphere").map(vector3).transpose()?.unwrap_or([0.;3]),directional:Vec::new(),
+        exposure:v["exposure"].as_f64().filter(|n|n.is_finite()&&*n>0.&&*n<=1e6).ok_or("E_RANGE: explicit light exposure")?as f32,
+        aces:match v["toneMap"].as_str(){Some("aces")=>true,Some("linear")=>false,_=>return Err("E_TYPE: explicit tone mapping".into())}};
+        if out.ambient.iter().chain(out.hemisphere.iter()).any(|n|*n<0.||*n>1e6){return Err("E_RANGE: nonnegative bounded ambient radiance".into());}
+        let lights=v["directional"].as_array().filter(|v|v.len()<=64).ok_or("E_RESOURCE_EXHAUSTED: bounded directional light array")?;
+        for light in lights{let direction=vector3(&light["direction"])?;let radiance=vector3(&light["radiance"])?;
+            let length=direction[0].hypot(direction[1]).hypot(direction[2]);
+            if !length.is_finite()||length<=1e-10||radiance.iter().any(|n|*n<0.||*n>1e6){return Err("E_RANGE: nonzero light direction and nonnegative radiance".into());}out.directional.push((norm(direction),radiance));}Ok(out)
+    }
+    fn value(&self)->Value{json!({"ambient":self.ambient,"hemisphere":self.hemisphere,"directional":self.directional.iter().map(|(direction,radiance)|json!({"direction":direction,"radiance":radiance})).collect::<Vec<_>>(),"exposure":self.exposure,"toneMap":if self.aces{"aces"}else{"linear"}})}
+}
+#[derive(Clone,Debug)]
 pub struct NativeView{
     pub yaw:f32,pub pitch:f32,pub zoom:f32,pub mode:NativeMode,pub uv_set:u32,
     pub section_axis:usize,pub section_position:f32,pub selected:Option<String>,
     pub isolation:Vec<(usize,Option<usize>)>,pub time:f64,pub animation:Option<usize>,pub loop_animation:bool,legacy:bool,
+    pub camera:Option<NativeCamera>,pub lighting:NativeLighting,pub background:Option<[u8;4]>,
 }
 impl Default for NativeView{
     fn default()->Self{Self{yaw:0.35,pitch:0.15,zoom:1.,mode:NativeMode::Surface,uv_set:0,
-        section_axis:1,section_position:0.5,selected:None,isolation:vec![],time:0.,animation:None,loop_animation:true,legacy:false}}
+        section_axis:1,section_position:0.5,selected:None,isolation:vec![],time:0.,animation:None,loop_animation:true,legacy:false,
+        camera:None,lighting:NativeLighting::default(),background:None}}
 }
 impl NativeView{
     pub fn from_value(v:&Value)->Result<Self>{
@@ -492,6 +532,12 @@ impl NativeView{
         if out.time<0.||out.time>1e12{return Err("E_RANGE: native animation time".into());}
         out.animation=v.get("animation").filter(|v|!v.is_null()).map(|v|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: animation index")?)?)}).transpose()?;
         out.loop_animation=v["loopAnimation"]!=false;
+        out.camera=v.get("camera").filter(|v|!v.is_null()).map(NativeCamera::from_value).transpose()?;
+        if let Some(lighting)=v.get("lighting"){out.lighting=NativeLighting::from_value(lighting)?;}
+        if let Some(background)=v.get("background").filter(|v|!v.is_null()){
+            let values=background.as_array().filter(|a|a.len()==4).ok_or("E_TYPE: explicit RGBA background")?;let mut rgba=[0;4];
+            for(k,value)in values.iter().enumerate(){rgba[k]=u8::try_from(value.as_u64().ok_or("E_TYPE: background byte")?)?;}out.background=Some(rgba);
+        }
         if let Some(isolation)=v["isolation"].as_array(){
             if isolation.len()>1024{return Err("E_LIMIT: isolated mesh regions".into());}
             for item in isolation{
@@ -506,42 +552,70 @@ impl NativeView{
         "mode":match self.mode{NativeMode::Surface=>"surface",NativeMode::Topology=>"topology",NativeMode::Uv=>"uv",NativeMode::CrossSection=>"cross-section"},
         "uvSet":self.uv_set,"sectionAxis":["x","y","z"][self.section_axis],"sectionPosition":self.section_position,
         "feature":self.selected,"isolation":self.isolation.iter().map(|(node,primitive)|json!({"node":node,"primitive":primitive})).collect::<Vec<_>>(),
-        "time":self.time,"animation":self.animation,"loopAnimation":self.loop_animation})}
+        "time":self.time,"animation":self.animation,"loopAnimation":self.loop_animation,
+        "camera":self.camera.as_ref().map(NativeCamera::value),"lighting":self.lighting.value(),"background":self.background})}
     fn includes(&self,instance:&Instance)->bool{self.isolation.is_empty()||self.isolation.iter().any(|(node,primitive)|*node==instance.node&&primitive.is_none_or(|p|p==instance.primitive))}
 }
 
-struct Camera{eye:V3,right:V3,up:V3,forward:V3,scale:f32,width:u32,height:u32}
+struct Camera{eye:V3,right:V3,up:V3,forward:V3,scale:f32,width:u32,height:u32,near:f32,far:f32,orthographic:bool}
 impl Camera{
     fn new(bounds:[V3;2],width:u32,height:u32,yaw:f32)->Result<Self>{
         let extent=sub(bounds[1],bounds[0]);let center=add(bounds[0],mul(extent,0.5));let radius=extent[0].hypot(extent[1]).hypot(extent[2])*0.5;
         let distance=radius*3.1;let eye=add(center,[yaw.sin()*distance,distance*0.22,yaw.cos()*distance]);
         if !radius.is_finite()||radius<=0.||eye.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: camera coordinate range".into());}
         let forward=norm(sub(center,eye));let right=norm(cross(forward,[0.,1.,0.]));let up=cross(right,forward);
-        Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height})
+        Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height,near:(radius*1e-6).max(f32::MIN_POSITIVE),far:f32::MAX,orthographic:false})
     }
     fn configured(bounds:[V3;2],width:u32,height:u32,view:&NativeView)->Result<Self>{
+        if let Some(camera)=&view.camera{
+            let forward=norm(sub(camera.target,camera.position));let right=norm(cross(forward,camera.up));let up=cross(right,forward);
+            let scale=if let Some(height_world)=camera.orthographic_height{height as f32/height_world}else{height as f32*0.5/((camera.vertical_fov_degrees*0.5).to_radians().tan())};
+            if !scale.is_finite()||scale<=0.{return Err("E_NUMERIC: camera projection scale".into());}
+            return Ok(Self{eye:camera.position,right,up,forward,scale,width,height,near:camera.near,far:camera.far,orthographic:camera.orthographic_height.is_some()});
+        }
         let extent=sub(bounds[1],bounds[0]);let center=add(bounds[0],mul(extent,0.5));
         let radius=extent[0].hypot(extent[1]).hypot(extent[2])*0.5;
         let distance=radius*3.1/view.zoom;
         let eye=add(center,[view.yaw.sin()*view.pitch.cos()*distance,view.pitch.sin()*distance,view.yaw.cos()*view.pitch.cos()*distance]);
         if !radius.is_finite()||radius<=0.||eye.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: camera coordinate range".into());}
         let forward=norm(sub(center,eye));let right=norm(cross(forward,[0.,1.,0.]));let up=cross(right,forward);
-        Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height})
+        Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height,near:(radius*1e-6).max(f32::MIN_POSITIVE),far:f32::MAX,orthographic:false})
     }
     fn project(&self,world:V3,normal:V3)->Option<Screen>{let p=sub(world,self.eye);let depth=dot(p,self.forward);
         if !depth.is_finite()||depth<=0.{return None;}
-        Some(Screen{xy:[self.width as f32*0.5+self.scale*dot(p,self.right)/depth,self.height as f32*0.5-self.scale*dot(p,self.up)/depth],
-            inverse_depth:1./depth,world,normal})}
+        let inverse=if self.orthographic{1.}else{1./depth};let xy=[self.width as f32*0.5+self.scale*dot(p,self.right)*inverse,self.height as f32*0.5-self.scale*dot(p,self.up)*inverse];
+        if xy.iter().any(|n|!n.is_finite()){return None;}
+        Some(Screen{xy,inverse_depth:inverse,camera_depth:depth,world,normal})}
+    fn clipped(&self,vertices:[Screen;3])->Result<Vec<([Screen;3],[[f32;3];3])>>{
+        let mut polygon=vertices.into_iter().enumerate().map(|(i,screen)|(screen.world,screen.normal,std::array::from_fn(|k|if i==k{1.}else{0.}))).collect::<Vec<_>>();
+        for(plane,keep_greater)in[(self.near,true),(self.far,false)]{
+            let mut next=Vec::with_capacity(6);
+            for index in 0..polygon.len(){let a=polygon[index];let z=polygon[(index+1)%polygon.len()];
+                let da=f64::from(dot(sub(a.0,self.eye),self.forward))-f64::from(plane);let dz=f64::from(dot(sub(z.0,self.eye),self.forward))-f64::from(plane);
+                if !da.is_finite()||!dz.is_finite(){return Err("E_NUMERIC: camera clipping distance".into());}
+                let inside_a=if keep_greater{da>=0.}else{da<=0.};let inside_z=if keep_greater{dz>=0.}else{dz<=0.};
+                if inside_a{next.push(a);}
+                if inside_a!=inside_z{let t=da/(da-dz);let blend=|left:V3,right:V3|std::array::from_fn(|k|(f64::from(left[k])*(1.-t)+f64::from(right[k])*t)as f32);
+                    next.push((blend(a.0,z.0),blend(a.1,z.1),blend(a.2,z.2)));}
+            }
+            if next.len()>6{return Err("E_INTERNAL: bounded camera clipping polygon".into());}polygon=next;
+        }
+        let mut triangles=Vec::with_capacity(4);
+        for i in 1..polygon.len().saturating_sub(1){let points=[polygon[0],polygon[i],polygon[i+1]];
+            let screens=points.map(|v|self.project(v.0,v.1));let[Some(a),Some(b),Some(c)]=screens else{return Err("E_NUMERIC: clipped camera projection extent".into());};
+            triangles.push(([a,b,c],points.map(|v|v.2)));
+        }Ok(triangles)
+    }
 }
 fn edge(a:[f32;2],b:[f32;2],p:[f32;2])->f32{(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0])}
-struct Rendered{rgba:Vec<u8>,ids:Vec<u32>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64}
+struct Rendered{rgba:Vec<u8>,depth:Vec<f32>,ids:Vec<u32>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64}
 struct Transparent{pixel:usize,depth:f32,color:[u8;4],face:u32}
 fn render(asset:&Asset,width:u32,height:u32,yaw:f32,budget:&RenderBudget,c:&AtomicBool)->Result<Rendered>{
     render_native(asset,width,height,&NativeView{yaw,legacy:true,..NativeView::default()},budget,c)
 }
 fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<Rendered>{
     if asset.description["renderSupported"]!=true{return Err(format!("E_CAPABILITY: unsupported glTF features {}",asset.description["unsupported"]).into());}
-    let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=4_194_304).ok_or("E_LIMIT: asset viewport")?;
+    let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=u32::MAX as usize/4).ok_or("E_LIMIT: asset viewport address extent")?;
     let resident=usize::try_from(asset.description["decodedLiveBytes"].as_u64().unwrap_or_else(||
         asset.description["decodedGeometryBytes"].as_u64().unwrap_or(0).saturating_add(asset.description["decodedImageBytes"].as_u64().unwrap_or(0))
             .saturating_add(asset.description["animation"]["decodedBytes"].as_u64().unwrap_or(0))))?;
@@ -549,7 +623,7 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
     let fixed=resident.checked_add(count.checked_mul(12).ok_or("E_LIMIT: raster buffers")?).and_then(|n|n.checked_add(transformed))
         .and_then(|n|n.checked_add(asset.instances.len()*std::mem::size_of::<(u32,usize)>())).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: aggregate native view memory")?;
     let mut rgba=vec![0u8;count*4];for y in 0..height{let t=y as f32/height as f32;
-        for pixel in rgba[(y*width*4)as usize..((y+1)*width*4)as usize].chunks_exact_mut(4){pixel.copy_from_slice(&[(24.+t*9.)as u8,(31.+t*10.)as u8,(43.+t*14.)as u8,255]);}}
+        for pixel in rgba[(y*width*4)as usize..((y+1)*width*4)as usize].chunks_exact_mut(4){pixel.copy_from_slice(&view.background.unwrap_or([(24.+t*9.)as u8,(31.+t*10.)as u8,(43.+t*14.)as u8,255]));}}
     let mut depth=vec![f32::INFINITY;count];let mut ids=vec![u32::MAX;count];let mut faces=vec![];let mut face_id=0u32;let mut work=0u64;
     let mut transparent=Vec::<Transparent>::new();
     let transparent_limit=(budget.decoded_bytes-fixed)/std::mem::size_of::<Transparent>();
@@ -569,34 +643,40 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
             let world=position(instance.world,*p);let normal=geometry.normals.as_ref().map_or([0.;3],|n|transformed_normal(instance.normal,n[i]));
             if view.mode==NativeMode::Uv{
                 let uv=geometry.uvs.get(&view.uv_set).ok_or("E_UNAVAILABLE: requested UV set")?[i];
-                transformed.push(Some(Screen{xy:[16.+uv[0]*(width as f32-32.),16.+(1.-uv[1])*(height as f32-32.)],inverse_depth:1.,world,normal}));
-            }else{transformed.push(camera.project(world,normal));}}
+                transformed.push(Some(Screen{xy:[16.+uv[0]*(width as f32-32.),16.+(1.-uv[1])*(height as f32-32.)],inverse_depth:1.,camera_depth:1.,world,normal}));
+            }else{
+                // World attributes survive even when a vertex is behind the
+                // eye; the actual triangle is clipped before projection.
+                transformed.push(Some(Screen{xy:[0.;2],inverse_depth:0.,camera_depth:dot(sub(world,camera.eye),camera.forward),world,normal}));
+            }}
         let w=instance.world;let mirror=dot([w[0][0],w[0][1],w[0][2]],cross([w[1][0],w[1][1],w[1][2]],[w[2][0],w[2][1],w[2][2]]))<0.;
         for (triangle_index,indices) in geometry.triangles.iter().enumerate(){
             if triangle_index%128==0{check(c)?;}let current=face_id;face_id=face_id.checked_add(1).ok_or("E_LIMIT: face identity")?;
             let indices=indices.map(|i|i as usize);let points=indices.map(|i|transformed[i]);
-            let [Some(a),Some(b),Some(d)]=points else{continue};let mut screen=[a,b,d];
+            let [Some(a),Some(b),Some(d)]=points else{continue};let mut source_screen=[a,b,d];
+            if geometry.normals.is_none(){let p=indices.map(|i|geometry.positions[i]);let normal=transformed_normal(instance.normal,norm(cross(sub(p[1],p[0]),sub(p[2],p[0]))));for s in &mut source_screen{s.normal=normal;}}
+            let projections=if view.mode==NativeMode::Uv{vec![(source_screen,[[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]])]}else{camera.clipped(source_screen)?};
+            for(screen,basis)in projections{let[a,b,d]=screen;
             let area=edge(a.xy,b.xy,d.xy);if !area.is_finite()||area.abs()<1e-6{continue;}
             let front=(area>0.)^mirror;if !front&&!asset.materials[instance.material].double_sided&&view.mode!=NativeMode::Uv&&view.mode!=NativeMode::CrossSection{continue;}
-            if geometry.normals.is_none(){let p=indices.map(|i|geometry.positions[i]);let normal=transformed_normal(instance.normal,norm(cross(sub(p[1],p[0]),sub(p[2],p[0]))));for s in &mut screen{s.normal=normal;}}
             let minx=a.xy[0].min(b.xy[0]).min(d.xy[0]).floor().max(0.)as u32;let maxx=a.xy[0].max(b.xy[0]).max(d.xy[0]).ceil().min(width as f32)as u32;
             let miny=a.xy[1].min(b.xy[1]).min(d.xy[1]).floor().max(0.)as u32;let maxy=a.xy[1].max(b.xy[1]).max(d.xy[1]).ceil().min(height as f32)as u32;
             if minx>=maxx||miny>=maxy{continue;}
             work=work.checked_add(u64::from(maxx-minx)*u64::from(maxy-miny)).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: asset raster work")?;
             let derivative_x=[(d.xy[1]-b.xy[1])/area,(a.xy[1]-d.xy[1])/area,(b.xy[1]-a.xy[1])/area];
             let derivative_y=[(b.xy[0]-d.xy[0])/area,(d.xy[0]-a.xy[0])/area,(a.xy[0]-b.xy[0])/area];
-            let triangle=Triangle{screen,indices,geometry,instance,derivative_x,derivative_y,front};
+            let triangle=Triangle{screen,indices,geometry,instance,derivative_x,derivative_y,front,basis};
             for y in miny..maxy{if y%32==0{check(c)?;}for x in minx..maxx{
                 let p=[x as f32+0.5,y as f32+0.5];let lambda=[edge(b.xy,d.xy,p)/area,edge(d.xy,a.xy,p)/area,edge(a.xy,b.xy,p)/area];
                 if lambda.iter().any(|v|*v< -1e-6){continue;}
-                let inverse=(0..3).map(|i|lambda[i]*screen[i].inverse_depth).sum::<f32>();let z=1./inverse;let at=(y*width+x)as usize;
+                let inverse=(0..3).map(|i|lambda[i]*screen[i].inverse_depth).sum::<f32>();let z=if camera.orthographic{(0..3).map(|i|lambda[i]*screen[i].camera_depth).sum::<f32>()}else{1./inverse};let at=(y*width+x)as usize;
                 if !z.is_finite()||z>=depth[at]{continue;}let weights=std::array::from_fn(|i|lambda[i]*screen[i].inverse_depth/inverse);
                 let world:V3=std::array::from_fn(|k|(0..3).map(|i|screen[i].world[k]*weights[i]).sum());
                 if view.mode==NativeMode::CrossSection{
                     let cut=asset.bounds[0][view.section_axis]+view.section_position*(asset.bounds[1][view.section_axis]-asset.bounds[0][view.section_axis]);
                     if world[view.section_axis]>cut{continue;}
                 }
-                if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye){
+                if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye,&view.lighting){
                     if color[3]==0{continue;}
                     let wire=(0..3).any(|i|lambda[i]/derivative_x[i].hypot(derivative_y[i]).max(1e-12)<0.8);
                     if matches!(view.mode,NativeMode::Topology|NativeMode::Uv)&&wire{color=[130,221,205,255];}
@@ -608,6 +688,7 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
                     }else{rgba[at*4..at*4+4].copy_from_slice(&color);depth[at]=z;ids[at]=current;}
                 }
             }}
+            }
         }
     }
     if !transparent.is_empty(){
@@ -615,15 +696,16 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
         work=work.checked_add(sort_work).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: exact transparency work")?;
         transparent.sort_unstable_by(|a,b|a.pixel.cmp(&b.pixel).then_with(||b.depth.total_cmp(&a.depth)).then_with(||a.face.cmp(&b.face)));
         for(i,fragment)in transparent.iter().enumerate(){if i%4096==0{check(c)?;}
-            if fragment.depth>=depth[fragment.pixel]{continue;}let at=fragment.pixel*4;let alpha=f32::from(fragment.color[3])/255.;
+            if fragment.depth>=depth[fragment.pixel]{continue;}let at=fragment.pixel*4;let alpha=f32::from(fragment.color[3])/255.;let behind=f32::from(rgba[at+3])/255.;let output_alpha=alpha+behind*(1.-alpha);
             for k in 0..3{let foreground=srgb_decode(f32::from(fragment.color[k])/255.);let background=srgb_decode(f32::from(rgba[at+k])/255.);
-                rgba[at+k]=(srgb_encode(foreground*alpha+background*(1.-alpha)).clamp(0.,1.)*255.).round() as u8;}
+                rgba[at+k]=(srgb_encode((foreground*alpha+background*behind*(1.-alpha))/output_alpha.max(f32::MIN_POSITIVE)).clamp(0.,1.)*255.).round() as u8;}
+            rgba[at+3]=(output_alpha.clamp(0.,1.)*255.).round()as u8;
             // Far-to-near order leaves the actually visible nearest surface
             // as the selection target without discarding deeper contributors.
-            ids[fragment.pixel]=fragment.face;
+            ids[fragment.pixel]=fragment.face;depth[fragment.pixel]=fragment.depth;
         }
     }
-    Ok(Rendered{rgba,ids,faces,width,height,work})
+    Ok(Rendered{rgba,depth,ids,faces,width,height,work})
 }
 
 /// Same native GLB parser, material renderer and topology used by the legacy
@@ -632,6 +714,11 @@ pub struct NativeAsset{asset:Arc<Asset>,source:String}
 pub struct NativeRendered{rendered:Rendered,source:String,view:NativeView,evaluated:Arc<Asset>}
 impl NativeRendered{
     pub fn rgba(&self)->&[u8]{&self.rendered.rgba}
+    /// Camera-forward distance in source world units. Uncovered pixels are
+    /// positive infinity and have face ID u32::MAX; they are never fake depth.
+    pub fn depth(&self)->&[f32]{&self.rendered.depth}
+    pub fn face_ids(&self)->&[u32]{&self.rendered.ids}
+    pub fn fragment_work(&self)->u64{self.rendered.work}
     pub fn width(&self)->u32{self.rendered.width}
     pub fn height(&self)->u32{self.rendered.height}
     pub fn view(&self)->Value{self.view.value()}
@@ -644,7 +731,9 @@ impl NativeAsset{
         Self::from_mesh_resources(value,origin,budget,&|_,_,_|Err("E_DEPENDENCY: an owned texture requires its scoped resource resolver".into()),c)
     }
     pub fn from_mesh_resources(value:&Value,origin:Value,budget:&RenderBudget,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,c:&AtomicBool)->Result<Self>{
-        check(c)?;let source=crate::operative::digest("native-explicit-mesh",value)?;
+        check(c)?;let(native_bytes,encoded_bytes)=crate::native_program::canonical_extent(value,budget.decoded_bytes as u64,0)?;
+        if native_bytes.checked_mul(2).and_then(|n|n.checked_add(encoded_bytes.checked_mul(2)?)).is_none_or(|n|n>budget.decoded_bytes as u64){return Err("E_LIMIT: native geometry identity scratch".into());}
+        let source=crate::operative::digest("native-explicit-mesh",value)?;
         let parts=value["parts"].as_array().or_else(||value["components"].as_array()).map(|v|v.iter().collect::<Vec<_>>()).unwrap_or_else(||vec![value]);
         if parts.is_empty()||parts.len()>budget.nodes{return Err("E_LIMIT: explicit mesh parts".into());}
         let mut instances=Vec::new();let mut materials=Vec::new();let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut bytes=0usize;
@@ -753,16 +842,21 @@ impl NativeAsset{
             .filter(|binding|binding["node"]==instance.node&&(binding["primitive"].is_null()||binding["primitive"]==instance.primitive)&&
                 (binding["triangle"].is_null()||binding["triangle"]==triangle)).cloned().collect::<Vec<_>>();
         let camera=Camera::configured(asset.bounds,rendered.width,rendered.height,&frame.view)?;
-        let screens=if frame.view.mode==NativeMode::Uv{
+        let weights=if frame.view.mode==NativeMode::Uv{
             let uv=instance.geometry.uvs.get(&frame.view.uv_set).ok_or("E_UNAVAILABLE: UV set")?;
-            indices.map(|i|Some(Screen{xy:[16.+uv[i as usize][0]*(rendered.width as f32-32.),16.+(1.-uv[i as usize][1])*(rendered.height as f32-32.)],
-                inverse_depth:1.,world:position(instance.world,instance.geometry.positions[i as usize]),normal:[0.;3]}))
-        }else{positions.map(|p|camera.project(p,[0.;3]))};
-        let [Some(a),Some(b),Some(d)]=screens else{return Err("E_INTEGRITY: picked triangle projection".into());};
-        let area=edge(a.xy,b.xy,d.xy);let p=[x as f32+0.5,y as f32+0.5];
-        let lambda=[edge(b.xy,d.xy,p)/area,edge(d.xy,a.xy,p)/area,edge(a.xy,b.xy,p)/area];
-        let inverse=lambda[0]*a.inverse_depth+lambda[1]*b.inverse_depth+lambda[2]*d.inverse_depth;
-        let weights=[lambda[0]*a.inverse_depth/inverse,lambda[1]*b.inverse_depth/inverse,lambda[2]*d.inverse_depth/inverse];
+            let screen=indices.map(|i|[16.+uv[i as usize][0]*(rendered.width as f32-32.),16.+(1.-uv[i as usize][1])*(rendered.height as f32-32.)]);
+            let area=edge(screen[0],screen[1],screen[2]);let p=[x as f32+0.5,y as f32+0.5];
+            [edge(screen[1],screen[2],p)/area,edge(screen[2],screen[0],p)/area,edge(screen[0],screen[1],p)/area]
+        }else{
+            let depth=rendered.depth[(y*rendered.width+x)as usize];if !depth.is_finite(){return Err("E_INTEGRITY: visible surface depth".into());}
+            let scale=if camera.orthographic{1.}else{depth}/camera.scale;
+            let point=add(add(add(camera.eye,mul(camera.forward,depth)),mul(camera.right,(x as f32+0.5-rendered.width as f32*0.5)*scale)),mul(camera.up,(rendered.height as f32*0.5-y as f32-0.5)*scale));
+            let a=sub(positions[1],positions[0]);let d=sub(positions[2],positions[0]);let p=sub(point,positions[0]);
+            let dot64=|a:V3,b:V3|a.iter().zip(b).map(|(x,y)|f64::from(*x)*f64::from(y)).sum::<f64>();
+            let(aa,ad,dd,pa,pd)=(dot64(a,a),dot64(a,d),dot64(d,d),dot64(p,a),dot64(p,d));let determinant=aa*dd-ad*ad;
+            if !determinant.is_finite()||determinant<=0.{return Err("E_NUMERIC: picked triangle basis".into());}
+            let u=(dd*pa-ad*pd)/determinant;let v=(aa*pd-ad*pa)/determinant;[(1.-u-v)as f32,u as f32,v as f32]
+        };
         if weights.iter().any(|w|!w.is_finite()){return Err("E_INTEGRITY: picked barycentric coordinates".into());}
         let point:V3=std::array::from_fn(|k|(0..3).map(|i|positions[i][k]*weights[i]).sum());
         let uv=instance.geometry.uvs.iter().map(|(set,uv)|(set.to_string(),json!(std::array::from_fn::<_,2,_>(|k|(0..3).map(|i|uv[indices[i]as usize][k]*weights[i]).sum::<f32>())))).collect::<serde_json::Map<_,_>>();
@@ -776,6 +870,40 @@ impl NativeAsset{
         }
         Ok(result)
     }
+}
+
+/// A conventional projection of actual native scene state. These buffers carry
+/// no independently invented geometry, identity, animation or material model.
+/// The caller owns the source and retains it for refinement after export.
+pub struct SceneRaster{pub width:u32,pub height:u32,pub rgba:Vec<u8>,pub depth:Vec<f32>,pub face_ids:Vec<u32>,pub metadata:Value,pub work:u64}
+pub fn rasterize_native_scene(native:&Value,settings:&Value,width:u32,height:u32,budget:&RenderBudget,
+    resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool)->Result<SceneRaster>{
+    check(cancel)?;
+    if !settings["camera"].is_object()||!settings["lighting"].is_object()||!settings["background"].is_array(){return Err("E_TYPE: independent scene projection requires explicit camera, lighting and RGBA background".into());}
+    let view=NativeView::from_value(settings)?;
+    let(_,encoded)=crate::native_program::canonical_extent(native,budget.decoded_bytes as u64,0)?;
+    let parts=native["components"].as_array().or_else(||native["parts"].as_array());
+    let mut vertices=0u64;let mut triangles=0u64;
+    for part in parts.map(Vec::as_slice).unwrap_or(std::slice::from_ref(native)){
+        check(cancel)?;let positions=part.get("vertices").or_else(||part.get("positions")).and_then(Value::as_array).ok_or("E_TYPE: native scene positions")?;
+        let faces=part.get("triangles").or_else(||part.get("faces")).and_then(Value::as_array).ok_or("E_TYPE: native scene topology")?;
+        vertices=vertices.checked_add(positions.len()as u64).ok_or("E_LIMIT: scene vertex work")?;triangles=triangles.checked_add(faces.len()as u64).ok_or("E_LIMIT: scene topology work")?;
+    }
+    let fixed=encoded.checked_mul(4).and_then(|n|n.checked_add(vertices.checked_mul(512)?)).and_then(|n|n.checked_add(triangles.checked_mul(1024)?))
+        .and_then(|n|n.checked_add(u64::from(width).checked_mul(u64::from(height))?.checked_mul(8)?)).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: independent scene work extent")?;
+    let per_fragment=512u64.checked_add((view.lighting.directional.len()as u64).checked_mul(128).ok_or("E_LIMIT: scene light work")?).ok_or("E_LIMIT: scene fragment work")?;
+    let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decoding and geometry work")?/per_fragment;
+    let asset=NativeAsset::from_mesh_resources(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel)?;
+    let frame=asset.render(width,height,&view,&bounded,cancel)?;
+    let work=fixed.checked_add(frame.rendered.work.checked_mul(per_fragment).ok_or("E_LIMIT: scene raster work")?).ok_or("E_LIMIT: scene total work")?;
+    let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
+        "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
+    let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height,"view":view.value(),"faces":faces,
+        "semanticBindings":frame.evaluated.bindings,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
+        "faceIdUncovered":u32::MAX,"renderer":"direct GGX and explicit ambient; no shadows or global illumination","work":work,
+        "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});
+    check(cancel)?;let Rendered{rgba,depth,ids,..}=frame.rendered;
+    Ok(SceneRaster{width,height,rgba,depth,face_ids:ids,metadata,work})
 }
 
 /// One decoded model and one raster per session. Clearing a disposable cache

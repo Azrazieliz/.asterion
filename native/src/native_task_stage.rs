@@ -1,0 +1,210 @@
+//! Live native task execution and durable retention of actual file outputs.
+use super::*;
+use operative::tasks::OwnedBytes;
+
+#[derive(Clone)]
+struct OutputOrigin{namespace:String,revision:String,mechanism:String,receipt:String}
+struct Retention<'a,'b>{outputs:BTreeMap<String,OwnedBytes>,bytes:u64,maximum_bytes:u64,productions:&'a[Value],budget:&'a mut Budget<'b>}
+impl Retention<'_,'_>{
+    fn retain(&mut self,state:&mut Value,origin:&OutputOrigin,depth:u32)->Result<()>{
+        use sha2::Digest as _;
+        self.budget.charge(1,0)?;if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: nested native task output depth".into());}
+        if let Some(envelope)=state.as_object().filter(|object|object.contains_key("result")&&object.contains_key("receipt")&&object.contains_key("mechanism")&&object.contains_key("namespace")&&object.contains_key("revision")&&
+            (object["result"].get("artifacts").is_some_and(Value::is_array)||object["result"].get("objects").is_some_and(Value::is_array))){
+            let result_digest=operative::digest("native-produced-state",&envelope["result"])?;
+            let receipt_digest=operative::digest("native-production-receipt",&envelope["receipt"])?;
+            let observed=self.productions.iter().any(|entry|entry["resultDigest"]==result_digest&&entry["receiptDigest"]==receipt_digest&&
+                entry["namespace"]==envelope["namespace"]&&entry["revision"]==envelope["revision"]&&entry["mechanism"]==envelope["mechanism"]);
+            if !observed{return Err("E_EVIDENCE: nested task producer was not an actual observed native production".into());}
+            let source=OutputOrigin{namespace:operative::field(state,"namespace")?.into(),revision:operative::field(state,"revision")?.into(),
+                mechanism:operative::field(state,"mechanism")?.into(),receipt:receipt_digest};
+            return self.retain(&mut state["result"],&source,depth+1);
+        }
+        if let Some(artifacts)=state.get_mut("artifacts").and_then(Value::as_array_mut){
+            for artifact in artifacts{
+                // A reference to a prior durable artifact has no fresh payload.
+                // Its identity is separately checked by the journal's retained
+                // artifact closure. It must not be re-created from a descriptor.
+                if artifact.get("bytes").is_none_or(|value|!(value.is_array()||value.get("nativeBytes").is_some())){continue;}
+                let id=operative::field(artifact,"id")?.to_owned();let semantic=SemanticId::from_str(&id)?;
+                if semantic.namespace.to_string()!=origin.namespace{return Err("E_AUTHORITY: native task artifact belongs to another unobserved producer".into());}
+                let mime=operative::field(artifact,"mime")?.to_owned();let declared=operative::field(artifact,"sha256")?.to_owned();
+                let name=format!("{}@{}/{}",origin.namespace,origin.revision,id);
+                let values=artifact["bytes"].get("nativeBytes").unwrap_or(&artifact["bytes"]).as_array().ok_or("E_TYPE: actual task artifact octets")?;
+                let length=values.len()as u64;
+                if self.bytes.checked_add(length).is_none_or(|bytes|bytes>self.maximum_bytes){return Err("E_RESOURCE_EXHAUSTED: durable task output byte grant".into());}
+                self.budget.charge(length.checked_mul(2).ok_or("E_LIMIT: retained output work")?.div_ceil(16)+1,0)?;
+                let mut bytes=Vec::new();bytes.try_reserve_exact(values.len())?;let mut digest=sha2::Sha256::new();
+                for block in values.chunks(65536){self.budget.check()?;let start=bytes.len();
+                    for value in block{bytes.push(u8::try_from(value.as_u64().ok_or("E_TYPE: native task octet")?)?);}digest.update(&bytes[start..]);
+                }
+                let sha256=format!("{:x}",digest.finalize());if sha256!=declared{return Err("E_INTEGRITY: native task exported bytes".into());}
+                if let Some(previous)=self.outputs.get(&name){
+                    if previous.bytes!=bytes||previous.media_type!=mime{return Err("E_IDENTITY: one native output handle has conflicting actual task bytes".into());}
+                }else{
+                    self.bytes=self.bytes.checked_add(length).ok_or("E_LIMIT: retained task byte accounting")?;
+                    let receipt=json!({"namespace":origin.namespace,"revision":origin.revision,"mechanism":origin.mechanism,
+                        "artifact":id,"sha256":sha256,"construction":artifact["construction"],"executionReceipt":origin.receipt});
+                    self.outputs.insert(name.clone(),OwnedBytes{name:name.clone(),role:"native-export".into(),media_type:mime,bytes,receipt});
+                }
+                let object=artifact.as_object_mut().ok_or("E_TYPE: actual native artifact record")?;object.remove("bytes");
+                object.insert("size".into(),json!(length));object.insert("taskArtifactName".into(),json!(name));
+                object.insert("retainedBytes".into(),json!(true));object.insert("namespace".into(),json!(origin.namespace));object.insert("revision".into(),json!(origin.revision));
+            }
+        }
+        match state{
+            Value::Object(object)=>for(key,value)in object{if key!="artifacts"{self.retain(value,origin,depth+1)?;}},
+            Value::Array(values)=>for value in values{self.retain(value,origin,depth+1)?;},_=>{},
+        }Ok(())
+    }
+}
+
+impl NativeSession{
+    pub(super) fn task_stage(&self,host:&Value,call:&operative::tasks::StageCall,cancel:Arc<AtomicBool>)->Result<operative::tasks::StageOutcome>{
+        use operative::tasks::{StageStatus,StageOutcome,TaskReadBinding,Policy};
+        let limits=self.limits_for(&json!({"budget":call.resources.limits()}))?;
+        let retained=call.host_resident_bytes()?.checked_add(crate::native_program::value_bytes(host,limits.memory_bytes,0)?)
+            .filter(|bytes|*bytes<=limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: captured task and host request retention")?;
+        let policy=host.get("schedulerPolicy").map(|value|serde_json::from_value::<Policy>(value.clone())).transpose()?.unwrap_or_default();
+        let binding=TaskReadBinding::for_call_bounded(PathBuf::from(operative::field(host,"journal")?),policy,call,limits.memory_bytes-retained)?;
+        let retained=retained.checked_add(binding.resident_bytes()?).filter(|bytes|*bytes<=limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: task read capability retention")?;
+        let stream=if call.prior.streams.contains_key("entry"){"entry"}else{call.prior.streams.keys().next().ok_or("E_CONTEXT: recorded task seed stream")?};
+        let seed=call.operation_seed(stream)?;let mut calls=self.router(cancel.clone());
+        let pins=call.spec.pins.iter().map(|pin|(pin.namespace.clone(),pin.revision.clone())).collect::<BTreeSet<_>>();
+        for pin in &call.spec.pins{let source=self.source_at(&pin.namespace,&pin.revision)?;
+            if source.manifest().chunk_digest()?.to_string()!=pin.manifest{return Err("E_STALE: live task manifest differs from its captured pin".into());}}
+        calls.sources.retain(|pin,_|pins.contains(pin));calls.task_read=Some(Arc::new(binding.clone()));
+        let mut inputs=if call.spec.continuation_protocol.is_some(){json!({"protocol":"asterion.continuation/1","request":call.spec.request,"context":call.spec.context,
+            "task":{"id":call.spec.id,"stage":call.stage,"idempotenceKey":call.idempotence_key},"nativeState":call.prior.native_state,"continuation":call.prior.continuation,
+            "streams":call.prior.streams,"artifacts":binding.describe(),"operationSeed":seed})}else{call.spec.request.clone()};
+        if !inputs.is_object(){return Err("E_TYPE: captured native task inputs must be a named record".into());}
+        if call.spec.continuation_protocol.is_none(){
+            for(name,value)in [("namespace",json!(call.spec.entry.namespace)),("revision",json!(call.spec.entry.revision)),("seed",json!(seed))]{
+                if inputs.get(name).is_none_or(Value::is_null){inputs[name]=value;}
+            }
+        }
+        let input_bytes=crate::native_program::value_bytes(&inputs,limits.memory_bytes,0)?;
+        let mut execution=limits.clone();execution.memory_bytes=limits.memory_bytes.checked_sub(retained).and_then(|bytes|bytes.checked_sub(input_bytes))
+            .filter(|bytes|*bytes>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: task invocation and retained input memory")?;
+        execution.work=limits.work.saturating_mul(3)/4;
+        calls.restrict(execution.clone());
+        let input_digest=operative::digest("task-bound-native-input",&inputs)?;
+        // Optional reuse has a small independent ceiling, while its actual
+        // reads share the same aggregate meter as the invocation. A declined
+        // lookup cannot consume the full task grant or reset it on fallback.
+        let mut cache_limits=execution.clone();cache_limits.work=limits.work/16;
+        cache_limits.read_bytes=execution.read_bytes/8;cache_limits.memory_bytes=execution.memory_bytes/4;
+        let mut lookup=Budget::with_reads(cache_limits,&cancel,calls.reads.clone());
+        let cached=self.task_cache_lookup(host,call,&inputs,&calls,&mut lookup)?;
+        let lookup_work=lookup.work;drop(lookup);
+        let reused=cached.is_some();
+        let mut invocation=if let Some(invocation)=cached{invocation}else{
+            let native_work=execution.work.checked_sub(lookup_work).filter(|work|*work>=2).ok_or("E_RESOURCE_EXHAUSTED: task execution after cache inspection")?;
+            if call.spec.entry.namespace==self.source.namespace()&&call.spec.entry.revision==self.source.revision(){
+                calls.invoke(&call.spec.entry.namespace,&call.spec.entry.revision,&call.spec.entry.operation,&inputs,Some(&json!(seed)),cancel.clone(),native_work,execution.memory_bytes)?
+            }else{
+                let request=json!({"namespace":call.spec.entry.namespace,"revision":call.spec.entry.revision,"operation":call.spec.entry.operation,"inputs":inputs,"seed":seed});
+                let bytes=cbor::encode(&native_value(&request)?,Default::default())?;
+                let(bytes,work)=operative::sandbox::NativeCalls::call_bounded(&mut calls,1,&bytes,native_work,execution.memory_bytes,&cancel)?;
+                let mut invocation=decode_projection(&bytes,execution.memory_bytes)?;invocation["accounting"]["work"]=json!(work);invocation
+            }
+        };
+        let native_work=if reused{0}else{match invocation["accounting"]["work"].as_u64(){Some(work)=>work,None=>
+            invocation["receipt"]["fuel"].as_u64().ok_or("E_EVIDENCE: task fuel receipt")?
+                .checked_add(invocation["receipt"]["hostWork"].as_u64().ok_or("E_EVIDENCE: task host work receipt")?).ok_or("E_LIMIT: task work")?}};
+        let mut work=lookup_work.checked_add(native_work).ok_or("E_LIMIT: task work including cache inspection")?;
+        let mut store_work=0;
+        if !reused{
+            let result_memory=crate::native_program::value_bytes(&invocation,limits.memory_bytes,0)?;
+            if let Some(memory)=execution.memory_bytes.checked_sub(result_memory).filter(|bytes|*bytes>=16<<20){
+                let mut cache_limits=execution.clone();cache_limits.work=(limits.work.saturating_sub(work)/4).min(limits.work/16);
+                cache_limits.read_bytes=limits.read_bytes.saturating_sub(calls.reads.used())/4;cache_limits.memory_bytes=memory/2;
+                let mut store=Budget::with_reads(cache_limits,&cancel,calls.reads.clone());
+                if let Some(key)=self.task_cache_store(host,call,&inputs,&calls,&invocation,&mut store)?{
+                    invocation["cache"]=json!({"status":"stored-actual-pure-result","key":key,"newNativeExecution":true});
+                }
+                store_work=store.work;work=work.checked_add(store_work).ok_or("E_LIMIT: task cache storage work")?;
+            }
+        }
+        drop(inputs);
+        let read_bytes=calls.reads.used();
+        invocation["taskBinding"]=json!({"task":call.spec.id,"stage":call.stage,"idempotenceKey":call.idempotence_key,"inputsDigest":input_digest,
+            "seedStream":stream,"counter":call.prior.streams[stream].counter,"operationSeed":seed,"continuationProtocol":call.spec.continuation_protocol});
+        self.check_output_retention(&invocation["dependencies"],"local",&cancel)?;
+        let returned=crate::native_program::value_bytes(&invocation,limits.memory_bytes,0)?;
+        let available=limits.memory_bytes.checked_sub(retained).and_then(|bytes|bytes.checked_sub(returned)).filter(|bytes|*bytes>65536).ok_or("E_RESOURCE_EXHAUSTED: task result and retained checkpoint memory")?;
+        let mut post_limits=limits.clone();post_limits.work=post_limits.work.checked_sub(work).ok_or("E_RESOURCE_EXHAUSTED: task native work accounting")?;post_limits.memory_bytes=available;
+        post_limits.read_bytes=post_limits.read_bytes.checked_sub(read_bytes).ok_or("E_RESOURCE_EXHAUSTED: task read accounting")?;
+        let mut post=Budget::new(post_limits,&cancel);
+        post.charge(returned.div_ceil(16)+1,0)?;
+        let mut result=invocation.as_object_mut().ok_or("E_INTERNAL: actual native invocation envelope")?.remove("result").ok_or("E_INCOMPLETE: actual native task result")?;
+        invocation["resultDigest"]=json!(operative::digest("native-produced-state",&result)?);
+        let origin=OutputOrigin{namespace:call.spec.entry.namespace.clone(),revision:call.spec.entry.revision.clone(),mechanism:call.spec.entry.mechanism.clone(),
+            receipt:operative::digest("native-production-receipt",&invocation["receipt"])?};
+        let outputs={
+            let productions=invocation["productions"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            let mut retention=Retention{outputs:BTreeMap::new(),bytes:0,maximum_bytes:limits.output_bytes.min(available/2),productions,budget:&mut post};
+            retention.retain(&mut result,&origin,0)?;retention.outputs.into_values().collect::<Vec<_>>()
+        };
+        let native_state;let continuation;let phase;let status;let retained_artifacts;
+        if call.spec.continuation_protocol.is_some(){
+            if result["protocol"]!="asterion.continuation/1"{return Err("E_PROTOCOL: file-owned continuation response".into());}
+            status=match operative::field(&result,"status")?{"yielded"=>StageStatus::Yielded,"paused"=>StageStatus::Paused,"completed"=>StageStatus::Completed,"failed"=>StageStatus::Failed,
+                _=>return Err("E_PROTOCOL: explicit native stage status".into())};
+            phase=operative::field(&result,"phase")?.to_owned();
+            let fields=result.as_object_mut().ok_or("E_TYPE: continuation response")?;
+            native_state=fields.remove("nativeState").ok_or("E_INCOMPLETE: actual file-owned continuation state")?;
+            continuation=fields.remove("continuation").ok_or("E_INCOMPLETE: explicit native continuation value")?;
+            retained_artifacts=serde_json::from_value::<BTreeSet<String>>(fields.remove("retainedArtifacts").unwrap_or_else(||json!([])))?;
+        }else{status=StageStatus::Completed;native_state=result;continuation=Value::Null;phase="computed-unaccepted-native-result".into();retained_artifacts=BTreeSet::new();}
+        let work=work.checked_add(post.work).ok_or("E_LIMIT: complete task work")?;
+        invocation["accounting"]=json!({"work":work,"readBytes":read_bytes,"nativeExecutionWork":native_work,"cacheInspectionWork":lookup_work,
+            "cacheStorageWork":store_work,"postprocessingWork":post.work,"retention":"actual bytes with independent source authority"});
+        Ok(StageOutcome{status,phase,native_state,continuation,streams:call.advanced_streams(stream)?,outputs,retained_artifacts,receipt:invocation,pure:true,work,read_bytes})
+    }
+}
+
+#[cfg(test)]
+mod retention_tests{
+    use super::*;
+    use sha2::Digest as _;
+    fn origin(namespace:&str,revision:&str)->OutputOrigin{OutputOrigin{namespace:namespace.into(),revision:revision.into(),
+        mechanism:format!("{namespace}:00000000-0000-4000-8000-000000000001"),receipt:"a".repeat(64)}}
+    fn resource(namespace:&str,bytes:&[u8])->Value{json!({"id":format!("{namespace}:00000000-0000-4000-8000-000000000002"),"mime":"application/octet-stream",
+        "bytes":{"nativeBytes":bytes},"sha256":format!("{:x}",sha2::Sha256::digest(bytes)),"construction":{"kind":"unit-fixture-byte-copy"}})}
+    #[test]
+    fn nested_production_retains_actual_bytes_and_its_independent_authority(){
+        let owner=NamespaceId::mint().unwrap().to_string();let producer=NamespaceId::mint().unwrap().to_string();let revision="b".repeat(64);
+        let result=json!({"artifacts":[resource(&producer,&[0,1,128,255])]});let receipt=json!({"abi":operative::sandbox::ABI,"body":"c".repeat(64),"fuel":17,"hostWork":23});
+        let mechanism=format!("{producer}:00000000-0000-4000-8000-000000000001");
+        let observed=vec![json!({"namespace":producer,"revision":revision,"mechanism":mechanism,
+            "resultDigest":operative::digest("native-produced-state",&result).unwrap(),"receiptDigest":operative::digest("native-production-receipt",&receipt).unwrap()})];
+        let mut state=json!({"outputs":[{"production":{"namespace":producer,"revision":revision,"mechanism":mechanism,"result":result,"receipt":receipt}}]});
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+        let mut retained=Retention{outputs:BTreeMap::new(),bytes:0,maximum_bytes:1024,productions:&observed,budget:&mut budget};
+        retained.retain(&mut state,&origin(&owner,&"d".repeat(64)),0).unwrap();
+        assert_eq!(retained.outputs.len(),1);let actual=retained.outputs.values().next().unwrap();
+        assert_eq!(actual.bytes,vec![0,1,128,255]);assert_eq!(actual.receipt["namespace"],producer);
+        let metadata=&state["outputs"][0]["production"]["result"]["artifacts"][0];
+        assert!(metadata.get("bytes").is_none());assert_eq!(metadata["retainedBytes"],true);assert_eq!(metadata["size"],4);
+        assert_eq!(metadata["taskArtifactName"],actual.name);
+    }
+    #[test]
+    fn an_unobserved_producer_envelope_cannot_claim_foreign_output_authority(){
+        let owner=NamespaceId::mint().unwrap().to_string();let producer=NamespaceId::mint().unwrap().to_string();
+        let mut state=json!({"production":{"namespace":producer,"revision":"b".repeat(64),"mechanism":"forged","receipt":{},"result":{"artifacts":[resource(&producer,&[1])]}}});
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+        let mut retained=Retention{outputs:BTreeMap::new(),bytes:0,maximum_bytes:1024,productions:&[],budget:&mut budget};
+        assert!(retained.retain(&mut state,&origin(&owner,&"d".repeat(64)),0).unwrap_err().to_string().starts_with("E_EVIDENCE"));assert!(retained.outputs.is_empty());
+    }
+    #[test]
+    fn task_retention_rejects_altered_payload_and_exhausted_output_grant(){
+        let owner=NamespaceId::mint().unwrap().to_string();let mut changed=json!({"artifacts":[resource(&owner,&[1,2,3])]});changed["artifacts"][0]["bytes"]["nativeBytes"][1]=json!(7);
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+        let mut retained=Retention{outputs:BTreeMap::new(),bytes:0,maximum_bytes:1024,productions:&[],budget:&mut budget};
+        assert!(retained.retain(&mut changed,&origin(&owner,&"e".repeat(64)),0).unwrap_err().to_string().starts_with("E_INTEGRITY"));
+        let mut actual=json!({"artifacts":[resource(&owner,&[1,2,3])]});retained.maximum_bytes=2;
+        assert!(retained.retain(&mut actual,&origin(&owner,&"e".repeat(64)),0).unwrap_err().to_string().starts_with("E_RESOURCE_EXHAUSTED"));
+        assert!(retained.outputs.is_empty());
+    }
+}

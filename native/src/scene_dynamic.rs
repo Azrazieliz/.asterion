@@ -114,8 +114,8 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTr
     }
     let times=clock(&value["times"],bytes,limit,c)?;let end=seconds(&value["duration"])?;
     if times[0]!=0.||*times.last().ok_or("E_CLOCK: no retained timeline samples")?>end{return Err("E_CLOCK: retained timeline origin or duration".into());}
-    let rows=value["channels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    let cloth=value["cloth"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let rows=value.get("channels").map(|v|v.as_array().map(Vec::as_slice).ok_or("E_TYPE: retained timeline channels")).transpose()?.unwrap_or(&[]);
+    let cloth=value.get("cloth").map(|v|v.as_array().map(Vec::as_slice).ok_or("E_TYPE: retained timeline cloth tracks")).transpose()?.unwrap_or(&[]);
     if rows.len()>65536||cloth.len()>instances.len(){return Err("E_LIMIT: retained timeline channels".into());}
     reserve(bytes,rows.len().checked_mul(192).and_then(|n|n.checked_add(cloth.len().checked_mul(160)?)).ok_or("E_LIMIT: timeline metadata")?,limit)?;
     let mut channels=Vec::with_capacity(rows.len());let mut used=BTreeSet::new();

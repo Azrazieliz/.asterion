@@ -22,6 +22,19 @@ fn png_header(width:usize,height:usize)->Result<Vec<u8>>{if width==0||height==0{
 fn png(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;png_chunk(&mut out,b"IDAT",&compressed_rows(rgba,width,height)?)?;png_chunk(&mut out,b"IEND",&[])?;Ok(out)}
 
 fn pixels(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<u8>>,usize,usize)>{
+    if program["layout"]=="RGBA8"{
+        let(width,height)=(integer(value,"width")?,integer(value,"height")?);
+        let frames=value["frames"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: actual RGBA byte frames")?;
+        let count=byte_extent(&[width,height,4])?;
+        if width==0||height==0{return Err("E_TYPE: positive RGBA frame extent".into());}
+        b.reserve(u64::try_from(byte_extent(&[frames.len(),count])?)?)?;
+        let mut output=Vec::with_capacity(frames.len());
+        for frame in frames{let bytes=frame.get("nativeBytes").unwrap_or(frame).as_array().filter(|row|row.len()==count).ok_or("E_TYPE: actual RGBA frame byte extent")?;
+            let mut raw=Vec::with_capacity(count);for chunk in bytes.chunks(65536){b.charge(chunk.len()as u64,c)?;
+                for value in chunk{raw.push(u8::try_from(value.as_u64().ok_or("E_TYPE: actual RGBA octet")?)?);}}
+            output.push(raw);
+        }return Ok((output,width,height));
+    }
     let dimensions=shape(value)?;let values=value["values"].as_array().ok_or("E_TYPE: actual pixel values")?;
     if byte_extent(&dimensions)?!=values.len(){return Err("E_TYPE: pixel tensor extent".into());}
     let(layout,domain)=(program["layout"].as_str().ok_or("E_TYPE: image layout")?,program["sampleDomain"].as_str().ok_or("E_TYPE: sample domain")?);
@@ -148,19 +161,204 @@ fn wav(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>
         }}writer.finalize()?;}
     Ok(output.into_inner())
 }
+
+/// Quantization is explicit in the owned export profile. The PCM values fed
+/// to the FLAC encoder, its STREAMINFO MD5 and a subsequent decoder are the
+/// same values; floating input is never mislabeled as losslessly preserved.
+fn flac(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    use flacenc::{component::BitRepr,error::Verify,source::Fill};
+    let dimensions=shape(value)?;
+    let samples=value["values"].as_array().ok_or("E_TYPE: actual FLAC waveform")?;
+    let(channels,frames,planar)=match(program["layout"].as_str(),dimensions.as_slice()){
+        (Some("NCT"),[1,ch,n])=>(*ch,*n,true),
+        (Some("TC"),[n,ch])=>(*ch,*n,false),
+        _=>return Err("E_TYPE: FLAC waveform layout".into()),
+    };
+    let rate=integer(program,"sampleRate")?;
+    let depth=integer(program,"bitDepth")?;
+    let block=integer(program,"blockSize")?;
+    if frames==0||channels==0||channels>8||!matches!(depth,16|24)||
+        !(16..=65535).contains(&block)||samples.len()!=byte_extent(&[channels,frames])?{
+        return Err("E_TYPE: FLAC owned PCM profile or sample extent".into());
+    }
+    let mut config=flacenc::config::Encoder::default();
+    config.block_size=block;config.multithread=false;
+    // The acquired export profile fixes the estimator order. It is not a
+    // learned checkpoint, and does not change the decoded PCM information.
+    let order=integer(program,"predictorOrder")?;
+    if !(1..=32).contains(&order){return Err("E_TYPE: FLAC predictor order".into());}
+    config.subframe_coding.qlpc.lpc_order=order;
+    let config=config.into_verified().map_err(|error|format!("E_TYPE: FLAC encoder profile {error:?}"))?;
+    let scratch=byte_extent(&[channels,block,128])?;
+    b.reserve(u64::try_from(scratch)?)?;
+    let mut framebuf=flacenc::source::FrameBuf::with_size(channels,block)?;
+    let mut context=flacenc::source::Context::new(depth,channels);
+    let mut stream=flacenc::component::Stream::new(rate,channels,depth)?;
+    stream.stream_info_mut().set_block_sizes(block,block)?;
+    let mut frame_memory=0u64;
+    let scale=(1u64<<(depth-1))as f64;
+    for(frame_number,start)in(0..frames).step_by(block).enumerate(){
+        let count=(frames-start).min(block);
+        let work=byte_extent(&[channels,count,order.checked_mul(order).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: FLAC coding work")?])?;
+        b.charge(u64::try_from(work)?,c)?;
+        let mut interleaved=Vec::with_capacity(channels*count);
+        for sample in start..start+count{for channel in 0..channels{
+            let index=if planar{channel*frames+sample}else{sample*channels+channel};
+            let amplitude=number(&samples[index])?;
+            if !(-1.0..=1.0).contains(&amplitude){return Err("E_PREDICATE: FLAC sample ceiling".into());}
+            let scaled=amplitude*scale;let lower=libm::floor(scaled);let delta=scaled-lower;
+            let rounded=if delta>0.5||(delta==0.5&&(lower as i64)&1!=0){lower+1.0}else{lower};
+            interleaved.push(rounded.clamp(-scale,scale-1.0)as i32);
+        }}
+        framebuf.fill_interleaved(&interleaved)?;
+        context.fill_interleaved(&interleaved)?;
+        // Keep the frame's predictor/residual storage admitted before the
+        // generic encoder allocates it; cancellation is checked per frame.
+        let retained=u64::try_from(byte_extent(&[channels,count,32])?.checked_add(channels*1024).ok_or("E_LIMIT: FLAC retained frame")?)?;
+        b.reserve(retained)?;frame_memory=frame_memory.checked_add(retained).ok_or("E_LIMIT: FLAC frame admission")?;
+        let frame=flacenc::encode_fixed_size_frame(&config,&framebuf,frame_number,stream.stream_info())?;
+        stream.add_frame(frame);
+    }
+    if context.total_samples()!=frames{return Err("E_INVARIANT: encoded PCM clock changed".into());}
+    stream.stream_info_mut().set_total_samples(frames);
+    stream.stream_info_mut().set_md5_digest(&context.md5_digest());
+    let bits=stream.count_bits();
+    let size=bits.checked_add(7).ok_or("E_LIMIT: FLAC output size")?/8;
+    b.reserve(u64::try_from(size)?)?;b.charge(u64::try_from(bits)?,c)?;
+    let mut sink=flacenc::bitsink::ByteSink::with_capacity(bits);
+    stream.write(&mut sink)?;
+    let output=sink.into_inner();
+    drop(stream);drop(framebuf);b.release(frame_memory);b.release(u64::try_from(scratch)?);
+    Ok(output)
+}
+
+/// Actual local compressed-audio decoding. A file-owned resource profile
+/// admits the number of decoded samples and packet scratch before decoding;
+/// selecting one track is an explicit input when the container has several.
+fn audio_decode(program:&Value,inputs:&Value,bytes:Vec<u8>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use symphonia::core::{audio::SampleBuffer,codecs::{DecoderOptions,CODEC_TYPE_NULL},
+        errors::Error,formats::FormatOptions,io::MediaSourceStream,meta::MetadataOptions,probe::Hint};
+    let maximum=integer(program,"maximumFrames")?;
+    let maximum_channels=integer(program,"maximumChannels")?;
+    let maximum_packet=integer(program,"maximumPacketFrames")?;
+    if maximum==0||maximum_channels==0||maximum_packet==0{
+        return Err("E_TYPE: explicit decoded audio resource profile".into());
+    }
+    let source_hash=format!("{:x}",Sha256::digest(&bytes));
+    let scratch=byte_extent(&[maximum_packet,maximum_channels,32])?;
+    b.reserve(u64::try_from(scratch)?)?;
+    let stream=MediaSourceStream::new(Box::new(Cursor::new(bytes)),Default::default());
+    let options=FormatOptions{enable_gapless:true,..Default::default()};
+    let mut format=symphonia::default::get_probe().format(&Hint::new(),stream,&options,&MetadataOptions::default())?.format;
+    let audio_tracks=format.tracks().iter().filter(|track|track.codec_params.codec!=CODEC_TYPE_NULL).collect::<Vec<_>>();
+    let selected=if let Some(id)=inputs.get("track").filter(|value|!value.is_null()){
+        let id=u32::try_from(id.as_u64().ok_or("E_TYPE: explicit audio track")?)?;
+        audio_tracks.iter().copied().find(|track|track.id==id).ok_or("E_NOT_FOUND: selected audio track")?
+    }else{
+        if audio_tracks.len()!=1{return Err("E_AMBIGUOUS: select the actual source audio track".into());}audio_tracks[0]
+    };
+    let track_id=selected.id;let params=selected.codec_params.clone();
+    if params.max_frames_per_packet.is_some_and(|count|count>maximum_packet as u64){return Err("E_BUDGET: source audio packet exceeds admitted profile".into());}
+    let mut decoder_options=DecoderOptions::default();decoder_options.verify=true;
+    let mut decoder=symphonia::default::get_codecs().make(&params,&decoder_options)?;
+    let mut channels=0usize;let mut rate=0u32;let mut frame_count=0usize;
+    let mut planes:Vec<Vec<f32>>=Vec::new();let mut packet_clock=Vec::new();
+    loop{
+        b.charge(1,c)?;
+        let packet=match format.next_packet(){
+            Ok(packet)=>packet,
+            Err(Error::IoError(error))if error.kind()==std::io::ErrorKind::UnexpectedEof=>break,
+            Err(error)=>return Err(format!("E_MEDIA: source audio packet {error}").into()),
+        };
+        if packet.track_id()!=track_id{continue;}
+        b.charge(u64::try_from(packet.buf().len())?,c)?;
+        // Packet duration is in its declared time base, not unconditionally
+        // PCM samples. The decoder's actual sample capacity is checked too.
+        let decoded=decoder.decode(&packet)?;let spec=*decoded.spec();
+        let count=decoded.frames();let capacity=decoded.capacity();let channel_count=spec.channels.count();
+        if capacity>maximum_packet||channel_count==0||channel_count>maximum_channels||spec.rate==0{
+            return Err("E_BUDGET: actual source audio packet resource extent".into());
+        }
+        if channels==0{channels=channel_count;rate=spec.rate;planes=(0..channels).map(|_|Vec::new()).collect();}
+        if channels!=channel_count||rate!=spec.rate{return Err("E_TYPE: changing audio clock/channels require distinct native segments".into());}
+        let total=frame_count.checked_add(count).filter(|n|*n<=maximum).ok_or("E_BUDGET: decoded audio exceeds admitted sample clock")?;
+        b.reserve(u64::try_from(byte_extent(&[count,channels,4])?)?)?;
+        b.charge(u64::try_from(byte_extent(&[count,channels])?)?,c)?;
+        let mut interleaved=SampleBuffer::<f32>::new(capacity as u64,spec);
+        interleaved.copy_interleaved_ref(decoded);
+        if interleaved.samples().len()!=count*channels{return Err("E_INVARIANT: decoded audio channel extent".into());}
+        for(frame,sample)in interleaved.samples().chunks_exact(channels).enumerate(){
+            for channel in 0..channels{let amplitude=sample[channel];if !amplitude.is_finite(){return Err("E_TYPE: nonfinite decoded audio sample".into());}
+                planes[channel].push(amplitude);}
+            if frame%4096==0{b.charge(0,c)?;}
+        }
+        packet_clock.push(json!({"timestamp":packet.ts(),"duration":packet.dur(),"trimStart":packet.trim_start(),
+            "trimEnd":packet.trim_end(),"firstSample":frame_count,"decodedSamples":count}));
+        frame_count=total;
+    }
+    let verified=decoder.finalize().verify_ok;
+    if verified==Some(false){return Err("E_HASH: decoded audio checksum mismatch".into());}
+    if frame_count==0{return Err("E_TYPE: source has no actual audio samples".into());}
+    if let(Some(expected),Some(clock))=(params.n_frames,params.time_base){
+        // Compare only a genuinely sample-valued declared clock. Other
+        // container clocks remain explicit in the returned native metadata.
+        if u64::from(clock.numer)*u64::from(rate)==u64::from(clock.denom)&&expected!=frame_count as u64{
+            return Err("E_TRUNCATED: source audio does not cover its declared clock".into());
+        }
+    }
+    let extent=byte_extent(&[frame_count,channels,4])?;b.reserve(u64::try_from(extent)?)?;
+    let values=planes.into_iter().flatten().collect::<Vec<_>>();
+    b.release(u64::try_from(extent)?);b.release(u64::try_from(scratch)?);
+    Ok(json!({"audio":{"shape":[1,channels,frame_count],"values":values},"sampleRate":rate,"sourceSha256":source_hash,
+        "native":{"track":track_id,"channelMask":params.channels.map(|channels|channels.bits()),
+            "timeBase":params.time_base.map(|clock|json!({"numerator":clock.numer,"denominator":clock.denom})),
+            "startTimestamp":params.start_ts,"packets":packet_clock,"checksumVerified":verified,
+            "declaredFrames":params.n_frames,"encoderDelay":params.delay,"encoderPadding":params.padding}}))
+}
 fn padded(value:&mut Vec<u8>,byte:u8){while value.len()%4!=0{value.push(byte);}}
 fn native_array(v:&Value,columns:usize)->Result<Vec<f32>>{
     let rows=v.as_array().ok_or("E_TYPE: native mesh field")?;let mut result=Vec::new();
     for row in rows{let row=row.as_array().filter(|r|r.len()==columns).ok_or("E_TYPE: native mesh row")?;for value in row{let value=number(value)?;if value.abs()>f32::MAX as f64{return Err("E_RANGE: native mesh f32".into());}result.push(value as f32);}}Ok(result)
+}
+fn glb_times(value:&Value)->Result<Vec<f32>>{
+    let rows=value.as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: actual animation clock")?;
+    let mut result=Vec::with_capacity(rows.len());
+    for row in rows{
+        let time=if row.is_object(){let numerator=row["numerator"].as_u64().ok_or("E_TYPE: nonnegative exact animation time")?;
+            let denominator=row["denominator"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: positive animation denominator")?;numerator as f64/denominator as f64}else{number(row)?};
+        let sample=time as f32;
+        if time<0.||!sample.is_finite()||result.last().is_some_and(|last|*last>=sample){
+            return Err("E_RANGE: native clock loses ordering in the conventional GLB float clock".into());
+        }result.push(sample);
+    }Ok(result)
+}
+fn mesh_normals(vertices:&[f32],faces:&Value)->Result<Vec<f32>>{
+    let mut normals=vec![0f64;vertices.len()];
+    for face in faces.as_array().ok_or("E_TYPE: actual deformation triangles")?{
+        let row=face.as_array().filter(|row|row.len()==3).ok_or("E_TYPE: actual deformation triangle")?;
+        let ids=row.iter().map(|value|usize::try_from(value.as_u64().ok_or("E_TYPE: deformation index")?).map_err(Into::into)).collect::<Result<Vec<_>>>()?;
+        if ids.iter().any(|id|*id>=vertices.len()/3){return Err("E_TYPE: deformation vertex index".into());}
+        let point=|id:usize|[f64::from(vertices[id*3]),f64::from(vertices[id*3+1]),f64::from(vertices[id*3+2])];
+        let(a,d,e)=(point(ids[0]),point(ids[1]),point(ids[2]));
+        let u=[d[0]-a[0],d[1]-a[1],d[2]-a[2]];let v=[e[0]-a[0],e[1]-a[1],e[2]-a[2]];
+        let normal=[u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0]];
+        if normal.iter().map(|x|x*x).sum::<f64>()<=f64::MIN_POSITIVE{return Err("E_TYPE: degenerate actual deformation triangle".into());}
+        for id in ids{for axis in 0..3{normals[id*3+axis]+=normal[axis];}}
+    }
+    for normal in normals.chunks_exact_mut(3){let norm=libm::sqrt(normal.iter().map(|value|value*value).sum::<f64>());
+        if norm<=f64::MIN_POSITIVE{return Err("E_TYPE: no defined geometric normal at actual vertex".into());}
+        for value in normal{*value/=norm;}}
+    Ok(normals.into_iter().map(|value|value as f32).collect())
 }
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let mut normalized=mesh.clone();
     if let Some(components)=mesh["components"].as_array(){
         normalized["parts"]=json!(components.iter().map(|component|{
             let mut part=component.clone();part["name"]=component["id"].clone();part["faces"]=component["triangles"].clone();
-            if let Some(joints)=component.get("joint_indices"){part["joints"]=joints.clone();}part
+            if let Some(joints)=component.get("joint_indices").filter(|value|value.as_array().is_some_and(|rows|!rows.is_empty())){part["joints"]=joints.clone();}
+            else if let Some(record)=part.as_object_mut(){record.remove("joint_indices");record.remove("joints");record.remove("weights");}part
         }).collect::<Vec<_>>());
-        if let Some(joints)=mesh["joints"].as_array(){
+        if let Some(joints)=mesh["joints"].as_array().filter(|joints|!joints.is_empty()){
             let mut skeleton=Vec::new();for(index,joint)in joints.iter().enumerate(){
                 let mut native=joint.clone();native["name"]=joint["id"].clone();
                 if native.get("rotation").is_none(){native["rotation"]=json!([0,0,0,1]);}if native.get("scale").is_none(){native["scale"]=json!([1,1,1]);}
@@ -175,6 +373,29 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
             if let Some(texture)=material.get("texture_rgba"){result["nativeTexture"]=texture.clone();}result
         }).collect::<Vec<_>>());
     }
+    if let Some(cloth)=mesh.pointer("/timeline/cloth").and_then(Value::as_array){
+        let parts=normalized["parts"].as_array_mut().ok_or("E_TYPE: actual cloth components")?;
+        let mut selected=std::collections::BTreeSet::new();
+        for field in cloth{
+            let component=field["component"].as_str().ok_or("E_TYPE: native cloth component identity")?;
+            if !selected.insert(component.to_owned())||field["space"]!="world"||field["deformation"]!="final"{
+                return Err("E_TYPE: cloth export requires one final world-space deformation per actual component".into());
+            }
+            let part=parts.iter_mut().find(|part|part["name"].as_str()==Some(component)).ok_or("E_NOT_FOUND: actual cloth component")?;
+            let frames=field["positions"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: actual cloth frames")?;
+            let original=native_array(&part["vertices"],3)?;
+            let first=native_array(&frames[0],3)?;
+            if first.len()!=original.len(){return Err("E_TYPE: cloth preserves actual component topology".into());}
+            let normals=mesh_normals(&first,&part["faces"])?;
+            part["vertices"]=frames[0].clone();part["normals"]=json!(normals.chunks_exact(3).collect::<Vec<_>>());
+            part["finalWorldDeformation"]=field.clone();
+            // These are already posed world vertices, so applying the skin
+            // again would deform twice. The original independent skin stays
+            // in the retained native construction, not in this baked node.
+            let record=part.as_object_mut().ok_or("E_TYPE: actual cloth part")?;
+            record.remove("joints");record.remove("weights");record.remove("joint_indices");
+        }
+    }
     let mesh=&normalized;
     let parts=mesh["parts"].as_array().ok_or("E_TYPE: editable native parts")?;
     let(mut binary,mut views,mut accessors,mut meshes,mut nodes)=(Vec::<u8>::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new());
@@ -183,6 +404,7 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
         let id=accessors.len();let mut accessor=json!({"bufferView":view,"componentType":component,"count":count,"type":kind});if let Some(value)=min{accessor["min"]=value;}if let Some(value)=max{accessor["max"]=value;}accessors.push(accessor);Ok(id)
     };
     for part in parts{
+        part["name"].as_str().ok_or("E_TYPE: stable actual component name")?;
         let vertices=native_array(&part["vertices"],3)?;if vertices.is_empty(){return Err("E_TYPE: nonempty actual mesh".into());}
         b.charge(u64::try_from(vertices.len())?,c)?;let count=vertices.len()/3;
         let minimum=(0..3).map(|axis|vertices.chunks_exact(3).map(|v|v[axis]).fold(f32::INFINITY,f32::min)).collect::<Vec<_>>();
@@ -190,27 +412,92 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
         let bytes=vertices.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>();
         let position=append(&bytes,5126,"VEC3",count,Some(json!(minimum)),Some(json!(maximum)))?;
         let mut attributes=json!({"POSITION":position});
-        for(key,name,columns,kind)in [("normals","NORMAL",3,"VEC3"),("uv","TEXCOORD_0",2,"VEC2"),("weights","WEIGHTS_0",4,"VEC4")]{
-            if part.get(key).is_some(){let data=native_array(&part[key],columns)?;if data.len()!=count*columns{return Err("E_TYPE: mesh attribute vertex count".into());}
+        for(key,name,columns,kind)in [("normals","NORMAL",3,"VEC3"),("uv","TEXCOORD_0",2,"VEC2"),("weights","WEIGHTS_0",4,"VEC4"),("tangents","TANGENT",4,"VEC4")]{
+            if part.get(key).is_some_and(|value|value.as_array().is_some_and(|rows|!rows.is_empty())){let data=native_array(&part[key],columns)?;if data.len()!=count*columns{return Err("E_TYPE: mesh attribute vertex count".into());}
+                if key=="normals"&&data.chunks_exact(3).any(|row|(row.iter().map(|x|f64::from(*x).powi(2)).sum::<f64>()-1.).abs()>1e-4){return Err("E_TYPE: actual GLB normals must be normalized".into());}
+                if key=="weights"&&data.chunks_exact(4).any(|row|row.iter().any(|x|*x<0.)||(row.iter().sum::<f32>()-1.).abs()>1e-5){return Err("E_TYPE: actual GLB skin weight normalization".into());}
                 let raw=data.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>();attributes[name]=json!(append(&raw,5126,kind,count,None,None)?);
             }
         }
-        if let Some(joints)=part["joints"].as_array(){if joints.len()!=count{return Err("E_TYPE: skin joint vertex count".into());}let mut raw=Vec::new();for row in joints{for value in row.as_array().filter(|r|r.len()==4).ok_or("E_TYPE: four skin joint slots")?{raw.extend_from_slice(&u16::try_from(value.as_u64().ok_or("E_TYPE: skin joint index")?)?.to_le_bytes());}}attributes["JOINTS_0"]=json!(append(&raw,5123,"VEC4",count,None,None)?);}
-        let faces=part["faces"].as_array().ok_or("E_TYPE: editable triangle indices")?;let mut raw=Vec::new();
+        if let Some(joints)=part["joints"].as_array().filter(|rows|!rows.is_empty()){
+            let skeleton=mesh["skeleton"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: skin requires actual joints and bind transforms")?;
+            if joints.len()!=count||attributes.get("WEIGHTS_0").is_none(){return Err("E_TYPE: skin joint/weight vertex count".into());}let mut raw=Vec::new();
+            for row in joints{for value in row.as_array().filter(|r|r.len()==4).ok_or("E_TYPE: four skin joint slots")?{
+                let index=usize::try_from(value.as_u64().ok_or("E_TYPE: skin joint index")?)?;if index>=skeleton.len(){return Err("E_TYPE: actual skin joint is absent".into());}
+                raw.extend_from_slice(&u16::try_from(index)?.to_le_bytes());}}attributes["JOINTS_0"]=json!(append(&raw,5123,"VEC4",count,None,None)?);
+        }else if attributes.get("WEIGHTS_0").is_some(){return Err("E_TYPE: actual skin weights have no joint identities".into());}
+        let faces=part["faces"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: nonempty editable triangle indices")?;let mut raw=Vec::new();
         for face in faces{let triangle=face.as_array().filter(|r|r.len()==3).ok_or("E_TYPE: triangle topology")?;let mut unique=std::collections::BTreeSet::new();
             for value in triangle{let index=usize::try_from(value.as_u64().ok_or("E_TYPE: triangle index")?)?;if index>=count||!unique.insert(index){return Err("E_TYPE: invalid triangle vertices".into());}raw.extend_from_slice(&u32::try_from(index)?.to_le_bytes());}}
         let indices=append(&raw,5125,"SCALAR",faces.len()*3,None,None)?;
-        let mut primitive=json!({"attributes":attributes,"indices":indices,"mode":4});if let Some(material)=part.get("material"){primitive["material"]=material.clone();}
+        let mut primitive=json!({"attributes":attributes,"indices":indices,"mode":4});if let Some(material)=part.get("material"){
+            let index=if let Some(name)=material.as_str(){mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter().position(|row|row["name"].as_str()==Some(name)).ok_or("E_NOT_FOUND: native component material")?}
+                else{usize::try_from(material.as_u64().ok_or("E_TYPE: native material index")?)?};
+            if index>=mesh["materials"].as_array().ok_or("E_TYPE: actual materials")?.len(){return Err("E_TYPE: native material index range".into());}primitive["material"]=json!(index);
+        }
+        if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
+            let baseline=mesh_normals(&vertices,&part["faces"])?;let mut targets=Vec::new();
+            for frame in frames{b.charge(u64::try_from(vertices.len())?,c)?;let positions=native_array(frame,3)?;
+                if positions.len()!=vertices.len(){return Err("E_TYPE: retained cloth frame vertex count".into());}
+                let normals=mesh_normals(&positions,&part["faces"])?;
+                let position_delta=positions.iter().zip(&vertices).flat_map(|(a,b)|(a-b).to_le_bytes()).collect::<Vec<_>>();
+                let normal_delta=normals.iter().zip(&baseline).flat_map(|(a,b)|(a-b).to_le_bytes()).collect::<Vec<_>>();
+                targets.push(json!({"POSITION":append(&position_delta,5126,"VEC3",count,None,None)?,"NORMAL":append(&normal_delta,5126,"VEC3",count,None,None)?}));
+            }primitive["targets"]=json!(targets);
+        }
         let mesh_index=meshes.len();meshes.push(json!({"name":part["name"],"primitives":[primitive]}));
-        let mut node=json!({"mesh":mesh_index,"name":part["name"]});if part.get("joints").is_some(){node["skin"]=json!(0);}nodes.push(node);
+        let mut node=json!({"mesh":mesh_index,"name":part["name"]});if part["joints"].as_array().is_some_and(|rows|!rows.is_empty()){node["skin"]=json!(0);}nodes.push(node);
     }
     let mesh_nodes=nodes.len();let mut skins=Vec::new();
-    if let Some(skeleton)=mesh["skeleton"].as_array(){
+    if let Some(skeleton)=mesh["skeleton"].as_array().filter(|rows|!rows.is_empty()){
         let mut inverse=Vec::new();for joint in skeleton{let matrix=native_array(&json!([joint["inverse_bind"].clone()]),16)?;inverse.extend(matrix.iter().flat_map(|v|v.to_le_bytes()));}
         let inverse_id=append(&inverse,5126,"MAT4",skeleton.len(),None,None)?;
-        for (index,joint)in skeleton.iter().enumerate(){let mut node=json!({"name":joint["name"],"translation":joint["translation"],"rotation":joint["rotation"],"scale":joint["scale"]});
+        for (index,joint)in skeleton.iter().enumerate(){
+            let rotation=native_array(&json!([joint["rotation"].clone()]),4)?;let scale=native_array(&json!([joint["scale"].clone()]),3)?;
+            native_array(&json!([joint["translation"].clone()]),3)?;
+            if (rotation.iter().map(|x|f64::from(*x).powi(2)).sum::<f64>()-1.).abs()>1e-5||scale.iter().any(|x|*x<=0.)||
+                (!joint["parent"].is_null()&&!joint["parent"].as_u64().is_some_and(|parent|parent<index as u64)){
+                return Err("E_TYPE: actual rig quaternion/scale/topological hierarchy".into());
+            }
+            let mut node=json!({"name":joint["name"],"translation":joint["translation"],"rotation":joint["rotation"],"scale":joint["scale"]});
             let children=skeleton.iter().enumerate().filter(|(_,candidate)|candidate["parent"].as_u64()==Some(index as u64)).map(|(i,_)|mesh_nodes+i).collect::<Vec<_>>();if !children.is_empty(){node["children"]=json!(children);}nodes.push(node);}
         skins.push(json!({"joints":(mesh_nodes..mesh_nodes+skeleton.len()).collect::<Vec<_>>(),"inverseBindMatrices":inverse_id}));
+    }
+    let mut animations=Vec::new();
+    if let Some(timeline)=mesh.get("timeline"){
+        let mut samplers=Vec::new();let mut channels=Vec::new();
+        for channel in timeline["channels"].as_array().ok_or("E_TYPE: retained native joint channels")?{
+            let target=channel["target"]["id"].as_str().ok_or("E_TYPE: actual animation target")?;
+            if channel["target"]["kind"]!="joint"{return Err("E_TYPE: explicit native animation target kind".into());}
+            let joint=mesh["skeleton"].as_array().ok_or("E_TYPE: actual animated rig")?.iter().position(|joint|joint["name"].as_str()==Some(target)).ok_or("E_NOT_FOUND: animated joint")?;
+            let times=glb_times(channel.get("times").unwrap_or(&timeline["times"]))?;
+            let path=channel["path"].as_str().ok_or("E_TYPE: animation target path")?;
+            let(columns,kind)=match path{"rotation"=>(4,"VEC4"),"translation"|"scale"=>(3,"VEC3"),_=>return Err("E_TYPE: native animated joint property".into())};
+            let interpolation=channel["interpolation"].as_str().ok_or("E_TYPE: explicit native interpolation")?;
+            let factor=match interpolation{"LINEAR"|"STEP"=>1,"CUBICSPLINE"=>3,_=>return Err("E_TYPE: GLB interpolation mode".into())};
+            let source=channel["samples"].as_array().ok_or("E_TYPE: actual native animation samples")?;
+            let source=if factor==3{json!(source.iter().map(|key|key.as_array().filter(|triplet|triplet.len()==3).cloned().ok_or("E_TYPE: native cubic in/value/out triplet")).collect::<std::result::Result<Vec<_>,_>>()?.into_iter().flatten().collect::<Vec<_>>())}else{channel["samples"].clone()};
+            let values=native_array(&source,columns)?;
+            if values.len()!=byte_extent(&[times.len(),columns,factor])?{return Err("E_TYPE: actual animation sample clock extent".into());}
+            for key in values.chunks_exact(columns*factor){let row=&key[if factor==3{columns}else{0}..if factor==3{columns*2}else{columns}];
+                if path=="rotation"&&(row.iter().map(|x|f64::from(*x).powi(2)).sum::<f64>()-1.).abs()>1e-5{return Err("E_TYPE: actual animated unit quaternion".into());}
+                if path=="scale"&&row.iter().any(|x|*x<=0.){return Err("E_TYPE: actual animated positive scale".into());}}
+            b.charge(u64::try_from(values.len())?,c)?;
+            let clock=append(&times.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",times.len(),Some(json!([times[0]])),Some(json!([times[times.len()-1]])))?;
+            let samples=append(&values.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,kind,times.len()*factor,None,None)?;
+            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":interpolation}));channels.push(json!({"sampler":sampler,"target":{"node":mesh_nodes+joint,"path":path}}));
+        }
+        for(index,part)in parts.iter().enumerate(){if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
+            let times=glb_times(&timeline["times"])?;if times.len()!=frames.len(){return Err("E_TYPE: cloth exact clock/frame extent".into());}
+            let weight_count=byte_extent(&[frames.len(),frames.len()])?;b.reserve(u64::try_from(byte_extent(&[weight_count,4])?)?)?;b.charge(u64::try_from(weight_count)?,c)?;
+            let weights=(0..frames.len()).flat_map(|frame|(0..frames.len()).map(move|target|if target==frame{1f32}else{0.})).collect::<Vec<_>>();
+            let clock=append(&times.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",times.len(),Some(json!([times[0]])),Some(json!([times[times.len()-1]])))?;
+            let samples=append(&weights.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",weight_count,None,None)?;
+            meshes[index]["weights"]=json!((0..frames.len()).map(|i|if i==0{1.}else{0.}).collect::<Vec<_>>());
+            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":"LINEAR"}));channels.push(json!({"sampler":sampler,"target":{"node":index,"path":"weights"}}));
+        }}
+        if !channels.is_empty(){animations.push(json!({"name":"Native construction","samplers":samplers,"channels":channels,
+            "extras":{"nativeClock":timeline["times"],"duration":timeline["duration"],"sourcePins":timeline["sourcePins"]}}));}
     }
     drop(append);
     let mut materials=mesh.get("materials").cloned().unwrap_or(json!([]));let mut images=Vec::new();let mut textures=Vec::new();
@@ -226,11 +513,12 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     }padded(&mut binary,0);
     let mut scene=(0..mesh_nodes).collect::<Vec<_>>();if let Some(skeleton)=mesh["skeleton"].as_array(){scene.extend(skeleton.iter().enumerate().filter(|(_,joint)|joint["parent"].is_null()).map(|(i,_)|mesh_nodes+i));}
     let mut document=json!({"asset":{"version":"2.0","generator":"Asterion native owned output"},"scene":0,"scenes":[{"nodes":scene}],
-        "nodes":nodes,"meshes":meshes,"skins":skins,"materials":materials,"images":images,"textures":textures,
+        "nodes":nodes,"meshes":meshes,"skins":skins,"materials":materials,"images":images,"textures":textures,"animations":animations,
         "buffers":[{"byteLength":binary.len()}],"bufferViews":views,"accessors":accessors});
     // Original extension/native data is retained as explicit editable extras;
     // normative glTF material/rig arrays remain ordinary independent data.
     if let Some(extras)=mesh.get("extras"){document["extras"]=extras.clone();}
+    for key in ["skins","materials","images","textures","animations"]{if document[key].as_array().is_some_and(|values|values.is_empty()){document.as_object_mut().ok_or("E_TYPE: GLB document")?.remove(key);}}
     let mut text=serde_json::to_vec(&document)?;padded(&mut text,b' ');
     let length=12usize.checked_add(8+text.len()).and_then(|n|n.checked_add(8+binary.len())).ok_or("E_LIMIT: GLB extent")?;
     let mut out=b"glTF".to_vec();out.extend_from_slice(&2u32.to_le_bytes());out.extend_from_slice(&u32::try_from(length)?.to_le_bytes());
@@ -253,6 +541,7 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             b.release(u64::try_from(byte_extent(&[frames.len(),w,h,4])?)?);
             (bytes,if format=="png"{"image/png"}else if format=="apng"{"image/apng"}else if format=="mov"{"video/quicktime"}else{"application/zip"})},
         "wav"=>(wav(program,input,b,c)?,"audio/wav"),
+        "flac"=>(flac(program,input,b,c)?,"audio/flac"),
         "glb"=>(glb(input,b,c)?,"model/gltf-binary"),
         "txt"|"markdown"=>(input.as_str().ok_or("E_TYPE: authored native text")?.as_bytes().to_vec(),if format=="txt"{"text/plain"}else{"text/markdown"}),
         _=>return Err("E_UNSUPPORTED: portable media encoder format".into()),
@@ -272,15 +561,17 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: source media extent".into());}
     match program["format"].as_str().ok_or("E_TYPE: source codec")?{
         "image"=>{
-            let format=image::guess_format(&bytes)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
+            let format=image::guess_format(&bytes)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
             let(width,height)=image::ImageReader::with_format(Cursor::new(&bytes),format).into_dimensions()?;
             let extent=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: decoded image extent")?;
             b.reserve(extent)?;let mut reader=image::ImageReader::with_format(Cursor::new(&bytes),format);let mut limits=image::Limits::default();limits.max_alloc=Some(b.max_bytes);reader.limits(limits);
             let image=reader.decode()?.into_rgba8();let mut values=Vec::with_capacity(image.as_raw().len());
             for channel in 0..4{for pixel in image.pixels(){values.push(f32::from(pixel[channel])/127.5-1.0);}}
             b.charge(u64::try_from(values.len())?,c)?;b.release(extent);
-            Ok(json!({"pixels":{"shape":[1,4,height,width],"values":values},"sourceSha256":format!("{:x}",Sha256::digest(&bytes)),"native":{"mime":if format==image::ImageFormat::Png{"image/png"}else{"image/jpeg"},"width":width,"height":height}}))
+            let mime=match format{image::ImageFormat::Png=>"image/png",image::ImageFormat::Jpeg=>"image/jpeg",image::ImageFormat::WebP=>"image/webp",_=>unreachable!()};
+            Ok(json!({"pixels":{"shape":[1,4,height,width],"values":values},"sourceSha256":format!("{:x}",Sha256::digest(&bytes)),"native":{"mime":mime,"width":width,"height":height}}))
         },
+        "audio"=>audio_decode(program,inputs,bytes,b,c),
         "wav"=>{
             let mut reader=hound::WavReader::new(Cursor::new(&bytes))?;let spec=reader.spec();let frames=reader.duration()as usize;let channels=usize::from(spec.channels);
             let extent=byte_extent(&[frames,channels,4])?;b.reserve(u64::try_from(extent)?)?;

@@ -48,11 +48,11 @@ def resource_functions():
         ("size", get(var("info"), "/size")),
         ("count", integer("div", integer("add", var("size"), const((1 << 20) - 1)), const(1 << 20))),
         ("bytes", {"op": "fold", "value": {"op": "range", "start": const(0), "end": var("count")},
-            "itemName": "index", "initial": const([]), "body": bind([
+            "itemName": "index", "initial": const({"nativeBytes": []}), "body": bind([
                 ("start", integer("mul", var("index"), const(1 << 20))),
                 ("end", branch(compare("lt", integer("add", var("start"), const(1 << 20)), var("size")),
                                integer("add", var("start"), const(1 << 20)), var("size"))),
-            ], concat(var("acc"), get(request("readResource", start=var("start"), end=var("end")), "/bytes")))}),
+            ], {"op": "bytes.concat", "args": [var("acc"), get(request("readResource", start=var("start"), end=var("end")), "/bytes")]} )}),
     ], record(bytes=var("bytes"), metadata=var("info"), handle=handle)))}
 
 
@@ -81,7 +81,7 @@ def value_functions():
     }
 
 
-def native_result(profile, namespace, plan, *, payload, construction, encoded=None, format_=None, medium=None):
+def native_result(profile, namespace, plan, *, payload, construction, encoded=None, format_=None, medium=None, alternate_exports=()):
     inputs = {"op": "input", "path": ""}
     values = [
         ("identity_scope", record(operation=const(plan["operation"]), revision=get(inputs, "/revision"), input=inputs)),
@@ -91,13 +91,24 @@ def native_result(profile, namespace, plan, *, payload, construction, encoded=No
     payload = merge(payload, record(role=const("executable.results"), construction=var("construction_id"),
         title=get(inputs, "/instruction"), acquisitionState=const("trained_candidate")))
     artifacts = const([])
+    exports = const([])
     if encoded is not None:
         values.append(("artifact_id", call("identity", const(namespace), get(inputs, "/seed"), record(scope=var("identity_scope"), role=const("artifact")))))
         filename = const(plan.get("filename", "Asterion-output." + format_))
-        payload = merge(payload, record(resource=var("artifact_id"), mime=get(encoded, "/mime"),
-            exports=array(record(format=const(format_), resource=var("artifact_id"), filename=filename))))
+        exports = array(record(format=const(format_), resource=var("artifact_id"), filename=filename))
+        payload = merge(payload, record(resource=var("artifact_id"), mime=get(encoded, "/mime")))
         artifacts = array(record(id=var("artifact_id"), bytes=get(encoded, "/bytes"), mime=get(encoded, "/mime"),
                                  sha256=get(encoded, "/sha256"), filename=filename, construction=var("construction_id")))
+    for index, (extension, alternate) in enumerate(alternate_exports):
+        identifier = "alternate_resource_" + str(index)
+        values.append((identifier, call("identity", const(namespace), get(inputs, "/seed"),
+            record(scope=var("identity_scope"), role=const("alternate-export"), format=const(extension)))))
+        filename = const("Asterion-output." + extension)
+        exports = concat(exports, array(record(format=const(extension), resource=var(identifier), filename=filename)))
+        artifacts = concat(artifacts, array(record(id=var(identifier), bytes=get(alternate, "/bytes"), mime=get(alternate, "/mime"),
+            sha256=get(alternate, "/sha256"), filename=filename, construction=var("construction_id"))))
+    if encoded is not None or alternate_exports:
+        payload = merge(payload, record(exports=exports))
     return bind(values, record(artifacts=artifacts, objects=array(
         record(id=var("output_id"), kind=const("Object"), type=const(medium or "owned:" + profile + "-result"), payload=payload),
         record(id=var("construction_id"), kind=const("Object"), type=const("owned:" + profile + "-construction"), payload=construction)),
@@ -319,6 +330,17 @@ def visual_program(profile, namespace, plan, operations):
         numericPolicy=const("strict-reference-v1"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0])))
+        if not {"export_ugoira","export_mov"}<=entries.keys():
+            raise OwnedFault("incomplete_plan","Native 2D animation lacks complete independent archive/video export mechanisms")
+        values.extend([
+            ("encoded_ugoira",get(native_invocation(namespace,entries["export_ugoira"],export_inputs),"/result")),
+            ("encoded_mov",get(native_invocation(namespace,entries["export_mov"],export_inputs),"/result")),
+        ])
+        body=bind(values,native_result(profile,namespace,plan,payload=record(width=const(plan["extent"][-1]),height=const(plan["extent"][-2]),
+            frameCount=const(plan["extent"][0]),source=var("source_state"),native2D=const(True),durations=var("durations")),
+            construction=metadata,encoded=var("encoded_output"),format_="apng",medium="media:animation",
+            alternate_exports=(("ugoira",var("encoded_ugoira")),("mov",var("encoded_mov")))))
+        return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}
     extension = "apng" if profile == "E04" else "png"
     filename = const(plan.get("filename", "Asterion-output." + extension))
     output = record(id=var("object_id"), kind=const("Object"), type=const("media:animation" if profile == "E04" else "media:image"),
@@ -336,6 +358,12 @@ def visual_program(profile, namespace, plan, operations):
 
 
 def _compile_production(profile, namespace, plan, operations):
+    if plan.get("kind") == "native-spatial-motion":
+        from .motion_native import spatial_motion_program
+        return spatial_motion_program(namespace, plan, operations)
+    if plan.get("kind") == "native-spectral-image":
+        from .radiance_native import radiance_program
+        return radiance_program(namespace, plan, operations)
     if plan.get("kind") == "native-visual-flow":
         return visual_program(profile, namespace, plan, operations)
     if plan.get("kind") == "native-score-audio":
@@ -345,7 +373,8 @@ def _compile_production(profile, namespace, plan, operations):
         from .discourse_native import discourse_program
         return discourse_program(namespace, plan, operations)
     if plan.get("kind") == "native-phonology-voice":
-        return voice_program(profile, namespace, plan, operations)
+        from .voice_native import voice_program
+        return voice_program(namespace, plan, operations)
     if plan.get("kind") == "native-editable-surface":
         return spatial_program(profile, namespace, plan, operations)
     if plan.get("kind") == "native-file-construction":

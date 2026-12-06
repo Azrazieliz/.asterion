@@ -15,6 +15,8 @@ AstBuffer ast_stage_candidate(const uint8_t *candidate_json, size_t length);
 AstBuffer ast_publish_candidate(const uint8_t *candidate_json, size_t length);
 AstBuffer ast_transaction(const uint8_t *transaction_json, size_t length);
 AstBuffer ast_evolution(const uint8_t *evaluation_json, size_t length);
+/* Durable task control. Stage execution requires ast_request on a live session. */
+AstBuffer ast_task(const uint8_t *task_json, size_t length);
 AstBuffer ast_frame(uint64_t handle, uint32_t width, uint32_t height);
 AstBuffer ast_object_frame(uint64_t handle, const uint8_t *view_json, size_t length, uint32_t width, uint32_t height);
 AstBuffer ast_range(uint64_t handle, const uint8_t *resource_name, size_t length, uint64_t start, uint64_t end);

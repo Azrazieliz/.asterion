@@ -141,7 +141,7 @@
         "native/tests/checkpoint19_leases.rs"
       ],
       "omissions": [
-        "Finish actual-cost settlement, concurrent revocation propagation, and durable task/lease continuation integration."
+        "Source paths expanded; full clause-level coverage and resource/authority edge-case audit remain pending. No runtime execution or acceptance evidence exists."
       ],
       "key": "F08@709",
       "runtime_verified": false
@@ -158,7 +158,7 @@
       ],
       "future_tests": [],
       "omissions": [
-        "Full role-facet conflict resolution and all cross-authority reconciliation paths require further source integration."
+        "Source paths expanded; full clause-level coverage and resource/authority edge-case audit remain pending. No runtime execution or acceptance evidence exists."
       ],
       "key": "F09@710",
       "runtime_verified": false
@@ -176,7 +176,7 @@
       ],
       "future_tests": [],
       "omissions": [
-        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+        "Source paths expanded; full clause-level coverage and resource/authority edge-case audit remain pending. No runtime execution or acceptance evidence exists."
       ],
       "key": "F10@711",
       "runtime_verified": false
@@ -193,7 +193,7 @@
       ],
       "future_tests": [],
       "omissions": [
-        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+        "Source paths expanded; full clause-level coverage and resource/authority edge-case audit remain pending. No runtime execution or acceptance evidence exists."
       ],
       "key": "F11@712",
       "runtime_verified": false
@@ -210,7 +210,7 @@
       ],
       "future_tests": [],
       "omissions": [
-        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+        "Source paths expanded; full clause-level coverage and resource/authority edge-case audit remain pending. No runtime execution or acceptance evidence exists."
       ],
       "key": "F12@713",
       "runtime_verified": false
@@ -1711,20 +1711,23 @@
   "training_or_acquisition_executed": false,
   "source_review": "Static source review only; new code has not been built, compiled, imported as product code, executed or tested. Complete source-level reconciliation is still pending.",
   "outstanding_source_obligations": [
-    "Finish durable task scheduler and host callback, semantic stage continuations, task pin/retention lifecycle and cache/replay integration.",
-    "Finish aggregate source/cache/codec/worker memory and time reservations; isolated untrusted codec workers are not yet fully integrated across hosts.",
-    "Finish complete staged Program/Mechanism behavior validation before canonical activation; corrected native bytes now have a real atomic publication path.",
+    "Complete source reconciliation of durable scheduler, authenticated task continuations, source invalidation, retained native artifacts and narrowly admitted request-free Wasm replay; current paths are implemented but not fully audited or executed.",
+    "Finish aggregate source/cache/codec/worker memory and time reservations; isolated untrusted codec workers are not yet fully integrated across hosts. Physical SQLite journal bounds are under source implementation.",
+    "Reconcile actual staged candidate Program/Mechanism execution and canonical CAS publication against all edit cases; local coherence must not substitute for independent competence acceptance. Sink verification and append metadata read accounting remain to audit.",
     "Finish Evolution experience, candidate/promotion/rollback and complete viewer bindings with actual independent evidence.",
-    "Finish generic scoped foreign view/refinement beyond retained computed output views; exact multi-revision native query/invoke registry is now present.",
-    "Finish portable K01 graph matching and any remaining GLB-only articulation conversion; complete K-specific future acceptance source.",
-    "Reconcile all K02 whole-population production and K01-K06 edit paths against actual clauses and newly staged behavior.",
+    "Finish generic scoped foreign view/refinement beyond retained computed output views; exact multi-revision native query/invoke registry is present.",
+    "Finish K01 raw GLB pose/skin/morph deformation adapter; file-owned exact graph matching and authenticated graph-task continuation now have source.",
+    "Complete K02 adopted methodology coverage and robust infeasible-branch behavior; reconcile all-subset intervention and full-population production against actual clauses.",
+    "Finish K03 full guarded search/continuous construction and contextual UI source reconciliation; new knowledge_scene.py is source work, not validated scene competence.",
+    "Finish K04 general learned raster/brush extraction and constrained style reconstruction, K05 harmony/polyphony/motif/arrangement construction, and K06 general nonlinear retargeting/interaction with E04.",
+    "Finish every K01-K06 derivative-specific whole-file behavioral reconstruction provider and verify native actions bind actual objects/programs.",
     "Complete every Annex A content/layout/action source audit. Current source mechanisms do not establish acquired operational content.",
-    "Authorized operational assets and local taxonomy evidence must be materialized later; historical calibration and report-1 source remain unrecovered.",
-    "Finish E06 native score/phone/CTC performance and speech/singing controller, and remaining E05/E07/E08 correction/continuation paths.",
-    "Finish file-owned E04 nonlinear mechanics/controller realization, E02 physical radiance construction and E03 inverse/retopology/UV recovery.",
-    "Finish native owned E09 all-sixteen synthesis/construction beyond host effect adapter, independent successor and collection maintenance integration.",
+    "Finish E04 portable spatial controller/realization and two-way deformable/rigid coupling; generic file-owned mechanics and scoped native renderer now have source routes.",
+    "Finish E02 heterogeneous media, texture BSDF fields, moving-shutter geometry and independent radiometric calibration machinery; actual spectral transport and owned radiance scene paths now have source.",
+    "Finish E03 inverse reconstruction, retopology and UV recovery; finish remaining E05/E06/E07/E08 correction and continuation obligations.",
+    "Finish native owned E09 all-sixteen synthesis/construction beyond the host effect adapter, independent successor and collection maintenance integration.",
     "Finish complete raw-evidence preprocessing, acquisition/training stage reconciliation and independent acceptance instruments for every domain.",
-    "Write and reconcile remaining D01-D29/G01-G17 full-product acceptance code and Annex A action/effect/output checks.",
+    "Complete actual D01-D29/G01-G17 full-product acceptance execution and independent instruments, including every Annex A role/action/effect/output. conformance.py now has concrete actual-artifact readers and exact scope reconciliation, not all instruments.",
     "Complete clause-by-clause source audit, including all 85 ARC/INT/NCA and 8 selected-alternative rows. Source presence is not discharge."
   ],
   "assets_state": "No owned trained models/corpora acquired. Actual acquisition/training code is written but unexecuted; no fake weights or operational demonstration media constructed.",
@@ -1755,31 +1758,42 @@
     "tests",
     "native/Cargo.toml",
     "pyproject.toml",
-    ".github/workflows"
+    ".github/workflows",
+    "native/src/native_edit.rs",
+    "native/src/native_task_stage.rs",
+    "native/src/native_task_cache.rs",
+    "native/src/native_tasks.rs",
+    "native/src/owned_mechanics.rs",
+    "native/src/owned_transport.rs",
+    "asterion/native_tasks.py",
+    "asterion/knowledge_scene.py"
   ],
   "source_status": "active implementation; source has not been built, compiled, executed or accepted",
   "current_resumption": {
     "native_shared": [
-      "Finish durable task scheduler and host callback, semantic stage continuations, task pin/retention lifecycle and cache/replay integration.",
-      "Finish aggregate source/cache/codec/worker memory and time reservations; isolated untrusted codec workers are not yet fully integrated across hosts.",
-      "Finish complete staged Program/Mechanism behavior validation before canonical activation; corrected native bytes now have a real atomic publication path.",
+      "Complete source reconciliation of durable scheduler, authenticated task continuations, source invalidation, retained native artifacts and narrowly admitted request-free Wasm replay; current paths are implemented but not fully audited or executed.",
+      "Finish aggregate source/cache/codec/worker memory and time reservations; isolated untrusted codec workers are not yet fully integrated across hosts. Physical SQLite journal bounds are under source implementation.",
+      "Reconcile actual staged candidate Program/Mechanism execution and canonical CAS publication against all edit cases; local coherence must not substitute for independent competence acceptance. Sink verification and append metadata read accounting remain to audit.",
       "Finish Evolution experience, candidate/promotion/rollback and complete viewer bindings with actual independent evidence.",
-      "Finish generic scoped foreign view/refinement beyond retained computed output views; exact multi-revision native query/invoke registry is now present."
+      "Finish generic scoped foreign view/refinement beyond retained computed output views; exact multi-revision native query/invoke registry is present."
     ],
     "knowledge": [
-      "Finish portable K01 graph matching and any remaining GLB-only articulation conversion; complete K-specific future acceptance source.",
-      "Reconcile all K02 whole-population production and K01-K06 edit paths against actual clauses and newly staged behavior.",
-      "Complete every Annex A content/layout/action source audit. Current source mechanisms do not establish acquired operational content.",
-      "Authorized operational assets and local taxonomy evidence must be materialized later; historical calibration and report-1 source remain unrecovered."
+      "Finish K01 raw GLB pose/skin/morph deformation adapter; file-owned exact graph matching and authenticated graph-task continuation now have source.",
+      "Complete K02 adopted methodology coverage and robust infeasible-branch behavior; reconcile all-subset intervention and full-population production against actual clauses.",
+      "Finish K03 full guarded search/continuous construction and contextual UI source reconciliation; new knowledge_scene.py is source work, not validated scene competence.",
+      "Finish K04 general learned raster/brush extraction and constrained style reconstruction, K05 harmony/polyphony/motif/arrangement construction, and K06 general nonlinear retargeting/interaction with E04.",
+      "Finish every K01-K06 derivative-specific whole-file behavioral reconstruction provider and verify native actions bind actual objects/programs.",
+      "Complete every Annex A content/layout/action source audit. Current source mechanisms do not establish acquired operational content."
     ],
     "executables": [
-      "Finish E06 native score/phone/CTC performance and speech/singing controller, and remaining E05/E07/E08 correction/continuation paths.",
-      "Finish file-owned E04 nonlinear mechanics/controller realization, E02 physical radiance construction and E03 inverse/retopology/UV recovery.",
-      "Finish native owned E09 all-sixteen synthesis/construction beyond host effect adapter, independent successor and collection maintenance integration.",
+      "Finish E04 portable spatial controller/realization and two-way deformable/rigid coupling; generic file-owned mechanics and scoped native renderer now have source routes.",
+      "Finish E02 heterogeneous media, texture BSDF fields, moving-shutter geometry and independent radiometric calibration machinery; actual spectral transport and owned radiance scene paths now have source.",
+      "Finish E03 inverse reconstruction, retopology and UV recovery; finish remaining E05/E06/E07/E08 correction and continuation obligations.",
+      "Finish native owned E09 all-sixteen synthesis/construction beyond the host effect adapter, independent successor and collection maintenance integration.",
       "Finish complete raw-evidence preprocessing, acquisition/training stage reconciliation and independent acceptance instruments for every domain."
     ],
     "acceptance": [
-      "Write and reconcile remaining D01-D29/G01-G17 full-product acceptance code and Annex A action/effect/output checks.",
+      "Complete actual D01-D29/G01-G17 full-product acceptance execution and independent instruments, including every Annex A role/action/effect/output. conformance.py now has concrete actual-artifact readers and exact scope reconciliation, not all instruments.",
       "Complete clause-by-clause source audit, including all 85 ARC/INT/NCA and 8 selected-alternative rows. Source presence is not discharge."
     ],
     "later_phases": [
@@ -5591,6 +5605,12 @@
     "Native-byte media transport, streaming canonical digest, explicit exact-real numeric ordering and bounded native chunk digest operators.",
     "Actual nested producer lineage checks and retained output views in producer namespaces; source owner privileges are not implied.",
     "Bound contextual construction offers and real content-hash checked reconciliation chunks before atomic publication.",
-    "Future lease and exact numeric boundary tests added in source only."
+    "Future lease and exact numeric boundary tests added in source only.",
+    "Durable task callback captures exact pins, authenticated continuation context, actual nested producer authority/bytes and honest task receipts; optional request-free Wasm cache uses bounded shared reads and separately records reuse versus actual execution.",
+    "Native input projection uses the actual derivative contract, and signed export contracts must equal owned mechanism contracts. Denied work/read reservations are atomic.",
+    "Private staged edit materialization executes the actual changed candidate coherence mechanisms before matching canonical publication; inherited current validation receipts are cleared.",
+    "Bounded selective native resource reads and retained snapshot memory checks; generic mechanics.program and media.render/media.transport source routes.",
+    "Owned E02 radiance transport, E06 actual acoustic transcription, K01 graph continuation and K03 constraint search source added; no competence or runtime verification claimed.",
+    "Independent actual artifact reading and conventional image/APNG/Ugoira/audio/document observation source added; complete acceptance implementation remains outstanding."
   ]
 }

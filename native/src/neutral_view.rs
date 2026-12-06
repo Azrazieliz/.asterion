@@ -149,8 +149,13 @@ fn blit(f:&mut Frame,rgba:&[u8],w:u32,h:u32,r:[f32;4],clip:[f32;4],c:&AtomicBool
         let sy=(((y as f32+0.5-r[1])/r[3]*h as f32)-0.5).clamp(0.,h as f32-1.);
         let (ix,iy)=(sx.floor() as u32,sy.floor() as u32);let (fx,fy)=(sx-ix as f32,sy-iy as f32);
         let taps=[(ix,iy,(1.-fx)*(1.-fy)),((ix+1).min(w-1),iy,fx*(1.-fy)),(ix,(iy+1).min(h-1),(1.-fx)*fy),((ix+1).min(w-1),(iy+1).min(h-1),fx*fy)];
-        let mut sample=[0.;4];for(tx,ty,weight)in taps{for k in 0..4{sample[k]+=rgba[((ty*w+tx)*4) as usize+k] as f32*weight;}}
-        let at=((y*fw+x)*4) as usize;let alpha=sample[3]/255.;for k in 0..3{dst[at+k]=(sample[k]*alpha+dst[at+k] as f32*(1.-alpha)).round().clamp(0.,255.) as u8;}dst[at+3]=255;
+        // Native media and scene rasters have straight alpha. Interpolate
+        // premultiplied samples so hidden RGB at transparent edges cannot
+        // bleed into the visible artwork; tiny-skia keeps that representation.
+        let mut sample=[0.;4];for(tx,ty,weight)in taps{let at=((ty*w+tx)*4)as usize;let alpha=rgba[at+3]as f32/255.;
+            for k in 0..3{sample[k]+=rgba[at+k]as f32*alpha*weight;}sample[3]+=rgba[at+3]as f32*weight;}
+        let at=((y*fw+x)*4) as usize;let alpha=sample[3]/255.;for k in 0..3{dst[at+k]=(sample[k]+dst[at+k] as f32*(1.-alpha)).round().clamp(0.,255.) as u8;}
+        dst[at+3]=(sample[3]+dst[at+3]as f32*(1.-alpha)).round().clamp(0.,255.)as u8;
     }}Ok(())
 }
 fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,c:&AtomicBool)->Result<()>{

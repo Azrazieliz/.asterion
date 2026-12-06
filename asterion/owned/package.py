@@ -58,7 +58,7 @@ def native_dispatch_body(program_id, *, max_input_bytes, kernel="tensor.program"
     """
     if not 0 < max_input_bytes < 2**31 - 1024:
         raise OwnedFault("invalid_budget", "Portable input extent")
-    if kernel not in ("tensor.program", "tensor.flow", "native.program", "sequence.encode", "sequence.decode", "media.encode", "media.decode", "signal.program"):
+    if kernel not in ("tensor.program", "tensor.flow", "native.program", "sequence.encode", "sequence.decode", "media.encode", "media.decode", "media.render", "media.transport", "signal.program", "mechanics.program"):
         raise OwnedFault("unsupported_kernel", "Portable dispatcher kernel is not an admitted generic program runtime")
     def cbor_text(value):
         raw = value.encode("utf-8")
@@ -236,7 +236,8 @@ class OwnedNeutralMaterializer:
                 if missing:
                     raise OwnedFault("unacquired", "An actual reachable inference parameter has no acquisition evidence", parameters=missing)
             program_id = resource("owned:sequence-program" if kernel == "sequence.decode" else
-                                  "owned:native-program" if kernel == "native.program" else "owned:signal-program" if kernel=="signal.program" else "owned:tensor-program", program)
+                                  "owned:native-program" if kernel == "native.program" else "owned:signal-program" if kernel=="signal.program" else
+                                  "owned:mechanical-program" if kernel=="mechanics.program" else "owned:transport-program" if kernel=="media.transport" else "owned:render-program" if kernel=="media.render" else "owned:tensor-program", program)
             body = native_dispatch_body(program_id, max_input_bytes=max_input_bytes, kernel=kernel)
             body_ref = inline(body)
             identity = identity or self._identity()

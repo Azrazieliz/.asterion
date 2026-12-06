@@ -173,8 +173,18 @@ def inverse_kinematics(joints, initial_rotations, root_translation, goals, *, bu
             step=np.zeros(len(variables));step[index]=difference_step
             high,_=residual(apply(rotations,step));low,_=residual(apply(rotations,-step))
             jacobian[:,index]=(high-low)/(2*difference_step)
-        system=jacobian.T@jacobian+damping*np.eye(len(variables))
-        step=np.linalg.solve(system,-jacobian.T@error)
+        # Solve the damped augmented least-squares system directly. Squaring
+        # the Jacobian into normal equations discards the conditioning needed
+        # by precise contact targets, including the checkpoint's near-parallel
+        # two-knuckle counterexample. Retain the actual singular spectrum and
+        # do not confuse a small algebraic residual with positional fidelity.
+        augmented=np.vstack((jacobian,math.sqrt(damping)*np.eye(len(variables))))
+        right=np.r_[-error,np.zeros(len(variables))]
+        step,_,rank,spectrum=np.linalg.lstsq(augmented,right,rcond=None)
+        if rank<len(variables) or not np.isfinite(step).all() or not len(spectrum) or spectrum[-1]<=0:
+            raise OwnedFault("singular_constraint", "Actual IK system has unresolved articulated directions",
+                rank=int(rank),degrees=len(variables),singular_values=spectrum.tolist())
+        condition=float(spectrum[0]/spectrum[-1])
         maximum=float(np.max(np.abs(step),initial=0))
         if maximum>rotation_step:
             step*=rotation_step/maximum
@@ -184,7 +194,8 @@ def inverse_kinematics(joints, initial_rotations, root_translation, goals, *, bu
             updated,next_violation=residual(proposal)
             if float(updated@updated)<float(error@error):
                 rotations=proposal;accepted=True
-                trace.append({"iteration":iteration,"residual":float(updated@updated),"constraint_ratio":next_violation,"stepScale":.5**level})
+                trace.append({"iteration":iteration,"residual":float(updated@updated),"constraint_ratio":next_violation,
+                    "stepScale":.5**level,"solver":"augmented-svd-least-squares","condition":condition,"rank":int(rank)})
                 break
         if not accepted:
             damping*=4
@@ -229,17 +240,18 @@ class Constraint:
             # Exact differentiation of the actual oriented dihedral expression;
             # PyTorch is used here solely as a general mathematical library.
             import torch
-            values=torch.tensor(selected,dtype=torch.float64,requires_grad=True)
-            edge=values[1]-values[0]
-            first=torch.linalg.cross(edge,values[2]-values[0]);second=torch.linalg.cross(values[3]-values[0],edge)
-            if min(float(first.detach().norm()),float(second.detach().norm()),float(edge.detach().norm()))<=1e-14:
-                raise OwnedFault("singular_constraint","A bending hinge has degenerate actual faces",constraint=self.identity)
-            first=first/first.norm();second=second/second.norm();axis=edge/edge.norm()
-            angle=torch.atan2(torch.dot(torch.linalg.cross(first,second),axis),torch.dot(first,second))
-            rest=float(self.rest)
-            value=torch.atan2(torch.sin(angle-rest),torch.cos(angle-rest))
-            gradient=torch.autograd.grad(value,values)[0]
-            return float(value.detach()),gradient.detach().numpy()
+            with torch.inference_mode(False), torch.enable_grad():
+                values=torch.tensor(selected,dtype=torch.float64,requires_grad=True)
+                edge=values[1]-values[0]
+                first=torch.linalg.cross(edge,values[2]-values[0]);second=torch.linalg.cross(values[3]-values[0],edge)
+                if min(float(first.detach().norm()),float(second.detach().norm()),float(edge.detach().norm()))<=1e-14:
+                    raise OwnedFault("singular_constraint","A bending hinge has degenerate actual faces",constraint=self.identity)
+                first=first/first.norm();second=second/second.norm();axis=edge/edge.norm()
+                angle=torch.atan2(torch.dot(torch.linalg.cross(first,second),axis),torch.dot(first,second))
+                rest=float(self.rest)
+                value=torch.atan2(torch.sin(angle-rest),torch.cos(angle-rest))
+                gradient=torch.autograd.grad(value,values)[0]
+                return float(value.detach()),gradient.detach().numpy()
         raise OwnedFault("unsupported_constraint","Unknown actual mechanical constraint",kind=self.kind)
 
 
@@ -291,7 +303,7 @@ class XPBD:
         self.triangles=np.asarray(triangles,dtype=np.int64).reshape(-1,3)
         if (self.triangles<0).any() or (self.triangles>=len(masses)).any():
             raise OwnedFault("invalid_topology","Cloth contact topology refers to absent vertices")
-        if len({c.identity for c in constraints})!=len(constraints) or any(c.compliance<0 or any(i<0 or i>=len(masses) for i in c.indices) for c in constraints):
+        if len({c.identity for c in self.constraints})!=len(self.constraints) or any(c.compliance<0 or any(i<0 or i>=len(masses) for i in c.indices) for c in self.constraints):
             raise OwnedFault("invalid_constraint","Actual constraints repeat or have invalid material compliance")
 
     def state(self):
@@ -476,5 +488,13 @@ def timeline(joints,rotations,root_positions,times,*,duration,cloth=(),source_pi
         if joint.get("parent") is None:
             translations=root_positions+finite_array(joint["translation"],(3,))
             channels.append({"target":{"kind":"joint","id":joint["id"]},"path":"translation","interpolation":"LINEAR","samples":translations.tolist()})
-    return {"duration":clock(duration),"times":[clock(time) for time in times],"channels":channels,"cloth":list(cloth),
+    retained_cloth=[]
+    for field in cloth:
+        values=finite_array(field["positions"])
+        if field.get("space")!="world" or field.get("deformation")!="final" or not field.get("component") or values.ndim!=3 or values.shape[0]!=len(times) or values.shape[2]!=3:
+            raise OwnedFault("invalid_deformation","Retained cloth must explicitly contain final world-space vertices on the exact native clock")
+        retained_cloth.append({**field,"positions":values.tolist()})
+    if len({field["component"] for field in retained_cloth})!=len(retained_cloth):
+        raise OwnedFault("invalid_deformation","A component has more than one authoritative cloth trajectory")
+    return {"duration":clock(duration),"times":[clock(time) for time in times],"channels":channels,"cloth":retained_cloth,
         "units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"sourcePins":list(source_pins),"nativeStateRetained":True}

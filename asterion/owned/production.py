@@ -76,7 +76,7 @@ class ProductionSession:
             context = self.model.intent(torch.tensor([tokens], device=self.device, dtype=torch.long))
         self._context_mask = torch.ones((1, 1, 1, context.shape[1]), device=self.device, dtype=torch.bool)
         self._retained_construction = None
-        construction = request.get("nativeConstruction", request.get("native_construction"))
+        construction = request.get("nativeConstruction", request.get("native_construction", request.get("nativeScore", request.get("native_scene"))))
         if construction is not None:
             if not hasattr(self.model, "construction"):
                 raise OwnedFault("semantic_incompatibility", "This executable has no acquired native construction adapter")
@@ -186,6 +186,11 @@ class ProductionSession:
 
     def _animation(self, request, context):
         import numpy as np
+        if request.get("native_scene") is not None:
+            from .motion import produce_spatial
+            native = produce_spatial(self.model, self.tokenizer, request["native_scene"], context,
+                assets=self.assets, request=request, budget=self.context.budget, native_mask=self._context_mask)
+            return ProductionResult("E04", native)
         count, height, width = request["frames"], request["height"], request["width"]
         durations = [Fraction(x) for x in request["durations"]]
         if count <= 0 or len(durations) != count or any(x <= 0 for x in durations):
@@ -297,6 +302,8 @@ class ProductionSession:
         from . import dsp, sound
         from .contracts import canonical
         request = dict(request)
+        if request.get("nativeScore") is not None and "ticksPerBeat" not in request["nativeScore"]["score"]:
+            request["score"] = request["nativeScore"]["score"]
         if "samples" not in request:
             samples = sound.clock(request["duration"]) * self.spec.sample_rate
             if samples.denominator != 1 or samples <= 0:
@@ -305,7 +312,8 @@ class ProductionSession:
         if request.get("artist_contract"):
             result = self.context.invoke(request["artist_contract"], request["artist_inputs"])
             request["score"] = result[request["score_role"]]
-        arrangement = sound.plan(self.model, self.tokenizer, context, assets=self.assets, request=request, budget=self.context.budget)
+        arrangement = sound.plan(self.model, self.tokenizer, context, assets=self.assets, request=request, budget=self.context.budget, native_mask=self._context_mask)
+        request["samples"] = arrangement.get("samples", request["samples"])
         source = None
         if request.get("source_audio"):
             actual = request["source_audio"]
@@ -321,7 +329,7 @@ class ProductionSession:
             tokens = self.tokenizer.encode(canonical(selected).decode(), bos=True, eos=True)
             score_tensor = torch.tensor([tokens], device=self.device, dtype=torch.long)
             def field(latent, time, native, *, source=None):
-                return self.model(latent, time, native, score_tensor, source=source)
+                return self.model(latent, time, native, score_tensor, source=source, native_mask=self._context_mask)
             component_request = {**request, "seed": int(digest({"seed": request["seed"], "source": identity})[:16], 16)}
             decoded, latent = self._flow(self.model.audio, component_request, context, (request["samples"],), source=source, field=field)
             samples = decoded[0].transpose(0, 1).cpu().numpy()
@@ -341,67 +349,118 @@ class ProductionSession:
                     actual = audio_samples(loaded["bytes"], maximum_samples=request["resource_limits"]["audio_samples"])
                     impulse = dsp.resample(actual["samples"], actual["sample_rate"], self.spec.sample_rate, self.context.budget)
                     samples = dsp.convolve(samples, impulse, self.context.budget)
-                    if len(samples) > request["samples"]:
-                        raise OwnedFault("extended_tail", "Actual acoustic response exceeds the admitted duration; preserve or extend it", tail_samples=len(samples)-request["samples"])
+                    if len(samples) > request["maximum_output_samples"]:
+                        raise OwnedFault("resource_exhausted", "Complete acoustic response exceeds admitted output extent", samples=len(samples), maximum=request["maximum_output_samples"])
                     effects.append({**effect, "impulse_revision": handle.revision, "sha256": loaded["sha256"]})
                 else:
                     raise OwnedFault("unsupported_audio_control", "Unknown native DSP operation")
             state["components"][identity], state["latents"][identity], state["processing"][identity] = samples, latent, effects
         mix = [{"stem": source["id"], "start": 0, "gain": source["gain"], "pan": source["pan"]} for source in arrangement["score"]["sources"]]
-        state["audio"] = dsp.mix_stems(state["components"], mix, self.spec.sample_rate, request["samples"], self.context.budget)
+        output_samples = max(request["samples"], *(len(samples) for samples in state["components"].values()))
+        state["audio"] = dsp.mix_stems(state["components"], mix, self.spec.sample_rate, output_samples, self.context.budget)
         state["arrangement"] = mix
         peak, measurement = dsp.true_peak(state["audio"], self.spec.sample_rate, self.context.budget)
+        maximum_peak = peak
+        stem_measurements = {}
+        for identity, samples in state["components"].items():
+            stem_peak, stem_measurement = dsp.true_peak(samples, self.spec.sample_rate, self.context.budget)
+            maximum_peak = max(maximum_peak, stem_peak)
+            stem_measurements[identity] = {**stem_measurement, "peak": stem_peak}
         ceiling = request.get("ceiling", 1.0)
         if not 0 < ceiling <= 1:
             raise OwnedFault("invalid_audio_control", "Requested audio ceiling lies outside its native domain")
-        gain = min(1.0, ceiling / max(peak, 1e-30))
+        gain = min(1.0, ceiling / max(maximum_peak, 1e-30))
         state["audio"] *= gain
         state["master_gain"] = gain
-        state["true_peak"] = {**measurement, "before": peak, "after": peak * gain}
+        state["true_peak"] = {**measurement, "before": peak, "after": peak * gain, "stemMeasurements": stem_measurements,
+                              "maximumRetainedStemOrMixPeak": maximum_peak}
         if request.get("mix_contract"):
             mixed = self.context.invoke(request["mix_contract"], {**request["mix_inputs"], request["stems_role"]: state["components"]})
             state["audio"] = mixed[request["audio_role"]]
         return ProductionResult("E05", state)
 
     def _voice(self, request, context):
-        from .phonology import text_performance, forced_alignment
+        from .phonology import text_performance, forced_alignment, plan_singing, inventory_record
+        from .vocal import performance_record, realize
+        request = dict(request)
+        source = None
+        source_transcription = None
+        samples = None
+        if request.get("source_audio"):
+            from .dsp import resample
+            audio = request["source_audio"]
+            samples = resample(audio["samples"], audio["sample_rate"], self.spec.sample_rate, self.context.budget)
+            if samples.shape[1] == 1 and self.spec.input_channels > 1:
+                samples = np.repeat(samples, self.spec.input_channels, axis=1)
+            if samples.shape[1] != self.spec.input_channels:
+                raise OwnedFault("semantic_incompatibility", "Source Voice channels require an explicit native channel map")
+            source = torch.as_tensor(samples.T[None], device=self.device, dtype=context.dtype)
+            if request.get("transcript") is None and "phone_tokens" not in request:
+                from .speech import transcribe
+                source_transcription = transcribe(self.model, self.tokenizer, source,
+                    assets=self.assets, request=request, budget=self.context.budget)
+                request["text"] = source_transcription["text"]
+                if not request["text"]:
+                    raise OwnedFault("clarification_required", "The source interpretation contains no transcribed vocal content", evidence=source_transcription)
+                context = self._context(request)
+            elif request.get("transcript") is not None:
+                request["text"] = request["transcript"]
         if "phone_tokens" in request:
             # Typed machine invocation may already supply an independently bound
             # pronunciation. Human text uses the actual owned frontend below.
             phones = torch.tensor([request["phone_tokens"]], device=self.device, dtype=torch.long)
             pronunciation = request.get("pronunciation")
+            if not pronunciation or [unit["phone"] for unit in pronunciation["units"]] != request["phone_tokens"]:
+                raise OwnedFault("unresolved_pronunciation", "Machine Voice input requires an actual matching phonological interpretation")
+            inventory = inventory_record(self.assets["phone_inventory"], self.spec.vocabulary)
+            pronunciation = {**pronunciation, "inventory": {str(unit["phone"]): inventory[unit["phone"]] for unit in pronunciation["units"]}}
         else:
             phones, pronunciation, context = text_performance(self.model, self.tokenizer, request["text"], context,
                 assets=self.assets, request=request, budget=self.context.budget)
-        performance = self.model.performance(phones, context,
-            note_hz=None if "note_hz" not in request else torch.tensor([request["note_hz"]], device=self.device),
-            note_frames=None if "note_frames" not in request else torch.tensor([request["note_frames"]], device=self.device))
-        request = dict(request)
         hop = self.assets.get("acoustic_hop_samples")
         if type(hop) is not int or hop <= 0:
             raise OwnedFault("unacquired", "Owned voice duration unit is not materialized")
+        planned = plan_singing(self.model, self.tokenizer, request["text"], pronunciation, context,
+            assets=self.assets, request=request, budget=self.context.budget)
+        timeline = planned.get("timeline")
+        note_hz = note_frames = None
+        if timeline is not None:
+            segments = timeline["segments"]
+            phones = torch.tensor([[segment["phone"] for segment in segments]], device=self.device, dtype=torch.long)
+            note_hz = torch.tensor([[segment["frequency_hz"] for segment in segments]], device=self.device, dtype=context.dtype)
+            note_frames = torch.tensor([[(segment["end_sample"] - segment["start_sample"]) / hop for segment in segments]], device=self.device, dtype=context.dtype)
+            request["samples"] = timeline["samples"]
+        performance = self.model.performance(phones, context, note_hz=note_hz, note_frames=note_frames)
+        if timeline is not None:
+            performance["start"] = torch.tensor([[segment["start_sample"] / hop for segment in segments]], device=self.device, dtype=context.dtype)
+            performance["end"] = torch.tensor([[segment["end_sample"] / hop for segment in segments]], device=self.device, dtype=context.dtype)
         if "samples" not in request:
             request["samples"] = max(1, round(float(performance["duration"].sum()) * hop))
-        source = None
         alignment = None
-        if request.get("source_audio"):
-            from .dsp import resample
-            audio = request["source_audio"]
-            samples = resample(audio["samples"], audio["sample_rate"], self.spec.sample_rate, self.context.budget)
-            if samples.shape[1] != self.spec.input_channels:
-                raise OwnedFault("semantic_incompatibility", "Source Voice channels require an explicit native channel map")
-            source = torch.as_tensor(samples.T[None], device=self.device, dtype=context.dtype)
+        if source is not None:
             alignment = forced_alignment(self.model.alignment(source)[0], phones[0].tolist(), sample_count=len(samples),
                 sample_rate=self.spec.sample_rate, budget=self.context.budget)
             if request.get("preserve_timing", True):
+                if timeline is not None and any((a["start_sample"], a["end_sample"]) != (s["start_sample"], s["end_sample"])
+                        for a, s in zip(alignment["units"], timeline["segments"])):
+                    raise OwnedFault("constraint_conflict", "Frozen source articulation timing and the explicit sung score disagree", alignment=alignment, score=planned["score"])
                 request["samples"] = len(samples)
                 performance["duration"] = torch.tensor([[(unit["end_sample"] - unit["start_sample"]) / hop
                     for unit in alignment["units"]]], device=self.device, dtype=context.dtype)
+                performance["start"] = torch.tensor([[unit["start_sample"] / hop for unit in alignment["units"]]], device=self.device, dtype=context.dtype)
+                performance["end"] = torch.tensor([[unit["end_sample"] / hop for unit in alignment["units"]]], device=self.device, dtype=context.dtype)
+        typed_performance = performance_record(pronunciation, performance, sample_rate=self.spec.sample_rate,
+            sample_count=request["samples"], hop=hop, registers=self.assets["voice_registers"], timeline=timeline, mode=planned["mode"])
         if request.get("identity_contract"):
-            realized = self.context.invoke(request["identity_contract"], {**request["identity_inputs"], request["performance_role"]: performance})
-            identity = torch.as_tensor(realized[request["identity_role"]], device=self.device, dtype=context.dtype)
-            if identity.ndim == 2:
-                identity = identity[None]
+            result = self.context.invoke(request["identity_contract"], {**request.get("identity_inputs", {}), request.get("performance_role", "performance"): typed_performance})
+            vocal = realize(result[request.get("identity_role", "vocalState")], self.context, seed=request["seed"],
+                maximum_bytes=request["resource_limits"]["bytes"], maximum_samples=request["maximum_samples"], solve_tolerance=request["waveguide_solve_tolerance"])
+            if vocal["sample_rate"] != self.spec.sample_rate or len(vocal["samples"]) != request["samples"]:
+                raise OwnedFault("semantic_incompatibility", "Character voice changed the frozen performance clock")
+            return ProductionResult("E06", {"audio": vocal["samples"], "sample_rate": vocal["sample_rate"],
+                "performance": typed_performance, "vocal_realization": vocal, "pronunciation": pronunciation,
+                "source_alignment": alignment, "source_transcription": source_transcription,
+                "score": planned["score"], "attributed_identity": vocal["identity"]})
         else:
             # Unclipped identity is the actual acquired E06 native performance;
             # no external named-speaker assertion is made.
@@ -415,8 +474,9 @@ class ProductionSession:
         if abs(samples).max(initial=0) > request.get("ceiling", 1):
             raise OwnedFault("unaccepted_candidate", "Voice sample ceiling exceeded")
         return ProductionResult("E06", {"audio": samples, "sample_rate": self.spec.sample_rate,
-                                         "performance": performance, "latent": latent,
-                                         "pronunciation": pronunciation, "source_alignment": alignment,
+                                         "performance": typed_performance, "acoustic_performance": performance, "latent": latent,
+                                         "pronunciation": pronunciation, "source_alignment": alignment, "source_transcription": source_transcription,
+                                         "score": planned["score"],
                                          "attributed_identity": request.get("identity_revision")})
 
     def _geometry(self, request, context):
@@ -466,7 +526,9 @@ class ProductionSession:
         elif result.profile == "E03":
             receipt = exports.glb(destination, state)
         elif result.profile == "E04":
-            if format in ("mp4", "webm", "mov"):
+            if format == "glb" and "scene" in state:
+                receipt = exports.glb(destination, state["scene"])
+            elif format in ("mp4", "webm", "mov"):
                 codec, pixels = {"mp4": ("libx264", "yuv420p"), "webm": ("libvpx", "yuv420p"), "mov": ("png", "rgba")}[format]
                 receipt = exports.video(destination, state["frames"], state["durations"], codec=codec, pixel_format=pixels, container_format=format)
             else:

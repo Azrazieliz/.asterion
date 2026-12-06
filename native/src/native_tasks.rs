@@ -1,0 +1,180 @@
+//! Host adapter for durable tasks. Only the already authorized host can bind a
+//! journal, source paths or execution callback. File-owned programs see their
+//! pinned task context and explicit continuation values, never host paths.
+use crate::{native_construct,native_session::{PackageSnapshot,verify_statement},
+    neutral::{self,ChunkKind,ChunkRead,container::{Reader,ReadLimits},identity::{Digest,TrustedKeys}},
+    operative::{self,Budget,Limits,Snapshot,tasks::{self,Admission,TaskSpec,Checkpoint,StageCall,StageOutcome,Journal,Policy,QueueCursor}},Result};
+use serde_json::{json,Value};
+use sha2::{Digest as HashDigest,Sha256};
+use std::{cell::RefCell,collections::{BTreeMap,BTreeSet},path::PathBuf,str::FromStr,sync::{Arc,atomic::{AtomicBool,Ordering}}};
+
+struct NativeAdmission{files:BTreeMap<(String,String),PathBuf>,trust:TrustedKeys,verified:RefCell<BTreeSet<String>>}
+impl NativeAdmission{
+    fn new(q:&Value)->Result<Self>{
+        let mut files=BTreeMap::new();
+        if let Some(values)=q["files"].as_array(){for value in values{
+            let namespace=operative::field(value,"namespace")?.to_owned();let revision=operative::field(value,"revision")?.to_owned();let path=PathBuf::from(operative::field(value,"path")?);
+            if files.insert((namespace,revision),path).is_some(){return Err("E_CONFLICT: repeated task source binding".into());}
+        }}else if let Some(values)=q["files"].as_object(){for(namespace,path)in values{files.insert((namespace.clone(),String::new()),PathBuf::from(path.as_str().ok_or("E_TYPE: task source path")?));}}
+        else{return Err("E_DEPENDENCY: actual task source bindings".into());}
+        if files.is_empty(){return Err("E_DEPENDENCY: no authorized task sources".into());}
+        Ok(Self{files,trust:native_construct::trust(q)?,verified:RefCell::new(BTreeSet::new())})
+    }
+    fn open(&self,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Arc<Reader>>{
+        let path=self.files.get(&(namespace.to_owned(),revision.to_owned())).or_else(||self.files.get(&(namespace.to_owned(),String::new()))).ok_or("E_UNAVAILABLE: pinned task source is not bound")?;
+        let memory=b.limits.memory_bytes/8;let remaining=b.limits.read_bytes.saturating_sub(b.read_bytes);
+        if memory<64<<10||remaining==0{return Err("E_RESOURCE_EXHAUSTED: task source opening grant".into());}
+        let mut limits=ReadLimits::default();limits.live_decode_bytes=memory;limits.directory_bytes=limits.directory_bytes.min(memory/4).min(remaining);
+        limits.directory_entries=limits.directory_entries.min(usize::try_from(memory/512)?);limits.raw_record_bytes=limits.raw_record_bytes.min(memory/2);limits.stored_record_bytes=limits.stored_record_bytes.min(memory/2);
+        limits.recovery_scan_bytes=limits.recovery_scan_bytes.min(memory/4).min(remaining);
+        let reader=Reader::open_revision_bounded(path,limits,Digest::from_str(revision)?,|manifest|self.trust.authorize(manifest),remaining,b.cancellation())?;
+        b.charge(reader.recovery().metadata_read_bytes.div_ceil(32)+1,reader.recovery().metadata_read_bytes)?;
+        if reader.manifest().manifest.namespace.to_string()!=namespace{return Err("E_AUTHORITY: task source namespace".into());}
+        Ok(Arc::new(reader))
+    }
+    fn mechanism(&self,spec:&TaskSpec,b:&mut Budget<'_>)->Result<(Value,String)>{
+        let reader=self.open(&spec.entry.namespace,&spec.entry.revision,b)?;
+        let export=reader.manifest().manifest.exports.get(&spec.entry.operation).ok_or("E_UNAVAILABLE: file-owned task export")?;
+        if export.object.to_string()!=spec.entry.mechanism||export.contract.to_string()!=spec.entry.contract||export.closure.to_string()!=spec.entry.closure{return Err("E_STALE: task mechanism/contract/closure pin differs from the native export".into());}
+        let snapshot=PackageSnapshot::new(reader.clone());let record=snapshot.record("mechanisms",&spec.entry.mechanism,b)?.ok_or("E_UNAVAILABLE: file-owned task mechanism")?;
+        let mechanism=record.get("payload").ok_or("E_TYPE: native task mechanism payload")?;
+        if mechanism["body"]["chunk"]!=spec.entry.body||mechanism["abi"]!=operative::sandbox::ABI{return Err("E_INCOMPATIBLE: task portable mechanism body or ABI".into());}
+        if matches!(mechanism["acquisitionState"].as_str(),Some("initialized"|"untrained"|"unacquired")){return Err("E_UNAVAILABLE: required owned intelligence remains unacquired".into());}
+        let reference=reader.reference(Digest::from_str(&spec.entry.body)?)?;b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;
+        let body=reader.get_bounded(reference.digest,b.limits.memory_bytes/4,b.cancellation())?;
+        if body.kind!=ChunkKind::NATIVE{return Err("E_INTEGRITY: task body byte kind".into());}
+        let body_hash=format!("{:x}",Sha256::digest(&body.bytes));Ok((mechanism.clone(),body_hash))
+    }
+}
+impl Admission for NativeAdmission{
+    fn validate(&self,spec:&TaskSpec,prior:Option<&Checkpoint>,b:&mut Budget<'_>)->Result<()>{
+        b.check()?;
+        if let Some(prior)=prior{if prior.numeric_policy!=operative::digest("task-numeric-policy",&spec.numeric_policy)?{return Err("E_REBASE_REQUIRED: resumed numerical policy changed".into());}}
+        for pin in &spec.pins{
+            let reader=self.open(&pin.namespace,&pin.revision,b)?;
+            if reader.manifest().chunk_digest()?.to_string()!=pin.manifest{return Err("E_INTEGRITY: task signed manifest pin".into());}
+            let scope=operative::digest("task-pin-closure",&serde_json::to_value(pin)?)?;
+            if !self.verified.borrow().contains(&scope){
+                let roots=pin.roots.iter().map(|value|Digest::from_str(value)).collect::<Result<BTreeSet<_>>>()?;
+                let memory=b.limits.memory_bytes.checked_sub(reader.resident_bytes()?).ok_or("E_RESOURCE_EXHAUSTED: task source metadata")?/4;
+                let policy=neutral::closure::Limits{chunks:usize::try_from(memory/4096)?.min(1_000_000),bytes:b.limits.read_bytes.saturating_sub(b.read_bytes),depth:b.limits.depth as usize,
+                    include_replay:true,include_optional:false,memory_bytes:memory};let cancel=b.cancellation();
+                let store=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
+                neutral::closure::plan(&store,&roots,policy,cancel)?;drop(store);
+                if self.verified.borrow().len()as u64*256>b.limits.memory_bytes/32{return Err("E_RESOURCE_EXHAUSTED: task admission cache".into());}self.verified.borrow_mut().insert(scope);
+            }
+        }
+        let(mechanism,_)=self.mechanism(spec,b)?;
+        let contract:operative::contracts::Contract=serde_json::from_value(mechanism["contract"].clone())?;
+        if !contract.effects.is_empty(){return Err("E_PERMISSION: durable execution stages are inference-only; canonical changes require prepared publication".into());}
+        let profile=spec.numeric_policy.as_str().or_else(||spec.numeric_policy["profile"].as_str()).ok_or("E_TYPE: task numerical profile")?;
+        if profile!=contract.numeric_policy{return Err("E_INCOMPATIBLE: task numerical profile differs from its owned contract".into());}
+        if let Some(protocol)=&spec.continuation_protocol{if mechanism["continuationProtocol"]!=*protocol{return Err("E_CAPABILITY: file does not own the requested continuation protocol".into());}}
+        Ok(())
+    }
+    fn rebase(&self,previous:&TaskSpec,checkpoint:&Checkpoint,next:&TaskSpec,b:&mut Budget<'_>)->Result<()>{
+        let rebase=next.rebase.as_ref().ok_or("E_REBASE: explicit rebase descriptor")?;
+        let body=json!({"task":next.id,"previousTask":previous.id,"previousSpec":rebase.spec,"previousCheckpoint":rebase.checkpoint,
+            "previousPins":previous.pins,"nextPins":next.pins,"entry":next.entry,"request":next.request,"context":next.context,"numericPolicy":next.numeric_policy,"reason":rebase.reason});
+        verify_statement(&self.trust,&previous.entry.namespace,"task-rebase",&body,&rebase.authorization)?;
+        if checkpoint.task_spec!=rebase.spec{return Err("E_INTEGRITY: rebase checkpoint scope".into());}
+        // Fresh work starts with a revalidate phase and no carried authoritative
+        // state. The file's declared stage contract must independently recreate
+        // or revalidate any old branch it chooses to consume through its pins.
+        self.validate(next,None,b)
+    }
+    fn outcome(&self,call:&StageCall,outcome:&StageOutcome,b:&mut Budget<'_>)->Result<()>{
+        let(_,body)=self.mechanism(&call.spec,b)?;
+        let receipt=&outcome.receipt;
+        if receipt["namespace"]!=call.spec.entry.namespace||receipt["revision"]!=call.spec.entry.revision||receipt["mechanism"]!=call.spec.entry.mechanism||
+            receipt["receipt"]["abi"]!=operative::sandbox::ABI||receipt["receipt"]["body"]!=body{return Err("E_INTEGRITY: actual task native execution receipt scope".into());}
+        let fuel=receipt["receipt"]["fuel"].as_u64().ok_or("E_EVIDENCE: actual portable fuel receipt")?;
+        let work=receipt["receipt"]["hostWork"].as_u64().ok_or("E_EVIDENCE: actual host work receipt")?;
+        if fuel.checked_add(work).is_none_or(|work|work>outcome.work){return Err("E_EVIDENCE: task work under-reported its native receipt".into());}
+        let read=receipt["accounting"]["readBytes"].as_u64().or_else(||receipt["receipt"]["readBytes"].as_u64()).ok_or("E_EVIDENCE: actual host read-byte accounting is required")?;
+        if read>outcome.read_bytes{return Err("E_EVIDENCE: task read bytes under-reported".into());}
+        if outcome.pure&&receipt["validatedPure"]!=true{return Err("E_EVIDENCE: pure cache requires the trusted adapter's validated effect receipt".into());}
+        Ok(())
+    }
+}
+
+fn limits(q:&Value)->Result<Limits>{q.get("budget").map(|v|serde_json::from_value(v.clone())).transpose().map(|v|v.unwrap_or_default()).map_err(Into::into)}
+fn policy(q:&Value)->Result<Policy>{q.get("schedulerPolicy").map(|v|serde_json::from_value(v.clone())).transpose().map(|v|v.unwrap_or_default()).map_err(Into::into)}
+fn mutation(q:&Value)->Result<()>{if q["taskGrant"]!=true{return Err("E_PERMISSION: host durable task capability".into());}Ok(())}
+
+pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    let operation=operative::field(q,"operation")?;
+    if operation=="describeExport"{
+        let mut b=Budget::new(limits(q)?,cancel);let admission=NativeAdmission::new(q)?;
+        let namespace=operative::field(q,"namespace")?;let revision=operative::field(q,"revision")?;let name=operative::field(q,"export")?;
+        let reader=admission.open(namespace,revision,&mut b)?;let export=reader.manifest().manifest.exports.get(name).ok_or("E_UNAVAILABLE: requested native export")?;
+        let snapshot=PackageSnapshot::new(reader.clone());let record=snapshot.record("mechanisms",&export.object.to_string(),&mut b)?.ok_or("E_INCOMPATIBLE: requested export is not a mechanism")?;
+        let payload=record.get("payload").ok_or("E_TYPE: exported mechanism payload")?;
+        let body=operative::field(&payload["body"],"chunk")?;let reference=reader.reference(Digest::from_str(body)?)?;
+        if reference.kind!=ChunkKind::NATIVE{return Err("E_INTEGRITY: exported body native byte kind".into());}
+        let contract:operative::contracts::Contract=serde_json::from_value(payload["contract"].clone())?;
+        let result=json!({"entry":{"namespace":namespace,"revision":revision,"operation":name,"mechanism":export.object.to_string(),"body":body,
+                "contract":export.contract.to_string(),"closure":export.closure.to_string()},
+            "pin":{"namespace":namespace,"revision":revision,"manifest":reader.manifest().chunk_digest()?.to_string(),"roots":[export.closure.to_string()]},
+            "numeric_policy":contract.numeric_policy,"effects":contract.effects,"continuation_protocol":payload["continuationProtocol"],
+            "acquisition_state":payload["acquisitionState"],"source":"actual authorized native export"});b.output(&result)?;return Ok(result);
+    }
+    let readonly=matches!(operation,"state"|"list"|"specification"|"checkpoint"|"readArtifact"|"artifactInfo"|"receipt"|"events");
+    if !readonly{mutation(q)?;}let mut b=Budget::new(limits(q)?,cancel);
+    let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,!readonly,&mut b)?;
+    let result=match operation{
+        "state"=>journal.state(operative::field(q,"task")?,&mut b)?,
+        "list"=>journal.list(q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,&mut b)?,
+        "specification"=>serde_json::to_value(journal.specification(operative::field(q,"task")?,&mut b)?)?,
+        "checkpoint"=>{let(digest,checkpoint)=journal.historical_checkpoint(operative::field(q,"task")?,q["stage"].as_u64(),&mut b)?;json!({"digest":digest,"checkpoint":checkpoint,"historical":q.get("stage").is_some()})},
+        "artifactInfo"=>serde_json::to_value(journal.artifact_info(operative::field(q,"task")?,q["stage"].as_u64(),operative::field(q,"artifact")?,&mut b)?)?,
+        "receipt"=>journal.receipt(operative::field(q,"task")?,q["stage"].as_u64(),q["artifact"].as_str(),&mut b)?,
+        "events"=>journal.events(operative::field(q,"task")?,q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,&mut b)?,
+        "readArtifact"=>{let bytes=journal.read_artifact_at(operative::field(q,"task")?,q["stage"].as_u64(),operative::field(q,"artifact")?,q["start"].as_u64().ok_or("E_TYPE: artifact start")?,q["end"].as_u64().ok_or("E_TYPE: artifact end")?,&mut b)?;
+            if (bytes.len()as u64).checked_mul(64).is_none_or(|n|n>b.limits.memory_bytes/2){return Err("E_RESOURCE_EXHAUSTED: artifact JSON projection".into());}json!({"bytes":bytes,"actual":true})},
+        "submit"=>{let a=NativeAdmission::new(q)?;let spec:TaskSpec=serde_json::from_value(q["spec"].clone())?;json!({"task":journal.submit(spec,&a,&mut b)?})},
+        "pause"|"cancel"|"invalidate"=>journal.interrupt(operative::field(q,"task")?,operation,&q["reason"],operation!="pause",&mut b)?,
+        "invalidateSource"=>journal.invalidate_source(operative::field(q,"namespace")?,operative::field(q,"revision")?,&q["reason"],&mut b)?,
+        "resume"=>{let a=NativeAdmission::new(q)?;json!({"task":journal.resume(operative::field(q,"task")?,&a,&mut b)?})},
+        "recover"=>{let a=NativeAdmission::new(q)?;journal.recover(q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,&a,&mut b)?},
+        "run"=>return Err("E_CAPABILITY: a live native execution callback is required for task run".into()),
+        _=>return Err("E_UNSUPPORTED: durable task operation".into()),
+    };b.output(&result)?;Ok(result)
+}
+
+/// Execute one already queued stage through the real native host. The callback
+/// cannot authorize publication; all outputs first enter immutable task state.
+/// A stopped or interrupted stage retains only its last durable checkpoint.
+pub fn run_next(q:&Value,outer:Arc<AtomicBool>,execute:&mut dyn FnMut(&StageCall,Arc<AtomicBool>)->Result<StageOutcome>)->Result<Value>{
+    mutation(q)?;if q["executionAuthorized"]!=true{return Err("E_PERMISSION: separately authorized execution phase required".into());}
+    let mut b=Budget::new(limits(q)?,&outer);let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,true,&mut b)?;
+    let a=NativeAdmission::new(q)?;let after=q.get("after").filter(|v|!v.is_null()).map(|v|serde_json::from_value::<QueueCursor>(v.clone())).transpose()?;
+    let attempt=journal.claim(operative::field(q,"worker")?,after,&a,&mut b)?;
+    let Some(lease)=attempt.lease else{return Ok(json!({"status":"pending","after":attempt.after,"reasons":attempt.pending,"executed":false}))};
+    let stage_cancel=Arc::new(AtomicBool::new(outer.load(Ordering::Acquire)));
+    let execution=(||->Result<tasks::TaskState>{
+        let clock=tasks::StageClock::start()?;
+        let mut watchdog=tasks::Watchdog::start(PathBuf::from(operative::field(q,"journal")?),&lease.call,outer.clone(),stage_cancel.clone())?;
+        let returned=execute(&lease.call,stage_cancel.clone());
+        let timing=clock.elapsed();
+        let response=match returned{
+            Ok(outcome)=>{
+                if stage_cancel.load(Ordering::Acquire){Err(watchdog.reason().unwrap_or_else(||"E_CANCELLED: task stage".into()).into())}
+                else{let mut persistence=Budget::new(limits(q)?,&stage_cancel);journal.complete(&lease,outcome,timing?,&a,&mut persistence)}
+            }
+            Err(error)=>Err(error),
+        };
+        watchdog.stop();response
+    })();
+    match execution{
+        Ok(state)=>Ok(json!({"status":state.status,"task":state,"stageExecuted":true,"canonicalPublication":false})),
+        Err(error)=>{
+            // Cleanup is separately bounded and cannot promote any output. A
+            // cancelled invocation must still release its durable reservation.
+            let cleanup_cancel=AtomicBool::new(false);let mut cleanup=Budget::new(limits(q)?,&cleanup_cancel);
+            let reason=json!({"error":error.to_string(),"uncheckpointedWork":"discarded","retry":"explicit resume or rebase"});
+            match journal.abandon(&lease,&reason,&mut cleanup){Ok(state)=>Ok(json!({"status":state.status,"task":state,"incomplete":true,"reason":reason,"canonicalPublication":false})),
+                Err(cleanup_error)=>Err(format!("E_PENDING: stage stopped ({error}); durable cleanup requires recovery ({cleanup_error})").into())}
+        }
+    }
+}

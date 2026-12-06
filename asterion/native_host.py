@@ -48,6 +48,7 @@ class NativeLibrary:
             "ast_publish_candidate": [ctypes.c_char_p, ctypes.c_size_t],
             "ast_transaction": [ctypes.c_char_p, ctypes.c_size_t],
             "ast_evolution": [ctypes.c_char_p, ctypes.c_size_t],
+            "ast_task": [ctypes.c_char_p, ctypes.c_size_t],
             "ast_frame": [ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32],
             "ast_object_frame": [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32],
             "ast_range": [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_uint64],
@@ -94,7 +95,7 @@ class NativeLibrary:
         return self._json("ast_publish_candidate", request)
 
     def transaction(self, request):
-        require(request.get("operation") in ("state", "inspect", "proposalDigest", "prepared", "coordinatorDecision") or request.get("transactionGrant") is True,
+        require(request.get("operation") in ("state", "inspect", "proposalDigest", "prepared", "coordinatorDecision", "coherentState") or request.get("transactionGrant") is True,
                 "E_PERMISSION", "Publication changes require the host transaction capability")
         return self._json("ast_transaction", request)
 
@@ -103,6 +104,13 @@ class NativeLibrary:
                 (request.get("evaluationGrant") is True and request.get("executionAuthorized") is True),
                 "E_PERMISSION", "Independent evaluation needs its separately authorized execution phase")
         return self._json("ast_evolution", request)
+
+    def task(self, request):
+        require(request.get("operation") in ("describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events")
+                or request.get("taskGrant") is True,
+                "E_PERMISSION", "Durable task changes require the host task capability")
+        require(request.get("operation") != "run", "E_SCOPE", "Task stages require a granted live native session")
+        return self._json("ast_task", request)
 
     def open(self, path, **options):
         return NativeSession(self, path, options)

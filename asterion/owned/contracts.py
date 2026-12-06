@@ -145,15 +145,19 @@ class NativeBackend(Protocol):
 @dataclass
 class NativeContext:
     backend: NativeBackend
-    pins: Mapping[str, str]
+    pins: Mapping[str, str | Sequence[str]]
     handles: tuple[NativeHandle, ...]
     offers: tuple[Offer, ...]
     grants: frozenset[str]
     budget: Budget
     receipts: list[Mapping[str, Any]] = field(default_factory=list)
 
+    def is_pinned(self, namespace, revision):
+        value = self.pins.get(namespace)
+        return value == revision if isinstance(value, str) else isinstance(value, (tuple, list, frozenset, set)) and revision in value
+
     def query(self, handle, selector):
-        if handle not in self.handles or self.pins.get(handle.namespace) != handle.revision:
+        if handle not in self.handles or not self.is_pinned(handle.namespace, handle.revision):
             raise OwnedFault("stale_receipt", "Native handle is outside the pinned context")
         result = self.backend.query(handle, selector, self.budget)
         if result.get("revision") != handle.revision:
@@ -168,8 +172,11 @@ class NativeContext:
             raise OwnedFault("unavailable_dependency", "Required native operation is unavailable", contract=contract)
         if len(candidates) != 1:
             raise OwnedFault("ambiguous", "Native operation requires an explicit bound offer", contract=contract)
-        offer = candidates[0]
-        if self.pins.get(offer.owner) != offer.revision or not offer.effects <= self.grants:
+        return self.invoke_offer(candidates[0], inputs)
+
+    def invoke_offer(self, offer, inputs):
+        """Use one actual admitted offer, including its independent revision."""
+        if offer not in self.offers or not self.is_pinned(offer.owner, offer.revision) or not offer.effects <= self.grants:
             raise OwnedFault("permission_denied", "Operation exceeds pinned capability scope")
         if set(inputs) != set(offer.input_roles):
             raise OwnedFault("semantic_incompatibility", "Native operation role mismatch")

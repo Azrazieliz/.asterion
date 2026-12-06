@@ -1,0 +1,192 @@
+//! Private, byte-backed reconciliation of an owner-authorized canonical edit.
+//! The candidate's own new program is exercised before its revision is made
+//! current. These local coherence observations never certify learned quality.
+use super::*;
+use std::cell::RefCell;
+
+struct MeteredWriter<'a,'b,'c>{writer:&'a mut Writer,budget:RefCell<&'b mut Budget<'c>>,memory:u64}
+impl ChunkRead for MeteredWriter<'_,'_,'_>{
+    fn get(&self,hash:Digest)->Result<neutral::Chunk>{
+        let reference=self.writer.reference(hash)?;let mut budget=self.budget.borrow_mut();
+        budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
+        self.writer.get_bounded(hash,self.memory,budget.cancellation())
+    }
+    fn get_bounded(&self,hash:Digest,memory:u64,cancel:&AtomicBool)->Result<neutral::Chunk>{
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: staged content read".into());}
+        let reference=self.writer.reference(hash)?;let mut budget=self.budget.borrow_mut();
+        budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
+        self.writer.get_bounded(hash,self.memory.min(memory),budget.cancellation())
+    }
+}
+impl ChunkWrite for MeteredWriter<'_,'_,'_>{
+    fn put(&mut self,kind:ChunkKind,bytes:&[u8])->Result<Digest>{
+        if bytes.len()as u64>self.memory/2{return Err("E_RESOURCE_EXHAUSTED: staged native chunk encoding".into());}
+        self.budget.borrow_mut().charge((bytes.len()as u64).div_ceil(64)+1,0)?;self.writer.put(kind,bytes)
+    }
+}
+
+fn read_limits(memory:u64)->Result<ReadLimits>{
+    if memory<1<<20{return Err("E_RESOURCE_EXHAUSTED: private native staging memory".into());}
+    let mut limits=ReadLimits::default();
+    limits.live_decode_bytes=limits.live_decode_bytes.min(memory/2);
+    limits.raw_record_bytes=limits.raw_record_bytes.min(memory/8);
+    limits.stored_record_bytes=limits.stored_record_bytes.min(memory/8);
+    limits.directory_bytes=limits.directory_bytes.min(memory/8);
+    limits.directory_entries=limits.directory_entries.min(usize::try_from(memory/1024)?);
+    Ok(limits)
+}
+
+/// A normalization for comparing actual native records, independent of the
+/// viewer's map/array presentation. No runtime view or cached output is an
+/// authoritative record merely because it was visible in the edit context.
+fn records_digest(snapshot:&Value,transients:&BTreeMap<String,Value>,budget:&mut Budget<'_>)->Result<String>{
+    use sha2::Digest as _;let mut digest=sha2::Sha256::new();digest.update(b"ASTERION/staged-semantic-records/1\0");
+    for table in ["objects","assertions","relations","mechanisms"]{
+        let rows:Box<dyn Iterator<Item=&Value>+'_>=match &snapshot[table]{Value::Object(rows)=>Box::new(rows.values()),Value::Array(rows)=>Box::new(rows.iter()),_=>return Err("E_TYPE: actual staged semantic tables".into())};
+        let mut records=BTreeMap::new();
+        for record in rows{
+            budget.charge(1,0)?;
+            let id=operative::field(record,"id")?;
+            if transients.contains_key(id){continue;}
+            if (records.len()as u64+1).checked_mul(512).is_none_or(|bytes|bytes>budget.limits.memory_bytes/8){return Err("E_RESOURCE_EXHAUSTED: staged semantic comparison index".into());}
+            if records.insert(id,record).is_some(){return Err("E_IDENTITY: duplicate staged semantic record".into());}
+        }
+        digest.update((table.len()as u64).to_le_bytes());digest.update(table.as_bytes());digest.update((records.len()as u64).to_le_bytes());
+        for(id,record)in records{
+            let extent=crate::native_program::value_bytes(record,budget.limits.memory_bytes,0)?;budget.charge(extent.div_ceil(32)+1,0)?;
+            digest.update((id.len()as u64).to_le_bytes());digest.update(id.as_bytes());digest.update(operative::digest("staged-semantic-record",record)?.as_bytes());
+        }
+    }
+    Ok(format!("{:x}",digest.finalize()))
+}
+
+impl NativeSession{
+    /// Common deterministic writer for private validation and authoritative
+    /// publication. Both paths must produce the identical signed revision.
+    pub(super) fn write_snapshot(&self,writer:&mut Writer,snapshot:&Value,expected:&str,budget:&mut Budget<'_>)->Result<(SignedManifest,BTreeSet<String>)>{
+        use sha2::Digest as _;
+        if expected!=self.source.revision()||snapshot["namespace"]!=self.source.namespace(){return Err("E_STALE: snapshot publication parent or owner".into());}
+        let key=self.signing.as_ref().ok_or("E_AUTHORITY: host signing capability unavailable")?;
+        let retained=crate::native_program::value_bytes(snapshot,budget.limits.memory_bytes,0)?;
+        let memory=budget.limits.memory_bytes.checked_sub(retained).filter(|bytes|*bytes>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: staged snapshot and writer memory")?;
+        let cancel=budget.cancellation();
+        let mut store=MeteredWriter{writer,budget:RefCell::new(budget),memory:memory/2};
+        if let Some(chunks)=snapshot.get("chunks"){
+            let mut seen=BTreeSet::new();
+            for descriptor in chunks.as_array().ok_or("E_TYPE: reconciled actual chunks")?{
+                store.budget.borrow().check()?;
+                if descriptor["kind"].as_u64()!=Some(u64::from(ChunkKind::NATIVE.0)){return Err("E_PERMISSION: reconciliation may materialize native bytes only".into());}
+                let values=descriptor["bytes"].get("nativeBytes").unwrap_or(&descriptor["bytes"]).as_array().ok_or("E_TYPE: actual reconciled byte payload")?;
+                let extent=values.len()as u64;
+                if extent.checked_mul(3).is_none_or(|bytes|bytes>memory/2){return Err("E_RESOURCE_EXHAUSTED: reconciliation bytes and encoding scratch".into());}
+                store.budget.borrow_mut().charge(extent.div_ceil(16)+1,0)?;
+                let mut bytes=Vec::new();bytes.try_reserve_exact(values.len())?;
+                for block in values.chunks(65536){store.budget.borrow().check()?;for value in block{bytes.push(u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?);}}
+                let raw=format!("{:x}",sha2::Sha256::digest(&bytes));let hash=Digest::from_str(operative::field(descriptor,"chunk")?)?;
+                if descriptor["sha256"]!=raw||Digest::chunk(ChunkKind::NATIVE,&bytes)!=hash||descriptor.get("size").is_some_and(|size|size.as_u64()!=Some(extent)){
+                    return Err("E_INTEGRITY: reconciled byte identity or extent".into());
+                }
+                if seen.insert(hash)&&store.put(ChunkKind::NATIVE,&bytes)?!=hash{return Err("E_INTEGRITY: staged native content digest".into());}
+            }
+        }
+        let mut manifest=self.source.reader.manifest().manifest.clone();manifest.parents=vec![Digest::from_str(expected)?];
+        // Historical receipts stay in the immutable parent. A changed head
+        // cannot inherit an old current-validity claim without impact checks.
+        manifest.validation_receipts.clear();
+        let mut writes=BTreeSet::new();
+        for table in ["objects","assertions","relations","mechanisms"]{
+            let mut map=MerkleMap{root:manifest.semantic_roots.get(table).copied()};
+            let values:Vec<_>=match &snapshot[table]{Value::Object(rows)=>rows.values().collect(),Value::Array(rows)=>rows.iter().collect(),_=>return Err("E_TYPE: complete staged semantic table views".into())};
+            for record in values{
+                store.budget.borrow_mut().charge(1,0)?;
+                let id=SemanticId::from_str(operative::field(record,"id")?)?;
+                if id.namespace!=manifest.namespace{return Err("E_PERMISSION: foreign canonical record".into());}
+                if self.generated.contains_key(&id.to_string()){continue;}
+                if record["kind"]!=match table{"objects"=>"Object","assertions"=>"Assertion","relations"=>"Relation",_=>"Mechanism"}||
+                    record["authority"]!=self.source.namespace()||record["type"].as_str().is_none_or(str::is_empty)||record.get("payload").is_none(){
+                    return Err("E_AUTHORITY: staged native foundation kind, owner, type or payload".into());
+                }
+                for(other,root)in &manifest.semantic_roots{
+                    if other!=table&&(MerkleMap{root:Some(*root)}).get(&store,&id.key())?.is_some(){return Err("E_IDENTITY: a canonical ID cannot change foundation kind".into());}
+                }
+                let old=map.get(&store,&id.key())?;
+                let native=match old{Some(hash)=>{let chunk=store.get(hash)?;
+                    let decoded=cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/4)?)?;merge_native(&decoded,record)?},None=>native_value(record)?};
+                if cbor::value_bytes(&native,memory/4)?>memory/4{return Err("E_RESOURCE_EXHAUSTED: staged native record tree".into());}
+                let codec=cbor::Limits{bytes:usize::try_from(memory/8)?.min(64<<20),items:usize::try_from(memory/256)?.min(1_000_000),depth:128};
+                let bytes=cbor::encode(&native,codec)?;let hash=store.put(kind(table)?,&bytes)?;
+                if old!=Some(hash){writes.insert(id.to_string());}
+                map=map.insert(&mut store,&id.key(),hash)?;
+            }
+            if let Some(root)=map.root{manifest.semantic_roots.insert(table.into(),root);}
+        }
+        if writes.is_empty(){return Err("E_TYPE: canonical patch has no changed semantic records".into());}
+        crate::native_construct::refresh_closures(&mut store,&mut manifest,cancel)?;
+        let epoch=self.source.reader.manifest().signatures.iter().map(|proof|proof.scope.epoch).max().unwrap_or(0);
+        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(self.source.reader.manifest().manifest.namespace,epoch),key)?;
+        self.trust.authorize(&signed)?;Ok((signed,writes))
+    }
+
+    pub(super) fn validate_staged_behavior(&self,before:&Value,candidate:&Value,affected:&BTreeSet<String>,required:&BTreeSet<String>,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if !self.edit||self.signing.is_none(){return Err("E_PERMISSION: private canonical candidate capability".into());}
+        if !required.is_empty()&&!self.compute{return Err("E_PERMISSION: actual staged program validation requires the host's execution grant".into());}
+        let extent=crate::native_program::value_bytes(candidate,budget.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(before,budget.limits.memory_bytes,0)?)
+            .filter(|bytes|*bytes<=budget.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: retained before/candidate staging context")?;
+        let memory=budget.limits.memory_bytes.checked_sub(extent).filter(|bytes|*bytes>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: actual candidate staging reservation")?;
+        let limits=read_limits(memory)?;let parent=self.path.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let temporary=tempfile::Builder::new().prefix(".asterion-reconcile-").tempdir_in(parent)?;let path=temporary.path().join("candidate.asterion");
+        let policy=neutral::closure::Limits{chunks:limits.directory_entries,bytes:budget.limits.read_bytes.saturating_sub(budget.read_bytes),memory_bytes:memory/2,
+            include_replay:true,include_optional:false,depth:budget.limits.depth as usize};
+        {
+            let source=self.source.reader.checked(|reference|{budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;Ok(memory/2)},&cancel);
+            Writer::materialize_checked(&self.source.reader,&source,&path,limits,policy,|manifest|self.trust.authorize(manifest),&cancel)?;
+        }
+        let mut writer=Writer::append(&path,limits,Digest::from_str(self.source.revision())?,|manifest|self.trust.authorize(manifest))?;
+        let(signed,writes)=self.write_snapshot(&mut writer,candidate,self.source.revision(),budget)?;
+        let revision=signed.manifest.digest()?;writer.commit(signed,|manifest|self.trust.authorize(manifest),&cancel)?;drop(writer);
+        let reader=Reader::open_bounded(&path,limits,|manifest|self.trust.authorize(manifest),budget.limits.read_bytes.saturating_sub(budget.read_bytes),&cancel)?;
+        budget.charge(reader.recovery().metadata_read_bytes.div_ceil(64)+1,reader.recovery().metadata_read_bytes)?;
+        let resident=reader.resident_bytes()?;
+        let actual=Arc::new(reader);let pinned=PackageSnapshot::new(actual.clone());
+        let mut router=self.router(cancel.clone());router.root=self.source.namespace().into();router.root_revision=revision.to_string();
+        router.sources.insert((router.root.clone(),router.root_revision.clone()),actual);
+        // Candidate checks cannot consume transient producer outputs or stale
+        // session frontiers as if they were part of the candidate's closure.
+        router.transients.clear();router.continuations=Arc::new(Mutex::new(BTreeMap::new()));
+        let execution_memory=memory.checked_sub(resident).filter(|bytes|*bytes>1<<20).ok_or("E_RESOURCE_EXHAUSTED: staged reader and execution memory")?;
+        let prior_memory=budget.limits.memory_bytes;budget.limits.memory_bytes=execution_memory;
+        let read=self.snapshot_source_bounded(&pinned,None,budget);budget.limits.memory_bytes=prior_memory;let snapshot=read?;
+        let admission=crate::derivatives::validate(&snapshot,&json!({"method":"derivativeValidate"}))?;
+        if admission["state"]!="structurally-admissible"{return Err(format!("E_PENDING: actual staged derivative profile is incomplete: {admission}").into());}
+        drop(snapshot);
+        let mut invocation_limits=budget.limits.clone();invocation_limits.work=invocation_limits.work.saturating_sub(budget.work);
+        invocation_limits.read_bytes=invocation_limits.read_bytes.saturating_sub(budget.read_bytes);invocation_limits.memory_bytes=execution_memory;
+        router.restrict(invocation_limits);
+        let expected_records=records_digest(candidate,&self.generated,budget)?;let mut observations=Vec::new();
+        for operation in required{
+            budget.check()?;
+            let mut inputs=json!({"before":before,"candidate":candidate,"affected":affected});
+            inputs["candidate"]["revision"]=json!(revision.to_string());
+            let remaining=budget.limits.work.saturating_sub(budget.work);
+            let invocation=router.invoke(pinned.namespace(),pinned.revision(),operation,&inputs,None,cancel.clone(),remaining,execution_memory)?;
+            let receipt=&invocation["receipt"];
+            let work=receipt["fuel"].as_u64().ok_or("E_INTEGRITY: actual staged invocation fuel")?.checked_add(receipt["hostWork"].as_u64().ok_or("E_INTEGRITY: staged host work")?).ok_or("E_LIMIT: staged invocation work")?;
+            budget.charge(work,receipt["readBytes"].as_u64().ok_or("E_INTEGRITY: actual staged reads")?)?;
+            let result=&invocation["result"];
+            if result["complete"]!=true||result["valid"]!=true{return Err(format!("E_PENDING: changed native program failed its staged coherence operation {operation}").into());}
+            if let Some(reconciled)=result.get("candidate"){
+                if records_digest(reconciled,&self.generated,budget)?!=expected_records{return Err("E_PENDING: staged program proposed another canonical change; reconcile and validate that actual candidate before activation".into());}
+            }
+            self.check_output_retention(&invocation["dependencies"],"local",&cancel)?;
+            observations.push(json!({"operation":operation,"mechanism":invocation["mechanism"],"receipt":receipt,
+                "resultDigest":operative::digest("staged-coherence-result",result)?,"complete":true,"valid":true}));
+        }
+        // Temporary files disappear only after every borrowed Reader has been
+        // released. The final publication independently reconstructs and checks
+        // this exact revision, so a staging file path never grants authority.
+        let result=json!({"protocol":"asterion.staged-coherence/1","namespace":pinned.namespace(),"baseline":self.source.revision(),"candidate":revision.to_string(),
+            "recordsDigest":expected_records,"writes":writes,"observations":observations,"profileAdmission":admission,
+            "localCoherence":true,"empiricalReleaseVerified":false,"independentEvolutionRequiredForChangedCompetence":true});
+        drop(router);drop(pinned);drop(temporary);budget.output(&result)?;Ok(result)
+    }
+}

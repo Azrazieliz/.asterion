@@ -273,6 +273,35 @@ class MediaFlow(nn.Module):
         return self.output(x)
 
 
+class RealisticModel(MediaFlow):
+    """Independent image fields and calibrated physical scene inference."""
+    def __init__(self, spec):
+        super().__init__(spec)
+        self.radiance_scene = NativeSequence(spec)
+        self.radiance_source_context = nn.Linear(spec.latent_channels, spec.context_width)
+
+    def physical_context(self, image, native, native_mask=None):
+        latent = self.codec.encode(image)
+        fields = self.radiance_source_context(latent.flatten(2).transpose(1, 2))
+        if native_mask is None:
+            native_mask = torch.ones((native.shape[0],1,1,native.shape[1]),device=native.device,dtype=torch.bool)
+        mask = torch.ones((native.shape[0],1,1,fields.shape[1]),device=native.device,dtype=torch.bool)
+        return torch.cat((native, fields),1), torch.cat((native_mask,mask),-1)
+
+
+class AnimationModel(MediaFlow):
+    """Independent temporal fields and native articulated/mechanical planning.
+
+    Direct two-dimensional artwork keeps its own temporal codec and flow.
+    Spatial planning predicts typed goals, material controls and force fields
+    over the actual independent scene, before analytical constraint solving.
+    """
+    def __init__(self, spec):
+        super().__init__(spec)
+        self.spatial_plan = NativeSequence(spec)
+        self.spatial_scene = NativeSequence(spec)
+
+
 class SoundModel(nn.Module):
     def __init__(self, spec):
         super().__init__()
@@ -295,6 +324,7 @@ class VoiceModel(nn.Module):
         self.frontend = NativeSequence(spec)
         self.voice_score = NativeSequence(spec)
         self.singing_alignment = NativeSequence(spec)
+        self.transcription = NativeSequence(spec)
         self.identity_structure = NativeSequence(spec)
         self.linguistic = NativeSequence(spec)
         align = []
@@ -304,6 +334,7 @@ class VoiceModel(nn.Module):
             incoming = width
         self.alignment_features = nn.Sequential(*align)
         self.alignment_logits = nn.Linear(incoming, spec.vocabulary)
+        self.transcription_context = nn.Linear(incoming, spec.context_width)
         self.duration = nn.Linear(spec.width, 1)
         self.pitch = nn.Linear(spec.width, 2)
         self.note_pitch_delta = nn.Linear(spec.width, 1)
@@ -318,6 +349,17 @@ class VoiceModel(nn.Module):
 
     def alignment(self, waveform):
         return self.alignment_logits(self.alignment_features(waveform).transpose(1, 2))
+
+    def speech_context(self, waveform, sample_lengths=None):
+        """Owned acoustic features, with padding excluded from cross attention."""
+        features = self.alignment_features(waveform).transpose(1, 2)
+        context = self.transcription_context(features)
+        if sample_lengths is None:
+            sample_lengths = torch.full((waveform.shape[0],), waveform.shape[-1], device=waveform.device, dtype=torch.long)
+        factor = 4 ** len(self.spec.codec_widths)
+        lengths = torch.div(sample_lengths.long() + factor - 1, factor, rounding_mode="floor")
+        positions = torch.arange(features.shape[1], device=features.device)[None]
+        return context, (positions < lengths[:, None])[:, None, None, :]
 
     def performance(self, phones, native, *, note_hz=None, note_frames=None, native_mask=None):
         hidden = self.linguistic.hidden(phones, native, causal=False, native_mask=native_mask)
@@ -477,13 +519,17 @@ class CreatorModel(nn.Module):
 
 
 def create_model(spec: Architecture):
-    if spec.profile in ("E01", "E02", "E04"):
+    if spec.profile == "E04":
+        model = AnimationModel(spec)
+    elif spec.profile == "E02":
+        model = RealisticModel(spec)
+    elif spec.profile == "E01":
         model = MediaFlow(spec)
     else:
         classes = {"E03": GeometryModel, "E05": SoundModel, "E06": VoiceModel,
                    "E07": WritingModel, "E08": PerceptionModel, "E09": CreatorModel}
         model = classes[spec.profile](spec)
     model.intent = IntentEncoder(spec)
-    if spec.profile in ("E01", "E02", "E03", "E04"):
+    if spec.profile in ("E01", "E02", "E03", "E04", "E05"):
         model.construction = NativeConstructionEncoder(spec)
     return model

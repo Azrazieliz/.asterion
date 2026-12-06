@@ -61,9 +61,22 @@ class NativeIndependentVerifier:
                 budget.charge(work=1)
                 work=min(task["maximumWork"],budget.max_work-budget.work)
                 memory=min(task["memoryBytes"],budget.max_bytes-budget.reservations)
+                depth=task["maximumDepth"]
+                branches=min(task["maximumBranches"],work)
+                if type(depth) is not int or type(branches) is not int or min(depth,branches)<=0:
+                    raise OwnedFault("invalid_verifier", "Frozen verifier tasks require explicit positive native depth and branch bounds")
+                host_limits=self.options.get("budget")
+                if host_limits is not None:
+                    depth=min(depth,host_limits["depth"])
+                    branches=min(branches,host_limits["branches"])
+                    work=min(work,host_limits["work"])
+                    memory=min(memory,host_limits["memory_bytes"])
+                output=min(budget.max_outputs-budget.output_bytes,host_limits["output_bytes"]) if host_limits else budget.max_outputs-budget.output_bytes
+                read=min(memory,host_limits["read_bytes"]) if host_limits else memory
                 request={"method":"nativeInvoke","namespace":identity[0],"revision":identity[1],"expected":identity[1],"hostView":False,
                     "operation":task["operation"],"inputs":{**task["inputs"],"revision":identity[1]},"seed":task["seed"],
-                    "maximumWork":work,"budget":{"work":work,"memory_bytes":memory,"read_bytes":memory,"output_bytes":budget.max_outputs-budget.output_bytes}}
+                    "maximumWork":work,"budget":{"work":work,"memory_bytes":memory,"read_bytes":read,"output_bytes":output,
+                        "depth":depth,"branches":branches}}
                 try:
                     result=session.request(request)
                     receipt=result.get("receipt",{})
@@ -171,7 +184,7 @@ class FileCreatorRuntime:
 
     def maintain_collection(self, journal, taxonomy, *, query_page, make_item, now, associate, cancelled, parallelism, lease_seconds):
         """Ordinary unattended scale path; no special corpus is selected here."""
-        if taxonomy["revision"]!=self.context.pins.get(taxonomy["namespace"]):
+        if not self.context.is_pinned(taxonomy["namespace"],taxonomy["revision"]):
             raise OwnedFault("stale_receipt", "Collection maintenance requires the actual pinned taxonomy")
         jobs=CollectionJobs(journal)
         jobs.enumerate(taxonomy["namespace"],taxonomy["revision"],query_page,make_item)

@@ -124,6 +124,10 @@ def comparison_functions(plan):
         observed=record(nodes=get(var("subject"),"/nodes"),relations=get(var("subject"),"/relations")),
         unmatchedCost=const(policy["unmatched_cost"]),unmatchedRelationCost=const(policy["relation_missing_cost"]),
         relationMismatchCost=const(policy["relation_conflict_cost"]),maximumSearchWork=var("work"))
+    owned_inputs=record(observed=record(nodes=get(var("subject"),"/nodes"),relations=get(var("subject"),"/relations")),
+        unmatchedCost=const(policy["unmatched_cost"]),unmatchedRelationCost=const(policy["relation_missing_cost"]),
+        relationMismatchCost=const(policy["relation_conflict_cost"]),maximumSearchWork=var("work"),
+        maximumFrontierStates=const(plan["graph_frontier_states"]))
     count=length(get(var("match"),"/assignments"))
     matched=length(filter_(get(var("match"),"/assignments"),"pair",compare("eq",get(var("pair"),"/state"),const("assigned"))))
     logit=arithmetic("add",const(coefficients[0]),arithmetic("mul",const(coefficients[1]),arithmetic("div",get(var("match"),"/bestCost"),arithmetic("max",const(1),count))),
@@ -138,7 +142,12 @@ def comparison_functions(plan):
             compare("eq",get(var("handle"),"/object"),get(var("link"),"/object"))]}))),
     ],branch(compare("eq",length(var("handles")),const(1)),bind([
         ("character",at(var("handles"),const(0))),
-        ("match",{"op":"native.query","request":graph_request}),
+        ("queried",{"op":"native.query","request":scoped_request(handle,operation=const("get"),kind=const("objects"),id=get(handle,"/object"),pointer=const(""))}),
+        ("profile",get(require({"op":"and","items":[get(var("queried"),"/complete"),compare("eq",length(get(var("queried"),"/records")),const(1))]},
+            at(get(var("queried"),"/records"),const(0)),"actual-pinned-Character-profile"),"/payload")),
+        ("owned_operation",get(var("profile"),"/operations/character.graph-match",None)),
+        ("match",branch(compare("eq",var("owned_operation"),const(None)),{"op":"native.query","request":graph_request},
+            get({"op":"native.invoke","request":scoped_request(handle,operation=var("owned_operation"),inputs=owned_inputs)},"/result"))),
     ],merge(var("candidate"),record(graph=var("match"),probability=branch(get(var("match"),"/globalOptimumWithinTolerance",False),probability,const(None)),
         status=branch(get(var("match"),"/globalOptimumWithinTolerance",False),const("compared-inferred"),const("partial-graph-comparison"))))),
         merge(var("candidate"),record(graph=const(None),probability=const(None),status=const("comparison-knowledge-unavailable"))))))

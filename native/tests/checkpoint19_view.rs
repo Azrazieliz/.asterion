@@ -1,7 +1,7 @@
 //! Future native viewer contract tests. Intentionally unexecuted in the
 //! implementation-only phase; these are geometry/media assertions, not a
 //! substitute for the full qualitative derivative/UX acceptance programme.
-use asterion_store::{scene_asset::{NativeAsset,NativeMode,NativeView,RenderBudget},scene::{gesture,Hit},Result};
+use asterion_store::{scene_asset::{rasterize_native_scene,NativeAsset,NativeMode,NativeView,RenderBudget},scene::{gesture,Hit},Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
@@ -10,6 +10,34 @@ fn square()->Value{json!({"vertices":[[-1.0,-1.0,0.0],[1.0,-1.0,0.0],[1.0,1.0,0.
     "uvs":[[0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0]],"material":{"baseColor":[0.8,0.2,0.1,1.0],"unlit":true},
     "semanticBindings":[{"node":0,"primitive":0,"target":"feature:surface","label":"Authored surface"}]})}
 fn camera()->NativeView{let mut view=NativeView::default();view.yaw=0.;view.pitch=0.;view}
+
+fn production_view()->Value{json!({"camera":{"projection":"perspective","position":[0,0,2],"target":[0,0,0],"up":[0,1,0],"near":0.1,"far":20,"verticalFovDegrees":60},
+    "lighting":{"ambient":[0,0,0],"directional":[{"direction":[0,0,1],"radiance":[2,0,0]}],"exposure":1,"toneMap":"aces"},"background":[0,0,0,0],"loopAnimation":false})}
+#[test]
+fn independent_scene_projection_uses_explicit_camera_lights_depth_and_source_face_ids()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut mesh=square();mesh["material"]["unlit"]=json!(false);let original=mesh.clone();let settings=production_view();
+    let resolve=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("unexpected texture dependency".into())};
+    let frame=rasterize_native_scene(&mesh,&settings,64,64,&budget,&resolve,&c)?;let center=32*64+32;
+    assert!((frame.depth[center]-2.).abs()<1e-5);assert_ne!(frame.face_ids[center],u32::MAX);assert!(frame.rgba[center*4]>frame.rgba[center*4+2]);
+    assert_eq!(frame.rgba[3],0);assert_eq!(frame.depth[0],f32::INFINITY);assert_eq!(frame.face_ids[0],u32::MAX);assert_eq!(mesh,original);
+    let mut blue=settings.clone();blue["lighting"]["directional"][0]["radiance"]=json!([0,0,2]);
+    let changed=rasterize_native_scene(&mesh,&blue,64,64,&budget,&resolve,&c)?;assert!(changed.rgba[center*4+2]>changed.rgba[center*4]);
+    assert_eq!(changed.depth,frame.depth);assert_eq!(changed.face_ids,frame.face_ids);
+    let mut small=budget.clone();small.fragment_work=100;assert!(rasterize_native_scene(&mesh,&settings,64,64,&small,&resolve,&c).is_err());
+    let mut unsupported=settings.clone();unsupported["lighting"]["shadows"]=json!(true);assert!(rasterize_native_scene(&mesh,&unsupported,64,64,&budget,&resolve,&c).is_err());Ok(())
+}
+#[test]
+fn camera_near_clipping_retains_visible_native_triangle_and_orthographic_depth()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut mesh=square();mesh["vertices"][2]=json!([0,1,2.2]);mesh["material"]["doubleSided"]=json!(true);
+    let asset=NativeAsset::from_mesh(&mesh,json!({}),&budget,&c)?;let mut settings=production_view();settings["camera"]["near"]=json!(0.5);
+    let view=NativeView::from_value(&settings)?;let frame=asset.render(64,64,&view,&budget,&c)?;
+    assert!(frame.face_ids().iter().any(|id|*id!=u32::MAX));
+    assert!(frame.depth().iter().filter(|depth|depth.is_finite()).all(|depth|*depth>=0.5-1e-5));
+    if let Some(at)=frame.face_ids().iter().position(|id|*id!=u32::MAX){assert!(!asset.pick(&frame,at as u32%64,at as u32/64,&c)?["selection"].is_null());}
+    settings["camera"]["projection"]=json!("orthographic");settings["camera"]["height"]=json!(3);
+    let asset=NativeAsset::from_mesh(&square(),json!({}),&budget,&c)?;let frame=asset.render(64,64,&NativeView::from_value(&settings)?,&budget,&c)?;
+    assert!((frame.depth()[32*64+32]-2.).abs()<1e-5);assert!(asset.pick(&frame,32,32,&c)?["selection"]["point"][2].as_f64().ok_or("point")?.abs()<1e-5);Ok(())
+}
 
 #[test]
 fn explicit_native_surface_uv_and_picking_share_actual_topology()->Result<()>{

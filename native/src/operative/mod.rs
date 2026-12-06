@@ -8,13 +8,14 @@ pub mod transactions;
 pub mod durable;
 pub mod sandbox;
 pub mod evolution;
+pub mod tasks;
 
 use crate::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc,atomic::{AtomicBool,AtomicU64,Ordering}};
 use unicode_normalization::UnicodeNormalization;
 
 /// A deterministic JSON projection, used for request and receipt hashes only.
@@ -87,37 +88,63 @@ impl Default for Limits {
 pub struct Budget<'a> {
     pub limits: Limits, pub work: u64, pub read_bytes: u64,
     pub output_bytes: u64, pub branches: u64, cancel: &'a AtomicBool,
+    reads:Option<Arc<ReadMeter>>,
+}
+/// One verified-byte grant shared by every nested call of a task. Metadata,
+/// parameter chunks and native ranges charge it before their actual read.
+pub struct ReadMeter{maximum:u64,used:AtomicU64}
+impl ReadMeter{
+    pub fn new(maximum:u64)->Self{Self{maximum,used:AtomicU64::new(0)}}
+    pub fn used(&self)->u64{self.used.load(Ordering::Acquire)}
+    pub fn reserve(&self,bytes:u64)->Result<()>{
+        self.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|next|*next<=self.maximum))
+            .map_err(|_|"E_RESOURCE_EXHAUSTED: aggregate nested native read grant")?;Ok(())
+    }
 }
 impl<'a> Budget<'a> {
     pub fn cancellation(&self) -> &'a AtomicBool { self.cancel }
     pub fn new(limits: Limits, cancel: &'a AtomicBool) -> Self {
-        Self { limits, work: 0, read_bytes: 0, output_bytes: 0, branches: 0, cancel }
+        Self { limits, work: 0, read_bytes: 0, output_bytes: 0, branches: 0, cancel,reads:None }
+    }
+    pub fn with_reads(limits:Limits,cancel:&'a AtomicBool,reads:Arc<ReadMeter>)->Self{let mut budget=Self::new(limits,cancel);budget.reads=Some(reads);budget}
+    pub fn read_meter(&self)->Option<Arc<ReadMeter>>{self.reads.clone()}
+    /// Actual parameter loaders precharge the shared meter before I/O while
+    /// borrowing the numerical engine. This records their local receipt once.
+    pub fn observed_precharged_reads(&mut self,bytes:u64)->Result<()>{
+        self.check()?;self.read_bytes=self.read_bytes.checked_add(bytes).filter(|read|*read<=self.limits.read_bytes).ok_or("E_RESOURCE_EXHAUSTED: observed native read bytes")?;Ok(())
     }
     pub fn check(&self) -> Result<()> {
         if self.cancel.load(Ordering::Acquire) { Err("E_CANCELLED: output promotion revoked".into()) } else { Ok(()) }
     }
     pub fn charge(&mut self, work: u64, read: u64) -> Result<()> {
         self.check()?;
-        self.work = self.work.checked_add(work).ok_or("E_LIMIT: work overflow")?;
-        self.read_bytes = self.read_bytes.checked_add(read).ok_or("E_LIMIT: read overflow")?;
-        if self.work > self.limits.work || self.read_bytes > self.limits.read_bytes {
+        // A denied reservation has performed no corresponding work or read.
+        // Preflight every local counter before reserving the shared meter, so
+        // an optional bounded operation can decline without poisoning its
+        // caller's remaining grant. Shared reservation is itself atomic.
+        let next_work=self.work.checked_add(work).ok_or("E_LIMIT: work overflow")?;
+        let next_read=self.read_bytes.checked_add(read).ok_or("E_LIMIT: read overflow")?;
+        if next_work>self.limits.work||next_read>self.limits.read_bytes {
             return Err("E_RESOURCE_EXHAUSTED: native query budget".into());
         }
+        if let Some(reads)=&self.reads{reads.reserve(read)?;}
+        self.work=next_work;self.read_bytes=next_read;
         Ok(())
     }
     pub fn output(&mut self, value: &Value) -> Result<()> {
         self.check()?;
         let (_,extent)=crate::native_program::canonical_extent(value,self.limits.memory_bytes,0)?;
+        let next=self.output_bytes.checked_add(extent).ok_or("E_LIMIT: output overflow")?;
+        if next>self.limits.output_bytes{return Err("E_RESOURCE_EXHAUSTED: output bytes".into());}
         self.charge(extent.div_ceil(64),0)?;
-        self.output_bytes = self.output_bytes.checked_add(extent)
-            .ok_or("E_LIMIT: output overflow")?;
-        if self.output_bytes > self.limits.output_bytes { return Err("E_RESOURCE_EXHAUSTED: output bytes".into()); }
+        self.output_bytes=next;
         Ok(())
     }
     pub fn branch(&mut self) -> Result<()> {
+        let next=self.branches.checked_add(1).ok_or("E_LIMIT: branch overflow")?;
+        if next>self.limits.branches{return Err("E_RESOURCE_EXHAUSTED: branches".into());}
         self.charge(1, 0)?;
-        self.branches = self.branches.checked_add(1).ok_or("E_LIMIT: branch overflow")?;
-        if self.branches > self.limits.branches { return Err("E_RESOURCE_EXHAUSTED: branches".into()); }
+        self.branches=next;
         Ok(())
     }
     pub fn receipt(&self) -> Value {

@@ -232,7 +232,7 @@ fn card(snapshot: &Value, id: &str, role: &str, medium: &str) -> Result<Value> {
             "type":object["type"],"version":snapshot["selectedVersion"]},"native":value,"authority":object["authority"],
         "provenance":object.get("provenance").or_else(||value.get("provenance")),
         "relations":relationships(snapshot,id),"actions":native_actions(snapshot,object)?});
-    if let Some(grant)=snapshot["readLease"].as_object(){for key in ["lease","lease_epoch","generation","hostView"]{
+    if let Some(grant)=snapshot["readLease"].as_object(){for key in ["lease","lease_epoch","generation","hostView","outputView"]{
         if let Some(value)=grant.get(key){out["handle"][key]=value.clone();}
     }}
     for key in ["palette", "legend"] {
@@ -311,11 +311,14 @@ pub fn describe(snapshot: &Value, request: &Value) -> Result<Value> {
         "qualification":selected.get("qualification").cloned().unwrap_or(json!({"competence":"unverified"})),
         "conversation":{"questions":"conversationResolve","modifications":"conversationResolve",
             "context":{"revision":selected["revision"],"version":selected["selectedVersion"]}},
-        "clips":selected["clips"],"resolvedTheme":selected["resolvedTheme"]}))
+        "clips":selected["clips"],"contextualOffers":selected["contextualOffers"],"resolvedTheme":selected["resolvedTheme"]}))
 }
 
 pub fn select(snapshot: &Value, request: &Value) -> Result<Value> {
     guard(snapshot, request)?;
+    if request.get("nativePath").is_some_and(|v|!v.is_null())&&request.get("feature").is_some_and(|v|!v.is_null()){
+        return Err("E_AMBIGUOUS: choose an exact native path or a semantic feature, not both".into());
+    }
     let selected = selected_snapshot(snapshot, request)?;
     let id = text(request, "object")?;
     let object = objects(&selected)?.get(id).ok_or("E_UNAVAILABLE: selected object")?;
@@ -342,20 +345,44 @@ pub fn select(snapshot: &Value, request: &Value) -> Result<Value> {
     let related = related.into_iter().filter_map(|id| objects(&selected).ok()?.get(&id)
         .map(|o|json!({"id":id,"type":o["type"],"native":body(o),"authority":o["authority"]}))).collect::<Vec<_>>();
     let mut feature_record=Value::Null;let mut correspondence=Value::Null;
+    let mut feature_matches=Vec::new();
+    if let Some(path)=request["nativePath"].as_str(){
+        if !path.starts_with('/')||path.len()>4096{return Err("E_SCOPE: selected native path".into());}
+        let value=body(object).pointer(path).ok_or("E_REFERENT: selected native field")?;
+        feature_record=json!({"native":value,"object":id,"nativePath":path,"authority":object["authority"],"scope":"selected-native-object"});
+    }
     if let Some(feature)=request["feature"].as_str(){
         feature_record=objects(&selected)?.get(feature).map(|o|json!({"id":feature,"native":body(o),"type":o["type"],"authority":o["authority"]}))
             .or_else(||selected["data"]["character"]["features"].get(feature).cloned())
             .or_else(||selected["knowledge"]["character"]["features"].get(feature).cloned()).unwrap_or(Value::Null);
-        if profile_id(&selected)?=="K01"&&!feature_record.is_null(){
+        if feature_record.is_null(){
+            // These are actual scoped native role identities, not global
+            // semantic IDs invented from display text. A homonym stays
+            // ambiguous until its exact native path is selected.
+            for path in ["/entries","/leaves","/nodes","/rules","/controls","/form/states","/eras","/drivers","/features",
+                "/events","/score/events","/alignment/events","/alignment/words","/alignment/phones","/regions","/layers","/paths"]{
+                if let Some(values)=body(object).pointer(path){
+                    if let Some(value)=values.get(feature){feature_matches.push(json!({"native":value,"object":id,
+                        "nativePath":format!("{}/{}",path,feature.replace('~',"~0").replace('/',"~1")),"authority":object["authority"],"scope":"selected-native-object"}));}
+                    if let Some(values)=values.as_array(){for(index,value)in values.iter().enumerate(){if value["id"]==feature{
+                        feature_matches.push(json!({"native":value,"object":id,"nativePath":format!("{path}/{index}"),
+                            "authority":object["authority"],"scope":"selected-native-object"}));
+                    }}}
+                }
+            }
+            if feature_matches.len()==1{feature_record=feature_matches[0].clone();}
+        }
+        if profile_id(&selected)?=="K01"&&(selected["data"]["character"]["features"].get(feature).is_some()||selected["knowledge"]["character"]["features"].get(feature).is_some()){
             correspondence=crate::knowledge_native::character_correspondence(&selected,&json!({"feature":feature}))?;
         }
     }
     let feature_relations=request["feature"].as_str().map(|f|relationships(&selected,f)).unwrap_or_default();
     let mut selection=content["handle"].clone();
     if let Some(feature)=request.get("feature").filter(|value|!value.is_null()){selection["feature"]=feature.clone();}
+    if let Some(path)=request.get("nativePath"){selection["nativePath"]=path.clone();}
     Ok(json!({"selection":selection,"content":content,"related":related,"featureRecord":feature_record,
         "correspondence":correspondence,"featureRelations":feature_relations,
-        "feature":request["feature"],"version":selected["selectedVersion"],
+        "feature":request["feature"],"featureMatches":feature_matches,"version":selected["selectedVersion"],
         "context":{"native":body(object),"relations":relationships(&selected,id),
             "requirements":body(object)["requirements"],"dependencies":body(object)["dependencies"],
             "variation":body(object)["variation"],"interaction":body(object)["interaction"],

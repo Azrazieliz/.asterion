@@ -227,7 +227,7 @@ def selected_inputs(context, request):
         admitted = next((h for h in context.handles if h.namespace == handle.namespace and h.revision == handle.revision
                          and h.object_id == handle.object_id and h.lease == handle.lease and h.lease_epoch == handle.lease_epoch
                          and h.generation == handle.generation and h.selector == handle.selector), None)
-        if admitted is None or context.pins.get(handle.namespace) != handle.revision:
+        if admitted is None or not context.is_pinned(handle.namespace, handle.revision):
             raise OwnedFault("permission_denied", "Selected input resource is outside the actual pinned context", role=role)
         limits = request["resource_limits"]
         loaded = context.backend.resource(admitted, context.budget, maximum_bytes=limits["bytes"])

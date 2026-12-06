@@ -154,6 +154,23 @@ fn standalone_replay_uses_retained_signed_manifest_pins_without_source_footers()
 }
 
 #[test]
+fn materialization_checks_every_source_read_and_never_promotes_a_denied_copy()->Result<()>{
+    let directory=tempfile::tempdir()?;let source=directory.path().join("source.asterion");
+    let output=directory.path().join("bounded.asterion");let denied=directory.path().join("denied.asterion");
+    let(trust,revision,payload,unselected)=file(&source)?;let cancel=AtomicBool::new(false);
+    let reader=Reader::open(&source,ReadLimits::default(),|m|trust.authorize(m))?;
+    let observed=std::cell::RefCell::new(BTreeMap::<Digest,usize>::new());
+    let checked=reader.checked(|reference|{*observed.borrow_mut().entry(reference.digest).or_default()+=1;Ok(8<<20)},&cancel);
+    Writer::materialize_checked(&reader,&checked,&output,ReadLimits::default(),closure::Limits{memory_bytes:8<<20,..Default::default()},|m|trust.authorize(m),&cancel)?;
+    assert_eq!(Reader::open(&output,ReadLimits::default(),|m|trust.authorize(m))?.revision(),revision);
+    assert_eq!(observed.borrow().get(&payload.digest),Some(&2),"closure discovery and payload copy each use the caller's grant");
+    assert!(!observed.borrow().contains_key(&unselected.digest));
+    let calls=std::cell::Cell::new(0usize);let rejecting=reader.checked(|_|{calls.set(calls.get()+1);Err("E_RESOURCE_EXHAUSTED: exact caller read grant".into())},&cancel);
+    assert!(Writer::materialize_checked(&reader,&rejecting,&denied,ReadLimits::default(),closure::Limits::default(),|m|trust.authorize(m),&cancel).is_err());
+    assert_eq!(calls.get(),1);assert!(!denied.exists());Ok(())
+}
+
+#[test]
 fn torn_append_and_corrupt_new_manifest_recover_exact_prior_commit() -> Result<()> {
     let directory = tempfile::tempdir()?; let path = directory.path().join("recovery.asterion");
     let (trust, first, _, _) = file(&path)?;

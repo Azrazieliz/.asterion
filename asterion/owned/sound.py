@@ -13,7 +13,7 @@ import random
 import numpy as np
 import torch
 
-from .contracts import OwnedFault, canonical
+from .contracts import OwnedFault, canonical, digest
 from .resolver import object_schema
 from .structured import DecodePolicy, decode_values, validate
 from . import dsp
@@ -77,7 +77,7 @@ def verify_structure(score, *, samples, sample_rate, budget):
         raise OwnedFault("conflicting_score", "Musical/form section identity is duplicated")
     cursor = Fraction(0)
     for section in sections:
-        if clock(section["start"]) != cursor or clock(section["duration"]) <= 0 or section["tempo_bpm"] <= 0:
+        if clock(section["start"]) != cursor or clock(section["duration"]) <= 0 or clock(section["tempo_bpm"]) <= 0:
             raise OwnedFault("incomplete_structure", "Long-form source sections must continuously cover the admitted interval")
         cursor += clock(section["duration"])
     if cursor != end:
@@ -85,7 +85,52 @@ def verify_structure(score, *, samples, sample_rate, budget):
     return trace
 
 
-def plan(model, tokenizer, native, *, assets, request, budget):
+def artist_score(native, proposal, *, sample_rate, maximum_samples, budget):
+    """Preserve actual Artist notes/form while E05 realizes native sources."""
+    from copy import deepcopy
+    score, timing, tuning = native["score"], native["clock"], native["pitch"]
+    tempo, ticks = clock(timing["tempoBeatsPerMinute"]), timing["ticksPerBeat"]
+    unit = timing["beatUnit"]
+    if tempo <= 0 or type(ticks) is not int or ticks <= 0 or ticks != score["ticksPerBeat"] or not isinstance(unit, (list, tuple)) or len(unit) != 2 or any(type(x) is not int or x <= 0 for x in unit):
+        raise OwnedFault("invalid_clock", "Artist has no complete explicit tempo/beat/tick clock")
+    beat = Fraction(*unit)
+    if list(beat.as_integer_ratio()) != list(unit) or list(score["metre"]["beatUnit"]) != list(unit):
+        raise OwnedFault("semantic_incompatibility", "Artist source metre and tempo beat authority disagree")
+    if tuning["referenceFrequencyHz"] <= 0 or tuning["semitonesPerOctave"] <= 0 or not all(math.isfinite(float(tuning[key])) for key in ("referencePitch", "referenceFrequencyHz", "semitonesPerOctave")):
+        raise OwnedFault("invalid_tuning", "Artist native pitch convention is incomplete")
+    seconds = lambda value: clock(value) * 60 / (tempo * ticks)
+    exact = lambda value: {"numerator": value.numerator, "denominator": value.denominator}
+    result = deepcopy(proposal)
+    roles = {event["role"] for event in score["events"]}
+    if not roles <= {source["id"] for source in result["sources"]}:
+        raise OwnedFault("unaccepted_candidate", "The learned source proposal does not realize every actual Artist role", roles=sorted(roles))
+    events = []
+    for index, event in enumerate(score["events"]):
+        budget.charge(work=1)
+        frequency = tuning["referenceFrequencyHz"] * 2 ** ((event["pitch"] - tuning["referencePitch"]) / tuning["semitonesPerOctave"])
+        events.append({"id": digest({"source": native["source"], "event": event, "index": index}),
+            "source": event["role"], "kind": "note", "start": exact(seconds(event["startTick"])), "duration": exact(seconds(event["durationTicks"])),
+            "frequency_hz": frequency, "amplitude": event["velocity"], "articulation": event["articulation"],
+            "causes": [], "harmonic_role": event["role"], "gesture": event["articulation"], "nativeArtistEvent": deepcopy(event)})
+    sections = []
+    for section in score["sections"]:
+        sections.append({"id": digest({"source": native["source"], "section": section["index"]}),
+            "start": exact(seconds(section["startBar"] * score["metre"]["beatsPerBar"] * ticks)),
+            "duration": exact(seconds(section["bars"] * score["metre"]["beatsPerBar"] * ticks)), "purpose": section["state"],
+            "meter_numerator": score["metre"]["beatsPerBar"] * beat.numerator, "meter_denominator": beat.denominator,
+            "tempo_bpm": exact(tempo), "tonal_context": score["era"], "motif_relations": [], "nativeArtistSection": deepcopy(section)})
+    if not sections:
+        raise OwnedFault("invalid_score", "Artist has no actual temporal form")
+    samples = (clock(sections[-1]["start"]) + clock(sections[-1]["duration"])) * sample_rate
+    if samples.denominator != 1 or not 0 < samples <= maximum_samples:
+        raise OwnedFault("resource_exhausted", "Complete Artist passage needs a compatible admitted sample extent", samples=str(samples))
+    result.update(events=[*events, *(event for event in result["events"] if event["source"] not in roles)], sections=sections,
+                  nativeArtistAuthority=deepcopy(native), protectedArtistEventIds=[event["id"] for event in events],
+                  canonicalAuthorityChanged=False, receiverAdaptation=False)
+    return result, int(samples)
+
+
+def plan(model, tokenizer, native, *, assets, request, budget, native_mask=None):
     limits = request.get("structure_limits", assets.get("sound_structure_limits"))
     policy = request.get("structure_policy", assets.get("sound_structure_policy"))
     if not limits or not policy:
@@ -99,14 +144,17 @@ def plan(model, tokenizer, native, *, assets, request, budget):
         tokens = tokenizer.encode(canonical(score).decode(), bos=True, eos=True)
         return {"score": score, "tokens": tokens, "causal_trace": trace, "origin": "pinned-native-score"}
     policy = policy if isinstance(policy, DecodePolicy) else DecodePolicy(**policy)
-    decoded = decode_values(model.structure, tokenizer, native, schema, policy, budget)
+    decoded = decode_values(model.structure, tokenizer, native, schema, policy, budget, native_mask=native_mask)
     if not decoded["complete"]:
         raise OwnedFault("resumable_pause", "Sound structural decode frontier remains incomplete", decode=decoded)
     candidates, rejected = [], []
     for candidate in decoded["values"]:
         try:
-            trace = verify_structure(candidate["value"], samples=request["samples"], sample_rate=model.spec.sample_rate, budget=budget)
-            candidates.append((candidate, trace))
+            value, samples = candidate["value"], request["samples"]
+            if request.get("nativeScore") is not None and "ticksPerBeat" in request["nativeScore"]["score"]:
+                value, samples = artist_score(request["nativeScore"], value, sample_rate=model.spec.sample_rate, maximum_samples=samples, budget=budget)
+            trace = verify_structure(value, samples=samples, sample_rate=model.spec.sample_rate, budget=budget)
+            candidates.append(({**candidate, "value": value, "samples": samples}, trace))
         except OwnedFault as failure:
             rejected.append({"value": candidate["value"], "code": failure.code, "details": failure.details})
     if not candidates:
@@ -115,7 +163,7 @@ def plan(model, tokenizer, native, *, assets, request, budget):
         raise OwnedFault("ambiguous", "Distinct actual sound forms require an explicit selection", choices=[c[0]["value"] for c in candidates])
     best = max(c[0]["log_probability"] for c in candidates)
     candidate, trace = random.Random(request["seed"]).choices(candidates, [math.exp(c[0]["log_probability"] - best) for c in candidates])[0]
-    return {"score": candidate["value"], "tokens": candidate["tokens"], "causal_trace": trace,
+    return {"score": candidate["value"], "tokens": candidate["tokens"], "samples": candidate["samples"], "causal_trace": trace,
             "origin": "owned-structural-inference", "rejected": rejected}
 
 

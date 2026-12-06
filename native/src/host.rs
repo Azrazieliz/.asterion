@@ -42,11 +42,6 @@ fn get(id: u64) -> Result<Arc<Host>> {
         .ok_or_else(|| "E_HANDLE: closed".into())
 }
 pub fn open(path: &str, options: &Value) -> Result<u64> {
-    let dependencies = options
-        .get("dependencies")
-        .map(|v| serde_json::from_value::<Vec<PathBuf>>(v.clone()))
-        .transpose()?
-        .unwrap_or_default();
     if let Some(create) = options.get("create") {
         if !create.is_object() || options["edit"] != true {
             return Err("E_PERMISSION: explicit edit grant required for creation".into());
@@ -62,6 +57,11 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
     let s=if crate::native_session::recognizes(Path::new(path))?{
         HostSession::Native(crate::native_session::NativeSession::open(Path::new(path),options)?)
     }else{
+        let dependencies = options
+            .get("dependencies")
+            .map(|v| serde_json::from_value::<Vec<PathBuf>>(v.clone()))
+            .transpose()?
+            .unwrap_or_default();
         let mut s = Session::open(Path::new(path),&dependencies,options["edit"] == true,options["wasm"] == true)?;
         s.reading = options["presentation"] != false;
         if s.reading {s.reading_home()?;}
@@ -139,9 +139,13 @@ pub fn frame(id: u64, w: u32, h: u32) -> Result<Vec<u8>> {
 pub fn range(id: u64, name: &str, start: u64, end: u64) -> Result<Vec<u8>> {
     let host = get(id)?;
     let state = host.state.lock().map_err(|_| "E_INTERNAL")?;
+    host.cancel.store(false, Ordering::Relaxed);
     match &state.session{
         HostSession::Legacy(session)=>session.resource(name,start,end),
-        HostSession::Native(session)=>session.resource(name,start,end),
+        HostSession::Native(session)=>{
+            let mut budget=crate::operative::Budget::new(session.host_limits.clone(),&host.cancel);
+            session.resource_bounded(name,start,end,&mut budget)
+        },
     }
 }
 pub fn object_frame(id:u64,q:&Value,w:u32,h:u32)->Result<Vec<u8>>{
@@ -211,7 +215,7 @@ pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> As
     guard(|| {
         if data.is_null()||len>64<<20{return Err("E_LIMIT: host request envelope".into());}
         let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
-        if len>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution")){
+        if len>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask")){
             return Err("E_LIMIT: ordinary native request".into());
         }
         Ok(serde_json::to_vec(&request(id,&q)?)?)
@@ -251,6 +255,7 @@ pub unsafe extern "C" fn ast_transaction(data:*const u8,len:usize)->AstBuffer{
         let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
         Ok(serde_json::to_vec(&crate::native_transactions::request(&q,&AtomicBool::new(false))?)?)
     })
+}
 #[no_mangle]
 pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,h:u32)->AstBuffer{
     guard(||object_frame(id,&serde_json::from_str(input(data,len)?)?,w,h))
@@ -262,6 +267,17 @@ pub unsafe extern "C" fn ast_evolution(data:*const u8,len:usize)->AstBuffer{
         let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
         Ok(serde_json::to_vec(&crate::native_evolution::request(&q,&AtomicBool::new(false))?)?)
     })
+}
+/// Durable task control is a host capability. A task's file-owned stages run
+/// only through an explicitly authorized live session, never this entry point.
+#[no_mangle]
+pub unsafe extern "C" fn ast_task(data:*const u8,len:usize)->AstBuffer{
+    guard(||{
+        if data.is_null()||len>64<<20{return Err("E_LIMIT: durable task envelope".into());}
+        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        Ok(serde_json::to_vec(&crate::native_tasks::request(&q,&AtomicBool::new(false))?)?)
+    })
+}
 #[no_mangle]
 pub extern "C" fn ast_frame(id: u64, w: u32, h: u32) -> AstBuffer {
     guard(|| frame(id, w, h))

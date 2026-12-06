@@ -159,12 +159,144 @@ fn mix(inputs:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Signal>{
     }Ok(output)
 }
 
+struct WaveFrame{sample:usize,areas:Vec<f64>,retention:Vec<f64>,reflection:[f64;2],frequency:f64,gain:f64,
+    harmonics:Vec<f64>,spectral_exponent:f64,noise_gain:f64,noise_index:usize}
+fn wave_frame(value:&Value,sections:usize,rate:usize,budget:&mut Budget)->Result<WaveFrame>{
+    let vector=|value:&Value,length:Option<usize>,budget:&mut Budget|->Result<Vec<f64>>{
+        let raw=value.as_array().filter(|v|!v.is_empty()&&length.is_none_or(|n|n==v.len())).ok_or("E_TYPE: actual waveguide control vector")?;
+        budget.reserve(amount(raw.len(),8)?)?;raw.iter().map(number).collect()
+    };
+    let areas=vector(&value["areas"],Some(sections),budget)?;let retention=vector(&value["retention"],Some(sections),budget)?;
+    let reflection=[number(&value["reflection"][0])?,number(&value["reflection"][1])?];
+    let frequency=number(&value["frequency"])?;let gain=number(&value["gain"])?;let noise_gain=number(&value["noiseGain"])?;
+    let noise_index=size(&value["noiseIndex"])?;let harmonics=vector(&value["harmonics"],None,budget)?;
+    if areas.iter().any(|a|*a<=0.)||retention.iter().any(|a|*a<0.||*a>1.)||reflection.iter().any(|a|a.abs()>=1.)
+        ||frequency<=0.||frequency>=rate as f64/2.||gain<0.||noise_gain<0.||noise_index>=sections{
+        return Err("E_NUMERIC: waveguide area, passivity, oscillator or injection domain".into());
+    }
+    Ok(WaveFrame{sample:size(&value["sample"] )?,areas,retention,reflection,frequency,gain,harmonics,
+        spectral_exponent:number(&value["spectralExponent"] )?,noise_gain,noise_index})
+}
+fn dense_solve(matrix:&mut[f64],right:&mut[f64],count:usize,tolerance:f64,budget:&mut Budget,cancel:&AtomicBool)->Result<()>{
+    for column in 0..count{
+        budget.charge(u64::try_from((count-column).checked_mul(count-column).ok_or("E_LIMIT: waveguide solve work")?)?,cancel)?;
+        let pivot=(column..count).max_by(|a,b|matrix[a*count+column].abs().total_cmp(&matrix[b*count+column].abs())).ok_or("E_NUMERIC: empty waveguide solve")?;
+        let norm=matrix[pivot*count..(pivot+1)*count].iter().map(|x|x.abs()).fold(0.,f64::max);
+        if matrix[pivot*count+column].abs()<=norm*tolerance{return Err("E_NUMERIC: ill-conditioned instantaneous waveguide network".into());}
+        if pivot!=column{for index in 0..count{matrix.swap(pivot*count+index,column*count+index);}right.swap(pivot,column);}
+        let scale=matrix[column*count+column];
+        for row in column+1..count{let factor=matrix[row*count+column]/scale;matrix[row*count+column]=0.;
+            for index in column+1..count{let pivot_value=matrix[column*count+index];matrix[row*count+index]-=factor*pivot_value;}
+            let pivot_right=right[column];right[row]-=factor*pivot_right;}
+    }
+    for row in (0..count).rev(){let value=right[row]-(row+1..count).map(|column|matrix[row*count+column]*right[column]).sum::<f64>();
+        right[row]=value/matrix[row*count+row];if !right[row].is_finite(){return Err("E_NUMERIC: waveguide solve result".into());}}
+    Ok(())
+}
+fn waveguide(inputs:&Value,program:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<(Signal,Value,Value)>{
+    let rate=size(&inputs["sampleRate"] )?;let samples=size(&inputs["samples"] )?;
+    let raw=inputs["delaysSamples"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual propagation delays")?;
+    let sections=raw.len();let count=sections.checked_mul(2).ok_or("E_LIMIT: waveguide states")?;
+    budget.reserve(amount(sections,96)?)?;
+    let delays=raw.iter().map(number).collect::<Result<Vec<_>>>()?;
+    if samples==0||rate==0||delays.iter().any(|v|*v<=0.||*v>usize::MAX as f64){return Err("E_TYPE: physical propagation domain".into());}
+    let integers=delays.iter().map(|v|libm::floor(*v)as usize).collect::<Vec<_>>();
+    let fractions=delays.iter().zip(&integers).map(|(value,integer)|value-*integer as f64).collect::<Vec<_>>();
+    let coefficient=fractions.iter().map(|fraction|(1.-fraction)/(1.+fraction)).collect::<Vec<_>>();
+    let buffer_count=integers.iter().try_fold(0usize,|sum,n|sum.checked_add(*n).ok_or("E_LIMIT: waveguide delay storage"))?.checked_mul(2).ok_or("E_LIMIT: waveguide delay storage")?;
+    let matrix_count=count.checked_mul(count).ok_or("E_LIMIT: instantaneous scattering matrix")?;
+    let instantaneous=integers.contains(&0);
+    let matrix_scratch=if instantaneous{matrix_count.checked_mul(2).ok_or("E_LIMIT: waveguide matrix scratch")?}else{0};
+    let scratch=buffer_count.checked_add(count.checked_mul(8).ok_or("E_LIMIT: waveguide work state")?).and_then(|n|n.checked_add(matrix_scratch)).ok_or("E_LIMIT: waveguide scratch")?;
+    budget.reserve(amount(scratch,8)?)?;
+    let mut buffers=(0..count).map(|index|vec![0.;integers[index%sections]]).collect::<Vec<_>>();
+    let mut cursor=vec![0usize;count];let mut prior_input=vec![0.;count];let mut prior_output=vec![0.;count];
+    let mut phase=0.;let mut radiation_prior=0.;
+    if let Some(state)=inputs.get("state").filter(|value|!value.is_null()){
+        phase=number(&state["phase"])?;radiation_prior=number(&state["radiation"])?;
+        for index in 0..count{
+            let row=state["buffers"][index].as_array().filter(|v|v.len()==integers[index%sections]).ok_or("E_TYPE: retained delay-line extent")?;
+            for(destination,source)in buffers[index].iter_mut().zip(row){*destination=number(source)?;}
+            cursor[index]=size(&state["cursor"][index])?;
+            if cursor[index]>=integers[index%sections].max(1){return Err("E_TYPE: retained delay cursor".into());}
+            prior_input[index]=number(&state["allpassInput"][index])?;prior_output[index]=number(&state["allpassOutput"][index])?;
+        }
+    }
+    let frames=inputs["frames"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual waveguide trajectories")?;
+    let frames=frames.iter().map(|value|wave_frame(value,sections,rate,budget)).collect::<Result<Vec<_>>>()?;
+    if frames[0].sample!=0||frames.last().ok_or("E_TYPE: waveguide frame")?.sample!=samples-1
+        ||frames.windows(2).any(|p|p[0].sample>=p[1].sample||p[0].harmonics.len()!=p[1].harmonics.len()){
+        return Err("E_TYPE: complete monotone waveguide control clock/harmonic extent".into());
+    }
+    let noise=Signal::read(&inputs["noise"],budget,cancel)?;
+    if noise.channels!=1||noise.samples!=samples{return Err("E_TYPE: actual stochastic excitation clock".into());}
+    let tolerance=number(&program["solveTolerance"])?;if tolerance<=0.||tolerance>=1.{return Err("E_TYPE: waveguide solve tolerance".into());}
+    let mut output=Signal::zeros(1,samples,budget)?;let mut selected=0usize;
+    let mut known=vec![0.;count];let mut direct=vec![0.;count];let mut incoming=vec![0.;count];
+    let mut travelling=vec![0.;count];let mut retention=vec![0.;sections];let mut area=vec![0.;sections];
+    let mut scattering=if instantaneous{vec![0.;matrix_count]}else{Vec::new()};let mut matrix=if instantaneous{vec![0.;matrix_count]}else{Vec::new()};
+    for sample in 0..samples{
+        budget.charge(u64::try_from(count.checked_mul(32).ok_or("E_LIMIT: waveguide step work")?)?,cancel)?;
+        while selected+1<frames.len()&&frames[selected+1].sample<=sample{selected+=1;}
+        let left=&frames[selected];let right=&frames[(selected+1).min(frames.len()-1)];
+        let t=if left.sample==right.sample{0.}else{(sample-left.sample)as f64/(right.sample-left.sample)as f64};
+        let interpolate=|a:f64,b:f64|a*(1.-t)+b*t;
+        for section in 0..sections{area[section]=interpolate(left.areas[section],right.areas[section]);retention[section]=interpolate(left.retention[section],right.retention[section]);}
+        let frequency=interpolate(left.frequency,right.frequency);phase=(phase+frequency/rate as f64).rem_euclid(1.);
+        let tilt=interpolate(left.spectral_exponent,right.spectral_exponent);let mut excitation=0.;
+        for(harmonic,(a,b))in left.harmonics.iter().zip(&right.harmonics).enumerate(){
+            let order=(harmonic+1)as f64;if order*frequency>=rate as f64/2.{continue;}
+            excitation+=interpolate(*a,*b)*libm::sin(std::f64::consts::TAU*order*phase)/libm::pow(order,tilt);
+        }
+        excitation*=interpolate(left.gain,right.gain);
+        let turbulence=interpolate(left.noise_gain,right.noise_gain)*noise.value(0,sample);
+        let reflection=[interpolate(left.reflection[0],right.reflection[0]),interpolate(left.reflection[1],right.reflection[1])];
+        for index in 0..count{
+            let section=index%sections;direct[index]=0.;
+            if integers[section]==0{direct[index]=coefficient[section];known[index]=prior_input[index]-coefficient[section]*prior_output[index];}
+            else{let delayed=buffers[index][cursor[index]];
+                known[index]=if fractions[section]>1e-14{coefficient[section]*delayed+prior_input[index]-coefficient[section]*prior_output[index]}else{delayed};
+                prior_input[index]=delayed;prior_output[index]=known[index];}
+        }
+        if instantaneous{
+            scattering.fill(0.);scattering[sections]=reflection[0];scattering[(count-1)*count+sections-1]=reflection[1];
+            for section in 0..sections-1{let r=(area[section]-area[section+1])/(area[section]+area[section+1]);
+                scattering[(sections+section)*count+section]=r;scattering[(sections+section)*count+sections+section+1]=1.-r;
+                scattering[(section+1)*count+section]=1.+r;scattering[(section+1)*count+sections+section+1]=-r;}
+            for row in 0..count{let loss=retention[row%sections];incoming[row]=0.;
+                for column in 0..count{let value=scattering[row*count+column]*loss;incoming[row]+=value*known[column];matrix[row*count+column]=(if row==column{1.}else{0.})-value*direct[column];}}
+            incoming[0]+=excitation*retention[0];incoming[left.noise_index]+=turbulence*retention[left.noise_index];
+            incoming[sections+left.noise_index]-=turbulence*retention[left.noise_index];
+            dense_solve(&mut matrix,&mut incoming,count,tolerance,budget,cancel)?;
+            for index in 0..count{travelling[index]=known[index]+direct[index]*incoming[index];}
+        }else{
+            travelling.copy_from_slice(&known);incoming[0]=excitation+reflection[0]*travelling[sections];incoming[count-1]=reflection[1]*travelling[sections-1];
+            for section in 0..sections-1{let r=(area[section]-area[section+1])/(area[section]+area[section+1]);
+                incoming[sections+section]=r*travelling[section]+(1.-r)*travelling[sections+section+1];
+                incoming[section+1]=(1.+r)*travelling[section]-r*travelling[sections+section+1];}
+            incoming[left.noise_index]+=turbulence;incoming[sections+left.noise_index]-=turbulence;
+            for index in 0..count{incoming[index]*=retention[index%sections];}
+        }
+        let radiation=(1.+reflection[1])*travelling[sections-1];output.values[sample]=radiation-radiation_prior;radiation_prior=radiation;
+        for index in 0..count{let section=index%sections;if !incoming[index].is_finite(){return Err("E_NUMERIC: nonfinite waveguide state".into());}
+            if integers[section]==0{prior_input[index]=incoming[index];prior_output[index]=travelling[index];}
+            else{buffers[index][cursor[index]]=incoming[index];cursor[index]=(cursor[index]+1)%integers[section];}}
+    }
+    noise.release(budget);
+    let state=json!({"phase":phase,"radiation":radiation_prior,"buffers":buffers,"cursor":cursor,"allpassInput":prior_input,"allpassOutput":prior_output});
+    let measurement=json!({"method":"variable-area-travelling-wave-network","fractionalDelay":"first-order-Thiran",
+        "instantaneousConstraintsSolved":instantaneous,"bandlimitedExcitation":true,"canonicalIdentityModelInKernel":false});
+    Ok((output,state,measurement))
+}
+
 pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
     if program["schema"]!="asterion.signal/1"||program["numericPolicy"]!="strict-reference-v1"{return Err("E_TYPE: owned numerical signal program".into());}
     let operation=program["operation"].as_str().ok_or("E_TYPE: actual signal operator")?;
     let rate=size(&inputs["sampleRate"])?;if rate==0{return Err("E_TYPE: positive native signal sample rate".into());}
     let mut state=Value::Null;let mut measurement=Value::Null;
-    let output=if operation=="mix"{mix(inputs,budget,cancel)?}else{
+    let output=if operation=="mix"{mix(inputs,budget,cancel)?}else if operation=="waveguide"{
+        let(output,memory,measure)=waveguide(inputs,program,budget,cancel)?;state=memory;measurement=measure;output
+    }else{
         let source=Signal::read(&inputs["signal"],budget,cancel)?;
         let output=match operation{
             "resample"=>resample(&source,size(&inputs["sourceRate"] )?,rate,size(&program["support"] )?,budget,cancel)?,

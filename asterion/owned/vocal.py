@@ -10,21 +10,32 @@ import math
 from .contracts import OwnedFault
 
 
-def performance_record(pronunciation, performance, *, sample_rate, sample_count, hop, timeline=None, mode="speech"):
+def performance_record(pronunciation, performance, *, sample_rate, sample_count, hop, registers, timeline=None, mode="speech"):
     import numpy as np
     duration = performance["duration"].detach().double().cpu().numpy()[0]
     hz = performance["hz"].detach().double().cpu().numpy()[0]
+    effort_values = performance["effort"].detach().double().cpu().numpy()[0]
+    register_values = performance["register_logits"].detach().double().cpu().numpy()[0].argmax(-1)
+    if any(str(int(index)) not in registers for index in register_values):
+        raise OwnedFault("unresolved_register", "The owned register classifier selected an unacquired native register")
     if timeline is None:
-        cumulative = np.cumsum(duration)
-        if not len(cumulative) or not np.isfinite(cumulative).all() or cumulative[-1] <= 0:
-            raise OwnedFault("invalid_performance", "Owned vocal timing is nonfinite or empty")
-        boundaries = np.floor(cumulative / cumulative[-1] * sample_count).astype(np.int64)
-        boundaries[-1] = sample_count
-        starts = np.concatenate(([0], boundaries[:-1]))
+        if "start" in performance and "end" in performance:
+            source_starts = performance["start"].detach().double().cpu().numpy()[0] * hop
+            source_ends = performance["end"].detach().double().cpu().numpy()[0] * hop
+            starts, boundaries = np.rint(source_starts).astype(np.int64), np.rint(source_ends).astype(np.int64)
+            if not np.allclose(source_starts, starts, rtol=0, atol=1e-5) or not np.allclose(source_ends, boundaries, rtol=0, atol=1e-5):
+                raise OwnedFault("clock_incompatibility", "Retained vocal timing is not representable on the actual sample clock")
+        else:
+            cumulative = np.cumsum(duration)
+            if not len(cumulative) or not np.isfinite(cumulative).all() or cumulative[-1] <= 0:
+                raise OwnedFault("invalid_performance", "Owned vocal timing is nonfinite or empty")
+            boundaries = np.floor(cumulative / cumulative[-1] * sample_count).astype(np.int64)
+            boundaries[-1] = sample_count
+            starts = np.concatenate(([0], boundaries[:-1]))
         if (boundaries <= starts).any():
             raise OwnedFault("clock_incompatibility", "Vocal phone intervals cannot be represented on this sample clock")
         segments = [{"phone_index": i, "start_sample": int(start), "end_sample": int(end),
-                     "frequency_hz": float(hz[i]), "register": "unclassified", "effort": 0.5}
+                     "frequency_hz": float(hz[i]), "register": registers[str(int(register_values[i]))], "effort": float(effort_values[i])}
                     for i, (start, end) in enumerate(zip(starts, boundaries))]
     else:
         segments = timeline["segments"]
@@ -37,8 +48,8 @@ def performance_record(pronunciation, performance, *, sample_rate, sample_count,
             "language": phoneme["language"], "startSample": segment["start_sample"], "endSample": segment["end_sample"],
             "literalSpan": [unit["start"], unit["end"]], "boundary": unit["boundary"], "stress": unit["stress"]})
         pitch.append({"sample": segment["start_sample"], "valueHz": float(hz[index])})
-        effort.append({"sample": segment["start_sample"], "value": segment.get("effort", 0.5)})
-        register.append({"sample": segment["start_sample"], "value": segment.get("register", "unclassified")})
+        effort.append({"sample": segment["start_sample"], "value": segment["effort"]})
+        register.append({"sample": segment["start_sample"], "value": segment["register"]})
     if not units or units[-1]["endSample"] > sample_count:
         raise OwnedFault("invalid_performance", "Typed vocal intervals do not fit their retained clock")
     return {"sampleRate": sample_rate, "sampleCount": sample_count, "units": units, "pitch": pitch,
@@ -62,7 +73,7 @@ def _interpolated(frames, index, left, key):
     return np.asarray(field(a), dtype=np.float64) * (1 - fraction) + np.asarray(field(b), dtype=np.float64) * fraction, left
 
 
-def source_filter(state, *, seed, budget, speed_of_sound):
+def source_filter(state, *, seed, budget, speed_of_sound, solve_tolerance):
     """Travelling pressure waves with actual variable-area junction scattering.
 
     Each section has the Character-declared physical length. Fractional delays
@@ -93,31 +104,51 @@ def source_filter(state, *, seed, budget, speed_of_sound):
             raise OwnedFault("invalid_vocal_state", "Character has an absent/nonfinite physical trajectory")
         if not 0 < controls[0] < rate / 2 or not 0 <= controls[1] <= 1 or not 0 < controls[3] < 1:
             raise OwnedFault("invalid_vocal_state", "Character source pitch/voicing/open quotient domain")
-        if any(abs(x) >= 1 for x in controls[-2:]) or (loss <= 0).any() or (loss > 1).any() or controls[2] < 0 or controls[5] < 0:
+        if any(abs(x) >= 1 for x in controls[-2:]) or (loss < 0).any() or (loss > 1).any() or controls[2] < 0 or controls[5] < 0:
             raise OwnedFault("invalid_vocal_state", "Character waveguide passivity/source amplitude constraint")
         if type(frame["noise"]["location"]) is not int or not 0 <= frame["noise"]["location"] < sections:
             raise OwnedFault("invalid_vocal_state", "Character turbulence location is outside the actual tract")
-        if frame["glottal"]["pulseShape"] not in ("rosenberg", "harmonic"):
+        pulse_shape = frame["glottal"]["pulseShape"]
+        if not isinstance(pulse_shape, list) and pulse_shape not in ("rosenberg", "harmonic"):
             raise OwnedFault("unavailable_native_operator", "Actual declared glottal source has no bound realization")
-        if frame["glottal"]["pulseShape"] == "harmonic" and not frame["glottal"].get("coefficients"):
+        if (isinstance(pulse_shape, list) and (not pulse_shape or not np.isfinite(pulse_shape).all())) or (pulse_shape == "harmonic" and not frame["glottal"].get("coefficients")):
             raise OwnedFault("unavailable_native_operator", "Harmonic vocal excitation requires actual owned pulse coefficients")
+    if not math.isfinite(solve_tolerance) or not 0 < solve_tolerance < 1:
+        raise OwnedFault("invalid_solver", "Waveguide numerical solve tolerance must be explicitly admitted")
     delays = lengths * rate / speed_of_sound
-    if (delays < 1).any():
-        raise OwnedFault("clock_incompatibility", "Tract section lengths require an explicitly higher simulation sample rate")
     integer_delays = np.floor(delays).astype(np.int64)
     fractions = delays - integer_delays
     coefficient = (1 - fractions) / (1 + fractions)
+    instantaneous = bool((integer_delays == 0).any())
+    network_size = 2 * sections
+    memory = int(2 * integer_delays.sum() * 8 + count * 8 + sections * 128 + 2 * network_size * network_size * 8)
+    budget.charge(reserve=memory)
     buffers = [[np.zeros(int(delay), dtype=np.float64) for delay in integer_delays] for _ in range(2)]
     positions = np.zeros((2, sections), dtype=np.int64)
     previous_input = np.zeros((2, sections), dtype=np.float64)
     previous_output = np.zeros((2, sections), dtype=np.float64)
-    memory = int(2 * integer_delays.sum() * 8 + count * 8 + sections * 128)
-    budget.charge(reserve=memory)
     generator = np.random.default_rng(seed)
     output = np.empty((count, 1), dtype=np.float64)
     phase = 0.0
     left = 0
     previous_lip = 0.0
+    if state.get("continuation") is not None:
+        retained = state["continuation"]
+        phase, previous_lip = float(retained["phase"]), float(retained["radiation"])
+        if not math.isfinite(phase) or not math.isfinite(previous_lip) or not 0 <= phase < 1:
+            raise OwnedFault("invalid_continuation", "Retained vocal oscillator is outside its actual numerical domain")
+        positions = np.asarray(retained["positions"], dtype=np.int64)
+        previous_input = np.asarray(retained["allpass_input"], dtype=np.float64)
+        previous_output = np.asarray(retained["allpass_output"], dtype=np.float64)
+        if positions.shape != (2, sections) or previous_input.shape != (2, sections) or previous_output.shape != (2, sections):
+            raise OwnedFault("invalid_continuation", "Retained vocal waveguide state extent changed")
+        for direction in range(2):
+            for section in range(sections):
+                values = np.asarray(retained["buffers"][direction][section], dtype=np.float64)
+                if values.shape != (integer_delays[section],) or not np.isfinite(values).all() or not 0 <= positions[direction, section] < max(1, integer_delays[section]):
+                    raise OwnedFault("invalid_continuation", "Retained delay line differs from the native tract")
+                buffers[direction][section] = values.copy()
+        generator.bit_generator.state = retained["random_state"]
     try:
         for sample in range(count):
             budget.charge(work=sections * 32)
@@ -140,38 +171,66 @@ def source_filter(state, *, seed, budget, speed_of_sound):
                 pulse = 0.5 * (1 - math.cos(math.pi * phase / opening)) if phase < opening else (
                     math.cos(math.pi * (phase - opening) / (2 * (float(quotient) - opening))) if phase < quotient else 0.0)
             else:
+                coefficients = native["glottal"]["pulseShape"] if isinstance(native["glottal"]["pulseShape"], list) else native["glottal"]["coefficients"]
                 pulse = sum(float(value) * math.sin(2 * math.pi * (harmonic + 1) * phase) / (harmonic + 1) ** float(tilt)
-                            for harmonic, value in enumerate(native["glottal"]["coefficients"])
-            travelling = np.empty((2, sections), dtype=np.float64)
+                            for harmonic, value in enumerate(coefficients) if (harmonic + 1) * float(frequency) < rate / 2)
+            known = np.empty((2, sections), dtype=np.float64)
+            direct = np.zeros((2, sections), dtype=np.float64)
             for direction in range(2):
                 for section in range(sections):
+                    if integer_delays[section] == 0:
+                        direct[direction, section] = coefficient[section]
+                        known[direction, section] = previous_input[direction, section] - coefficient[section] * previous_output[direction, section]
+                        continue
                     delayed = buffers[direction][section][positions[direction, section]]
                     if fractions[section] > 1e-14:
                         current = coefficient[section] * delayed + previous_input[direction, section] - coefficient[section] * previous_output[direction, section]
                         previous_input[direction, section], previous_output[direction, section] = delayed, current
                     else:
                         current = delayed
-                    travelling[direction, section] = current
-            right, returning = travelling
-            incoming = np.empty_like(travelling)
-            incoming[0, 0] = float(amplitude * voiced) * pulse + float(glottis) * returning[0]
-            incoming[1, -1] = float(lip) * right[-1]
+                    known[direction, section] = current
+            scattering = np.zeros((network_size, network_size), dtype=np.float64)
+            scattering[0, sections] = float(glottis)
+            scattering[-1, sections - 1] = float(lip)
             for section in range(sections - 1):
                 reflection = (areas[section] - areas[section + 1]) / (areas[section] + areas[section + 1])
-                incoming[1, section] = reflection * right[section] + (1 - reflection) * returning[section + 1]
-                incoming[0, section + 1] = (1 + reflection) * right[section] - reflection * returning[section + 1]
+                scattering[sections + section, section] = reflection
+                scattering[sections + section, sections + section + 1] = 1 - reflection
+                scattering[section + 1, section] = 1 + reflection
+                scattering[section + 1, sections + section + 1] = -reflection
+            injection = np.zeros(network_size, dtype=np.float64)
+            injection[0] = float(amplitude * voiced) * pulse
             location = native["noise"]["location"]
             turbulence = float(noise_amplitude) * generator.uniform(-math.sqrt(3), math.sqrt(3))
-            incoming[0, location] += turbulence
-            incoming[1, location] -= turbulence
-            incoming *= loss
-            radiation = (1 + float(lip)) * right[-1]
+            injection[location] += turbulence
+            injection[sections + location] -= turbulence
+            retention = np.tile(np.broadcast_to(loss, (sections,)), 2)
+            right_hand = (scattering @ known.ravel() + injection) * retention
+            if instantaneous:
+                budget.charge(work=network_size ** 3)
+                system = np.eye(network_size) - retention[:, None] * scattering * direct.ravel()[None, :]
+                try:
+                    incoming = np.linalg.solve(system, right_hand)
+                except np.linalg.LinAlgError as error:
+                    raise OwnedFault("singular_constraint", "Actual waveguide has unsatisfied instantaneous scattering constraints") from error
+                residual = np.linalg.norm(system @ incoming - right_hand, ord=np.inf)
+                if residual > solve_tolerance * max(1.0, float(np.linalg.norm(right_hand, ord=np.inf))):
+                    raise OwnedFault("unaccepted_candidate", "Waveguide linear solve does not satisfy its declared residual tolerance", residual=float(residual))
+            else:
+                incoming = right_hand
+            travelling = known + direct * incoming.reshape(2, sections)
+            incoming = incoming.reshape(2, sections)
+            radiation = (1 + float(lip)) * travelling[0, -1]
             output[sample, 0] = radiation - previous_lip
             previous_lip = radiation
             if not np.isfinite(incoming).all() or not math.isfinite(float(output[sample, 0])):
                 raise OwnedFault("nonfinite_inference", "Actual Character waveguide left its numerical domain")
             for direction in range(2):
                 for section in range(sections):
+                    if integer_delays[section] == 0:
+                        previous_input[direction, section] = incoming[direction, section]
+                        previous_output[direction, section] = travelling[direction, section]
+                        continue
                     buffers[direction][section][positions[direction, section]] = incoming[direction, section]
                     positions[direction, section] = (positions[direction, section] + 1) % integer_delays[section]
         return {"samples": output.astype(np.float32), "sample_rate": rate, "vocalState": state,
@@ -181,3 +240,49 @@ def source_filter(state, *, seed, budget, speed_of_sound):
                 "identity": state["identity"], "coverage": state["coverage"], "uncertainty": state["uncertainty"]}
     finally:
         budget.release(memory)
+
+
+def realize(vocal_state, context, *, seed, maximum_bytes, maximum_samples, solve_tolerance):
+    import numpy as np
+    from .resources import handle_from_record, audio_samples
+    state = vocal_state
+    if state["sampleCount"] > maximum_samples or state["sampleCount"] <= 0:
+        raise OwnedFault("resource_exhausted", "Actual vocal identity realization exceeds the admitted sample extent")
+    if state["mode"] == "articulatory-source-filter":
+        return source_filter(state, seed=seed, budget=context.budget, speed_of_sound=state["propagationSpeed"], solve_tolerance=solve_tolerance)
+    if state["mode"] != "waveform":
+        raise OwnedFault("unavailable_native_operator", "Actual Character vocal mode has no realization")
+    if state.get("resource"):
+        handle = handle_from_record(state["resource"], role="vocal-realization")
+        selected = next((candidate for candidate in context.handles if candidate == handle), None)
+        if selected is None:
+            raise OwnedFault("permission_denied", "Vocal resource is outside the actual pinned dependency context")
+        source = context.backend.resource(selected, context.budget, maximum_bytes=maximum_bytes)
+        decoded = audio_samples(source["bytes"], maximum_samples=maximum_samples)
+        samples, rate = decoded["samples"], decoded["sample_rate"]
+        retained = {"resource": state["resource"], "sha256": source["sha256"]}
+    else:
+        declared = state["samples"]
+        if isinstance(declared, dict):
+            samples = np.asarray(declared["values"], dtype=np.float64).reshape(declared["shape"])
+        else:
+            samples = np.asarray(declared, dtype=np.float64)
+        if state["layout"] == "NCT":
+            if samples.ndim != 3 or samples.shape[0] != 1:
+                raise OwnedFault("invalid_vocal_state", "Character waveform tensor batch extent")
+            samples = samples[0].T
+        elif state["layout"] == "TC":
+            if samples.ndim != 2:
+                raise OwnedFault("invalid_vocal_state", "Character waveform channel/time extent")
+        elif state["layout"] == "mono":
+            if samples.ndim != 1:
+                raise OwnedFault("invalid_vocal_state", "Character mono waveform extent")
+            samples = samples[:, None]
+        else:
+            raise OwnedFault("semantic_incompatibility", "Character waveform layout is not explicitly bound")
+        rate, retained = state["sampleRate"], {"nativeSamples": declared, "layout": state["layout"]}
+    if rate != state["sampleRate"] or samples.shape[0] != state["sampleCount"] or samples.shape[1] != state["channels"] or not np.isfinite(samples).all():
+        raise OwnedFault("invalid_vocal_state", "Actual playable vocal samples differ from their owned clock/channel contract")
+    context.budget.charge(work=samples.size, reserve=samples.size * 4)
+    return {"samples": samples.astype(np.float32), "sample_rate": rate, "vocalState": state,
+            "nativeSource": retained, "identity": state["identity"], "coverage": state["coverage"], "uncertainty": state["uncertainty"]}

@@ -204,9 +204,34 @@ function nativeWaveform(canvas, rows, total, position) {
 }
 function scoreView(score, selected) {
   const canvas = el("canvas", null, "score"), events = score.events || score.notes || []; if (!events.length) return el("p", "No aligned score is present.", "copy");
-  canvas.width = 1200; canvas.height = 260; const end = events.reduce((end, e) => Math.max(end, (e.startTick ?? e.onset ?? 0) + (e.durationTicks ?? e.duration ?? 0)), 1), pitches = events.map(e => e.pitch).filter(Number.isFinite), low = pitches.reduce((a, b) => Math.min(a, b), 48), high = pitches.reduce((a, b) => Math.max(a, b), 72), c = canvas.getContext("2d");
-  for (const event of events) { const x = (event.startTick ?? event.onset ?? 0) / end * 1160 + 20, w = (event.durationTicks ?? event.duration ?? 0) / end * 1160, y = 220 - (event.pitch - low) / Math.max(1, high - low) * 195; c.fillStyle = event.role === "melody" ? "#d9c79b" : "#8ab2b8"; c.fillRect(x, y, Math.max(2, w - 1), 6); }
-  canvas.onclick = e => { const r = canvas.getBoundingClientRect(), time = ((e.clientX - r.left) / r.width * canvas.width - 20) / 1160 * end; const event = events.find(e => time >= (e.startTick ?? e.onset) && time < (e.startTick ?? e.onset) + (e.durationTicks ?? e.duration)); if (event) selected(event); }; return canvas;
+  const quantity = value => { if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (value && Number.isSafeInteger(value.numerator) && Number.isSafeInteger(value.denominator) && value.denominator > 0) return value.numerator / value.denominator;
+    throw new Error("This score has no finite explicit native clock coordinate."); };
+  const ticks = events.every(event => event.startTick !== undefined && event.durationTicks !== undefined),
+    timed = events.map((event, index) => ({ event, index, start: quantity(ticks ? event.startTick : event.start ?? event.onset), duration: quantity(ticks ? event.durationTicks : event.duration) }));
+  if (timed.some(row => row.start < 0 || row.duration <= 0)) throw new Error("This native score contains an invalid event interval.");
+  const nativePitch = events.some(event => Number.isFinite(event.pitch)), frequencyPitch = !nativePitch && events.some(event => Number.isFinite(event.frequency_hz) && event.frequency_hz > 0),
+    pitchOf = event => nativePitch ? Number.isFinite(event.pitch) ? event.pitch : null : frequencyPitch && Number.isFinite(event.frequency_hz) && event.frequency_hz > 0 ? Math.log2(event.frequency_hz) : null,
+    pitched = events.map(pitchOf).filter(value => value !== null), low = pitched.reduce((a, b) => Math.min(a, b), Infinity), high = pitched.reduce((a, b) => Math.max(a, b), -Infinity),
+    unpitched = [...new Set(events.filter(event => pitchOf(event) === null).map(event => event.role || event.source || event.kind))],
+    end = timed.reduce((end, row) => Math.max(end, row.start + row.duration), 0), rectangles = [], c = canvas.getContext("2d");
+  canvas.width = 1200; canvas.height = 280 + 18 * unpitched.length; canvas.tabIndex = 0;
+  canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", `Actual native score, ${events.length} events, ${ticks ? "ticks" : "seconds"}. Use arrow keys to select events.`);
+  let active = -1;
+  for (const row of timed) { const pitch = pitchOf(row.event), x = row.start / end * 1110 + 70, w = row.duration / end * 1110,
+      y = pitch === null ? 244 + unpitched.indexOf(row.event.role || row.event.source || row.event.kind) * 18 : 210 - (pitch - low) / Math.max(Number.EPSILON, high - low) * 170;
+    rectangles.push({ ...row, x, y, width: Math.max(2, w - 1), height: 7 }); }
+  const paint = () => { c.clearRect(0, 0, canvas.width, canvas.height); c.font = "12px system-ui"; c.fillStyle = "#b7b7c8";
+    c.fillText(ticks ? "Native ticks" : "Seconds", 70, 18); c.fillText(end.toPrecision(6), 1110, 18);
+    if (pitched.length) { c.fillText(frequencyPitch ? `${(2 ** high).toPrecision(4)} Hz` : high.toPrecision(4), 4, 45); c.fillText(frequencyPitch ? `${(2 ** low).toPrecision(4)} Hz` : low.toPrecision(4), 4, 214); }
+    for (const [index, role] of unpitched.entries()) c.fillText(String(role || "Unpitched"), 4, 251 + index * 18);
+    for (const row of rectangles) { c.fillStyle = row.index === active ? "#f4e3b2" : row.event.role === "melody" ? "#d9c79b" : "#8ab2b8"; c.fillRect(row.x, row.y, row.width, row.height); } };
+  const choose = row => { active = row.index; paint(); selected(row.event, row.index); };
+  canvas.onclick = event => { const bounds = canvas.getBoundingClientRect(), x = (event.clientX - bounds.left) / bounds.width * canvas.width, y = (event.clientY - bounds.top) / bounds.height * canvas.height,
+      hit = rectangles.find(row => x >= row.x && x <= row.x + row.width && y >= row.y - 5 && y <= row.y + row.height + 5); if (hit) choose(hit); };
+  canvas.onkeydown = event => { if (!["ArrowLeft", "ArrowRight", "Home", "End", "Enter"].includes(event.key)) return; event.preventDefault();
+    const index = event.key === "Home" ? 0 : event.key === "End" ? rectangles.length - 1 : event.key === "ArrowLeft" ? Math.max(0, active - 1) : event.key === "ArrowRight" ? Math.min(rectangles.length - 1, active + 1) : Math.max(0, active); choose(rectangles[index]); };
+  paint(); return canvas;
 }
 async function audioView(card, expanded) {
   const box = el("div"), media = [], stemMedia = [];
@@ -258,7 +283,7 @@ async function audioView(card, expanded) {
   }
   if (!media.length) unavailable(box, "No playable audio is available in this revision.");
   const alignment = card.native.score || card.native.alignment;
-  if (alignment?.events || alignment?.notes) box.append(scoreView(alignment, event => selectFeature(card, event.id).catch(error)));
+  if (alignment?.events || alignment?.notes) box.append(scoreView(alignment, (event, index) => selectFeature(card, event.id || { nativePath: `/${card.native.score ? "score" : "alignment"}/${alignment.events ? "events" : "notes"}/${index}` }).catch(error)));
   if (alignment?.words || alignment?.phones) { const row = el("div", null, "legend"); for (const segment of alignment.words || alignment.phones) row.append(button(segment.text || segment.phone, () => { for (const node of media) node.currentTime = segment.start; return selectFeature(card, segment.id); })); box.append(row); }
   if (card.native.stems?.length) { const stems = el("div", null, "stems"); for (const reference of card.native.stems) {
     const stemCard = reference.object ? await resolveCard(reference, card) : card, item = reference.object ? items(stemCard).find(item => item.mime?.startsWith("audio/")) : reference;
@@ -290,11 +315,51 @@ async function animation(card, expanded) {
   if (v.phases) box.append(valueView(v.phases)); if (v.contacts) box.append(relationships(v.contacts, card)); return box;
 }
 function relationships(relations, owner) {
-  const box = el("div"); for (const [id, r] of entries(relations)) {
+  const box = el("div"), nativeRelations = native(relations), rows = nativeRelations?.ports || nativeRelations?.from || nativeRelations?.subject
+    ? [[nativeRelations.id, nativeRelations]] : entries(nativeRelations);
+  for (const [id, record] of rows) { const r = native(record);
     const row = el("article", null, "relationship"), head = el("div", null, "relationship-heading"), ports = r.ports || { from: r.from || r.subject, to: r.to || r.target };
     for (const [role, target] of Object.entries(ports)) if (target) head.append(el("span", words(role)), sourceButton(target, target.label || target.object || target, owner));
     row.append(head); for (const value of [r.label || r.type, r.mechanism || r.consequence, r.scope || r.validity].filter(Boolean)) row.append(el("p", display(value))); if (id) row.dataset.relation = id; box.append(row);
   } return box;
+}
+function nativeCurve(points, card, { x = "time", y = "value", xLabel = "Time (s)", yLabel = "", onSelect } = {}) {
+  if (!points?.length) throw new Error("This native curve has no observed samples.");
+  const values = points.map(point => Array.isArray(point[y]) ? point[y] : [point[y]]), xs = points.map(point => point[x]);
+  if (xs.some(value => !Number.isFinite(value)) || values.some(row => row.some(value => !Number.isFinite(value)))) throw new Error("Native curve coordinates are unavailable.");
+  if (!values[0].length || values.some(row => row.length !== values[0].length)) throw new Error("Native curve channels have inconsistent extents.");
+  const width = 640, height = 220, margin = 44, minimumX = xs.reduce((a, b) => Math.min(a, b), Infinity), maximumX = xs.reduce((a, b) => Math.max(a, b), -Infinity),
+    minimumY = values.reduce((minimum, row) => row.reduce((a, b) => Math.min(a, b), minimum), Infinity), maximumY = values.reduce((maximum, row) => row.reduce((a, b) => Math.max(a, b), maximum), -Infinity),
+    spanX = maximumX - minimumX || 1, spanY = maximumY - minimumY || Math.max(1, Math.abs(minimumY)),
+    px = value => margin + (value - minimumX) / spanX * (width - 2 * margin), py = value => height - margin - (value - minimumY) / spanY * (height - 2 * margin),
+    chart = svg("svg", { viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": `${yLabel || y} against ${xLabel}` }); chart.classList.add("native-curve");
+  chart.append(svg("path", { d: `M${margin},${margin}V${height - margin}H${width - margin}`, fill: "none", stroke: "currentColor", "stroke-opacity": .3 }));
+  const colors = ["#a99bea", "#77d3c4", "#edbd7b", "#dc96be"];
+  for (let channel = 0; channel < values[0].length; channel++) { const line = svg("polyline", { points: points.map((point, index) => `${px(point[x])},${py(values[index][channel])}`).join(" "),
+      fill: "none", stroke: colors[channel % colors.length], "stroke-width": 2.2 }); chart.append(line); }
+  for (const [label, x, y, anchor] of [[`${minimumY.toPrecision(4)} ${yLabel}`, margin - 6, height - margin, "end"], [`${maximumY.toPrecision(4)}`, margin - 6, margin + 4, "end"], [xLabel, width / 2, height - 8, "middle"]]) {
+    const text = svg("text", { x, y, "text-anchor": anchor, fill: "currentColor", "font-size": 11 }); text.textContent = label; chart.append(text);
+  }
+  if (onSelect) { chart.tabIndex = 0; const choose = event => { const bounds = chart.getBoundingClientRect(), fraction = Math.max(0, Math.min(1, ((event.clientX - bounds.left) / bounds.width * width - margin) / (width - margin * 2))),
+        desired = minimumX + fraction * spanX, index = xs.reduce((best, value, at) => Math.abs(value - desired) < Math.abs(xs[best] - desired) ? at : best, 0); onSelect(points[index], index); };
+    chart.onclick = choose; chart.onkeydown = event => { if (event.key === "Enter") onSelect(points[0], 0); };
+  }
+  return chart;
+}
+async function motionView(card, expanded) {
+  const box = el("div", null, "card-body"), v = card.native;
+  for (const value of v.demonstrations || []) box.append(await renderNative(await resolveCard(value, card), expanded));
+  const action = card.actions?.["Inspect trajectory"], period = v.period?.[0] / v.period?.[1];
+  if (action?.state === "bound" && Number.isFinite(period) && period > 0) {
+    const trace = await invoke(card, action, { driver: v.id, samples: 129, start: 0, end: period }); if (card.viewScope.disposed) return box;
+    const points = trace.points || trace.observation?.points; if (!points) throw new Error("The owned Motion operation returned no native phase trace.");
+    const readout = el("output", null, "native-phase-readout"), slider = el("input"); slider.type = "range"; slider.min = 0; slider.max = points.length - 1; slider.step = 1; slider.value = 0; slider.setAttribute("aria-label", "Inspect native phase");
+    const inspect = (point, index) => { slider.value = index; readout.textContent = `${timeLabel(point.time)} · ${point.value.map(value => value.toPrecision(5)).join(", ")} ${display(v.units)} · phase ${(point.time / period).toFixed(3)}`;
+      state.selection = { ...card.handle, time: point.time, phase: point.time / period }; state.card = card; selectionCaption(); };
+    box.append(nativeCurve(points, card, { yLabel: display(v.units), onSelect: inspect }), nativeCurve(points, card, { y: "derivative", yLabel: `${display(v.units)}/s`, onSelect: inspect }));
+    slider.oninput = () => inspect(points[Number(slider.value)], Number(slider.value)); box.append(slider, readout); inspect(points[0], 0);
+  }
+  box.append(valueView({ target: v.target || v.targets, effect: v.effect, frame: v.frame, period: v.period, contacts: v.contacts, variation: v.variation, closure: v.closureTolerance })); return box;
 }
 function taxonomy(card) {
   const v = card.native, nodes = new Map([...entries(v.nodes), ...entries(v.entries || v.leaves)]), roots = v.roots || [], box = el("div", null, "card-body"), toolbar = el("div", null, "taxonomy-toolbar"), search = el("input", null, "search"), tree = el("div", null, "taxonomy-tree");
@@ -346,13 +411,75 @@ async function studies(card, expanded) {
   for (const key of ["mechanism", "conclusions", "boundaries", "counterexamples", "evidence", "improvements", "regressions"]) if (v[key] !== undefined) { const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(v[key])); box.append(section); }
   if (!box.children.length) box.append(el("p", "This revision contains no accepted study evidence for this selection.", "copy")); return box;
 }
+async function styleGrammar(card, expanded) {
+  const box = el("div", null, "card-body"), rule = card.native, examples = rule.examples || [], chooser = el("select"), sourceView = el("div"), output = el("div", null, "operation-result");
+  if (rule.description) box.append(el("p", rule.description, "copy"));
+  box.append(valueView(Object.fromEntries(Object.entries(rule).filter(([key]) => !["actions", "examples", "description"].includes(key)))));
+  if (rule.widthKnots?.length) box.append(nativeCurve(rule.widthKnots.map(([position, width]) => ({ position, width })), card,
+    { x: "position", y: "width", xLabel: "Normalized stroke distance", yLabel: rule.units || "native width", onSelect: (_, index) => selectFeature(card, { nativePath: `/widthKnots/${index}` }).catch(error) }));
+  if (!examples.length) { unavailable(box, "This grammar has no bound native study source in this revision."); return box; }
+  chooser.setAttribute("aria-label", "Native grammar study source"); let current, sourceScope, generation = 0;
+  for (const [index, reference] of examples.entries()) { const option = el("option", reference.label || `Study ${index + 1}`); option.value = index; chooser.append(option); }
+  const select = async () => { const ticket = ++generation; sourceScope?.dispose(); sourceScope = viewScope(expanded, card.viewScope);
+    const selected = await resolveCard(examples[Number(chooser.value)], { ...card, viewScope: sourceScope }); if (ticket !== generation || sourceScope.disposed) return;
+    const rendered = await renderNative(selected, expanded); if (ticket !== generation || sourceScope.disposed) return; current = selected; sourceView.replaceChildren(rendered);
+    chooser.options[Number(chooser.value)].textContent = selected.title; };
+  chooser.onchange = () => select().catch(error); box.append(chooser, sourceView);
+  const action = card.actions?.["Construct study"];
+  if (action?.state === "bound") box.append(button("Construct with this grammar", async node => { if (!current) return; node.disabled = true;
+    try { const protectedFeatures = [...new Set([...(rule.protectedFeatures || []), ...(current.native.protectedFeatures || [])])],
+        result = await invoke(card, action, { source: current.id, protectedFeatures }); if (card.viewScope.disposed) return;
+      output.replaceChildren(); const count = await operationOutputs(result, output, card, expanded); if (!count) throw new Error("The owned style construction returned no retained native study.");
+      output.prepend(el("p", "Constructed native study; independent stylistic acceptance is separate.", "caption"));
+    } finally { node.disabled = false; } }, "primary"));
+  box.append(output); await select(); return box;
+}
+async function musicGrammar(card, expanded) {
+  const box = el("div", null, "card-body"), era = card.native, form = el("div", null, "musical-form"), states = el("div", null, "musical-form-states"), detail = el("section", null, "detail-section");
+  if (era.description) box.append(el("p", era.description, "copy"));
+  for (const [id, phase] of entries(era.form?.states)) states.append(button(phase.title || phase.name || id, async () => {
+    detail.replaceChildren(el("h3", phase.title || phase.name || id), valueView(phase));
+    for (const next of phase.next || []) detail.append(button(`Continue to ${next}`, () => selectFeature(card, next)));
+    for (const example of phase.examples || []) detail.append(await renderNative(await resolveCard(example, card), expanded));
+    await selectFeature(card, id);
+  }, "native-role"));
+  form.append(states, detail); box.append(form);
+  for (const key of ["metre", "pitch", "rhythms", "arrangement", "signalChains"]) if (era[key]) { const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(era[key])); box.append(section); }
+  const action = card.actions?.["Audition composition"];
+  if (action?.state === "bound") { const parameters = {}, output = el("div", null, "operation-result"); box.append(nativeProducer(card), taskParameters(era.parameterControls, parameters));
+    box.append(button("Construct and hear an original passage", async node => { node.disabled = true;
+      try { for (const name of ["bars", "tonic", "ticksPerBeat", "tempoBeatsPerMinute"]) if (!Number.isFinite(parameters[name])) throw new Error(`Set ${words(name)} using this era's native musical units.`);
+        const offer = card.taskProducer; if (!offer) throw new Error("Attach and select a Sound executable with the native score role.");
+        const producer = { namespace: offer.namespace, revision: offer.revision, operation: offer.operation, constructionRole: offer.constructionRole,
+          inputs: producerInputs(offer, { inputs: {}, parameters }), ...(offer.lease ? { lease: offer.lease, lease_epoch: offer.lease_epoch, generation: offer.generation } : {}), ...(offer.binding ? { binding: offer.binding } : {}) },
+          result = await invoke(card, action, { ...parameters, producer }); if (card.viewScope.disposed) return; output.replaceChildren();
+        if (result.scoreObject) output.append(await renderNative(await resolveCard(result.scoreObject, card), expanded));
+        if (!await operationOutputs(result, output, card, expanded)) throw new Error("The scoped Sound operation returned no retained audible construction.");
+      } finally { node.disabled = false; }
+    }, "primary")); box.append(output);
+  }
+  return box;
+}
 async function invoke(card, action, inputs = {}) {
   if (action.state !== "bound") throw new Error("The selected operation is not available in this file.");
   const declaration = native(action.declaration) || {}, creative = (action.mode || declaration.mode) === "creative";
-  const boundInputs = { ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs,
+  const availableInputs = { ...(declaration.inputDefaults || {}), ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs,
     selections: state.task.selections, controls: state.task.controls, nativeInputs: state.task.inputs, task: state.task };
+  const roles = declaration.contract?.inputs, boundInputs = roles ? Object.fromEntries(Object.keys(roles).filter(name => Object.hasOwn(availableInputs, name)).map(name => [name, availableInputs[name]])) : availableInputs;
   const result = await rpc("derivativeInvoke", { ...nativePin(card), object: card.id, operation: action.operation, creative, inputs: boundInputs, selection: state.selection, task: state.task });
   if (card.handle.namespace === state.file.namespace && result.revision && result.revision !== state.file.revision) await load(); return result;
+}
+async function contextualAction(card, action) {
+  const destination = action.binding?.destination;
+  if (destination) {
+    const file = card.fileView || state.file;
+    if (!(file.sections || []).some(section => section.id === destination)) throw new Error("This file revision has no declared destination for the selected native action.");
+    if (card.fileView?.selectSection) return card.fileView.selectSection(destination);
+    if (card.handle.namespace !== state.file.namespace || card.handle.revision !== state.file.revision) throw new Error("Open the independently pinned file to use this action.");
+    if (by("expanded").open) by("expanded").close();
+    return showSection(destination);
+  }
+  const result = await invoke(card, action); await showContext(card, result.observation || result);
 }
 function acceptsInput(slot, file) {
   const types = slot.acceptedMimeTypes || slot.mimeTypes || [], extensions = slot.extensions || [];
@@ -384,17 +511,17 @@ function inputSlot(slot, card) {
   target.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); field.click(); } };
   box.append(title); if (slot.description) box.append(el("p", slot.description, "copy")); box.append(field, target, message, list); render(); return box;
 }
-function taskParameters(declarations) {
+function taskParameters(declarations, parameters = state.task.parameters) {
   const box = el("div", null, "task-parameters");
   for (const declaration of declarations || []) { if (!declaration.id) continue; const row = el("label", declaration.label || words(declaration.id)); let field;
     if (declaration.options) { field = el("select"); for (const option of declaration.options) { const choice = el("option", option.label || display(option.value ?? option)); choice.value = JSON.stringify(option.value ?? option); field.append(choice); }
-      if (state.task.parameters[declaration.id] !== undefined || declaration.default !== undefined) field.value = JSON.stringify(state.task.parameters[declaration.id] ?? declaration.default);
-      field.onchange = () => state.task.parameters[declaration.id] = JSON.parse(field.value);
-    } else if (declaration.type === "number" || declaration.type === "integer") { field = el("input"); field.type = "number"; if (declaration.minimum !== undefined) field.min = declaration.minimum; if (declaration.maximum !== undefined) field.max = declaration.maximum; field.step = declaration.step || (declaration.type === "integer" ? 1 : "any"); field.value = state.task.parameters[declaration.id] ?? declaration.default ?? "";
-      field.oninput = () => { if (field.checkValidity() && field.value !== "") state.task.parameters[declaration.id] = Number(field.value); }; }
-    else if (declaration.type === "boolean") { field = el("input"); field.type = "checkbox"; field.checked = state.task.parameters[declaration.id] ?? declaration.default ?? false; field.onchange = () => state.task.parameters[declaration.id] = field.checked; }
+      if (parameters[declaration.id] !== undefined || declaration.default !== undefined) field.value = JSON.stringify(parameters[declaration.id] ?? declaration.default);
+      field.onchange = () => parameters[declaration.id] = JSON.parse(field.value);
+    } else if (declaration.type === "number" || declaration.type === "integer") { field = el("input"); field.type = "number"; if (declaration.minimum !== undefined) field.min = declaration.minimum; if (declaration.maximum !== undefined) field.max = declaration.maximum; field.step = declaration.step || (declaration.type === "integer" ? 1 : "any"); field.value = parameters[declaration.id] ?? declaration.default ?? "";
+      field.oninput = () => { if (field.checkValidity() && field.value !== "") parameters[declaration.id] = Number(field.value); else delete parameters[declaration.id]; }; }
+    else if (declaration.type === "boolean") { field = el("input"); field.type = "checkbox"; field.checked = parameters[declaration.id] ?? declaration.default ?? false; field.onchange = () => parameters[declaration.id] = field.checked; }
     else continue;
-    if (declaration.default !== undefined && state.task.parameters[declaration.id] === undefined) state.task.parameters[declaration.id] = declaration.default;
+    if (declaration.default !== undefined && parameters[declaration.id] === undefined) parameters[declaration.id] = declaration.default;
     row.append(field); if (declaration.units) row.append(el("span", declaration.units, "caption")); box.append(row);
   } return box;
 }
@@ -414,7 +541,7 @@ function nativeProducer(card) {
   select.onchange = choose; const admitted = offers.map((offer, index) => ({ offer, index })).filter(row => row.offer.bindingStatus === "bound"); if (admitted.length === 1) select.value = String(admitted[0].index); choose(); box.append(select, note); return box;
 }
 function producerInputs(offer, task) {
-  const declared = offer.contract.inputs, result = {}, defaults = offer.inputs || offer.defaults || {};
+  const declared = offer.contract.inputs, result = {}, defaults = offer.inputs || offer.inputDefaults || offer.defaults || {};
   for (const name of Object.keys(declared)) {
     if (name === offer.constructionRole || ["instruction", "seed", "revision"].includes(name)) continue;
     if (name === "nativeInputs") result[name] = task.inputs;
@@ -482,23 +609,32 @@ async function renderNative(card, expanded = false) {
         else { dispose(true); const scope = viewScope(true), content = await embeddedFile(card.handle, true, scope, version); if (!scope.disposed) { by("expanded-title").textContent = card.title; by("expanded-role").textContent = "Complete Theme version"; by("expanded-content").replaceChildren(content); if (!by("expanded").open) by("expanded").showModal(); } }
       }, "primary")); return box; }
     case "theme-system": { const box = el("div", null, "card-body"); for (const value of card.native.representations || []) box.append(await renderNative(await resolveCard(value, card), expanded)); for (const key of ["requirements", "dependencies", "variation", "interaction", "verification"]) { const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(card.native[key])); box.append(section); } return box; }
-    case "motion": { const box = el("div", null, "card-body"); for (const value of card.native.demonstrations || []) box.append(await renderNative(await resolveCard(value, card), expanded)); box.append(valueView({ phases: card.native.phases, targets: card.native.targets, fixed: card.native.fixed, variation: card.native.variation })); return box; }
+    case "motion": return motionView(card, expanded);
     case "study": case "audio-study": case "animation-study": case "mechanism-study": case "evolution": return studies(card, expanded);
-    case "style-grammar": case "music-grammar": case "mechanism": { const box = el("div", null, "card-body"); if (card.native.description) box.append(el("p", card.native.description, "copy")); for (const value of card.native.examples || []) box.append(await renderNative(await resolveCard(value, card), expanded)); box.append(valueView(card.native.rules || card.native.observables || card.native.grammar));
-      const actions = el("div", null, "actions"); for (const [name, action] of Object.entries(card.actions || {})) if (action.state === "bound") actions.append(button(words(name), async () => { const result = await invoke(card, action); await showContext(card, result.observation || result); })); box.append(actions); return box; }
+    case "style-grammar": return styleGrammar(card, expanded);
+    case "music-grammar": return musicGrammar(card, expanded);
+    case "mechanism": { const box = el("div", null, "card-body"); if (card.native.description) box.append(el("p", card.native.description, "copy")); for (const value of card.native.examples || []) box.append(await renderNative(await resolveCard(value, card), expanded));
+      box.append(valueView(card.native.rules || card.native.observables || card.native.grammar || Object.fromEntries(Object.entries(card.native).filter(([key]) => !["actions", "examples", "description"].includes(key)))));
+      const actions = el("div", null, "actions"); for (const [name, action] of Object.entries(card.actions || {})) if (action.state === "bound") actions.append(button(words(name), () => contextualAction(card, action))); box.append(actions); return box; }
     case "result": case "native": { const v = card.native, media = items(card); if (v.blocks || v.text) return textView(card); if (v.vertices || v.assetType === "gltf" || media.some(i => i.mime?.startsWith("model/"))) return mesh(card, expanded); if (media.some(i => i.mime?.startsWith("audio/"))) return audioView(card, expanded); if (v.frames || media.some(i => i.mime?.startsWith("video/"))) return animation(card, expanded); if (v.paths || v.layers || media.some(i => i.mime?.startsWith("image/"))) return illustration(card, expanded);
+      if (v.score?.events) { const box = el("div", null, "card-body"); box.append(scoreView(v.score, (_, index) => selectFeature(card, { nativePath: `/score/events/${index}` }).catch(error)), valueView(v.clock), valueView(v.source)); return box; }
       if (v.targetFile) { const handle = typeof v.targetFile === "object" ? v.targetFile : { object: v.targetFile };
         if (!handle.namespace || !handle.revision || !handle.object) throw new Error("The constructed file has no independent pinned inspection handle.");
         return embeddedFile(handle, expanded, card.viewScope); } return valueView(v.observations || v); }
-    default: { const box = el("div", null, "card-body"); box.append(valueView(card.native)); return box; }
+    default: { const box = el("div", null, "card-body"); box.append(valueView(card.native));
+      const actions = el("div", null, "actions"); for (const [name, action] of Object.entries(card.actions || {})) if (action.state === "bound") actions.append(button(words(name), () => contextualAction(card, action))); if (actions.children.length) box.append(actions); return box; }
   }
 }
 async function embeddedFile(handle, expanded, parentScope, version) {
   let target = await rpc("derivativeDescribe", { ...nativePin(handle), object: handle.object, ...(version ? { version } : {}) });
   const box = el("div"), navigation = el("nav", null, "nested-sections"), content = el("div");
   if (!target.humanFacing) { box.append(el("p", "This native Identification Taxonomy is available to machine queries.", "copy")); return box; }
-  let nestedScope = null, generation = 0;
-  const controller = { async selectVersion(selected) { target = await rpc("derivativeDescribe", { ...nativePin(handle), object: handle.object, version: selected }); await open("overview"); } };
+  let nestedScope = null, generation = 0, versionGeneration = 0;
+  const controller = { get namespace() { return target.namespace; }, get revision() { return target.revision; }, get sections() { return target.sections; },
+    get contextualOffers() { return target.contextualOffers; }, get clips() { return target.clips; },
+    async selectSection(id) { return open(id); },
+    async selectVersion(selected) { const ticket = ++versionGeneration, next = await rpc("derivativeDescribe", { ...nativePin(handle), object: handle.object, version: selected });
+      if (ticket !== versionGeneration || parentScope.disposed) return; target = next; await open("overview"); } };
   const open = async id => { const current = ++generation; nestedScope?.dispose(); nestedScope = viewScope(expanded, parentScope);
     for (const node of navigation.children) node.setAttribute("aria-current", node.dataset.section === id ? "page" : "false");
     const rendered = await renderSections(target, id, expanded, nestedScope, controller); if (current === generation && !parentScope.disposed) content.replaceChildren(rendered); };
@@ -523,19 +659,23 @@ async function expand(card) { dispose(true); const scope = viewScope(true); card
 function selectionCaption() { const selected = state.selection, parts = [state.card?.title || state.file?.title || "This file"]; if (selected?.feature) parts.push(selected.feature); if (selected?.time !== undefined) parts.push(timeLabel(selected.time)); if (selected?.text) parts.push(`“${selected.text.slice(0, 100)}”`); by("selection-caption").textContent = parts.join(" · "); }
 async function showContext(card, context, related = []) {
   by("context-title").textContent = card.title; by("context-content").replaceChildren();
-  for (const key of ["requirements", "dependencies", "variation", "interaction", "verification", "evidence", "provenance"]) { const value = context[key] ?? card.native[key]; if (value == null) continue; const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(value)); by("context-content").append(section); }
+  for (const key of ["requirements", "dependencies", "variation", "interaction", "verification", "evidence", "provenance"]) { const value = context[key] ?? card.native?.[key]; if (value == null) continue; const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(value)); by("context-content").append(section); }
   if (context.correspondences?.length) { const section = el("section", null, "detail-section"); section.append(el("h3", "Corresponding representations")); for (const relation of context.correspondences) section.append(sourceButton(relation.representation, relation.native?.title, card)); by("context-content").append(section); }
   if (card.relations?.length || context.relations?.length) by("context-content").append(relationships(context.relations || card.relations, card));
   if (related.length) { const section = el("section", null, "detail-section"); section.append(el("h3", "Related knowledge")); for (const object of related) section.append(sourceButton(object.id, native(object)?.title || object.id, card)); by("context-content").append(section); }
-  if (!by("context-content").children.length) by("context-content").append(valueView(context.native || card.native)); by("context").hidden = false;
+  if (!by("context-content").children.length) by("context-content").append(valueView(context.native ?? card.native)); by("context").hidden = false;
 }
 async function selectNative(reference, owner) { const handle = typeof reference === "object" ? reference : { object: reference }, source = owner || state.card || state.file, result = await rpc("derivativeSelect", { ...nativePin(handle, source), object: handle.object }); state.selection = result.selection; state.card = { ...result.content, fileView: source.fileView }; selectionCaption(); await showContext(state.card, result.context || {}, result.related || []); }
-async function selectFeature(card, feature) { if (!feature) return selectNative(card.handle); state.card = card; state.selection = { ...card.handle, feature }; selectionCaption(); const result = await rpc("derivativeSelect", { ...nativePin(card), object: card.id, feature });
-  const featureNative = native(result.featureRecord), selected = result.featureRecord ? { ...card, native: featureNative, title: featureNative.title || featureNative.name || featureNative.canonicalLabel || feature } : card;
-  await showContext(selected, { ...(result.context || {}), native: native(result.featureRecord) || result.context?.native, correspondences: result.correspondence?.correspondences, relations: result.featureRelations || result.context?.relations }, result.related || []); }
+async function selectFeature(card, feature) { if (!feature) return selectNative(card.handle); const selector = typeof feature === "object" && feature.nativePath ? { nativePath: feature.nativePath } : { feature };
+  state.card = card; state.selection = { ...card.handle, ...selector }; selectionCaption(); const result = await rpc("derivativeSelect", { ...nativePin(card), object: card.id, ...selector });
+  const featureNative = native(result.featureRecord), selected = result.featureRecord ? { ...card, native: featureNative, title: featureNative?.title || featureNative?.name || featureNative?.canonicalLabel || (typeof feature === "string" ? feature : feature.nativePath) } : card;
+  await showContext(selected, { ...(result.context || {}), native: featureNative ?? result.context?.native, correspondences: result.correspondence?.correspondences, relations: result.featureRelations || result.context?.relations }, result.related || []);
+  if (!result.featureRecord && result.featureMatches?.length > 1) { const choices = el("section", null, "detail-section"); choices.append(el("h3", "Choose the corresponding native role"));
+    for (const match of result.featureMatches) choices.append(button(native(match)?.title || native(match)?.name || match.nativePath, () => selectFeature(card, { nativePath: match.nativePath })));
+    by("context-content").prepend(choices); } }
 async function load() {
   const file = await rpc("derivativeDescribe", { version: state.version || undefined }); state.file = file; state.selection = null; state.card = null;
-  by("title").textContent = file.title || file.profileTitle; by("profile").textContent = file.profileTitle || file.profile; by("clip").hidden = !file.profile?.startsWith("E") && file.profile !== "K02"; by("conversation").hidden = !file.humanFacing; by("context").hidden = true; by("sections").replaceChildren();
+  by("title").textContent = file.title || file.profileTitle; by("profile").textContent = file.profileTitle || file.profile; by("clip").hidden = !file.profile?.startsWith("E") && !["K02", "K05"].includes(file.profile); by("conversation").hidden = !file.humanFacing; by("context").hidden = true; by("sections").replaceChildren();
   if (!file.humanFacing) { dispose(); by("content").replaceChildren(el("div", "Identification Taxonomy is available through native queries and the Identification laboratory.", "scope-note")); return; }
   for (const section of file.sections) { const node = button(section.title, () => showSection(section.id)); node.dataset.section = section.id; by("sections").append(node); }
   const id = file.sections.some(s => s.id === state.section) ? state.section : file.sections[0]?.id; if (id) await showSection(id); selectionCaption(); status();

@@ -154,9 +154,21 @@ def compare_collection(context, subject, taxonomy, request, assets):
             if linked and linked.get("revision"):
                 try:
                     character = admitted_handle(context, linked, "character-comparison")
-                    match = context.query(character, {"operation": "characterGraphMatch", "observed": {"nodes": subject["nodes"], "relations": subject["edges"]},
+                    native_inputs = {"observed": {"nodes": subject["nodes"], "relations": subject["edges"]},
                         "unmatchedCost": policy["unmatched_cost"], "unmatchedRelationCost": policy["relation_missing_cost"],
-                        "relationMismatchCost": policy["relation_conflict_cost"], "maximumSearchWork": request["graph_work_per_candidate"]})
+                        "relationMismatchCost": policy["relation_conflict_cost"], "maximumSearchWork": request["graph_work_per_candidate"]}
+                    profile = context.query(character, {"operation": "get", "kind": "objects", "id": character.object_id, "pointer": ""})
+                    if profile.get("complete") is not True or len(profile.get("records", ())) != 1:
+                        raise OwnedFault("unavailable_dependency", "Pinned Character profile is not fully available through this clip")
+                    mechanism = profile["records"][0]["payload"]["operations"].get("character.graph-match")
+                    if mechanism is None:
+                        match = context.query(character, {"operation": "characterGraphMatch", **native_inputs})
+                    else:
+                        offers = [offer for offer in context.offers if (offer.owner, offer.revision, offer.mechanism) ==
+                                  (character.namespace, character.revision, mechanism)]
+                        if len(offers) != 1:
+                            raise OwnedFault("unavailable_dependency", "Actual Character matching closure has no unique admitted native offer")
+                        match = context.invoke_offer(offers[0], {**native_inputs, "maximumFrontierStates": request["graph_frontier_states"]})
                     result["graph"] = match
                     if match.get("globalOptimumWithinTolerance") is True:
                         assignments = match["assignments"]
