@@ -327,12 +327,28 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
     # These are explicit derived conditioning copies consumed by f32 learned
     # operators. Original physical waveform values remain independently held
     # by the source file/native construction; this is never an authority cast.
-    if entry in ("codec.encode","voice.alignment","voice.transcription.context") and "media" in builder.inputs:
+    if entry in ("codec.encode","voice.alignment","voice.transcription.context","creator.source.image","creator.source.audio","creator.source.video") and "media" in builder.inputs:
         builder.inputs["media"]["conversion"]={"from":["float64","<f8",">f8"],"to":"f32","rounding":"nearest-even","purpose":"derived-conditioning"}
     if entry == "intent":
         result = {"context": intent(builder, "tokens", spec)}
     elif entry == "native.construction":
         result = construction_context(builder, spec)
+    elif entry in ("creator.source.image", "creator.source.audio", "creator.source.video"):
+        if spec.profile != "E09":
+            raise OwnedFault("incompatible_profile", "Owned source observation parameters belong to File Creator")
+        modality = entry.rsplit(".", 1)[1]
+        dimensions = {"image":2,"audio":1,"video":3}[modality]
+        channels = spec.source_audio_channels if modality == "audio" else spec.input_channels
+        if len(input_shapes["media"]) != dimensions+2 or input_shapes["media"][1] != channels:
+            raise OwnedFault("invalid_program", "Actual source media channels/rank differ from the acquired observation topology")
+        state = "media"
+        for index in range(len(spec.codec_widths)):
+            state = builder.convolution(state, f"{modality}_source.stages.{index}.0", stride=2, padding=1)
+            state = builder.residual(state, f"{modality}_source.stages.{index}.1")
+        state = builder.convolution(state, f"{modality}_source.project")
+        batch, width, *extent = builder.shapes[state]
+        state = builder.transpose(builder.reshape(state, (batch, width, math.prod(extent))), (0,2,1))
+        result = {"context":builder.position(state, extent)}
     elif entry == "visual.edit-localization":
         batch,channels,height,width=input_shapes["image"]
         factor=2**len(spec.codec_widths)

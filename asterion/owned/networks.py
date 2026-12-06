@@ -576,6 +576,37 @@ class PerceptionModel(nn.Module):
                 "variance": F.softplus(self.variance(queries)), "features": queries}
 
 
+class CreatorSourceEncoder(nn.Module):
+    """An independently acquired E09 perceptual path over actual native media.
+
+    Every spatial/time position reaches the owned reasoning context. The
+    original media and its exact coordinates/clock remain independently held;
+    these receiver-owned numerical features do not replace source authority.
+    """
+    def __init__(self, spec, dimensions, channels):
+        super().__init__()
+        conv = (nn.Conv1d, nn.Conv2d, nn.Conv3d)[dimensions-1]
+        stages, incoming = [], channels
+        for width in spec.codec_widths:
+            stages.append(nn.Sequential(conv(incoming, width, 3, stride=2, padding=1), ResidualConv(dimensions, width)))
+            incoming = width
+        self.stages = nn.ModuleList(stages)
+        self.project = conv(incoming, spec.context_width, 1)
+
+    def forward(self, media):
+        state = media
+        for stage in self.stages: state = stage(state)
+        state = self.project(state)
+        extent, width = state.shape[2:], state.shape[1]
+        axes = torch.meshgrid(*(torch.arange(size, device=state.device, dtype=torch.float32) for size in extent), indexing="ij")
+        frequency = torch.exp(-math.log(10000.0)*torch.arange(0, width, 2, device=state.device)/width)
+        encoded = state.new_zeros((math.prod(extent), width))
+        for axis in axes:
+            phase = axis.reshape(-1, 1)*frequency[None]
+            encoded = encoded+torch.stack((phase.sin(), phase.cos()), -1).flatten(-2)[:, :width]/math.sqrt(len(extent))
+        return state.flatten(2).transpose(1, 2)+encoded[None].to(state.dtype)
+
+
 class CreatorModel(nn.Module):
     """Owned proposal/reasoning model for typed mechanisms, not a schema filler.
 
@@ -586,6 +617,10 @@ class CreatorModel(nn.Module):
         super().__init__()
         self.spec = spec
         self.program = NativeSequence(spec)
+        self.observation = NativeSequence(spec)
+        self.image_source = CreatorSourceEncoder(spec, 2, spec.input_channels)
+        self.audio_source = CreatorSourceEncoder(spec, 1, spec.source_audio_channels)
+        self.video_source = CreatorSourceEncoder(spec, 3, spec.input_channels)
         self.obligation = nn.Linear(spec.width, spec.context_width)
         self.family = nn.Linear(spec.width, 16)
         self.cost = nn.Linear(spec.width, 3)
@@ -596,6 +631,15 @@ class CreatorModel(nn.Module):
         return {"logits": self.program.logits(state), "obligations": self.obligation(state),
                 "family": self.family(state), "resource_prediction": F.softplus(self.cost(state)),
                 "parameters": self.parameter(state)}
+
+    def source_context(self, modality, media, native, native_mask=None):
+        if modality not in ("image", "audio", "video"):
+            raise OwnedFault("invalid_observation", "This actual media source needs its corresponding native structure/text route")
+        state = getattr(self, modality+"_source")(media)
+        if native_mask is None:
+            native_mask = torch.ones((native.shape[0], 1, 1, native.shape[1]), dtype=torch.bool, device=native.device)
+        mask = torch.ones((state.shape[0], 1, 1, state.shape[1]), dtype=torch.bool, device=state.device)
+        return torch.cat((native, state), 1), torch.cat((native_mask, mask), -1)
 
 
 def create_model(spec: Architecture):
@@ -610,6 +654,6 @@ def create_model(spec: Architecture):
                    "E07": WritingModel, "E08": PerceptionModel, "E09": CreatorModel}
         model = classes[spec.profile](spec)
     model.intent = IntentEncoder(spec)
-    if spec.profile in ("E01", "E02", "E03", "E04", "E05"):
+    if spec.profile in ("E01", "E02", "E03", "E04", "E05", "E09"):
         model.construction = NativeConstructionEncoder(spec)
     return model

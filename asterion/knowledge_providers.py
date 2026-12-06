@@ -1767,78 +1767,19 @@ def compile_motion_trace(profile_id):
           scope=C("native-field-inspection"), includesInspectionEndpoint=C(True))), "native-temporal-inspection-range"), motion_program_functions())
 
 
-def compile_style(style):
-    """Compose native path geometry, line weight, palette and contour rules."""
-    state = I("/native")
-    rules = keyed(style["rules"])
-    for identity in dependency_order(rules):
-        rule = rules[identity]
-        if rule["kind"] == "owned-learned":
-            # The actual acquired program is copied into the same file below;
-            # its invocation is capability scoped and carries native fields.
-            request = R(operation=C(rule["mechanism"]), revision=C("self"), inputs=R(native=V("state")))
-            state = L([("state", state)], G({"op": "native.invoke", "request": request}, "/result/native"))
-            continue
-        role = G(V("item"), "/role", C(None))
-        allowed = Either(Q("eq", C(rule.get("roles", [])), C([])), Q("in", role, C(rule.get("roles", []))))
-        protected = Q("in", G(V("item"), "/feature", C(None)), G(I(), "/protectedFeatures", C([])))
-        applies = Both(allowed, {"op": "not", "value": protected})
-        if rule["kind"] == "morphology-affine":
-            matrix = rule["matrix"]
-            if len(matrix) != 4 or any(len(row) != 4 for row in matrix) or matrix[3] != [0, 0, 0, 1]:
-                fail("invalid_transform", "Style morphology requires an explicit affine native transform")
-            coordinates = []
-            for row in matrix[:3]:
-                coordinates.append(A("add", C(finite(row[3])), *[A("mul", C(finite(row[d])),
-                    T(Q("lt", C(d), Len(V("point"))), At(V("point"), C(d)), C(0))) for d in range(3)]))
-            transformed = T(Q("eq", Len(V("point")), C(2)), List(*coordinates[:2]), List(*coordinates))
-            mapped = Merge(V("item"), R(points=Map(G(V("item"), "/points"), transformed, "point"), styleRule=C(identity)))
-            state = L([("state", state)], Merge(V("state"), R(paths=Map(G(V("state"), "/paths"), T(applies, mapped, V("item"))))))
-        elif rule["kind"] == "palette-bands":
-            bands = rule["bands"]
-            if not bands or any(finite(a["upper"]) >= finite(b["upper"]) for a, b in zip(bands, bands[1:])):
-                fail("invalid_palette", "Style palette bands must be ordered operational intervals")
-            selected = C(bands[-1])
-            for band in reversed(bands[:-1]):
-                selected = T(Q("le", A("add", G(V("item"), "/illumination"), C(0.0)), C(float(band["upper"]))), C(band), selected)
-            mapped = L([("band", selected)], Merge(V("item"), R(color=G(V("band"), "/color"), paletteRole=G(V("band"), "/role"), styleRule=C(identity))))
-            state = L([("state", state)], Merge(V("state"), R(regions=Map(G(V("state"), "/regions"), T(applies, mapped, V("item"))))))
-        elif rule["kind"] == "contour-selection":
-            included = Both(G(V("item"), "/visible"), Q("ge", A("add", G(V("item"), "/salience"), C(0.0)), C(float(rule.get("minimumSalience", 0)))),
-                            Either(C(not rule.get("classes")), Q("in", G(V("item"), "/class"), C(rule.get("classes", [])))))
-            mapped = Merge(V("item"), R(included=included, styleRule=C(identity)))
-            state = L([("state", state)], Merge(V("state"), R(paths=Map(G(V("state"), "/paths"), T(applies, mapped, V("item"))))))
-        elif rule["kind"] == "stroke":
-            knots = rule["widthKnots"]
-            if len(knots) < 2 or any(a[0] >= b[0] for a, b in zip(knots, knots[1:])):
-                fail("invalid_stroke", "Native stroke-width control knots must be strictly ordered")
-            point_distance = A("sqrt", Fold(Range(C(0), Len(V("point"))), C(0), A("add", V("acc"),
-                A("pow", A("sub", At(V("point"), V("item")), At(V("previous"), V("item"))), C(2)))))
-            lengths = Fold(G(V("item"), "/points"), R(previous=C(None), lengths=C([]), total=C(0)), L([
-                ("point", V("point")), ("previous", G(V("acc"), "/previous")),
-                ("distance", T(Q("eq", V("previous"), C(None)), C(0), point_distance)),
-                ("length", A("add", G(V("acc"), "/total"), V("distance")))],
-                R(previous=V("point"), lengths=Concat(G(V("acc"), "/lengths"), List(V("length"))), total=V("length"))), name="point")
-            width = C(knots[-1][1])
-            for left, right in reversed(list(zip(knots, knots[1:]))):
-                interpolated = A("add", C(left[1]), A("mul", C((right[1] - left[1]) / (right[0] - left[0])), A("sub", V("coordinate"), C(left[0]))))
-                width = T(Q("le", V("coordinate"), C(float(right[0]))), interpolated, width)
-            width = T(Q("le", V("coordinate"), C(float(knots[0][0]))), C(knots[0][1]), width)
-            widths = Map(G(V("measure"), "/lengths"), L([("coordinate", A("div", V("item"), A("max", G(V("measure"), "/total"), C(1e-12))))], width))
-            mapped = L([("measure", lengths)], Merge(V("item"), R(widths=widths, styleRule=C(identity)), C({"strokeColor": rule["color"]} if "color" in rule else {})))
-            state = L([("state", state)], Merge(V("state"), R(paths=Map(G(V("state"), "/paths"), T(applies, mapped, V("item"))))))
-        else:
-            fail("unsupported_style_rule", "A style rule has no actual native construction program", rule=identity)
-    return Program(R(native=state, protectedFeatures=G(I(), "/protectedFeatures", C([])), receiverModified=C(False)))
+def compile_style(style, profile_id=None, operation_bindings=None):
+    """Emit the actual independently owned morphology and drawing closure."""
+    from .knowledge_style import compile_style_program
+    return compile_style_program(style, profile_id, operation_bindings)
 
 
 def compile_style_study(namespace, operation, encoder):
     """Retain the actual construction and independently encoded study image."""
     source = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=I("/source"), limit=C(1))}
     apply = {"op": "native.invoke", "request": R(operation=C(operation), revision=C("self"),
-        inputs=R(native=V("sourceNative"), protectedFeatures=I("/protectedFeatures")))}
+        inputs=R(native=V("sourceNative"), protectedFeatures=I("/protectedFeatures"), seed=I("/seed")))}
     encode = {"op": "native.invoke", "request": R(operation=C(encoder), revision=C("self"), inputs=R(media=V("constructed")))}
-    seed = R(source=I("/source"), revision=G(V("page"), "/revision"), nativeState=V("constructed"), protectedFeatures=I("/protectedFeatures"))
+    seed = R(source=I("/source"), revision=G(V("page"), "/revision"), nativeState=V("constructed"), protectedFeatures=I("/protectedFeatures"), seed=I("/seed"))
     construction = R(source=R(namespace=C(namespace), revision=G(V("page"), "/revision"), object=I("/source")),
         operation=C(operation), protectedFeatures=I("/protectedFeatures"), nativeStateRetained=C(True))
     native = Merge(V("constructed"), R(resource=V("imageID"), mime=G(V("encoded"), "/mime"),
@@ -2444,7 +2385,8 @@ def _validate_program(program, allowed_references):
         allowed = {"input", "const", "var", "let", "if", "array", "record", "object", "entries", "get", "at", "map", "filter", "fold",
                    "call", "native.query", "native.invoke", "arithmetic", "integer", "compare", "and", "or", "not", "assert", "match", "rewrite",
                    "patch", "length", "keys", "normalize", "digest", "chunk.digest", "concat", "sort", "unique", "merge", "range", "identity", "random", "rational",
-                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums"}
+                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "geometry.ray-query", "group",
+                   "bytes.sha256", "bytes.length", "bytes.concat", "text.length", "text.chars", "text.slice"}
         stack = [program["body"], *[function["body"] for function in program.get("functions", {}).values()]]
         while stack:
             value = stack.pop()
@@ -3388,13 +3330,21 @@ class KnowledgeProvider:
         style["rules"] = rules
         self._studies(assembly, style, descriptors, item, context, budget, "style", "studies")
         self._studies(assembly, style, descriptors, item, context, budget, "style", "variation")
-        assembly.program("style.apply", compile_style(style), ordinary_contract("style", "apply", ["native", "protectedFeatures"],
-            ["native", "protectedFeatures", "receiverModified"]))
+        profile_id = assembly.identity("asterion.profile")
+        bindings, dependencies = {}, [profile_id]
+        for rule in rules.values():
+            if rule["kind"] == "owned-learned":
+                contract = assembly.operation_contract(rule["mechanism"])
+                operation = assembly.operation(rule["mechanism"])
+                bindings[rule["mechanism"]] = {"operation": operation, "inputs": list(contract["inputs"]), "outputs": list(contract["outputs"])}
+                dependencies.append(operation)
+        assembly.program("style.apply", compile_style(style, profile_id, bindings), ordinary_contract("style", "apply", ["native", "protectedFeatures", "seed"],
+            ["native", "protectedFeatures", "receiverModified"], nullable=["seed"]), dependencies=dependencies)
         assembly.program("style.study.encode", {"schema": "asterion.codec/1", "format": "png", "input": "media", "layout": "native-illustration"},
             ordinary_contract("style", "study-encode", ["media"], ["bytes", "mime", "sha256", "format"]))
         assembly.program("style.study", compile_style_study(assembly.namespace, assembly.operation("style.apply"), assembly.operation("style.study.encode")),
-            ordinary_contract("style", "study", ["source", "protectedFeatures"], ["artifacts", "objects", "outputs", "source", "protectedFeatures", "scope", "receiverModified"]),
-            dependencies=illustrations.values())
+            ordinary_contract("style", "study", ["source", "protectedFeatures", "seed"], ["artifacts", "objects", "outputs", "source", "protectedFeatures", "scope", "receiverModified"], nullable=["seed"]),
+            creative=True, dependencies=[*illustrations.values(), assembly.operation("style.apply"), assembly.operation("style.study.encode")])
 
     def _artist(self, assembly, artist, descriptors, item, evidence, context, budget):
         artist["eras"] = keyed(artist["eras"])
@@ -3482,6 +3432,9 @@ class KnowledgeProvider:
             from .knowledge_music import compile_artist_source_extent
             assembly.program("artist.source-extent", compile_artist_source_extent(artist, profile_id),
                 ordinary_contract("artist", "source-extent", ["era"], ["renderTailSeconds", "evidence", "scope"]), dependencies=[profile_id])
+        extent_contract = assembly.operation_contract("artist.source-extent")
+        if set(extent_contract["inputs"]) != {"era"} or set(extent_contract["outputs"]) != {"renderTailSeconds", "evidence", "scope"}:
+            fail("incompatible_Artist_source_extent", "Owned source support must retain its exact tail, evidence and scope boundary")
         articulation_contract = assembly.operation_contract("artist.articulate")
         if set(articulation_contract["inputs"]) != {"performance"} or set(articulation_contract["outputs"]) != {"waveform"} or \
                 articulation_contract["inputs"]["performance"]["semantic_id"] != "asterion:sound/performance" or \

@@ -32,6 +32,7 @@ REQUIRED_FIELDS={
     "voice-alignment":{"media","sample_lengths","phones","phone_lengths"},
     "speech-transcription":{"media","sample_lengths","tokens","targets"},
     "writing-entailment":{"statement_tokens","truth"},"creator":{"terms","targets","family","obligations","resource_prediction","parameters"},
+    "native-graph":set(),
 }
 
 
@@ -284,7 +285,14 @@ class EvidencePreparer:
                 receipts.append({"source":asdict(record),"recipe":recipe,"operation":receipt})
             if REQUIRED_FIELDS[objective]-arrays.keys():
                 raise OwnedFault("incomplete_target","An owned acquisition objective lacks actual paired fields",missing=sorted(REQUIRED_FIELDS[objective]-arrays.keys()))
-            if objective not in ("codec","speech-transcription") and not {"brief_tokens","native"}&arrays.keys():
+            if objective == "native-graph":
+                declared=specification.get("fields")
+                if not isinstance(declared,dict) or not declared or set(declared)!=set(arrays):
+                    raise OwnedFault("incomplete_target","An actual acquired graph example must declare every native input/target field")
+                for name,description in declared.items():
+                    if list(arrays[name].shape)!=description["shape"] or arrays[name].dtype!=np.dtype(description["dtype"]):
+                        raise OwnedFault("invalid_target","Prepared graph evidence differs from its frozen actual native field",field=name)
+            if objective not in ("codec","speech-transcription","native-graph") and not {"brief_tokens","native"}&arrays.keys():
                 raise OwnedFault("incomplete_target","Acquisition lacks its actual owned intent/native context")
             size=sum(value.nbytes for value in arrays.values())
             if size>self.limits["prepared_bytes"]:
@@ -352,16 +360,20 @@ class PreparedCorpusResolver:
     grant. A WorkItem carries only that grant's identity; it cannot broaden
     sources, destinations, split membership or execution capabilities.
     """
-    def __init__(self,preparer,*,grant_identity,plans,training_capabilities,maximum_sample_bytes):
+    def __init__(self,preparer,*,grant_identity,plans,training_capabilities,maximum_sample_bytes,graph_corpora=None):
         if not grant_identity or "train_owned_candidate" not in training_capabilities:
             raise OwnedFault("permission_denied","Owned corpus resolution requires an explicit candidate training grant")
         self.preparer,self.grant_identity=preparer,grant_identity
         self.plans=dict(plans)
         self.capabilities=frozenset(training_capabilities)
         self.maximum_sample_bytes=maximum_sample_bytes
+        self.graph_corpora={} if graph_corpora is None else dict(graph_corpora)
         for root,plan in self.plans.items():
             if digest(plan)!=root:
                 raise OwnedFault("stale_receipt","Frozen raw preparation plan digest differs")
+        for root,corpus in self.graph_corpora.items():
+            if digest(corpus)!=root or not corpus.get("plans") or len(set(corpus["plans"]))!=len(corpus["plans"]):
+                raise OwnedFault("stale_receipt","Actual graph corpus is not its immutable distinct preparation plan set")
 
     def for_stage(self,stage,evidence_roots,grant_identity):
         from .data import Corpus
@@ -385,5 +397,24 @@ class PreparedCorpusResolver:
             raise OwnedFault("unavailable_evidence","Actual prepared corpus has no authorized construction observations")
         corpus=Corpus(records,self.preparer.destination,self.preparer.grant,self.preparer.observed_time,
             max_sample_bytes=self.maximum_sample_bytes)
+        corpus.preparation_receipts=tuple(receipts)
+        return corpus,corpus.revision,self.capabilities
+
+    def for_graph(self,identity,evidence_roots,grant_identity):
+        """Resolve a newly owned graph's actual frozen paired evidence bank."""
+        from .data import Corpus
+        if grant_identity!=self.grant_identity or identity not in self.graph_corpora:
+            raise OwnedFault("permission_denied","Owned graph requests an unavailable evidence authority/corpus")
+        records,receipts=[],[]
+        allowed=set(evidence_roots)
+        for root in self.graph_corpora[identity]["plans"]:
+            plan=self.plans.get(root)
+            if plan is None or plan["objective"]!="native-graph" or not {row["evidence"] for row in plan["recipes"]}<=allowed:
+                raise OwnedFault("permission_denied","Graph acquisition source/transform was not independently admitted for this task")
+            record,receipt=self.preparer.prepare(plan)
+            records.append(record);receipts.append(receipt)
+        if not any(record.split=="construction" for record in records):
+            raise OwnedFault("unavailable_evidence","Actual graph corpus has no permitted construction partition")
+        corpus=Corpus(records,self.preparer.destination,self.preparer.grant,self.preparer.observed_time,max_sample_bytes=self.maximum_sample_bytes)
         corpus.preparation_receipts=tuple(receipts)
         return corpus,corpus.revision,self.capabilities

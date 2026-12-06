@@ -36,6 +36,7 @@ class TrainingPlan:
     media_root: str = ""
     requires_native_construction: bool = False
     owned_assets: dict = field(default_factory=dict)
+    observation_modality: str = ""
 
     def __post_init__(self):
         if self.objective not in ("codec", "flow", "sequence", "geometry", "perception", "edit-localization", "voice-performance", "voice-alignment", "speech-transcription", "writing-entailment", "creator"):
@@ -46,10 +47,12 @@ class TrainingPlan:
             raise OwnedFault("invalid_training_plan", "Invalid optimization policy")
         if self.dtype not in ("float32", "bfloat16"):
             raise OwnedFault("invalid_training_plan", "Unsupported acquisition dtype")
-        if self.sequence_root not in ("", "structure", "program", "frontend", "planner", "revision", "entailment", "linguistic", "knowledge", "native_structure", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "transcription", "radiance_scene"):
+        if self.sequence_root not in ("", "structure", "program", "observation", "frontend", "planner", "revision", "entailment", "linguistic", "knowledge", "native_structure", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "transcription", "radiance_scene"):
             raise OwnedFault("invalid_training_plan", "Sequence acquisition target is not an owned native component")
         if self.media_root not in ("", "audio", "waveform", "surface_texture"):
             raise OwnedFault("invalid_training_plan", "Media acquisition target is not an owned component")
+        if self.observation_modality not in ("", "image", "audio", "video", "geometry", "text") or self.observation_modality and self.sequence_root != "observation":
+            raise OwnedFault("invalid_training_plan", "Actual source observation acquisition must select its owned modality/sequence path")
 
 
 def spectral_loss(actual, expected):
@@ -204,6 +207,14 @@ def loss_for(model, sample, plan, generator):
         native = model.native_evidence_context(observations, native)
         if native_mask is not None:
             native_mask = torch.cat((native_mask, torch.ones((native.shape[0], 1, 1, model.spec.instances), device=native.device, dtype=torch.bool)), -1)
+    if model.spec.profile == "E09" and plan.sequence_root == "observation":
+        if plan.observation_modality in ("image", "audio", "video"):
+            native, native_mask = model.source_context(plan.observation_modality, sample["media"], native, native_mask)
+        elif plan.observation_modality == "geometry":
+            if not all(name in sample for name in construction_names):
+                raise OwnedFault("invalid_target", "Actual geometry observation needs its complete native typed source")
+        elif plan.observation_modality != "text":
+            raise OwnedFault("invalid_target", "E09 observation does not have an acquired source modality")
     if model.spec.profile == "E02" and plan.sequence_root == "radiance_scene" and "media" in sample:
         native, native_mask = model.physical_context(sample["media"], native, native_mask)
     if model.spec.profile == "E03" and "reference_images" in sample:
@@ -430,7 +441,7 @@ REQUIRED_ACQUISITION_COMPONENTS = {
     "E06": frozenset({"phonology", "singing-score", "singing-alignment", "vocal-identity-construction", "speech-transcription", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
     "E07": frozenset({"discourse-plan", "language-realization", "document-revision", "semantic-entailment"}),
     "E08": frozenset({"perception", "native-observation"}),
-    "E09": frozenset({"native-construction", "operator-induction"}),
+    "E09": frozenset({"native-construction", "operator-induction", "source-image", "source-audio", "source-video", "source-geometry", "source-text", "architecture-synthesis"}),
 }
 
 
@@ -483,11 +494,17 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             "language-realization": ("sequence", "", ""), "document-revision": ("sequence", "revision", ""), "semantic-entailment": ("writing-entailment", "", ""),
             "perception": ("perception", "", ""), "native-observation": ("sequence", "knowledge", ""), "native-construction": ("sequence", "program", ""),
             "operator-induction": ("creator", "", ""),
+            "architecture-synthesis": ("sequence", "program", ""),
+            "source-image": ("sequence", "observation", ""), "source-audio": ("sequence", "observation", ""),
+            "source-video": ("sequence", "observation", ""), "source-geometry": ("sequence", "observation", ""),
+            "source-text": ("sequence", "observation", ""),
             "native-conditioning": ("sequence", "native_structure", "") if architecture.profile == "E03" else ("flow", "", "audio" if architecture.profile == "E05" else ""),
         }
         expected = objectives[component]
         if (plan.objective, plan.sequence_root, plan.media_root) != expected:
             raise OwnedFault("invalid_acquisition", "Stage does not optimize the required actual owned component", component=component, expected=expected)
+        if component.startswith("source-") and plan.observation_modality != component.removeprefix("source-"):
+            raise OwnedFault("invalid_acquisition", "Raw evidence acquisition stage selects a different actual owned perceptual path")
         component_assets = {**assets, "acquisition_components": [*completed, component], "quality_state": "unvalidated"}
         plan = replace(plan, owned_assets=component_assets, requires_native_construction=component == "native-conditioning" or plan.requires_native_construction)
         trainer = Trainer(model, architecture, plan, corpus, budget, grants=grants, expected_corpus=pin,

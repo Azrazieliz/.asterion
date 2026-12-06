@@ -1,0 +1,199 @@
+"""E09-owned neutral record and portable closure construction.
+
+The neural/symbolic provider supplies actual native objects and operation
+programs. This compiler binds identities, materializes real hard-bound Core
+bodies, preserves acquired parameter descriptors and outputs exact transfer
+obligations. Filesystem staging, independent evaluation and owner signatures
+remain separately granted host effects. No output here is an accepted file.
+"""
+from __future__ import annotations
+
+from .contracts import OwnedFault
+from .resolver_native import const, var, record, array, get, at, bind, call, compare, branch, map_, concat, merge, require, function
+from .production_native import length, integer, native_invocation, value_functions
+from .construction_native import kind_is, and_, or_, flat, range_, fold
+from .identification_native import all_, keys, object_
+
+
+DERIVATIVES = tuple([f"K{i:02}" for i in range(1, 8)] + [f"E{i:02}" for i in range(1, 10)])
+KERNELS = ("tensor.program", "tensor.flow", "native.program", "sequence.encode", "sequence.decode",
+           "media.encode", "media.decode", "media.render", "media.transport", "signal.program", "mechanics.program", "geometry.ray-query")
+LEARNED = ("tensor.program", "tensor.flow", "sequence.encode", "sequence.decode")
+
+
+def file_candidate_schema(derivative, **limits):
+    """Reuse the lossless value transport; the actual domain stays independent."""
+    from ..knowledge_providers import native_candidate_schema
+    if derivative not in DERIVATIVES:
+        raise OwnedFault("invalid_derivative", "Portable construction targets one of the sixteen established derivatives")
+    result = native_candidate_schema("K01", **limits)
+    result["properties"]["derivative"] = {"const": derivative}
+    return result
+
+
+def tree_functions():
+    functions = {}
+    row, kind = var("row"), get(var("row"), "/kind")
+    functions["tree.children"] = function(["row"], branch(compare("eq", kind, const("array")), get(row, "/items"),
+        branch(compare("eq", kind, const("object")), map_(get(row, "/entries"), "entry", get(var("entry"), "/value")), const([]))))
+    functions["tree.child"] = function(["child", "current", "count", "completed"], require(and_(
+        compare("gt", var("child"), var("current")), compare("lt", var("child"), var("count"))),
+        at(var("completed"), integer("sub", integer("sub", var("child"), var("current")), const(1))), "ordered-native-tree-child"))
+    decoded = branch(compare("eq", kind, const("null")), const(None), branch(compare("in", kind, const(["boolean", "integer", "number", "string"])), get(row, "/value"),
+        branch(compare("eq", kind, const("array")), map_(get(row, "/items"), "child", call("tree.child", var("child"), var("current"), var("count"), var("completed"))),
+            require(compare("eq", kind, const("object")), {"op": "object", "entries": map_(get(row, "/entries"), "entry", array(get(var("entry"), "/key"),
+                call("tree.child", get(var("entry"), "/value"), var("current"), var("count"), var("completed"))))}, "typed-native-tree-node"))))
+    functions["tree.node"] = function(["row", "current", "count", "completed"], require(compare("eq", get(row, "/id"), var("current")), decoded, "ordered-native-tree-identity"))
+    functions["tree.decode"] = function(["proposal"], bind([
+        ("nodes", get(var("proposal"), "/nodes")), ("count", length(var("nodes"))),
+        ("children", flat(map_(var("nodes"), "row", call("tree.children", row)))),
+        ("tree", require(and_(compare("gt", var("count"), const(0)), compare("eq", get(var("proposal"), "/root"), const(0)),
+            compare("eq", length(var("children")), integer("sub", var("count"), const(1))),
+            compare("eq", length({"op": "unique", "value": var("children")}), length(var("children"))),
+            all_(var("children"), "child", and_(compare("gt", var("child"), const(0)), compare("lt", var("child"), var("count"))))), const(True), "one-complete-native-tree")),
+        ("values", fold(range_(var("count")), "offset", const([]), bind([
+            ("current", integer("sub", integer("sub", var("count"), const(1)), var("offset"))),
+        ], concat(array(call("tree.node", at(var("nodes"), var("current")), var("current"), var("count"), var("acc"))), var("acc"))))),
+    ], at(var("values"), const(0))))
+    return functions
+
+
+def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
+    """Compile actual identities/programs/bytes; all source assets are owned pins."""
+    from .package import native_dispatch_relocation
+    if not isinstance(asset_catalog, dict):
+        raise OwnedFault("unacquired", "E09 has no actual acquired construction asset catalog")
+    functions = {}
+    invocation_inputs = {"op": "input", "path": ""}
+    incoming = get(invocation_inputs, "/acquiredAssets", {})
+    functions["closure.catalog"] = function([], require(all_(keys(incoming), "key", {"op":"not", "value":compare("in", var("key"), const(sorted(asset_catalog)))}),
+        merge(const(asset_catalog), incoming), "new-acquisition-does-not-rewrite-earlier-owned-catalog"))
+    characters = {character: ord(character) for character in "0123456789abcdef-:"}
+    functions["closure.ascii-id"] = function(["identity"], require(compare("eq", length(var("identity")), const(73)),
+        record(nativeBytes=map_({"op": "text.chars", "value": var("identity")}, "character", at(const(characters), var("character")))), "actual-neutral-semantic-id"))
+    emitted = require(const(False), const(None), "unknown-portable-kernel")
+    for kernel in reversed(KERNELS):
+        relocation = native_dispatch_relocation(max_input_bytes=maximum_input_bytes, kernel=kernel)
+        body = {"op": "bytes.concat", "args": [const({"nativeBytes": list(relocation["prefix"])}), call("closure.ascii-id", var("program_id")), const({"nativeBytes": list(relocation["suffix"])})]}
+        emitted = branch(compare("eq", var("kernel"), const(kernel)), body, emitted)
+    functions["closure.core-body"] = function(["kernel", "program_id"], emitted)
+    value = var("value")
+    is_object, is_array = kind_is(value, "object"), kind_is(value, "array")
+    native_ref = and_(is_object, compare("eq", keys(value), const(["nativeRef"])))
+    asset_ref = and_(is_object, compare("eq", keys(value), const(["ownedAsset"])))
+    owner_ref = and_(is_object, compare("eq", keys(value), const(["nativeOwner"])), compare("eq", get(value, "/nativeOwner"), const(True)))
+    functions["closure.bind-value"] = function(["value", "ids"], branch(native_ref, at(var("ids"), get(value, "/nativeRef")),
+        branch(asset_ref, get(at(call("closure.catalog"), get(value, "/ownedAsset")), "/descriptor"),
+        branch(owner_ref, {"op":"text.slice", "value":at(var("ids"), const("$profile")), "start":const(0), "end":const(36)},
+        branch(is_array, map_(value, "child", call("closure.bind-value", var("child"), var("ids"))),
+        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value))))))
+    functions["closure.assets"] = function(["value"], branch(asset_ref, array(get(value, "/ownedAsset")),
+        branch(is_array, flat(map_(value, "child", call("closure.assets", var("child")))),
+        branch(is_object, flat(map_({"op": "entries", "value": value}, "pair", call("closure.assets", at(var("pair"), const(1))))), const([])))))
+    functions["closure.asset"] = function(["name", "source_revision"], bind([
+        ("asset", at(call("closure.catalog"), var("name"))),
+        ("acquisition", get(var("asset"), "/acquisition")),
+        ("owned", require(and_(compare("eq", get(var("asset"), "/origin"), const("asterion-developed")),
+            compare("in", get(var("asset"), "/state"), const(["trained_candidate", "accepted"])),
+            compare("gt", get(var("acquisition"), "/updates"), const(0)), compare("gt", length(get(var("acquisition"), "/evidence")), const(0)),
+            compare("gt", length(get(var("acquisition"), "/objectives")), const(0))), const(True), "actual-acquired-owned-parameter")),
+        ("handle", branch(kind_is(get(var("asset"), "/resource"), "string"),
+            record(namespace=const(namespace), revision=var("source_revision"), object=get(var("asset"), "/resource")), get(var("asset"), "/resource"))),
+        ("info", get({"op":"native.query", "request":record(namespace=get(var("handle"), "/namespace"), revision=get(var("handle"), "/revision"),
+            id=get(var("handle"), "/object"), operation=const("resourceInfo"), lease=get(var("handle"), "/lease", None),
+            lease_epoch=get(var("handle"), "/lease_epoch", 0), generation=get(var("handle"), "/generation", 0), selector=get(var("handle"), "/selector", ""))}, "/info")),
+        ("actual", require(and_(compare("eq", get(var("info"), "/size"), get(var("asset"), "/descriptor/bytes")),
+            compare("eq", get(var("info"), "/sha256"), get(var("asset"), "/descriptor/sha256")),
+            compare("eq", get(var("info"), "/chunks"), get(var("asset"), "/descriptor/chunks"))), const(True), "actual-immutable-acquired-resource-bytes")),
+    ], merge(var("asset"), record(name=var("name"), resource=var("handle")))))
+    functions["closure.record"] = function(["row", "kind", "ids"], record(id=at(var("ids"), get(var("row"), "/key")), kind=var("kind"),
+        type=get(var("row"), "/type"), payload=call("closure.bind-value", get(var("row"), "/payload"), var("ids"))))
+    functions["closure.mechanism"] = function(["row", "ids", "target_namespace", "seed", "source_revision"], bind([
+        ("id", at(var("ids"), get(var("row"), "/key"))),
+        ("program_id", {"op": "identity", "namespace": var("target_namespace"), "seed": record(seed=var("seed"), key=get(var("row"), "/key")), "stream": "E09-owned-program"}),
+        ("assets", {"op": "unique", "value": call("closure.assets", get(var("row"), "/program"))}),
+        ("acquired", map_(var("assets"), "asset", call("closure.asset", var("asset"), var("source_revision")))),
+        ("learned", compare("in", get(var("row"), "/kernel"), const(list(LEARNED)))),
+        ("weights", require(branch(var("learned"), compare("gt", length(var("assets")), const(0)), const(True)), const(True), "actual-owned-learned-closure-parameters")),
+        ("program", call("closure.bind-value", get(var("row"), "/program"), var("ids"))),
+        ("contract", call("closure.bind-value", get(var("row"), "/contract"), var("ids"))),
+        ("contract_valid", require(and_(compare("eq", get(var("contract"), "/owner_revision"), const("self")),
+            compare("eq", get(var("contract"), "/numeric_policy"), const("strict-reference-v1"))), const(True), "actual-self-bound-operation-contract")),
+        ("body", call("closure.core-body", get(var("row"), "/kernel"), var("program_id"))),
+        ("digest", {"op": "chunk.digest", "kind": const(6), "bytes": var("body")}),
+        ("sha256", {"op": "bytes.sha256", "bytes": var("body")}),
+        ("size", {"op": "bytes.length", "bytes": var("body")}),
+    ], record(program=record(id=var("program_id"), kind=const("Object"), type=const("owned:constructed-program"), payload=var("program")),
+        mechanism=record(id=var("id"), kind=const("Mechanism"), type=branch(var("learned"), const("owned:learned-closure"), const("owned:program-closure")),
+            payload=record(contract=var("contract"), program=var("program_id"), body=record(chunk=var("digest"), kind=const(6), bytes=var("size")),
+                bodySha256=var("sha256"), entry=const("run"), abi=const("asterion.native/1"), imports=const(["length", "read", "allocate", "write", "request"]),
+                numericalPolicy=const("strict-reference-v1"), mode=get(var("row"), "/mode"), effects=get(var("contract"), "/effects"),
+                origin=const("asterion-developed"), acquisitionState=branch(var("learned"), const("trained_candidate"), const("source-constructed")),
+                acquiredAssets=var("acquired"))),
+        chunk=record(kind=const(6), bytes=var("body"), expectedSha256=var("sha256")), ownedRoot=var("digest"), assets=var("assets"))))
+    return functions
+
+
+def full_file_program(namespace, plan, operations):
+    """Return real neutral construction payloads from E09's owned inference."""
+    derivative = plan["derivative"]
+    if derivative not in DERIVATIVES:
+        raise OwnedFault("invalid_derivative", "Full native file construction derivative")
+    decoder = operations[plan["entries"]["construction"]]
+    catalog = plan["construction_asset_catalog"]
+    functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
+        asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"])}
+    inputs = {"op": "input", "path": ""}
+    proposal = var("proposal")
+    groups = ("objects", "assertions", "relations", "mechanisms")
+    identity = {"op": "identity", "namespace": var("target_namespace"), "seed": record(seed=get(inputs, "/seed"), key=var("key")), "stream": "E09-owned-record"}
+    rows = {}
+    for name, kind in zip(groups[:3], ("Object", "Assertion", "Relation")):
+        rows[name] = map_(get(proposal, "/" + name), "row", call("closure.record", var("row"), const(kind), var("ids")))
+    values = [
+        ("target_namespace", get(inputs, "/objective/namespace")),
+        ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=inputs,
+            availableAssets=call("closure.catalog"),
+            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","owner":"nativeOwner","profile":"$profile"})))), "/result")),
+        ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
+        ("proposal", call("tree.decode", get(var("choice"), "/value"))),
+        ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
+        ("keys", concat(*(map_(get(proposal, "/" + name), "row", get(var("row"), "/key")) for name in groups))),
+        ("unique", require(and_(compare("eq", length(var("keys")), length({"op": "unique", "value": var("keys")})),
+            {"op":"not", "value":compare("in", const("$profile"), var("keys"))}), const(True), "unique-constructed-semantic-keys")),
+        ("known", get(inputs, "/objective/identities", {})),
+        ("profile_id", branch(compare("in", const("$profile"), keys(var("known"))), at(var("known"), const("$profile")),
+            {"op": "identity", "namespace": var("target_namespace"), "seed": get(inputs, "/seed"), "stream": "E09-owned-profile"})),
+        ("ids", object_(var("keys"), "key", var("key"), branch(compare("in", var("key"), keys(var("known"))), at(var("known"), var("key")), identity))),
+        ("ids", merge(var("ids"), record(**{"$profile":var("profile_id")}))),
+        ("owned", require(all_({"op": "entries", "value": var("ids")}, "pair", compare("eq", {"op": "text.slice", "value": at(var("pair"), const(1)), "start": const(0), "end": const(37)},
+            concat(var("target_namespace"), const(":")))), const(True), "independent-target-semantic-authority")),
+        ("mechanisms", map_(get(proposal, "/mechanisms"), "row", call("closure.mechanism", var("row"), var("ids"), var("target_namespace"), get(inputs, "/seed"), get(inputs, "/revision")))),
+        ("asset_names", {"op": "unique", "value": call("closure.assets", proposal)}),
+        ("assets", map_(var("asset_names"), "asset", call("closure.asset", var("asset"), get(inputs, "/revision")))),
+        ("objects", concat(rows["objects"], map_(var("mechanisms"), "item", get(var("item"), "/program")))),
+        ("assertions", rows["assertions"]), ("relations", rows["relations"]),
+        ("operations", call("closure.bind-value", get(proposal, "/operations"), var("ids"))),
+        ("content", call("closure.bind-value", get(proposal, "/content"), var("ids"))),
+        ("data", call("closure.bind-value", get(proposal, "/data"), var("ids"))),
+        ("profile_record", record(id=var("profile_id"), kind=const("Object"), type=const("asterion:profile"), payload=record(content=var("content"), data=var("data"), operations=var("operations")))),
+        ("objects", concat(var("objects"), array(var("profile_record")))),
+        ("mechanism_rows", map_(var("mechanisms"), "item", get(var("item"), "/mechanism"))),
+        ("exports", call("closure.bind-value", get(proposal, "/exports"), var("ids"))),
+        ("resolver", require(const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports"))), const(True), "actual-human-request-resolver-closure")),
+        ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),
+            policy=get(inputs, "/objective/export_policy"), closureRoots=concat(array(record(table=const("objects"), id=var("profile_id"))),
+                map_(var("mechanism_rows"), "mechanism", record(table=const("mechanisms"), id=get(var("mechanism"), "/id"))))}))),
+        ("records", record(**{name: object_(var("mechanism_rows") if name == "mechanisms" else var(name), "row", get(var("row"), "/id"), var("row")) for name in groups})),
+    ]
+    constructed = record(portableClosure=const(True), namespace=var("target_namespace"), derivative=const(derivative), records=var("records"), content=var("content"), data=var("data"),
+        operations=var("operations"), profile_id=var("profile_id"), exports=var("exports"),
+        chunks=map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/chunk")),
+        ownedRoots=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/ownedRoot")),
+            flat(map_(var("assets"), "asset", map_(get(var("asset"), "/descriptor/chunks"), "chunk", get(var("chunk"), "/chunk"))))),
+        assetTransfers=var("assets"), uncertainty=get(proposal, "/uncertainty"), evidence=get(inputs, "/evidence"),
+        discovery=get(proposal, "/discovery"), construction=record(proposal=proposal, provider=const(namespace), sourceRevision=get(inputs, "/revision"), seed=get(inputs, "/seed")),
+        acceptance=const("requires-private-materialization-and-independent-evaluation"))
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": functions,
+            "body": bind(values, record(nativeCandidate=constructed, derivative=const(derivative), sourceRevision=get(inputs, "/revision"),
+                state=const("unaccepted-native-closure"), canonicalWrite=const(False), acquisitionPerformed=const(False)))}

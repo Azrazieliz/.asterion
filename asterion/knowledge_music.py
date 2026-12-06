@@ -1042,10 +1042,10 @@ def compile_artist_source_extent(artist, profile_id):
         for instrument_id, instrument in keyed(source_instruments).items():
             if instrument.get("articulationModels"):
                 for articulation, model in keyed(instrument["articulationModels"]).items():
-                    tail = Fraction(str(finite(model["tailSeconds"])))
+                    tail = Fraction(finite(model["tailSeconds"]))
                     if tail < 0 or not model["channels"]:
                         fail("invalid_artist_tail", "Actual source tail and channel propagation must be explicit")
-                    delay = max(Fraction(str(finite(channel["delaySeconds"]))) for channel in model["channels"])
+                    delay = max(Fraction(finite(channel["delaySeconds"])) for channel in model["channels"])
                     if delay < 0:
                         fail("invalid_artist_tail", "Channel propagation cannot precede source excitation")
                     extent = tail + delay
@@ -1057,7 +1057,7 @@ def compile_artist_source_extent(artist, profile_id):
                 if not boundary or boundary.get("operation") != "artist.articulate" or not boundary.get("evidence"):
                     fail("unacquired_artist_tail", "A learned source requires its actual owned terminal-support contract", instrument=instrument_id)
                 declared = boundary["renderTailSeconds"]
-                extent = Fraction(declared["numerator"], declared["denominator"]) if isinstance(declared, dict) else Fraction(str(finite(declared)))
+                extent = Fraction(declared["numerator"], declared["denominator"]) if isinstance(declared, dict) else Fraction(finite(declared))
                 if extent < 0:
                     fail("invalid_artist_tail", "An owned learned source tail cannot be negative")
                 maximum = max(maximum, extent)

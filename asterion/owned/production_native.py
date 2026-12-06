@@ -385,6 +385,15 @@ def visual_program(profile, namespace, plan, operations):
 
 
 def _compile_production(profile, namespace, plan, operations):
+    if plan.get("kind") == "native-source-observation":
+        from .observation_native import observation_program
+        return observation_program(namespace, plan, operations)
+    if plan.get("kind") == "native-architecture-synthesis":
+        from .synthesis_native import architecture_program
+        return architecture_program(namespace, plan, operations)
+    if plan.get("kind") == "native-neutral-file":
+        from .closure_native import full_file_program
+        return full_file_program(namespace, plan, operations)
     if plan.get("kind") == "native-spatial-motion":
         from .motion_native import spatial_motion_program
         return spatial_motion_program(namespace, plan, operations)

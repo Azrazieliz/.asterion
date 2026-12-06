@@ -67,7 +67,7 @@ fn parts(value:f64)->(bool,u64,i32){
     let mantissa=if field==0{fraction}else{fraction|(1u64<<52)};
     if mantissa==0{return(false,0,0);}
     let trailing=mantissa.trailing_zeros();
-    (bits>>63!=0,mantissa>>trailing,if field==0{-1074}else{field-1075}+trailing as i32)
+    (bits>>63!=0,mantissa>>trailing,(if field==0{-1074}else{field-1075})+trailing as i32)
 }
 fn exponent(values:impl Iterator<Item=f64>)->i32{values.filter(|v|*v!=0.).map(|v|parts(v).2).min().unwrap_or(0)}
 struct Arithmetic<'a>{budget:&'a mut Budget,cancel:&'a AtomicBool}
@@ -102,6 +102,7 @@ impl Arithmetic<'_>{
     /// directed bounds. No decimal conversion or unproven error epsilon occurs.
     fn display(&mut self,n:&BigInt,d:&BigInt)->Result<Display>{
         if d.sign()!=Sign::Plus{return Err("E_INVARIANT: positive geometry denominator".into());}
+        self.work(n.bits().max(d.bits()).div_ceil(32).saturating_mul(8))?;
         if n.sign()==Sign::NoSign{return Ok(Display{value:0.,lower:0.,upper:0.});}
         let negative=n.sign()==Sign::Minus;let magnitude=if negative{-n}else{n.clone()};
         let mut e=i32::try_from(magnitude.bits())?-i32::try_from(d.bits())?;
@@ -201,9 +202,10 @@ impl Bvh{
     /// Exact distance ordering with original input index as the equal-distance
     /// tie break. Exclusions are sorted original indices, never guessed labels.
     pub fn closest(&self,ray:Ray,interval:Interval,excluded:&[usize],budget:&mut Budget,cancel:&AtomicBool)->Result<Option<Hit>>{
+        budget.charge(excluded.len()as u64+1,cancel)?;
         interval.validate()?;if ray.origin.iter().chain(&ray.direction).any(|v|!v.is_finite())||ray.direction.iter().all(|v|*v==0.){return Err("E_TYPE: finite nonzero actual ray direction".into());}
         if excluded.windows(2).any(|w|w[0]>=w[1])||excluded.last().is_some_and(|id|*id>=self.triangles.len()){return Err("E_TYPE: sorted distinct actual triangle exclusions".into());}
-        budget.charge(excluded.len()as u64+1,cancel)?;let Some(root)=self.root else{return Ok(None);};
+        let Some(root)=self.root else{return Ok(None);};
         budget.reserve(EXACT_SCRATCH)?;let result=(||->Result<Option<Hit>>{
             let mut stack=[0usize;128];stack[0]=root;let mut length=1;let mut best:Option<ExactHit>=None;let mut upper=interval.maximum;
             let mut arithmetic=Arithmetic{budget,cancel};
@@ -232,6 +234,15 @@ fn identity(value:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Vec<u8>>
     budget.reserve(scratch)?;budget.charge(scratch.div_ceil(16),cancel)?;let result=crate::operative::canonical(value);budget.release(scratch);
     let bytes=result?;budget.reserve(bytes.capacity()as u64+24)?;Ok(bytes)
 }
+fn sort_exclusions(values:&mut[usize],budget:&mut Budget,cancel:&AtomicBool)->Result<()>{
+    fn sift(values:&mut[usize],mut root:usize,end:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<()>{
+        loop{budget.charge(4,cancel)?;let left=root.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: exclusion sort index")?;
+            if left>=end{return Ok(());}let mut child=left;if left+1<end&&values[left+1]>values[left]{child=left+1;}
+            if values[root]>=values[child]{return Ok(());}values.swap(root,child);root=child;}
+    }
+    let length=values.len();for root in(0..length/2).rev(){sift(values,root,length,budget,cancel)?;}
+    for tail in(1..length).rev(){values.swap(0,tail);sift(values,0,tail,budget,cancel)?;}Ok(())
+}
 /// Batch expression entry. JSON identities are canonical native projections;
 /// normalized duplicate identities are rejected, and an unknown exclusion is
 /// an error. Query intervals and triangle boundaries are closed. Parallel and
@@ -253,9 +264,10 @@ pub fn query(triangle_values:&Value,ray_values:&Value,leaf:usize,budget:&mut Bud
             let mut excluded=Vec::new();excluded.try_reserve_exact(exclusions.len())?;
             for id in exclusions{let key=identity(id,budget,cancel)?;budget.charge((key.len()as u64).checked_mul((usize::BITS-triangles.len().leading_zeros())as u64+1).ok_or("E_LIMIT: exclusion lookup work")?,cancel)?;
                 let index=*identities.get(&key).ok_or("E_IDENTITY: ray excludes an absent source triangle")?;budget.release(key.capacity()as u64+24);excluded.push(index);}
-            // The input order is irrelevant; insertion into a sorted unique set
-            // is bounded before its native sort and is cancellable per query.
-            let sorting=(excluded.len()as u64).checked_mul((usize::BITS-excluded.len().leading_zeros())as u64+1).ok_or("E_LIMIT: exclusion sorting work")?;budget.charge(sorting,cancel)?;excluded.sort_unstable();excluded.dedup();
+            // In-place deterministic sorting checks cancellation at every
+            // heap step; a large exclusion list cannot enter an opaque sort.
+            sort_exclusions(&mut excluded,budget,cancel)?;
+            let mut retained=0;for i in 0..excluded.len(){budget.charge(1,cancel)?;if retained==0||excluded[i]!=excluded[retained-1]{excluded[retained]=excluded[i];retained+=1;}}excluded.truncate(retained);
             let hit=bvh.closest(ray,interval,&excluded,budget,cancel)?;drop(excluded);budget.release(scratch);
             if let Some(hit)=hit{let source=&triangles[hit.index]["id"];let source_bytes=crate::native_program::value_bytes(source,budget.max_bytes,0)?;
                 budget.reserve(source_bytes.checked_add(24_576).ok_or("E_LIMIT: exact ray result memory")?)?;budget.charge(source_bytes.div_ceil(16)+256,cancel)?;
@@ -276,4 +288,78 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     let triangles=&inputs[program["trianglesInput"].as_str().ok_or("E_TYPE: actual triangle input port")?];let rays=&inputs[program["raysInput"].as_str().ok_or("E_TYPE: actual ray input port")?];
     for(values,key)in[(triangles,"maximumTriangles"),(rays,"maximumRays")]{let n=values.as_array().ok_or("E_TYPE: geometry input array")?.len()as u64;if n>program[key].as_u64().ok_or("E_TYPE: explicit geometry input bound")?{return Err("E_BUDGET: geometry input extent".into());}}
     let leaf=usize::try_from(program["leafTriangles"].as_u64().ok_or("E_TYPE: geometry leaf extent")?)?;query(triangles,rays,leaf,budget,cancel)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn budget()->Budget{Budget::new(32<<20,200_000_000)}
+    fn source(id:Value,z:f64)->Value{json!({"id":id,"vertices":[[0.,0.,z],[1.,0.,z],[0.,1.,z]]})}
+    fn ray(x:f64,y:f64,z:f64,d:f64,exclude:Value)->Value{json!({"origin":[x,y,z],"direction":[0.,0.,d],"minimum":0.,"maximum":4.,"exclude":exclude})}
+    #[test]
+    fn actual_id_exclusions_distance_ties_and_ray_parameterization()->Result<()>{
+        let c=AtomicBool::new(false);let a=json!({"object":"mesh-a","face":17});let z=json!({"object":"mesh-b","face":4});
+        let triangles=json!([source(a.clone(),0.),source(z.clone(),0.)]);
+        let rays=json!([ray(0.25,0.25,2.,-4.,json!([])),ray(0.25,0.25,2.,-4.,json!([a]))]);
+        let before=triangles.clone();let result=query(&triangles,&rays,1,&mut budget(),&c)?;
+        assert_eq!(result[0]["triangle"],triangles[0]["id"]);assert_eq!(result[0]["index"],0);assert_eq!(result[1]["triangle"],z);
+        assert_eq!(result[0]["parameter"],0.5);assert_eq!(result[0]["position"],json!([0.25,0.25,0.]));
+        assert_eq!(result[0]["barycentric"],json!([0.5,0.25,0.25]));assert_eq!(result[0]["frontFacing"],true);assert_eq!(triangles,before);Ok(())
+    }
+    #[test]
+    fn directed_rational_bounds_and_closed_edge_membership()->Result<()>{
+        let c=AtomicBool::new(false);let triangles=json!([source(json!("face"),0.)]);
+        let rows=json!([ray(0.5,0.5,1.,-3.,json!([])),ray(0.,0.,1.,-3.,json!([])),ray(0.5,next_up(0.5),1.,-3.,json!([]))]);
+        let hits=query(&triangles,&rows,1,&mut budget(),&c)?;
+        assert_eq!(hits[0]["triangle"],"face");assert_eq!(hits[1]["barycentric"],json!([1.,0.,0.]));assert!(hits[2].is_null());
+        let lower=hits[0]["bounds"]["parameter"][0].as_f64().unwrap();let upper=hits[0]["bounds"]["parameter"][1].as_f64().unwrap();
+        assert_eq!(next_up(lower),upper);let mut b=budget();let mut a=Arithmetic{budget:&mut b,cancel:&c};
+        assert_eq!(a.bound_compare(&BigInt::from(1u8),&BigInt::from(3u8),lower)?,Ordering::Greater);
+        assert_eq!(a.bound_compare(&BigInt::from(1u8),&BigInt::from(3u8),upper)?,Ordering::Less);Ok(())
+    }
+    #[test]
+    fn subnormal_geometry_is_not_mislabeled_degenerate_and_large_slabs_do_not_overflow()->Result<()>{
+        let c=AtomicBool::new(false);let tiny=f64::from_bits(1);
+        let bvh=Bvh::build(1,1,|_|Ok([[0.,0.,0.],[tiny,0.,0.],[0.,tiny,0.]]),&mut budget(),&c)?;
+        let hit=bvh.closest(Ray{origin:[0.,0.,tiny],direction:[0.,0.,-tiny]},Interval::closed(0.,2.),&[],&mut budget(),&c)?.unwrap();
+        assert_eq!(hit.parameter,1.);assert_eq!(hit.barycentric,[1.,0.,0.]);
+        let big=f64::MAX;let points=[[big,-1.,-1.],[big,1.,-1.],[big,0.,1.]];
+        let bvh=Bvh::build(1,1,|_|Ok(points),&mut budget(),&c)?;
+        let hit=bvh.closest(Ray{origin:[-big,0.,0.],direction:[big,0.,0.]},Interval::closed(0.,3.),&[],&mut budget(),&c)?.unwrap();
+        assert_eq!(hit.parameter,2.);assert_eq!(hit.position,[big,0.,0.]);Ok(())
+    }
+    #[test]
+    fn distinct_exact_parameters_that_round_equal_keep_actual_closest_triangle()->Result<()>{
+        let c=AtomicBool::new(false);let near=f64::from_bits(1);let triangles=json!([source(json!("farther"),0.),source(json!("closer"),near)]);
+        let hits=query(&triangles,&json!([ray(0.25,0.25,1.,-1.,json!([]))]),1,&mut budget(),&c)?;
+        assert_eq!(hits[0]["triangle"],"closer");assert_eq!(hits[0]["parameter"],1.);
+        assert_eq!(hits[0]["bounds"]["parameter"],json!([next_down(1.),1.]));Ok(())
+    }
+    #[test]
+    fn exact_intervals_coplanar_policy_and_degenerate_admission_are_explicit()->Result<()>{
+        let c=AtomicBool::new(false);let points=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]];let bvh=Bvh::build(1,1,|_|Ok(points),&mut budget(),&c)?;
+        let ray=Ray{origin:[0.25,0.25,1.],direction:[0.,0.,-2.]};
+        assert!(bvh.closest(ray,Interval::closed(0.5,0.5),&[],&mut budget(),&c)?.is_some());
+        assert!(bvh.closest(ray,Interval::open(0.5,1.),&[],&mut budget(),&c)?.is_none());
+        assert!(bvh.closest(Ray{origin:[0.25,0.25,0.],direction:[1.,0.,0.]},Interval::closed(0.,1.),&[],&mut budget(),&c)?.is_none());
+        assert!(Bvh::build(1,1,|_|Ok([[0.;3];3]),&mut budget(),&c).is_err());
+        assert!(Bvh::build(0,1,|_|Err("empty source must not be read".into()),&mut budget(),&c)?.closest(ray,Interval::closed(0.,1.),&[],&mut budget(),&c)?.is_none());Ok(())
+    }
+    #[test]
+    fn bounded_query_rejects_unknown_identity_lossy_coordinates_and_cancelled_work()->Result<()>{
+        let c=AtomicBool::new(false);let triangle=source(json!("face"),0.);let triangles=json!([triangle.clone()]);let rays=json!([ray(0.25,0.25,1.,-1.,json!([]))]);
+        assert!(query(&triangles,&json!([ray(0.25,0.25,1.,-1.,json!(["absent"]))]),1,&mut budget(),&c).is_err());
+        assert!(query(&json!([triangle.clone(),triangle]),&rays,1,&mut budget(),&c).is_err());
+        let mut wide=triangles.clone();wide[0]["vertices"][0][0]=json!(9007199254740993u64);assert!(query(&wide,&rays,1,&mut budget(),&c).is_err());
+        assert!(query(&triangles,&rays,1,&mut Budget::new(1024,200_000_000),&c).is_err());
+        assert!(query(&triangles,&rays,1,&mut Budget::new(32<<20,20),&c).is_err());
+        assert!(query(&triangles,&rays,1,&mut budget(),&AtomicBool::new(true)).is_err());Ok(())
+    }
+    #[test]
+    fn balanced_partition_does_not_change_source_order_ties()->Result<()>{
+        let c=AtomicBool::new(false);let points=[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.]];
+        for leaf in[1,2,7,128]{let bvh=Bvh::build(257,leaf,|_|Ok(points),&mut budget(),&c)?;
+            let hit=bvh.closest(Ray{origin:[0.25,0.25,1.],direction:[0.,0.,-1.]},Interval::closed(0.,2.),&[],&mut budget(),&c)?.unwrap();assert_eq!(hit.index,0);}
+        Ok(())
+    }
 }

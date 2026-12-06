@@ -1,0 +1,172 @@
+"""Host capability adapter for an actual E09-emitted independent file closure.
+
+Domain inference and closure compilation run in the pinned File Creator. This
+adapter copies only its exact acquired resource spans, stages the emitted bytes
+through the existing neutral writer and leaves quality/publication decisions
+to the existing independent verifier/owner authority. It is not a host model.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from hashlib import sha256
+from pathlib import Path
+import os
+import tempfile
+
+from .contracts import OwnedFault, canonical, digest
+from .package import construct_digest
+from .bundle import hashlib_file
+
+
+def octets(value):
+    value = value["nativeBytes"] if isinstance(value, dict) and set(value) == {"nativeBytes"} else value
+    if not isinstance(value, list) or any(type(item) is not int or not 0 <= item <= 255 for item in value):
+        raise OwnedFault("invalid_native_bytes", "A portable chunk requires its actual octets")
+    return bytes(value)
+
+
+def copy_owned_assets(native, backend, budget, directory, *, maximum_chunk_bytes, admitted_assets=None):
+    """Materialize exact source-owned spans into an authorized candidate area."""
+    if type(maximum_chunk_bytes) is not int or maximum_chunk_bytes <= 0:
+        raise OwnedFault("unavailable_resource", "Portable chunk transfer requires an explicit admitted buffer extent")
+    directory = Path(directory).resolve()
+    directory.mkdir(parents=True, exist_ok=True)
+    chunks = list(native["chunks"])
+    if any("path" in chunk or "hostMaterialized" in chunk for chunk in chunks):
+        raise OwnedFault("permission_denied", "The source-owned compiler cannot grant itself an ambient host path")
+    copied = {}
+    transfers = []
+    admitted_assets = {} if admitted_assets is None else admitted_assets
+    for asset in native["assetTransfers"]:
+        handle, descriptor = asset["resource"], asset["descriptor"]
+        intrinsic = handle["namespace"] == backend.namespace and handle["revision"] == backend.revision
+        if not intrinsic:
+            admitted = admitted_assets.get(asset["name"])
+            if admitted is None or admitted["resource"] != handle or admitted["descriptor"] != descriptor or any(admitted.get(key) != asset.get(key) for key in ("origin", "model", "profile", "state", "acquisition", "lineage", "evidence")):
+                raise OwnedFault("permission_denied", "New acquired assets must be exact explicitly granted immutable task inputs")
+        allowed = {"namespace", "revision", "object", "lease", "lease_epoch", "generation", "selector"}
+        if set(handle)-allowed or not {"namespace", "revision", "object"} <= set(handle):
+            raise OwnedFault("invalid_scope", "Portable parameter transfer cannot introduce a wider source capability")
+        selection = {"namespace":handle["namespace"], "revision":handle["revision"], "id":handle["object"],
+            **{key:handle[key] for key in ("lease", "lease_epoch", "generation", "selector") if key in handle}}
+        info = backend._request({"method":"nativeQuery", "operation":"resourceInfo", **selection}, budget)
+        if info.get("revision") != handle["revision"] or info["info"]["size"] != descriptor["bytes"] or info["info"]["sha256"] != descriptor["sha256"] or info["info"]["chunks"] != descriptor["chunks"]:
+            raise OwnedFault("stale_receipt", "Owned parameter resource differs from its actual acquired descriptor")
+        offset, complete_hash = 0, sha256()
+        references = []
+        for reference in descriptor["chunks"]:
+            extent = reference["bytes"]
+            if reference["kind"] != 6 or type(extent) is not int or not 0 < extent <= maximum_chunk_bytes or offset + extent > descriptor["bytes"]:
+                raise OwnedFault("resource_exhausted", "Actual native parameter span exceeds its transfer grant")
+            budget.charge(reserve=extent * 2)
+            raw = None
+            try:
+                raw = bytearray()
+                while len(raw) < extent:
+                    start = offset + len(raw)
+                    end = min(offset + extent, start + (1 << 20))
+                    selected = backend._request({"method":"nativeResourceRead", **selection, "start":start, "end":end}, budget)
+                    part = octets(selected["bytes"])
+                    if selected.get("revision") != handle["revision"] or selected.get("start") != start or selected.get("end") != end or len(part) != end - start:
+                        raise OwnedFault("stale_receipt", "Native source range differs from its exact immutable transfer")
+                    raw.extend(part)
+                    del part, selected
+                if construct_digest(reference["kind"], raw) != reference["chunk"]:
+                    raise OwnedFault("corrupt_closure", "Copied acquired parameter does not match its actual native chunk identity")
+                raw_hash = sha256(raw).hexdigest()
+                complete_hash.update(raw)
+                target = directory / reference["chunk"]
+                if target.exists():
+                    with target.open("rb") as stream:
+                        if target.stat().st_size != extent or hashlib_file(stream) != raw_hash:
+                            raise OwnedFault("corrupt_closure", "Resumed candidate chunk path contains other bytes")
+                else:
+                    descriptor_, temporary = tempfile.mkstemp(prefix=".owned-transfer-", dir=directory)
+                    try:
+                        with os.fdopen(descriptor_, "wb") as stream:
+                            stream.write(raw); stream.flush(); os.fsync(stream.fileno())
+                        try:
+                            os.link(temporary, target)
+                        except FileExistsError:
+                            with target.open("rb") as stream:
+                                if target.stat().st_size != extent or hashlib_file(stream) != raw_hash:
+                                    raise OwnedFault("conflicting_transfer", "Concurrent resumed transfer published different bytes")
+                    finally:
+                        os.unlink(temporary)
+                copied[reference["chunk"]] = {"kind":reference["kind"], "path":str(target), "length":extent,
+                    "expectedSha256":raw_hash, "hostMaterialized":True}
+                references.append(dict(reference))
+                offset += extent
+            finally:
+                del raw
+                budget.release(extent * 2)
+        if offset != descriptor["bytes"] or complete_hash.hexdigest() != descriptor["sha256"]:
+            raise OwnedFault("corrupt_closure", "Materialized acquired parameter does not cover its complete native tensor")
+        transfers.append({"name":asset["name"], "source":handle, "sha256":descriptor["sha256"], "chunks":references})
+    # The directory entry itself is a durable continuation checkpoint. Candidate
+    # publication is a later byte-identical native writer transaction.
+    handle_ = os.open(directory, os.O_RDONLY)
+    try: os.fsync(handle_)
+    finally: os.close(handle_)
+    result = dict(native)
+    result["chunks"] = chunks + [copied[key] for key in sorted(copied)]
+    result["assetTransfers"] = []
+    result["materializedTransferReceipts"] = transfers
+    return result
+
+
+class NativeConstructionProvider:
+    """Invoke the actual owned full-record compiler for one established profile."""
+    def __init__(self, derivative, operation, evidence_resolver, candidate_root, *, maximum_chunk_bytes, authority, acquired_assets=None, acquired_graphs=None):
+        from .closure_native import DERIVATIVES
+        if derivative not in DERIVATIVES or not isinstance(operation, str) or not operation:
+            raise OwnedFault("invalid_provider", "Portable provider needs its actual derivative/owned operation")
+        self.derivative, self.operation = derivative, operation
+        self.evidence_resolver = evidence_resolver
+        self.candidate_root = Path(candidate_root).resolve()
+        self.maximum_chunk_bytes = maximum_chunk_bytes
+        self.acquired_assets = deepcopy({} if acquired_assets is None else acquired_assets)
+        self.acquired_graphs = deepcopy({} if acquired_graphs is None else acquired_graphs)
+        if authority.get("executionAuthorized") is not True or authority.get("constructionGrant") is not True:
+            raise OwnedFault("permission_denied", "Portable construction needs its actual host execution/construction grant")
+
+    def construct(self, item, context, budget):
+        from .native_backend import SessionBackend
+        if item.derivative != self.derivative or not isinstance(context.backend, SessionBackend):
+            raise OwnedFault("incompatible_provider", "Portable construction requires the exact native consumer session")
+        objective = deepcopy(item.objective["portable_objective"])
+        if objective["namespace"] != item.authority or objective["namespace"] != item.objective["namespace"]:
+            raise OwnedFault("authority_mismatch", "Portable objective names a different independent target")
+        fields = {"namespace", "identities", "profile_contract", "export_policy", "goals", "constraints", "nativeInputs", "existingFile", "immutableEvidence", "repair", "original"}
+        if set(objective) - fields:
+            raise OwnedFault("permission_denied", "A file-owned constructor receives only its declared native objective, never host authority paths", fields=sorted(set(objective)-fields))
+        evidence = self.evidence_resolver(item.evidence_roots, item.grant, budget)
+        actual = []
+        for row in evidence:
+            if row["root"] not in item.evidence_roots or not row.get("native"):
+                raise OwnedFault("unavailable_evidence", "Portable inference requires the actual authorized native source state")
+            actual.append({"root":row["root"], "sha256":row["sha256"], "native":row["native"], "provenance":row.get("provenance"), "uncertainty":row.get("uncertainty", [])})
+        response = context.backend._request({"method":"nativeInvoke", "namespace":context.backend.namespace, "revision":context.backend.revision,
+            "operation":self.operation, "inputs":{"evidence":actual, "objective":objective, "seed":item.seed,
+                "revision":context.backend.revision, "deterministic":item.objective.get("deterministic", True),
+                "acquiredAssets":self.acquired_assets, "acquiredGraphs":self.acquired_graphs}}, budget)
+        result = response["result"]
+        if result.get("sourceRevision") != context.backend.revision or result.get("derivative") != self.derivative or result.get("state") != "unaccepted-native-closure" or result.get("canonicalWrite") is not False:
+            raise OwnedFault("invalid_candidate", "Owned provider did not return its actual pinned unpublished closure")
+        native = result["nativeCandidate"]
+        if native.get("namespace") != item.authority or native.get("portableClosure") is not True:
+            raise OwnedFault("invalid_candidate", "Owned compiler omitted its real independent neutral file construction")
+        directory = self.candidate_root / digest({"work":item.identity, "derivative":item.derivative, "objective":objective,
+                                                  "evidence":list(item.evidence_roots), "seed":item.seed, "provider":context.backend.revision})
+        native = copy_owned_assets(native, context.backend, budget, directory, maximum_chunk_bytes=self.maximum_chunk_bytes, admitted_assets=self.acquired_assets)
+        return {"derivative":self.derivative, "native":native, "evidence":list(item.evidence_roots),
+                "uncertainty":native["uncertainty"], "status":"native_unaccepted_candidate", "providerRevision":context.backend.revision}
+
+    def repair(self, candidate, counterexamples, item, context, budget):
+        from dataclasses import replace
+        if not counterexamples or any(row.get("independently_reproduced") is not True or not row.get("source_hash") for row in counterexamples):
+            raise OwnedFault("unavailable_evidence", "Portable construction repair requires actual independently reproduced counterexamples")
+        objective = deepcopy(item.objective)
+        objective["portable_objective"]["repair"] = {"previous":candidate["native"]["construction"], "counterexamples":counterexamples}
+        revised = replace(item, objective=objective, evidence_roots=tuple(sorted(set(item.evidence_roots) | {row["source_hash"] for row in counterexamples})))
+        return self.construct(revised, context, budget)

@@ -14,6 +14,7 @@ pub mod native_program;
 pub mod owned_inference;
 pub mod owned_decode;
 pub mod owned_codec;
+pub mod owned_video;
 pub mod owned_signal;
 pub mod owned_mechanics;
 pub mod owned_transport;

@@ -42,42 +42,18 @@ impl Rng{
 struct Material{kind:String,reflectance:Vec<f64>,eta:Vec<f64>,k:Vec<f64>,emission:Vec<f64>,roughness:f64,two_sided:bool,medium:Option<usize>}
 struct Medium{absorption:Vec<f64>,scattering:Vec<f64>,g:Vec<f64>,eta:Vec<f64>}
 struct Point{position:V,intensity:Vec<f64>}
-#[derive(Clone,Copy)]struct Bounds{lower:V,upper:V}
-impl Bounds{
-    fn empty()->Self{Self{lower:V([f64::INFINITY;3]),upper:V([f64::NEG_INFINITY;3])}}
-    fn include(&mut self,p:V){for i in 0..3{self.lower.0[i]=self.lower.0[i].min(p.0[i]);self.upper.0[i]=self.upper.0[i].max(p.0[i]);}}
-    fn hit(&self,r:Ray,maximum:f64)->bool{let mut low=0f64;let mut high=maximum;for axis in 0..3{
-        if r.direction.0[axis]==0.{if r.origin.0[axis]<self.lower.0[axis]||r.origin.0[axis]>self.upper.0[axis]{return false;}continue;}
-        let a=(self.lower.0[axis]-r.origin.0[axis])/r.direction.0[axis];let d=(self.upper.0[axis]-r.origin.0[axis])/r.direction.0[axis];
-        low=low.max(a.min(d));high=high.min(a.max(d));if low>high{return false;}
-    }true}
-}
-struct Node{bounds:Bounds,left:Option<usize>,right:Option<usize>,triangles:Vec<usize>}
-struct Scene{triangles:Vec<Triangle>,materials:Vec<Material>,media:Vec<Medium>,points:Vec<Point>,environment:Vec<f64>,nodes:Vec<Node>,root:usize,emitters:Vec<usize>}
+struct Scene{triangles:Vec<Triangle>,materials:Vec<Material>,media:Vec<Medium>,points:Vec<Point>,environment:Vec<f64>,geometry:Option<crate::native_geometry::Bvh>,emitters:Vec<usize>}
 #[derive(Clone,Copy)]struct Hit{distance:f64,triangle:usize,point:V,normal:V,front:bool}
 impl Scene{
-    fn build(&mut self,mut ids:Vec<usize>,leaf:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
-        b.charge(ids.len()as u64,c)?;let mut bounds=Bounds::empty();let mut centroids=Bounds::empty();
-        for id in &ids{let t=self.triangles[*id];for p in t.points{bounds.include(p);}centroids.include(t.points[0].add(t.points[1]).add(t.points[2]).scale(1./3.));}
-        let index=self.nodes.len();reserve(b,1,std::mem::size_of::<Node>())?;self.nodes.push(Node{bounds,left:None,right:None,triangles:vec![]});
-        if ids.len()<=leaf{self.nodes[index].triangles=ids;return Ok(index);}
-        let axis=(0..3).max_by(|a,d|(centroids.upper.0[*a]-centroids.lower.0[*a]).total_cmp(&(centroids.upper.0[*d]-centroids.lower.0[*d]))).ok_or("E_INVARIANT: transport axis")?;
-        ids.sort_by(|a,d|{let a=self.triangles[*a];let d=self.triangles[*d];let av=a.points.iter().map(|p|p.0[axis]).sum::<f64>();let dv=d.points.iter().map(|p|p.0[axis]).sum::<f64>();av.total_cmp(&dv)});
-        let tail=ids.split_off(ids.len()/2);let left=self.build(ids,leaf,b,c)?;let right=self.build(tail,leaf,b,c)?;
-        self.nodes[index].left=Some(left);self.nodes[index].right=Some(right);Ok(index)
-    }
     fn intersect(&self,ray:Ray,maximum:f64,epsilon:f64,b:&mut Budget,c:&AtomicBool)->Result<Option<Hit>>{
-        let mut stack=vec![self.root];let mut best=maximum;let mut found=None;
-        while let Some(index)=stack.pop(){b.charge(1,c)?;let node=&self.nodes[index];if !node.bounds.hit(ray,best){continue;}
-            if let Some(left)=node.left{stack.push(left);}if let Some(right)=node.right{stack.push(right);}
-            for id in &node.triangles{b.charge(1,c)?;let t=self.triangles[*id];let e1=t.points[1].sub(t.points[0]);let e2=t.points[2].sub(t.points[0]);
-                let p=ray.direction.cross(e2);let determinant=e1.dot(p);if determinant==0.{continue;}let inverse=1./determinant;
-                let s=ray.origin.sub(t.points[0]);let u=s.dot(p)*inverse;if !(0. ..=1.).contains(&u){continue;}
-                let q=s.cross(e1);let v=ray.direction.dot(q)*inverse;if v<0.||u+v>1.{continue;}
-                let distance=e2.dot(q)*inverse;if !distance.is_finite()||distance<=epsilon||distance>=best{continue;}
-                let front=ray.direction.dot(t.normal)<0.;best=distance;found=Some(Hit{distance,triangle:*id,point:ray.origin.add(ray.direction.scale(distance)),normal:if front{t.normal}else{t.normal.scale(-1.)},front});
-            }
-        }Ok(found)
+        // The owned transport still supplies its physical self-intersection
+        // interval. The shared primitive preserves actual input triangle IDs,
+        // exact closest ordering, and the original geometric normal convention.
+        if maximum<=epsilon{return Ok(None);}
+        let geometry=self.geometry.as_ref().ok_or("E_INVARIANT: actual transport geometry not constructed")?;
+        let hit=geometry.closest(crate::native_geometry::Ray{origin:ray.origin.0,direction:ray.direction.0},crate::native_geometry::Interval::open(epsilon,maximum),&[],b,c)?;
+        Ok(hit.map(|hit|{let triangle=self.triangles[hit.index];Hit{distance:hit.parameter,triangle:hit.index,point:V(hit.position),
+            normal:if hit.front_facing{triangle.normal}else{triangle.normal.scale(-1.)},front:hit.front_facing}}))
     }
     fn emitter_pdf(&self,from:V,hit:Hit)->f64{
         if self.emitters.is_empty()||!self.emitters.contains(&hit.triangle){return 0.;}
@@ -233,7 +209,7 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
     if samples<2||maximum_bounces==0||roulette>=maximum_bounces||leaf==0||epsilon<=0.{return Err("E_TYPE: explicit owned transport sampling/precision policy".into());}
     let triangles=native["triangles"].as_array().filter(|a|!a.is_empty()).ok_or("E_TYPE: actual native scene triangles")?;if triangles.len()>count(&program["maximumTriangles"])?{return Err("E_BUDGET: actual triangle admission".into());}
     reserve(b,triangles.len(),std::mem::size_of::<Triangle>()+96)?;
-    let mut scene=Scene{triangles:Vec::new(),materials:Vec::new(),media:Vec::new(),points:Vec::new(),environment:spectrum(&native["environmentRadiance"],n,None,b)?,nodes:vec![],root:0,emitters:vec![]};
+    let mut scene=Scene{triangles:Vec::new(),materials:Vec::new(),media:Vec::new(),points:Vec::new(),environment:spectrum(&native["environmentRadiance"],n,None,b)?,geometry:None,emitters:vec![]};
     for(field,limit,width)in[("media","maximumMedia",std::mem::size_of::<Medium>()),("materials","maximumMaterials",std::mem::size_of::<Material>()),("pointLights","maximumPointLights",std::mem::size_of::<Point>())]{
         let length=native[field].as_array().ok_or("E_TYPE: actual optical record list")?.len();if length>count(&program[limit])?{return Err("E_BUDGET: actual optical record admission".into());}reserve(b,length,width)?;
     }
@@ -257,7 +233,7 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
         let material=count(&source["material"])?;if material>=scene.materials.len(){return Err("E_TYPE: triangle references an absent material".into());}let object=count(&source["object"])?;
         if scene.materials[material].emission.iter().any(|x|*x>0.){scene.emitters.push(scene.triangles.len());}scene.triangles.push(Triangle{points,normal,area,material,object});}
     for point in native["pointLights"].as_array().ok_or("E_TYPE: actual point light list")?{scene.points.push(Point{position:vec3(&point["position"])?,intensity:spectrum(&point["spectralIntensity"],n,None,b)?});}
-    scene.root=scene.build((0..scene.triangles.len()).collect(),leaf,b,c)?;
+    scene.geometry=Some(crate::native_geometry::Bvh::build(scene.triangles.len(),leaf,|index|Ok(scene.triangles[index].points.map(|point|point.0)),b,c)?);
     let camera=&inputs[program["cameraInput"].as_str().ok_or("E_TYPE: actual camera role")?];let mut initial_media=Vec::new();for entry in camera["containingMedia"].as_array().ok_or("E_TYPE: explicit camera medium nesting")?{let medium=count(&entry["medium"])?;if medium>=scene.media.len(){return Err("E_TYPE: camera medium is absent".into());}initial_media.push((count(&entry["object"])?,medium));}
     let seed=inputs["seed"].as_array().filter(|a|a.len()==32).ok_or("E_TYPE: recorded native 32-byte transport seed")?;let mut seed_bytes=[0u8;32];for(index,value)in seed.iter().enumerate(){seed_bytes[index]=u8::try_from(value.as_u64().ok_or("E_TYPE: transport seed octet")?)?;}
     let pixels=width.checked_mul(height).ok_or("E_LIMIT: transport output extent")?;reserve(b,pixels,6*64+64)?;let mut average=vec![0.;pixels*3];let mut variance=vec![0.;pixels*3];let mut incomplete=0u64;let mut paths=0u64;let mut bounces=0u64;

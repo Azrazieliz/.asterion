@@ -79,7 +79,8 @@ class MemoryOwner:
             if key in registry:
                 registry[key][1]+=1
             else:registry[key]=[actual[key],1]
-        self.keys.update(keys);self.roots.append(value)
+        self.keys.update(keys)
+        if not any(root is value for root in self.roots):self.roots.append(value)
         return value
 
     def close(self):

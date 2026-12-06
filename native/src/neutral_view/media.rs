@@ -21,8 +21,15 @@ impl<'a> Grant<'a>{
         Ok(Self{session,budget:Rc::new(RefCell::new(crate::operative::Budget::new(limits,cancel))),cancel})
     }
     pub fn memory(&self)->u64{self.budget.borrow().limits.memory_bytes}
+    pub fn work_used(&self)->u64{self.budget.borrow().work}
     pub fn work_remaining(&self)->u64{let b=self.budget.borrow();b.limits.work.saturating_sub(b.work)}
     pub fn charge(&self,work:u64)->Result<()>{self.budget.borrow_mut().charge(work,0)}
+    /// Share the same counters and current live-memory grant with a bounded
+    /// source projection. The returned tree is retained by the caller before
+    /// any subsequent operation may allocate from this grant.
+    pub fn with_budget<T>(&self,call:impl FnOnce(&mut crate::operative::Budget<'a>)->Result<T>)->Result<T>{
+        call(&mut self.budget.borrow_mut())
+    }
     pub fn work_cap(&self,maximum:u64)->Result<WorkScope<'a>>{let mut b=self.budget.borrow_mut();let previous=b.limits.work;
         b.limits.work=b.work.checked_add(maximum).ok_or("E_LIMIT: media work grant")?.min(previous);Ok(WorkScope{budget:Rc::clone(&self.budget),previous})}
     pub fn cap(&self,maximum:u64)->Result<MemoryScope<'a>>{let mut b=self.budget.borrow_mut();let previous=b.limits.memory_bytes;
@@ -478,7 +485,7 @@ pub(super) fn audio(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Re
     let remaining=s.available_memory()?.checked_sub(crate::native_program::value_bytes(snapshot,s.host_limits.memory_bytes,0)?).ok_or("E_RESOURCE_EXHAUSTED: retained audio context")?;
     audio_in(&Grant::new(s,remaining,s.host_limits.work,c)?,snapshot,q,c)
 }
-fn audio_in(grant:&Grant<'_>,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
+pub(super) fn audio_in(grant:&Grant<'_>,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
     let id=q["object"].as_str().or_else(||grant.session.view_state["media"].as_str());
     let Some(id)=id else{return Ok(Value::Null)};
     let native=audio_body(snapshot,id)?;
@@ -516,10 +523,13 @@ fn audio_in(grant:&Grant<'_>,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Val
         "transportFormat":"pcm-s16","frames":samples.len()/spec.channels as usize,"start":start,"samples":samples}))
 }
 pub(super) fn waveform(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
-    check(c)?;let id=q["object"].as_str().ok_or("E_TYPE: waveform object")?;let native=audio_body(snapshot,id)?;
     let remaining=s.available_memory()?.checked_sub(crate::native_program::value_bytes(snapshot,s.host_limits.memory_bytes,0)?).ok_or("E_RESOURCE_EXHAUSTED: retained waveform context")?;
-    let grant=Grant::new(s,remaining,s.host_limits.work,c)?;let _reader=grant.hold(131072)?;
-    let resource=resource_id(native)?;let mut wav=hound::WavReader::new(BufReader::with_capacity(65_536,Resource::with_grant(&grant,resource)?))?;
+    waveform_in(&Grant::new(s,remaining,s.host_limits.work,c)?,snapshot,q,c)
+}
+pub(super) fn waveform_in(grant:&Grant<'_>,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
+    check(c)?;let id=q["object"].as_str().ok_or("E_TYPE: waveform object")?;let native=audio_body(snapshot,id)?;
+    let _reader=grant.hold(131072)?;
+    let resource=resource_id(native)?;let mut wav=hound::WavReader::new(BufReader::with_capacity(65_536,Resource::with_grant(grant,resource)?))?;
     let spec=wav.spec();if !(1..=8).contains(&spec.channels)||!(8000..=384000).contains(&spec.sample_rate)||!matches!(spec.bits_per_sample,8|16|24|32)||
         (spec.sample_format==hound::SampleFormat::Float&&spec.bits_per_sample!=32){return Err("E_CAPABILITY: waveform PCM format".into());}
     let total=u64::from(wav.duration());let duration=total as f64/f64::from(spec.sample_rate);
@@ -585,6 +595,8 @@ pub(super) fn info_granted(grant:&Grant<'_>,snapshot:&Value,id:&str,c:&AtomicBoo
         let video=if value["codec"]=="vp8"{value}else{&value["media"]};
         let duration=video["durationMs"].as_u64().ok_or("E_TYPE: actual video duration")?;
         out["playable"]=json!(true);out["durationMs"]=json!(duration);out["medium"]=json!("video");
+    }else if resource_id(value).is_err()&&(value["paths"].is_array()||value["regions"].is_array()||value["layers"].is_array()){
+        out["medium"]=json!("illustration");
     }else{
         let resource=resource_id(value).or_else(|_|resource_id(&value["audio"]))?;let info=grant.info(resource)?;
         let _info=grant.hold(crate::native_program::value_bytes(&info,grant.memory(),0)?)?;

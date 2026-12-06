@@ -116,11 +116,12 @@ class ExecutableNativeConstructor:
         def codec(name, format_, *, input_="media", kernel="media.encode", **settings):
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
                 "audio":["audio","sampleRate","sourceSha256","native"],
+                "video":["frames","positions","durations","sourceSha256","native"],
                 "text":["text"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
-                "contract":contract(name,["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","ugoira","mov") else [input_],
-                    outputs,nullable=("track",) if kernel=="media.decode" and format_=="audio" else ())})
+                "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","ugoira","mov") else [input_],
+                    outputs,nullable=("track","schedule") if kernel=="media.decode" and format_=="video" else ("track",) if kernel=="media.decode" and format_=="audio" else ())})
             return name
 
         def signal(name,operation,inputs,**settings):
@@ -383,12 +384,76 @@ class ExecutableNativeConstructor:
                 # The native inference code is part of the E09 file itself;
                 # authorized host construction/acquisition supplies filesystem
                 # and authority effects after independent provider validation.
+                context_descriptor.update(input_name="captured_context",text_only=False,
+                    contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
+                from .closure_native import file_candidate_schema
+                observation_profiles=profile["observation_profiles"]
+                if set(observation_profiles)!={"image","audio","video","geometry","text"}:
+                    raise OwnedFault("unacquired_observation", "File Creator requires its actual acquired raw-source paths for every prescribed medium")
+                geometry_decode=codec(prefix+"source-geometry","glb",kernel="media.decode")
+                for modality in ("image","audio","video","geometry","text"):
+                    selected=observation_profiles[modality]
+                    observation_entries={"context":context_entry}
+                    observation_plan={**plan,"operation":"observe/"+modality+"/"+label,"kind":"native-source-observation","modality":modality,
+                        "mode":"deterministic","input_defaults":{"deterministic":True,"track":None,"schedule":None,"embeddedImage":None},
+                        "maximum_source_bytes":selected["maximum_source_bytes"],"calibration":assets["observation_calibration"][modality],
+                        "context_width":spec.context_width,"context_shape":context_shape}
+                    format_={"image":"image","audio":"audio","video":"video","geometry":"glb","text":"text"}[modality]
+                    observation_entries["decode"]=geometry_decode if modality=="geometry" else codec(prefix+"source-"+modality,format_,kernel="media.decode",**selected["decode_limits"])
+                    if modality in ("image","audio","video"):
+                        extent=selected["source_extent"]
+                        dimensions={"image":2,"audio":1,"video":3}[modality]
+                        channels=spec.source_audio_channels if modality=="audio" else spec.input_channels
+                        if len(extent)!=dimensions+1 or extent[0]!=channels or modality!="audio" and channels!=4:
+                            raise OwnedFault("incompatible_observation", "Raw media windows must match the actual acquired channel/spatial topology")
+                        feature_count=math.prod((value+(1<<len(spec.codec_widths))-1)//(1<<len(spec.codec_widths)) for value in extent[1:])
+                        observation_entries["features"]=tensor(prefix+modality+"-source-features","creator.source."+modality,{"media":[1,*extent]},outputs=["context"])
+                        observation_plan.update(source_extent=extent,maximum_windows=selected["maximum_windows"],feature_count=feature_count,
+                            decoder_context_capacity=context_capacity+feature_count)
+                        if modality=="image":observation_entries["geometry_decode"]=geometry_decode
+                    elif modality=="geometry":
+                        construction_profile=selected["construction_profile"]
+                        nodes,labels=construction_profile["nodes"],construction_profile["label_tokens"]
+                        observation_plan.update(construction_profile=construction_profile,decoder_context_capacity=context_capacity+nodes)
+                        observation_entries["construction_labels"]=prefix+"observed-geometry-labels"
+                        entries.append({"operation":observation_entries["construction_labels"],"entry":"sequence.tokenize","tokenizer":tokenizer,
+                            "token_capacity":labels,"max_input_bytes":maximum_input,"input_name":"captured","text_only":False,
+                            "contract":contract(observation_entries["construction_labels"],["captured"],["tokens","mask","tokenCount"])})
+                        observation_entries["construction_fields"]=tensor(prefix+"observed-geometry-fields","native.construction",
+                            {"labels":[1,nodes,labels],"fields":[1,nodes,16],"adjacency":[1,nodes,nodes],"valid":[1,nodes]},outputs=["context","mask"])
+                        observation_entries["texture_observe"]="observe/image/"+label
+                    else:observation_plan["decoder_context_capacity"]=context_capacity
+                    observation_entries["observe"]=decoder(prefix+modality+"-source-interpretation",file_candidate_schema("E09",**profile["candidate_limits"]),
+                        "observation",profile,observation_plan["decoder_context_capacity"],captured=modality=="text")
+                    observation_plan.update(entries=observation_entries,contract=contract(observation_plan["operation"],
+                        ["resource","objective","evidence","seed","revision","deterministic","track","schedule","embeddedImage"],
+                        ["observations","source","sourceRevision","state","sourceBytesPreserved","completeSourceCoverage","canonicalWrite","receiverAdaptation"],
+                        nullable=("deterministic","track","schedule","embeddedImage")))
+                    plans.append(observation_plan)
                 for derivative in (f"K{i:02}" for i in range(1,8)):
                     name=prefix+derivative+"-construction"
                     decoder(name,native_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
                     plans.append({**plan,"operation":"construct/"+derivative+"/"+label,"kind":"native-file-construction","derivative":derivative,
                         "entries":{"construction":name},"mode":"deterministic",
                         "contract":contract("construct/"+derivative,["evidence","objective","seed"],["nativeCandidate","derivative","evidence","state","sourceRevision","canonicalWrite","acquisitionPerformed"])})
+                from .closure_native import DERIVATIVES, file_candidate_schema
+                for derivative in DERIVATIVES:
+                    architecture_name = prefix + derivative + "-architecture-proposal"
+                    decoder(architecture_name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
+                    architecture_operation = "construct/architecture/" + derivative + "/" + label
+                    plans.append({**plan,"operation":architecture_operation,"kind":"native-architecture-synthesis","derivative":derivative,
+                        "entries":{"architecture":architecture_name},"mode":"deterministic","input_defaults":{"deterministic":True},
+                        "architecture_limits":profile["architecture_limits"],
+                        "contract":contract(architecture_operation,["evidence","objective","seed","revision","deterministic"],
+                            ["architectureProposal","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed","requiredVerification"],nullable=("deterministic",))})
+                    name = prefix + derivative + "-neutral-construction"
+                    decoder(name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
+                    operation = "construct/file/" + derivative + "/" + label
+                    plans.append({**plan,"operation":operation,"kind":"native-neutral-file","derivative":derivative,
+                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{}},
+                        "mechanism_max_input_bytes":profile["maximum_constructed_input_bytes"],
+                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs"],
+                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs"))})
                 plan=None
             if plan is not None:
                 plans.append(plan)
@@ -440,6 +505,14 @@ class ExecutableNativeConstructor:
             "improvements":[],"regressions":[],"boundaries":configuration["declared_boundaries"]},role="executable.evolution")
         assembly.data={"domain":item.derivative,"architecture":spec.record(),"resourceProfiles":capacities,
                        "nativeStructures":configuration["native_structures"],"acquisitionState":"trained_candidate"}
+        if item.derivative == "E09":
+            assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans
+                if plan.get("kind") == "native-neutral-file" and plan["derivative"] == derivative] for derivative in DERIVATIVES}
+            assembly.data["architectureProviderOperations"] = {derivative:[plan["operation"] for plan in plans
+                if plan.get("kind") == "native-architecture-synthesis" and plan["derivative"] == derivative] for derivative in DERIVATIVES}
+            assembly.data["observationOperations"] = {modality:[plan["operation"] for plan in plans
+                if plan.get("kind") == "native-source-observation" and plan["modality"] == modality]
+                for modality in ("image","audio","video","geometry","text")}
         resolver_native={"namespace":assembly.namespace,"records":assembly.records,"content":assembly.content,
                          "data":assembly.data,"operations":assembly.operations}
         resolver=self.resolver(item,resolver_native,context) if callable(self.resolver) else deepcopy(self.resolver)
@@ -452,4 +525,6 @@ class ExecutableNativeConstructor:
             "native_entries":entries,"native_codecs":codecs,"production_plans":plans,"studies":studies,"resolver":resolver,
             "profile_export":{"contract":contract("profile",[],["native"]),"policy":policy},"identities":assembly.identities,
             "uncertainty":[{"scope":"empirical product quality","status":"unverified"}]}
+        if item.derivative == "E09":
+            result["provider_models"] = deepcopy(configuration["provider_models"])
         return result

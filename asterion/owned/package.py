@@ -58,7 +58,7 @@ def native_dispatch_body(program_id, *, max_input_bytes, kernel="tensor.program"
     """
     if not 0 < max_input_bytes < 2**31 - 1024:
         raise OwnedFault("invalid_budget", "Portable input extent")
-    if kernel not in ("tensor.program", "tensor.flow", "native.program", "sequence.encode", "sequence.decode", "media.encode", "media.decode", "media.render", "media.transport", "signal.program", "mechanics.program"):
+    if kernel not in ("tensor.program", "tensor.flow", "native.program", "sequence.encode", "sequence.decode", "media.encode", "media.decode", "media.render", "media.transport", "signal.program", "mechanics.program", "geometry.ray-query"):
         raise OwnedFault("unsupported_kernel", "Portable dispatcher kernel is not an admitted generic program runtime")
     def cbor_text(value):
         raw = value.encode("utf-8")
@@ -116,6 +116,22 @@ def tensor_dispatch_body(program_id, *, max_input_bytes):
     return native_dispatch_body(program_id, max_input_bytes=max_input_bytes, kernel="tensor.program")
 
 
+def native_dispatch_relocation(*, max_input_bytes, kernel):
+    """Return the real Core emitter's single immutable semantic-ID relocation.
+
+    E09 carries these actual bytes and fills the 73 ASCII bytes of its newly
+    minted program ID in its portable compiler. This never relocates weights
+    or executes a model, and the final module still hard-binds the exact ID.
+    """
+    marker = "00000000-0000-4000-8000-000000000000:00000000-0000-4000-8000-000000000000"
+    raw = native_dispatch_body(marker, max_input_bytes=max_input_bytes, kernel=kernel)
+    encoded = marker.encode("ascii")
+    if len(encoded) != 73 or raw.count(encoded) != 1:
+        raise OwnedFault("invalid_compiler", "Portable Core emitter has no unique fixed semantic-ID relocation")
+    start = raw.index(encoded)
+    return {"prefix": raw[:start], "suffix": raw[start + len(encoded):], "length": len(raw)}
+
+
 class OwnedNeutralMaterializer:
     """Concrete E09 admission adapter for `NativeLibrary.construct(request)`.
 
@@ -151,6 +167,8 @@ class OwnedNeutralMaterializer:
             raise OwnedFault("incomplete_candidate", "Native derivative representations/operations are missing")
         if native.get("namespace") != self.namespace:
             raise OwnedFault("authority_mismatch", "Candidate native identities belong to a different file namespace")
+        if native.get("portableClosure") is True:
+            return self.stage_portable(item, native, witnesses, budget)
         records = {kind: dict(native["records"].get(kind, {})) for kind in ("objects", "assertions", "relations", "mechanisms")}
         chunks = list(native.get("chunks", ()))
         owned_roots = list(native.get("ownedRoots", ()))
@@ -170,6 +188,7 @@ class OwnedNeutralMaterializer:
             return identity
 
         model_cache = {}
+        construction_assets = {}
         def materialize_model(path, revision, expected_profile):
             root = Path(path).resolve()
             manifest = read_record(root / "manifest.json")
@@ -214,6 +233,22 @@ class OwnedNeutralMaterializer:
                 reference = inline(raw)
                 resource("owned:source", {"name": name, "mime": "text/x-python", "size": len(raw), "chunks": [reference]})
             specialized = {**manifest, "parameters": parameter_descriptors}
+            if item.derivative == "E09":
+                # The actual E09 file owns these bytes. A portable constructor
+                # may transfer only real acquired parameters from this catalog;
+                # a generated path/model name never substitutes for weights.
+                for name, descriptor in parameter_descriptors.items():
+                    acquisition = manifest.get("parameter_acquisition", {}).get(name, {})
+                    if not acquisition.get("updates", 0) or not acquisition.get("evidence") or not acquisition.get("objectives"):
+                        continue
+                    parameter_id = resource("owned:construction-parameter", {
+                        "mime": "application/octet-stream", "size": descriptor["bytes"], "sha256": descriptor["sha256"],
+                        "chunks": descriptor["chunks"], "dtype": descriptor["dtype"], "shape": descriptor["shape"],
+                        "sourceModel": revision, "parameter": name})
+                    construction_assets[revision + "/" + name] = {
+                        "origin": "asterion-developed", "state": manifest["state"], "model": revision,
+                        "profile": expected_profile, "resource": parameter_id, "descriptor": descriptor,
+                        "acquisition": acquisition, "lineage": manifest["lineage"], "evidence": manifest["evidence_roots"]}
             model_cache[revision] = specialized
             return specialized
 
@@ -264,7 +299,14 @@ class OwnedNeutralMaterializer:
             for entry in entries:
                 if entry["operation"] in operations:
                     raise OwnedFault("identity_collision", "Two acquired closures claim the same native operation", operation=entry["operation"])
-                if entry["entry"] in ("sequence.decode", "sequence.encode", "sequence.tokenize"):
+                if specialized["architecture"].get("kind") == "native-graph":
+                    from .graph_contract import GraphArchitecture
+                    architecture = GraphArchitecture.from_record(specialized["architecture"])
+                    if entry["entry"] != "tensor.program" or entry.get("root") not in architecture.programs:
+                        raise OwnedFault("unavailable_native_entry", "A synthesized owned graph needs its actual declared native tensor entry")
+                    program = architecture.lower(entry["root"], specialized["parameters"])
+                    kernel = "tensor.program"
+                elif entry["entry"] in ("sequence.decode", "sequence.encode", "sequence.tokenize"):
                     from .tokenization import ByteTokenizer
                     tokenizer = entry["tokenizer"]
                     if not isinstance(tokenizer, ByteTokenizer):
@@ -304,12 +346,18 @@ class OwnedNeutralMaterializer:
             # closures, never references to an ambient producer or fake weights.
             specialized = materialize_model(descriptor["owned_model"], descriptor["revision"], descriptor["profile"])
             materialize_entries(specialized, descriptor["entries"])
+        for descriptor in native.get("provider_models", ()):
+            if item.derivative != "E09":
+                raise OwnedFault("invalid_provider", "An independent construction portfolio belongs to File Creator")
+            materialize_model(descriptor["owned_model"], descriptor["revision"], descriptor["profile"])
         for descriptor in native.get("native_codecs", ()):
             operations[descriptor["operation"]] = mechanism(descriptor["program"], descriptor["kernel"],
                 descriptor["contract"], descriptor["max_input_bytes"])
         if native.get("production_plans"):
             from .production_native import compile_production
             for descriptor in native["production_plans"]:
+                if descriptor.get("kind") == "native-neutral-file":
+                    descriptor = {**descriptor, "construction_asset_catalog": construction_assets}
                 program = compile_production(item.derivative, self.namespace, descriptor, operations)
                 operations[descriptor["operation"]] = mechanism(program, "native.program", descriptor["contract"], descriptor["max_input_bytes"])
                 operation_exports[descriptor["operation"]] = {"object": operations[descriptor["operation"]], "contract": descriptor["contract"],
@@ -373,6 +421,41 @@ class OwnedNeutralMaterializer:
         return {"request": request, "materialized_closure": True,
                 "native_profile_valid": witnesses.get("profile_valid") is True or profile_witness.get("verdict") == "true",
                 "independent_witnesses": witnesses, "work_item": asdict_work(item)}
+
+    def stage_portable(self, item, native, witnesses, budget):
+        """Use actual file-owned emitted records/bodies without rebuilding them."""
+        if native.get("assetTransfers"):
+            raise OwnedFault("unmaterialized_closure", "Scoped source chunks must be copied before candidate staging")
+        forbidden = {"native_entries", "native_codecs", "production_plans", "owned_models", "provider_models", "resolver"}
+        if forbidden & native.keys():
+            raise OwnedFault("incomplete_candidate", "A portable constructor output cannot defer an implementation to host domain builders")
+        records, exports = native["records"], native["exports"]
+        if set(records) != {"objects", "assertions", "relations", "mechanisms"}:
+            raise OwnedFault("invalid_candidate", "Portable construction lacks its four actual native tables")
+        profile_id = native["profile_id"]
+        profile = records["objects"].get(profile_id)
+        if not profile or profile.get("type") != "asterion:profile" or profile["payload"] != {"content":native["content"], "data":native["data"], "operations":native["operations"]}:
+            raise OwnedFault("invalid_candidate", "Portable profile projection differs from its actual native object")
+        if exports.get("asterion.profile", {}).get("object") != profile_id:
+            raise OwnedFault("invalid_candidate", "Portable export does not reach the actual target profile")
+        if item.derivative != "K07" and exports.get("asterion.request.resolve", {}).get("object") not in records["mechanisms"]:
+            raise OwnedFault("unacquired", "Human-facing portable candidate has no actual request resolver mechanism")
+        chunks = []
+        for descriptor in native.get("chunks", ()):
+            if "path" in descriptor and descriptor.get("hostMaterialized") is not True:
+                raise OwnedFault("permission_denied", "An emitted file cannot name an ambient host chunk path")
+            chunk = {key:value for key,value in descriptor.items() if key != "hostMaterialized"}
+            if isinstance(chunk.get("bytes"), dict) and set(chunk["bytes"]) == {"nativeBytes"}:
+                chunk["bytes"] = chunk["bytes"]["nativeBytes"]
+            chunks.append(chunk)
+        request = {**self.publication, "profile":item.derivative, "records":records, "chunks":chunks,
+                   "exports":exports, "ownedRoots":native["ownedRoots"], "evidenceRoots":list(item.evidence_roots),
+                   "validationReceipts":[], "dependencies":native.get("dependencies", []), "discovery":native.get("discovery", {})}
+        if item.expected_revision:
+            request["expectedRevision"] = item.expected_revision
+        budget.charge(work=sum(len(table) for table in records.values()))
+        return {"request":request, "materialized_closure":True, "native_profile_valid":False,
+                "independent_witnesses":witnesses, "work_item":asdict_work(item)}
 
     def prepare(self, item, candidate, budget):
         """Materialize an actual private signed candidate before evaluation."""

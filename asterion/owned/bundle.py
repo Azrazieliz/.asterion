@@ -103,8 +103,14 @@ class OwnedBundle:
         total = sum(v["bytes"] for v in manifest["parameters"].values())
         if max_bytes is None or total * 2 > max_bytes:
             raise OwnedFault("resource_exhausted", "Explicit model loading memory reservation required", bytes=total * 2)
-        architecture = Architecture.from_record(manifest["architecture"])
-        model = create_model(architecture)
+        if manifest["architecture"].get("kind") == "native-graph":
+            from .graph_contract import GraphArchitecture
+            from .graph_training import GraphModel
+            architecture = GraphArchitecture.from_record(manifest["architecture"])
+            model = GraphModel(architecture, seed=0, device="cpu", initialize=False)
+        else:
+            architecture = Architecture.from_record(manifest["architecture"])
+            model = create_model(architecture)
         state = model.state_dict()
         if set(state) != set(manifest["parameters"]):
             raise OwnedFault("corrupt_closure", "Parameter topology mismatch")
@@ -171,19 +177,33 @@ def save_candidate(destination, model, architecture, *, steps, evidence_roots, l
     try:
         (temporary / "chunks").mkdir()
         (temporary / "sources").mkdir()
+        def store_tensor(tensor):
+            if str(tensor.dtype) != "torch.float32":
+                raise OwnedFault("unsupported_parameter_representation", "Actual native checkpoint storage must match its declared f32 representation", dtype=str(tensor.dtype))
+            descriptor, path = tempfile.mkstemp(prefix=".tensor-", dir=temporary/"chunks")
+            content, extent = sha256(), 0
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    for block in tensor_blocks(tensor):
+                        stream.write(block)
+                        content.update(block)
+                        extent += len(block)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                key = content.hexdigest()
+                target = temporary/"chunks"/key
+                if target.exists(): Path(path).unlink()
+                else: os.replace(path, target)
+                return key, extent
+            except BaseException:
+                Path(path).unlink(missing_ok=True)
+                raise
         parameters = {}
         for name, tensor in sorted(model.state_dict().items()):
             if str(tensor.dtype)!="torch.float32":
                 raise OwnedFault("unsupported_parameter_representation","This owned neural checkpoint declares f32 parameters; another actual dtype needs its complete portable codec",parameter=name,dtype=str(tensor.dtype))
-            raw = b"".join(tensor_blocks(tensor))
-            key = sha256(raw).hexdigest()
-            chunk = temporary / "chunks" / key
-            if not chunk.exists():
-                with chunk.open("xb") as stream:
-                    stream.write(raw)
-                    stream.flush()
-                    os.fsync(stream.fileno())
-            parameters[name] = {"sha256": key, "shape": list(tensor.shape), "dtype": "f32le", "bytes": len(raw)}
+            key, extent = store_tensor(tensor)
+            parameters[name] = {"sha256": key, "shape": list(tensor.shape), "dtype": "f32le", "bytes": extent}
         sources = source_closure()
         for name, path in source_files().items():
             shutil.copyfile(path, temporary / "sources" / name)
@@ -198,15 +218,13 @@ def save_candidate(destination, model, architecture, *, steps, evidence_roots, l
                 stored = {}
                 for key, value in values.items():
                     if hasattr(value, "detach"):
-                        raw = value.detach().to("cpu").float().contiguous().numpy().astype("<f4", copy=False).tobytes()
-                        chunk_id = sha256(raw).hexdigest()
-                        path = temporary / "chunks" / chunk_id
-                        if not path.exists():
-                            path.write_bytes(raw)
-                        stored[key] = {"chunk": chunk_id, "shape": list(value.shape), "dtype": "f32le", "bytes": len(raw)}
+                        chunk_id, extent = store_tensor(value)
+                        stored[key] = {"chunk": chunk_id, "shape": list(value.shape), "dtype": "f32le", "bytes": extent}
                     else:
                         stored[key] = {"scalar": value}
                 optimizer_record["state"][names[id(parameter)]] = stored
+        if getattr(architecture, "kind", None) == "native-graph":
+            native_programs = {entry: architecture.lower(entry, parameters) for entry in architecture.programs}
         manifest = {"version": 1, "origin": "asterion-developed", "architecture": architecture.record(),
                     "state": "trained_candidate" if steps else "initialized_candidate", "steps": steps,
                     "parameters": parameters, "sources": sources, "lineage": lineage,

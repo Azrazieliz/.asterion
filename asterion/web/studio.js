@@ -16,7 +16,7 @@ async function rpc(method, params = {}, signal) {
   return body.result;
 }
 function status(message = "", failed = false) { by("status").textContent = message; by("status").classList.toggle("error", failed); }
-function error(reason) { status(reason?.message || String(reason), true); }
+function error(reason) { if (reason?.name !== "AbortError") status(reason?.message || String(reason), true); }
 function button(label, fn, className) { const node = el("button", label, className); node.type = "button"; node.onclick = async () => { try { await fn(node); } catch (reason) { error(reason); } }; return node; }
 function dispose(expanded = false) { for (const fn of (expanded ? state.expandedDisposers : state.disposers).splice(0)) fn(); }
 function retain(fn, expanded, scope) { if (scope) { if (scope.disposed) fn(); else scope.disposers.push(fn); } else (expanded ? state.expandedDisposers : state.disposers).push(fn); }
@@ -718,17 +718,22 @@ async function renderNative(card, expanded = false) {
   }
 }
 async function embeddedFile(handle, expanded, parentScope, version) {
-  let target = await rpc("derivativeDescribe", { ...nativePin(handle), object: handle.object, ...(version ? { version } : {}) });
+  let currentVersion = version || handle.version || null;
+  let target = await rpc("derivativeDescribe", { ...nativePin(handle), object: handle.object, headerOnly: true });
   const box = el("div"), navigation = el("nav", null, "nested-sections"), content = el("div");
   if (!target.humanFacing) { box.append(el("p", "This native Identification Taxonomy is available to machine queries.", "copy")); return box; }
   let nestedScope = null, generation = 0, versionGeneration = 0;
   const controller = { get namespace() { return target.namespace; }, get revision() { return target.revision; }, get sections() { return target.sections; },
     get contextualOffers() { return target.contextualOffers; }, get clips() { return target.clips; },
     async selectSection(id) { return open(id); },
-    async selectVersion(selected) { const ticket = ++versionGeneration, next = await rpc("derivativeDescribe", { ...nativePin(handle), object: handle.object, version: selected });
-      if (ticket !== versionGeneration || parentScope.disposed) return; target = next; await open("overview"); } };
+    async selectVersion(selected) { const ticket = ++versionGeneration; currentVersion = selected;
+      await open("overview"); if (ticket !== versionGeneration || parentScope.disposed) return; } };
   const open = async id => { const current = ++generation; nestedScope?.dispose(); nestedScope = viewScope(expanded, parentScope);
     for (const node of navigation.children) node.setAttribute("aria-current", node.dataset.section === id ? "page" : "false");
+    const request = new AbortController(); retain(() => request.abort(), expanded, nestedScope);
+    const next = await rpc("derivativeDescribe", { ...nativePin(handle), object: handle.object, section: id,
+      ...(currentVersion ? { version: currentVersion } : {}) }, request.signal);
+    if (current !== generation || parentScope.disposed) return; target = next;
     const rendered = await renderSections(target, id, expanded, nestedScope, controller); if (current === generation && !parentScope.disposed) content.replaceChildren(rendered); };
   for (const section of target.sections || []) { const node = button(section.title, () => open(section.id)); node.dataset.section = section.id; navigation.append(node); }
   box.append(navigation, content); if (target.sections?.length) await open(target.sections[0].id); return box;
@@ -743,8 +748,11 @@ async function renderCard(card, expanded) {
 async function renderSections(file, id, expanded = false, scope = viewScope(expanded), fileView) { const atlas = el("div", null, "atlas"), section = file.sections?.find(s => s.id === id); if (section) for (const card of section.cards) { if (scope.disposed) break; atlas.append(await renderCard({ ...card, viewScope: scope, fileView }, expanded)); } return atlas; }
 async function showSection(id) {
   state.section = id; const generation = ++state.generation; dispose(); for (const node of by("sections").children) node.setAttribute("aria-current", node.dataset.section === id ? "page" : "false");
+  const request = new AbortController(); retain(() => request.abort(), false);
+  const selected = await rpc("derivativeDescribe", { ...nativePin(state.file), section: id, ...(state.version ? { version: state.version } : {}) }, request.signal);
+  if (generation !== state.generation) return; state.file = selected;
   const content = await renderSections(state.file, id); if (generation !== state.generation) return; by("content").replaceChildren();
-  if (state.file.missing?.length) by("content").append(el("p", "This file is incomplete. Some required native content or operations are unavailable in this revision.", "incomplete-note"));
+  if (state.file.missing?.length) by("content").append(el("p", "Required native content or operations for this section are unavailable in this revision.", "incomplete-note"));
   if (state.file.selectedVersion) by("content").append(el("p", `Version: ${state.file.selectedVersion}`, "copy")); by("content").append(content);
 }
 async function expand(card) { dispose(true); const scope = viewScope(true); card = { ...card, viewScope: scope, viewPath: [] }; state.card = card; state.selection = card.handle; selectionCaption(); by("expanded-title").textContent = card.title; by("expanded-role").textContent = words(card.role || card.medium); const content = await renderNative(card, true); if (scope.disposed) return; by("expanded-content").replaceChildren(content); if (!by("expanded").open) by("expanded").showModal(); await selectNative(card.handle); }
@@ -766,7 +774,7 @@ async function selectFeature(card, feature) { if (!feature) return selectNative(
     for (const match of result.featureMatches) choices.append(button(native(match)?.title || native(match)?.name || match.nativePath, () => selectFeature(card, { nativePath: match.nativePath })));
     by("context-content").prepend(choices); } }
 async function load() {
-  const file = await rpc("derivativeDescribe", { version: state.version || undefined }); state.file = file; state.selection = null; state.card = null;
+  const file = await rpc("derivativeDescribe", { headerOnly: true }); state.file = file; state.selection = null; state.card = null;
   by("title").textContent = file.title || file.profileTitle; by("profile").textContent = file.profileTitle || file.profile; by("clip").hidden = !file.profile?.startsWith("E") && !["K02", "K05"].includes(file.profile); by("conversation").hidden = !file.humanFacing; by("context").hidden = true; by("sections").replaceChildren();
   if (!file.humanFacing) { dispose(); by("content").replaceChildren(el("div", "Identification Taxonomy is available through native queries and the Identification laboratory.", "scope-note")); return; }
   for (const section of file.sections) { const node = button(section.title, () => showSection(section.id)); node.dataset.section = section.id; by("sections").append(node); }

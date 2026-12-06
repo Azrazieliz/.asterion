@@ -640,6 +640,7 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     "conditioning":{"width":out_width,"height":out_height,"channels":channels,"filter":if conditioning.is_some(){"lanczos3"}else{"identity"},"canonicalRepresentationReplaced":false}}}))
         },
         "audio"=>audio_decode(program,inputs,bytes,b,c),
+        "video"=>crate::owned_video::decode(program,inputs,&bytes,b,c),
         "wav"=>{
             let mut reader=hound::WavReader::new(Cursor::new(&bytes))?;let spec=reader.spec();let frames=reader.duration()as usize;let channels=usize::from(spec.channels);
             let extent=byte_extent(&[frames,channels,4])?;b.reserve(u64::try_from(extent)?)?;

@@ -11,6 +11,7 @@ import tempfile
 import unittest
 import uuid
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 
 from asterion.native_host import NativeLibrary
@@ -20,11 +21,12 @@ from asterion.knowledge_providers import (
     Assembly, Program, C, V, I, G, R, Q, Call,
     ordinary_contract, compile_character_fit, compile_character_deform, compile_character_graph_match,
     compile_motion, motion_program_functions, compile_methodology_population,
-    compile_knowledge_reconciliation, compile_artist,
+    compile_knowledge_reconciliation, compile_artist, compile_style,
 )
 from asterion.knowledge_scene import scene_math, compile_solver, compile_theme_construction
 from asterion.knowledge_geometry import gltf_pose_functions, articulation_functions
 from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate
+from asterion.knowledge_style import style_math, contour_functions
 
 
 def authored_musical_factors():
@@ -93,7 +95,7 @@ class PortableKnowledgeTests(unittest.TestCase):
             setup(self.assembly)
         self.assembly.program("regression", program, ordinary_contract("regression", "law", inputs.keys(), outputs))
         path, trust = self.write_fixture(data)
-        with self.library.open(path, trustedKeys=trust) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True) as session:
             return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": inputs})["result"]
 
     def write_fixture(self, data=None):
@@ -109,6 +111,40 @@ class PortableKnowledgeTests(unittest.TestCase):
             "records": native["records"], "chunks": native["chunks"], "exports": exports,
             "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
         return path, trust
+
+    def test_exact_container_is_read_by_three_independent_implementations(self):
+        from asterion.owned.package_observation import ReaderGrant, observe_three_readers
+
+        self.assertIn("ASTERION_JAVASCRIPT_RUNTIME", os.environ,
+            "The authorized validation host must supply its actual installed JavaScript runtime; a missing reader cannot be skipped.")
+        self.assembly.object("wide-native-value", "native:exact-value", {
+            "value": (1 << 63) + 1, "text": "Independent native identity", "bytes": {"nativeBytes": [0, 127, 128, 255]}})
+        self.assembly.program("regression", Program(R(value=I("/value"))),
+            ordinary_contract("regression", "identity", ["value"], ["value"]))
+        path, trust = self.write_fixture()
+        verification = Path(__file__).resolve().parents[1] / "native" / "verification"
+        worker = verification / "independent_worker.mjs"
+        reader = verification / "independent_reader.mjs"
+        # Freeze the actual selected source immediately before the future
+        # observation; the observer verifies these same bytes before and after.
+        worker_digest = sha256(worker.read_bytes()).hexdigest()
+        reader_digest = sha256(reader.read_bytes()).hexdigest()
+        grants = {name: ReaderGrant(memory_bytes=256 << 20, work=100_000_000,
+            read_bytes=128 << 20, output_bytes=4 << 20, wall_seconds=30)
+            for name in ("native", "python", "javascript")}
+        result = observe_three_readers(path, native_library=self.library,
+            javascript_binary=os.environ["ASTERION_JAVASCRIPT_RUNTIME"], worker_path=worker,
+            worker_digest=worker_digest, reader_digest=reader_digest, grants=grants,
+            phase_grants={"product_execution", "independent_evaluation"}, trusted_keys=trust)
+        self.assertEqual(result["comparison"]["verdict"], "true", result["comparison"]["failures"])
+        self.assertEqual(result["comparison"]["namespace"], self.namespace)
+        self.assertEqual({row["report"]["implementation"] for row in result["observations"]}, {
+            "asterion.native-rust-reader/1", "asterion.independent-python-reader/1", "asterion.independent-javascript-reader/1"})
+        for observed in result["observations"]:
+            self.assertTrue(observed["closure"]["complete"])
+            self.assertFalse(observed["report"]["mechanismsExecuted"])
+            self.assertFalse(observed["report"]["domainCompetenceObserved"])
+        self.assertFalse(result["productAccepted"])
 
     def test_calibrated_native_landmarks_recover_actual_position(self):
         cameras = [[[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]],
@@ -487,7 +523,7 @@ class PortableKnowledgeTests(unittest.TestCase):
                 "candidates": {"authored-entry": {"canonical": {"authored-kind": "authored-term"}, "authority": self.namespace}}}}
         path, trust = self.write_fixture(data)
         program_id = self.assembly.identity("program/coherence")
-        with self.library.open(path, trustedKeys=trust, edit=True, signingKeyFile=str(self.key)) as session:
+        with self.library.open(path, trustedKeys=trust, compute=True, edit=True, signingKeyFile=str(self.key)) as session:
             original_revision = session.request({"method": "capabilities"})["revision"]
             old_result = session.request({"method": "nativeInvoke", "operation": "coherence", "inputs": {"before": {}, "candidate": {}, "affected": []}})["result"]
             self.assertTrue(old_result["valid"])
@@ -502,6 +538,116 @@ class PortableKnowledgeTests(unittest.TestCase):
             current = session.request({"method": "nativeQuery", "operation": "get", "kind": "objects", "id": program_id,
                 "revision": original_revision, "limit": 1})
             self.assertEqual(current["records"][0]["payload"], old_program)
+
+    def test_native_production_admission_is_atomic_across_objects_and_artifacts(self):
+        producer = Program(R(objects=I("/objects"), artifacts=I("/artifacts"), outputs=I("/outputs")))
+        self.assembly.program("produce-regression", producer,
+            ordinary_contract("regression", "produce", ["objects", "artifacts", "outputs"], ["objects", "artifacts", "outputs"]))
+        object_id = self.assembly.identity("produced-object")
+        invalid_id = self.assembly.identity("invalid-later-object")
+        artifact_id = self.assembly.identity("produced-resource")
+        valid = {"id": object_id, "kind": "Object", "type": "native:text", "authority": self.namespace,
+            "payload": {"title": "Authored retained-state regression", "text": "abc", "state": "candidate"}}
+        invalid = {"id": invalid_id, "kind": "Assertion", "type": "native:text", "payload": {"text": "invalid object kind"}}
+        artifact = {"id": artifact_id, "bytes": {"nativeBytes": [97, 98, 99]}, "mime": "text/plain",
+            "filename": "authored-retention-regression.txt", "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "construction": {"scope": "future-mathematical-regression"}}
+        path, trust = self.write_fixture()
+        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+            revision = session.request({"method": "capabilities"})["revision"]
+
+            def observed(identity):
+                return session.request({"method": "nativeQuery", "operation": "get", "kind": "objects", "id": identity,
+                    "revision": revision, "limit": 1})["records"]
+
+            for identity in (object_id, invalid_id, artifact_id):
+                self.assertEqual(observed(identity), [])
+            with self.assertRaisesRegex(Exception, "actual produced native object"):
+                session.request({"method": "derivativeInvoke", "operation": "produce-regression", "inputs": {
+                    "objects": [valid, invalid], "artifacts": [], "outputs": [object_id]}})
+            for identity in (object_id, invalid_id, artifact_id):
+                self.assertEqual(observed(identity), [], "A later invalid object cannot leave an earlier output visible")
+            with self.assertRaisesRegex(Exception, "duplicate output identity"):
+                session.request({"method": "derivativeInvoke", "operation": "produce-regression", "inputs": {
+                    "objects": [valid], "artifacts": [artifact, artifact], "outputs": [object_id, artifact_id]}})
+            for identity in (object_id, invalid_id, artifact_id):
+                self.assertEqual(observed(identity), [], "A rejected artifact set cannot leak a retained resource")
+            accepted = session.request({"method": "derivativeInvoke", "operation": "produce-regression", "inputs": {
+                "objects": [valid], "artifacts": [artifact], "outputs": [object_id, artifact_id]}})
+            self.assertFalse(accepted["published"])
+            self.assertEqual({row["object"] for row in accepted["outputs"]}, {object_id, artifact_id})
+            for handle in accepted["outputs"]:
+                self.assertEqual((handle["namespace"], handle["revision"]), (self.namespace, revision))
+                self.assertIn("outputView", handle)
+            self.assertEqual(observed(object_id)[0]["payload"]["text"], "abc")
+            self.assertEqual(observed(artifact_id)[0]["payload"]["sha256"], artifact["sha256"])
+            actual_bytes = session.request({"method": "nativeResourceRead", "id": artifact_id, "revision": revision, "start": 0, "end": 3})
+            self.assertEqual(actual_bytes["bytes"], [97, 98, 99])
+            self.assertEqual(session.request({"method": "capabilities"})["revision"], revision)
+
+    def test_plain_byte_digest_is_distinct_from_typed_neutral_chunk_identity(self):
+        result = self.invoke(Program(R(plain={"op": "bytes.sha256", "bytes": I("/bytes")},
+            chunk={"op": "chunk.digest", "kind": C(6), "bytes": I("/bytes")})),
+            {"bytes": {"nativeBytes": [97, 98, 99]}}, ["plain", "chunk"])
+        self.assertEqual(result["plain"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        self.assertNotEqual(result["plain"], result["chunk"])
+
+    def test_plain_byte_digest_rejects_non_octet_native_values(self):
+        with self.assertRaises(Exception):
+            self.invoke(Program(R(plain={"op": "bytes.sha256", "bytes": I("/bytes")})),
+                {"bytes": {"nativeBytes": [97, 256, 99]}}, ["plain"])
+
+    def test_owned_style_cage_reconnects_neighbors_and_preserves_a_protected_anchor(self):
+        rule = {"kind": "morphology-cage", "dimension": 2, "frame": "authored-plane", "units": "px",
+            "fidelityWeight": 1.0, "smoothnessWeight": 1.0, "constraintTolerance": 1e-10,
+            "constraintRankTolerance": 1e-12, "bindingTolerance": 1e-12, "minimumOrientationRatio": 0.1,
+            "pivotTolerance": 1e-12, "targets": [{"roles": ["movable"], "mode": "hard",
+                "matrix": [[1, 0], [0, 1]], "offset": [1, 0], "reference": [0, 0]}]}
+        native = {"frame": "authored-plane", "units": "px", "width": 8, "height": 8,
+            "controlPoints": [{"id": "a", "position": [0, 0], "role": "fixed", "feature": "anchor"},
+                {"id": "b", "position": [2, 0], "role": "movable"}, {"id": "c", "position": [0, 2], "role": "neighbor"}],
+            "controlEdges": [{"a": "a", "b": "b", "weight": 1.0}, {"a": "b", "b": "c", "weight": 1.0}, {"a": "c", "b": "a", "weight": 1.0}],
+            "orientationCells": [{"id": "cell", "controls": ["a", "b", "c"]}],
+            "semanticAnchors": [{"id": "anchored-point", "feature": "anchor", "position": [0, 0], "binding": [{"control": "a", "weight": 1.0}]}],
+            "paths": [{"id": "outline", "role": "outline", "points": [[0, 0], [2, 0], [0, 2]],
+                "pointBindings": [[{"control": identity, "weight": 1.0}] for identity in ("a", "b", "c")]}]}
+        original = deepcopy(native)
+        result = self.invoke(compile_style({"rules": {"authored-cage": rule}}),
+            {"native": native, "protectedFeatures": ["anchor"], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+        self.assertEqual(native, original)
+        self.assertEqual(result["native"]["controlPoints"][0], native["controlPoints"][0])
+        self.assertEqual(result["native"]["semanticAnchors"], native["semanticAnchors"])
+        self.assertAlmostEqual(result["native"]["controlPoints"][1]["position"][0], 3.0, places=10)
+        self.assertAlmostEqual(result["native"]["controlPoints"][2]["position"][0], 1 / 3, places=10)
+        self.assertEqual(result["native"]["paths"][0]["points"], [point["position"] for point in result["native"]["controlPoints"]])
+        self.assertFalse(result["receiverModified"])
+
+    def test_native_contour_visibility_clips_the_complete_segment_behind_a_foreground_surface(self):
+        functions = style_math(); contour_functions(functions, "authored-contour")
+        camera = {"projection": "orthographic", "origin": [0, 0, 0], "forward": [0, 0, 1], "right": [1, 0, 0], "up": [0, 1, 0],
+            "near": 0.125, "far": 8.0, "pixelsPerUnit": 1.0, "principalPoint": [0, 0]}
+        faces = [{"original": "first", "vertices": [[-0.5, -1, 1], [0.5, -1, 1], [0.5, 1, 1]], "occludes": True},
+                 {"original": "second", "vertices": [[-0.5, -1, 1], [0.5, 1, 1], [-0.5, 1, 1]], "occludes": True}]
+        result = self.invoke(Program(Call("authored-contour.visible", I("/camera"), I("/segment"), I("/faces")), functions),
+            {"camera": camera, "segment": {"a": [-2, 0, 2], "b": [2, 0, 2], "adjacent": []}, "faces": faces}, ["intervals", "occlusionIntervals"])
+        self.assertEqual([(row["minimum"], row["maximum"]) for row in result["intervals"]], [(0.0, 0.375), (0.625, 1.0)])
+        self.assertTrue(all(row["visible"] for row in result["intervals"]))
+
+    def test_native_stroke_spline_and_interruption_keep_exact_protected_endpoints(self):
+        rule = {"kind": "stroke", "widthInterpolation": "hermite", "widthKnots": [[0, 1, 0], [0.5, 2, 0], [1, 1, 0]],
+            "color": "#112233", "interruptions": [{"start": 0.4, "end": 0.6}],
+            "roughness": {"phasePolicy": "fixed", "harmonics": [{"cycles": 3, "amplitude": 0.2, "phase": 0.5}],
+                "envelope": [[0, 1], [1, 1]], "interpolation": "linear", "maximumSpacingPixels": 1.0}}
+        native = {"width": 16, "height": 8, "paths": [{"id": "curve", "role": "outline", "points": [[0, 0], [12, 0]], "protectedEndpoints": [0, 1]}]}
+        result = self.invoke(compile_style({"rules": {"authored-stroke": rule}}),
+            {"native": native, "protectedFeatures": [], "seed": 1}, ["native", "protectedFeatures", "receiverModified"])
+        paths = result["native"]["paths"]
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(paths[0]["points"][0], [0, 0]); self.assertEqual(paths[1]["points"][-1], [12, 0])
+        self.assertAlmostEqual(paths[0]["sourceCorrespondence"]["samples"][-1]["coordinate"], 0.4)
+        self.assertAlmostEqual(paths[1]["sourceCorrespondence"]["samples"][0]["coordinate"], 0.6)
+        self.assertTrue(any(point[1] != 0 for path in paths for point in path["points"][1:-1]))
+        self.assertTrue(all(len(path["points"]) == len(path["widths"]) for path in paths))
 
 
 if __name__ == "__main__":

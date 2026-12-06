@@ -148,6 +148,9 @@ class FileCreatorRuntime:
         self.publication_resolver,self.association_committer=publication_resolver,association_committer
         self.verifier_factory=verifier_factory
         self.worker_context_factory=worker_context_factory
+        self.evidence_resolver=evidence_resolver
+        self.corpus_resolver=corpus_resolver
+        self.candidate_root=Path(candidate_root).resolve()
         assets=bundle.manifest["owned_assets"]
         tokenizer=ByteTokenizer(assets["tokenizer"]["merges"])
         acquirer=E09KnowledgeAcquirer(bundle,tokenizer,DecodePolicy(**assets["knowledge_decode_policy"]),decode_limits=assets["knowledge_decode_limits"])
@@ -167,18 +170,32 @@ class FileCreatorRuntime:
         envelope=publication["construction"]
         if envelope["namespace"]!=item.objective["namespace"] or item.authority!=envelope["namespace"]:
             raise OwnedFault("permission_denied", "Host construction authority differs from the independent target file")
-        if item.derivative.startswith("E") and self.authority.get("trainingAuthorized") is not True:
+        portable_operation=item.objective.get("portable_operation")
+        architecture_operation=item.objective.get("architecture_operation")
+        if item.derivative.startswith("E") and portable_operation is None and self.authority.get("trainingAuthorized") is not True:
             raise OwnedFault("permission_denied", "Owned model acquisition/training requires its separate explicit phase grant")
         materializer=OwnedNeutralMaterializer(self.library,envelope,self.association_committer,
             session=session,registration=publication.get("registration"))
         verifier=self.verifier_factory(item,context)
-        return Creator(self.bundle,context,self.providers,materializer,verifier)
+        providers=self.providers
+        if architecture_operation is not None:
+            if portable_operation is None:
+                raise OwnedFault("unavailable_provider", "New owned architecture acquisition requires its actual final native construction operation")
+            from .synthesis import NativeSynthesisProvider
+            providers={**providers,item.derivative:NativeSynthesisProvider(item.derivative,architecture_operation,portable_operation,
+                self.evidence_resolver,self.corpus_resolver,self.candidate_root/"synthesis",authority=self.authority)}
+        elif portable_operation is not None:
+            from .portable_creator import NativeConstructionProvider
+            providers={**providers,item.derivative:NativeConstructionProvider(item.derivative,portable_operation,self.evidence_resolver,
+                self.candidate_root/"portable",maximum_chunk_bytes=self.authority["maximumTransferChunkBytes"],authority=self.authority)}
+        return Creator(self.bundle,context,providers,materializer,verifier)
 
     def construct(self, item, *, context=None, session=None):
         item=WorkItem(**item) if isinstance(item,dict) else item
-        before=self.bundle.parameter_digest()
+        actual_context=self.context if context is None else context
+        before=self.bundle.parameter_digest(budget=actual_context.budget)
         result=self.creator(item,context=context,session=session).construct(item)
-        if self.bundle.parameter_digest()!=before:
+        if self.bundle.parameter_digest(budget=actual_context.budget)!=before:
             raise OwnedFault("receiver_adaptation", "Constructing another independent file changed the E09 producer")
         return result
 

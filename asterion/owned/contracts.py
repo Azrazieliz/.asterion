@@ -48,6 +48,7 @@ class Architecture:
     region_classes: int = 256
     instances: int = 128
     landmarks: int = 64
+    source_audio_channels: int = 2
     version: int = 1
 
     def __post_init__(self):
@@ -58,7 +59,7 @@ class Architecture:
         fields = (self.width, self.depth, self.heads, self.latent_channels,
                   self.context_width, self.vocabulary, self.window,
                   self.memory_slots, self.input_channels, self.sample_rate,
-                  self.region_classes, self.instances, self.landmarks)
+                  self.region_classes, self.instances, self.landmarks, self.source_audio_channels)
         if any(type(x) is not int or x <= 0 for x in fields):
             raise OwnedFault("invalid_architecture", "Dimensions must be positive integers")
         if self.width % self.heads or self.width % 2:

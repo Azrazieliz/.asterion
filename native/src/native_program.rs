@@ -88,6 +88,34 @@ fn check_type(value:&Value,kind:&str)->bool{match kind{
     "boolean"=>value.is_boolean(),"array"=>value.is_array(),"object"=>value.is_object(),"null"=>value.is_null(),
     _=>value["type"]==kind||value["nativeType"]==kind,
 }}
+enum SortKey{Canonical(Vec<u8>),Numeric(Value)}
+impl SortKey{
+    fn heap_bytes(&self)->u64{match self{Self::Canonical(bytes)=>bytes.capacity()as u64,Self::Numeric(_)=>0}}
+    fn compare(&self,other:&Self,budget:&mut Budget<'_>)->Result<std::cmp::Ordering>{
+        match(self,other){
+            (Self::Canonical(left),Self::Canonical(right))=>{budget.charge(left.len().min(right.len())as u64+1,0)?;Ok(left.cmp(right))},
+            (Self::Numeric(left),Self::Numeric(right))=>{budget.charge(256,0)?;contracts::exact_real_compare(left,right)?.ok_or_else(||"E_TYPE: numeric sort compares actual finite numbers".into())},
+            _=>Err("E_INVARIANT: one declared ordering per native sort".into()),
+        }
+    }
+}
+/// A total original-index tie break makes in-place heapsort stable in the
+/// exposed source order. Every comparison is cancellable and charged; an
+/// untrusted key cannot enter an opaque unmetered library sort.
+fn sort_values(rows:&mut[(SortKey,usize,Value)],budget:&mut Budget<'_>)->Result<()>{
+    fn compare(rows:&[(SortKey,usize,Value)],left:usize,right:usize,budget:&mut Budget<'_>)->Result<std::cmp::Ordering>{
+        Ok(rows[left].0.compare(&rows[right].0,budget)?.then(rows[left].1.cmp(&rows[right].1)))
+    }
+    fn sift(rows:&mut[(SortKey,usize,Value)],mut root:usize,end:usize,budget:&mut Budget<'_>)->Result<()>{
+        loop{budget.check()?;let left=root.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: native sort heap extent")?;
+            if left>=end{return Ok(());}let mut child=left;
+            if left+1<end&&compare(rows,left,left+1,budget)?==std::cmp::Ordering::Less{child=left+1;}
+            if compare(rows,root,child,budget)?!=std::cmp::Ordering::Less{return Ok(());}rows.swap(root,child);root=child;
+        }
+    }
+    let length=rows.len();for root in(0..length/2).rev(){sift(rows,root,length,budget)?;}
+    for tail in(1..length).rev(){rows.swap(0,tail);sift(rows,0,tail,budget)?;}Ok(())
+}
 fn pattern(pattern:&Value,value:&Value,bindings:&mut Scope,b:&mut Budget<'_>,memory:&mut Memory,depth:u32)->Result<bool>{
     b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: pattern depth".into());}
     if let Some(variable)=pattern["$var"].as_str(){
@@ -391,6 +419,51 @@ impl Machine<'_,'_,'_>{
                 }
                 if e["op"]=="fold"{accumulator}else{Value::Array(output)}
             }
+            "group"=>{
+                // Generic keyed collection processing. Canonical keys order
+                // the groups; source iteration orders each group's actual rows.
+                let items=self.eval(&e["value"],scope,depth+1)?;let items=list(&items)?;
+                let item_name=e["itemName"].as_str().unwrap_or("item");let index_name=e["indexName"].as_str().unwrap_or("index");
+                if item_name==index_name{return Err("E_TYPE: group item/index bindings must differ".into());}
+                let mut groups:BTreeMap<Vec<u8>,(Value,Vec<Value>)>=BTreeMap::new();
+                let stable=self.memory.live;let retained_trace=self.trace_bytes;let mut retained=MAP_BASE;self.memory.reserve(MAP_BASE)?;
+                for(index,item)in items.iter().enumerate(){
+                    self.budget.charge(1,0)?;let mut local=self.memory.scope(scope)?;
+                    self.memory.slot(item_name)?;self.memory.slot(index_name)?;local.insert(item_name.into(),self.memory.copy(item)?);local.insert(index_name.into(),json!(index));
+                    let key=self.eval(&e["key"],&local,depth+1)?;let encoded=self.canonical(&key)?;
+                    let comparisons=u64::from(usize::BITS-groups.len().max(1).leading_zeros());
+                    self.budget.charge((encoded.len()as u64).checked_add(1).and_then(|n|n.checked_mul(comparisons)).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: canonical group ordering work")?,0)?;
+                    let (_,rows)=match groups.entry(encoded){
+                        std::collections::btree_map::Entry::Vacant(entry)=>{
+                            // Parsing these already bounded canonical bytes
+                            // returns a normalized actual key, not a stringified
+                            // surrogate or the host's guess of its meaning.
+                            let(native,spelling)=canonical_extent(&key,self.memory.limit,0)?;
+                            self.memory.reserve(native.checked_mul(2).and_then(|n|n.checked_add(spelling.checked_mul(2)?)).and_then(|n|n.checked_add(MAP_ENTRY+256)).ok_or("E_LIMIT: canonical group key projection")?)?;
+                            self.budget.charge((entry.key().len()as u64).checked_mul(4).ok_or("E_LIMIT: canonical group key parsing work")?,0)?;
+                            let normalized:Value=serde_json::from_slice(entry.key())?;
+                            let own=value_bytes(&normalized,self.memory.limit,0)?.checked_add(entry.key().capacity()as u64).and_then(|n|n.checked_add(MAP_ENTRY+128)).ok_or("E_LIMIT: group key retention")?;
+                            retained=retained.checked_add(own).ok_or("E_LIMIT: grouped retained keys")?;entry.insert((normalized,Vec::new()))
+                        },
+                        std::collections::btree_map::Entry::Occupied(entry)=>entry.into_mut(),
+                    };
+                    if rows.len()==rows.capacity(){let next=rows.capacity().max(4).checked_mul(2).ok_or("E_LIMIT: grouped row capacity")?;
+                        let added=((next-rows.capacity())as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: grouped row allocation")?;
+                        // A reallocating allocator may keep the old buffer
+                        // live while it creates the complete replacement.
+                        self.memory.reserve((next as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: grouped replacement allocation")?)?;
+                        self.budget.charge(rows.len()as u64,0)?;rows.try_reserve_exact(next-rows.len())?;
+                        retained=retained.checked_add(added).ok_or("E_LIMIT: grouped row slots")?;
+                    }
+                    let item_bytes=value_bytes(item,self.memory.limit,0)?;let copy=self.memory.copy(item)?;rows.push(copy);
+                    retained=retained.checked_add(item_bytes.saturating_sub(VALUE_BYTES)).ok_or("E_LIMIT: grouped row retention")?;
+                    drop(key);drop(local);self.memory.live=stable.checked_add(self.trace_bytes-retained_trace).ok_or("E_LIMIT: group trace retention")?;self.memory.retain(retained)?;
+                }
+                self.memory.reserve((groups.len()as u64).checked_mul(VALUE_BYTES+MAP_BASE+2*MAP_ENTRY+64).ok_or("E_LIMIT: grouped output projection")?)?;
+                let mut result=Vec::new();result.try_reserve_exact(groups.len())?;
+                for(_, (key,items))in groups{self.budget.charge(1,0)?;let mut record=serde_json::Map::new();record.insert("key".into(),key);record.insert("items".into(),Value::Array(items));result.push(Value::Object(record));}
+                Value::Array(result)
+            }
             "concat"=>{
                 let args=self.arguments(e,scope,depth)?;
                 if args.iter().all(Value::is_string){let length=args.iter().try_fold(0usize,|sum,v|sum.checked_add(v.as_str().unwrap_or("").len()).ok_or("E_LIMIT: concatenated text"))?;
@@ -406,23 +479,27 @@ impl Machine<'_,'_,'_>{
                 }Value::Object(merged)
             }
             "sort"|"unique"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;let mut indexed=Vec::new();let stable=self.memory.live;let retained_trace=self.trace_bytes;let mut retained=0u64;let mut key_bytes=0u64;
+                let numeric_order=match e["order"].as_str(){None if e["order"].is_null()=>false,Some("canonical")=>false,Some("numeric")=>true,_=>return Err("E_TYPE: native sort order must be canonical or numeric".into())};
+                let value=self.eval(&e["value"],scope,depth+1)?;let mut indexed=Vec::new();let stable=self.memory.live;let retained_trace=self.trace_bytes;let mut retained=0u64;
                 for(i,value)in list(&value)?.iter().enumerate(){
                     let key=if let Some(key)=e.get("key"){
                         let mut local=self.memory.scope(scope)?;self.memory.slot("item")?;local.insert("item".into(),self.memory.copy(value)?);self.eval(key,&local,depth+1)?
-                    }else{self.memory.copy(value)?};let encoded=self.canonical(&key)?;let copy=self.memory.copy(value)?;
-                    retained=retained.checked_add(encoded.capacity()as u64).and_then(|n|n.checked_add(value_bytes(&copy,self.memory.limit,0).ok()?.saturating_sub(VALUE_BYTES))).ok_or("E_LIMIT: sorting retained values")?;
-                    key_bytes=key_bytes.checked_add(encoded.len()as u64).ok_or("E_LIMIT: sorting key bytes")?;
-                    self.memory.reserve(std::mem::size_of::<(Vec<u8>,usize,Value)>()as u64)?;indexed.try_reserve_exact(1)?;indexed.push((encoded,i,copy));drop(key);
+                    }else{self.memory.copy(value)?};
+                    let ordered=if numeric_order{if !key.is_number()||key.as_f64().is_none_or(|value|!value.is_finite()){return Err("E_TYPE: finite actual numeric sort key".into());}SortKey::Numeric(self.memory.copy(&key)?)}else{SortKey::Canonical(self.canonical(&key)?)};
+                    let copy=self.memory.copy(value)?;
+                    retained=retained.checked_add(ordered.heap_bytes()).and_then(|n|n.checked_add(value_bytes(&copy,self.memory.limit,0).ok()?.saturating_sub(VALUE_BYTES))).ok_or("E_LIMIT: sorting retained values")?;
+                    if indexed.len()==indexed.capacity(){let next=indexed.capacity().max(4).checked_mul(2).ok_or("E_LIMIT: sort index capacity")?;
+                        self.memory.reserve((next as u64).checked_mul(std::mem::size_of::<(SortKey,usize,Value)>()as u64).ok_or("E_LIMIT: sort replacement allocation")?)?;
+                        self.budget.charge(indexed.len()as u64,0)?;indexed.try_reserve_exact(next-indexed.len())?;
+                    }indexed.push((ordered,i,copy));drop(key);
                     self.memory.live=stable.checked_add(self.trace_bytes-retained_trace).ok_or("E_LIMIT: sorting trace")?;
-                    self.memory.retain(retained.checked_add((indexed.capacity()as u64).checked_mul(std::mem::size_of::<(Vec<u8>,usize,Value)>()as u64).ok_or("E_LIMIT: sort index extent")?).ok_or("E_LIMIT: sort index memory")?)?;
+                    self.memory.retain(retained.checked_add((indexed.capacity()as u64).checked_mul(std::mem::size_of::<(SortKey,usize,Value)>()as u64).ok_or("E_LIMIT: sort index extent")?).ok_or("E_LIMIT: sort index memory")?)?;
                 }
-                self.account_memory_work()?;let logarithm=u64::from(usize::BITS-indexed.len().max(1).leading_zeros());
-                self.budget.charge(key_bytes.div_ceil(VALUE_BYTES.max(1)).checked_mul(logarithm).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: canonical sorting work")?,0)?;
-                // Original indices make the order total, so an in-place sort
-                // preserves canonical tie order without a second index buffer.
-                indexed.sort_unstable_by(|a,b|(&a.0,a.1).cmp(&(&b.0,b.1)));
-                if e["op"]=="unique"{indexed.dedup_by(|a,b|a.0==b.0);}
+                self.account_memory_work()?;sort_values(&mut indexed,self.budget)?;
+                if e["op"]=="unique"{let mut kept=0;for index in 0..indexed.len(){self.budget.check()?;
+                    if kept==0||indexed[kept-1].0.compare(&indexed[index].0,self.budget)?!=std::cmp::Ordering::Equal{indexed.swap(kept,index);kept+=1;}}
+                    indexed.truncate(kept);
+                }
                 self.memory.reserve((indexed.len()as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: sort result slots")?)?;
                 Value::Array(indexed.into_iter().map(|(_,_,value)|value).collect())
             }
@@ -456,6 +533,17 @@ impl Machine<'_,'_,'_>{
                 self.memory.reserve((assignment.columns.len()as u64).checked_mul(VALUE_BYTES).and_then(|n|n.checked_add(3*MAP_BASE+10*MAP_ENTRY+2048)).ok_or("E_LIMIT: assignment output memory")?)?;
                 json!({"columns":assignment.columns,"cost":assignment.cost,"lowerBound":assignment.lower,"upperBound":assignment.upper,
                     "exactCost":{"mantissaHex":assignment.mantissa,"binaryExponent":assignment.exponent},"tieOrder":"ascending columns with stable augmenting predecessors"})
+            }
+            "geometry.ray-query"=>{
+                let triangles=self.eval(&e["triangles"],scope,depth+1)?;let rays=self.eval(&e["rays"],scope,depth+1)?;
+                let leaf=match e.get("leafTriangles"){None=>8,Some(value)=>usize::try_from(value.as_u64().ok_or("E_TYPE: geometry leaf extent")?)?};
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: geometry live memory")?;
+                let remaining=self.budget.limits.work.saturating_sub(self.budget.work);
+                let mut numerical=crate::owned_inference::Budget::new(available,remaining);
+                let result=crate::native_geometry::query(&triangles,&rays,leaf,&mut numerical,self.budget.cancellation());
+                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: geometry live peak")?);
+                self.budget.charge(numerical.work,0)?;result?
             }
             "numeric.sum"=>{
                 let values=self.eval(&e["values"],scope,depth+1)?;
@@ -709,6 +797,45 @@ mod tests{
         assert_eq!(run(&source,&json!({"costs":[]}),limits(),&AtomicBool::new(false))?["cost"],0.0);
         assert!(run(&source,&input,limits(),&AtomicBool::new(true)).is_err());
         let mut bounded=limits();bounded.work=100;assert!(run(&source,&input,bounded,&AtomicBool::new(false)).is_err());Ok(())
+    }
+    #[test]
+    fn owned_geometry_expression_preserves_source_identity_without_a_domain_callback()->Result<()>{
+        let source=program(json!({"op":"geometry.ray-query","triangles":{"op":"input","path":"/triangles"},"rays":{"op":"input","path":"/rays"}}));
+        let input=json!({"triangles":[{"id":{"object":"retained-artwork-mesh","face":8},"vertices":[[0,0,0],[1,0,0],[0,1,0]]}],
+            "rays":[{"origin":[0.25,0.25,1],"direction":[0,0,-2],"minimum":0,"maximum":1,"exclude":[]}]});
+        let before=input.clone();let result=run(&source,&input,limits(),&AtomicBool::new(false))?;
+        assert_eq!(result[0]["triangle"],input["triangles"][0]["id"]);assert_eq!(result[0]["parameter"],0.5);assert_eq!(input,before);
+        let mut bounded=limits();bounded.memory_bytes=1<<20;assert!(run(&source,&input,bounded,&AtomicBool::new(false)).is_err());Ok(())
+    }
+    #[test]
+    fn canonical_grouping_preserves_row_order_and_wide_typed_keys()->Result<()>{
+        let source=program(json!({"op":"group","value":{"op":"input"},"key":{"op":"get","value":{"op":"var","name":"item"},"path":"/edge"}}));
+        let input=json!([{"edge":[2,9],"face":8},{"edge":[1,4],"face":3},{"edge":[2,9],"face":2},{"edge":[1,4],"face":7}]);
+        let before=input.clone();let result=run(&source,&input,limits(),&AtomicBool::new(false))?;
+        assert_eq!(result,json!([{"key":[1,4],"items":[{"edge":[1,4],"face":3},{"edge":[1,4],"face":7}]},{"key":[2,9],"items":[{"edge":[2,9],"face":8},{"edge":[2,9],"face":2}]}]));
+        assert_eq!(input,before);
+        let unicode=json!([{"edge":"e\u{301}","face":0},{"edge":"é","face":1}]);let normalized=run(&source,&unicode,limits(),&AtomicBool::new(false))?;
+        assert_eq!(normalized[0]["key"],"é");assert_eq!(normalized[0]["items"],unicode);
+        let wide=json!([{"edge":9007199254740993u64},{"edge":9007199254740992u64},{"edge":9007199254740993u64}]);let grouped=run(&source,&wide,limits(),&AtomicBool::new(false))?;
+        assert_eq!(grouped[0]["key"],9007199254740992u64);assert_eq!(grouped[1]["items"].as_array().unwrap().len(),2);
+        assert_eq!(run(&source,&json!([]),limits(),&AtomicBool::new(false))?,json!([]));
+        assert!(run(&source,&input,limits(),&AtomicBool::new(true)).is_err());let mut bounded=limits();bounded.work=50;assert!(run(&source,&input,bounded,&AtomicBool::new(false)).is_err());Ok(())
+    }
+    #[test]
+    fn numeric_sort_orders_exact_signed_values_and_preserves_input_ties()->Result<()>{
+        let body=json!({"op":"sort","order":"numeric","value":{"op":"input"},"key":{"op":"get","value":{"op":"var","name":"item"},"path":"/value"}});
+        let source=program(body.clone());let input=json!([
+            {"value":9007199254740993u64,"id":"wide-next"},{"value":2,"id":"two"},{"value":-10,"id":"negative"},
+            {"value":1.0,"id":"first-one"},{"value":9007199254740992.0,"id":"wide-exact"},{"value":1,"id":"second-one"},
+            {"value":f64::from_bits(1),"id":"subnormal"}]);
+        let result=run(&source,&input,limits(),&AtomicBool::new(false))?;
+        let ids=result.as_array().unwrap().iter().map(|row|row["id"].as_str().unwrap()).collect::<Vec<_>>();
+        assert_eq!(ids,vec!["negative","subnormal","first-one","second-one","two","wide-exact","wide-next"]);
+        let mut unique=body.clone();unique["op"]=json!("unique");let distinct=run(&program(unique),&input,limits(),&AtomicBool::new(false))?;
+        assert_eq!(distinct.as_array().unwrap().len(),6);assert_eq!(distinct[2]["id"],"first-one");
+        assert!(run(&source,&json!([{"value":"1"}]),limits(),&AtomicBool::new(false)).is_err());
+        let canonical=program(json!({"op":"sort","value":{"op":"input"}}));assert_eq!(run(&canonical,&json!([2,10,1]),limits(),&AtomicBool::new(false))?,json!([1,10,2]));
+        assert!(run(&source,&input,limits(),&AtomicBool::new(true)).is_err());Ok(())
     }
     #[test]
     fn exact_numeric_sums_preserve_integer_units_cancellation_and_directed_bounds()->Result<()>{

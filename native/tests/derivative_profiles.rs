@@ -3,6 +3,8 @@
 //! This suite has not been executed during the strict code-only phase.
 use asterion_store::{derivatives, knowledge_native};
 use serde_json::{json, Value};
+use asterion_store::operative::{Budget, Limits};
+use std::sync::atomic::AtomicBool;
 
 fn snapshot(profile:&str,domain:&str,data:Value)->Value{
     let mut value=json!({"profile":profile,"namespace":"test-owner","revision":"test-revision",
@@ -37,6 +39,102 @@ fn sixteen_profiles_keep_fixed_destinations_and_machine_exception(){
     assert!(derivatives::profile("Music").is_err());
     assert!(derivatives::profile("Universe").is_err());
     assert!(derivatives::profile("Vocal").is_err());
+}
+
+#[test]
+fn shared_large_card_references_must_fit_the_actual_aggregate_projection_grant(){
+    let mut source=snapshot("K04","style",json!({"identity":{"id":"authored-style"}}));
+    source["objects"]=json!({"plate":{"id":"plate","kind":"Object","type":"native:illustration",
+        "payload":{"title":"Actual retained test-source payload","text":"x".repeat(8192),"paths":[{"id":"line","points":[[0,0],[1,1]]}]}}});
+    source["content"]=json!({"style.illustrations":vec!["plate";16]});
+    let before=source.clone();let cancel=AtomicBool::new(false);
+    let mut budget=Budget::new(Limits{memory_bytes:64<<10,work:10_000_000,..Limits::default()},&cancel);
+    let error=derivatives::describe_bounded(&source,&json!({}),&mut budget).unwrap_err();
+    assert!(error.to_string().starts_with("E_RESOURCE_EXHAUSTED"));
+    assert_eq!(source,before,"failed view projection cannot alter file-owned content");
+}
+
+#[test]
+fn selected_relationship_payloads_are_admitted_before_their_native_copy(){
+    let mut source=snapshot("K03","theme",json!({}));
+    source["objects"]=json!({"selected":{"id":"selected","payload":{"title":"Selected native system"}},
+        "related":{"id":"related","payload":{"title":"Independent large related object","text":"y".repeat(128<<10)}}});
+    source["relations"]=json!([{"id":"edge","payload":{"from":"selected","to":"related","type":"depends-on"}}]);
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits{memory_bytes:32<<10,work:10_000_000,..Limits::default()},&cancel);
+    assert!(derivatives::select_bounded(&source,&json!({"object":"selected"}),&mut budget).unwrap_err().to_string().starts_with("E_RESOURCE_EXHAUSTED"));
+}
+
+#[test]
+fn scoped_projection_does_not_turn_unloaded_roles_or_relations_into_absence(){
+    let mut source=snapshot("K04","style",json!({}));
+    source["objects"]=json!({"plate":{"id":"plate","payload":{"title":"An actual scoped object"}}});
+    source["content"]=json!({"style.illustrations":["plate"]});
+    source["projection"]=json!({"schema":"asterion.snapshot-projection/1",
+        "content":{"complete":false,"roles":["style.illustrations"]},
+        "objects":{"complete":false,"absent":[]},"relations":{"complete":false,"incidentTo":[]}});
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    assert!(derivatives::describe_bounded(&source,&json!({}),&mut budget).unwrap_err().to_string().starts_with("E_SCOPE_UNLOADED"));
+    source["projection"]["content"]["complete"]=json!(true);
+    let mut budget=Budget::new(Limits::default(),&cancel);
+    assert!(derivatives::select_bounded(&source,&json!({"object":"plate"}),&mut budget).unwrap_err().to_string().starts_with("E_SCOPE_UNLOADED"));
+    source["projection"]["relations"]["incidentTo"]=json!(["plate"]);
+    let mut budget=Budget::new(Limits::default(),&cancel);
+    let result=derivatives::select_bounded(&source,&json!({"object":"plate"}),&mut budget).unwrap();
+    assert_eq!(result["content"]["id"],"plate");assert_eq!(result["projection"],source["projection"]);
+}
+
+#[test]
+fn derivative_projection_observes_cancellation_before_allocating_native_views(){
+    let source=snapshot("K01","character",json!({}));let cancel=AtomicBool::new(true);
+    let mut budget=Budget::new(Limits::default(),&cancel);
+    assert!(derivatives::describe_bounded(&source,&json!({}),&mut budget).unwrap_err().to_string().starts_with("E_CANCELLED"));
+}
+
+#[test]
+fn a_fixed_section_request_keeps_navigation_without_claiming_unloaded_sections(){
+    let mut source=snapshot("K04","style",json!({}));
+    source["objects"]=json!({"grammar":{"id":"grammar","payload":{"title":"Actual grammar","rules":{"operator":"authored"}}}});
+    source["content"]=json!({"style.grammar":["grammar"]});
+    source["projection"]=json!({"schema":"asterion.snapshot-projection/1",
+        "content":{"complete":false,"roles":["style.grammar"]},"objects":{"complete":false,"absent":[]},
+        "relations":{"complete":false,"incidentTo":["grammar"]}});
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    let result=derivatives::describe_bounded(&source,&json!({"section":"grammar"}),&mut budget).unwrap();
+    assert_eq!(result["state"],"scoped");assert_eq!(result["scope"]["wholeProfileComplete"],false);
+    assert_eq!(result["sections"].as_array().unwrap().len(),4);
+    for section in result["sections"].as_array().unwrap(){
+        assert_eq!(section["loaded"],section["id"]=="grammar");
+        assert_eq!(section["cards"].as_array().unwrap().len(),if section["id"]=="grammar"{1}else{0});
+    }
+    let mut budget=Budget::new(Limits::default(),&cancel);
+    let header=derivatives::describe_bounded(&source,&json!({"headerOnly":true}),&mut budget).unwrap();
+    assert_eq!(header["contentState"],"not-inspected");assert!(header["sections"].as_array().unwrap().iter().all(|section|section["loaded"]==false));
+}
+
+#[test]
+fn structural_admission_shares_the_callers_remaining_work_and_keeps_empirical_status_false(){
+    let source=snapshot("K07","taxonomy",json!({"families":{},"terms":{},"candidates":{}}));
+    let cancel=AtomicBool::new(false);let mut exhausted=Budget::new(Limits{work:1,..Limits::default()},&cancel);
+    exhausted.charge(1,0).unwrap();
+    assert!(derivatives::validate_bounded(&source,&json!({}),&mut exhausted).unwrap_err().to_string().starts_with("E_RESOURCE_EXHAUSTED"));
+    let mut budget=Budget::new(Limits::default(),&cancel);
+    let result=derivatives::validate_bounded(&source,&json!({}),&mut budget).unwrap();
+    assert_eq!(result["implementationComplete"],false);assert_eq!(result["runtimeVerified"],false);
+    assert!(!result["remainingAdmission"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn human_selection_retains_the_same_array_valued_relation_ports_as_native_queries(){
+    let mut source=snapshot("K03","theme",json!({}));
+    source["objects"]=json!({"subject":{"id":"subject","payload":{"title":"Actual subject"}},
+        "target":{"id":"target","payload":{"title":"Actual related target"}}});
+    source["relations"]=json!([{"id":"many","authority":"test-owner","payload":{"type":"supports",
+        "ports":{"sources":[{"object":"subject"}],"targets":[[{"object":"target"}]]}}}]);
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    let result=derivatives::select_bounded(&source,&json!({"object":"subject"}),&mut budget).unwrap();
+    assert_eq!(result["content"]["relations"].as_array().unwrap().len(),1);
+    assert_eq!(result["related"].as_array().unwrap().len(),1);assert_eq!(result["related"][0]["id"],"target");
+    assert_eq!(result["content"]["relations"][0]["ports"],source["relations"][0]["payload"]["ports"]);
 }
 
 #[test]
