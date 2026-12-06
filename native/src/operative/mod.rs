@@ -1,0 +1,298 @@
+//! Authority-scoped native operations shared by human and machine callers.
+//! Domain content stays in the owning file. This module has no learned model,
+//! ambient network access, or permission to silently advance a revision pin.
+pub mod contracts;
+pub mod conversation;
+pub mod leases;
+pub mod transactions;
+pub mod sandbox;
+pub mod evolution;
+
+use crate::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use unicode_normalization::UnicodeNormalization;
+
+/// A deterministic JSON projection, used for request and receipt hashes only.
+/// Native chunk identities use the neutral container's canonical CBOR codec.
+pub fn canonical(value: &Value) -> Result<Vec<u8>> {
+    fn normalize(v: &Value, depth: usize) -> Result<Value> {
+        if depth > 128 { return Err("E_LIMIT: canonical request depth".into()); }
+        Ok(match v {
+            Value::String(s) => Value::String(s.nfc().collect()),
+            Value::Array(a) => Value::Array(a.iter().map(|x| normalize(x, depth + 1)).collect::<Result<_>>()?),
+            Value::Object(o) => {
+                let mut ordered = BTreeMap::new();
+                for (k, v) in o {
+                    let k: String = k.nfc().collect();
+                    if ordered.insert(k, normalize(v, depth + 1)?).is_some() {
+                        return Err("E_ENCODING: duplicate normalized key".into());
+                    }
+                }
+                Value::Object(ordered.into_iter().collect())
+            }
+            Value::Number(n) => {
+                if n.as_i64().is_some() || n.as_u64().is_some() { v.clone() }
+                else {
+                    let x = n.as_f64().filter(|x| x.is_finite()).ok_or("E_ENCODING: nonfinite number")?;
+                    if x == 0.0 { json!(0.0) } else { json!(x) }
+                }
+            }
+            _ => v.clone(),
+        })
+    }
+    Ok(serde_json::to_vec(&normalize(value, 0)?)?)
+}
+pub fn digest(domain: &str, value: &Value) -> Result<String> {
+    let b = canonical(value)?;
+    let mut h = Sha256::new();
+    h.update(b"ASTERION/request/v1\0");
+    h.update((domain.len() as u64).to_le_bytes()); h.update(domain.as_bytes());
+    h.update((b.len() as u64).to_le_bytes()); h.update(b);
+    Ok(format!("{:x}", h.finalize()))
+}
+pub fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
+    v[key].as_str().ok_or_else(|| format!("E_TYPE: expected {key}").into())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Epistemic {
+    Accepted, Observed, Inferred, Alternatives, Conflict, MissingEvidence,
+    UnavailableSource, Unsupported, Inapplicable, NotVisible, Occluded,
+    DeferredReview, Unknown,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    pub work: u64, pub read_bytes: u64, pub output_bytes: u64,
+    pub memory_bytes: u64, pub depth: u32, pub branches: u64,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self { work: 1_000_000, read_bytes: 64 << 20, output_bytes: 16 << 20,
+               memory_bytes: 256 << 20, depth: 128, branches: 100_000 }
+    }
+}
+pub struct Budget<'a> {
+    pub limits: Limits, pub work: u64, pub read_bytes: u64,
+    pub output_bytes: u64, pub branches: u64, cancel: &'a AtomicBool,
+}
+impl<'a> Budget<'a> {
+    pub fn cancellation(&self) -> &'a AtomicBool { self.cancel }
+    pub fn new(limits: Limits, cancel: &'a AtomicBool) -> Self {
+        Self { limits, work: 0, read_bytes: 0, output_bytes: 0, branches: 0, cancel }
+    }
+    pub fn check(&self) -> Result<()> {
+        if self.cancel.load(Ordering::Acquire) { Err("E_CANCELLED: output promotion revoked".into()) } else { Ok(()) }
+    }
+    pub fn charge(&mut self, work: u64, read: u64) -> Result<()> {
+        self.check()?;
+        self.work = self.work.checked_add(work).ok_or("E_LIMIT: work overflow")?;
+        self.read_bytes = self.read_bytes.checked_add(read).ok_or("E_LIMIT: read overflow")?;
+        if self.work > self.limits.work || self.read_bytes > self.limits.read_bytes {
+            return Err("E_RESOURCE_EXHAUSTED: native query budget".into());
+        }
+        Ok(())
+    }
+    pub fn output(&mut self, value: &Value) -> Result<()> {
+        self.check()?;
+        self.output_bytes = self.output_bytes.checked_add(canonical(value)?.len() as u64)
+            .ok_or("E_LIMIT: output overflow")?;
+        if self.output_bytes > self.limits.output_bytes { return Err("E_RESOURCE_EXHAUSTED: output bytes".into()); }
+        Ok(())
+    }
+    pub fn branch(&mut self) -> Result<()> {
+        self.charge(1, 0)?;
+        self.branches = self.branches.checked_add(1).ok_or("E_LIMIT: branch overflow")?;
+        if self.branches > self.limits.branches { return Err("E_RESOURCE_EXHAUSTED: branches".into()); }
+        Ok(())
+    }
+    pub fn receipt(&self) -> Value {
+        json!({"work":self.work,"readBytes":self.read_bytes,"outputBytes":self.output_bytes,"branches":self.branches})
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NativeHandle {
+    pub namespace: String, pub revision: String, pub object: String,
+    pub native_type: String, pub lease: String, pub lease_epoch: u64,
+    pub generation: u64, pub selector: String,
+}
+
+/// Immutable record source. The package implementation performs indexed and
+/// range-bounded reads; query semantics never require loading media or weights.
+pub trait Snapshot {
+    fn namespace(&self) -> &str;
+    fn revision(&self) -> &str;
+    fn record(&self, kind: &str, id: &str, budget: &mut Budget<'_>) -> Result<Option<Value>>;
+    fn scan(&self, kind: &str, after: Option<&str>, limit: usize, budget: &mut Budget<'_>) -> Result<Vec<(String, Value)>>;
+    fn related(&self, id: &str, role: Option<&str>, budget: &mut Budget<'_>) -> Result<Vec<Value>>;
+}
+
+/// A bounded materialized projection used by domain operations after selectors
+/// have been applied. It is not the package storage model or a corpus index.
+pub struct Projection {
+    namespace: String, revision: String,
+    records: BTreeMap<String, BTreeMap<String, Value>>,
+    incident: BTreeMap<String, Vec<Value>>,
+}
+impl Projection {
+    pub fn new(value: &Value) -> Result<Self> {
+        let mut records = BTreeMap::new();
+        let mut incident: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for kind in ["objects", "assertions", "relations", "mechanisms"] {
+            let mut table = BTreeMap::new();
+            match value.get(kind) {
+                Some(Value::Object(m)) => table.extend(m.iter().map(|(k,v)|(k.clone(),v.clone()))),
+                Some(Value::Array(a)) => for record in a {
+                    let id = field(record, "id")?.to_owned();
+                    if table.insert(id, record.clone()).is_some() { return Err("E_ID: duplicate record".into()); }
+                },
+                None | Some(Value::Null) => {},
+                _ => return Err("E_TYPE: semantic table".into()),
+            }
+            if kind == "relations" {
+                for r in table.values() {
+                    let mut ids = BTreeSet::new();
+                    if let Some(ports) = r["ports"].as_object() {
+                        for id in ports.values().filter_map(Value::as_str) { ids.insert(id.to_owned()); }
+                    }
+                    for k in ["source", "target", "subject", "object"] {
+                        if let Some(id) = r[k].as_str() { ids.insert(id.to_owned()); }
+                    }
+                    for id in ids { incident.entry(id).or_default().push(r.clone()); }
+                }
+            }
+            records.insert(kind.to_owned(), table);
+        }
+        Ok(Self { namespace: field(value,"namespace")?.into(), revision: field(value,"revision")?.into(), records, incident })
+    }
+}
+impl Snapshot for Projection {
+    fn namespace(&self) -> &str { &self.namespace }
+    fn revision(&self) -> &str { &self.revision }
+    fn record(&self, kind: &str, id: &str, b: &mut Budget<'_>) -> Result<Option<Value>> {
+        b.charge(1,0)?;
+        let v = self.records.get(kind).ok_or("E_TYPE: semantic kind")?.get(id).cloned();
+        if let Some(v) = &v { b.charge(0,canonical(v)?.len() as u64)?; }
+        Ok(v)
+    }
+    fn scan(&self, kind:&str, after:Option<&str>, limit:usize, b:&mut Budget<'_>) -> Result<Vec<(String,Value)>> {
+        let table = self.records.get(kind).ok_or("E_TYPE: semantic kind")?;
+        let mut result = Vec::new();
+        for (k,v) in table.range(after.unwrap_or("").to_owned()..) {
+            if after == Some(k.as_str()) { continue; }
+            if result.len() >= limit { break; }
+            b.charge(1,canonical(v)?.len() as u64)?;
+            result.push((k.clone(),v.clone()));
+        }
+        Ok(result)
+    }
+    fn related(&self,id:&str,role:Option<&str>,b:&mut Budget<'_>) -> Result<Vec<Value>> {
+        let mut out=Vec::new();
+        for r in self.incident.get(id).into_iter().flatten() {
+            b.charge(1,canonical(r)?.len() as u64)?;
+            if role.is_none_or(|x|r["role"]==x || r["type"]==x) { out.push(r.clone()); }
+        }
+        Ok(out)
+    }
+}
+
+pub fn query(source:&dyn Snapshot, request:&Value, lease:&leases::Lease,
+             now:u64, budget:&mut Budget<'_>) -> Result<Value> {
+    lease.check(source.namespace(),source.revision(),"query",now)?;
+    if request.get("revision").is_some_and(|x|x!=source.revision()) { return Err("E_STALE: query revision".into()); }
+    let kind=request["kind"].as_str().unwrap_or("objects");
+    if !matches!(kind,"objects"|"assertions"|"relations"|"mechanisms") { return Err("E_TYPE: four-kind query".into()); }
+    let limit=request["limit"].as_u64().unwrap_or(128);
+    // Reserve one indexed look-ahead entry to distinguish a complete page
+    // from a page that merely filled its limit.
+    if limit==0 || limit>=100_000 { return Err("E_LIMIT: query page".into()); }
+    let mut records=Vec::new(); let mut next=Value::Null;
+    match request["operation"].as_str().unwrap_or("get") {
+        "get" => {
+            let id=field(request,"id")?;
+            let pointer=request["pointer"].as_str().unwrap_or("");
+            lease.select(id,pointer)?;
+            if let Some(value)=source.record(kind,id,budget)? {
+                if pointer.is_empty(){records.push(value);}
+                else{records.push(json!({"id":id,"pointer":pointer,"value":value.pointer(pointer),"present":value.pointer(pointer).is_some()}));}
+            }
+        }
+        "scan" => {
+            let after=if let Some(cursor)=request.get("cursor").filter(|x|!x.is_null()) {
+                if cursor["revision"]!=source.revision() || cursor["kind"]!=kind ||
+                   cursor["query"]!=digest("query-plan", &json!({"filter":request["filter"],"lease":lease.id,"kind":kind}))? {
+                    return Err("E_STALE: query cursor".into());
+                }
+                Some(field(cursor,"after")?)
+            } else { None };
+            let page=source.scan(kind,after,limit as usize+1,budget)?;
+            let truncated=page.len()>limit as usize;
+            let mut last=None;
+            for (id,value) in page.into_iter().take(limit as usize) {
+                last=Some(id.clone());
+                if lease.select(&id,"").is_err() { continue; }
+                if let Some(filter)=request.get("filter").filter(|v|!v.is_null()) {
+                    if contracts::predicate(filter,&value,budget)? != contracts::Truth::True { continue; }
+                }
+                records.push(value);
+            }
+            if truncated { next=json!({"revision":source.revision(),"kind":kind,"after":last,
+                "query":digest("query-plan",&json!({"filter":request["filter"],"lease":lease.id,"kind":kind}))?}); }
+        }
+        "traverse" => {
+            let root=field(request,"id")?;lease.select(root,"")?;
+            let max_depth=request["depth"].as_u64().unwrap_or(1).min(u64::from(budget.limits.depth));
+            let mut frontier=VecDeque::from([(root.to_owned(),0u64)]);
+            let mut seen=BTreeSet::from([root.to_owned()]);
+            let mut relations=BTreeSet::new();
+            while let Some((id,depth))=frontier.pop_front() {
+                if depth>=max_depth { continue; }
+                for relation in source.related(&id,request["role"].as_str(),budget)? {
+                    let rid=field(&relation,"id")?.to_owned();
+                    if relations.contains(&rid) { continue; }
+                    let ports=relation["ports"].as_object().ok_or("E_TYPE: relation named ports")?;
+                    // A relation cannot reveal an object outside the lease.
+                    if ports.values().filter_map(Value::as_str).any(|p|lease.select(p,"").is_err()) { continue; }
+                    for p in ports.values().filter_map(Value::as_str) {
+                        if seen.insert(p.to_owned()) { frontier.push_back((p.to_owned(),depth+1)); }
+                    }
+                    relations.insert(rid); records.push(relation);
+                    if records.len()>=limit as usize {
+                        let out=json!({"records":records,"complete":false,"reason":"traversal_limit",
+                            "revision":source.revision(),"frontier":frontier,"visited":seen,"budget":budget.receipt()});
+                        budget.output(&out)?;return Ok(out);
+                    }
+                }
+            }
+        }
+        _=>return Err("E_UNSUPPORTED: native query operation".into()),
+    }
+    let out=json!({"records":records,"complete":next.is_null(),"next":next,
+        "revision":source.revision(),"namespace":source.namespace(),"budget":budget.receipt()});
+    budget.output(&out)?;Ok(out)
+}
+
+/// The original semantic dependency graph remains authoritative when caches
+/// disappear. A reverse slice also drives cross-representation reconciliation.
+pub fn reverse_impact(changed:&BTreeSet<String>, dependencies:&BTreeMap<String,BTreeSet<String>>,
+                      budget:&mut Budget<'_>) -> Result<BTreeSet<String>> {
+    let mut reverse:BTreeMap<&str,Vec<&str>>=BTreeMap::new();
+    for (consumer,inputs) in dependencies {
+        for input in inputs { budget.charge(1,0)?;reverse.entry(input).or_default().push(consumer); }
+    }
+    let mut result=changed.clone();let mut queue:VecDeque<_>=changed.iter().cloned().collect();
+    while let Some(input)=queue.pop_front() {
+        for consumer in reverse.get(input.as_str()).into_iter().flatten() {
+            budget.charge(1,0)?;
+            if result.insert((*consumer).to_owned()) { queue.push_back((*consumer).to_owned()); }
+        }
+    }
+    Ok(result)
+}

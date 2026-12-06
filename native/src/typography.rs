@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 const EDITORIAL:&[u8]=include_bytes!("../assets/Editorial.ttf");
 const ITALIC:&[u8]=include_bytes!("../assets/EditorialItalic.ttf");
 #[derive(Clone,Copy,PartialEq,Eq)]
-pub(super) enum Face{Sans,Serif,Italic}
+pub(crate) enum Face{Sans,Serif,Italic}
 fn bytes(face:Face)->&'static [u8]{
     match face{Face::Sans=>FONT,Face::Serif=>EDITORIAL,Face::Italic=>ITALIC}
 }
@@ -38,10 +38,10 @@ fn shape(text:&str,size:f32,face:Face)->(Face,Vec<Glyph>,f32){
     // individual unshaped missing glyphs. Full mixed-script fallback is open.
     if face!=Face::Sans&&shaped.1.iter().any(|g|g.id==0){shape_with(Face::Sans)}else{shaped}
 }
-pub(super) fn measured(text:&str,size:f32,face:Face)->f32{
+pub(crate) fn measured(text:&str,size:f32,face:Face)->f32{
     shape(text,size,face).2
 }
-pub(super) fn lines(text:&str,size:f32,width:f32,face:Face)->Vec<String>{
+pub(crate) fn lines(text:&str,size:f32,width:f32,face:Face)->Vec<String>{
     use unicode_linebreak::linebreaks;
     let mut result=vec![];
     let mut rest=text;
@@ -71,7 +71,7 @@ pub(super) fn lines(text:&str,size:f32,width:f32,face:Face)->Vec<String>{
     if result.is_empty(){result.push(String::new());}
     result
 }
-pub(super) fn draw(f:&mut Frame,x:f32,baseline:f32,size:f32,text:&str,color:Rgb,max:f32,face:Face){
+pub(crate) fn draw(f:&mut Frame,x:f32,baseline:f32,size:f32,text:&str,color:Rgb,max:f32,face:Face){
     let (face,glyphs,_)=shape(text,size,face);
     let font=raster(face);
     let w=f.pixels.width() as i32;let h=f.pixels.height() as i32;let dst=f.pixels.data_mut();

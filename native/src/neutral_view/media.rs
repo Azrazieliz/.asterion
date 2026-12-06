@@ -1,0 +1,457 @@
+//! Selective, revision-pinned media consumption for the existing native host.
+//! Decoders read owned resource bytes; no URI, subprocess or ambient file access.
+use super::{body,check,object,NativeSession,Result};
+use serde_json::{json,Value};
+use std::{io::{self,BufReader,Cursor,Read,Seek,SeekFrom},sync::atomic::AtomicBool};
+use image::AnimationDecoder;
+
+pub(super) fn resource_id(value:&Value)->Result<&str>{
+    value["resource"].as_str().or_else(||value["media"]["resource"].as_str())
+        .or_else(||value["source"]["resource"].as_str())
+        .ok_or_else(||"E_UNAVAILABLE: native representation resource".into())
+}
+pub(super) fn all(s:&NativeSession,id:&str,limit:usize,c:&AtomicBool)->Result<Vec<u8>>{
+    check(c)?;let info=s.resource_info(id)?;
+    let length=usize::try_from(info["size"].as_u64().ok_or("E_TYPE: resource extent")?)?;
+    if length==0||length>limit{return Err("E_LIMIT: representation source extent".into());}
+    let mut result=Vec::with_capacity(length);let mut offset=0usize;
+    while offset<length{
+        check(c)?;let end=(offset+(4<<20)).min(length);
+        result.extend(s.resource(id,offset as u64,end as u64)?);offset=end;
+    }
+    if result.len()!=length{return Err("E_INTEGRITY: representation resource coverage".into());}Ok(result)
+}
+pub(super) struct Resource<'a>{session:&'a NativeSession,id:&'a str,cancel:&'a AtomicBool,pos:u64,size:u64}
+impl<'a> Resource<'a>{
+    pub fn new(session:&'a NativeSession,id:&'a str,cancel:&'a AtomicBool)->Result<Self>{
+        let size=session.resource_info(id)?["size"].as_u64().ok_or("E_TYPE: media resource extent")?;
+        Ok(Self{session,id,cancel,pos:0,size})
+    }
+}
+impl Read for Resource<'_>{
+    fn read(&mut self,out:&mut[u8])->io::Result<usize>{
+        check(self.cancel).map_err(|e|io::Error::other(e.to_string()))?;
+        let n=self.size.saturating_sub(self.pos).min(out.len() as u64).min(4<<20) as usize;
+        if n>0{
+            let bytes=self.session.resource(self.id,self.pos,self.pos+n as u64).map_err(|e|io::Error::other(e.to_string()))?;
+            if bytes.len()!=n{return Err(io::Error::other("E_INTEGRITY: short verified media range"));}
+            out[..n].copy_from_slice(&bytes);self.pos+=n as u64;
+        }Ok(n)
+    }
+}
+impl Seek for Resource<'_>{
+    fn seek(&mut self,to:SeekFrom)->io::Result<u64>{
+        let pos=match to{SeekFrom::Start(n)=>i128::from(n),SeekFrom::End(n)=>i128::from(self.size)+i128::from(n),SeekFrom::Current(n)=>i128::from(self.pos)+i128::from(n)};
+        self.pos=u64::try_from(pos).map_err(|_|io::Error::other("E_RANGE: media seek"))?;Ok(self.pos)
+    }
+}
+
+pub(super) fn image(s:&NativeSession,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
+    check(c)?;
+    if resource_id(value).is_err()&&(value["paths"].is_array()||value["regions"].is_array()||value["layers"].is_array()){
+        return rasterize_illustration(value,None,&|id,limit,c|all(s,id,limit,c),c);
+    }
+    if is_ugoira(value){return ugoira(s,value,time_ms,c);}
+    // A native temporal sequence keeps each independently authored frame and
+    // its actual rational duration. No mesh reconstruction is introduced.
+    if let Some(frames)=value["frames"].as_array(){
+        if frames.is_empty()||frames.len()>100_000{return Err("E_LIMIT: native animation frame count".into());}
+        let mut total=0u64;let mut durations=Vec::with_capacity(frames.len());
+        for frame in frames{
+            let duration=frame["durationMs"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: native animation duration")?;
+            total=total.checked_add(duration).ok_or("E_LIMIT: animation duration")?;durations.push(duration);
+        }
+        let time=time_ms;
+        let mut remaining=if value["loop"]==false{time.min(total-1)}else{time%total};
+        for (frame,duration) in frames.iter().zip(durations){
+            if remaining<duration{return still(s,frame,c);}
+            remaining-=duration;
+        }
+        return Err("E_INTEGRITY: native animation timeline".into());
+    }
+    if value["codec"]=="vp8"||value["media"]["codec"]=="vp8"{
+        return video(s,if value["codec"]=="vp8"{value}else{&value["media"]},time_ms,c);
+    }
+    let id=resource_id(value)?;let raw=all(s,id,64<<20,c)?;
+    if let Some(timeline)=png_timeline(&raw)?{
+        return apng(&raw,&timeline,time_ms,c);
+    }
+    decode_still(&raw,c)
+}
+fn still(s:&NativeSession,value:&Value,c:&AtomicBool)->Result<image::RgbaImage>{
+    if resource_id(value).is_err()&&(value["paths"].is_array()||value["regions"].is_array()||value["layers"].is_array()){
+        return rasterize_illustration(value,None,&|id,limit,c|all(s,id,limit,c),c);
+    }
+    let id=resource_id(value)?;let raw=all(s,id,64<<20,c)?;
+    decode_still(&raw,c)
+}
+fn decode_still(raw:&[u8],c:&AtomicBool)->Result<image::RgbaImage>{
+    let format=image::guess_format(&raw)?;
+    if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg){return Err("E_CAPABILITY: native image decoder format".into());}
+    let (width,height)=image::ImageReader::with_format(Cursor::new(&raw),format).into_dimensions()?;
+    let count=u64::from(width).checked_mul(u64::from(height)).filter(|n|*n>0&&*n<=67_108_864).ok_or("E_LIMIT: native image dimensions")?;
+    let mut decoder=image::ImageReader::with_format(Cursor::new(&raw),format);
+    let mut limits=image::Limits::default();limits.max_alloc=Some(count*8+32*1024*1024);decoder.limits(limits);
+    let result=decoder.decode()?.into_rgba8();check(c)?;
+    if result.width()!=width||result.height()!=height{return Err("E_INTEGRITY: decoded image extent".into());}Ok(result)
+}
+fn color(value:&Value)->Result<tiny_skia::Color>{
+    if let Some(hex)=value.as_str(){let hex=hex.trim_start_matches('#');if !matches!(hex.len(),6|8){return Err("E_TYPE: native paint hex".into());}
+        let mut rgba=[255u8;4];for (i,pair)in hex.as_bytes().chunks_exact(2).enumerate(){rgba[i]=u8::from_str_radix(std::str::from_utf8(pair)?,16)?;}
+        return Ok(tiny_skia::Color::from_rgba8(rgba[0],rgba[1],rgba[2],rgba[3]));
+    }
+    let values=value.as_array().filter(|a|matches!(a.len(),3|4)).ok_or("E_TYPE: native paint color")?;
+    let channels=values.iter().map(|v|v.as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=255.).ok_or("E_RANGE: native paint channel")).collect::<std::result::Result<Vec<_>,_>>()?;
+    let scale=if channels.iter().any(|v|*v>1.){255.}else{1.};
+    tiny_skia::Color::from_rgba((channels[0]/scale)as f32,(channels[1]/scale)as f32,(channels[2]/scale)as f32,
+        channels.get(3).map_or(1.,|a|*a/scale)as f32).ok_or_else(||"E_RANGE: native paint color".into())
+}
+fn native_path(value:&Value,c:&AtomicBool)->Result<tiny_skia::Path>{
+    let mut path=tiny_skia::PathBuilder::new();
+    let point=|v:&Value|->Result<[f32;2]>{let p:Vec<f32>=serde_json::from_value(v.clone())?;if p.len()!=2||p.iter().any(|n|!n.is_finite()||n.abs()>1e8){return Err("E_RANGE: native path point".into());}Ok([p[0],p[1]])};
+    if let Some(commands)=value["commands"].as_array(){
+        if commands.len()>1_000_000{return Err("E_LIMIT: path commands".into());}
+        for (index,command) in commands.iter().enumerate(){if index%256==0{check(c)?;}match command["op"].as_str(){
+            Some("move"|"M")=>{let p=point(&command["point"])?;path.move_to(p[0],p[1]);},
+            Some("line"|"L")=>{let p=point(&command["point"])?;path.line_to(p[0],p[1]);},
+            Some("quadratic"|"Q")=>{let a=point(&command["control"])?;let p=point(&command["point"])?;path.quad_to(a[0],a[1],p[0],p[1]);},
+            Some("cubic"|"C")=>{let a=point(&command["control1"])?;let b=point(&command["control2"])?;let p=point(&command["point"])?;path.cubic_to(a[0],a[1],b[0],b[1],p[0],p[1]);},
+            Some("close"|"Z")=>path.close(),_=>return Err("E_TYPE: native path command".into()),
+        }}
+    }else{
+        let points=value["points"].as_array().or_else(||value["polygon"].as_array()).filter(|a|!a.is_empty()&&a.len()<=1_000_000).ok_or("E_LIMIT: native path points")?;
+        for(i,v)in points.iter().enumerate(){if i%256==0{check(c)?;}let p=point(v)?;if i==0{path.move_to(p[0],p[1]);}else{path.line_to(p[0],p[1]);}}
+        if value["closed"]!=false{path.close();}
+    }
+    path.finish().ok_or_else(||"E_INTEGRITY: empty native path".into())
+}
+pub(super) fn rasterize_illustration(value:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,c:&AtomicBool)->Result<image::RgbaImage>{
+    check(c)?;
+    let width=u32::try_from(value["width"].as_u64().or_else(||value["extent"][0].as_u64()).ok_or("E_TYPE: native image width")?)?;
+    let height=u32::try_from(value["height"].as_u64().or_else(||value["extent"][1].as_u64()).ok_or("E_TYPE: native image height")?)?;
+    if u64::from(width)*u64::from(height)>67_108_864{return Err("E_LIMIT: native 2D extent".into());}
+    let mut canvas=tiny_skia::Pixmap::new(width,height).ok_or("E_LIMIT: native 2D buffer")?;
+    if let Some(background)=value.get("background"){canvas.fill(color(background)?);}
+    let output=extent.unwrap_or([width,height]);
+    let output_pixels=u64::from(output[0]).checked_mul(u64::from(output[1])).filter(|n|*n>0&&*n<=67_108_864).ok_or("E_LIMIT: native raster export extent")?;
+    let mut work=0u64;let mut live_bytes=u64::from(width)*u64::from(height)*4;paint_layer(resolve,value,&mut canvas,0,&mut work,&mut live_bytes,c)?;
+    let mut bytes=canvas.take();
+    // tiny-skia stores premultiplied channels; media interfaces expose straight
+    // alpha so independent encoded exports and the host composite agree.
+    for pixel in bytes.chunks_exact_mut(4){let alpha=u32::from(pixel[3]);if alpha>0{for k in 0..3{pixel[k]=(u32::from(pixel[k])*255/alpha).min(255)as u8;}}}
+    let result=image::RgbaImage::from_raw(width,height,bytes).ok_or("E_INTEGRITY: native 2D buffer extent")?;
+    if output==[width,height]{return Ok(result);}
+    // Resampling affects only the requested independent projection. The
+    // native paths, layer stack and owned source pixels stay authoritative.
+    if live_bytes.checked_add(output_pixels*12).is_none_or(|n|n>512<<20){return Err("E_LIMIT: native raster resampling memory".into());}
+    check(c)?;let result=image::imageops::resize(&result,output[0],output[1],image::imageops::FilterType::Lanczos3);check(c)?;Ok(result)
+}
+fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&Value,canvas:&mut tiny_skia::Pixmap,depth:usize,work:&mut u64,live_bytes:&mut u64,c:&AtomicBool)->Result<()>{
+    use tiny_skia::{FillRule,Paint,Stroke,Transform};
+    check(c)?;if depth>32{return Err("E_LIMIT: native layer depth".into());}
+    *work=work.checked_add(1).filter(|n|*n<=4_000_000).ok_or("E_LIMIT: native paint work")?;
+    if value["visible"]==false{return Ok(());}
+    let transform=if let Some(v)=value.get("transform"){
+        let [a,b,c,d,e,f]:[f32;6]=serde_json::from_value(v.clone())?;
+        if [a,b,c,d,e,f].iter().any(|v|!v.is_finite()||v.abs()>1e8){return Err("E_RANGE: layer transform".into());}Transform::from_row(a,b,c,d,e,f)
+    }else{Transform::identity()};
+    let alpha=value["opacity"].as_f64().unwrap_or(1.);if !alpha.is_finite()||!(0.0..=1.0).contains(&alpha){return Err("E_RANGE: layer opacity".into());}
+    let blend=match value["blend"].as_str().unwrap_or("normal"){
+        "normal"=>tiny_skia::BlendMode::SourceOver,"multiply"=>tiny_skia::BlendMode::Multiply,"screen"=>tiny_skia::BlendMode::Screen,
+        "overlay"=>tiny_skia::BlendMode::Overlay,"darken"=>tiny_skia::BlendMode::Darken,"lighten"=>tiny_skia::BlendMode::Lighten,
+        "difference"=>tiny_skia::BlendMode::Difference,_=>return Err("E_CAPABILITY: native layer blend mode".into()),
+    };
+    // Opacity and the affine transform apply once to the complete layer group.
+    let group_bytes=u64::from(canvas.width())*u64::from(canvas.height())*4;
+    *live_bytes=live_bytes.checked_add(group_bytes).filter(|n|*n<=512<<20).ok_or("E_LIMIT: live native layer buffers")?;
+    let mut group=tiny_skia::Pixmap::new(canvas.width(),canvas.height()).ok_or("E_LIMIT: native layer buffer")?;
+    if let Ok(resource)=resource_id(value){
+        let allowance=(512u64<<20).checked_sub(*live_bytes).ok_or("E_LIMIT: native layer scratch")?;
+        let raw=resolve(resource,usize::try_from(allowance.min(64<<20))?,c)?;
+        if raw.len()as u64>allowance{return Err("E_LIMIT: native layer resource resolver extent".into());}
+        let (w,h)=image::ImageReader::new(Cursor::new(&raw)).with_guessed_format()?.into_dimensions()?;
+        let scratch=(raw.len()as u64).checked_add(u64::from(w)*u64::from(h)*12).ok_or("E_LIMIT: native layer decode scratch")?;
+        *live_bytes=live_bytes.checked_add(scratch).filter(|n|*n<=512<<20).ok_or("E_LIMIT: native layer decode memory")?;
+        let image=decode_still(&raw,c)?;let mut rgba=image.into_raw();
+        for p in rgba.chunks_exact_mut(4){let alpha=u16::from(p[3]);for k in 0..3{p[k]=(u16::from(p[k])*alpha/255)as u8;}}
+        let width=value["sourceWidth"].as_u64().map(u32::try_from).transpose()?;
+        // The image header remains the authority for source extent.
+        if width.is_some_and(|width|width!=w){return Err("E_INTEGRITY: raster layer source extent".into());}
+        let pixmap=tiny_skia::Pixmap::from_vec(rgba,tiny_skia::IntSize::from_wh(w,h).ok_or("E_LIMIT: raster layer")?).ok_or("E_INTEGRITY: raster layer channels")?;
+        group.draw_pixmap(0,0,pixmap.as_ref(),&tiny_skia::PixmapPaint::default(),Transform::identity(),None);
+        drop(pixmap);drop(raw);*live_bytes=live_bytes.saturating_sub(scratch);
+    }
+    for region in value["regions"].as_array().into_iter().flatten(){
+        check(c)?;let extent=region["commands"].as_array().or_else(||region["points"].as_array()).or_else(||region["polygon"].as_array()).ok_or("E_TYPE: native region construction")?.len()as u64;
+        *work=work.checked_add(extent).filter(|n|*n<=4_000_000).ok_or("E_LIMIT: native paint work")?;
+        if live_bytes.checked_add(extent*96).is_none_or(|n|n>512<<20){return Err("E_LIMIT: native region working memory".into());}
+        let path=native_path(region,c)?;let mut paint=Paint::default();paint.set_color(color(region.get("fill").or_else(||region.get("color")).ok_or("E_TYPE: native region paint")?)?);
+        group.fill_path(&path,&paint,if region["fillRule"]=="evenodd"{FillRule::EvenOdd}else{FillRule::Winding},Transform::identity(),None);
+    }
+    for stroke in value["paths"].as_array().into_iter().flatten(){
+        check(c)?;let extent=stroke["commands"].as_array().or_else(||stroke["points"].as_array()).or_else(||stroke["polygon"].as_array()).ok_or("E_TYPE: native stroke construction")?.len()as u64;
+        *work=work.checked_add(extent).filter(|n|*n<=4_000_000).ok_or("E_LIMIT: native paint work")?;
+        if live_bytes.checked_add(extent*96).is_none_or(|n|n>512<<20){return Err("E_LIMIT: native stroke working memory".into());}let path=native_path(stroke,c)?;
+        if let Some(fill)=stroke.get("fill"){let mut paint=Paint::default();paint.set_color(color(fill)?);group.fill_path(&path,&paint,FillRule::Winding,Transform::identity(),None);}
+        if let Some(ink)=stroke.get("strokeColor").or_else(||stroke.get("stroke")){
+            let mut paint=Paint::default();paint.set_color(color(ink)?);
+            if let Some(widths)=stroke["widths"].as_array(){
+                let points=stroke["points"].as_array().ok_or("E_TYPE: variable width path points")?;
+                if widths.len()!=points.len(){return Err("E_SHAPE: variable stroke widths".into());}
+                for i in 1..points.len(){if i%256==0{check(c)?;}let a:[f32;2]=serde_json::from_value(points[i-1].clone())?;let b:[f32;2]=serde_json::from_value(points[i].clone())?;
+                    let wa=widths[i-1].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or("E_RANGE: stroke width")? as f32*0.5;
+                    let wb=widths[i].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or("E_RANGE: stroke width")? as f32*0.5;
+                    let dx=b[0]-a[0];let dy=b[1]-a[1];let length=dx.hypot(dy);if length==0.{continue;}let normal=[-dy/length,dx/length];
+                    let mut ribbon=tiny_skia::PathBuilder::new();ribbon.move_to(a[0]+normal[0]*wa,a[1]+normal[1]*wa);ribbon.line_to(b[0]+normal[0]*wb,b[1]+normal[1]*wb);
+                    ribbon.line_to(b[0]-normal[0]*wb,b[1]-normal[1]*wb);ribbon.line_to(a[0]-normal[0]*wa,a[1]-normal[1]*wa);ribbon.close();
+                    if let Some(path)=ribbon.finish(){group.fill_path(&path,&paint,FillRule::Winding,Transform::identity(),None);}
+                    for(p,radius)in [(a,wa),(b,wb)]{if let Some(path)=tiny_skia::PathBuilder::from_circle(p[0],p[1],radius){group.fill_path(&path,&paint,FillRule::Winding,Transform::identity(),None);}}
+                }
+            }else{
+                let width=stroke["width"].as_f64().unwrap_or(1.);if !width.is_finite()||width<0.||width>1e6{return Err("E_RANGE: native stroke width".into());}
+                let mut style=Stroke::default();style.width=width as f32;style.line_cap=tiny_skia::LineCap::Round;style.line_join=tiny_skia::LineJoin::Round;
+                group.stroke_path(&path,&paint,&style,Transform::identity(),None);
+            }
+        }
+    }
+    if let Some(layers)=value["layers"].as_array(){if layers.len()>10000{return Err("E_LIMIT: native layer count".into());}for layer in layers{paint_layer(resolve,layer,&mut group,depth+1,work,live_bytes,c)?;}}
+    let mut paint=tiny_skia::PixmapPaint::default();paint.opacity=alpha as f32;paint.blend_mode=blend;
+    canvas.draw_pixmap(0,0,group.as_ref(),&paint,transform,None);*live_bytes=live_bytes.saturating_sub(group_bytes);Ok(())
+}
+struct PngTimeline{durations:Vec<u64>,duration:u64,plays:u32}
+fn png_timeline(raw:&[u8])->Result<Option<PngTimeline>>{
+    if !raw.starts_with(b"\x89PNG\r\n\x1a\n"){return Ok(None);}
+    let mut at=8usize;let mut control=None;let mut durations=Vec::new();let mut duration=0u64;let mut terminated=false;
+    while at<raw.len(){
+        if at.checked_add(12).is_none_or(|end|end>raw.len()){return Err("E_ENCODING: PNG chunk header".into());}
+        let length=u32::from_be_bytes(raw[at..at+4].try_into()?) as usize;
+        let end=at.checked_add(12).and_then(|n|n.checked_add(length)).filter(|n|*n<=raw.len()).ok_or("E_ENCODING: PNG chunk extent")?;
+        let kind=&raw[at+4..at+8];let data=&raw[at+8..at+8+length];
+        if kind==b"acTL"{
+            if length!=8||control.is_some(){return Err("E_ENCODING: APNG animation control".into());}
+            let frames=u32::from_be_bytes(data[..4].try_into()?);let plays=u32::from_be_bytes(data[4..].try_into()?);
+            if frames==0||frames>100_000{return Err("E_LIMIT: APNG frame count".into());}control=Some((frames,plays));
+        }else if kind==b"fcTL"{
+            if length!=26||control.is_none(){return Err("E_ENCODING: APNG frame control".into());}
+            let numerator=u64::from(u16::from_be_bytes(data[20..22].try_into()?));
+            let denominator=u64::from(u16::from_be_bytes(data[22..24].try_into()?));let denominator=if denominator==0{100}else{denominator};
+            let ns=numerator*1_000_000_000/denominator;
+            duration=duration.checked_add(ns).ok_or("E_LIMIT: APNG duration")?;durations.push(ns);
+            if durations.len()>100_000{return Err("E_LIMIT: APNG frames".into());}
+        }else if kind==b"IEND"{if length!=0||end!=raw.len(){return Err("E_ENCODING: PNG terminator".into());}terminated=true;break;}
+        at=end;
+    }
+    let Some((frames,plays))=control else{return Ok(None)};
+    if !terminated||durations.len()!=frames as usize||duration==0{return Err("E_INTEGRITY: APNG frame timing coverage".into());}
+    Ok(Some(PngTimeline{durations,duration,plays}))
+}
+fn apng(raw:&[u8],timeline:&PngTimeline,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
+    let elapsed=time_ms.checked_mul(1_000_000).ok_or("E_RANGE: APNG time")?;
+    let finite_end=u64::from(timeline.plays).checked_mul(timeline.duration);
+    let mut time=if timeline.plays>0&&finite_end.is_some_and(|end|elapsed>=end){timeline.duration-1}else{elapsed%timeline.duration};
+    let mut target=timeline.durations.len()-1;
+    for (index,duration)in timeline.durations.iter().enumerate(){if time<*duration{target=index;break;}time=time.saturating_sub(*duration);}
+    let mut limits=image::Limits::default();limits.max_alloc=Some(256<<20);
+    let decoder=image::codecs::png::PngDecoder::with_limits(Cursor::new(raw),limits)?;
+    if !decoder.is_apng()?{return Err("E_INTEGRITY: APNG decoder control disagreement".into());}
+    let mut work=0u64;
+    for (i,frame)in decoder.apng()?.into_frames().enumerate(){
+        check(c)?;let frame=frame?;work=work.checked_add(u64::from(frame.buffer().width())*u64::from(frame.buffer().height())).filter(|n|*n<=134_217_728).ok_or("E_LIMIT: APNG compositing work")?;
+        if i==target{return Ok(frame.into_buffer());}
+    }
+    Err("E_INTEGRITY: APNG missing selected frame".into())
+}
+fn is_ugoira(value:&Value)->bool{value["format"]=="ugoira"||value["mime"]=="application/ugoira"||
+    value["frames"].as_array().is_some_and(|a|a.first().is_some_and(|f|f["file"].is_string()))}
+fn archive<'a>(s:&'a NativeSession,id:&'a str,c:&'a AtomicBool)->Result<zip::ZipArchive<BufReader<Resource<'a>>>>{
+    check(c)?;let resource=Resource::new(s,id,c)?;let size=resource.size;
+    if size<22{return Err("E_ENCODING: ZIP extent".into());}
+    let start=size.saturating_sub(65_557);let tail=s.resource(id,start,size)?;
+    let at=(0..=tail.len()-22).rev().find(|at|tail[*at..].starts_with(b"PK\x05\x06")&&
+        usize::from(u16::from_le_bytes([tail[*at+20],tail[*at+21]]))+*at+22==tail.len()).ok_or("E_ENCODING: ZIP end directory")?;
+    let eocd=&tail[at..];let eocd_offset=start+at as u64;
+    if eocd[4..8]!=[0;4]||eocd[8..10]!=eocd[10..12]{return Err("E_CAPABILITY: multi-disk ZIP".into());}
+    let mut entries=u64::from(u16::from_le_bytes(eocd[10..12].try_into()?));
+    let mut directory_bytes=u64::from(u32::from_le_bytes(eocd[12..16].try_into()?));let mut offset=u64::from(u32::from_le_bytes(eocd[16..20].try_into()?));
+    let mut end=eocd_offset;
+    if entries==65535||directory_bytes==u32::MAX as u64||offset==u32::MAX as u64{
+        let location=eocd_offset.checked_sub(20).ok_or("E_ENCODING: ZIP64 locator")?;let locator=s.resource(id,location,eocd_offset)?;
+        if locator[..8]!=[b'P',b'K',6,7,0,0,0,0]||u32::from_le_bytes(locator[16..20].try_into()?)!=1{return Err("E_CAPABILITY: ZIP64 disk layout".into());}
+        let record=u64::from_le_bytes(locator[8..16].try_into()?);let bytes=s.resource(id,record,record.checked_add(56).filter(|n|*n<=location).ok_or("E_ENCODING: ZIP64 record extent")?)?;
+        if &bytes[..4]!=b"PK\x06\x06"||u64::from_le_bytes(bytes[4..12].try_into()?)<44||bytes[16..24]!=[0;8]||bytes[24..32]!=bytes[32..40]{return Err("E_ENCODING: ZIP64 directory record".into());}
+        entries=u64::from_le_bytes(bytes[32..40].try_into()?);directory_bytes=u64::from_le_bytes(bytes[40..48].try_into()?);offset=u64::from_le_bytes(bytes[48..56].try_into()?);end=record;
+    }
+    if entries==0||entries>100_002||directory_bytes>16<<20||offset.checked_add(directory_bytes).is_none_or(|n|n>end){return Err("E_LIMIT: bounded ZIP directory".into());}
+    let archive=zip::ZipArchive::new(BufReader::with_capacity(65_536,resource))?;
+    if archive.len()as u64!=entries{return Err("E_INTEGRITY: ZIP directory count".into());}Ok(archive)
+}
+fn archive_timing<R:Read+Seek>(archive:&mut zip::ZipArchive<R>,value:&Value,c:&AtomicBool)->Result<Value>{
+    let timing=archive.file_names().any(|name|name=="timing.json");let animation=archive.file_names().any(|name|name=="animation.json");
+    if timing&&animation{return Err("E_CONFLICT: multiple authoritative Ugoira timing members".into());}
+    let embedded=if timing||animation{
+        let mut entry=archive.by_name(if timing{"timing.json"}else{"animation.json"})?;
+        if entry.size()>4<<20{return Err("E_LIMIT: Ugoira timeline".into());}
+        let mut bytes=Vec::new();let mut buffer=[0;65_536];loop{check(c)?;let n=entry.read(&mut buffer)?;if n==0{break;}if bytes.len()+n>4<<20{return Err("E_LIMIT: Ugoira timing expansion".into());}bytes.extend_from_slice(&buffer[..n]);}
+        Some(serde_json::from_slice::<Value>(&bytes)?)
+    }else{None};
+    if value["frames"].is_array(){
+        if embedded.as_ref().is_some_and(|v|v["frames"]!=value["frames"]){return Err("E_CONFLICT: native and archive timing disagree".into());}
+        Ok(value.clone())
+    }else{embedded.ok_or_else(||"E_INCOMPLETE: owned Ugoira frame timing".into())}
+}
+fn ugoira(s:&NativeSession,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
+    let id=resource_id(value)?;let mut archive=archive(s,id,c)?;let manifest=archive_timing(&mut archive,value,c)?;
+    let frames=manifest["frames"].as_array().filter(|a|!a.is_empty()&&a.len()<=100_000).ok_or("E_TYPE: Ugoira frames")?;
+    let mut total=0u64;for frame in frames{total=total.checked_add(frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).filter(|n|*n>0).ok_or("E_TYPE: Ugoira frame delay")?).ok_or("E_LIMIT: Ugoira duration")?;}
+    let mut time=time_ms%total;
+    for frame in frames{
+        let duration=frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).ok_or("E_TYPE: Ugoira duration")?;
+        if time>=duration{time-=duration;continue;}
+        let name=frame["file"].as_str().ok_or("E_TYPE: Ugoira frame member")?;
+        if name.starts_with('/')||name.split('/').any(|p|p=="..")||name.contains('\\'){return Err("E_SCOPE: Ugoira member name".into());}
+        let mut entry=archive.by_name(name)?;if entry.is_dir()||entry.size()==0||entry.size()>64<<20{return Err("E_LIMIT: Ugoira image extent".into());}
+        let mut bytes=Vec::with_capacity(entry.size() as usize);let mut buffer=[0;65_536];loop{check(c)?;let count=entry.read(&mut buffer)?;if count==0{break;}if bytes.len()+count>64<<20{return Err("E_LIMIT: Ugoira expanded bytes".into());}bytes.extend_from_slice(&buffer[..count]);}
+        return decode_still(&bytes,c);
+    }Err("E_INTEGRITY: Ugoira timing".into())
+}
+fn video(s:&NativeSession,value:&Value,ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
+    let packets=value["packets"].as_array().filter(|a|!a.is_empty()&&a.len()<=100_000).ok_or("E_LIMIT: native video index")?;
+    let mut previous=None;let mut first=None;let mut last=0;
+    for (i,packet) in packets.iter().enumerate(){
+        let time=packet["ms"].as_u64().ok_or("E_TYPE: video timestamp")?;
+        if previous.is_some_and(|p|time<=p)||(i==0&&time!=0){return Err("E_INTEGRITY: native video timestamp order".into());}
+        previous=Some(time);if time<=ms{last=i;if packet["key"]==true{first=Some(i);}}
+    }
+    let first=first.ok_or("E_INTEGRITY: native video keyframe")?;
+    if last-first>120{return Err("E_LIMIT: native video decode horizon".into());}
+    let id=resource_id(value)?;let mut decoder=vp8_decoder::Decoder::new();decoder.set_max_pixels(2_073_600);
+    let mut total=0u64;let mut decoded_pixels=0u64;
+    for (index,packet) in packets[first..=last].iter().enumerate(){
+        check(c)?;let offset=packet["offset"].as_u64().ok_or("E_TYPE: video packet offset")?;
+        let size=packet["size"].as_u64().filter(|n|*n>0&&*n<=4<<20).ok_or("E_LIMIT: native video packet")?;
+        total=total.checked_add(size).filter(|n|*n<=16<<20).ok_or("E_LIMIT: video decode window")?;
+        let raw=s.resource(id,offset,offset.checked_add(size).ok_or("E_RANGE: video packet")?)?;
+        if index==0&&raw.first().is_none_or(|b|b&1!=0){return Err("E_INTEGRITY: native VP8 keyframe".into());}
+        if let Some(pic)=decoder.decode(&raw).map_err(|e|format!("E_MEDIA: VP8 {e:?}"))?{
+            decoded_pixels=decoded_pixels.checked_add(u64::from(pic.width)*u64::from(pic.height)).filter(|n|*n<=32_000_000).ok_or("E_LIMIT: decoded video pixels")?;
+            if first+index==last{
+                let mut rgba=vec![0u8;usize::try_from(u64::from(pic.width)*u64::from(pic.height)*4)?];
+                for (i,pixel) in rgba.chunks_exact_mut(4).enumerate(){
+                    let row=i/pic.width as usize;let col=i%pic.width as usize;
+                    let light=298*(i32::from(pic.y[row*pic.y_stride+col])-16);let k=(row/2)*pic.uv_stride+col/2;
+                    let u=i32::from(pic.u[k])-128;let v=i32::from(pic.v[k])-128;
+                    for (channel,n) in [light+409*v,light-100*u-208*v,light+516*u].iter().enumerate(){pixel[channel]=((n+128)/256).clamp(0,255) as u8;}
+                    pixel[3]=255;
+                }
+                return image::RgbaImage::from_raw(pic.width,pic.height,rgba).ok_or_else(||"E_INTEGRITY: native video pixel extent".into());
+            }
+        }
+    }
+    Err("E_MEDIA: native video has no displayed frame at the selected time".into())
+}
+
+fn audio_body<'a>(snapshot:&'a Value,id:&str)->Result<&'a Value>{
+    let native=body(object(snapshot,id)?);
+    Ok(if native["audio"].is_object(){&native["audio"]}else{native})
+}
+pub(super) fn audio(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
+    let id=q["object"].as_str().or_else(||s.view_state["media"].as_str());
+    let Some(id)=id else{return Ok(Value::Null)};
+    let native=audio_body(snapshot,id)?;
+    let resource=match resource_id(native){Ok(id)=>id,Err(_)if native["frames"].is_array()||native["paths"].is_array()||native["layers"].is_array()=>return Ok(Value::Null),Err(error)=>return Err(error)};
+    let info=s.resource_info(resource)?;let size=info["size"].as_u64().ok_or("E_TYPE: audio extent")?;
+    let header=s.resource(resource,0,size.min(12))?;
+    if header.len()!=12||&header[..4]!=b"RIFF"||&header[8..]!=b"WAVE"{
+        if info["mime"].as_str().is_some_and(|m|m.starts_with("audio/")){return Err("E_CAPABILITY: native PCM transport requires an owned decoded WAV resource".into());}
+        return Ok(Value::Null);
+    }
+    let mut wav=hound::WavReader::new(BufReader::with_capacity(65_536,Resource::new(s,resource,c)?))?;
+    let spec=wav.spec();
+    if !(1..=8).contains(&spec.channels)||!(8000..=384000).contains(&spec.sample_rate)||
+        !matches!(spec.bits_per_sample,8|16|24|32){return Err("E_CAPABILITY: native WAV format".into());}
+    if spec.sample_format==hound::SampleFormat::Float&&spec.bits_per_sample!=32{return Err("E_CAPABILITY: floating audio depth".into());}
+    let start=u32::try_from(q["start"].as_u64().unwrap_or(0))?;let frames=u32::try_from(q["frames"].as_u64().unwrap_or(0))?;
+    if frames>32768||start>wav.duration(){return Err("E_RANGE: native PCM window".into());}
+    let duration=wav.duration();wav.seek(start)?;let count=(frames.min(duration-start) as usize)*spec.channels as usize;
+    let samples=if spec.sample_format==hound::SampleFormat::Float{
+        wav.samples::<f32>().take(count).map(|s|{
+            let n=s?;if !n.is_finite(){return Err("E_INTEGRITY: nonfinite audio sample".into());}
+            Ok((n.clamp(-1.,1.)*32767.).round() as i16)
+        }).collect::<Result<Vec<_>>>()?
+    }else{
+        let shift=i32::from(spec.bits_per_sample)-16;
+        wav.samples::<i32>().take(count).map(|sample|{
+            let n=sample?;let n=if shift>=0{n>>shift}else{n.checked_shl((-shift)as u32).ok_or("E_INTEGRITY: PCM depth")?};
+            Ok(i16::try_from(n).map_err(|_|"E_INTEGRITY: PCM sample range")?)
+        }).collect::<Result<Vec<_>>>()?
+    };
+    check(c)?;if samples.len()!=count{return Err("E_INTEGRITY: short native PCM window".into());}
+    Ok(json!({"object":id,"resource":resource,"revision":snapshot["revision"],"sampleRate":spec.sample_rate,
+        "channels":spec.channels,"lengthFrames":duration,"sourceBits":spec.bits_per_sample,
+        "transportFormat":"pcm-s16","frames":samples.len()/spec.channels as usize,"start":start,"samples":samples}))
+}
+pub(super) fn info(s:&NativeSession,snapshot:&Value,id:&str,c:&AtomicBool)->Result<Value>{
+    let value=body(object(snapshot,id)?);let mut out=json!({"object":id,"revision":snapshot["revision"],"native":value,
+        "playable":false,"timeUnit":"milliseconds","frames":null});
+    if is_ugoira(value){
+        let resource=resource_id(value)?;let mut archive=archive(s,resource,c)?;
+        let manifest=archive_timing(&mut archive,value,c)?;
+        let frames=manifest["frames"].as_array().filter(|a|!a.is_empty()&&a.len()<=100_000).ok_or("E_TYPE: Ugoira timeline")?;
+        let duration=frames.iter().try_fold(0u64,|sum,frame|->Result<u64>{Ok(sum.checked_add(frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).filter(|n|*n>0).ok_or("E_TYPE: Ugoira duration")?).ok_or("E_LIMIT: Ugoira duration")?)})?;
+        out["playable"]=json!(true);out["durationMs"]=json!(duration);out["frames"]=json!(frames.len());out["medium"]=json!("animation");
+    }else if let Some(frames)=value["frames"].as_array(){
+        let mut duration=0u64;
+        for frame in frames{duration=duration.checked_add(frame["durationMs"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: frame duration")?).ok_or("E_LIMIT: timeline extent")?;}
+        out["playable"]=json!(!frames.is_empty());out["durationMs"]=json!(duration);out["frames"]=json!(frames.len());out["medium"]=json!("animation");
+    }else if value["codec"]=="vp8"||value["media"]["codec"]=="vp8"{
+        let video=if value["codec"]=="vp8"{value}else{&value["media"]};
+        let duration=video["durationMs"].as_u64().ok_or("E_TYPE: actual video duration")?;
+        out["playable"]=json!(true);out["durationMs"]=json!(duration);out["medium"]=json!("video");
+    }else{
+        let resource=resource_id(value).or_else(|_|resource_id(&value["audio"]))?;let info=s.resource_info(resource)?;
+        let mime=info["mime"].as_str().or_else(||value["mime"].as_str()).unwrap_or("");
+        if matches!(mime,"image/png"|"image/apng"){
+            let raw=all(s,resource,64<<20,c)?;
+            if let Some(timeline)=png_timeline(&raw)?{out["playable"]=json!(true);out["durationMs"]=json!((timeline.duration+999_999)/1_000_000);out["frames"]=json!(timeline.durations.len());out["medium"]=json!("animation");}
+        }else if matches!(mime,"audio/wav"|"audio/x-wav"|"audio/wave")||value["codec"]=="pcm"||value["audio"].is_object(){
+            let audio=audio(s,snapshot,&json!({"object":id,"frames":0}),c)?;
+            out["playable"]=json!(true);out["medium"]=json!("audio");
+            out["durationMs"]=json!(audio["lengthFrames"].as_u64().ok_or("E_TYPE")?*1000/audio["sampleRate"].as_u64().ok_or("E_TYPE")?);
+            out["audio"]=audio;
+        }
+        out["resource"]=json!(resource);out["mime"]=json!(mime);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod deferred_media_contracts{
+    use super::*;
+    use std::io::Write;
+    fn crc32(bytes:&[u8])->u32{let mut crc=!0u32;for byte in bytes{crc^=u32::from(*byte);for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32.wrapping_mul(crc&1));}}!crc}
+    fn chunk(out:&mut Vec<u8>,kind:&[u8;4],body:&[u8]){out.extend((body.len()as u32).to_be_bytes());out.extend(kind);out.extend(body);let mut check=kind.to_vec();check.extend(body);out.extend(crc32(&check).to_be_bytes());}
+    fn compressed(pixel:[u8;4])->Result<Vec<u8>>{let mut z=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());z.write_all(&[0])?;z.write_all(&pixel)?;Ok(z.finish()?)}
+    fn control(sequence:u32,delay:u16)->Vec<u8>{let mut b=Vec::new();b.extend(sequence.to_be_bytes());b.extend(1u32.to_be_bytes());b.extend(1u32.to_be_bytes());b.extend([0;8]);b.extend(delay.to_be_bytes());b.extend(1000u16.to_be_bytes());b.extend([0,0]);b}
+    fn two_frame_apng()->Result<Vec<u8>>{
+        let mut png=b"\x89PNG\r\n\x1a\n".to_vec();let mut header=Vec::new();header.extend(1u32.to_be_bytes());header.extend(1u32.to_be_bytes());header.extend([8,6,0,0,0]);chunk(&mut png,b"IHDR",&header);
+        let mut animation=Vec::new();animation.extend(2u32.to_be_bytes());animation.extend(0u32.to_be_bytes());chunk(&mut png,b"acTL",&animation);
+        chunk(&mut png,b"fcTL",&control(0,17));chunk(&mut png,b"IDAT",&compressed([255,0,0,255])?);
+        chunk(&mut png,b"fcTL",&control(1,33));let mut frame=2u32.to_be_bytes().to_vec();frame.extend(compressed([0,255,0,255])?);chunk(&mut png,b"fdAT",&frame);chunk(&mut png,b"IEND",&[]);Ok(png)
+    }
+    #[test]
+    fn apng_timing_and_pixels_are_decoded_from_native_bytes()->Result<()>{
+        let png=two_frame_apng()?;let timeline=png_timeline(&png)?.ok_or("APNG")?;let cancel=AtomicBool::new(false);
+        assert_eq!(timeline.durations,vec![17_000_000,33_000_000]);assert_eq!(timeline.duration,50_000_000);
+        assert_eq!(apng(&png,&timeline,0,&cancel)?.get_pixel(0,0).0,[255,0,0,255]);
+        assert_eq!(apng(&png,&timeline,16,&cancel)?.get_pixel(0,0).0,[255,0,0,255]);
+        assert_eq!(apng(&png,&timeline,17,&cancel)?.get_pixel(0,0).0,[0,255,0,255]);
+        assert_eq!(apng(&png,&timeline,49,&cancel)?.get_pixel(0,0).0,[0,255,0,255]);
+        assert_eq!(apng(&png,&timeline,50,&cancel)?.get_pixel(0,0).0,[255,0,0,255]);Ok(())
+    }
+    #[test]
+    fn malformed_native_timing_and_cancellation_are_not_success()->Result<()>{
+        let mut png=two_frame_apng()?;png.pop();assert!(png_timeline(&png).is_err());
+        let png=two_frame_apng()?;let timeline=png_timeline(&png)?.ok_or("APNG")?;
+        assert!(apng(&png,&timeline,17,&AtomicBool::new(true)).is_err());Ok(())
+    }
+}

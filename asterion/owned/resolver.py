@@ -1,0 +1,187 @@
+"""Deterministic owned linguistic resolution into actual guarded native operations.
+
+Every file may own the same lawful immutable resolver chunks while retaining its
+own authority, language contract and native catalog. A resolver is learned from
+authorized aligned request/operation evidence, not supplied by an external LLM.
+"""
+from __future__ import annotations
+
+from dataclasses import asdict
+from fractions import Fraction
+import json
+import unicodedata
+import torch
+
+from .contracts import OwnedFault, canonical, digest
+from .structured import DecodePolicy, decode_values, validate
+from .tokenization import ByteTokenizer
+
+
+def object_schema(fields):
+    return {"type": "object", "properties": fields, "required": sorted(fields), "additionalProperties": False}
+
+
+def proposal_schema(context, catalog):
+    """Derive syntax/permissions from the real pinned file, never from utterance keywords."""
+    namespace = catalog["namespace"]
+    if context["revisions"].get(namespace) != catalog["revision"]:
+        raise OwnedFault("stale_receipt", "Resolver catalog differs from captured revision vector")
+    queries = []
+    for kind in ("objects", "assertions", "relations", "mechanisms"):
+        ids = sorted(record["id"] for record in catalog["records"].get(kind, ()) if record.get("queryable", True))
+        if ids:
+            query = object_schema({"operation": {"const": "get"}, "kind": {"const": kind},
+                                   "id": {"enum": ids}, "pointer": {"enum": catalog.get("query_pointers", [""])}})
+            queries.append(object_schema({"kind": {"const": "query"}, "query": query}))
+    if catalog.get("traversal_roles"):
+        ids = sorted({record["id"] for records in catalog["records"].values() for record in records})
+        if ids:
+            query = object_schema({"operation": {"const": "traverse"}, "kind": {"const": "relations"},
+                "id": {"enum": ids}, "role": {"enum": sorted(catalog["traversal_roles"])},
+                "depth": {"type": "integer", "minimum": 1, "maximum": catalog["max_query_depth"], "maxDigits": 4}})
+            queries.append(object_schema({"kind": {"const": "query"}, "query": query}))
+    fields = catalog.get("editable_fields", {})
+    if fields:
+        changes = []
+        for field, descriptor in sorted(fields.items()):
+            changes.append(object_schema({"field": {"const": field}, "replacement": descriptor["schema"]}))
+        queries.append(object_schema({"kind": {"const": "edit"}, "changes": {
+            "type": "array", "items": {"oneOf": changes}, "minItems": 1, "maxItems": catalog["max_patch_changes"]}}))
+    if context.get("creative_authorization") is not None:
+        for operation, signature in sorted(catalog.get("creative_operations", {}).items()):
+            queries.append(object_schema({"kind": {"const": "creative"}, "operation": {"const": operation},
+                                          "inputs": signature["input_schema"]}))
+    if not queries:
+        raise OwnedFault("unavailable_scope", "No native operation is available in this captured scope")
+    return {"oneOf": queries}
+
+
+def compile_operation(proposal, context, catalog):
+    namespace, revision = catalog["namespace"], catalog["revision"]
+    if context["revisions"].get(namespace) != revision:
+        raise OwnedFault("stale_receipt", "Captured native state changed")
+    if proposal["kind"] == "query":
+        query = {**proposal["query"], "revision": revision, "limit": catalog["query_limit"]}
+        known = {record["id"] for records in catalog["records"].values() for record in records}
+        if query["id"] not in known:
+            raise OwnedFault("unavailable_referent", "Linguistic result references an unavailable native object")
+        return {"kind": "query", "namespace": namespace, "query": query, "referents": [query["id"]]}
+    if proposal["kind"] == "creative":
+        if context.get("creative_authorization") is None:
+            raise OwnedFault("permission_denied", "An open creative interpretation was not authorized")
+        descriptor = catalog["creative_operations"].get(proposal["operation"])
+        if not descriptor or not validate(proposal["inputs"], descriptor["input_schema"]):
+            raise OwnedFault("semantic_incompatibility", "Creative input does not match the actual native operation")
+        return {"kind": "creative", "namespace": namespace, "operation": proposal["operation"],
+                "inputs": proposal["inputs"], "referents": sorted(descriptor.get("referents", []))}
+    if proposal["kind"] != "edit":
+        raise OwnedFault("invalid_interpretation", "Unknown typed linguistic result")
+    targets, seen, effects, reconciliation, preconditions = [], set(), set(), set(), []
+    for change in proposal["changes"]:
+        field = catalog["editable_fields"].get(change["field"])
+        if field is None or not validate(change["replacement"], field["schema"]):
+            raise OwnedFault("permission_denied", "Native edit field/type is outside captured authority")
+        identity = (field["kind"], field["id"], field["pointer"])
+        if identity in seen:
+            raise OwnedFault("conflicting_interpretation", "A patch changes the same native field twice")
+        seen.add(identity)
+        effects.update(field["effects"])
+        reconciliation.update(field["reconciliation"])
+        preconditions.extend(field.get("preconditions", []))
+        replacement = change["replacement"]
+        if "unit_conversion" in field:
+            selected = replacement["unit"]
+            scale = field["unit_conversion"].get(selected)
+            if scale is None:
+                raise OwnedFault("semantic_incompatibility", "Requested unit is not convertible under the native contract")
+            value = Fraction(str(replacement["value"])) * Fraction(scale["numerator"], scale["denominator"])
+            replacement = float(value) if field.get("floating") else {"numerator": value.numerator, "denominator": value.denominator}
+        targets.append({"kind": field["kind"], "id": field["id"], "pointer": field["pointer"],
+                        "expected": field["current"], "replacement": replacement,
+                        "authority": field["authority"], "evidence": sorted(field.get("evidence", []))})
+    if not effects <= set(catalog["permitted_effects"]):
+        raise OwnedFault("permission_denied", "Patch exceeds captured effect grant")
+    return {"kind": "edit", "patch": {"namespace": namespace, "expected_revision": revision,
+            "targets": sorted(targets, key=lambda x: (x["kind"], x["id"], x["pointer"])),
+            "preconditions": sorted(preconditions, key=canonical), "protected": catalog.get("protected", {}),
+            "reconciliation": sorted(reconciliation), "effects": sorted(effects), "retention": catalog["retention"],
+            "interpreted_intent": context["utterance"]}}
+
+
+class RequestResolver:
+    def __init__(self, bundle, tokenizer, policy, catalog_reader):
+        self.bundle, self.tokenizer, self.policy, self.catalog_reader = bundle, tokenizer, policy, catalog_reader
+        if bundle.model.spec.profile != "E07":
+            raise OwnedFault("incompatible_resolver", "Resolver must own an acquired native language architecture")
+
+    def resolve(self, context, budget):
+        captured = dict(context)
+        captured["utterance"] = unicodedata.normalize("NFC", captured["utterance"])
+        if captured["numeric_policy"] != "strict-reference-v1" or captured["resolver_revision"] != self.bundle.revision:
+            raise OwnedFault("stale_receipt", "Resolver or numerical policy differs from captured context")
+        catalog = self.catalog_reader(captured, budget)
+        schema = proposal_schema(captured, catalog)
+        # Full context is retained and encoded; a capacity failure is explicit.
+        # It is neither summarized by an external model nor silently truncated.
+        input_record = {"context": captured, "native_catalog": catalog}
+        tokens = self.tokenizer.encode(canonical(input_record).decode("utf-8"), bos=True, eos=True)
+        budget.charge(work=len(tokens), reserve=len(tokens) * self.bundle.model.spec.context_width * 4)
+        before = self.bundle.parameter_digest()
+        try:
+            torch.use_deterministic_algorithms(True)
+            with torch.inference_mode():
+                native = self.bundle.model.intent(torch.tensor([tokens], dtype=torch.long))
+                decoded = decode_values(self.bundle.model, self.tokenizer, native, schema, self.policy, budget)
+        finally:
+            budget.release(len(tokens) * self.bundle.model.spec.context_width * 4)
+        if before != self.bundle.parameter_digest():
+            raise OwnedFault("receiver_adaptation", "Conversational resolution changed owned mechanism parameters")
+        interpretations, rejected = {}, []
+        for candidate in decoded["values"]:
+            try:
+                operation = compile_operation(candidate["value"], captured, catalog)
+                interpretations[canonical(operation)] = operation
+            except OwnedFault as failure:
+                rejected.append({"code": failure.code, "details": failure.details})
+        return {"complete": decoded["complete"], "interpretations": [v for _, v in sorted(interpretations.items())],
+                "context_hash": digest(captured), "catalog_hash": digest(catalog), "resolver": self.bundle.revision,
+                "policy": self.policy.revision, "decode": decoded.get("bounded_search"), "rejected": rejected}
+
+    def acquisition_example(self, context, catalog, proposal):
+        """Aligned request→typed-operation supervision for authorized acquisition."""
+        schema = proposal_schema(context, catalog)
+        if not validate(proposal, schema):
+            raise OwnedFault("invalid_evidence", "Annotated operation violates the actual native schema")
+        compile_operation(proposal, context, catalog)
+        brief = self.tokenizer.encode(canonical({"context": context, "native_catalog": catalog}).decode("utf-8"), bos=True, eos=True)
+        target = self.tokenizer.encode(canonical(proposal).decode("utf-8"), bos=True, eos=True)
+        return {"brief_tokens": [brief], "tokens": [target[:-1]], "targets": [target[1:]],
+                "lineage": {"context": digest(context), "catalog": digest(catalog), "operation": digest(proposal)}}
+
+
+def infer_knowledge(bundle, context, request, schema, tokenizer, policy, *, native_validator):
+    """E09 evidence→typed native state, then independent domain construction checks.
+
+    Real media/owned operators are subsequently built by the matching provider.
+    A generated textual description is not returned as operational knowledge.
+    """
+    if bundle.model.spec.profile != "E09":
+        raise OwnedFault("incompatible_provider", "Knowledge induction needs actual E09 acquired reasoning")
+    evidence = {"derivative": request["derivative"], "identity": request["identity"], "mode": request["mode"],
+                "evidence": request["evidence"], "objective": request["objective"], "seed": request["seed"]}
+    tokens = tokenizer.encode(canonical(evidence).decode("utf-8"), bos=True, eos=True)
+    with torch.inference_mode():
+        encoded = bundle.model.intent(torch.tensor([tokens], dtype=torch.long))
+        proposals = decode_values(bundle.model.program, tokenizer, encoded, schema, policy, context.budget)
+    if not proposals["complete"]:
+        raise OwnedFault("resumable_pause", "Native knowledge construction frontier is incomplete", decode=proposals)
+    accepted, unresolved = [], []
+    for item in proposals["values"]:
+        result = native_validator(request, item["value"], context)
+        if result.get("complete") and result.get("operational_native_state"):
+            accepted.append(result)
+        else:
+            unresolved.append(result)
+    if len(accepted) != 1:
+        raise OwnedFault("ambiguous" if accepted else "incomplete_candidate", "Native knowledge induction has unresolved operational alternatives", candidates=accepted, unresolved=unresolved)
+    return accepted[0]

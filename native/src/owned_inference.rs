@@ -1,0 +1,382 @@
+//! Checked generic CPU tensor execution for file-owned learned programs.
+//!
+//! The program, topology, constants, codecs and actual weights are supplied by
+//! the file. This module owns no domain model or pretrained parameters. Its
+//! limits are per-invocation resource grants, not a model-size product ceiling.
+use crate::Result;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[derive(Clone, Debug)]
+pub struct Tensor { pub shape: Vec<usize>, pub values: Vec<f32> }
+
+fn extent(shape: &[usize]) -> Result<usize> {
+    shape.iter().try_fold(1usize, |a, b| a.checked_mul(*b).ok_or_else(|| "E_LIMIT: tensor extent overflow".into()))
+}
+impl Tensor {
+    pub fn new(shape: Vec<usize>, values: Vec<f32>) -> Result<Self> {
+        if shape.len() > 16 || shape.contains(&0) || extent(&shape)? != values.len() || values.iter().any(|v| !v.is_finite()) {
+            return Err("E_MODEL: invalid tensor extent or numeric value".into());
+        }
+        Ok(Self { shape, values })
+    }
+    pub fn bytes(&self) -> Result<u64> { Ok(u64::try_from(self.values.len())?.checked_mul(4).ok_or("E_LIMIT: bytes")?) }
+}
+
+pub struct Budget { pub max_bytes: u64, pub max_work: u64, pub work: u64, pub live_bytes: u64, pub peak_bytes: u64 }
+impl Budget {
+    pub fn new(max_bytes: u64, max_work: u64) -> Self { Self { max_bytes, max_work, work: 0, live_bytes: 0, peak_bytes: 0 } }
+    pub fn charge(&mut self, work: u64, cancelled: &AtomicBool) -> Result<()> {
+        if cancelled.load(Ordering::Relaxed) { return Err("E_CANCELLED".into()); }
+        self.work = self.work.checked_add(work).ok_or("E_LIMIT: work overflow")?;
+        if self.work > self.max_work { return Err("E_BUDGET: owned inference work".into()); }
+        Ok(())
+    }
+    pub fn reserve(&mut self, bytes: u64) -> Result<()> {
+        let next = self.live_bytes.checked_add(bytes).ok_or("E_LIMIT: memory overflow")?;
+        if next > self.max_bytes { return Err("E_BUDGET: owned inference memory".into()); }
+        self.live_bytes = next;
+        self.peak_bytes = self.peak_bytes.max(next);
+        Ok(())
+    }
+    pub fn release(&mut self, bytes: u64) { self.live_bytes = self.live_bytes.saturating_sub(bytes); }
+}
+
+/// A capability-mediated immutable parameter reader. Implementations verify the
+/// descriptor digest, pinned owner/revision, shape and dtype before returning.
+pub trait ParameterSource {
+    fn load(&self, name: &str, descriptor: &Value, budget: &mut Budget, cancelled: &AtomicBool) -> Result<Tensor>;
+}
+
+fn integer(v: &Value, key: &str) -> Result<usize> { Ok(usize::try_from(v[key].as_u64().ok_or_else(|| format!("E_MODEL: {key}"))?)?) }
+fn integers(v: &Value) -> Result<Vec<usize>> { v.as_array().ok_or("E_MODEL: dimensions")?.iter().map(|n| Ok(usize::try_from(n.as_u64().ok_or("E_MODEL: dimension")?)?)).collect() }
+fn number(v: &Value, key: &str, default: f64) -> Result<f64> {
+    let value = v.get(key).map(|x| x.as_f64().ok_or("E_MODEL: scalar")).transpose()?.unwrap_or(default);
+    if !value.is_finite() { return Err("E_MODEL: nonfinite scalar".into()); } Ok(value)
+}
+fn strides(shape: &[usize]) -> Vec<usize> {
+    let mut result = vec![1; shape.len()]; let mut stride = 1;
+    for (i, &size) in shape.iter().enumerate().rev() { result[i] = stride; stride *= size; } result
+}
+fn coordinates(mut index: usize, shape: &[usize]) -> Vec<usize> {
+    let mut result = vec![0; shape.len()];
+    for (i, &size) in shape.iter().enumerate().rev() { if size != 0 { result[i] = index % size; index /= size; } } result
+}
+fn offset(coordinate: &[usize], stride: &[usize]) -> usize { coordinate.iter().zip(stride).map(|(a,b)| a*b).sum() }
+fn broadcast(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
+    let rank = a.len().max(b.len()); let mut shape = vec![1; rank];
+    for i in 0..rank {
+        let x = a.iter().rev().nth(i).copied().unwrap_or(1); let y = b.iter().rev().nth(i).copied().unwrap_or(1);
+        if x != y && x != 1 && y != 1 { return Err("E_MODEL: incompatible broadcast".into()); }
+        shape[rank-1-i] = x.max(y);
+    } Ok(shape)
+}
+fn broadcast_index(coordinate: &[usize], shape: &[usize]) -> usize {
+    let mut value = 0;
+    for (&c, &size) in coordinate[coordinate.len()-shape.len()..].iter().zip(shape) { value = value * size + if size == 1 {0} else {c}; } value
+}
+
+fn elementwise(op: &str, a: &Tensor, b: Option<&Tensor>, attrs: &Value) -> Result<Tensor> {
+    let shape = if let Some(b) = b { broadcast(&a.shape, &b.shape)? } else { a.shape.clone() };
+    let mut values = Vec::with_capacity(extent(&shape)?);
+    let scalar = number(attrs, "scalar", 0.0)?;
+    for i in 0..extent(&shape)? {
+        let coord = coordinates(i, &shape); let x = a.values[broadcast_index(&coord, &a.shape)] as f64;
+        let y = b.map(|b| b.values[broadcast_index(&coord, &b.shape)] as f64).unwrap_or(scalar);
+        let value = match op {
+            "add" => x+y, "sub" => x-y, "mul" => x*y, "div" => x/y,
+            "not_equal" => if x!=y {1.0}else{0.0},
+            "silu" => x/(1.0+libm::exp(-x)), "sigmoid" => 1.0/(1.0+libm::exp(-x)),
+            "tanh" => libm::tanh(x), "sin" => libm::sin(x), "cos" => libm::cos(x),
+            "exp" => libm::exp(x), "log" => libm::log(x), "sqrt" => libm::sqrt(x),
+            "relu" => x.max(0.0), "softplus" => if x>20.0 { x } else { libm::log1p(libm::exp(x)) },
+            "clamp" => x.max(number(attrs,"min",f32::MIN as f64)?).min(number(attrs,"max",f32::MAX as f64)?),
+            _ => return Err("E_CAPABILITY: generic elementwise operator".into()),
+        }; values.push(value as f32);
+    } Tensor::new(shape, values)
+}
+
+fn linear(x: &Tensor, weight: &Tensor, bias: Option<&Tensor>) -> Result<Tensor> {
+    if weight.shape.len()!=2 || x.shape.last()!=weight.shape.get(1) { return Err("E_MODEL: linear dimensions".into()); }
+    let (out,inner)=(weight.shape[0],weight.shape[1]);
+    if let Some(b)=bias { if b.shape!=vec![out] { return Err("E_MODEL: linear bias".into()); } }
+    let mut shape=x.shape.clone(); *shape.last_mut().ok_or("E_MODEL: linear rank")?=out;
+    let mut values=vec![0.0;extent(&shape)?];
+    for row in 0..x.values.len()/inner { for column in 0..out {
+        let mut sum=bias.map_or(0.0,|b|b.values[column] as f64);
+        for k in 0..inner { sum+=x.values[row*inner+k] as f64*weight.values[column*inner+k] as f64; }
+        values[row*out+column]=sum as f32;
+    }} Tensor::new(shape,values)
+}
+
+fn norm(x:&Tensor,weight:&Tensor,bias:Option<&Tensor>,attrs:&Value,grouped:bool)->Result<Tensor>{
+    let epsilon=number(attrs,"epsilon",if grouped {1e-5}else{1e-6})?;
+    if epsilon<=0.0{return Err("E_MODEL: normalization epsilon".into());}
+    let mut values=x.values.clone();
+    if grouped {
+        if x.shape.len()<3{return Err("E_MODEL: group norm rank".into());}
+        let (batch,channels)=(x.shape[0],x.shape[1]);let groups=integer(attrs,"groups")?;
+        if groups==0||channels%groups!=0||weight.shape!=vec![channels]||bias.is_none_or(|b|b.shape!=vec![channels]){return Err("E_MODEL: group norm shape".into());}
+        let spatial=extent(&x.shape[2..])?;let width=channels/groups*spatial;
+        for b in 0..batch{for group in 0..groups{
+            let start=(b*groups+group)*width;let segment=&x.values[start..start+width];
+            let mean=segment.iter().map(|v|*v as f64).sum::<f64>()/width as f64;
+            let variance=segment.iter().map(|v|(*v as f64-mean).powi(2)).sum::<f64>()/width as f64;
+            for i in 0..width{let channel=group*(channels/groups)+i/spatial;
+                values[start+i]=((x.values[start+i] as f64-mean)/libm::sqrt(variance+epsilon)*weight.values[channel] as f64+bias.unwrap().values[channel] as f64)as f32;
+            }
+        }}
+    }else{
+        let width=*x.shape.last().ok_or("E_MODEL: RMS norm rank")?;
+        if weight.shape!=vec![width]{return Err("E_MODEL: RMS norm shape".into());}
+        for row in 0..x.values.len()/width{
+            let start=row*width;let mean=x.values[start..start+width].iter().map(|v|(*v as f64).powi(2)).sum::<f64>()/width as f64;
+            for i in 0..width{values[start+i]=(x.values[start+i]as f64/libm::sqrt(mean+epsilon)*weight.values[i]as f64)as f32;}
+        }
+    }Tensor::new(x.shape.clone(),values)
+}
+
+fn attention(q:&Tensor,k:&Tensor,v:&Tensor,mask:Option<&Tensor>,attrs:&Value,budget:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    if q.shape.len()!=3||k.shape.len()!=3||v.shape!=k.shape||q.shape[0]!=k.shape[0]||q.shape[2]!=k.shape[2]{return Err("E_MODEL: attention shapes".into());}
+    let (b,n,d,m)=(q.shape[0],q.shape[1],q.shape[2],k.shape[1]);let heads=integer(attrs,"heads")?;
+    if heads==0||d%heads!=0||m==0{return Err("E_MODEL: attention dimensions".into());}
+    let width=d/heads;let causal=attrs["causal"].as_bool().unwrap_or(false);let mut output=vec![0.0;q.values.len()];
+    let scratch=u64::try_from(m)?.checked_mul(8).ok_or("E_LIMIT: attention scratch")?;budget.reserve(scratch)?;
+    let outcome=(||{
+        for batch in 0..b{for head in 0..heads{for row in 0..n{
+            budget.charge(u64::try_from(m)?.checked_mul(width as u64).and_then(|n|n.checked_mul(2)).ok_or("E_LIMIT: attention work")?,c)?;
+            let mut logits=vec![f64::NEG_INFINITY;m];
+            for col in 0..m{
+                if causal&&col>row{continue;}
+                if let Some(mask)=mask{
+                    let coord=[batch,head,row,col];
+                    if mask.shape.len()>4||broadcast(&mask.shape,&[b,heads,n,m])?!=vec![b,heads,n,m]{return Err("E_MODEL: attention mask shape".into());}
+                    if mask.values[broadcast_index(&coord,&mask.shape)]==0.0{continue;}
+                }
+                let mut dot=0.0;for i in 0..width{dot+=q.values[(batch*n+row)*d+head*width+i]as f64*k.values[(batch*m+col)*d+head*width+i]as f64;}
+                logits[col]=dot/libm::sqrt(width as f64);
+            }
+            let maximum=logits.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+            if maximum==f64::NEG_INFINITY{continue;}
+            let sum=logits.iter_mut().map(|x|{*x=libm::exp(*x-maximum);*x}).sum::<f64>();
+            for i in 0..width{let mut value=0.0;for col in 0..m{value+=logits[col]/sum*v.values[(batch*m+col)*d+head*width+i]as f64;}
+                output[(batch*n+row)*d+head*width+i]=value as f32;}
+        }}}
+        Tensor::new(q.shape.clone(),output)
+    })();budget.release(scratch);outcome
+}
+
+fn convolution(x:&Tensor,w:&Tensor,bias:Option<&Tensor>,attrs:&Value,transpose:bool,budget:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    let dimensions=x.shape.len().checked_sub(2).ok_or("E_MODEL: convolution rank")?;
+    if !(1..=3).contains(&dimensions)||w.shape.len()!=x.shape.len(){return Err("E_MODEL: convolution dimension".into());}
+    let stride=integers(&attrs["stride"])?;let padding=integers(&attrs["padding"])?;
+    if stride.len()!=dimensions||padding.len()!=dimensions||stride.contains(&0){return Err("E_MODEL: convolution stride/padding".into());}
+    let (input_channels,output_channels)=if transpose{(w.shape[0],w.shape[1])}else{(w.shape[1],w.shape[0])};
+    if x.shape[1]!=input_channels||bias.is_some_and(|b|b.shape!=vec![output_channels]){return Err("E_MODEL: convolution channels".into());}
+    let kernel=&w.shape[2..];let mut spatial=Vec::new();
+    for i in 0..dimensions{
+        let size=if transpose{(x.shape[i+2]-1).checked_mul(stride[i]).and_then(|v|v.checked_add(kernel[i])).and_then(|v|v.checked_sub(2*padding[i]))}
+        else{x.shape[i+2].checked_add(2*padding[i]).and_then(|v|v.checked_sub(kernel[i])).map(|v|v/stride[i]+1)}.ok_or("E_MODEL: convolution extent")?;
+        if size==0{return Err("E_MODEL: empty convolution".into());}spatial.push(size);
+    }
+    let mut shape=vec![x.shape[0],output_channels];shape.extend(&spatial);let count=extent(&shape)?;
+    let in_spatial=extent(&x.shape[2..])?;let out_spatial=extent(&spatial)?;let kernel_size=extent(kernel)?;
+    let mut output=vec![0.0;count];let in_stride=strides(&x.shape[2..]);let out_stride=strides(&spatial);
+    for batch in 0..x.shape[0]{for oc in 0..output_channels{for index in 0..out_spatial{output[(batch*output_channels+oc)*out_spatial+index]=bias.map_or(0.0,|b|b.values[oc]);}}}
+    if transpose{
+        for batch in 0..x.shape[0]{for ic in 0..input_channels{for input_index in 0..in_spatial{
+            budget.charge(u64::try_from(output_channels*kernel_size)?,c)?;let coordinate=coordinates(input_index,&x.shape[2..]);
+            for oc in 0..output_channels{for ki in 0..kernel_size{let kc=coordinates(ki,kernel);let mut out=vec![0;dimensions];let mut inside=true;
+                for axis in 0..dimensions{let p=coordinate[axis]*stride[axis]+kc[axis];if p<padding[axis]||p-padding[axis]>=spatial[axis]{inside=false;break;}out[axis]=p-padding[axis];}
+                if inside{let oi=(batch*output_channels+oc)*out_spatial+offset(&out,&out_stride);
+                    output[oi]+=x.values[(batch*input_channels+ic)*in_spatial+input_index]*w.values[(ic*output_channels+oc)*kernel_size+ki];}
+            }}
+        }}}
+    }else{
+        for batch in 0..x.shape[0]{for oc in 0..output_channels{for output_index in 0..out_spatial{
+            budget.charge(u64::try_from(input_channels*kernel_size)?,c)?;let coordinate=coordinates(output_index,&spatial);let mut sum=bias.map_or(0.0,|b|b.values[oc]as f64);
+            for ic in 0..input_channels{for ki in 0..kernel_size{let kc=coordinates(ki,kernel);let mut input=vec![0;dimensions];let mut inside=true;
+                for axis in 0..dimensions{let p=coordinate[axis]*stride[axis]+kc[axis];if p<padding[axis]||p-padding[axis]>=x.shape[axis+2]{inside=false;break;}input[axis]=p-padding[axis];}
+                if inside{sum+=x.values[(batch*input_channels+ic)*in_spatial+offset(&input,&in_stride)]as f64*w.values[(oc*input_channels+ic)*kernel_size+ki]as f64;}
+            }}output[(batch*output_channels+oc)*out_spatial+output_index]=sum as f32;
+        }}}
+    }Tensor::new(shape,output)
+}
+
+fn structural(op:&str,args:&[&Tensor],attrs:&Value)->Result<Tensor>{
+    let x=args[0];match op{
+        "time_embedding"=>{
+            if x.shape.len()!=1{return Err("E_MODEL: time input rank".into());}
+            let width=integer(attrs,"width")?;let scale=number(attrs,"scale",1000.0)?;
+            if width==0||width%2!=0{return Err("E_MODEL: time feature width".into());}
+            let mut values=vec![0.0;x.values.len()*width];
+            for (row,&time)in x.values.iter().enumerate(){for pair in 0..width/2{
+                let phase=time as f64*libm::exp(-libm::log(10000.0)*(2*pair)as f64/width as f64)*scale;
+                values[row*width+2*pair]=libm::sin(phase)as f32;values[row*width+2*pair+1]=libm::cos(phase)as f32;
+            }}Tensor::new(vec![x.values.len(),width],values)
+        },
+        "expand"=>{
+            let shape=integers(&attrs["shape"])?;if broadcast(&x.shape,&shape)?!=shape{return Err("E_MODEL: expanded shape".into());}
+            let values=(0..extent(&shape)?).map(|i|x.values[broadcast_index(&coordinates(i,&shape),&x.shape)]).collect();Tensor::new(shape,values)
+        },
+        "unit_norm"=>{
+            let width=*x.shape.last().ok_or("E_MODEL: unit norm rank")?;let epsilon=number(attrs,"epsilon",1e-12)?;
+            let mut values=x.values.clone();
+            for row in 0..values.len()/width{let start=row*width;let length=libm::sqrt(x.values[start..start+width].iter().map(|v|(*v as f64).powi(2)).sum::<f64>()).max(epsilon);
+                for i in 0..width{values[start+i]=(x.values[start+i]as f64/length)as f32;}}
+            Tensor::new(x.shape.clone(),values)
+        },
+        "bilinear"=>{
+            if x.shape.len()!=4{return Err("E_MODEL: bilinear rank".into());}
+            let height=integer(attrs,"height")?;let width=integer(attrs,"width")?;
+            if height==0||width==0{return Err("E_MODEL: bilinear extent".into());}
+            let (batch,channels,ih,iw)=(x.shape[0],x.shape[1],x.shape[2],x.shape[3]);let mut values=vec![0.0;batch*channels*height*width];
+            for b in 0..batch{for channel in 0..channels{for y in 0..height{for z in 0..width{
+                let fy=((y as f64+0.5)*ih as f64/height as f64-0.5).max(0.0);let fx=((z as f64+0.5)*iw as f64/width as f64-0.5).max(0.0);
+                let y0=(fy.floor()as usize).min(ih-1);let x0=(fx.floor()as usize).min(iw-1);let y1=(y0+1).min(ih-1);let x1=(x0+1).min(iw-1);
+                let dy=fy-y0 as f64;let dx=fx-x0 as f64;let base=(b*channels+channel)*ih*iw;
+                let a=x.values[base+y0*iw+x0]as f64*(1.0-dx)+x.values[base+y0*iw+x1]as f64*dx;
+                let q=x.values[base+y1*iw+x0]as f64*(1.0-dx)+x.values[base+y1*iw+x1]as f64*dx;
+                values[((b*channels+channel)*height+y)*width+z]=(a*(1.0-dy)+q*dy)as f32;
+            }}}}Tensor::new(vec![batch,channels,height,width],values)
+        },
+        "threshold_mask"=>{
+            if x.shape.len()!=4{return Err("E_MODEL: mask rank".into());}
+            let prefix=integer(attrs,"prefix")?;let(b,queries,spatial)=(x.shape[0],x.shape[1],x.shape[2]*x.shape[3]);let length=prefix+spatial;let mut values=vec![1.0;b*queries*length];
+            for row in 0..b*queries{let source=&x.values[row*spatial..(row+1)*spatial];let empty=!source.iter().any(|v|*v>=0.0);
+                for i in 0..spatial{values[row*length+prefix+i]=if empty||source[i]>=0.0{1.0}else{0.0};}}
+            Tensor::new(vec![b,1,queries,length],values)
+        },
+        "reshape"=>Tensor::new(integers(&attrs["shape"])?,x.values.clone()),
+        "transpose"=>{
+            let permutation=integers(&attrs["permutation"])?;
+            let mut sorted=permutation.clone();sorted.sort();
+            if sorted!=(0..x.shape.len()).collect::<Vec<_>>(){return Err("E_MODEL: transpose permutation".into());}
+            let shape=permutation.iter().map(|&i|x.shape[i]).collect::<Vec<_>>();let source_stride=strides(&x.shape);let mut values=vec![0.0;x.values.len()];
+            for (i,value) in values.iter_mut().enumerate(){let target=coordinates(i,&shape);let mut original=vec![0;x.shape.len()];for (axis,&p) in permutation.iter().enumerate(){original[p]=target[axis];}*value=x.values[offset(&original,&source_stride)];}Tensor::new(shape,values)
+        },
+        "concat"=>{
+            let axis=integer(attrs,"axis")?;if axis>=x.shape.len(){return Err("E_MODEL: concatenation axis".into());}
+            let mut shape=x.shape.clone();shape[axis]=0;
+            for a in args{if a.shape.len()!=shape.len()||a.shape.iter().enumerate().any(|(i,&s)|i!=axis&&s!=x.shape[i]){return Err("E_MODEL: concatenation shape".into());}shape[axis]+=a.shape[axis];}
+            let outer=extent(&shape[..axis])?;let inner=extent(&shape[axis+1..])?;let mut values=Vec::with_capacity(extent(&shape)?);
+            for row in 0..outer{for a in args{let size=a.shape[axis]*inner;values.extend_from_slice(&a.values[row*size..(row+1)*size]);}}Tensor::new(shape,values)
+        },
+        "slice"|"pad"=>{
+            let shape=integers(&attrs["shape"])?;let start=integers(&attrs["start"])?;
+            if shape.len()!=x.shape.len()||start.len()!=shape.len(){return Err("E_MODEL: slice/padding rank".into());}
+            let mut values=vec![0.0;extent(&shape)?];let source_stride=strides(&x.shape);
+            for (i,value) in values.iter_mut().enumerate(){let mut coord=coordinates(i,&shape);let mut inside=true;
+                for axis in 0..coord.len(){if op=="slice"{coord[axis]+=start[axis];if coord[axis]>=x.shape[axis]{return Err("E_MODEL: slice bounds".into());}}
+                    else if coord[axis]<start[axis]||coord[axis]-start[axis]>=x.shape[axis]{inside=false;break;}else{coord[axis]-=start[axis];}}
+                if inside{*value=x.values[offset(&coord,&source_stride)];}
+            }Tensor::new(shape,values)
+        },
+        "embedding"=>{
+            let table=args.get(1).ok_or("E_MODEL: embedding table")?;if table.shape.len()!=2{return Err("E_MODEL: embedding rank".into());}
+            let mut shape=x.shape.clone();shape.push(table.shape[1]);let mut values=Vec::with_capacity(extent(&shape)?);
+            for &index in &x.values{if index<0.0||index.fract()!=0.0||index as usize>=table.shape[0]{return Err("E_MODEL: token outside vocabulary".into());}
+                let start=index as usize*table.shape[1];values.extend_from_slice(&table.values[start..start+table.shape[1]]);}Tensor::new(shape,values)
+        },
+        "adaptive_avg_pool"=>{
+            if x.shape.len()!=3{return Err("E_MODEL: pool rank".into());}let out=integer(attrs,"length")?;let (b,n,d)=(x.shape[0],x.shape[1],x.shape[2]);
+            if out==0{return Err("E_MODEL: empty pool".into());}let mut values=vec![0.0;b*out*d];
+            for batch in 0..b{for i in 0..out{let start=i*n/out;let end=((i+1)*n).div_ceil(out);
+                for channel in 0..d{let sum=(start..end).map(|j|x.values[(batch*n+j)*d+channel]as f64).sum::<f64>();values[(batch*out+i)*d+channel]=(sum/(end-start)as f64)as f32;}
+            }}Tensor::new(vec![b,out,d],values)
+        },
+        "softmax"=>{
+            let axis=integer(attrs,"axis")?;if axis>=x.shape.len(){return Err("E_MODEL: softmax axis".into());}
+            let outer=extent(&x.shape[..axis])?;let n=x.shape[axis];let inner=extent(&x.shape[axis+1..])?;let mut values=x.values.clone();
+            for row in 0..outer{for col in 0..inner{let max=(0..n).map(|k|x.values[(row*n+k)*inner+col]).fold(f32::NEG_INFINITY,f32::max);let sum=(0..n).map(|k|libm::exp((x.values[(row*n+k)*inner+col]-max)as f64)).sum::<f64>();
+                for k in 0..n{values[(row*n+k)*inner+col]=(libm::exp((x.values[(row*n+k)*inner+col]-max)as f64)/sum)as f32;}}}Tensor::new(x.shape.clone(),values)
+        },
+        _=>Err("E_CAPABILITY: unsupported structural tensor operator".into())
+    }
+}
+
+fn generated(op:&str,attrs:&Value)->Result<Tensor>{
+    let shape=integers(&attrs["shape"])?;let mut values=vec![0.0;extent(&shape)?];
+    if op=="constant"{let source=attrs["values"].as_array().ok_or("E_MODEL: constant values")?;if source.len()!=values.len(){return Err("E_MODEL: constant extent".into());}
+        for (out,value)in values.iter_mut().zip(source){*out=value.as_f64().filter(|v|v.is_finite()).ok_or("E_MODEL: constant numeric")? as f32;}}
+    else if op=="position_grid"{
+        if shape.len()!=3||shape[0]!=1||shape[2]%2!=0{return Err("E_MODEL: positional shape".into());}
+        let spatial=integers(&attrs["spatial"])?;if extent(&spatial)?!=shape[1]{return Err("E_MODEL: positional extent".into());}
+        let d=shape[2];for index in 0..shape[1]{let coordinates=coordinates(index,&spatial);for pair in 0..d/2{
+            let scale=libm::exp(-libm::log(10000.0)*(2*pair)as f64/d as f64);
+            for position in &coordinates{let phase=*position as f64*scale;values[index*d+2*pair]+= (libm::sin(phase)/libm::sqrt(spatial.len()as f64))as f32;values[index*d+2*pair+1]+=(libm::cos(phase)/libm::sqrt(spatial.len()as f64))as f32;}
+        }}
+    }else{return Err("E_CAPABILITY: generated tensor operator".into());}Tensor::new(shape,values)
+}
+
+/// Execute a canonical file-owned typed program. Live intermediate values are
+/// released at their final edge; parameter chunks are read only when reached.
+pub fn execute(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,budget:&mut Budget,cancelled:&AtomicBool)->Result<BTreeMap<String,Tensor>>{
+    if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: unowned or unsupported program".into());}
+    let nodes=program["nodes"].as_array().ok_or("E_MODEL: program nodes")?;
+    let parameters=program["parameters"].as_object().ok_or("E_MODEL: program parameters")?;
+    let signatures=program["inputs"].as_object().ok_or("E_MODEL: program input signatures")?;
+    if signatures.len()!=inputs.len(){return Err("E_MODEL: input set".into());}
+    let outputs=program["outputs"].as_object().ok_or("E_MODEL: output signatures")?;
+    let mut references:BTreeMap<String,usize>=BTreeMap::new();
+    for node in nodes{for input in node["inputs"].as_array().ok_or("E_MODEL: input edges")?{*references.entry(input.as_str().ok_or("E_MODEL: edge identity")?.to_owned()).or_default()+=1;}}
+    for value in outputs.values(){*references.entry(value.as_str().ok_or("E_MODEL: output edge")?.to_owned()).or_default()+=1;}
+    let mut values=BTreeMap::new();let baseline=budget.live_bytes;
+    let outcome=(||{
+        for (name,tensor)in inputs{if integers(&signatures[name]["shape"])?!=tensor.shape{return Err("E_MODEL: native input shape".into());}budget.reserve(tensor.bytes()?)?;values.insert(name.clone(),tensor.clone());}
+        for node in nodes{
+            budget.charge(1,cancelled)?;
+            let name=node["id"].as_str().ok_or("E_MODEL: node identity")?;if values.contains_key(name)||parameters.contains_key(name)||signatures.contains_key(name){return Err("E_MODEL: duplicate node".into());}
+            let input_names=node["inputs"].as_array().ok_or("E_MODEL: edges")?.iter().map(|v|v.as_str().ok_or("E_MODEL: edge")).collect::<std::result::Result<Vec<_>,_>>()?;
+            for input in &input_names{if !values.contains_key(*input){let descriptor=parameters.get(*input).ok_or("E_MODEL: unresolved/forward edge")?;
+                let expected_parameter_shape=integers(&descriptor["shape"])?;
+                let parameter_bytes=u64::try_from(extent(&expected_parameter_shape)?)?.checked_mul(4).ok_or("E_LIMIT: parameter bytes")?;
+                budget.reserve(parameter_bytes)?;
+                let tensor=source.load(input,descriptor,budget,cancelled)?;if expected_parameter_shape!=tensor.shape{return Err("E_MODEL: parameter shape".into());}values.insert((*input).to_owned(),tensor);}}
+            let args=input_names.iter().map(|name|values.get(*name).ok_or("E_MODEL: missing edge")).collect::<std::result::Result<Vec<_>,_>>()?;
+            let op=node["op"].as_str().ok_or("E_MODEL: operator")?;let attrs=&node["attrs"];
+            let expected=integers(&node["shape"])?;let bytes=u64::try_from(extent(&expected)?)?.checked_mul(4).ok_or("E_LIMIT: tensor bytes")?;
+            budget.reserve(bytes)?;
+            let result=match op{
+                "constant"|"position_grid"=>generated(op,attrs),
+                "linear"=>{let x=args.first().ok_or("E_MODEL: linear input")?;let w=args.get(1).ok_or("E_MODEL: linear weight")?;budget.charge(u64::try_from(x.values.len())?.checked_mul(w.shape[0]as u64).ok_or("E_LIMIT: linear work")?,cancelled)?;linear(x,w,args.get(2).copied())},
+                "rms_norm"|"group_norm"=>norm(args.first().ok_or("E_MODEL: norm input")?,args.get(1).ok_or("E_MODEL: norm weight")?,args.get(2).copied(),attrs,op=="group_norm"),
+                "attention"=>attention(args.first().ok_or("E_MODEL: query")?,args.get(1).ok_or("E_MODEL: key")?,args.get(2).ok_or("E_MODEL: value")?,args.get(3).copied(),attrs,budget,cancelled),
+                "conv"|"conv_transpose"=>convolution(args.first().ok_or("E_MODEL: convolution input")?,args.get(1).ok_or("E_MODEL: convolution weight")?,args.get(2).copied(),attrs,op=="conv_transpose",budget,cancelled),
+                "batch_matmul"=>{
+                    let a=args.first().ok_or("E_MODEL: matrix input")?;let b=args.get(1).ok_or("E_MODEL: matrix input")?;
+                    if a.shape.len()!=3||b.shape.len()!=3||a.shape[0]!=b.shape[0]||a.shape[2]!=b.shape[1]{return Err("E_MODEL: batched matrix shape".into());}
+                    let(batch,rows,inner,columns)=(a.shape[0],a.shape[1],a.shape[2],b.shape[2]);let mut output=vec![0.0;batch*rows*columns];
+                    for batch_index in 0..batch{for row in 0..rows{budget.charge(u64::try_from(inner)?.checked_mul(columns as u64).ok_or("E_LIMIT: matmul work")?,cancelled)?;
+                        for column in 0..columns{let mut sum=0.0;for k in 0..inner{sum+=a.values[(batch_index*rows+row)*inner+k]as f64*b.values[(batch_index*inner+k)*columns+column]as f64;}
+                            output[(batch_index*rows+row)*columns+column]=sum as f32;}}}
+                    Tensor::new(vec![batch,rows,columns],output)
+                },
+                "reshape"|"transpose"|"concat"|"slice"|"pad"|"embedding"|"adaptive_avg_pool"|"softmax"|"time_embedding"|"expand"|"unit_norm"|"bilinear"|"threshold_mask"=>{if args.is_empty(){return Err("E_MODEL: structural input".into());}structural(op,&args,attrs)},
+                _=>elementwise(op,args.first().ok_or("E_MODEL: unary input")?,args.get(1).copied(),attrs),
+            }?;
+            if result.shape!=expected{return Err("E_MODEL: computed output shape differs from typed program".into());}
+            budget.charge(u64::try_from(result.values.len())?,cancelled)?;
+            values.insert(name.to_owned(),result);
+            for input in input_names{if let Some(count)=references.get_mut(input){*count-=1;if *count==0{if let Some(tensor)=values.remove(input){budget.release(tensor.bytes()?);}}}}
+        }
+        let mut result=BTreeMap::new();for(name,edge)in outputs{let edge=edge.as_str().ok_or("E_MODEL: output")?;let tensor=values.get(edge).ok_or("E_MODEL: unavailable output")?;budget.reserve(tensor.bytes()?)?;result.insert(name.clone(),tensor.clone());}
+        Ok(result)
+    })();budget.live_bytes=baseline;outcome
+}
+
+/// Deterministic reference Heun integration. Random initial state is an explicit
+/// pinned input; the caller records the owned seed stream and native context.
+pub fn integrate(mut state:Tensor,steps:usize,budget:&mut Budget,cancelled:&AtomicBool,mut field:impl FnMut(&Tensor,f32,&mut Budget)->Result<Tensor>)->Result<Tensor>{
+    if steps==0{return Err("E_MODEL: zero flow steps".into());}
+    for step in 0..steps{
+        budget.charge(u64::try_from(state.values.len())?,cancelled)?;
+        let first=field(&state,step as f32/steps as f32,budget)?;
+        if first.shape!=state.shape{return Err("E_MODEL: vector field shape".into());}
+        let proposal=Tensor::new(state.shape.clone(),state.values.iter().zip(&first.values).map(|(x,v)|x+v/steps as f32).collect())?;
+        let second=field(&proposal,(step+1)as f32/steps as f32,budget)?;
+        if second.shape!=state.shape{return Err("E_MODEL: vector field shape".into());}
+        state=Tensor::new(state.shape.clone(),state.values.iter().zip(first.values.iter().zip(&second.values)).map(|(x,(a,b))|x+(a+b)/(2*steps)as f32).collect())?;
+    }Ok(state)
+}

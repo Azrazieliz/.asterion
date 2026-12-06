@@ -1,0 +1,394 @@
+"""Lower owned topologies into inspectable native generic tensor programs.
+
+Specialization binds actual input extents without changing weights or semantic
+contracts. It is an acceleration/shape artifact, not new learned intelligence.
+The authoritative closure retains the topology source, configuration, parameters
+and this lowering implementation for new compatible input sizes.
+"""
+from __future__ import annotations
+
+from functools import reduce
+from operator import mul
+import math
+from .contracts import Architecture, OwnedFault, digest
+
+
+def elements(shape):
+    return reduce(mul, shape, 1)
+
+
+class ProgramBuilder:
+    def __init__(self, parameters, inputs):
+        self.descriptors = parameters
+        self.parameters, self.nodes = {}, []
+        self.inputs = {name: {"shape": list(shape), "dtype": "f32le"} for name, shape in inputs.items()}
+        self.shapes = {name: tuple(shape) for name, shape in inputs.items()}
+
+    def parameter(self, name):
+        if name not in self.descriptors:
+            raise OwnedFault("unavailable_dependency", "Portable closure lacks an owned parameter", parameter=name)
+        identity = "parameter/" + name
+        descriptor = self.descriptors[name]
+        self.parameters[identity] = {**descriptor, "owned_name": name}
+        self.shapes[identity] = tuple(descriptor["shape"])
+        return identity
+
+    def node(self, operation, inputs, output_shape, **attributes):
+        if any(name not in self.shapes for name in inputs) or any(type(n) is not int or n <= 0 for n in output_shape):
+            raise OwnedFault("invalid_program", "Native tensor graph has an unresolved edge/extent")
+        identity = f"value/{len(self.nodes):08d}"
+        self.nodes.append({"id": identity, "op": operation, "inputs": list(inputs), "shape": list(output_shape), "attrs": attributes})
+        self.shapes[identity] = tuple(output_shape)
+        return identity
+
+    def constant(self, shape, values):
+        if len(values) != elements(shape):
+            raise OwnedFault("invalid_program", "Constant tensor extent")
+        return self.node("constant", (), shape, shape=list(shape), values=list(values))
+
+    def unary(self, operation, x, **attrs):
+        return self.node(operation, (x,), self.shapes[x], **attrs)
+
+    def binary(self, operation, x, y=None, *, scalar=None):
+        shape = self.shapes[x]
+        if y is not None:
+            other = self.shapes[y]
+            rank = max(len(shape), len(other))
+            a, b = (1,) * (rank - len(shape)) + shape, (1,) * (rank - len(other)) + other
+            if any(u != v and u != 1 and v != 1 for u, v in zip(a, b)):
+                raise OwnedFault("invalid_program", "Native tensor broadcast")
+            shape = tuple(max(u, v) for u, v in zip(a, b))
+        return self.node(operation, (x,) if y is None else (x, y), shape, **({"scalar": scalar} if y is None else {}))
+
+    def reshape(self, x, shape):
+        if elements(shape) != elements(self.shapes[x]):
+            raise OwnedFault("invalid_program", "Native reshape changes element count")
+        return self.node("reshape", (x,), shape, shape=list(shape))
+
+    def transpose(self, x, permutation):
+        if sorted(permutation) != list(range(len(self.shapes[x]))):
+            raise OwnedFault("invalid_program", "Native transpose axes")
+        return self.node("transpose", (x,), tuple(self.shapes[x][i] for i in permutation), permutation=list(permutation))
+
+    def slice(self, x, start, shape):
+        return self.node("slice", (x,), shape, shape=list(shape), start=list(start))
+
+    def pad(self, x, shape):
+        return self.node("pad", (x,), shape, shape=list(shape), start=[0] * len(shape))
+
+    def concatenate(self, inputs, axis):
+        shape = list(self.shapes[inputs[0]])
+        shape[axis] = sum(self.shapes[x][axis] for x in inputs)
+        return self.node("concat", inputs, tuple(shape), axis=axis)
+
+    def linear(self, x, prefix, bias=True):
+        weight = self.parameter(prefix + ".weight")
+        shape = (*self.shapes[x][:-1], self.shapes[weight][0])
+        args = [x, weight]
+        if bias:
+            args.append(self.parameter(prefix + ".bias"))
+        return self.node("linear", args, shape)
+
+    def rms(self, x, prefix):
+        return self.node("rms_norm", (x, self.parameter(prefix + ".weight")), self.shapes[x], epsilon=1e-6)
+
+    def convolution(self, x, prefix, *, stride=1, padding=0, transpose=False):
+        weight = self.parameter(prefix + ".weight")
+        bias = self.parameter(prefix + ".bias")
+        source, kernel = self.shapes[x], self.shapes[weight]
+        dims = len(source) - 2
+        spatial = tuple((n - 1) * stride - 2 * padding + k if transpose else (n + 2 * padding - k) // stride + 1 for n, k in zip(source[2:], kernel[2:]))
+        shape = (source[0], kernel[1] if transpose else kernel[0], *spatial)
+        return self.node("conv_transpose" if transpose else "conv", (x, weight, bias), shape, stride=[stride] * dims, padding=[padding] * dims)
+
+    def residual(self, x, prefix):
+        channels = self.shapes[x][1]
+        def normalization(value, name):
+            return self.node("group_norm", (value, self.parameter(name + ".weight"), self.parameter(name + ".bias")), self.shapes[value], epsilon=1e-5, groups=math.gcd(channels, 32))
+        y = self.convolution(self.unary("silu", normalization(x, prefix + ".norm1")), prefix + ".first", padding=1)
+        y = self.convolution(self.unary("silu", normalization(y, prefix + ".norm2")), prefix + ".second", padding=1)
+        return self.binary("add", x, y)
+
+    def attention(self, x, context, prefix, heads, *, causal=False, mask=None):
+        q = self.linear(x, prefix + ".q", False)
+        k = self.linear(context, prefix + ".k", False)
+        v = self.linear(context, prefix + ".v", False)
+        args = (q, k, v) if mask is None else (q, k, v, mask)
+        attended = self.node("attention", args, self.shapes[q], heads=heads, causal=causal)
+        return self.linear(attended, prefix + ".out", False)
+
+    def feed_forward(self, x, prefix):
+        a = self.linear(x, prefix + ".up", False)
+        b = self.unary("silu", self.linear(x, prefix + ".gate", False))
+        return self.linear(self.binary("mul", a, b), prefix + ".down", False)
+
+    def position(self, x, spatial):
+        shape = (1, elements(spatial), self.shapes[x][-1])
+        position = self.node("position_grid", (), shape, shape=list(shape), spatial=list(spatial))
+        return self.binary("add", x, position)
+
+    def batch_matmul(self, a, b):
+        sa, sb = self.shapes[a], self.shapes[b]
+        if len(sa) != 3 or len(sb) != 3 or sa[0] != sb[0] or sa[2] != sb[1]:
+            raise OwnedFault("invalid_program", "Batched matrix multiplication shape")
+        return self.node("batch_matmul", (a, b), (sa[0], sa[1], sb[2]))
+
+    def finish(self, outputs):
+        if any(name not in self.shapes for name in outputs.values()):
+            raise OwnedFault("invalid_program", "Native output does not exist")
+        return {"version": 1, "origin": "asterion-developed", "inputs": self.inputs,
+                "parameters": self.parameters, "nodes": self.nodes, "outputs": outputs,
+                "numerical_policy": "ordered-cpu-f64-accumulation-f32-storage/v1"}
+
+
+def prefix(root, member):
+    return root + "." + member if root else member
+
+
+def sequence_hidden(builder, tokens, native, spec, root="", causal=True, native_mask=None):
+    weight = builder.parameter(prefix(root, "tokens.weight"))
+    x = builder.node("embedding", (tokens, weight), (*builder.shapes[tokens], spec.width))
+    x = builder.position(x, (builder.shapes[tokens][1],))
+    for i in range(spec.depth):
+        block = prefix(root, f"blocks.{i}")
+        normalized = builder.rms(x, block + ".norms.0")
+        x = builder.binary("add", x, builder.attention(normalized, normalized, block + ".self_attention", spec.heads, causal=causal))
+        x = builder.binary("add", x, builder.attention(builder.rms(x, block + ".norms.1"), native, block + ".native_attention", spec.heads, mask=native_mask))
+        x = builder.binary("add", x, builder.feed_forward(builder.rms(x, block + ".norms.2"), block + ".ff"))
+    return builder.rms(x, prefix(root, "norm"))
+
+
+def intent(builder, tokens, spec):
+    weight = builder.parameter("intent.tokens.weight")
+    x = builder.node("embedding", (tokens, weight), (*builder.shapes[tokens], spec.context_width))
+    x = builder.position(x, (builder.shapes[tokens][1],))
+    valid = builder.binary("not_equal", tokens, scalar=0)
+    mask = builder.reshape(valid, (builder.shapes[tokens][0], 1, 1, builder.shapes[tokens][1]))
+    for i in range(4):
+        normalized = builder.rms(x, f"intent.norms.{i}")
+        x = builder.binary("add", x, builder.attention(normalized, normalized, f"intent.attention.{i}", math.gcd(spec.context_width, 8), mask=mask))
+        x = builder.binary("add", x, builder.feed_forward(builder.rms(x, f"intent.norms.{i}"), f"intent.ff.{i}"))
+    return builder.binary("mul", x, builder.reshape(valid, (*builder.shapes[tokens], 1)))
+
+
+def codec_encode(builder, media, spec, root=""):
+    shape = builder.shapes[media]
+    factor = 2 ** len(spec.codec_widths)
+    padded = (*shape[:2], *(math.ceil(n / factor) * factor for n in shape[2:]))
+    x = builder.pad(media, padded) if padded != shape else media
+    for i in range(len(spec.codec_widths)):
+        x = builder.convolution(x, prefix(root, f"codec.encoder.{i*2}"), stride=2, padding=1)
+        x = builder.residual(x, prefix(root, f"codec.encoder.{i*2+1}"))
+    return builder.convolution(x, prefix(root, f"codec.encoder.{len(spec.codec_widths)*2}"))
+
+
+def codec_decode(builder, latent, spec, root="", extent=None):
+    x = builder.convolution(latent, prefix(root, "codec.decoder.0"))
+    for i in range(len(spec.codec_widths)):
+        x = builder.residual(x, prefix(root, f"codec.decoder.{i*2+1}"))
+        x = builder.convolution(x, prefix(root, f"codec.decoder.{i*2+2}"), stride=2, padding=1, transpose=True)
+    if extent:
+        shape = (*builder.shapes[x][:2], *extent)
+        x = builder.slice(x, [0] * len(shape), shape)
+    return x
+
+
+def media_velocity(builder, state, time, native, spec, root="", source=None, native_mask=None):
+    x = builder.convolution(state, prefix(root, "input"), padding=1)
+    if source:
+        x = builder.binary("add", x, builder.convolution(source, prefix(root, "source")))
+    image_shape = builder.shapes[x]
+    b, d, n = image_shape[0], image_shape[1], elements(image_shape[2:])
+    x = builder.transpose(builder.reshape(x, (b, d, n)), (0, 2, 1))
+    x = builder.position(x, image_shape[2:])
+    t = builder.node("time_embedding", (time,), (b, d), width=d, scale=1000.0)
+    t = builder.linear(builder.unary("silu", builder.linear(t, prefix(root, "time.0"))), prefix(root, "time.2"))
+    for i in range(spec.depth):
+        block = prefix(root, f"blocks.{i}")
+        modulation = builder.linear(builder.unary("silu", t), block + ".modulation")
+        parts = [builder.reshape(builder.slice(modulation, (0, k*d), (b, d)), (b, 1, d)) for k in range(4)]
+        local = builder.binary("add", builder.binary("mul", builder.rms(x, block + ".norms.0"), builder.binary("add", parts[0], scalar=1)), parts[1])
+        padded = math.ceil(n / spec.window) * spec.window
+        if padded != n:
+            local = builder.pad(local, (b, padded, d))
+        windows = b * padded // spec.window
+        local = builder.reshape(local, (windows, spec.window, d))
+        mask_values = [1 if (window % (padded // spec.window)) * spec.window + j < n else 0 for window in range(windows) for j in range(spec.window)]
+        mask = builder.constant((windows, 1, 1, spec.window), mask_values)
+        local = builder.attention(local, local, block + ".local", spec.heads, mask=mask)
+        local = builder.reshape(local, (b, padded, d))
+        if padded != n:
+            local = builder.slice(local, (0, 0, 0), (b, n, d))
+        x = builder.binary("add", x, local)
+        normalized = builder.rms(x, block + ".norms.1")
+        summary = builder.node("adaptive_avg_pool", (normalized,), (b, min(n, spec.memory_slots), d), length=min(n, spec.memory_slots))
+        x = builder.binary("add", x, builder.attention(normalized, summary, block + ".global_attention", spec.heads))
+        x = builder.binary("add", x, builder.attention(builder.rms(x, block + ".norms.2"), native, block + ".native", spec.heads, mask=native_mask))
+        normalized = builder.binary("add", builder.binary("mul", builder.rms(x, block + ".norms.3"), builder.binary("add", parts[2], scalar=1)), parts[3])
+        x = builder.binary("add", x, builder.feed_forward(normalized, block + ".ff"))
+    x = builder.transpose(builder.rms(x, prefix(root, "output_norm")), (0, 2, 1))
+    x = builder.reshape(x, image_shape)
+    return builder.convolution(x, prefix(root, "output"), padding=1)
+
+
+def perception(builder, image, native, spec):
+    x, levels = image, []
+    for i in range(len(spec.codec_widths)):
+        x = builder.convolution(x, f"stages.{i}.0", stride=2, padding=1)
+        x = builder.residual(x, f"stages.{i}.1")
+        levels.append(builder.convolution(x, f"projections.{i}"))
+    pixels = levels[0]
+    for level in levels[1:]:
+        resized = builder.node("bilinear", (level,), builder.shapes[pixels], height=builder.shapes[pixels][2], width=builder.shapes[pixels][3])
+        pixels = builder.binary("add", pixels, resized)
+    b, d, h, w = builder.shapes[pixels]
+    learned = builder.parameter("queries")
+    queries = builder.node("expand", (learned,), (b, spec.instances, d), shape=[b, spec.instances, d])
+    masks = None
+    for i in range(spec.depth):
+        level = levels[i % len(levels)]
+        level_shape = builder.shapes[level]
+        context = builder.transpose(builder.reshape(level, (b, d, elements(level_shape[2:]))), (0, 2, 1))
+        context = builder.linear(context, "region_context")
+        context = builder.concatenate((native, context), 1)
+        mask = None
+        if masks:
+            resized = builder.node("bilinear", (masks,), (b, spec.instances, *level_shape[2:]), height=level_shape[2], width=level_shape[3])
+            mask = builder.node("threshold_mask", (resized,), (b, 1, spec.instances, builder.shapes[context][1]), prefix=builder.shapes[native][1])
+        block = f"blocks.{i}"
+        normalized = builder.rms(queries, block + ".norms.0")
+        queries = builder.binary("add", queries, builder.attention(normalized, normalized, block + ".self_attention", spec.heads))
+        queries = builder.binary("add", queries, builder.attention(builder.rms(queries, block + ".norms.1"), context, block + ".native_attention", spec.heads, mask=mask))
+        queries = builder.binary("add", queries, builder.feed_forward(builder.rms(queries, block + ".norms.2"), block + ".ff"))
+        masks = builder.batch_matmul(builder.linear(queries, "mask_embedding"), builder.reshape(pixels, (b, d, h*w)))
+        masks = builder.reshape(masks, (b, spec.instances, h, w))
+    return {"class_logits": builder.linear(queries, "classification"), "mask_logits": masks,
+            "boxes": builder.unary("sigmoid", builder.linear(queries, "box")),
+            "landmarks": builder.reshape(builder.linear(queries, "landmarks"), (b, spec.instances, spec.landmarks, 3)),
+            "knownness": builder.reshape(builder.linear(queries, "knownness"), (b, spec.instances)),
+            "variance": builder.unary("softplus", builder.linear(queries, "variance")), "features": queries}
+
+
+def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
+    """Produce a concrete generic CPU program with required parameter chunks.
+
+    Shapes are task-local specialization. No initialized/fabricated weight is
+    supplied, and no model/source code is executed while building the graph.
+    """
+    spec = Architecture.from_record(manifest["architecture"])
+    builder = ProgramBuilder(manifest["parameters"], input_shapes)
+    if entry == "intent":
+        result = {"context": intent(builder, "tokens", spec)}
+    elif entry == "codec.encode":
+        result = {"latent": codec_encode(builder, "media", spec, root)}
+    elif entry == "codec.decode":
+        result = {"media": codec_decode(builder, "latent", spec, root, output_extent)}
+    elif entry == "media.velocity":
+        result = {"velocity": media_velocity(builder, "state", "time", "native", spec, root,
+            "source" if "source" in input_shapes else None, "native_mask" if "native_mask" in input_shapes else None)}
+    elif entry == "source.animation":
+        batch, channels, height, width = input_shapes["media"]
+        frames = output_extent[0]
+        expanded = builder.reshape("media", (batch, channels, 1, height, width))
+        expanded = builder.node("expand", (expanded,), (batch, channels, frames, height, width), shape=[batch, channels, frames, height, width])
+        result = {"latent": codec_encode(builder, expanded, spec, root)}
+    elif entry == "voice.alignment":
+        state = "media"
+        for i in range(len(spec.codec_widths)):
+            state = builder.unary("silu", builder.convolution(state, f"alignment_features.{i*2}", stride=4, padding=4))
+        state = builder.transpose(state, (0, 2, 1))
+        result = {"logits": builder.linear(state, "alignment_logits")}
+    elif entry in ("sequence", "geometry", "creator", "voice.performance"):
+        default = {"geometry": "program", "creator": "program", "voice.performance": "linguistic"}.get(entry, root)
+        state = sequence_hidden(builder, "tokens", "native", spec, default, entry != "voice.performance", "native_mask" if "native_mask" in input_shapes else None)
+        if entry == "sequence":
+            result = {"logits": builder.linear(state, prefix(default, "logits"), False)}
+        elif entry == "geometry":
+            result = {"logits": builder.linear(state, "program.logits", False),
+                      **{name: builder.linear(state, name) for name in ("coordinates", "normals", "uv", "material", "joint")}}
+            result["normals"] = builder.node("unit_norm", (result["normals"],), builder.shapes[result["normals"]], epsilon=1e-12)
+            if "vertices" in input_shapes:
+                encoded = builder.linear(builder.unary("silu", builder.linear("vertices", "vertex_encoding.0")), "vertex_encoding.2")
+                query = builder.linear(state, "pointer_query", False)
+                b, length, _ = builder.shapes[query]
+                query = builder.reshape(query, (b, length*3, spec.width))
+                pointers = builder.batch_matmul(query, builder.transpose(encoded, (0, 2, 1)))
+                pointers = builder.binary("div", pointers, scalar=math.sqrt(spec.width))
+                result["vertex_pointer"] = builder.reshape(pointers, (b, length, 3, input_shapes["vertices"][1]))
+            if "joints" in input_shapes:
+                encoded = builder.linear(builder.unary("silu", builder.linear("joints", "vertex_encoding.0")), "vertex_encoding.2")
+                weights = builder.batch_matmul(builder.linear(state, "skin_query", False), builder.transpose(encoded, (0, 2, 1)))
+                result["skin_weights"] = builder.node("softmax", (weights,), builder.shapes[weights], axis=2)
+        elif entry == "creator":
+            result = {"logits": builder.linear(state, "program.logits", False), "obligations": builder.linear(state, "obligation"),
+                      "family": builder.linear(state, "family"), "resource_prediction": builder.unary("softplus", builder.linear(state, "cost")),
+                      "parameters": builder.linear(state, "parameter")}
+        else:
+            b, length, _ = builder.shapes[state]
+            duration = builder.binary("add", builder.unary("softplus", builder.linear(state, "duration")), scalar=1)
+            pitch = builder.linear(state, "pitch")
+            hz = builder.slice(pitch, (0, 0, 0), (b, length, 1))
+            hz = builder.unary("exp", builder.unary("clamp", hz, min=math.log(30), max=math.log(4000)))
+            voiced = builder.unary("sigmoid", builder.slice(pitch, (0, 0, 1), (b, length, 1)))
+            result = {"duration": builder.reshape(duration, (b, length)), "hz": builder.reshape(hz, (b, length)),
+                      "voiced": builder.reshape(voiced, (b, length)), "acoustic": builder.linear(state, "acoustic")}
+    elif entry == "perception":
+        result = perception(builder, "image", "native", spec)
+    else:
+        raise OwnedFault("unsupported_contract", "Unknown native owned model entry", entry=entry)
+    program = builder.finish(result)
+    program["owned_architecture"] = digest(manifest["architecture"])
+    program["entry"] = entry
+    return program
+
+
+def lower_decoder(manifest, schema, policy, tokenizer, *, token_capacity, context_capacity, sequence_root="", schema_input=None):
+    """Materialized native encoder + constrained language/structure decoder.
+
+    Capacities are explicit admitted resource profiles. The native kernel returns
+    incomplete/exhausted if actual context does not fit, never drops bindings.
+    """
+    spec = Architecture.from_record(manifest["architecture"])
+    if token_capacity <= 0 or context_capacity <= 0:
+        raise OwnedFault("invalid_program", "Native decode capacities")
+    if tokenizer.vocabulary > spec.vocabulary or spec.vocabulary > 16_777_216:
+        raise OwnedFault("invalid_program", "Owned tokenizer and exact native token-index range differ")
+    encoder = lower(manifest, "intent", {"tokens": [1, context_capacity]})
+    forward = lower(manifest, "sequence", {"tokens": [1, token_capacity],
+        "native": [1, context_capacity, spec.context_width], "native_mask": [1, 1, 1, context_capacity]}, root=sequence_root)
+    result = {"version": 1, "origin": "asterion-developed", "forward": forward, "encoder": encoder,
+            "schema": schema, "policy": policy, "token_input": "tokens", "logits_output": "logits",
+            "numerical_policy": "strict-reference-v1",
+            "context_inputs": {"native": "context_tensor", "native_mask": "context_mask"},
+            "context_encode": {"input": "captured_context", "token_input": "tokens", "output": "context",
+                               "native_port": "context_tensor", "mask_port": "context_mask"},
+            "tokenizer": {"bos": tokenizer.BOS, "eos": tokenizer.EOS, "pad": tokenizer.PAD,
+                          "byte_offset": tokenizer.BYTE_OFFSET, "merges": list(tokenizer.merges),
+                          "pieces": {str(k): list(v) for k, v in tokenizer.pieces.items()}}}
+    if schema_input is not None:
+        result["schema_input"] = schema_input
+    return result
+
+
+def lower_context(manifest, tokenizer, *, context_capacity, input_name="text", text_only=True):
+    spec = Architecture.from_record(manifest["architecture"])
+    if tokenizer.vocabulary > spec.vocabulary or context_capacity <= 0:
+        raise OwnedFault("invalid_program", "Owned context tokenizer/capacity")
+    return {"version": 1, "origin": "asterion-developed", "numerical_policy": "strict-reference-v1",
+            "encoder": lower(manifest, "intent", {"tokens": [1, context_capacity]}),
+            "context_encode": {"input": input_name, "token_input": "tokens", "output": "context", "textOnly": text_only},
+            "tokenizer": {"bos": tokenizer.BOS, "eos": tokenizer.EOS, "pad": tokenizer.PAD,
+                          "byte_offset": tokenizer.BYTE_OFFSET, "merges": list(tokenizer.merges),
+                          "pieces": {str(k): list(v) for k, v in tokenizer.pieces.items()}}}
+
+
+def lower_flow(manifest, input_shapes, *, steps, maximum_steps, root=""):
+    """Bind the actual learned field and integration schedule to the owning file."""
+    if type(steps) is not int or type(maximum_steps) is not int or not 1 <= steps <= maximum_steps:
+        raise OwnedFault("invalid_program", "Owned flow integration schedule")
+    field = lower(manifest, "media.velocity", input_shapes, root=root)
+    return {"version": 1, "origin": "asterion-developed", "numerical_policy": "strict-reference-v1",
+            "owned_architecture": digest(manifest["architecture"]), "field": field,
+            "integration": {"state": "state", "time": "time", "timeShape": input_shapes["time"],
+                            "velocity": "velocity", "output": "state", "steps": steps,
+                            "maximumSteps": maximum_steps, "method": "heun"}}

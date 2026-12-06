@@ -9,6 +9,8 @@ def main():
     cmds=parser.add_subparsers(dest="cmd",required=True)
     for name in ["inspect","verify","rpc","studio"]:
         cmd=cmds.add_parser(name);cmd.add_argument("file",type=Path)
+        cmd.add_argument("--native-library",type=Path,help="explicitly installed native shared library")
+        cmd.add_argument("--native-options",type=Path,help="host trust, publication and native resource capabilities")
         if name in ("rpc","studio"):
             cmd.add_argument("--dep",type=Path,action="append",default=[])
             cmd.add_argument("--edit",action="store_true")
@@ -20,6 +22,22 @@ def main():
     c=cmds.add_parser("migrate");c.add_argument("directory",type=Path);c.add_argument("files",type=Path,nargs="+")
     a=parser.parse_args()
     with ExitStack() as stack:
+        if a.cmd in ("inspect","verify","rpc","studio"):
+            from .native_host import is_neutral
+            if is_neutral(a.file):
+                from .native_host import NativeLibrary
+                options=json.loads(a.native_options.read_text()) if a.native_options else {}
+                options={**options,"dependencies":[str(p) for p in getattr(a,"dep",[])],
+                    "edit":getattr(a,"edit",False),"compute":getattr(a,"wasm",False),
+                    "inspectUntrusted":options.get("inspectUntrusted",not bool(options.get("trustedKeys")))}
+                session=stack.enter_context(NativeLibrary(a.native_library).open(a.file,**options))
+                if a.cmd=="studio":
+                    from .studio import serve
+                    serve(session,a.port)
+                    return
+                request={"method":"inspect"} if a.cmd=="inspect" else ({"method":"verifyClosure","history":True} if a.cmd=="verify" else json.loads(a.request))
+                print(json.dumps(session.request(request),indent=2))
+                return
         deps=[stack.enter_context(Package(p)) for p in getattr(a,"dep",[])]
         if a.cmd=="compile":
             from .language import compile_source

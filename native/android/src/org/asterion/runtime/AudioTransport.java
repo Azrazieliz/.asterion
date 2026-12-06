@@ -15,11 +15,15 @@ final class AudioTransport implements AutoCloseable {
     private int rate, channels;
     private long length, origin, submitted;
     private boolean checked;
+    private boolean finished;
     AudioTransport(NativePackage file) { this.file=file; }
     private String window(long start,int frames) throws IOException {
         return file.request("{\"method\":\"audio\",\"start\":"+start+",\"frames\":"+frames+"}");
     }
-    int advance(int tick,boolean playing) throws Exception {
+    int advance(int tick,boolean playing) throws Exception {return advance(tick,playing,true);}
+    boolean finished(){return finished;}
+    int advance(int tick,boolean playing,boolean loop) throws Exception {return advance(tick,playing,loop,(long)tick*50);}
+    int advance(int tick,boolean playing,boolean loop,long timeMs) throws Exception {
         if(!playing){close();return tick;}
         if(!checked){
             checked=true;
@@ -35,13 +39,16 @@ final class AudioTransport implements AutoCloseable {
                 AudioAttributes attributes=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
                 output=new AudioTrack(attributes,format,Math.max(minimum,rate*channels/2),AudioTrack.MODE_STREAM,AudioManager.AUDIO_SESSION_ID_GENERATE);
                 if(output.getState()!=AudioTrack.STATE_INITIALIZED){close();throw new IOException("E_CAPABILITY: audio device");}
-                origin=((long)tick*rate/20)%length;submitted=origin;output.play();
+                long requested=timeMs*rate/1000;
+                origin=loop?requested%length:Math.min(requested,length);submitted=origin;output.play();
             }
         }
         if(output==null)return tick;
         long played=origin+Integer.toUnsignedLong(output.getPlaybackHeadPosition());
+        if(!loop&&played>=length){finished=true;output.pause();return (int)(length*20/rate);}
         if(submitted-played<rate/6){
-            long start=submitted%length;
+            long start=loop?submitted%length:submitted;
+            if(start>=length)return (int)(played*20/rate);
             int n=(int)Math.min(Math.min(32768,Math.max(1,rate/5)),length-start);
             JSONArray values=new JSONObject(window(start,n)).getJSONArray("samples");
             short[] samples=new short[values.length()];
@@ -50,7 +57,7 @@ final class AudioTransport implements AutoCloseable {
             if(accepted<0)throw new IOException("E_MEDIA: AudioTrack write "+accepted);
             submitted+=accepted/channels;
         }
-        return (int)((played%length)*20/rate);
+        return (int)((loop?played%length:played)*20/rate);
     }
-    @Override public void close(){checked=false;if(output!=null){output.release();output=null;}}
+    @Override public void close(){checked=false;finished=false;if(output!=null){output.release();output=null;}}
 }

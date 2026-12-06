@@ -21,7 +21,7 @@ pub(crate) mod presentation;
 #[path = "scene_workspace.rs"]
 pub(crate) mod workspace;
 #[path = "typography.rs"]
-mod typography;
+pub(crate) mod typography;
 #[path = "desktop_prompt.rs"]
 #[cfg(feature="desktop")]
 pub mod desktop_prompt;
@@ -69,16 +69,43 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
         let tick=(fraction as f64*hit.action["duration"].as_u64()? as f64).round()as u64;
         return Some(json!({"method":"workspaceSeek","node":hit.action["node"],"expected":hit.action["expected"],"tick":tick}));
     }
+    if hit.action["method"]=="mediaScrub"{
+        let fraction=((end[0]-hit.rect[0])/hit.rect[2]).clamp(0.,1.);
+        let duration=hit.action["durationMs"].as_u64()?;
+        let milliseconds=((fraction as f64*duration as f64).floor()as u64).min(duration.saturating_sub(1));
+        return Some(json!({"method":"mediaSeek","object":hit.action["object"],"expected":hit.action["expected"],"milliseconds":milliseconds}));
+    }
+    if hit.action["method"]=="imagePick"{
+        if (start[0]-end[0]).abs()+(start[1]-end[1]).abs()>=5.{
+            if hit.action["pan"]==true{
+                return Some(json!({"method":"viewImage","object":hit.action["object"],"expected":hit.action["expected"],
+                    "imagePanX":hit.action["imagePanX"].as_f64()?+f64::from(end[0]-start[0]),
+                    "imagePanY":hit.action["imagePanY"].as_f64()?+f64::from(end[1]-start[1])}));
+            }
+            if let Some(pan)=hits.iter().rev().find(|h|h.action["method"]=="viewPan"&&start[0]>=h.rect[0]&&start[0]<h.rect[0]+h.rect[2]&&start[1]>=h.rect[1]&&start[1]<h.rect[1]+h.rect[3]){
+                return Some(json!({"method":"viewScroll","expected":pan.action["expected"],"area":pan.action["area"],"offset":(pan.action["offset"].as_f64()?+f64::from(start[1]-end[1])).clamp(0.,pan.action["max"].as_f64().unwrap_or(0.))}));
+            }return None;
+        }
+        let mut action=hit.action.clone();action["x"]=json!(end[0]);action["y"]=json!(end[1]);return Some(action);
+    }
     if hit.action["method"]=="scenePick"{
         // Pixel selection uses the same depth-tested viewport, not a document
         // coordinate approximation or a rectangle around an entire mesh.
-        if (start[0]-end[0]).abs()+(start[1]-end[1]).abs()>=5.{return None;}
+        if (start[0]-end[0]).abs()+(start[1]-end[1]).abs()>=5.{
+            if hit.action["orbit"]==true{
+                return Some(json!({"method":"viewOrbit","expected":hit.action["expected"],"yaw":hit.action["view"]["yaw"].as_f64()?+f64::from(end[0]-start[0])*0.01,
+                    "pitch":(hit.action["view"]["pitch"].as_f64()?+f64::from(end[1]-start[1])*0.01).clamp(-1.55,1.55)}));
+            }return None;
+        }
         let mut action=hit.action.clone();
         action["x"]=json!((end[0]-hit.rect[0]).floor().clamp(0.,hit.rect[2]-1.)as u32);
         action["y"]=json!((end[1]-hit.rect[1]).floor().clamp(0.,hit.rect[3]-1.)as u32);
         return Some(action);
     }
     if (start[0] - end[0]).abs() + (start[1] - end[1]).abs() >= 5. {
+        if let Some(pan)=hits.iter().rev().find(|h|h.action["method"]=="viewPan"&&start[0]>=h.rect[0]&&start[0]<h.rect[0]+h.rect[2]&&start[1]>=h.rect[1]&&start[1]<h.rect[1]+h.rect[3]){
+            return Some(json!({"method":"viewScroll","expected":pan.action["expected"],"area":pan.action["area"],"offset":(pan.action["offset"].as_f64()?+f64::from(start[1]-end[1])).clamp(0.,pan.action["max"].as_f64().unwrap_or(0.))}));
+        }
         if hit.action.get("inverse").is_none(){
             if let Some(pan)=hits.iter().find(|h|h.action["method"]=="workspacePan"&&start[0]>=h.rect[0]&&start[0]<h.rect[0]+h.rect[2]&&start[1]>=h.rect[1]&&start[1]<h.rect[1]+h.rect[3]){
                 let offset=pan.action["offset"].as_i64()?;
@@ -97,10 +124,11 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
             json!({"method":"vertex","id":hit.action["id"],"expected":inv["expected"],"index":inv["index"],"point":point}),
         );
     }
+    if hit.action["method"]=="viewPan"{return Some(json!({"method":"viewState"}));}
     Some(hit.action.clone())
 }
 impl Frame {
-    fn semantic(&mut self,rect:[f32;4],role:&'static str,label:&str,action:Option<Value>){
+    pub(crate) fn semantic(&mut self,rect:[f32;4],role:&'static str,label:&str,action:Option<Value>){
         if self.semantics.len()<1024 && rect[2]>0. && rect[3]>0. && !label.is_empty(){
             self.semantics.push(AccessibleNode{rect,role,label:label.chars().take(2048).collect(),action});
         }
@@ -115,7 +143,7 @@ impl Frame {
             })
             .map(|h| h.action.clone())
     }
-    fn rect(&mut self, r: [f32; 4], color: Rgb) {
+    pub(crate) fn rect(&mut self, r: [f32; 4], color: Rgb) {
         // Axis-aligned interface geometry and hairline rules are pixel-aligned.
         // Fractional one-pixel AA rectangles hit a tiny-skia 0.11.4 scanner
         // assertion on narrow scientific layouts. Keep AA for arbitrary paths.
@@ -129,7 +157,7 @@ impl Frame {
             self.pixels.fill_rect(v,&ink,Transform::identity(),None);
         }
     }
-    fn path(&mut self, points: &[[f32; 2]], color: Rgb, fill: bool) {
+    pub(crate) fn path(&mut self, points: &[[f32; 2]], color: Rgb, fill: bool) {
         let mut b = PathBuilder::new();
         if let Some(first) = points.first() {
             b.move_to(first[0], first[1]);
@@ -164,7 +192,7 @@ impl Frame {
             }
         }
     }
-    fn text(&mut self, x: f32, baseline: f32, size: f32, t: &str, c: Rgb, max: f32) {
+    pub(crate) fn text(&mut self, x: f32, baseline: f32, size: f32, t: &str, c: Rgb, max: f32) {
         let font = interface_font();
         let mut dx = x;
         let w = self.pixels.width() as i32;
@@ -199,13 +227,13 @@ impl Frame {
             dx += m.advance_width;
         }
     }
-    fn button(&mut self, r: [f32; 4], label: &str, action: Value) {
+    pub(crate) fn button(&mut self, r: [f32; 4], label: &str, action: Value) {
         self.rect(r, TILE);
         self.text(r[0] + 10., r[1] + r[3] * 0.64, 15., label, AQUA, r[2] - 16.);
         self.semantic(r,"button",label,Some(action.clone()));
         self.hits.push(Hit { rect: r, action })
     }
-    fn paragraph(&mut self, x: f32, mut y: f32, width: f32, text: &str) -> f32 {
+    pub(crate) fn paragraph(&mut self, x: f32, mut y: f32, width: f32, text: &str) -> f32 {
         let mut line = String::new();
         let n = (width / 8.2).max(10.) as usize;
         for word in text.split_whitespace().take(800) {

@@ -1,0 +1,347 @@
+"""Governed optimization for owned media, sequence, geometry and perception models.
+
+This module contains future acquisition execution. Import does not run it.
+Independent evaluation and accepted revision publication are outside the trainer.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, asdict, field
+from pathlib import Path
+import math
+import torch
+from torch.nn import functional as F
+
+from .contracts import OwnedFault, digest
+from .bundle import save_candidate, read_record, hashlib_file
+
+
+@dataclass(frozen=True)
+class TrainingPlan:
+    objective: str
+    steps: int
+    seed: int
+    learning_rate: float
+    weight_decay: float = 0.01
+    warmup_steps: int = 1000
+    accumulation: int = 1
+    gradient_clip: float = 1.0
+    checkpoint_every: int = 1000
+    dtype: str = "float32"
+    device: str = "cpu"
+    codec_weight: float = 0.1
+    temporal_weight: float = 0.1
+    locality_weight: float = 1.0
+    max_sample_bytes: int = 1 << 30
+    sequence_root: str = ""
+    owned_assets: dict = field(default_factory=dict)
+
+    def __post_init__(self):
+        if self.objective not in ("codec", "flow", "sequence", "geometry", "perception", "voice-performance", "voice-alignment", "writing-entailment", "creator"):
+            raise OwnedFault("invalid_training_plan", "Unknown objective")
+        if min(self.steps, self.accumulation, self.checkpoint_every, self.max_sample_bytes) <= 0:
+            raise OwnedFault("invalid_training_plan", "Invalid training bounds")
+        if not math.isfinite(self.learning_rate) or self.learning_rate <= 0 or self.gradient_clip <= 0:
+            raise OwnedFault("invalid_training_plan", "Invalid optimization policy")
+        if self.dtype not in ("float32", "bfloat16"):
+            raise OwnedFault("invalid_training_plan", "Unsupported acquisition dtype")
+        if self.sequence_root not in ("", "structure", "program", "frontend", "planner", "entailment", "linguistic"):
+            raise OwnedFault("invalid_training_plan", "Sequence acquisition target is not an owned native component")
+
+
+def spectral_loss(actual, expected):
+    """Independent multiresolution waveform objective over declared sample state."""
+    loss = actual.new_zeros(())
+    for size in (256, 1024, 4096):
+        if actual.shape[-1] < size:
+            continue
+        window = torch.hann_window(size, device=actual.device)
+        x = torch.stft(actual.flatten(0, -2).float(), size, size // 4, window=window, return_complex=True)
+        y = torch.stft(expected.flatten(0, -2).float(), size, size // 4, window=window, return_complex=True)
+        loss = loss + F.l1_loss(torch.log1p(x.abs()), torch.log1p(y.abs()))
+        loss = loss + (x.abs() - y.abs()).norm() / y.abs().norm().clamp_min(1e-8)
+    return loss
+
+
+def reconstruction_loss(actual, target, dimensions):
+    loss = F.l1_loss(actual, target)
+    if dimensions == 1:
+        return loss + spectral_loss(actual, target)
+    for axis in range(2, actual.ndim):
+        if actual.shape[axis] > 1:
+            loss = loss + F.l1_loss(actual.diff(dim=axis), target.diff(dim=axis))
+    return loss
+
+
+def hungarian(cost):
+    """Exact rectangular minimum-cost assignment, without a learned evaluator."""
+    n = len(cost)
+    m = len(cost[0]) if n else 0
+    if n > m:
+        raise OwnedFault("invalid_target", "More labeled instances than model queries")
+    u, v, p, way = [0.0] * (n + 1), [0.0] * (m + 1), [0] * (m + 1), [0] * (m + 1)
+    for i in range(1, n + 1):
+        p[0], j0 = i, 0
+        minimum, used = [math.inf] * (m + 1), [False] * (m + 1)
+        while True:
+            used[j0] = True
+            i0, delta, j1 = p[j0], math.inf, 0
+            for j in range(1, m + 1):
+                if not used[j]:
+                    current = cost[i0 - 1][j - 1] - u[i0] - v[j]
+                    if current < minimum[j]:
+                        minimum[j], way[j] = current, j0
+                    if minimum[j] < delta:
+                        delta, j1 = minimum[j], j
+            for j in range(m + 1):
+                if used[j]:
+                    u[p[j]] += delta
+                    v[j] -= delta
+                else:
+                    minimum[j] -= delta
+            j0 = j1
+            if p[j0] == 0:
+                break
+        while True:
+            j1 = way[j0]
+            p[j0] = p[j1]
+            j0 = j1
+            if j0 == 0:
+                break
+    return [(p[j] - 1, j - 1) for j in range(1, m + 1) if p[j]]
+
+
+def perception_loss(result, sample):
+    masks, classes = sample["masks"], sample["classes"].long()
+    logits = result["mask_logits"]
+    masks = F.interpolate(masks.float(), size=logits.shape[-2:], mode="nearest")
+    total = logits.new_zeros(())
+    for batch in range(logits.shape[0]):
+        visible = classes[batch] >= 0
+        target_classes, target_masks = classes[batch][visible], masks[batch][visible]
+        predicted = logits[batch].sigmoid().flatten(1)
+        target = target_masks.flatten(1)
+        dice = 1 - (2 * target @ predicted.T + 1) / (target.sum(-1, keepdim=True) + predicted.sum(-1)[None] + 1)
+        class_cost = -result["class_logits"][batch].log_softmax(-1)[:, target_classes].T
+        assignments = hungarian((dice + class_cost).detach().cpu().tolist())
+        labels = torch.full((logits.shape[1],), result["class_logits"].shape[-1] - 1, device=logits.device, dtype=torch.long)
+        for observed, query in assignments:
+            labels[query] = target_classes[observed]
+            total = total + F.binary_cross_entropy_with_logits(logits[batch, query], target_masks[observed]) + dice[observed, query]
+            if "boxes" in sample:
+                truth = sample["boxes"][batch][visible][observed]
+                variance = result["variance"][batch, query].clamp_min(1e-6)
+                total = total + (((result["boxes"][batch, query] - truth).square() / variance) + variance.log()).mean()
+        total = total + F.cross_entropy(result["class_logits"][batch], labels)
+        if "knownness" in sample:
+            known_targets = torch.zeros_like(result["knownness"][batch])
+            for observed, query in assignments:
+                known_targets[query] = sample["knownness"][batch][visible][observed]
+            total = total + F.binary_cross_entropy_with_logits(result["knownness"][batch], known_targets)
+    return total / logits.shape[0]
+
+
+def loss_for(model, sample, plan, generator):
+    native = sample.get("native")
+    native_mask = None
+    if "brief_tokens" in sample:
+        encoded = model.intent(sample["brief_tokens"].long())
+        valid = sample["brief_tokens"] != 0
+        if native is not None:
+            valid = torch.cat((valid, torch.ones(native.shape[:2], dtype=torch.bool, device=native.device)), 1)
+        native_mask = valid[:, None, None, :]
+        native = encoded if native is None else torch.cat((encoded, native), 1)
+    if native is None:
+        raise OwnedFault("invalid_target", "Training requires owned intent or native context")
+    if plan.objective == "codec":
+        flow = getattr(model, "audio", getattr(model, "waveform", model))
+        media = sample["media"]
+        return reconstruction_loss(flow.codec(media), media, flow.dimensions)
+    if plan.objective == "flow":
+        flow = getattr(model, "audio", getattr(model, "waveform", model))
+        media = sample["media"]
+        # Detached targets prevent the velocity loss collapsing the codec.
+        latent = flow.codec.encode(media)
+        target = latent.detach()
+        noise = torch.randn(target.shape, device=target.device, dtype=target.dtype, generator=generator)
+        time = torch.rand(target.shape[0], device=target.device, generator=generator)
+        broadcast = time.reshape(-1, *([1] * (target.ndim - 1)))
+        state = (1 - broadcast) * noise + broadcast * target
+        source = flow.codec.encode(sample["source"]).detach() if "source" in sample else None
+        if model.spec.profile == "E05":
+            predicted = model(state, time, native, sample["score_tokens"].long(), source=source)
+        elif model.spec.profile == "E06":
+            predicted = model(state, time, native, sample["phones"].long(), sample["identity"], source=source)
+        else:
+            predicted = flow(state, time, native, source=source)
+        loss = F.mse_loss(predicted, target - noise)
+        reconstructed = flow.codec.decode(latent, media.shape[2:])
+        loss = loss + plan.codec_weight * reconstruction_loss(reconstructed, media, flow.dimensions)
+        if "protected" in sample:
+            protection = sample["protected"]
+            if protection.shape != reconstructed.shape and protection.shape != reconstructed[:, :1].shape:
+                raise OwnedFault("invalid_target", "Protected native mask shape")
+            loss = loss + plan.locality_weight * ((reconstructed - media).abs() * protection).sum() / protection.sum().clamp_min(1)
+        if flow.dimensions == 3 and media.shape[2] > 1:
+            loss = loss + plan.temporal_weight * F.l1_loss(reconstructed.diff(dim=2), media.diff(dim=2))
+        return loss
+    if plan.objective == "sequence":
+        sequence = getattr(model, plan.sequence_root) if plan.sequence_root else getattr(model, "structure", getattr(model, "program", model))
+        logits = sequence(sample["tokens"].long(), native, native_mask=native_mask)
+        return F.cross_entropy(logits.flatten(0, 1), sample["targets"].long().flatten(), ignore_index=-100)
+    if plan.objective == "writing-entailment":
+        return F.cross_entropy(model.judge(sample["statement_tokens"].long(), native), sample["truth"].long())
+    if plan.objective == "geometry":
+        result = model(sample["tokens"].long(), native, sample.get("vertices"), sample.get("joints"))
+        loss = F.cross_entropy(result["logits"].flatten(0, 1), sample["targets"].long().flatten(), ignore_index=-100)
+        for name in ("coordinates", "normals", "uv", "material", "joint", "skin_weights"):
+            if name in sample:
+                mask = sample.get(name + "_valid", torch.ones_like(sample[name]))
+                loss = loss + ((result[name] - sample[name]).square() * mask).sum() / mask.sum().clamp_min(1)
+        if "vertex_target" in sample:
+            loss = loss + F.cross_entropy(result["vertex_pointer"].flatten(0, 2), sample["vertex_target"].long().flatten(), ignore_index=-100)
+        return loss
+    if plan.objective == "perception":
+        return perception_loss(model(sample["media"], native), sample)
+    if plan.objective == "voice-performance":
+        performance = model.performance(sample["phones"].long(), native)
+        loss = F.l1_loss(performance["duration"].log(), sample["duration"].clamp_min(1).log())
+        loss = loss + F.binary_cross_entropy(performance["voiced"], sample["voiced"])
+        voiced = sample["voiced"]
+        loss = loss + (((performance["hz"].log() - sample["hz"].clamp_min(1).log()).abs()) * voiced).sum() / voiced.sum().clamp_min(1)
+        return loss + F.mse_loss(performance["acoustic"], sample["acoustic"])
+    if plan.objective == "voice-alignment":
+        logits = model.alignment(sample["media"]).log_softmax(-1).transpose(0, 1)
+        lengths = sample["sample_lengths"].long()
+        for _ in model.spec.codec_widths:
+            lengths = torch.div(lengths + 3, 4, rounding_mode="floor")
+        return F.ctc_loss(logits, sample["phones"].long(), lengths, sample["phone_lengths"].long(),
+                          blank=0, reduction="mean", zero_infinity=False)
+    result = model(sample["terms"].long(), native)
+    loss = F.cross_entropy(result["logits"].flatten(0, 1), sample["targets"].long().flatten(), ignore_index=-100)
+    loss = loss + F.cross_entropy(result["family"].flatten(0, 1), sample["family"].long().flatten(), ignore_index=-100)
+    for name in ("obligations", "resource_prediction", "parameters"):
+        if name in sample:
+            loss = loss + F.mse_loss(result[name], sample[name])
+    return loss
+
+
+class Trainer:
+    def __init__(self, model, architecture, plan, corpus, budget, *, grants, expected_corpus):
+        if "train_owned_candidate" not in grants or corpus.revision != expected_corpus:
+            raise OwnedFault("permission_denied", "Training requires an explicit candidate grant and pinned corpus")
+        self.model, self.architecture, self.plan = model, architecture, plan
+        self.corpus, self.budget = corpus, budget
+        self.model.to(plan.device).train()
+        for p in self.model.parameters():
+            p.requires_grad_(True)
+        self.optimizer = torch.optim.AdamW(self.model.parameters(), lr=plan.learning_rate, weight_decay=plan.weight_decay)
+        self.generator = torch.Generator(device=plan.device).manual_seed(plan.seed)
+        self.step, self.cursor, self.epoch = 0, 0, 0
+        self.lineage, self.metrics = [], []
+        self.last_checkpoint = None
+
+    def restore(self, checkpoint, expected_revision):
+        """Resume exact optimizer/cursor/random state from an immutable candidate."""
+        import numpy as np
+        root = Path(checkpoint)
+        record = read_record(root / "manifest.json")
+        if digest(record) != expected_revision or record["architecture"] != self.architecture.record():
+            # JSON tuple/list normalization is canonicalized for the comparison.
+            if digest(record) != expected_revision or digest(record["architecture"]) != digest(self.architecture.record()):
+                raise OwnedFault("stale_receipt", "Resume architecture/revision changed")
+        training = record["training"]
+        if training["plan"] != digest(asdict(self.plan)) or training["corpus"] != self.corpus.revision:
+            raise OwnedFault("rebase_required", "Training/evidence policy differs from checkpoint")
+        state = self.model.state_dict()
+        if set(state) != set(record["parameters"]):
+            raise OwnedFault("corrupt_closure", "Resume model topology mismatch")
+        def tensor(descriptor):
+            key = descriptor.get("chunk", descriptor.get("sha256"))
+            path = root / "chunks" / key
+            with path.open("rb") as stream:
+                if hashlib_file(stream) != key or path.stat().st_size != descriptor["bytes"]:
+                    raise OwnedFault("corrupt_closure", "Resume tensor digest mismatch")
+            return torch.from_numpy(np.fromfile(path, dtype="<f4").reshape(descriptor["shape"])).to(self.plan.device)
+        for name in state:
+            state[name] = tensor(record["parameters"][name])
+        self.model.load_state_dict(state)
+        parameters = dict(self.model.named_parameters())
+        saved = record["optimizer"]
+        if len(saved["groups"]) != len(self.optimizer.param_groups):
+            raise OwnedFault("corrupt_closure", "Resume optimizer groups differ")
+        for group, original in zip(self.optimizer.param_groups, saved["groups"]):
+            if [id(p) for p in group["params"]] != [id(parameters[n]) for n in original["params"]]:
+                raise OwnedFault("corrupt_closure", "Resume optimizer member order differs")
+            group.update({k: v for k, v in original.items() if k != "params"})
+        for name, slots in saved["state"].items():
+            self.optimizer.state[parameters[name]] = {k: v["scalar"] if "scalar" in v else tensor(v) for k, v in slots.items()}
+        self.generator.set_state(torch.tensor(training["random_state"], dtype=torch.uint8))
+        self.step, self.cursor, self.epoch = record["steps"], training["cursor"], training["epoch"]
+        self.lineage = list(record["lineage"]) + [{"resumed": expected_revision}]
+        self.last_checkpoint = {"revision": expected_revision, "path": str(root), "state": record["state"]}
+
+    def checkpoint(self, destination):
+        self.last_checkpoint = save_candidate(destination, self.model, self.architecture, steps=self.step,
+                              evidence_roots=[self.corpus.revision], lineage=self.lineage,
+                              optimizer=self.optimizer, training_state={"plan": digest(asdict(self.plan)),
+                              "corpus": self.corpus.revision, "cursor": self.cursor, "epoch": self.epoch,
+                              "random_state": self.generator.get_state().cpu().tolist(), "metrics": self.metrics},
+                              owned_assets=self.plan.owned_assets)
+        return self.last_checkpoint
+
+    def run(self, checkpoint_root):
+        plan = self.plan
+        if self.step >= plan.steps:
+            if self.last_checkpoint is None:
+                raise OwnedFault("unavailable_checkpoint", "Completed acquisition has no actual immutable checkpoint")
+            return {"steps": self.step, "status": "trained_candidate", "independently_validated": False,
+                    "checkpoint": self.last_checkpoint}
+        torch.use_deterministic_algorithms(True)
+        self.optimizer.zero_grad(set_to_none=True)
+        accumulated, window_loss = 0, 0.0
+        while self.step < plan.steps:
+            found = False
+            for index, record, arrays in self.corpus.samples("construction", start=self.cursor):
+                found = True
+                size = sum(a.nbytes for a in arrays.values())
+                if size > plan.max_sample_bytes:
+                    raise OwnedFault("resource_exhausted", "Training sample exceeds planned memory")
+                self.budget.charge(work=size, reserve=size)
+                try:
+                    sample = {k: torch.from_numpy(v).to(plan.device) for k, v in arrays.items()}
+                    enabled = plan.dtype == "bfloat16"
+                    with torch.autocast(device_type=torch.device(plan.device).type, dtype=torch.bfloat16, enabled=enabled):
+                        loss = loss_for(self.model, sample, plan, self.generator) / plan.accumulation
+                    if not torch.isfinite(loss):
+                        raise OwnedFault("nonfinite_training", "Candidate loss is nonfinite")
+                    loss.backward()
+                    accumulated += 1
+                    window_loss += float(loss.detach())
+                    self.cursor = index + 1
+                    if accumulated != plan.accumulation:
+                        continue
+                    norm = torch.nn.utils.clip_grad_norm_(self.model.parameters(), plan.gradient_clip, error_if_nonfinite=True)
+                    warmup = min(1.0, (self.step + 1) / max(1, plan.warmup_steps))
+                    progress = max(0.0, (self.step - plan.warmup_steps) / max(1, plan.steps - plan.warmup_steps))
+                    rate = plan.learning_rate * warmup * 0.5 * (1 + math.cos(math.pi * min(progress, 1.0)))
+                    for group in self.optimizer.param_groups:
+                        group["lr"] = rate
+                    self.optimizer.step()
+                    self.optimizer.zero_grad(set_to_none=True)
+                    self.step += 1
+                    self.metrics.append({"step": self.step, "construction_loss": window_loss, "gradient_norm": float(norm)})
+                    self.lineage.append({"step": self.step, "corpus": self.corpus.revision,
+                                         "source": record.sha256, "epoch": self.epoch,
+                                         "objective": plan.objective, "plan": digest(asdict(plan))})
+                    accumulated, window_loss = 0, 0.0
+                    if self.step % plan.checkpoint_every == 0 or self.step == plan.steps:
+                        self.checkpoint(Path(checkpoint_root) / f"step-{self.step:012d}")
+                    if self.step == plan.steps:
+                        return {"steps": self.step, "status": "trained_candidate", "independently_validated": False,
+                                "checkpoint": self.last_checkpoint}
+                finally:
+                    self.budget.release(size)
+            if not found and self.cursor == 0:
+                raise OwnedFault("unavailable_evidence", "No authorized construction evidence")
+            self.epoch += 1
+            self.cursor = 0

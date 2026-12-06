@@ -16,7 +16,7 @@ use std::{
     },
 };
 struct State {
-    session: Session,
+    session: HostSession,
     hits: Vec<Hit>,
     semantics: Vec<AccessibleNode>,
     frame_id: u64,
@@ -24,8 +24,9 @@ struct State {
 }
 struct Host {
     state: Mutex<State>,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
 }
+enum HostSession { Legacy(Session), Native(crate::native_session::NativeSession) }
 type Registry = Mutex<BTreeMap<u64, Arc<Host>>>;
 static REGISTRY: OnceLock<Registry> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -58,14 +59,14 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
             .unwrap_or("intelligence");
         crate::Package::create_blank(Path::new(path), id, profile)?;
     }
-    let mut s = Session::open(
-        Path::new(path),
-        &dependencies,
-        options["edit"] == true,
-        options["wasm"] == true,
-    )?;
-    s.reading = options["presentation"] != false;
-    if s.reading {s.reading_home()?;}
+    let s=if crate::native_session::recognizes(Path::new(path))?{
+        HostSession::Native(crate::native_session::NativeSession::open(Path::new(path),options)?)
+    }else{
+        let mut s = Session::open(Path::new(path),&dependencies,options["edit"] == true,options["wasm"] == true)?;
+        s.reading = options["presentation"] != false;
+        if s.reading {s.reading_home()?;}
+        HostSession::Legacy(s)
+    };
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     handles().lock().map_err(|_| "E_INTERNAL")?.insert(
         id,
@@ -77,7 +78,7 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
                 frame_id:0,
                 viewport:[0,0],
             }),
-            cancel: AtomicBool::new(false),
+            cancel: Arc::new(AtomicBool::new(false)),
         }),
     );
     Ok(id)
@@ -108,7 +109,10 @@ pub fn request(id: u64, q: &Value) -> Result<Value> {
     } else {
         q.clone()
     };
-    let result = state.session.request(&q, &host.cancel)?;
+    let result=match &mut state.session{
+        HostSession::Legacy(session)=>session.request(&q,&host.cancel)?,
+        HostSession::Native(session)=>session.request(&q,host.cancel.clone())?,
+    };
     if !matches!(
         q["method"].as_str(),
         Some("viewState" | "inspect" | "object" | "capabilities")
@@ -122,7 +126,10 @@ pub fn frame(id: u64, w: u32, h: u32) -> Result<Vec<u8>> {
     let host = get(id)?;
     let mut state = host.state.lock().map_err(|_| "E_INTERNAL")?;
     host.cancel.store(false, Ordering::Relaxed);
-    let result = render(&state.session, w, h, &host.cancel)?;
+    let result=match &state.session{
+        HostSession::Legacy(session)=>render(session,w,h,&host.cancel)?,
+        HostSession::Native(session)=>crate::neutral_view::render(session,w,h,&host.cancel)?,
+    };
     state.hits = result.hits;
     state.semantics=result.semantics;
     state.frame_id=state.frame_id.wrapping_add(1);
@@ -132,7 +139,18 @@ pub fn frame(id: u64, w: u32, h: u32) -> Result<Vec<u8>> {
 pub fn range(id: u64, name: &str, start: u64, end: u64) -> Result<Vec<u8>> {
     let host = get(id)?;
     let state = host.state.lock().map_err(|_| "E_INTERNAL")?;
-    state.session.resource(name, start, end)
+    match &state.session{
+        HostSession::Legacy(session)=>session.resource(name,start,end),
+        HostSession::Native(session)=>session.resource(name,start,end),
+    }
+}
+pub fn object_frame(id:u64,q:&Value,w:u32,h:u32)->Result<Vec<u8>>{
+    let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;
+    host.cancel.store(false,Ordering::Relaxed);
+    match &state.session{
+        HostSession::Native(session)=>Ok(crate::neutral_view::render_object(session,q,w,h,&host.cancel)?.pixels.take()),
+        HostSession::Legacy(_)=>Err("E_UNSUPPORTED: native object viewport requires a neutral file".into()),
+    }
 }
 pub fn close(id: u64) {
     if let Ok(mut r) = handles().lock() {
@@ -196,6 +214,20 @@ pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> As
             &serde_json::from_str(input(data, len)?)?,
         )?)?)
     })
+}
+/// File construction is deliberately a host entry point, never a mechanism
+/// import or an operation available through a foreign native clip.
+#[no_mangle]
+pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
+    guard(||{
+        if data.is_null()||len>64<<20{return Err("E_LIMIT: construction envelope".into());}
+        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        Ok(serde_json::to_vec(&crate::native_construct::construct(&q,&AtomicBool::new(false))?)?)
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,h:u32)->AstBuffer{
+    guard(||object_frame(id,&serde_json::from_str(input(data,len)?)?,w,h))
 }
 #[no_mangle]
 pub extern "C" fn ast_frame(id: u64, w: u32, h: u32) -> AstBuffer {

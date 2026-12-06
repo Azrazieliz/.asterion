@@ -1,5 +1,17 @@
 //! Independent read-only v2 kernel. Addresses are snapshot hashes, never filenames.
 pub mod compiler;
+pub mod neutral;
+pub mod operative;
+pub mod derivatives;
+pub mod knowledge_native;
+pub mod native_session;
+pub mod native_construct;
+pub mod native_kernels;
+pub mod native_program;
+pub mod owned_inference;
+pub mod owned_decode;
+pub mod owned_codec;
+pub mod neutral_view;
 pub mod component;
 pub mod component_binary;
 pub mod execution_budget;

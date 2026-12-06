@@ -1,0 +1,227 @@
+//! Deferred Checkpoint 19 package acceptance. This source is intentionally not
+//! executed during the owner's implementation-only phase. These tests establish
+//! package behavior only; they do not establish derivative/domain competence.
+use asterion_store::{neutral::{
+    cbor::{self, Limits as CborLimits, Value},
+    closure::{self, ChunkRef, Closure, Edge},
+    container::{self, AuthorityState, Codec, ReadLimits, Reader, Writer},
+    identity::{AuthorityScope, DependencyClass, Digest, Genesis, KeyRotation, NamespaceId, RevisionManifest, SignedManifest, TrustedKeys},
+    merkle::MerkleMap, ChunkKind, ChunkRead, ChunkWrite, MemoryStore,
+}, Result};
+use ed25519_dalek::SigningKey;
+use std::{collections::{BTreeMap, BTreeSet}, fs::{self, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::Path, sync::atomic::AtomicBool};
+
+fn authority() -> Result<(SigningKey, Genesis, TrustedKeys)> {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let mut namespace = [1; 16]; namespace[6] = 0x41; namespace[8] = 0x81;
+    let genesis = Genesis::bind(NamespaceId(namespace), "package-conformance-author", &key)?;
+    let mut trust = TrustedKeys::default();
+    trust.keys.insert(genesis.namespace, BTreeSet::from([key.verifying_key().to_bytes()]));
+    Ok((key, genesis, trust))
+}
+fn sign(manifest: RevisionManifest, key: &SigningKey) -> Result<SignedManifest> {
+    let scope = AuthorityScope::publication(manifest.namespace, 0);
+    SignedManifest::sign(manifest, scope, key)
+}
+fn file(path: &Path) -> Result<(TrustedKeys, Digest, ChunkRef, ChunkRef)> {
+    let (key, genesis, trust) = authority()?;
+    let mut writer = Writer::create(path, ReadLimits::default())?;
+    let genesis_hash = writer.put(ChunkKind::AUTHORITY, &genesis.bytes()?)?;
+    let payload = writer.put_chunk(ChunkKind::NATIVE, b"retained native payload", Codec::Raw)?;
+    let unselected = writer.put_chunk(ChunkKind::NATIVE, b"unselected independent payload", Codec::Raw)?;
+    let object = writer.put(ChunkKind::OBJECT, &cbor::encode(&Value::map([(0, Value::text("native-content")), (1, payload.value())]), CborLimits::default())?)?;
+    let map = MerkleMap::default().insert(&mut writer, b"independent-role", object)?;
+    let mut manifest = RevisionManifest::new(genesis.namespace, genesis_hash, None)?;
+    manifest.semantic_roots.insert("objects".into(), map.root.ok_or("absent map root")?);
+    let manifest = sign(manifest, &key)?; let revision = manifest.manifest.digest()?;
+    writer.commit(manifest, |m| trust.authorize(m), &AtomicBool::new(false))?;
+    Ok((trust, revision, payload, unselected))
+}
+
+#[test]
+fn deterministic_cbor_preferred_encoding_and_rejection_vectors() -> Result<()> {
+    let limits = CborLimits::default();
+    let cases = [
+        (Value::Unsigned(23), vec![0x17]),
+        (Value::Unsigned(24), vec![0x18, 0x18]),
+        (Value::integer(-25), vec![0x38, 0x18]),
+        (Value::float(1.0), vec![0xf9, 0x3c, 0x00]),
+        (Value::float(-0.0), vec![0xf9, 0x80, 0x00]),
+        (Value::float(2f64.powi(-24)), vec![0xf9, 0x00, 0x01]),
+        (Value::float(f64::NAN), vec![0xf9, 0x7e, 0x00]),
+    ];
+    for (value, encoded) in cases {
+        assert_eq!(cbor::encode(&value, limits)?, encoded);
+        assert_eq!(cbor::decode(&encoded, limits)?, value);
+    }
+    for malformed in [vec![0x18, 0x01], vec![0x9f, 0xff], vec![0xa2, 0x01, 0x00, 0x01, 0x01],
+        vec![0xa2, 0x02, 0x00, 0x01, 0x00], vec![0xfa, 0x3f, 0x80, 0, 0], vec![0xf9, 0x7e, 1], vec![0, 0]] {
+        assert!(cbor::decode(&malformed, limits).is_err());
+    }
+    assert!(cbor::encode(&Value::Text("e\u{301}".into()), limits).is_err());
+    assert_eq!(Value::text("e\u{301}"), Value::Text("é".into()));
+    let shuffled = Value::Map(vec![(Value::Unsigned(2), Value::Bool(true)), (Value::Unsigned(1), Value::Bool(false))]);
+    assert_eq!(cbor::encode(&shuffled, limits)?, vec![0xa2, 0x01, 0xf4, 0x02, 0xf5]);
+    assert!(cbor::decode(&[0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff], limits).is_err());
+    Ok(())
+}
+
+#[test]
+fn namespace_authority_key_rotation_and_scope_cannot_be_forged() -> Result<()> {
+    let (key, genesis, trust) = authority()?;
+    let manifest = sign(RevisionManifest::new(genesis.namespace, genesis.digest()?, None)?, &key)?;
+    trust.authorize(&manifest)?;
+    let mut altered = manifest.clone(); altered.manifest.discovery = Value::text("altered after signature");
+    assert!(altered.verify_origin().is_err());
+    let foreign = SigningKey::from_bytes(&[9; 32]);
+    let forged = sign(manifest.manifest.clone(), &foreign)?;
+    forged.verify_origin()?;
+    assert!(trust.authorize(&forged).is_err());
+    let rotation = KeyRotation::sign(genesis.namespace, genesis.digest()?, 1, &key, &foreign)?;
+    rotation.verify(genesis.namespace, genesis.digest()?, 0, genesis.key)?;
+    assert!(rotation.verify(genesis.namespace, genesis.digest()?, 1, genesis.key).is_err());
+    assert_eq!(KeyRotation::from_bytes(&rotation.bytes()?)?, rotation);
+    assert_eq!(genesis.namespace, rotation.namespace);
+    Ok(())
+}
+
+#[test]
+fn exact_physical_widths_and_no_implicit_authority_from_origin() -> Result<()> {
+    let directory = tempfile::tempdir()?; let path = directory.path().join("native.asterion");
+    let (trust, revision, payload, _) = file(&path)?;
+    let reader = Reader::open(&path, ReadLimits::default(), |m| trust.authorize(m))?;
+    assert_eq!(reader.revision(), revision);
+    assert_eq!(reader.authority(), AuthorityState::Authorized);
+    assert_eq!(reader.slice(payload, 9, 15)?, b"native");
+    let bytes = fs::read(&path)?;
+    assert_eq!(&bytes[..8], b"ASTERION");
+    assert_eq!(&bytes[8..12], &[1, 0, 0, 0]);
+    assert_eq!(&bytes[16..20], &[32, 0, 0, 0]);
+    assert!(bytes[20..32].iter().all(|b| *b == 0));
+    let record = reader.inventory().get(&payload.digest).ok_or("payload absent")?;
+    assert_eq!(record.length, 56 + payload.raw_bytes);
+    assert_eq!(reader.commit().committed_end - reader.commit().trailer_offset, 112);
+    assert_eq!(&bytes[reader.commit().trailer_offset as usize..][..8], b"ASTRCMT1");
+    let inspection = Reader::inspect(&path, ReadLimits::default())?;
+    assert_eq!(inspection.authority(), AuthorityState::VerifiedOriginOnly);
+    assert!(Reader::open(&path, ReadLimits::default(), |m| TrustedKeys::default().authorize(m)).is_err());
+    Ok(())
+}
+
+#[test]
+fn host_discriminator_preserves_accepted_legacy_and_reports_unknown_neutral_versions(){
+    let mut neutral=[0u8;32];neutral[..8].copy_from_slice(b"ASTERION");neutral[8..10].copy_from_slice(&99u16.to_le_bytes());neutral[16..20].copy_from_slice(&32u32.to_le_bytes());
+    assert!(container::is_neutral_header(&neutral));
+    let mut legacy=[0u8;32];legacy[..12].copy_from_slice(b"ASTERION\0\x01\0\0");legacy[12..16].copy_from_slice(&80u32.to_be_bytes());legacy[16..21].copy_from_slice(b"{\"id\"");
+    assert!(!container::is_neutral_header(&legacy));
+    assert!(!container::is_neutral_header(b"SQLite format 3\0"));
+}
+
+#[test]
+fn torn_append_and_corrupt_new_manifest_recover_exact_prior_commit() -> Result<()> {
+    let directory = tempfile::tempdir()?; let path = directory.path().join("recovery.asterion");
+    let (trust, first, _, _) = file(&path)?;
+    let before = Reader::open(&path, ReadLimits::default(), |m| trust.authorize(m))?;
+    let prior_footer = before.commit().trailer_offset;
+    let mut next = before.manifest().manifest.clone(); next.parents = vec![first]; next.discovery = Value::text("next revision");
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let mut writer = Writer::append(&path, ReadLimits::default(), first, |m| trust.authorize(m))?;
+    let second = writer.commit(sign(next, &key)?, |m| trust.authorize(m), &AtomicBool::new(false))?;
+    assert_eq!(second.previous_trailer, Some(prior_footer));
+    drop(writer);
+    OpenOptions::new().append(true).open(&path)?.write_all(b"partial uncommitted record ASTRCMT1")?;
+    let recovered = Reader::open(&path, ReadLimits::default(), |m| trust.authorize(m))?;
+    assert_eq!(recovered.commit(), &second);
+    assert!(recovered.recovery().ignored_tail_bytes > 0);
+    let record = *recovered.inventory().get(&second.manifest_digest).ok_or("manifest absent")?;
+    let mut damaged = OpenOptions::new().read(true).write(true).open(&path)?;
+    damaged.seek(SeekFrom::Start(record.offset + 56))?;
+    let mut byte = [0; 1]; damaged.read_exact(&mut byte)?; byte[0] ^= 1;
+    damaged.seek(SeekFrom::Start(record.offset + 56))?; damaged.write_all(&byte)?; damaged.sync_all()?;
+    let recovered = Reader::open(&path, ReadLimits::default(), |m| trust.authorize(m))?;
+    assert_eq!(recovered.revision(), first);
+    assert_eq!(recovered.commit().trailer_offset, prior_footer);
+    Ok(())
+}
+
+#[test]
+fn portable_export_preserves_signatures_and_reachable_bytes_only() -> Result<()> {
+    let directory = tempfile::tempdir()?; let path = directory.path().join("source.asterion");
+    let (trust, _, payload, unused) = file(&path)?;
+    let reader = Reader::open(&path, ReadLimits::default(), |m| trust.authorize(m))?;
+    let destination = directory.path().join("independent.asterion");
+    Writer::materialize(&reader, &destination, ReadLimits::default(), false, |m| trust.authorize(m), &AtomicBool::new(false))?;
+    let transferred = Reader::open(&destination, ReadLimits::default(), |m| trust.authorize(m))?;
+    assert_eq!(reader.manifest().bytes()?, transferred.manifest().bytes()?);
+    assert_eq!(reader.revision(), transferred.revision());
+    assert_eq!(reader.get(payload.digest)?, transferred.get(payload.digest)?);
+    assert!(!transferred.inventory().contains_key(&unused.digest));
+    transferred.verify_closure(false, &AtomicBool::new(false))?;
+    Ok(())
+}
+
+#[test]
+fn missing_operative_content_prevents_promotion_but_optional_reference_does_not() -> Result<()> {
+    let directory = tempfile::tempdir()?; let path = directory.path().join("closure.asterion");
+    let (key, genesis, trust) = authority()?;
+    let mut writer = Writer::create(&path, ReadLimits::default())?;
+    let genesis_hash = writer.put(ChunkKind::AUTHORITY, &genesis.bytes()?)?;
+    let absent = ChunkRef { digest: Digest::chunk(ChunkKind::NATIVE, b"missing weights"), kind: ChunkKind::NATIVE, raw_bytes: 15 };
+    let mut closure = Closure { operation: "native.producer".into(), roots: vec![Edge { target: absent, class: DependencyClass::Operative, scope: "owned parameters".into() }] };
+    let root = writer.put(ChunkKind::CLOSURE, &closure.bytes()?)?;
+    let mut manifest = RevisionManifest::new(genesis.namespace, genesis_hash, None)?; manifest.owned_roots.insert(root);
+    assert!(writer.commit(sign(manifest.clone(), &key)?, |m| trust.authorize(m), &AtomicBool::new(false)).is_err());
+    assert!(Reader::inspect(&path, ReadLimits::default()).is_err());
+    closure.roots[0].class = DependencyClass::Optional;
+    manifest.owned_roots = BTreeSet::from([writer.put(ChunkKind::CLOSURE, &closure.bytes()?)?]);
+    writer.commit(sign(manifest, &key)?, |m| trust.authorize(m), &AtomicBool::new(false))?;
+    drop(writer);
+    let reader = Reader::open(&path, ReadLimits::default(), |m| trust.authorize(m))?;
+    reader.verify_closure(false, &AtomicBool::new(false))?;
+    assert!(closure::plan(&reader, &reader.manifest().manifest.required_roots(false), closure::Limits { include_optional: true, ..Default::default() }, &AtomicBool::new(false)).is_err());
+    Ok(())
+}
+
+#[test]
+fn persistent_balanced_map_keeps_history_and_revision_bound_range_cursors() -> Result<()> {
+    let cancel = AtomicBool::new(false); let mut store = MemoryStore::new(64 << 20); let mut map = MerkleMap::default();
+    let mut expected = BTreeMap::new();
+    for index in (0u32..4096).rev() {
+        let value = store.put(ChunkKind::NATIVE, &index.to_le_bytes())?;
+        map = map.insert(&mut store, &index.to_be_bytes(), value)?; expected.insert(index.to_be_bytes().to_vec(), value);
+    }
+    let checked = map.verify(&store, 8192, &cancel)?;
+    assert_eq!(checked.entries, 4096); assert!(checked.height <= 18);
+    let before = map;
+    let page = map.range(&store, &100u32.to_be_bytes(), Some(&300u32.to_be_bytes()), None, 17, 100, &cancel)?;
+    assert_eq!(page.entries, expected.range(100u32.to_be_bytes().to_vec()..300u32.to_be_bytes().to_vec()).take(17).map(|(k, v)| (k.clone(), *v)).collect::<Vec<_>>());
+    let cursor = page.next.ok_or("range should continue")?;
+    map = map.remove(&mut store, &125u32.to_be_bytes())?;
+    assert!(map.range(&store, &100u32.to_be_bytes(), Some(&300u32.to_be_bytes()), Some(&cursor), 17, 100, &cancel).is_err());
+    assert_eq!(map.get(&store, &125u32.to_be_bytes())?, None);
+    assert_eq!(before.get(&store, &125u32.to_be_bytes())?, expected.get(&125u32.to_be_bytes().to_vec()).copied());
+    map.verify(&store, 8192, &cancel)?;
+    assert!(map.verify(&store, 10, &cancel).is_err());
+    Ok(())
+}
+
+#[test]
+fn compressed_frames_are_independent_and_dead_roles_are_not_read() -> Result<()> {
+    let directory = tempfile::tempdir()?; let path = directory.path().join("selective.asterion");
+    let (trust, revision, payload, unrelated) = file(&path)?;
+    let before = Reader::open(&path, ReadLimits::default(), |m| trust.authorize(m))?;
+    let mut writer = Writer::append(&path, ReadLimits::default(), revision, |m| trust.authorize(m))?;
+    let raw = (0..4096).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+    let compressed = writer.put_chunk(ChunkKind::NATIVE, &raw, Codec::Zstd(3))?;
+    let mut manifest = before.manifest().manifest.clone(); manifest.parents.push(revision); manifest.owned_roots.insert(compressed.digest);
+    writer.commit(sign(manifest, &SigningKey::from_bytes(&[7; 32]))?, |m| trust.authorize(m), &AtomicBool::new(false))?; drop(writer);
+    let reader = Reader::open(&path, ReadLimits::default(), |m| trust.authorize(m))?;
+    assert_eq!(reader.get(compressed.digest)?.bytes, raw);
+    let entry = *reader.inventory().get(&unrelated.digest).ok_or("unrelated chunk absent")?;
+    let mut damaged = OpenOptions::new().write(true).open(&path)?; damaged.seek(SeekFrom::Start(entry.offset + 56))?; damaged.write_all(b"X")?; damaged.sync_all()?;
+    let selected = container::selective_read(&reader, &BTreeSet::from([payload.digest]), payload.raw_bytes, &AtomicBool::new(false))?;
+    assert_eq!(selected.len(), 1);
+    assert!(reader.get(unrelated.digest).is_err());
+    assert!(container::selective_read(&reader, &BTreeSet::from([payload.digest]), payload.raw_bytes - 1, &AtomicBool::new(false)).is_err());
+    Ok(())
+}

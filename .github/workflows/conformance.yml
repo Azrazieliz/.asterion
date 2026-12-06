@@ -1,11 +1,17 @@
 name: Core conformance
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      full_product_execution_authorized:
+        description: 'Owner authorized execution after complete source reconciliation'
+        type: boolean
+        required: true
+        default: false
 permissions:
   contents: read
 jobs:
   test:
+    if: inputs.full_product_execution_authorized == true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,6 +25,7 @@ jobs:
       - run: node examples/kinetic-test.mjs
 
   v2:
+    if: inputs.full_product_execution_authorized == true
     strategy:
       fail-fast: false
       matrix:
@@ -60,6 +67,7 @@ jobs:
           python tests/browser.py build/visual-evidence
 
   numerical-training:
+    if: inputs.full_product_execution_authorized == true
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

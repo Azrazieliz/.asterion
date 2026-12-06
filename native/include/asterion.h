@@ -9,7 +9,10 @@ typedef struct { uint8_t *data; size_t len; int32_t status; } AstBuffer;
 uint32_t ast_abi_version(void);
 AstBuffer ast_open(const uint8_t *options_json, size_t length);
 AstBuffer ast_request(uint64_t handle, const uint8_t *request_json, size_t length);
+/* Host-only construction. No file-originated kernel can call this boundary. */
+AstBuffer ast_construct(const uint8_t *construction_json, size_t length);
 AstBuffer ast_frame(uint64_t handle, uint32_t width, uint32_t height);
+AstBuffer ast_object_frame(uint64_t handle, const uint8_t *view_json, size_t length, uint32_t width, uint32_t height);
 AstBuffer ast_range(uint64_t handle, const uint8_t *resource_name, size_t length, uint64_t start, uint64_t end);
 void ast_cancel(uint64_t handle);
 void ast_close(uint64_t handle);

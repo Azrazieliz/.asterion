@@ -5,6 +5,7 @@ use crate::{component::check,component_binary::BinarySpan,executor::Environment,
     persistence::hash,scene::{AccessibleNode,Frame,Hit},session::{string,Session},Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet,VecDeque},io::Cursor,sync::{Arc,atomic::AtomicBool}};
+#[path="scene_dynamic.rs"]mod dynamic;
 
 type V3=[f32;3];type M4=[[f32;4];4];
 fn add(a:V3,b:V3)->V3{[a[0]+b[0],a[1]+b[1],a[2]+b[2]]}
@@ -50,19 +51,22 @@ impl RenderBudget{
 pub struct AssetCache{entries:VecDeque<(String,Arc<Asset>)>,frame:Option<(String,Arc<Rendered>)>}
 #[derive(Clone)]
 struct Geometry{positions:Vec<V3>,normals:Option<Vec<V3>>,tangents:Option<Vec<[f32;4]>>,uvs:BTreeMap<u32,Vec<[f32;2]>>,
-    colors:Option<Vec<[f32;4]>>,triangles:Vec<[u32;3]>,attributes:Vec<String>}
+    colors:Option<Vec<[f32;4]>>,triangles:Vec<[u32;3]>,attributes:Vec<String>,deformation:dynamic::Deformation}
+#[derive(Clone)]
 struct Instance{node:usize,node_name:String,mesh:usize,primitive:usize,material:usize,geometry:Arc<Geometry>,world:M4,normal:[V3;3]}
 #[derive(Clone)]
 struct Level{width:u32,height:u32,rgba:Arc<Vec<u8>>}
+#[derive(Clone)]
 struct TextureImage{linear:Vec<Level>,srgb:Vec<Level>}
 #[derive(Clone)]
 struct Texture{image:usize,texcoord:u32,wrap_s:gltf::texture::WrappingMode,wrap_t:gltf::texture::WrappingMode,
     mag:gltf::texture::MagFilter,min:gltf::texture::MinFilter}
 #[derive(Clone)]
-struct Material{base:[f32;4],metallic:f32,roughness:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,
+struct Material{base:[f32;4],metallic:f32,roughness:f32,emissive:V3,double_sided:bool,mask:Option<f32>,unlit:bool,blend:bool,
     base_texture:Option<Texture>,metal_texture:Option<Texture>,normal_texture:Option<(Texture,f32)>,
     occlusion_texture:Option<(Texture,f32)>,emissive_texture:Option<Texture>}
-struct Asset{description:Value,instances:Vec<Instance>,materials:Vec<Material>,images:Vec<TextureImage>,bounds:[V3;2],bindings:Value}
+#[derive(Clone)]
+struct Asset{description:Value,instances:Vec<Instance>,materials:Vec<Material>,images:Vec<TextureImage>,bounds:[V3;2],bindings:Value,rig:Option<Arc<dynamic::Rig>>}
 
 fn checked_end(offset:usize,stride:usize,count:usize,element:usize,length:usize)->Result<()> {
     let end=if count==0{Some(offset)}else{count.checked_sub(1).and_then(|n|n.checked_mul(stride)).and_then(|n|n.checked_add(element)).and_then(|n|n.checked_add(offset))};
@@ -139,7 +143,7 @@ fn texture(texture:gltf::Texture,texcoord:u32)->Texture{
 }
 fn material(m:gltf::Material)->Material{
     let p=m.pbr_metallic_roughness();Material{base:p.base_color_factor(),metallic:p.metallic_factor(),roughness:p.roughness_factor(),
-        emissive:m.emissive_factor(),double_sided:m.double_sided(),mask:if m.alpha_mode()==gltf::material::AlphaMode::Mask{Some(m.alpha_cutoff().unwrap_or(0.5))}else{None},unlit:m.unlit(),
+        emissive:m.emissive_factor(),double_sided:m.double_sided(),mask:if m.alpha_mode()==gltf::material::AlphaMode::Mask{Some(m.alpha_cutoff().unwrap_or(0.5))}else{None},unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,
         base_texture:p.base_color_texture().map(|t|texture(t.texture(),t.tex_coord())),
         metal_texture:p.metallic_roughness_texture().map(|t|texture(t.texture(),t.tex_coord())),
         normal_texture:m.normal_texture().map(|t|(texture(t.texture(),t.tex_coord()),t.scale())),
@@ -188,7 +192,8 @@ fn geometry(p:&gltf::Primitive,blob:&[u8],budget:&RenderBudget,available_bytes:u
         _=>return Err("E_CAPABILITY: non-surface glTF primitive".into()),
     };
     if triangles.len()>budget.triangles{return Err("E_LIMIT: triangle budget".into());}
-    Ok(Geometry{positions,normals,tangents,uvs,colors,triangles,attributes})
+    let deformation=dynamic::deformation(p,blob,count,available_bytes,c)?;
+    Ok(Geometry{positions,normals,tangents,uvs,colors,triangles,attributes,deformation})
 }
 
 impl Asset{
@@ -202,6 +207,24 @@ impl Asset{
         if source.byte_length>budget.resource_bytes as u64{return Err("E_LIMIT: GLB resource budget; original remains streamable".into());}
         let mut raw=Vec::with_capacity(source.byte_length as usize);source.range(0,source.byte_length,&mut raw,c)?;
         if hash(&raw)!=source.sha256{return Err("E_INTEGRITY: GLB span digest".into());}
+        // Resolve legacy authority at its original boundary, then share the
+        // native GLB parser/rasterizer with the neutral Checkpoint 19 route.
+        let mut descriptor=value.clone();let mut resolved=vec![];
+        if let Some(items)=value.get("semanticBindings"){
+            for binding in items.as_array().filter(|a|a.len()<=65_536).ok_or("E_LIMIT: scene semantic bindings")?{
+                let target=string(binding,"target")?;let authority=env.resolve(owner,target)?;
+                let(package,id)=target.split_once('/').ok_or("E_SCOPE")?;let(_,pin,manifest)=env.snapshot(package)?;
+                let mut binding=binding.clone();binding["revision"]=json!(pin);binding["objectHash"]=manifest["objects"][id].clone();
+                binding["type"]=authority["type"].clone();binding["authority"]=authority["authority"].clone();resolved.push(binding);
+            }
+        }
+        descriptor["semanticBindings"]=json!(resolved);
+        Self::from_glb(&raw,&descriptor,json!({"address":address,"revision":revision,
+            "objectHash":hash(crate::canonical(&object)?.as_bytes()),"binary":source.describe()}),budget,c,false)
+    }
+    fn from_glb(raw:&[u8],value:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool,native_dynamic:bool)->Result<Self>{
+        check(c)?;
+        if raw.len()>budget.resource_bytes{return Err("E_LIMIT: GLB source bytes".into());}
         if raw.len()<20||&raw[..4]!=b"glTF"||u32::from_le_bytes(raw[4..8].try_into()?)!=2||u32::from_le_bytes(raw[8..12].try_into()?)as usize!=raw.len(){
             return Err("E_ENCODING: exact GLB 2 envelope required".into());
         }
@@ -212,14 +235,14 @@ impl Asset{
             unsupported.push(json!({"kind":"external-buffer","reason":"no ambient URI resolution"}));
         }else{validate_buffers(doc,blob)?;}
         for extension in doc.extensions_used(){if extension!="KHR_materials_unlit"{unsupported.push(json!({"kind":"extension","name":extension}));}}
-        if doc.skins().len()>0{unsupported.push(json!({"kind":"skinning","count":doc.skins().len()}));}
-        if doc.animations().len()>0{unsupported.push(json!({"kind":"animation","count":doc.animations().len()}));}
+        if !native_dynamic&&doc.skins().len()>0{unsupported.push(json!({"kind":"skinning","count":doc.skins().len()}));}
+        if !native_dynamic&&doc.animations().len()>0{unsupported.push(json!({"kind":"animation","count":doc.animations().len()}));}
         for mesh in doc.meshes(){for p in mesh.primitives(){
-            if p.morph_targets().len()>0{unsupported.push(json!({"kind":"morph-targets","mesh":mesh.index(),"primitive":p.index()}));}
+            if !native_dynamic&&p.morph_targets().len()>0{unsupported.push(json!({"kind":"morph-targets","mesh":mesh.index(),"primitive":p.index()}));}
             if !matches!(p.mode(),gltf::mesh::Mode::Triangles|gltf::mesh::Mode::TriangleStrip|gltf::mesh::Mode::TriangleFan){
                 unsupported.push(json!({"kind":"non-surface-primitive","mesh":mesh.index(),"primitive":p.index()}));
             }
-            if p.material().alpha_mode()==gltf::material::AlphaMode::Blend{
+            if !native_dynamic&&p.material().alpha_mode()==gltf::material::AlphaMode::Blend{
                 unsupported.push(json!({"kind":"alpha-blend","material":p.material().index()}));
             }
         }}
@@ -234,20 +257,19 @@ impl Asset{
             for binding in items.as_array().filter(|a|a.len()<=65_536).ok_or("E_LIMIT: scene semantic bindings")?{
                 let node=binding["node"].as_u64().ok_or("E_TYPE: semantic node")? as usize;
                 let n=doc.nodes().nth(node).ok_or("E_INDEX: semantic node")?;
-                if let Some(primitive)=binding.get("primitive"){
+                if let Some(primitive)=binding.get("primitive").filter(|p|!p.is_null()){
                     let at=primitive.as_u64().ok_or("E_TYPE: semantic primitive")? as usize;
                     if n.mesh().is_none_or(|m|m.primitives().nth(at).is_none()){return Err("E_INDEX: semantic primitive".into());}
                 }
-                let target=string(binding,"target")?;let authority=env.resolve(owner,target)?;
-                let (package,id)=target.split_once('/').ok_or("E_SCOPE")?;let(_,pin,manifest)=env.snapshot(package)?;
+                let target=string(binding,"target")?;
                 let label=binding.get("label").map(|v|v.as_str().ok_or("E_TYPE: semantic label")).transpose()?.unwrap_or_else(||n.name().unwrap_or("Selected surface"));
                 if label.len()>1024{return Err("E_LIMIT: semantic label".into());}
-                bindings.push(json!({"node":node,"primitive":binding.get("primitive"),"target":target,"label":label,
-                    "revision":pin,"objectHash":manifest["objects"][id],"type":authority["type"],"authority":authority["authority"]}));
+                let mut resolved=binding.clone();resolved["node"]=json!(node);resolved["target"]=json!(target);resolved["label"]=json!(label);
+                bindings.push(resolved);
             }
         }
-        let mut description=json!({"address":address,"revision":revision,"objectHash":hash(crate::canonical(&object)?.as_bytes()),
-            "binary":source.describe(),"scene":{"index":scene.index(),"name":scene.name()},
+        let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],
+            "binary":origin["binary"],"scene":{"index":scene.index(),"name":scene.name()},
             "scenes":doc.scenes().map(|s|json!({"index":s.index(),"name":s.name()})).collect::<Vec<_>>(),
             "nodes":doc.nodes().map(|n|json!({"index":n.index(),"name":n.name(),"mesh":n.mesh().map(|m|m.index()),
                 "children":n.children().map(|c|c.index()).collect::<Vec<_>>(),"transform":n.transform().matrix()})).collect::<Vec<_>>(),
@@ -257,10 +279,10 @@ impl Asset{
             "preservation":"original GLB retained exactly; no conversion overwrites source",
             "quality":"rendering competency is separate from specialist intelligence and owner acceptance"});
         description["binary"]["wholeSpanDigestVerified"]=json!(true);
-        if !unsupported.is_empty(){return Ok(Self{description,instances:vec![],materials:vec![],images:vec![],bounds:[[0.;3];2],bindings:json!(bindings)});}
+        if !unsupported.is_empty(){return Ok(Self{description,instances:vec![],materials:vec![],images:vec![],bounds:[[0.;3];2],bindings:json!(bindings),rig:None});}
         let (images,image_bytes)=load_images(doc,blob,budget,c)?;
         let mut materials=doc.materials().map(material).collect::<Vec<_>>();let default_material=materials.len();
-        materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,emissive:[0.;3],double_sided:false,mask:None,unlit:false,
+        materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
             base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None});
         let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();
         let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;
@@ -277,7 +299,8 @@ impl Asset{
                     let key=(mesh.index(),p.index());
                     let geometry=if let Some(g)=cache.get(&key){Arc::clone(g)}else{
                         let g=geometry(&p,blob,budget,budget.decoded_bytes.saturating_sub(image_bytes+geometry_bytes),c)?;
-                        geometry_bytes+=g.positions.len()*(12+g.normals.as_ref().map_or(0,|_|12)+g.tangents.as_ref().map_or(0,|_|16)+g.colors.as_ref().map_or(0,|_|16)+g.uvs.len()*8)+g.triangles.len()*12;
+                        geometry_bytes+=g.positions.len()*(12+g.normals.as_ref().map_or(0,|_|12)+g.tangents.as_ref().map_or(0,|_|16)+g.colors.as_ref().map_or(0,|_|16)+g.uvs.len()*8)+g.triangles.len()*12+g.deformation.bytes();
+                        if geometry_bytes+image_bytes>budget.decoded_bytes{return Err("E_LIMIT: decoded geometry and deformation".into());}
                         let g=Arc::new(g);cache.insert(key,Arc::clone(&g));g
                     };
                     total_vertices=total_vertices.checked_add(geometry.positions.len()).filter(|n|*n<=budget.vertices).ok_or("E_LIMIT: instantiated scene vertices")?;
@@ -303,7 +326,9 @@ impl Asset{
         description["decodedGeometryBytes"]=json!(geometry_bytes);
         description["decodedImageBytes"]=json!(image_bytes);
         description["textures"]=json!(images.iter().map(|i|json!({"width":i.linear[0].width,"height":i.linear[0].height,"mipLevels":i.linear.len()})).collect::<Vec<_>>());
-        Ok(Self{description,instances,materials,images,bounds,bindings:json!(bindings)})
+        let rig=if native_dynamic{Some(Arc::new(dynamic::Rig::load(doc,blob,budget,budget.decoded_bytes.saturating_sub(geometry_bytes+image_bytes),c)?))}else{None};
+        if let Some(rig)=&rig{description["animation"]=rig.describe();description["renderer"]=json!("native-gltf/2");}
+        Ok(Self{description,instances,materials,images,bounds,bindings:json!(bindings),rig})
     }
 }
 
@@ -379,6 +404,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3)
     let tex=|texture:&Texture,srgb:bool|sample(&asset.images[texture.image],texture,triangle.coord(texture.texcoord,weights,lambda),srgb);
     if let Some(texture)=&material.base_texture{let t=tex(texture,true);for c in 0..4{base[c]*=t[c];}}
     if material.mask.is_some_and(|cutoff|base[3]<cutoff){return None;}
+    if material.blend&&base[3]<=0.{return None;}
     let mut normal=norm(std::array::from_fn(|c|(0..3).map(|i|triangle.screen[i].normal[c]*weights[i]).sum()));
     if !triangle.front{normal=mul(normal,-1.);}
     if let Some((texture,scale))=&material.normal_texture{
@@ -425,7 +451,59 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3)
         for c in 0..3{let x=(light[c]+emission[c]).max(0.);rgb[c]=((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14)).clamp(0.,1.);}
     }
     Some([(srgb_encode(rgb[0]).clamp(0.,1.)*255.).round()as u8,(srgb_encode(rgb[1]).clamp(0.,1.)*255.).round()as u8,
-        (srgb_encode(rgb[2]).clamp(0.,1.)*255.).round()as u8,255])
+        (srgb_encode(rgb[2]).clamp(0.,1.)*255.).round()as u8,if material.blend{(base[3].clamp(0.,1.)*255.).round()as u8}else{255}])
+}
+
+#[derive(Clone,Copy,Debug,Eq,PartialEq)]
+pub enum NativeMode{Surface,Topology,Uv,CrossSection}
+#[derive(Clone,Debug)]
+pub struct NativeView{
+    pub yaw:f32,pub pitch:f32,pub zoom:f32,pub mode:NativeMode,pub uv_set:u32,
+    pub section_axis:usize,pub section_position:f32,pub selected:Option<String>,
+    pub isolation:Vec<(usize,Option<usize>)>,pub time:f32,pub animation:Option<usize>,pub loop_animation:bool,legacy:bool,
+}
+impl Default for NativeView{
+    fn default()->Self{Self{yaw:0.35,pitch:0.15,zoom:1.,mode:NativeMode::Surface,uv_set:0,
+        section_axis:1,section_position:0.5,selected:None,isolation:vec![],time:0.,animation:None,loop_animation:true,legacy:false}}
+}
+impl NativeView{
+    pub fn from_value(v:&Value)->Result<Self>{
+        let mut out=Self::default();
+        let scalar=|name:&str,default:f32|->Result<f32>{
+            v.get(name).map_or(Ok(default),|v|v.as_f64().filter(|n|n.is_finite()&&n.abs()<=f32::MAX as f64).map(|n|n as f32).ok_or_else(||format!("E_TYPE: camera {name}").into()))
+        };
+        out.yaw=scalar("yaw",out.yaw)?;out.pitch=scalar("pitch",out.pitch)?;out.zoom=scalar("zoom",out.zoom)?;
+        if out.pitch.abs()>1.55||!(0.1..=20.).contains(&out.zoom){return Err("E_RANGE: camera pitch or zoom".into());}
+        out.mode=match v["mode"].as_str().unwrap_or("surface"){
+            "surface"=>NativeMode::Surface,"topology"=>NativeMode::Topology,"uv"=>NativeMode::Uv,"cross-section"=>NativeMode::CrossSection,
+            _=>return Err("E_UNSUPPORTED: native mesh view".into()),
+        };
+        out.uv_set=u32::try_from(v["uvSet"].as_u64().unwrap_or(0))?;
+        if out.uv_set>15{return Err("E_RANGE: UV set".into());}
+        out.section_axis=match v["sectionAxis"].as_str().unwrap_or("y"){"x"=>0,"y"=>1,"z"=>2,_=>return Err("E_TYPE: cross-section axis".into())};
+        out.section_position=scalar("sectionPosition",out.section_position)?;
+        if !(0.0..=1.0).contains(&out.section_position){return Err("E_RANGE: cross-section position".into());}
+        out.selected=v["feature"].as_str().map(str::to_owned);
+        out.time=scalar("time",0.)?;
+        if out.time<0.||out.time>1e12{return Err("E_RANGE: native animation time".into());}
+        out.animation=v.get("animation").filter(|v|!v.is_null()).map(|v|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: animation index")?)?)}).transpose()?;
+        out.loop_animation=v["loopAnimation"]!=false;
+        if let Some(isolation)=v["isolation"].as_array(){
+            if isolation.len()>1024{return Err("E_LIMIT: isolated mesh regions".into());}
+            for item in isolation{
+                let node=item.as_u64().or_else(||item["node"].as_u64()).ok_or("E_TYPE: isolated node")?;
+                let primitive=item.get("primitive").filter(|p|!p.is_null()).map(|p|p.as_u64().ok_or("E_TYPE: isolated primitive")).transpose()?;
+                out.isolation.push((usize::try_from(node)?,primitive.map(usize::try_from).transpose()?));
+            }
+        }else if v.get("isolation").is_some(){return Err("E_TYPE: isolation array".into());}
+        Ok(out)
+    }
+    pub fn value(&self)->Value{json!({"yaw":self.yaw,"pitch":self.pitch,"zoom":self.zoom,
+        "mode":match self.mode{NativeMode::Surface=>"surface",NativeMode::Topology=>"topology",NativeMode::Uv=>"uv",NativeMode::CrossSection=>"cross-section"},
+        "uvSet":self.uv_set,"sectionAxis":["x","y","z"][self.section_axis],"sectionPosition":self.section_position,
+        "feature":self.selected,"isolation":self.isolation.iter().map(|(node,primitive)|json!({"node":node,"primitive":primitive})).collect::<Vec<_>>(),
+        "time":self.time,"animation":self.animation,"loopAnimation":self.loop_animation})}
+    fn includes(&self,instance:&Instance)->bool{self.isolation.is_empty()||self.isolation.iter().any(|(node,primitive)|*node==instance.node&&primitive.is_none_or(|p|p==instance.primitive))}
 }
 
 struct Camera{eye:V3,right:V3,up:V3,forward:V3,scale:f32,width:u32,height:u32}
@@ -437,6 +515,15 @@ impl Camera{
         let forward=norm(sub(center,eye));let right=norm(cross(forward,[0.,1.,0.]));let up=cross(right,forward);
         Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height})
     }
+    fn configured(bounds:[V3;2],width:u32,height:u32,view:&NativeView)->Result<Self>{
+        let extent=sub(bounds[1],bounds[0]);let center=add(bounds[0],mul(extent,0.5));
+        let radius=extent[0].hypot(extent[1]).hypot(extent[2])*0.5;
+        let distance=radius*3.1/view.zoom;
+        let eye=add(center,[view.yaw.sin()*view.pitch.cos()*distance,view.pitch.sin()*distance,view.yaw.cos()*view.pitch.cos()*distance]);
+        if !radius.is_finite()||radius<=0.||eye.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: camera coordinate range".into());}
+        let forward=norm(sub(center,eye));let right=norm(cross(forward,[0.,1.,0.]));let up=cross(right,forward);
+        Ok(Self{eye,right,up,forward,scale:(width.min(height)as f32)*0.5/(22.5f32.to_radians().tan()),width,height})
+    }
     fn project(&self,world:V3,normal:V3)->Option<Screen>{let p=sub(world,self.eye);let depth=dot(p,self.forward);
         if !depth.is_finite()||depth<=0.{return None;}
         Some(Screen{xy:[self.width as f32*0.5+self.scale*dot(p,self.right)/depth,self.height as f32*0.5-self.scale*dot(p,self.up)/depth],
@@ -444,25 +531,43 @@ impl Camera{
 }
 fn edge(a:[f32;2],b:[f32;2],p:[f32;2])->f32{(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0])}
 struct Rendered{rgba:Vec<u8>,ids:Vec<u32>,faces:Vec<(u32,usize)>,width:u32,height:u32,work:u64}
+struct Transparent{pixel:usize,depth:f32,color:[u8;4],face:u32}
 fn render(asset:&Asset,width:u32,height:u32,yaw:f32,budget:&RenderBudget,c:&AtomicBool)->Result<Rendered>{
+    render_native(asset,width,height,&NativeView{yaw,legacy:true,..NativeView::default()},budget,c)
+}
+fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<Rendered>{
     if asset.description["renderSupported"]!=true{return Err(format!("E_CAPABILITY: unsupported glTF features {}",asset.description["unsupported"]).into());}
     let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=4_194_304).ok_or("E_LIMIT: asset viewport")?;
     let mut rgba=vec![0u8;count*4];for y in 0..height{let t=y as f32/height as f32;
         for pixel in rgba[(y*width*4)as usize..((y+1)*width*4)as usize].chunks_exact_mut(4){pixel.copy_from_slice(&[(24.+t*9.)as u8,(31.+t*10.)as u8,(43.+t*14.)as u8,255]);}}
     let mut depth=vec![f32::INFINITY;count];let mut ids=vec![u32::MAX;count];let mut faces=vec![];let mut face_id=0u32;let mut work=0u64;
-    let camera=Camera::new(asset.bounds,width,height,yaw)?;
+    let mut transparent=Vec::<Transparent>::new();
+    let transparent_limit=budget.decoded_bytes.saturating_sub(count.saturating_mul(12))/std::mem::size_of::<Transparent>();
+    if view.mode==NativeMode::Uv&&!asset.instances.iter().any(|i|view.includes(i)&&i.geometry.uvs.contains_key(&view.uv_set)){
+        return Err("E_UNAVAILABLE: requested UV set in selected surfaces".into());
+    }
+    let camera=if view.legacy{Camera::new(asset.bounds,width,height,view.yaw)?}else{Camera::configured(asset.bounds,width,height,view)?};
     for (instance_index,instance) in asset.instances.iter().enumerate(){
-        check(c)?;faces.push((face_id,instance_index));let geometry=&instance.geometry;
+        check(c)?;
+        if !view.includes(instance){continue;}
+        if view.mode==NativeMode::Uv&&!instance.geometry.uvs.contains_key(&view.uv_set){continue;}
+        faces.push((face_id,instance_index));let geometry=&instance.geometry;
+        let selected=view.selected.as_ref().is_some_and(|target|asset.bindings.as_array().is_some_and(|bindings|bindings.iter().any(|binding|
+            binding["target"]==target.as_str()&&binding["node"]==instance.node&&(binding["primitive"].is_null()||binding["primitive"]==instance.primitive))));
         let mut transformed=Vec::with_capacity(geometry.positions.len());
         for (i,p) in geometry.positions.iter().enumerate(){if i%4096==0{check(c)?;}
-            transformed.push(camera.project(position(instance.world,*p),geometry.normals.as_ref().map_or([0.;3],|n|transformed_normal(instance.normal,n[i]))));}
+            let world=position(instance.world,*p);let normal=geometry.normals.as_ref().map_or([0.;3],|n|transformed_normal(instance.normal,n[i]));
+            if view.mode==NativeMode::Uv{
+                let uv=geometry.uvs.get(&view.uv_set).ok_or("E_UNAVAILABLE: requested UV set")?[i];
+                transformed.push(Some(Screen{xy:[16.+uv[0]*(width as f32-32.),16.+(1.-uv[1])*(height as f32-32.)],inverse_depth:1.,world,normal}));
+            }else{transformed.push(camera.project(world,normal));}}
         let w=instance.world;let mirror=dot([w[0][0],w[0][1],w[0][2]],cross([w[1][0],w[1][1],w[1][2]],[w[2][0],w[2][1],w[2][2]]))<0.;
         for (triangle_index,indices) in geometry.triangles.iter().enumerate(){
             if triangle_index%128==0{check(c)?;}let current=face_id;face_id=face_id.checked_add(1).ok_or("E_LIMIT: face identity")?;
             let indices=indices.map(|i|i as usize);let points=indices.map(|i|transformed[i]);
             let [Some(a),Some(b),Some(d)]=points else{continue};let mut screen=[a,b,d];
             let area=edge(a.xy,b.xy,d.xy);if !area.is_finite()||area.abs()<1e-6{continue;}
-            let front=(area>0.)^mirror;if !front&&!asset.materials[instance.material].double_sided{continue;}
+            let front=(area>0.)^mirror;if !front&&!asset.materials[instance.material].double_sided&&view.mode!=NativeMode::Uv&&view.mode!=NativeMode::CrossSection{continue;}
             if geometry.normals.is_none(){let p=indices.map(|i|geometry.positions[i]);let normal=transformed_normal(instance.normal,norm(cross(sub(p[1],p[0]),sub(p[2],p[0]))));for s in &mut screen{s.normal=normal;}}
             let minx=a.xy[0].min(b.xy[0]).min(d.xy[0]).floor().max(0.)as u32;let maxx=a.xy[0].max(b.xy[0]).max(d.xy[0]).ceil().min(width as f32)as u32;
             let miny=a.xy[1].min(b.xy[1]).min(d.xy[1]).floor().max(0.)as u32;let maxy=a.xy[1].max(b.xy[1]).max(d.xy[1]).ceil().min(height as f32)as u32;
@@ -476,11 +581,204 @@ fn render(asset:&Asset,width:u32,height:u32,yaw:f32,budget:&RenderBudget,c:&Atom
                 if lambda.iter().any(|v|*v< -1e-6){continue;}
                 let inverse=(0..3).map(|i|lambda[i]*screen[i].inverse_depth).sum::<f32>();let z=1./inverse;let at=(y*width+x)as usize;
                 if !z.is_finite()||z>=depth[at]{continue;}let weights=std::array::from_fn(|i|lambda[i]*screen[i].inverse_depth/inverse);
-                if let Some(color)=shaded(asset,&triangle,weights,lambda,camera.eye){rgba[at*4..at*4+4].copy_from_slice(&color);depth[at]=z;ids[at]=current;}
+                let world:V3=std::array::from_fn(|k|(0..3).map(|i|screen[i].world[k]*weights[i]).sum());
+                if view.mode==NativeMode::CrossSection{
+                    let cut=asset.bounds[0][view.section_axis]+view.section_position*(asset.bounds[1][view.section_axis]-asset.bounds[0][view.section_axis]);
+                    if world[view.section_axis]>cut{continue;}
+                }
+                if let Some(mut color)=shaded(asset,&triangle,weights,lambda,camera.eye){
+                    if color[3]==0{continue;}
+                    let wire=(0..3).any(|i|lambda[i]/derivative_x[i].hypot(derivative_y[i]).max(1e-12)<0.8);
+                    if matches!(view.mode,NativeMode::Topology|NativeMode::Uv)&&wire{color=[130,221,205,255];}
+                    if selected{for k in 0..3{color[k]=((u16::from(color[k])*3+u16::from([111u8,221,197][k]))/4)as u8;}}
+                    if asset.materials[instance.material].blend&&color[3]<255{
+                        if transparent.len()>=transparent_limit.min(1_000_000){return Err("E_LIMIT: exact transparent fragment memory".into());}
+                        transparent.push(Transparent{pixel:at,depth:z,color,face:current});
+                    }else{rgba[at*4..at*4+4].copy_from_slice(&color);depth[at]=z;ids[at]=current;}
+                }
             }}
         }
     }
+    if !transparent.is_empty(){
+        check(c)?;let sort_work=(transparent.len() as u64).checked_mul(u64::from(usize::BITS-transparent.len().leading_zeros())).ok_or("E_LIMIT: transparency sort")?;
+        work=work.checked_add(sort_work).filter(|n|*n<=budget.fragment_work).ok_or("E_LIMIT: exact transparency work")?;
+        transparent.sort_unstable_by(|a,b|a.pixel.cmp(&b.pixel).then_with(||b.depth.total_cmp(&a.depth)).then_with(||a.face.cmp(&b.face)));
+        for(i,fragment)in transparent.iter().enumerate(){if i%4096==0{check(c)?;}
+            if fragment.depth>=depth[fragment.pixel]{continue;}let at=fragment.pixel*4;let alpha=f32::from(fragment.color[3])/255.;
+            for k in 0..3{let foreground=srgb_decode(f32::from(fragment.color[k])/255.);let background=srgb_decode(f32::from(rgba[at+k])/255.);
+                rgba[at+k]=(srgb_encode(foreground*alpha+background*(1.-alpha)).clamp(0.,1.)*255.).round() as u8;}
+            // Far-to-near order leaves the actually visible nearest surface
+            // as the selection target without discarding deeper contributors.
+            ids[fragment.pixel]=fragment.face;
+        }
+    }
     Ok(Rendered{rgba,ids,faces,width,height,work})
+}
+
+/// Same native GLB parser, material renderer and topology used by the legacy
+/// host, supplied with verified neutral-file bytes and actual semantic bindings.
+pub struct NativeAsset{asset:Arc<Asset>,source:String}
+pub struct NativeRendered{rendered:Rendered,source:String,view:NativeView,evaluated:Arc<Asset>}
+impl NativeRendered{
+    pub fn rgba(&self)->&[u8]{&self.rendered.rgba}
+    pub fn width(&self)->u32{self.rendered.width}
+    pub fn height(&self)->u32{self.rendered.height}
+    pub fn view(&self)->Value{self.view.value()}
+}
+impl NativeAsset{
+    /// Direct explicit-mesh representation. No GLB conversion becomes a new
+    /// authority; semantic coordinates and the authored material state remain
+    /// the source of the viewport and exact picking.
+    pub fn from_mesh(value:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool)->Result<Self>{
+        check(c)?;let source=crate::operative::digest("native-explicit-mesh",value)?;
+        let parts=value["parts"].as_array().cloned().unwrap_or_else(||vec![value.clone()]);
+        if parts.is_empty()||parts.len()>budget.nodes{return Err("E_LIMIT: explicit mesh parts".into());}
+        let mut instances=Vec::new();let mut materials=Vec::new();let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut bytes=0usize;
+        let mut vertices=0usize;let mut triangles=0usize;
+        for (index,part) in parts.iter().enumerate(){
+            check(c)?;
+            let positions:Vec<V3>=serde_json::from_value(part.get("vertices").or_else(||part.get("positions")).ok_or("E_TYPE: explicit positions")?.clone())?;
+            let faces:Vec<[u32;3]>=serde_json::from_value(part.get("faces").or_else(||part.get("triangles")).ok_or("E_TYPE: explicit triangle topology")?.clone())?;
+            vertices=vertices.checked_add(positions.len()).filter(|n|*n<=budget.vertices).ok_or("E_LIMIT: explicit vertices")?;
+            triangles=triangles.checked_add(faces.len()).filter(|n|*n<=budget.triangles).ok_or("E_LIMIT: explicit triangles")?;
+            if positions.is_empty()||faces.is_empty()||positions.iter().flatten().any(|n|!n.is_finite())||faces.iter().flatten().any(|i|*i as usize>=positions.len()){
+                return Err("E_INTEGRITY: explicit mesh topology or coordinates".into());
+            }
+            let normals=part.get("normals").map(|v|serde_json::from_value::<Vec<V3>>(v.clone())).transpose()?;
+            let tangents=part.get("tangents").map(|v|serde_json::from_value::<Vec<[f32;4]>>(v.clone())).transpose()?;
+            let colors=part.get("colors").map(|v|serde_json::from_value::<Vec<[f32;4]>>(v.clone())).transpose()?;
+            let mut uvs=BTreeMap::new();
+            if let Some(sets)=part["uvSets"].as_object(){for(set,points)in sets{let set=set.parse::<u32>()?;if set>15{return Err("E_LIMIT: explicit UV sets".into());}uvs.insert(set,serde_json::from_value::<Vec<[f32;2]>>(points.clone())?);}}
+            else if part["uvs"].is_array(){uvs.insert(0,serde_json::from_value(part["uvs"].clone())?);}
+            for(length,finite)in normals.iter().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite())))
+                .chain(tangents.iter().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite()))))
+                .chain(colors.iter().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite()))))
+                .chain(uvs.values().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite())))){
+                if length!=positions.len()||!finite{return Err("E_INTEGRITY: explicit attribute extent".into());}
+            }
+            bytes=bytes.checked_add(positions.len()*(12+normals.as_ref().map_or(0,|_|12)+tangents.as_ref().map_or(0,|_|16)+colors.as_ref().map_or(0,|_|16)+uvs.len()*8)+faces.len()*12)
+                .filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: explicit decoded bytes")?;
+            let material_value=part.get("material").unwrap_or(&Value::Null);
+            if ["baseTexture","normalTexture","metallicRoughnessTexture","emissiveTexture"].iter().any(|key|!material_value[*key].is_null()){
+                return Err("E_DEPENDENCY: explicit textured mesh needs its typed native texture resources or retained GLB closure".into());
+            }
+            let base=material_value.get("baseColor").map(|v|serde_json::from_value::<[f32;4]>(v.clone())).transpose()?.unwrap_or([1.;4]);
+            let roughness=material_value["roughness"].as_f64().unwrap_or(1.) as f32;let metallic=material_value["metallic"].as_f64().unwrap_or(0.) as f32;
+            if base.iter().any(|v|!v.is_finite()||*v<0.||*v>1.)||![roughness,metallic].iter().all(|v|v.is_finite()&&(0.0..=1.0).contains(v)){return Err("E_RANGE: explicit PBR material".into());}
+            let mat=materials.len();materials.push(Material{base,roughness,metallic,emissive:[0.;3],double_sided:material_value["doubleSided"]==true,
+                mask:None,unlit:material_value["unlit"]==true,blend:base[3]<1.,base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None});
+            let world=part.get("transform").map(|v|serde_json::from_value::<M4>(v.clone())).transpose()?.map(|m|
+                if part["matrixConvention"]=="column-major"{m}else{std::array::from_fn(|column|std::array::from_fn(|row|m[row][column]))}).unwrap_or(IDENTITY);
+            if world.iter().flatten().any(|n|!n.is_finite()){return Err("E_TYPE: explicit mesh transform".into());}
+            for p in &positions{let p=position(world,*p);for k in 0..3{bounds[0][k]=bounds[0][k].min(p[k]);bounds[1][k]=bounds[1][k].max(p[k]);}}
+            let mut attributes=vec!["POSITION".into()];if normals.is_some(){attributes.push("NORMAL".into());}for set in uvs.keys(){attributes.push(format!("TEXCOORD_{set}"));}
+            let geometry=Arc::new(Geometry{positions,normals,tangents,uvs,colors,triangles:faces,attributes,deformation:dynamic::Deformation::default()});
+            instances.push(Instance{node:part["node"].as_u64().map(usize::try_from).transpose()?.unwrap_or(index),node_name:part["name"].as_str().unwrap_or("Surface").into(),mesh:index,primitive:0,material:mat,geometry,world,normal:normal_matrix(world)?});
+        }
+        let bindings=value["semanticBindings"].as_array().cloned().unwrap_or_default();
+        for binding in &bindings{let node=binding["node"].as_u64().ok_or("E_TYPE: explicit semantic node")? as usize;
+            if !instances.iter().any(|i|i.node==node)||binding["target"].as_str().is_none(){return Err("E_SCOPE: explicit semantic binding".into());}}
+        let mut modes=vec!["surface","topology","cross-section"];if instances.iter().any(|i|!i.geometry.uvs.is_empty()){modes.push("uv");}
+        let description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],"source":source,
+            "renderSupported":true,"renderer":"native-explicit-mesh/1","viewerModes":modes,"vertices":vertices,"triangles":triangles,
+            "bounds":bounds,"decodedGeometryBytes":bytes,"decodedImageBytes":0,"semanticBindings":bindings,
+            "nodes":instances.iter().map(|i|json!({"index":i.node,"name":i.node_name,"mesh":i.mesh,"transform":i.world})).collect::<Vec<_>>(),
+            "components":instances.iter().map(|i|json!({"id":{"node":i.node,"primitive":i.primitive},"node":i.node,"primitive":i.primitive,"label":i.node_name,"uvSets":i.geometry.uvs.keys().collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "primitives":instances.iter().map(|i|json!({"node":i.node,"mesh":i.mesh,"primitive":i.primitive,"material":i.material,"vertices":i.geometry.positions.len(),"triangles":i.geometry.triangles.len(),"attributes":i.geometry.attributes})).collect::<Vec<_>>()});
+        Ok(Self{asset:Arc::new(Asset{description,instances,materials,images:Vec::new(),bounds,bindings:json!(bindings),rig:None}),source})
+    }
+    pub fn load(raw:&[u8],descriptor:&Value,mut origin:Value,budget:&RenderBudget,c:&AtomicBool)->Result<Self>{
+        check(c)?;
+        let source=hash(raw);
+        origin["binary"]=json!({"byteLength":raw.len(),"sha256":source,"source":"pinned native resource bytes","wholeSpanDigestVerified":true});
+        let mut asset=Asset::from_glb(raw,descriptor,origin,budget,c,true)?;
+        asset.description["components"]=json!(asset.instances.iter().map(|i|json!({"id":{"node":i.node,"primitive":i.primitive},
+            "node":i.node,"primitive":i.primitive,"label":i.node_name,"uvSets":i.geometry.uvs.keys().collect::<Vec<_>>()})).collect::<Vec<_>>());
+        asset.description["viewerModes"]=json!(["surface","topology","cross-section"]);
+        if asset.instances.iter().any(|i|!i.geometry.uvs.is_empty()){
+            asset.description["viewerModes"].as_array_mut().ok_or("E_INTERNAL: view modes")?.push(json!("uv"));
+        }
+        asset.description["inspection"] = json!({"orbit":"yaw and pitch","zoom":true,"isolation":"authored node/primitive",
+            "topology":"actual triangle boundaries","uv":"native UV coordinates","crossSection":"fragment clip at a selected native plane; no source geometry mutation"});
+        Ok(Self{asset:Arc::new(asset),source})
+    }
+    pub fn describe(&self)->&Value{&self.asset.description}
+    pub fn render(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<NativeRendered>{
+        for (node,primitive) in &view.isolation{
+            if !self.asset.instances.iter().any(|i|i.node==*node&&primitive.is_none_or(|p|i.primitive==p)){
+                return Err("E_SCOPE: isolated region is absent from the selected mesh".into());
+            }
+        }
+        let evaluated=if self.asset.rig.is_some(){Arc::new(dynamic::evaluate(&self.asset,view,budget,c)?)}else{Arc::clone(&self.asset)};
+        let rendered=render_native(&evaluated,width,height,view,budget,c)?;
+        Ok(NativeRendered{rendered,source:self.source.clone(),view:view.clone(),evaluated})
+    }
+    pub fn pick(&self,frame:&NativeRendered,x:u32,y:u32,c:&AtomicBool)->Result<Value>{
+        check(c)?;
+        if frame.source!=self.source||x>=frame.rendered.width||y>=frame.rendered.height{return Err("E_CONFLICT: viewport source or selection bounds".into());}
+        let rendered=&frame.rendered;let face=rendered.ids[(y*rendered.width+x)as usize];
+        let mut result=json!({"source":self.source,"pixel":[x,y],"view":frame.view.value(),"viewport":[rendered.width,rendered.height],
+            "selection":null,"authority":"exact native mesh topology and authored semantic bindings"});
+        if face==u32::MAX{return Ok(result);}
+        let &(first,index)=rendered.faces.iter().rev().find(|(first,_)|*first<=face).ok_or("E_INTEGRITY: native face identity")?;
+        let asset=&frame.evaluated;
+        let instance=&asset.instances[index];let triangle=(face-first)as usize;
+        let indices=*instance.geometry.triangles.get(triangle).ok_or("E_INTEGRITY: native triangle identity")?;
+        let positions=indices.map(|i|position(instance.world,instance.geometry.positions[i as usize]));
+        let bindings=asset.bindings.as_array().ok_or("E_TYPE: semantic bindings")?.iter()
+            .filter(|binding|binding["node"]==instance.node&&(binding["primitive"].is_null()||binding["primitive"]==instance.primitive)&&
+                (binding["triangle"].is_null()||binding["triangle"]==triangle)).cloned().collect::<Vec<_>>();
+        let camera=Camera::configured(asset.bounds,rendered.width,rendered.height,&frame.view)?;
+        let screens=if frame.view.mode==NativeMode::Uv{
+            let uv=instance.geometry.uvs.get(&frame.view.uv_set).ok_or("E_UNAVAILABLE: UV set")?;
+            indices.map(|i|Some(Screen{xy:[16.+uv[i as usize][0]*(rendered.width as f32-32.),16.+(1.-uv[i as usize][1])*(rendered.height as f32-32.)],
+                inverse_depth:1.,world:position(instance.world,instance.geometry.positions[i as usize]),normal:[0.;3]}))
+        }else{positions.map(|p|camera.project(p,[0.;3]))};
+        let [Some(a),Some(b),Some(d)]=screens else{return Err("E_INTEGRITY: picked triangle projection".into());};
+        let area=edge(a.xy,b.xy,d.xy);let p=[x as f32+0.5,y as f32+0.5];
+        let lambda=[edge(b.xy,d.xy,p)/area,edge(d.xy,a.xy,p)/area,edge(a.xy,b.xy,p)/area];
+        let inverse=lambda[0]*a.inverse_depth+lambda[1]*b.inverse_depth+lambda[2]*d.inverse_depth;
+        let weights=[lambda[0]*a.inverse_depth/inverse,lambda[1]*b.inverse_depth/inverse,lambda[2]*d.inverse_depth/inverse];
+        if weights.iter().any(|w|!w.is_finite()){return Err("E_INTEGRITY: picked barycentric coordinates".into());}
+        let point:V3=std::array::from_fn(|k|(0..3).map(|i|positions[i][k]*weights[i]).sum());
+        let uv=instance.geometry.uvs.iter().map(|(set,uv)|(set.to_string(),json!(std::array::from_fn::<_,2,_>(|k|(0..3).map(|i|uv[indices[i]as usize][k]*weights[i]).sum::<f32>())))).collect::<serde_json::Map<_,_>>();
+        result["selection"]=json!({"node":instance.node,"name":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,
+            "triangle":triangle,"indices":indices,"positions":positions,"barycentric":weights,"point":point,"uvSets":uv,
+            "material":instance.material,"semanticBindings":bindings,"semanticState":if bindings.is_empty(){"unbound geometry"}else{"authored correspondence"}});
+        if frame.view.mode==NativeMode::Uv{
+            // UV islands may overlap. The viewport's visible triangle remains
+            // precise; no uniqueness claim is made from the UV projection.
+            result["selection"]["projectionUniqueness"]=json!("UV projection can overlap; triangle and source coordinates remain explicit");
+        }
+        Ok(result)
+    }
+}
+
+/// One decoded model and one raster per session. Clearing a disposable cache
+/// cannot remove source knowledge or make an accepted file dependent on it.
+#[derive(Default)]
+pub struct NativeAssetCache{
+    asset:Option<(String,Arc<NativeAsset>)>,frame:Option<(String,Arc<NativeRendered>)>,
+}
+impl NativeAssetCache{
+    pub fn find(&self,key:&str)->Option<Arc<NativeAsset>>{self.asset.as_ref().filter(|(k,_)|k==key).map(|(_,a)|Arc::clone(a))}
+    pub fn load(&mut self,key:&str,raw:&[u8],descriptor:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool)->Result<Arc<NativeAsset>>{
+        if let Some(asset)=self.find(key){return Ok(asset);}
+        self.asset=None;self.frame=None;
+        let asset=Arc::new(NativeAsset::load(raw,descriptor,origin,budget,c)?);
+        self.asset=Some((key.into(),Arc::clone(&asset)));Ok(asset)
+    }
+    pub fn load_mesh(&mut self,key:&str,descriptor:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool)->Result<Arc<NativeAsset>>{
+        if let Some(asset)=self.find(key){return Ok(asset);}self.asset=None;self.frame=None;
+        let asset=Arc::new(NativeAsset::from_mesh(descriptor,origin,budget,c)?);self.asset=Some((key.into(),Arc::clone(&asset)));Ok(asset)
+    }
+    pub fn frame(&mut self,key:&str,asset:&NativeAsset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<Arc<NativeRendered>>{
+        let cache_key=format!("{key}:{width}:{height}:{}",serde_json::to_string(&view.value())?);
+        if let Some((existing,frame))=&self.frame{if existing==&cache_key{return Ok(Arc::clone(frame));}}
+        self.frame=None;let frame=Arc::new(asset.render(width,height,view,budget,c)?);
+        self.frame=Some((cache_key,Arc::clone(&frame)));Ok(frame)
+    }
+    pub fn clear(&mut self){self.asset=None;self.frame=None;}
 }
 
 fn asset(s:&Session,address:&str,c:&AtomicBool)->Result<(String,Arc<Asset>)>{

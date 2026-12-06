@@ -1,0 +1,359 @@
+"""Actual owned inference with native cooperation, protected edits and retained state."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from fractions import Fraction
+from hashlib import sha256
+import math
+from pathlib import Path
+import torch
+from torch.nn import functional as F
+
+from .contracts import NativeContext, OwnedFault, digest
+from .tokenization import ByteTokenizer
+from . import exports
+
+
+@dataclass
+class ProductionResult:
+    profile: str
+    native_state: dict
+    outputs: list[dict] = field(default_factory=list)
+    receipts: list[dict] = field(default_factory=list)
+    status: str = "unaccepted_candidate"
+    quality: str = "requires_independent_evaluation"
+
+
+def integrate_field(field, shape, context, *, steps, seed, device, budget, source=None,
+                    initial=None, constraint=None, checkpoint=None):
+    """Heun integration of an acquired flow, with checkpointable native state."""
+    if type(steps) is not int or steps <= 0 or any(type(n) is not int or n <= 0 for n in shape):
+        raise OwnedFault("invalid_input", "Invalid flow schedule or extent")
+    generator = torch.Generator(device=device).manual_seed(seed)
+    size = math.prod(shape) * 4
+    budget.charge(reserve=size * 5)
+    try:
+        if initial is None:
+            state = torch.randn(shape, device=device, generator=generator)
+            start = 0
+        else:
+            if initial["seed"] != seed or initial["steps"] != steps or tuple(initial["state"].shape) != tuple(shape):
+                raise OwnedFault("rebase_required", "Flow resume state differs from pinned invocation")
+            state, start = initial["state"].to(device), initial["step"]
+        with torch.no_grad():
+            for step in range(start, steps):
+                budget.charge(work=math.prod(shape) * 2)
+                time = torch.full((shape[0],), step / steps, device=device)
+                velocity = field(state, time, context, source=source)
+                proposal = state + velocity / steps
+                next_time = torch.full((shape[0],), (step + 1) / steps, device=device)
+                corrected = field(proposal, next_time, context, source=source)
+                state = state + (velocity + corrected) / (2 * steps)
+                if constraint is not None:
+                    state = constraint(state, (step + 1) / steps)
+                if not torch.isfinite(state).all():
+                    raise OwnedFault("nonfinite_inference", "Owned vector field left its numerical domain")
+                if checkpoint is not None:
+                    checkpoint({"step": step + 1, "steps": steps, "seed": seed, "state": state})
+        return state
+    finally:
+        budget.release(size * 5)
+
+
+class ProductionSession:
+    def __init__(self, bundle, native_context: NativeContext, tokenizer=None):
+        self.bundle, self.context = bundle, native_context
+        self.model, self.spec = bundle.model, bundle.model.spec
+        self.device = next(self.model.parameters()).device
+        self.assets = bundle.manifest.get("owned_assets", {})
+        self.tokenizer = tokenizer or ByteTokenizer(self.assets.get("tokenizer", {}).get("merges", ()))
+        if self.tokenizer.vocabulary > self.spec.vocabulary:
+            raise OwnedFault("incompatible_tokenizer", "Tokenizer exceeds owned token embedding")
+
+    def _context(self, request):
+        tokens = self.tokenizer.encode(request.get("brief", ""), bos=True, eos=True)
+        with torch.no_grad():
+            context = self.model.intent(torch.tensor([tokens], device=self.device, dtype=torch.long))
+        # Native fields have already been bound to typed roles by the resolver.
+        # Their full original state remains accessible through the context.
+        for binding in request.get("native_calls", ()):
+            if binding["phase"] != "planning":
+                continue
+            if binding.get("specialist") and not request.get("specialist_operation"):
+                raise OwnedFault("invalid_route", "Ordinary artwork cannot consume a specialist Methodology")
+            result = self.context.invoke(binding["contract"], binding["inputs"])
+            for role in binding.get("conditioning_roles", ()):
+                values = torch.as_tensor(result[role], dtype=context.dtype, device=self.device)
+                if values.ndim == 2:
+                    values = values[None]
+                if values.ndim != 3 or values.shape[0] != 1 or values.shape[-1] != self.spec.context_width:
+                    raise OwnedFault("semantic_incompatibility", "Native context projection contract mismatch", role=role)
+                context = torch.cat((context, values), 1)
+        return context
+
+    def produce(self, request):
+        if request.get("profile") != self.spec.profile:
+            raise OwnedFault("semantic_incompatibility", "Requested derivative differs from owned intelligence")
+        if request.get("model_revision") != self.bundle.revision:
+            raise OwnedFault("stale_receipt", "Inference model revision changed")
+        if type(request.get("seed")) is not int:
+            raise OwnedFault("invalid_input", "A recorded inference seed is required")
+        if request.get("resources"):
+            from .resources import selected_inputs
+            request = selected_inputs(self.context, request)
+        before = self.bundle.parameter_digest()
+        context = self._context(request)
+        with torch.inference_mode():
+            dispatch = {"E01": self._image, "E02": self._image, "E03": self._geometry,
+                        "E04": self._animation, "E05": self._sound, "E06": self._voice,
+                        "E07": self._writing, "E08": self._identification, "E09": self._creator}
+            result = dispatch[self.spec.profile](request, context)
+            result.native_state["retained_inputs"] = request.get("retained_inputs", {})
+            for binding in request.get("native_calls", ()):
+                if binding["phase"] == "refinement":
+                    inputs = dict(binding["inputs"])
+                    inputs[binding["state_role"]] = result.native_state
+                    returned = self.context.invoke(binding["contract"], inputs)
+                    result.native_state = returned[binding["result_role"]]
+            witnesses = self.context.accept(request.get("predicates", ()), result.native_state)
+        if before != self.bundle.parameter_digest():
+            raise OwnedFault("receiver_adaptation", "Native consumption changed receiving parameters")
+        result.receipts.extend(self.context.receipts)
+        result.receipts.append({"model": self.bundle.revision, "parameter_digest": before, "seed": request["seed"], "exact_witnesses": witnesses})
+        # Exact predicates are not artistic/empirical acceptance. The independent
+        # admission owner decides final acceptance and file publication.
+        result.status = "exact_constraints_satisfied_candidate"
+        return result
+
+    def _flow(self, flow, request, context, extent, *, source=None, field=None):
+        factor = flow.codec.factor
+        shape = (1, self.spec.latent_channels, *(math.ceil(n / factor) for n in extent))
+        encoded_source = flow.codec.encode(source) if source is not None else None
+        latent = integrate_field(field or flow, shape, context, steps=request["steps"], seed=request["seed"],
+                                 device=self.device, budget=self.context.budget, source=encoded_source,
+                                 initial=request.get("resume"), checkpoint=request.get("checkpoint"))
+        return flow.codec.decode(latent, extent), latent
+
+    def _image(self, request, context):
+        import numpy as np
+        height, width = request["height"], request["width"]
+        source_pixels = request.get("source_pixels")
+        source = None
+        if source_pixels is not None:
+            source_pixels = np.asarray(source_pixels)
+            exports.rgba_bytes(source_pixels)
+            if source_pixels.shape[:2] != (height, width):
+                raise OwnedFault("invalid_input", "Source image dimensions changed")
+            source = torch.from_numpy(source_pixels.copy()).permute(2, 0, 1)[None].to(self.device).float() / 127.5 - 1
+        decoded, latent = self._flow(self.model, request, context, (height, width), source=source)
+        pixels = ((decoded[0].permute(1, 2, 0).clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).cpu().numpy()
+        if source is not None:
+            mask = np.asarray(request["editable_mask"], dtype=bool)
+            if mask.shape != (height, width):
+                raise OwnedFault("invalid_input", "Editable region mask mismatch")
+            pixels[~mask] = source_pixels[~mask]
+        state = {"pixels": pixels, "latent": latent, "regions": request.get("regions", {}),
+                 "source_revision": request.get("source_revision"), "native_2d": True,
+                 "generated_content": True, "protected_mask": None if source is None else ~mask}
+        return ProductionResult(self.spec.profile, state)
+
+    def _animation(self, request, context):
+        import numpy as np
+        count, height, width = request["frames"], request["height"], request["width"]
+        durations = [Fraction(x) for x in request["durations"]]
+        if count <= 0 or len(durations) != count or any(x <= 0 for x in durations):
+            raise OwnedFault("invalid_input", "Animation schedule is incomplete")
+        source_pixels = request.get("source_pixels")
+        source = None
+        if source_pixels is not None:
+            source_pixels = np.asarray(source_pixels)
+            exports.rgba_bytes(source_pixels)
+            source = torch.from_numpy(source_pixels.copy()).permute(2, 0, 1)[None, :, None].float().to(self.device) / 127.5 - 1
+            source = source.expand(-1, -1, count, -1, -1)
+        # Exact phase/overlap construction is a native Motion call, not a text prompt.
+        if request.get("motion_contract"):
+            motion = self.context.invoke(request["motion_contract"], request["motion_inputs"])
+            fields = torch.as_tensor(motion[request["motion_context_role"]], device=self.device, dtype=context.dtype)
+            context = torch.cat((context, fields[None] if fields.ndim == 2 else fields), 1)
+        decoded, latent = self._flow(self.model, request, context, (count, height, width), source=source)
+        frames = ((decoded[0].permute(1, 2, 3, 0).clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).cpu().numpy()
+        if source_pixels is not None:
+            mask = np.asarray(request["editable_mask"], dtype=bool)
+            if mask.shape != (height, width):
+                raise OwnedFault("invalid_input", "Protected 2D animation mask mismatch")
+            frames[:, ~mask] = source_pixels[~mask]
+        return ProductionResult("E04", {"frames": frames, "durations": durations, "latent": latent,
+                                         "regions": request.get("regions", {}), "native_2d": True,
+                                         "source_revision": request.get("source_revision"),
+                                         "completion_status": "generated_not_observed"})
+
+    def _sample_token(self, logits, request, generator, *, allowed=None):
+        if allowed is not None:
+            mask = torch.full_like(logits, -torch.inf)
+            mask[list(allowed)] = logits[list(allowed)]
+            logits = mask
+        temperature = request.get("temperature", 1.0)
+        if temperature == 0:
+            return int(torch.argmax(logits))
+        if not math.isfinite(temperature) or temperature < 0:
+            raise OwnedFault("invalid_input", "Sampling temperature is invalid")
+        probabilities = torch.softmax(logits / temperature, -1)
+        if not torch.isfinite(probabilities).all() or probabilities.sum() <= 0:
+            raise OwnedFault("invalid_distribution", "No admissible generated continuation")
+        return int(torch.multinomial(probabilities, 1, generator=generator))
+
+    def _sequence(self, sequence, tokens, context, request, *, grammar=None):
+        generator = torch.Generator(device=self.device).manual_seed(request["seed"])
+        limit = request["max_tokens"]
+        working = list(tokens)
+        base_context = context
+        for step in range(limit):
+            self.context.budget.charge(work=len(working) * sequence.spec.width * sequence.spec.depth)
+            # Long native memory is queried at declared boundaries; never silently
+            # truncate a canonical binding into a fixed learned summary.
+            if request.get("memory_contract") and step % request.get("memory_interval", 256) == 0:
+                memory = self.context.invoke(request["memory_contract"], {**request["memory_inputs"], request["memory_cursor_role"]: len(working)})
+                selected = torch.as_tensor(memory[request["memory_result_role"]], device=self.device, dtype=context.dtype)
+                context = torch.cat((base_context, selected[None] if selected.ndim == 2 else selected), 1)
+            tensor = torch.tensor([working], device=self.device, dtype=torch.long)
+            logits = sequence(tensor, context)[0, -1]
+            allowed = grammar(working) if grammar else range(self.tokenizer.vocabulary)
+            token = self._sample_token(logits, request, generator, allowed=allowed)
+            working.append(token)
+            if token == self.tokenizer.EOS:
+                return working
+        raise OwnedFault("resumable_pause", "Sequence token budget ended before a complete result", tokens=working)
+
+    def _writing(self, request, context):
+        prefix = self.tokenizer.encode(request.get("prefix", ""), bos=True)
+        generated = self._sequence(self.model, prefix, context, request)
+        text = self.tokenizer.decode(generated)
+        state = {"text": text, "tokens": generated, "document": request.get("document"),
+                 "proposed_events": [], "source_spans": request.get("source_spans", {})}
+        # Factual/canonical entailment is checked by actual pinned native operators.
+        if request.get("semantic_contract"):
+            verified = self.context.invoke(request["semantic_contract"], {**request["semantic_inputs"], request["text_role"]: text})
+            state.update(verified[request["semantic_result_role"]])
+        if request.get("edit_span"):
+            original = request["original_text"]
+            start, end = request["edit_span"]
+            if not 0 <= start <= end <= len(original):
+                raise OwnedFault("invalid_input", "Requested document edit span")
+            state["replacement"] = text
+            state["text"] = original[:start] + text + original[end:]
+            state["protected_prefix"], state["protected_suffix"] = original[:start], original[end:]
+        return ProductionResult("E07", state)
+
+    def _sound(self, request, context):
+        score = request.get("score_tokens")
+        if score is None:
+            score = self._sequence(self.model.structure, [self.tokenizer.BOS], context, request)
+        score_tensor = torch.tensor([score], device=self.device, dtype=torch.long)
+        def field(state, time, native, *, source=None):
+            return self.model(state, time, native, score_tensor, source=source)
+        decoded, latent = self._flow(self.model.audio, request, context, (request["samples"],), field=field)
+        samples = decoded[0].transpose(0, 1).cpu().numpy()
+        if abs(samples).max(initial=0) > request.get("ceiling", 1.0):
+            raise OwnedFault("unaccepted_candidate", "Generated audio violates the requested sample ceiling")
+        state = {"audio": samples, "sample_rate": self.spec.sample_rate, "score_tokens": score, "latent": latent,
+                 "musical": request.get("musical", False), "components": {}}
+        for component in request.get("components", ()):
+            component_request = {**request, **component, "components": [], "seed": component["seed"]}
+            child = self._sound(component_request, self._context(component_request))
+            state["components"][component["id"]] = child.native_state["audio"]
+        if request.get("mix_contract"):
+            mixed = self.context.invoke(request["mix_contract"], {**request["mix_inputs"], request["stems_role"]: state["components"]})
+            state["audio"] = mixed[request["audio_role"]]
+        return ProductionResult("E05", state)
+
+    def _voice(self, request, context):
+        from .phonology import text_performance, forced_alignment
+        if "phone_tokens" in request:
+            # Typed machine invocation may already supply an independently bound
+            # pronunciation. Human text uses the actual owned frontend below.
+            phones = torch.tensor([request["phone_tokens"]], device=self.device, dtype=torch.long)
+            pronunciation = request.get("pronunciation")
+        else:
+            phones, pronunciation, context = text_performance(self.model, self.tokenizer, request["text"], context,
+                assets=self.assets, request=request, budget=self.context.budget)
+        performance = self.model.performance(phones, context,
+            note_hz=None if "note_hz" not in request else torch.tensor([request["note_hz"]], device=self.device),
+            note_frames=None if "note_frames" not in request else torch.tensor([request["note_frames"]], device=self.device))
+        request = dict(request)
+        hop = self.assets.get("acoustic_hop_samples")
+        if type(hop) is not int or hop <= 0:
+            raise OwnedFault("unacquired", "Owned voice duration unit is not materialized")
+        if "samples" not in request:
+            request["samples"] = max(1, round(float(performance["duration"].sum()) * hop))
+        source = None
+        alignment = None
+        if request.get("source_audio"):
+            from .dsp import resample
+            audio = request["source_audio"]
+            samples = resample(audio["samples"], audio["sample_rate"], self.spec.sample_rate, self.context.budget)
+            if samples.shape[1] != self.spec.input_channels:
+                raise OwnedFault("semantic_incompatibility", "Source Voice channels require an explicit native channel map")
+            source = torch.as_tensor(samples.T[None], device=self.device, dtype=context.dtype)
+            alignment = forced_alignment(self.model.alignment(source)[0], phones[0].tolist(), sample_count=len(samples),
+                sample_rate=self.spec.sample_rate, budget=self.context.budget)
+            if request.get("preserve_timing", True):
+                request["samples"] = len(samples)
+                performance["duration"] = torch.tensor([[(unit["end_sample"] - unit["start_sample"]) / hop
+                    for unit in alignment["units"]]], device=self.device, dtype=context.dtype)
+        if request.get("identity_contract"):
+            realized = self.context.invoke(request["identity_contract"], {**request["identity_inputs"], request["performance_role"]: performance})
+            identity = torch.as_tensor(realized[request["identity_role"]], device=self.device, dtype=context.dtype)
+            if identity.ndim == 2:
+                identity = identity[None]
+        else:
+            # Unclipped identity is the actual acquired E06 native performance;
+            # no external named-speaker assertion is made.
+            identity = performance["acoustic"]
+        if identity.shape != performance["acoustic"].shape:
+            raise OwnedFault("semantic_incompatibility", "Character voice returned incompatible native acoustic controls")
+        def field(state, time, native, *, source=None):
+            return self.model(state, time, native, phones, identity, source=source, performance=performance)
+        decoded, latent = self._flow(self.model.waveform, request, context, (request["samples"],), source=source, field=field)
+        samples = decoded[0].transpose(0, 1).cpu().numpy()
+        if abs(samples).max(initial=0) > request.get("ceiling", 1):
+            raise OwnedFault("unaccepted_candidate", "Voice sample ceiling exceeded")
+        return ProductionResult("E06", {"audio": samples, "sample_rate": self.spec.sample_rate,
+                                         "performance": performance, "latent": latent,
+                                         "pronunciation": pronunciation, "source_alignment": alignment,
+                                         "attributed_identity": request.get("identity_revision")})
+
+    def _geometry(self, request, context):
+        from .geometry import construct_mesh
+        return ProductionResult("E03", construct_mesh(self.model, context, request, self.context.budget))
+
+    def _identification(self, request, context):
+        pixels = torch.as_tensor(request["pixels"], device=self.device).permute(2, 0, 1)[None].float() / 255
+        observed = self.model(pixels, context)
+        state = {"source": request["source_revision"], "observations": observed, "identities": [], "status": "observed_unresolved"}
+        if request.get("taxonomy_contract"):
+            result = self.context.invoke(request["taxonomy_contract"], {**request["taxonomy_inputs"], request["observations_role"]: observed})
+            state.update(result[request["identification_role"]])
+        return ProductionResult("E08", state)
+
+    def _creator(self, request, context):
+        from .creator import Creator
+        creator = Creator(self.bundle, self.context, request["providers"], request["materializer"], request["independent_verifier"])
+        return ProductionResult("E09", creator.construct(request["work_item"]))
+
+    def export(self, result, destination, format):
+        state = result.native_state
+        if result.profile in ("E01", "E02"):
+            receipt = exports.image(destination, state["pixels"], format=format)
+        elif result.profile == "E03":
+            receipt = exports.glb(destination, state)
+        elif result.profile == "E04":
+            encoder = {"apng": exports.apng, "ugoira": exports.ugoira, "mp4": exports.video}[format]
+            receipt = encoder(destination, state["frames"], state["durations"])
+        elif result.profile in ("E05", "E06"):
+            receipt = exports.audio(destination, state["audio"], state["sample_rate"], format=format)
+        elif result.profile == "E07":
+            receipt = exports.text_document(destination, state["text"].split("\n\n"), format=format)
+        else:
+            raise OwnedFault("semantic_incompatibility", "Identification and Creator use native structured/file publication")
+        result.outputs.append(receipt)
+        return receipt

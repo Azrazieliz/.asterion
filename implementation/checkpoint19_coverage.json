@@ -1,0 +1,1733 @@
+{
+  "specification": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
+  "sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+  "base_commit": "256a939d239296bc294e79a74c3d1dd86810c1a9",
+  "branch": "implementation/checkpoint19-code-only",
+  "phase": "code-only",
+  "overall": "incomplete",
+  "product_executed": false,
+  "tests_executed": false,
+  "trained_assets": "not acquired or trained in this phase",
+  "requirements": [
+    {
+      "id": "F01",
+      "requirement": "File is the operative entity. Own essential algorithms, weights, data and tests",
+      "source_line": 702,
+      "state": "partial-source",
+      "sources": [
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "asterion/owned/bundle.py",
+        "asterion/owned/package.py"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F01@702",
+      "runtime_verified": false
+    },
+    {
+      "id": "F02",
+      "requirement": "Exactly Library as storage/discovery, Knowledge and Executables, seven and nine specializations",
+      "source_line": 703,
+      "state": "partial-source",
+      "sources": [
+        "native/src/neutral/identity.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F02@703",
+      "runtime_verified": false
+    },
+    {
+      "id": "F03",
+      "requirement": "Objects, Assertions, Relations and Mechanisms; revisions, native types and extensions",
+      "source_line": 704,
+      "state": "partial-source",
+      "sources": [
+        "native/src/neutral/cbor.rs",
+        "native/src/neutral/identity.rs",
+        "native/src/native_session.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F03@704",
+      "runtime_verified": false
+    },
+    {
+      "id": "F04",
+      "requirement": "Stable semantic IDs survive immutable content revisions and aliases",
+      "source_line": 705,
+      "state": "partial-source",
+      "sources": [
+        "native/src/neutral/identity.rs",
+        "native/src/neutral/merkle.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F04@705",
+      "runtime_verified": false
+    },
+    {
+      "id": "F05",
+      "requirement": "Native heterogeneous state and no universal model, taxonomy, formalism or IR",
+      "source_line": 706,
+      "state": "partial-source",
+      "sources": [
+        "native/src/operative/mod.rs",
+        "native/src/native_program.rs",
+        "asterion/owned/contracts.py",
+        "native/src/scene_asset.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F05@706",
+      "runtime_verified": false
+    },
+    {
+      "id": "F06",
+      "requirement": "Direct query, native invoke and no receiver modification for compatible Knowledge",
+      "source_line": 707,
+      "state": "partial-source",
+      "sources": [
+        "native/src/native_session.rs",
+        "native/src/operative/contracts.rs",
+        "asterion/owned/native_backend.py"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F06@707",
+      "runtime_verified": false
+    },
+    {
+      "id": "F07",
+      "requirement": "Contract meaning, roles, units, frames, fidelity and demonstrated behavior",
+      "source_line": 708,
+      "state": "partial-source",
+      "sources": [
+        "native/src/operative/contracts.rs",
+        "native/src/native_session.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F07@708",
+      "runtime_verified": false
+    },
+    {
+      "id": "F08",
+      "requirement": "Temporary clipping, independent ownership and least authority",
+      "source_line": 709,
+      "state": "partial-source",
+      "sources": [
+        "native/src/operative/leases.rs",
+        "native/src/native_session.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F08@709",
+      "runtime_verified": false
+    },
+    {
+      "id": "F09",
+      "requirement": "Cooperation across independent sources and real authority conflicts",
+      "source_line": 710,
+      "state": "partial-source",
+      "sources": [
+        "native/src/operative/contracts.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/operative/conversation.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full role-facet conflict resolution and all cross-authority reconciliation paths require further source integration."
+      ],
+      "key": "F09@710",
+      "runtime_verified": false
+    },
+    {
+      "id": "F10",
+      "requirement": "Portable materialization, offline operation, retention, integrity, unavailable hardware and dedup",
+      "source_line": 711,
+      "state": "partial-source",
+      "sources": [
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/owned_inference.rs",
+        "native/src/operative/sandbox.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F10@711",
+      "runtime_verified": false
+    },
+    {
+      "id": "F11",
+      "requirement": "Owned learned representations, safe index deletion, no knowledge-by-adaptation",
+      "source_line": 712,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F11@712",
+      "runtime_verified": false
+    },
+    {
+      "id": "F12",
+      "requirement": "Independent canonical representations, interactive inspection, demonstrations, studies and external evidence",
+      "source_line": 713,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F12@713",
+      "runtime_verified": false
+    },
+    {
+      "id": "F13",
+      "requirement": "Internal and interfile transactions, consistent updates, rollback",
+      "source_line": 714,
+      "state": "partial-source",
+      "sources": [
+        "native/src/operative/transactions.rs",
+        "native/src/native_construct.rs",
+        "native/src/native_session.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Durable two-phase journal exists; concrete package/host admission and multi-store commit entry points are not yet fully integrated."
+      ],
+      "key": "F13@714",
+      "runtime_verified": false
+    },
+    {
+      "id": "F14",
+      "requirement": "Historical/current consistency, unavailable source and pending reconciliation",
+      "source_line": 715,
+      "state": "partial-source",
+      "sources": [
+        "native/src/native_session.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Historical reads are implemented; full currentness/reconciliation state propagation remains incomplete."
+      ],
+      "key": "F14@715",
+      "runtime_verified": false
+    },
+    {
+      "id": "F15",
+      "requirement": "Evidence, provenance, uncertainty, alternatives, abstention and incomplete state",
+      "source_line": 716,
+      "state": "partial-source",
+      "sources": [
+        "native/src/operative/mod.rs",
+        "native/src/operative/evolution.rs",
+        "asterion/owned/evaluation.py"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F15@716",
+      "runtime_verified": false
+    },
+    {
+      "id": "F16",
+      "requirement": "Deterministic questions, request resolution, conversational modification, creative-mode separation and real inspection",
+      "source_line": 717,
+      "state": "partial-source",
+      "sources": [
+        "native/src/operative/conversation.rs",
+        "native/src/native_session.rs",
+        "asterion/owned/resolver.py",
+        "asterion/owned/resolver_native.py",
+        "native/src/owned_decode.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F16@717",
+      "runtime_verified": false
+    },
+    {
+      "id": "F17",
+      "requirement": "Direct, adaptive and exploratory autonomous intelligence with substantive native mechanisms",
+      "source_line": 718,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/creator.py",
+        "native/src/native_program.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Native end-to-end production plans and analytical routes still incomplete for several Executables."
+      ],
+      "key": "F17@718",
+      "runtime_verified": false
+    },
+    {
+      "id": "F18",
+      "requirement": "Mandatory exact constraints for every accepted artifact; diversity over populations",
+      "source_line": 719,
+      "state": "partial-source",
+      "sources": [
+        "native/src/operative/contracts.rs",
+        "native/src/knowledge_native.rs",
+        "asterion/knowledge_providers.py"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F18@719",
+      "runtime_verified": false
+    },
+    {
+      "id": "F19",
+      "requirement": "Perception, concept interpretation, structural/spatial/temporal/causal/functional reasoning, construction and correction",
+      "source_line": 720,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/geometry.py",
+        "asterion/owned/production.py",
+        "native/src/knowledge_native.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Domain-specific analytic/reasoning routes remain incomplete; see outstanding_source_obligations."
+      ],
+      "key": "F19@720",
+      "runtime_verified": false
+    },
+    {
+      "id": "F20",
+      "requirement": "Learning facts, representations, parameters, structure, abstraction, operators, composition and efficiency",
+      "source_line": 721,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/training.py",
+        "native/src/operative/evolution.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Acquisition/abstraction source exists; full autonomous enrollment and successor/host integration remain incomplete."
+      ],
+      "key": "F20@721",
+      "runtime_verified": false
+    },
+    {
+      "id": "F21",
+      "requirement": "Protected independent evaluation, regressions, reversible selective evolution, no self-evidence or global retraining",
+      "source_line": 722,
+      "state": "partial-source",
+      "sources": [
+        "native/src/operative/evolution.rs",
+        "asterion/owned/evaluation.py"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Persistent sealed evaluation ledger and actual Evolution promotion integration remain incomplete."
+      ],
+      "key": "F21@722",
+      "runtime_verified": false
+    },
+    {
+      "id": "F22",
+      "requirement": "Selective loading, concurrency, caching, interruption, replay and resource bounds",
+      "source_line": 723,
+      "state": "partial-source",
+      "sources": [
+        "native/src/neutral/container.rs",
+        "native/src/neutral/merkle.rs",
+        "native/src/operative/sandbox.rs",
+        "native/src/owned_inference.rs",
+        "asterion/owned/creator.py",
+        "asterion/owned/training.py"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full portable inference pause/resume/checkpoint scheduling and all concurrency paths remain incomplete."
+      ],
+      "key": "F22@723",
+      "runtime_verified": false
+    },
+    {
+      "id": "F23",
+      "requirement": "Security, effects, portability, generic shared kernels and accepted output closure",
+      "source_line": 724,
+      "state": "partial-source",
+      "sources": [
+        "native/src/operative/sandbox.rs",
+        "native/src/operative/leases.rs",
+        "native/src/native_session.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F23@724",
+      "runtime_verified": false
+    },
+    {
+      "id": "F24",
+      "requirement": "Conventional independently usable outputs and retained requested components",
+      "source_line": 725,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/exports.py",
+        "native/src/owned_codec.rs",
+        "native/src/native_session.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F24@725",
+      "runtime_verified": false
+    },
+    {
+      "id": "F25",
+      "requirement": "Complete Checkpoint 16 content, fixed premium derivative-specific interface, actual interactive behavior and contextual consumption",
+      "source_line": 726,
+      "state": "partial-source",
+      "sources": [
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "native/src/neutral_view/media.rs",
+        "asterion/web/studio.js",
+        "asterion/web/style.css",
+        "native/android/src/org/asterion/runtime/PackageView.java"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F25@726",
+      "runtime_verified": false
+    },
+    {
+      "id": "F26",
+      "requirement": "Efficient initial competence and autonomous acquisition without circular requirement",
+      "source_line": 727,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/data.py",
+        "asterion/owned/training.py",
+        "asterion/owned/creator.py",
+        "asterion/knowledge_providers.py"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+      ],
+      "key": "F26@727",
+      "runtime_verified": false
+    },
+    {
+      "id": "F27",
+      "requirement": "Three reports read and complete original numbered requirement audit",
+      "source_line": 728,
+      "state": "unresolved-source",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Original report-1 body unrecovered; historical score calibration not fabricated."
+      ],
+      "key": "F27@728",
+      "runtime_verified": false
+    },
+    {
+      "id": "F28",
+      "requirement": "Original 23 end-to-end computational demonstrations plus six reconciliation fixtures and definitive decision/handoff record",
+      "source_line": 729,
+      "state": "partial-source",
+      "sources": [
+        "native/tests/checkpoint19_package.rs",
+        "native/tests/checkpoint19_view.rs",
+        "native/tests/owned_inference.rs",
+        "tests/test_owned_contracts.py",
+        "tests/test_owned_exports.py"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full D01-D29/G01-G17 future acceptance machinery is not yet implemented."
+      ],
+      "key": "F28@729",
+      "runtime_verified": false
+    },
+    {
+      "id": "K01.1",
+      "requirement": "Separate canonical identity/transformation, species, series, personality, lore, powers, status, taxonomy",
+      "source_line": 730,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K01.1@730",
+      "runtime_verified": false
+    },
+    {
+      "id": "K01.2",
+      "requirement": "Interactable geometry, topology, materials, anatomy, articulation, canonical independent neutral/clinical/full-body and features",
+      "source_line": 731,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K01.2@731",
+      "runtime_verified": false
+    },
+    {
+      "id": "K01.3",
+      "requirement": "Canonical clothing, weapons and equipment in isolated separately usable 2D and 3D, palette and legend beneath every 2D illustration",
+      "source_line": 732,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K01.3@732",
+      "runtime_verified": false
+    },
+    {
+      "id": "K01.4",
+      "requirement": "Attributed playable pack and exercised vocal identity, no imposed task pose/motion/theme/style",
+      "source_line": 733,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K01.4@733",
+      "runtime_verified": false
+    },
+    {
+      "id": "K01.5",
+      "requirement": "Actual reconstruction, matching, independent construction and repair",
+      "source_line": 734,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K01.5@734",
+      "runtime_verified": false
+    },
+    {
+      "id": "K02.1",
+      "requirement": "Purpose and rules, taxonomy, laboratory only; intrinsic specialist and ordinary Artwork independent",
+      "source_line": 735,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K02.1@735",
+      "runtime_verified": false
+    },
+    {
+      "id": "K02.2",
+      "requirement": "Branch selections, wildcards, controls, signed local parabolas and varied proportion/expression",
+      "source_line": 736,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K02.2@736",
+      "runtime_verified": false
+    },
+    {
+      "id": "K02.3",
+      "requirement": "Functional, material, morphological, conceptual and aesthetic transformation and A×B×C+ fusion",
+      "source_line": 737,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K02.3@737",
+      "runtime_verified": false
+    },
+    {
+      "id": "K02.4",
+      "requirement": "Macro, meso, micro and collective differentiation with ongoing variation",
+      "source_line": 738,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K02.4@738",
+      "runtime_verified": false
+    },
+    {
+      "id": "K03.1",
+      "requirement": "Complete versions within the same Theme file, shared semantic inheritance, scoped local variation and full fixed layout",
+      "source_line": 739,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K03.1@739",
+      "runtime_verified": false
+    },
+    {
+      "id": "K03.2",
+      "requirement": "Roles, interactions, body language, layout, camera, environment, material, light, dynamics, dependencies",
+      "source_line": 740,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K03.2@740",
+      "runtime_verified": false
+    },
+    {
+      "id": "K04.1",
+      "requirement": "Style owns morphology, local anatomy, line, contours, materials, hair, shadow, hierarchy, composition and boundaries",
+      "source_line": 741,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K04.1@741",
+      "runtime_verified": false
+    },
+    {
+      "id": "K04.2",
+      "requirement": "Independent art, standardized neutral studies, valid/invalid variations, Overview/Grammar/Studies/Variation",
+      "source_line": 742,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K04.2@742",
+      "runtime_verified": false
+    },
+    {
+      "id": "K05.1",
+      "requirement": "Artist identity and evolution, form/motifs, melody/harmony/rhythm/phrasing/transitions",
+      "source_line": 743,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K05.1@743",
+      "runtime_verified": false
+    },
+    {
+      "id": "K05.2",
+      "requirement": "Arrangement, instrumentation, timbre, sound design, mix/master, vocal/lyric treatment, boundaries and independent studies",
+      "source_line": 744,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K05.2@744",
+      "runtime_verified": false
+    },
+    {
+      "id": "K06.1",
+      "requirement": "Actual loop, temporal/trajectory/region inspection and Overview, Dynamics, Interactions, Variation",
+      "source_line": 745,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K06.1@745",
+      "runtime_verified": false
+    },
+    {
+      "id": "K06.2",
+      "requirement": "Localized ornament motion, retargeting, overlapping composition and continuity",
+      "source_line": 746,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K06.2@746",
+      "runtime_verified": false
+    },
+    {
+      "id": "K07.1",
+      "requirement": "Machine-only canonical stable IDs, families/aliases/order/applicability/evidence and efficient candidate associations",
+      "source_line": 747,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K07.1@747",
+      "runtime_verified": false
+    },
+    {
+      "id": "K07.2",
+      "requirement": "Per-subject observation scopes, transformations, canonical vs observed, missing/occluded/unsupported and no Character Sheets",
+      "source_line": 748,
+      "state": "partial-source",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "asterion/web/studio.js"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+      ],
+      "key": "K07.2@748",
+      "runtime_verified": false
+    },
+    {
+      "id": "E01.1",
+      "requirement": "General anime construction, native 2D originality, selective correction, identity/differentiation and independent PNG",
+      "source_line": 749,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E01.1@749",
+      "runtime_verified": false
+    },
+    {
+      "id": "E01.2",
+      "requirement": "Direct Character, Theme and Art Style, ordinary Artwork versus specialist Methodology",
+      "source_line": 750,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E01.2@750",
+      "runtime_verified": false
+    },
+    {
+      "id": "E02.1",
+      "requirement": "Distinct full realistic image competence, physical accuracy where required and direct image-native generation",
+      "source_line": 751,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E02.1@751",
+      "runtime_verified": false
+    },
+    {
+      "id": "E03.1",
+      "requirement": "Actual editable generated/reconstructed topology, rig, materials, textures and immersive native viewport",
+      "source_line": 752,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E03.1@752",
+      "runtime_verified": false
+    },
+    {
+      "id": "E04.1",
+      "requirement": "General native 2D/3D animation, actual temporal generation, continuity, multi-Motion and independent exports",
+      "source_line": 753,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E04.1@753",
+      "runtime_verified": false
+    },
+    {
+      "id": "E05.1",
+      "requirement": "Unified Sound, substantial long-horizon music and nonmusic production, Artist direct use and actual playable stems",
+      "source_line": 754,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E05.1@754",
+      "runtime_verified": false
+    },
+    {
+      "id": "E06.1",
+      "requirement": "Speech and singing, natural expression, direct Character vocal identity and independent audio",
+      "source_line": 755,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E06.1@755",
+      "runtime_verified": false
+    },
+    {
+      "id": "E07.1",
+      "requirement": "Broad language, narrative, temporal/causal interpretation, dialogue, revision and complete text/documents",
+      "source_line": 756,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E07.1@756",
+      "runtime_verified": false
+    },
+    {
+      "id": "E08.1",
+      "requirement": "Perception, subject isolation, taxonomy narrowing, native Character graph comparison, evidence and abstention",
+      "source_line": 757,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E08.1@757",
+      "runtime_verified": false
+    },
+    {
+      "id": "E09.1",
+      "requirement": "One general creator reconstructs and originally constructs all sixteen derivatives, including unattended collection-scale creation and enrichment",
+      "source_line": 758,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E09.1@758",
+      "runtime_verified": false
+    },
+    {
+      "id": "E09.2",
+      "requirement": "Perception, extraction, induction, actual learned architecture construction/training, parameters, abstraction and counterfactual reasoning",
+      "source_line": 759,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E09.2@759",
+      "runtime_verified": false
+    },
+    {
+      "id": "E09.3",
+      "requirement": "Independent verification, reconciliation, deterministic placement, explicit incomplete, complete, uncertain status",
+      "source_line": 760,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E09.3@760",
+      "runtime_verified": false
+    },
+    {
+      "id": "E09.4",
+      "requirement": "Independent Creator and noncircular bootstrap and succession",
+      "source_line": 761,
+      "state": "partial-source",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs",
+        "native/src/derivatives.rs"
+      ],
+      "future_tests": [],
+      "omissions": [
+        "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
+      ],
+      "key": "E09.4@761",
+      "runtime_verified": false
+    },
+    {
+      "id": "R01",
+      "requirement": "Substantial Asterion-developed AI throughout applicable derivatives, no seed ceiling or third-party essential intelligence",
+      "source_line": 762,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R01@762",
+      "runtime_verified": false
+    },
+    {
+      "id": "R02",
+      "requirement": "Independent native 2D image generation and direct animation of existing 2D art",
+      "source_line": 763,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R02@763",
+      "runtime_verified": false
+    },
+    {
+      "id": "R03",
+      "requirement": "Full higher-order artistic integration beyond physical/function-only coupling",
+      "source_line": 764,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R03@764",
+      "runtime_verified": false
+    },
+    {
+      "id": "R04",
+      "requirement": "Shared Theme authority and fully developed internal versions",
+      "source_line": 765,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R04@765",
+      "runtime_verified": false
+    },
+    {
+      "id": "R05",
+      "requirement": "Deterministic grounded questions and modifications, separate exploratory mode",
+      "source_line": 766,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R05@766",
+      "runtime_verified": false
+    },
+    {
+      "id": "R06",
+      "requirement": "Complete functional baseline, actual interaction, fixed layout and independent outputs",
+      "source_line": 767,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R06@767",
+      "runtime_verified": false
+    },
+    {
+      "id": "V01",
+      "requirement": "Positive technical justification, falsifiers, explicit liabilities and compliant contingency",
+      "source_line": 768,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "V01@768",
+      "runtime_verified": false
+    },
+    {
+      "id": "R01",
+      "requirement": "Full file-owned learned and nonlearned intelligence; substantial generative routes for applicable domains, actual trainable closures and approved acquisition; no third-party AI dependency or receiver adaptation. Initial analytic methods retained as valid routes, never permanent ceilings.",
+      "source_line": 891,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R01@891",
+      "runtime_verified": false
+    },
+    {
+      "id": "R02",
+      "requirement": "Independent image-native creation and direct 2D temporal generation plus separate compatible spatial routes; native 2D Knowledge operators and observable loop continuity.",
+      "source_line": 892,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R02@892",
+      "runtime_verified": false
+    },
+    {
+      "id": "R03",
+      "requirement": "Full artistic higher-order integration with semantic, perceptual, aesthetic, morphological, material and functional relations; independent differentiation and actual whole-set evidence.",
+      "source_line": 893,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R03@893",
+      "runtime_verified": false
+    },
+    {
+      "id": "R04",
+      "requirement": "One Theme file with shared authority, scoped deltas, complete resolved version subroots and atomic shared-rule propagation.",
+      "source_line": 894,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R04@894",
+      "runtime_verified": false
+    },
+    {
+      "id": "R05",
+      "requirement": "Deterministic captured-context resolution, result and rendering, ambiguity/guard handling, creative stochastic mode separate.",
+      "source_line": 895,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R05@895",
+      "runtime_verified": false
+    },
+    {
+      "id": "R06",
+      "requirement": "Complete normative Checkpoint 16 profile; actual content, fixed layouts, interaction, quality and conventional export acceptance.",
+      "source_line": 896,
+      "state": "reconciliation-pending",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Binding outcomes preserved; end-to-end source reconciliation remains pending."
+      ],
+      "key": "R06@896",
+      "runtime_verified": false
+    },
+    {
+      "id": "D01",
+      "requirement": "Unfamiliar Character, direct use",
+      "source_line": 543,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D01@543",
+      "runtime_verified": false
+    },
+    {
+      "id": "D02",
+      "requirement": "Unfamiliar Art Style, direct use",
+      "source_line": 547,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D02@547",
+      "runtime_verified": false
+    },
+    {
+      "id": "D03",
+      "requirement": "Unfamiliar Theme, actual construction",
+      "source_line": 551,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D03@551",
+      "runtime_verified": false
+    },
+    {
+      "id": "D04",
+      "requirement": "Unfamiliar Artist, original composition",
+      "source_line": 555,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D04@555",
+      "runtime_verified": false
+    },
+    {
+      "id": "D05",
+      "requirement": "Two Motion files on a Character",
+      "source_line": 559,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D05@559",
+      "runtime_verified": false
+    },
+    {
+      "id": "D06",
+      "requirement": "Ordinary anime Artwork with Character, Theme and Art Style",
+      "source_line": 563,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D06@563",
+      "runtime_verified": false
+    },
+    {
+      "id": "D07",
+      "requirement": "Higher-order fusion with different structures",
+      "source_line": 567,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D07@567",
+      "runtime_verified": false
+    },
+    {
+      "id": "D08",
+      "requirement": "Edit canonical Character across independent media",
+      "source_line": 577,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D08@577",
+      "runtime_verified": false
+    },
+    {
+      "id": "D09",
+      "requirement": "Editable 3D construction and reconstruction",
+      "source_line": 581,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D09@581",
+      "runtime_verified": false
+    },
+    {
+      "id": "D10",
+      "requirement": "Cyclic animation with structural and appearance continuity",
+      "source_line": 585,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D10@585",
+      "runtime_verified": false
+    },
+    {
+      "id": "D11",
+      "requirement": "Original music and nonmusical sound",
+      "source_line": 589,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D11@589",
+      "runtime_verified": false
+    },
+    {
+      "id": "D12",
+      "requirement": "Speech and singing using Character vocal identity",
+      "source_line": 593,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D12@593",
+      "runtime_verified": false
+    },
+    {
+      "id": "D13",
+      "requirement": "Writing with semantic, temporal and narrative continuity",
+      "source_line": 597,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D13@597",
+      "runtime_verified": false
+    },
+    {
+      "id": "D14",
+      "requirement": "Multi-subject taxonomy-directed identification",
+      "source_line": 601,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D14@601",
+      "runtime_verified": false
+    },
+    {
+      "id": "D15",
+      "requirement": "Reconstruct operational Knowledge from evidence",
+      "source_line": 605,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D15@605",
+      "runtime_verified": false
+    },
+    {
+      "id": "D16",
+      "requirement": "Construct an original operational file",
+      "source_line": 613,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D16@613",
+      "runtime_verified": false
+    },
+    {
+      "id": "D17",
+      "requirement": "Discover and acquire a reusable mechanism",
+      "source_line": 619,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D17@619",
+      "runtime_verified": false
+    },
+    {
+      "id": "D18",
+      "requirement": "Evolve selectively with independent regression gates",
+      "source_line": 625,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D18@625",
+      "runtime_verified": false
+    },
+    {
+      "id": "D19",
+      "requirement": "Replace an Executable mechanism while preserving compatible Knowledge",
+      "source_line": 629,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D19@629",
+      "runtime_verified": false
+    },
+    {
+      "id": "D20",
+      "requirement": "Delete disposable caches, indexes and embeddings",
+      "source_line": 633,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D20@633",
+      "runtime_verified": false
+    },
+    {
+      "id": "D21",
+      "requirement": "Work offline with no accelerator or external intelligence",
+      "source_line": 637,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D21@637",
+      "runtime_verified": false
+    },
+    {
+      "id": "D22",
+      "requirement": "Cross-file change, conflicts, historical reproducibility and unavailable sources",
+      "source_line": 641,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D22@641",
+      "runtime_verified": false
+    },
+    {
+      "id": "D23",
+      "requirement": "Bootstrap without a completed File Creator",
+      "source_line": 647,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D23@647",
+      "runtime_verified": false
+    },
+    {
+      "id": "D24",
+      "requirement": "Direct 2D image creation, edit and animation (R01/R02)",
+      "source_line": 651,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D24@651",
+      "runtime_verified": false
+    },
+    {
+      "id": "D25",
+      "requirement": "Nonphysical higher-order artistic fusion (R03)",
+      "source_line": 657,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D25@657",
+      "runtime_verified": false
+    },
+    {
+      "id": "D26",
+      "requirement": "Substantial learned operator and unfamiliar compatible knowledge (R01)",
+      "source_line": 663,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D26@663",
+      "runtime_verified": false
+    },
+    {
+      "id": "D27",
+      "requirement": "Shared Theme version change and independent local variation (R04)",
+      "source_line": 667,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D27@667",
+      "runtime_verified": false
+    },
+    {
+      "id": "D28",
+      "requirement": "Deterministic question, clarification and authorized creative variation (R05)",
+      "source_line": 671,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D28@671",
+      "runtime_verified": false
+    },
+    {
+      "id": "D29",
+      "requirement": "Actual populated interface and conventional-output acceptance (R06)",
+      "source_line": 677,
+      "state": "future-acceptance-incomplete",
+      "sources": [],
+      "future_tests": [],
+      "omissions": [
+        "Full fixture-specific future execution and independent acceptance code remains pending."
+      ],
+      "key": "D29@677",
+      "runtime_verified": false
+    }
+  ],
+  "historical_gaps": [
+    "Original report-1 source not recovered.",
+    "Historical signed parabolic coefficients not recovered; symmetric mapping is an explicit architecture decision."
+  ],
+  "resume": [
+    "Continue source implementation and static reconciliation against all of Checkpoint19 including Annex A.",
+    "Do not build, compile, execute, test, acquire corpora/models, train or generate operational files/media.",
+    "Workflow triggers are gated to prevent accidental execution when preserving commits."
+  ],
+  "implementation_state": "incomplete-source-work-in-progress",
+  "training_or_acquisition_executed": false,
+  "source_review": "Static reading only; no compilation, type-checking, tests, imports of product modules, inference or output generation.",
+  "outstanding_source_obligations": [
+    "Complete actual native end-to-end generation/perception/authoring plans for all E01-E09 and native real output materialization.",
+    "Complete analytic E02 optics/light transport; E03 topology/UV/texture/retopology/rig reconstruction and repair; E04 spatial multibody/cloth/contact routes.",
+    "Complete E05 long musical/event and source/acoustic DSP paths; E06 complete owned language/phone frontend and native expressive/singing path.",
+    "Complete E07 explicit discourse, causal/temporal continuity and local correction; E08 canonical taxonomy plus exact native Character graph matcher and calibration paths.",
+    "Complete E09 all-derivative provider enrollment, original/reconstruction inference, file association publication and noncircular bootstrap/succession.",
+    "Integrate actual cross-store admission/authority/retention with durable transaction journal and native host.",
+    "Integrate persistent independent-evaluation ledger, evidence lineage, selective Evolution promotion/rollback with real file revisions.",
+    "Finish all UI/native export bindings including E09 target-file inspection, declared production inputs, conventional format breadth and refinement state.",
+    "Complete pause/resume and serialized native computation continuation; reconcile bounded resource grants and exact accounting.",
+    "Write complete future D01-D29/G01-G17 acceptance, independent reader, quality/UX/scale/effect/retention and negative test machinery.",
+    "Perform full source-level Annex A and numbered inventory reconciliation; resolve all code gaps before declaring source completion.",
+    "Native Cargo.lock regeneration requires the later authorized dependency/build phase; no dependency resolution has been performed."
+  ],
+  "assets_state": "No owned trained models/corpora acquired. Actual acquisition/training code is written but unexecuted; no fake weights or operational demonstration media constructed.",
+  "changed_source_locations": [
+    "native/src/neutral",
+    "native/src/operative",
+    "native/src/native_session.rs",
+    "native/src/native_construct.rs",
+    "native/src/native_program.rs",
+    "native/src/native_kernels.rs",
+    "native/src/owned_inference.rs",
+    "native/src/owned_decode.rs",
+    "native/src/owned_codec.rs",
+    "native/src/derivatives.rs",
+    "native/src/knowledge_native.rs",
+    "native/src/neutral_view.rs",
+    "native/src/neutral_view",
+    "native/src/scene_asset.rs",
+    "native/src/scene_dynamic.rs",
+    "native/src/host.rs",
+    "native/android",
+    "asterion/owned",
+    "asterion/knowledge_providers.py",
+    "asterion/native_host.py",
+    "asterion/studio.py",
+    "asterion/web",
+    "native/tests",
+    "tests",
+    "native/Cargo.toml",
+    "pyproject.toml",
+    ".github/workflows"
+  ]
+}

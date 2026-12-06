@@ -1,0 +1,118 @@
+//! Future native viewer contract tests. Intentionally unexecuted in the
+//! implementation-only phase; these are geometry/media assertions, not a
+//! substitute for the full qualitative derivative/UX acceptance programme.
+use asterion_store::{scene_asset::{NativeAsset,NativeMode,NativeView,RenderBudget},scene::{gesture,Hit},Result};
+use serde_json::{json,Value};
+use std::sync::atomic::AtomicBool;
+
+fn square()->Value{json!({"vertices":[[-1.0,-1.0,0.0],[1.0,-1.0,0.0],[1.0,1.0,0.0],[-1.0,1.0,0.0]],
+    "faces":[[0,1,2],[0,2,3]],"normals":[[0.0,0.0,1.0],[0.0,0.0,1.0],[0.0,0.0,1.0],[0.0,0.0,1.0]],
+    "uvs":[[0.0,0.0],[1.0,0.0],[1.0,1.0],[0.0,1.0]],"material":{"baseColor":[0.8,0.2,0.1,1.0],"unlit":true},
+    "semanticBindings":[{"node":0,"primitive":0,"target":"feature:surface","label":"Authored surface"}]})}
+fn camera()->NativeView{let mut view=NativeView::default();view.yaw=0.;view.pitch=0.;view}
+
+#[test]
+fn explicit_native_surface_uv_and_picking_share_actual_topology()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let source=square();
+    let asset=NativeAsset::from_mesh(&source,json!({"address":"mesh:source","revision":"pin"}),&budget,&c)?;
+    let view=camera();let rendered=asset.render(256,256,&view,&budget,&c)?;
+    let selected=asset.pick(&rendered,128,128,&c)?;
+    assert!(!selected["selection"].is_null());assert_eq!(selected["selection"]["semanticBindings"][0]["target"],"feature:surface");
+    assert_eq!(selected["selection"]["indices"].as_array().map(Vec::len),Some(3));
+    assert!(selected["selection"]["point"][2].as_f64().ok_or("point")?.abs()<1e-6);
+    let mut uv=view.clone();uv.mode=NativeMode::Uv;let mapped=asset.render(256,256,&uv,&budget,&c)?;
+    let selected=asset.pick(&mapped,128,128,&c)?;let u=selected["selection"]["uvSets"]["0"][0].as_f64().ok_or("UV")?;
+    assert!((u-0.502_232).abs()<0.01);assert_eq!(source,square());
+    let mut unavailable=uv;unavailable.uv_set=2;assert!(asset.render(256,256,&unavailable,&budget,&c).is_err());Ok(())
+}
+#[test]
+fn exact_cross_section_and_isolation_do_not_edit_the_asset()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let asset=NativeAsset::from_mesh(&square(),json!({}),&budget,&c)?;
+    let mut view=camera();view.mode=NativeMode::CrossSection;view.section_axis=0;view.section_position=0.25;
+    let clipped=asset.render(256,256,&view,&budget,&c)?;
+    assert!(asset.pick(&clipped,160,128,&c)?["selection"].is_null());
+    view.mode=NativeMode::Surface;let restored=asset.render(256,256,&view,&budget,&c)?;
+    assert!(!asset.pick(&restored,160,128,&c)?["selection"].is_null());
+    view.isolation.push((99,None));assert!(asset.render(256,256,&view,&budget,&c).is_err());Ok(())
+}
+#[test]
+fn geometry_resource_limits_and_cancellation_remain_explicit()->Result<()>{
+    let c=AtomicBool::new(false);let mut budget=RenderBudget::default();budget.vertices=3;
+    assert!(NativeAsset::from_mesh(&square(),json!({}),&budget,&c).is_err());
+    let mut bad=square();bad["faces"][0][1]=json!(100);assert!(NativeAsset::from_mesh(&bad,json!({}),&RenderBudget::default(),&c).is_err());
+    let cancel=AtomicBool::new(true);assert!(NativeAsset::from_mesh(&square(),json!({}),&RenderBudget::default(),&cancel).is_err());Ok(())
+}
+#[test]
+fn transparent_native_surfaces_composite_real_layers_and_pick_the_visible_front()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut back=square();let mut front=square();
+    back["node"]=json!(0);back["material"]["baseColor"]=json!([0.0,0.0,1.0,1.0]);
+    front["node"]=json!(1);front["material"]["baseColor"]=json!([1.0,0.0,0.0,0.5]);
+    for point in front["vertices"].as_array_mut().ok_or("vertices")?{point[2]=json!(0.1);}
+    let source=json!({"parts":[back,front],"semanticBindings":[{"node":1,"primitive":0,"target":"feature:front"}]});
+    let asset=NativeAsset::from_mesh(&source,json!({}),&budget,&c)?;let frame=asset.render(256,256,&camera(),&budget,&c)?;
+    let pixel=&frame.rgba()[(128*256+128)*4..(128*256+128)*4+4];
+    assert!(pixel[0]>150&&pixel[2]>150&&pixel[1]<10);assert_eq!(asset.pick(&frame,128,128,&c)?["selection"]["node"],1);Ok(())
+}
+#[test]
+fn native_exploration_gestures_never_become_manual_geometry_edits(){
+    let hits=vec![Hit{rect:[10.,20.,200.,200.],action:json!({"method":"scenePick","object":"mesh","expected":"pin","width":200,"height":200,
+        "orbit":true,"view":{"yaw":0.0,"pitch":0.0}})}];
+    let orbit=gesture(&hits,[50.,60.],[100.,80.]).expect("orbit");assert_eq!(orbit["method"],"viewOrbit");assert_eq!(orbit["expected"],"pin");
+    let pick=gesture(&hits,[50.,60.],[50.,60.]).expect("pick");assert_eq!(pick["method"],"scenePick");assert_eq!(pick["x"],40);assert_eq!(pick["y"],40);
+    let timeline=vec![Hit{rect:[10.,20.,100.,20.],action:json!({"method":"mediaScrub","object":"clip","expected":"pin","durationMs":1250})}];
+    let seek=gesture(&timeline,[10.,25.],[60.,25.]).expect("seek");assert_eq!(seek["method"],"mediaSeek");assert_eq!(seek["milliseconds"],625);
+}
+
+fn floats(values:&[f32])->Vec<u8>{values.iter().flat_map(|v|v.to_le_bytes()).collect()}
+fn buffer(raw:&mut Vec<u8>,bytes:&[u8])->(usize,usize){while raw.len()%4!=0{raw.push(0);}let start=raw.len();raw.extend_from_slice(bytes);(start,bytes.len())}
+fn animated_glb()->Result<Vec<u8>>{
+    let mut binary=Vec::new();let mut views=Vec::new();
+    let inputs=[
+        floats(&[-0.5,-0.5,0.,0.5,-0.5,0.,0.,0.5,0.]),
+        floats(&[0.,0.,1.,0.,0.,1.,0.,0.,1.]),
+        [0u16,1,2].into_iter().flat_map(u16::to_le_bytes).collect(),
+        vec![0;24],floats(&[1.,0.,0.,0.,1.,0.,0.,0.,1.,0.,0.,0.]),
+        floats(&[1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.,0.,0.,0.,0.,1.]),
+        floats(&[0.,1.]),floats(&[0.,0.,0.,0.2,0.,0.]),
+        floats(&[0.,0.25,0.,0.,0.25,0.,0.,0.25,0.]),floats(&[0.,1.]),
+    ];
+    for data in inputs{let(offset,length)=buffer(&mut binary,&data);views.push(json!({"buffer":0,"byteOffset":offset,"byteLength":length}));}
+    let mut document=json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":binary.len()}],"bufferViews":views,
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-0.5,-0.5,0.0],"max":[0.5,0.5,0.0]},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},
+            {"bufferView":2,"componentType":5123,"count":3,"type":"SCALAR"},
+            {"bufferView":3,"componentType":5123,"count":3,"type":"VEC4"},
+            {"bufferView":4,"componentType":5126,"count":3,"type":"VEC4"},
+            {"bufferView":5,"componentType":5126,"count":1,"type":"MAT4"},
+            {"bufferView":6,"componentType":5126,"count":2,"type":"SCALAR","min":[0.0],"max":[1.0]},
+            {"bufferView":7,"componentType":5126,"count":2,"type":"VEC3"},
+            {"bufferView":8,"componentType":5126,"count":3,"type":"VEC3"},
+            {"bufferView":9,"componentType":5126,"count":2,"type":"SCALAR"}],
+        "meshes":[{"weights":[0.0],"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"JOINTS_0":3,"WEIGHTS_0":4},"indices":2,"targets":[{"POSITION":8}]}]}],
+        "nodes":[{"mesh":0,"skin":0},{"name":"Authored joint"}],"skins":[{"joints":[1],"inverseBindMatrices":5}],
+        "scenes":[{"nodes":[0,1]}],"scene":0,
+        "animations":[{"name":"Owned motion","samplers":[{"input":6,"output":7,"interpolation":"LINEAR"},{"input":6,"output":9,"interpolation":"LINEAR"}],
+            "channels":[{"sampler":0,"target":{"node":1,"path":"translation"}},{"sampler":1,"target":{"node":0,"path":"weights"}}]}]});
+    while binary.len()%4!=0{binary.push(0);}document["buffers"][0]["byteLength"]=json!(binary.len());
+    let mut text=serde_json::to_vec(&document)?;while text.len()%4!=0{text.push(b' ');}
+    let length=12+8+text.len()+8+binary.len();let mut glb=Vec::with_capacity(length);glb.extend(b"glTF");glb.extend(2u32.to_le_bytes());glb.extend((length as u32).to_le_bytes());
+    glb.extend((text.len()as u32).to_le_bytes());glb.extend(b"JSON");glb.extend(text);glb.extend((binary.len()as u32).to_le_bytes());glb.extend(b"BIN\0");glb.extend(binary);Ok(glb)
+}
+#[test]
+fn authored_skin_and_morph_animation_changes_exact_selected_geometry()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let bytes=animated_glb()?;
+    let asset=NativeAsset::load(&bytes,&json!({"semanticBindings":[{"node":0,"primitive":0,"target":"feature:triangle"}]}),json!({}),&budget,&c)?;
+    assert_eq!(asset.describe()["renderSupported"],true);assert_eq!(asset.describe()["animation"]["skins"],1);
+    let mut view=camera();view.animation=Some(0);view.loop_animation=false;
+    let first=asset.render(256,256,&view,&budget,&c)?;let selected=asset.pick(&first,128,128,&c)?;
+    let initial=selected["selection"]["positions"].clone();assert!(!initial.is_null());
+    view.time=1.;let last=asset.render(256,256,&view,&budget,&c)?;
+    let mut result=Value::Null;
+    for y in (16..240).step_by(8){for x in (16..240).step_by(8){let pick=asset.pick(&last,x,y,&c)?;if !pick["selection"].is_null(){result=pick;break;}}if !result.is_null(){break;}}
+    let positions=&result["selection"]["positions"];assert!(!positions.is_null());
+    for i in 0..3{assert!((positions[i][0].as_f64().ok_or("position")?-initial[i][0].as_f64().ok_or("position")?-0.2).abs()<1e-5);
+        assert!((positions[i][1].as_f64().ok_or("position")?-initial[i][1].as_f64().ok_or("position")?-0.25).abs()<1e-5);}
+    view.time=0.;assert_eq!(asset.render(256,256,&view,&budget,&c)?.rgba(),first.rgba());
+    assert_eq!(bytes,animated_glb()?);Ok(())
+}

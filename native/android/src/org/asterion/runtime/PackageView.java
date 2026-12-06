@@ -36,6 +36,7 @@ public final class PackageView extends View implements AutoCloseable {
     private int appliedScale=-1;
     private final Nodes nodes=new Nodes();
     private int tick, fromX, fromY;
+    private String audioSignature="";
     private final Runnable advance = () -> render("{\"method\":\"tick\",\"tick\":" + (++tick) + "}");
     public PackageView(Context context, NativePackage file) {
         super(context);
@@ -63,20 +64,30 @@ public final class PackageView extends View implements AutoCloseable {
                     file.request("{\"method\":\"textScale\",\"percent\":"+textScale+"}");
                     appliedScale=textScale;
                 }
-                JSONObject selection=null,prompt=null,editor=null;
+                JSONObject selection=null,prompt=null,editor=null,conversation=null,nativeMenu=null,nativeSearch=null;
                 if (event != null) {
                     String response=file.request(event);
                     if(response.startsWith("{")){
                         JSONObject reply=new JSONObject(response);
-                        selection=reply.optJSONObject("context");
+                        // A native selection exposes operational context for
+                        // exploration. It is not a request for scalar editing.
+                        if(!(reply.has("selection")&&reply.has("content")))selection=reply.optJSONObject("context");
                         prompt=reply.optJSONObject("commandPrompt");
                         editor=reply.optJSONObject("editorPrompt");
+                        if(reply.has("resolution")||("committed".equals(reply.optString("status"))&&reply.has("contextId")))conversation=reply;
+                        nativeMenu=reply.optJSONObject("nativeMenu");nativeSearch=reply.optJSONObject("nativeSearchPrompt");
                     }
                 }
-                final JSONObject selectedContext=selection,commandContext=prompt,editorContext=editor;
+                final JSONObject selectedContext=selection,commandContext=prompt,editorContext=editor,conversationReply=conversation,menuContext=nativeMenu,searchContext=nativeSearch;
                 if(closed)return;
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
-                int clock = audio.advance(state.optInt("tick"), state.optBoolean("playing"));
+                String signature=state.optString("media")+"@"+state.optLong("mediaGeneration");
+                if(!signature.equals(audioSignature)){audio.close();audioSignature=signature;}
+                int clock = audio.advance(state.optInt("tick"), state.optBoolean("playing"),!state.has("media")||state.optBoolean("mediaLoop"),state.optLong("timeMs",(long)state.optInt("tick")*50));
+                if(audio.finished()&&state.has("media")){
+                    file.request(new JSONObject().put("method","mediaSelect").put("object",state.getString("media")).put("playing",false).toString());
+                    state.put("playing",false);
+                }
                 if (clock != state.optInt("tick")) {
                     file.request("{\"method\":\"tick\",\"tick\":"+clock+"}");
                     state.put("tick",clock);
@@ -99,6 +110,9 @@ public final class PackageView extends View implements AutoCloseable {
                     if(selectedContext!=null)editContext(selectedContext);
                     if(commandContext!=null)editCommand(commandContext);
                     if(editorContext!=null)editForm(editorContext);
+                    if(conversationReply!=null)showConversation(conversationReply);
+                    if(menuContext!=null)showNativeMenu(menuContext);
+                    if(searchContext!=null)searchNativeKnowledge(searchContext);
                     removeCallbacks(advance);
                     if (state.optBoolean("playing")) postDelayed(advance,50);
                 });
@@ -172,19 +186,131 @@ public final class PackageView extends View implements AutoCloseable {
     }
     private void editCommand(JSONObject prompt){
         if(closed)return;
-        EditText input=new EditText(getContext());input.setContentDescription("Modification request");
-        input.setHint("increase Rate of motion by 2");input.setMinLines(2);
-        AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Request a modification")
+        final boolean nativeRequest=prompt.optBoolean("native");
+        EditText input=new EditText(getContext());input.setContentDescription(nativeRequest?"Question or requested change":"Modification request");
+        input.setHint(nativeRequest?"Ask about the selection, or describe a precise change":"increase Rate of motion by 2");input.setMinLines(2);
+        AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle(nativeRequest?"Ask or change":"Request a modification")
             .setMessage(prompt.optString("hint")).setView(input).setNegativeButton("Cancel",null)
-            .setPositiveButton("Apply",null).create();
+            .setPositiveButton(nativeRequest?"Continue":"Apply",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             try{
                 JSONObject request=new JSONObject().put("method","contextCommand")
                     .put("expected",prompt.getString("revision")).put("text",input.getText().toString());
+                if(nativeRequest){
+                    request.put("selection",prompt.opt("selection"));
+                    request.put("context",new JSONObject().put("version",prompt.opt("version")));
+                }
                 dialog.dismiss();render(request.toString());
             }catch(Exception e){input.setError(String.valueOf(e.getMessage()));}
         }));
         dialog.show();
+    }
+    /** Grounded answers, exact recorded alternatives and staged patch approval
+     * share the native resolver. No UI-side paraphrase becomes an operation. */
+    private void showConversation(JSONObject reply){
+        if(closed)return;
+        try{
+            if("committed".equals(reply.optString("status"))){
+                Toast.makeText(getContext(),"Change recorded in the new revision",Toast.LENGTH_LONG).show();return;
+            }
+            String state=reply.optString("state");
+            if("ambiguous".equals(state)){
+                JSONArray alternatives=reply.getJSONArray("alternatives");
+                if(alternatives.length()==0)throw new IOException("E_CONTEXT: no recorded clarification choices");
+                if(alternatives.length()>1024)throw new IOException("E_LIMIT: clarification choices");
+                String[] labels=new String[alternatives.length()];
+                for(int i=0;i<labels.length;i++)labels[i]=nativeChoiceLabel(alternatives.getJSONObject(i),i);
+                new AlertDialog.Builder(getContext()).setTitle("Clarify the request")
+                    .setMessage(reply.optString("question","Choose the intended target and operation"))
+                    .setItems(labels,(dialog,index)->{
+                        try{
+                            JSONObject choice=alternatives.getJSONObject(index);
+                            JSONObject request=new JSONObject().put("method","contextCommand")
+                                .put("expected",reply.getString("revision"))
+                                .put("context",reply.getJSONObject("record").getJSONObject("context"))
+                                .put("clarification",new JSONObject().put("resolution",reply.getString("resolution")).put("choice",choice.getString("id")));
+                            render(request.toString());
+                        }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+                    }).setNegativeButton("Cancel",null).show();return;
+            }
+            String text="";JSONObject answer=reply.optJSONObject("answer");
+            if(answer!=null)text=answer.optString("text");
+            if("awaiting-authorization".equals(state)){
+                JSONObject patch=reply.getJSONObject("patch");StringBuilder details=new StringBuilder(text);
+                JSONArray targets=patch.getJSONArray("targets");
+                for(int i=0;i<targets.length();i++){
+                    JSONObject change=targets.getJSONObject(i);
+                    details.append("\n\n").append(change.optString("label",change.getString("pointer")));
+                    details.append("\n").append(nativeDisplay(change.opt("expected"))).append(" → ").append(nativeDisplay(change.opt("replacement")));
+                }
+                android.widget.TextView content=conversationText(details.toString());
+                android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(content);
+                new AlertDialog.Builder(getContext()).setTitle("Review the requested change").setView(scroll)
+                    .setNegativeButton("Keep current revision",null).setPositiveButton("Apply recorded change",(dialog,which)->{
+                        try{
+                            JSONObject request=new JSONObject().put("method","conversationCommit")
+                                .put("expected",reply.getString("revision")).put("resolution",reply.getString("resolution"))
+                                .put("patch",patch);
+                            render(request.toString());
+                        }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+                    }).show();return;
+            }
+            if("produced".equals(state)){
+                JSONObject result=reply.optJSONObject("result");
+                if(result!=null&&result.has("object")){
+                    render(new JSONObject().put("method","viewSelect").put("expected",reply.getString("revision"))
+                        .put("object",result.getString("object")).toString());return;
+                }
+                text="The native operation returned its recorded result. "+(result==null?"":result.optString("message"));
+            }
+            if(text.isEmpty())text=reply.optString("question",nativeDisplay(reply.opt("reason")));
+            if(text.isEmpty())text="The file returned no supported answer in the selected scope.";
+            android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(conversationText(text));
+            new AlertDialog.Builder(getContext()).setTitle("answered".equals(state)?"Answer":"Request status")
+                .setView(scroll).setPositiveButton("Close",null).show();
+        }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+    }
+    private android.widget.TextView conversationText(String text){
+        android.widget.TextView content=new android.widget.TextView(getContext());content.setText(text);content.setTextIsSelectable(true);
+        content.setTextSize(16);int pad=Math.round(20*getResources().getDisplayMetrics().density);content.setPadding(pad,pad,pad,pad);
+        content.setContentDescription(text);return content;
+    }
+    private static String nativeDisplay(Object value){
+        if(value==null||JSONObject.NULL.equals(value))return "Unknown";
+        if(value instanceof String||value instanceof Number||value instanceof Boolean)return String.valueOf(value);
+        if(value instanceof JSONObject){JSONObject object=(JSONObject)value;
+            for(String key:new String[]{"title","name","label","text","description"})if(object.has(key))return object.optString(key);
+            return object.toString();
+        }
+        return String.valueOf(value);
+    }
+    private static String nativeChoiceLabel(JSONObject choice,int index){
+        if(choice.has("label"))return choice.optString("label");
+        JSONObject intent=choice.optJSONObject("intent");if(intent==null)return "Recorded interpretation "+(index+1);
+        JSONObject patch=intent.optJSONObject("patch");if(patch!=null)return patch.optString("interpreted_intent","Recorded change "+(index+1));
+        JSONObject query=intent.optJSONObject("query");if(query!=null)return "Read "+query.optString("path",query.optString("id","the recorded target"));
+        return "Invoke "+intent.optString("operation","the recorded operation");
+    }
+    private void showNativeMenu(JSONObject menu){
+        if(closed)return;
+        try{
+            JSONArray options=menu.getJSONArray("options");if(options.length()>2048)throw new IOException("E_LIMIT: representation menu");
+            String[] labels=new String[options.length()];for(int i=0;i<labels.length;i++)labels[i]=options.getJSONObject(i).getString("label");
+            new AlertDialog.Builder(getContext()).setTitle(menu.getString("title")).setItems(labels,(dialog,index)->{
+                try{render(options.getJSONObject(index).getJSONObject("request").toString());}
+                catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+            }).setNegativeButton("Close",null).show();
+        }catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+    }
+    private void searchNativeKnowledge(JSONObject prompt){
+        if(closed)return;
+        EditText search=new EditText(getContext());search.setSingleLine(true);search.setContentDescription("Search this file's native taxonomy");search.setText(prompt.optString("value",""));
+        new AlertDialog.Builder(getContext()).setTitle(prompt.optString("title","Find native knowledge")).setView(search)
+            .setNegativeButton("Cancel",null).setPositiveButton("Find",(dialog,which)->{
+                try{render(new JSONObject().put("method","viewGraph").put("expected",prompt.getString("revision"))
+                    .put("object",prompt.getString("object")).put("search",search.getText().toString()).put("offset",0).put("focus",JSONObject.NULL).toString());}
+                catch(Exception e){Toast.makeText(getContext(),String.valueOf(e.getMessage()),Toast.LENGTH_LONG).show();}
+            }).show();
     }
     /** Scalar contextual editing uses the exact selected revision and native semantic validation. */
     private void editContext(JSONObject selection){

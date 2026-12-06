@@ -1,156 +1,428 @@
-const token=location.hash.slice(1)||sessionStorage.getItem("asterion.session")||"";
-sessionStorage.setItem("asterion.session",token);
-history.replaceState(null,"",location.pathname);
-const by=id=>document.getElementById(id);
-async function rpc(method,params={}) {
-  const response=await fetch("/session",{method:"POST",headers:{"Content-Type":"application/json","X-Asterion":token},body:JSON.stringify({method,params})});
-  const body=await response.json();
-  if(!body.ok) throw new Error(body.code+" · "+body.message);
+// Native file interfaces. No sample content, renderer substitutes or manual
+// authoritative property editing are introduced by this host projection.
+const token = location.hash.slice(1) || sessionStorage.getItem("asterion.session") || "";
+sessionStorage.setItem("asterion.session", token);
+history.replaceState(null, "", location.pathname);
+const by = id => document.getElementById(id);
+const el = (tag, text, className) => { const node = document.createElement(tag); if (text != null) node.textContent = text; if (className) node.className = className; return node; };
+const NS = "http://www.w3.org/2000/svg";
+const svg = (tag, attrs = {}) => { const node = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v); return node; };
+const state = { file: null, section: null, version: null, selection: null, card: null, generation: 0,
+  task: { selections: [], controls: {}, inputs: {}, parameters: {} }, disposers: [], expandedDisposers: [], lastResolution: null };
+async function rpc(method, params = {}) {
+  const response = await fetch("/session", { method: "POST", headers: { "Content-Type": "application/json", "X-Asterion": token }, body: JSON.stringify({ method, params }) });
+  const body = await response.json();
+  if (!response.ok || !body.ok) throw new Error([body.code, body.message || response.statusText].filter(Boolean).join(" · "));
   return body.result;
 }
-const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n};
-const action=(text,fn)=>{const b=el("button",text);b.onclick=()=>Promise.resolve(fn()).catch(error);return b};
-const error=e=>by("status").textContent=e.message;
-let packages,cap,rows,address,object,frame,generation=0,timer,angle=.32,tilt=.2;
-function stop(){clearInterval(timer);timer=null;by("play").textContent="Play"}
-function table(data){
-  if(!data.length)return el("p","No matching rows.");
-  const t=el("table"),keys=Object.keys(data[0]),h=el("tr");
-  for(const key of keys)h.append(el("th",key));t.append(h);
-  for(const row of data){const tr=el("tr");for(const key of keys)tr.append(el("td",typeof row[key]==="object"?JSON.stringify(row[key]):row[key]));t.append(tr)}
-  return t;
+function status(message = "", failed = false) { by("status").textContent = message; by("status").classList.toggle("error", failed); }
+function error(reason) { status(reason?.message || String(reason), true); }
+function button(label, fn, className) { const node = el("button", label, className); node.type = "button"; node.onclick = async () => { try { await fn(node); } catch (reason) { error(reason); } }; return node; }
+function dispose(expanded = false) { for (const fn of (expanded ? state.expandedDisposers : state.disposers).splice(0)) fn(); }
+function retain(fn, expanded) { (expanded ? state.expandedDisposers : state.disposers).push(fn); }
+function native(value) { return value?.native ?? value?.value ?? value?.payload ?? value; }
+function words(value) { return String(value).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[._-]/g, " ").replace(/^./, c => c.toUpperCase()); }
+function display(value) {
+  if (value == null) return "Unavailable";
+  if (typeof value !== "object") return typeof value === "boolean" ? value ? "Yes" : "No" : String(value);
+  if (value.label || value.name || value.title) return value.label || value.name || value.title;
+  if (value.value !== undefined) return `${display(value.value)}${value.units ? ` ${value.units}` : ""}`;
+  if (Array.isArray(value)) return value.map(display).join(", ");
+  return Object.entries(value).filter(([k]) => !["id", "sha256", "digest"].includes(k)).map(([k, v]) => `${words(k)}: ${display(v)}`).join("; ");
 }
-function graph(){
-  const box=el("div");
-  for(const ref of object.refs){const b=action(ref.relation+" → "+ref.target,()=>select(ref.target));box.append(b)}
+function entries(value) { return Array.isArray(value) ? value.map(v => [v.id, v]) : Object.entries(value || {}); }
+function sourceButton(id, label) { return button(label || id, () => selectNative(id), "source-link"); }
+function valueView(value) {
+  const box = el("div");
+  if (value == null || typeof value !== "object") { box.append(el("p", display(value), "copy")); return box; }
+  if (Array.isArray(value)) { const list = el("ul", null, "data-list"); for (const v of value) { const row = el("li"); row.append(valueView(v)); list.append(row); } box.append(list); return box; }
+  if (value.text || value.description) box.append(el("p", value.text || value.description, "copy"));
+  const list = el("dl");
+  for (const [key, item] of Object.entries(value)) {
+    if (["text", "description", "id", "sha256", "digest", "body", "weights", "optimizer", "resource", "media", "actions"].includes(key)) continue;
+    const row = el("div", null, "pair"), dd = el("dd"); row.append(el("dt", words(key)));
+    if (item?.object) dd.append(sourceButton(item.object, item.label)); else dd.textContent = display(item);
+    row.append(dd); list.append(row);
+  } box.append(list); return box;
+}
+function items(card) { const v = native(card) || {}; return Array.isArray(v.media) ? v.media : v.media?.resource ? [v.media] : v.resource ? [{ ...v, mime: v.mime || v.mimeType }] : []; }
+function mediaURL(item, card) {
+  if (!item.resource || !item.mime) throw new Error("This representation has no bound media resource.");
+  return "/media?" + new URLSearchParams({ package: item.package || card.handle?.namespace || state.file.namespace,
+    resource: item.resource, mime: item.mime, revision: item.revision || card.handle?.revision || state.file.revision, token });
+}
+function unavailable(box, message = "The required native content is unavailable in this revision.") { box.append(el("p", message, "unavailable")); }
+function palette(card) {
+  const box = el("div", null, "palette"), swatches = el("div", null, "swatches");
+  const colors = native(card.palette ?? card.native.palette), legend = native(card.legend ?? card.native.legend);
+  const colorList = Array.isArray(colors) ? colors : colors?.colors || colors?.entries || [];
+  for (const color of colorList) {
+    const node = button(color.label || color.name || color.role || "Colour", () => selectFeature(card, color.feature || color.object), "swatch"), sample = el("i");
+    const css = color.css || color.hex || (Array.isArray(color.rgba) ? `rgba(${color.rgba.slice(0, 3).join(",")},${color.rgba[3] / 255})` : null);
+    if (css && CSS.supports("color", css)) sample.style.setProperty("--swatch", css); node.prepend(sample); swatches.append(node);
+  }
+  box.append(swatches);
+  if (typeof legend === "string") box.append(el("p", legend));
+  else if (legend) { const list = el("div", null, "legend"); for (const item of Array.isArray(legend) ? legend : legend.items || []) list.append(button(item.label || item.description || item.feature, () => selectFeature(card, item.feature || item.object))); box.append(list); }
+  if (!colorList.length && !legend) box.append(el("p", "Palette and legend are unavailable in this revision."));
   return box;
 }
-function draw(canvas,value){
-  const c=canvas.getContext("2d"),w=canvas.width,h=canvas.height;c.fillStyle="#111917";c.fillRect(0,0,w,h);
-  if(Array.isArray(value)){
-    const max=Math.max(1,...value.map(Math.abs));c.strokeStyle="#b9ddaf";c.lineWidth=3;c.beginPath();
-    value.forEach((v,i)=>{const x=18+i*(w-36)/Math.max(1,value.length-1),y=h/2-v*h*.40/max;i?c.lineTo(x,y):c.moveTo(x,y)});c.stroke();
-  } else if(value.vertices && value.faces){
-    const pts=value.vertices.map(([x,y,z])=>{const s=x*Math.sin(angle)+z*Math.cos(angle);return [x*Math.cos(angle)-z*Math.sin(angle),y*Math.cos(tilt)-s*Math.sin(tilt),s*Math.cos(tilt)+y*Math.sin(tilt)]});
-    const xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]),x0=Math.min(...xs),x1=Math.max(...xs),y0=Math.min(...ys),y1=Math.max(...ys);
-    const scale=.8*Math.min(w/Math.max(1,x1-x0),h/Math.max(1,y1-y0));
-    const faces=value.faces.map((v,i)=>({v,i,z:v.reduce((s,n)=>s+pts[n][2],0)})).sort((a,b)=>a.z-b.z);
-    const palette=["#709ca2","#c6a567","#99b9a2"];
-    for(const {v,i} of faces){c.beginPath();v.forEach((n,j)=>{const [x,y]=pts[n],px=w/2+(x-(x0+x1)/2)*scale,py=h/2+(y-(y0+y1)/2)*scale;j?c.lineTo(px,py):c.moveTo(px,py)});c.closePath();c.fillStyle=palette[(value.materials?.[i]??0)%palette.length];c.fill();c.strokeStyle="#253933";c.lineWidth=.65;c.stroke()}
-  } else throw new Error("E_MATERIALIZATION · Unsupported frame");
+function imageExploration(node, expanded, companion, group) {
+  let scale = 1, x = 0, y = 0, anchor = null;
+  const paint = () => { const transform = `translate(${x}px,${y}px) scale(${scale})`; node.style.transform = transform; if (companion) companion.style.transform = transform; };
+  const receive = view => { scale = view.scale; x = view.x; y = view.y; paint(); };
+  if (group) { group.listeners ||= new Set(); group.listeners.add(receive); retain(() => group.listeners.delete(receive), expanded); }
+  const update = () => { paint(); if (group) for (const listener of group.listeners) if (listener !== receive) listener({ scale, x, y }); };
+  node.onwheel = e => { if (!expanded) return; e.preventDefault(); scale = Math.min(20, Math.max(.25, scale * Math.exp(-e.deltaY * .001))); update(); };
+  node.onpointerdown = e => { if (!expanded || e.target.closest?.("[data-feature]")) return; anchor = [e.clientX, e.clientY]; node.setPointerCapture(e.pointerId); };
+  node.onpointermove = e => { if (anchor) { x += e.clientX - anchor[0]; y += e.clientY - anchor[1]; anchor = [e.clientX, e.clientY]; update(); } };
+  node.onpointerup = node.onpointercancel = () => anchor = null;
 }
-async function renderView(view,epoch){
-  const surface=by("surface");
-  if(view.kind==="page"){
-    for(const block of view.blocks){if(block.kind==="paragraph")surface.append(el("p",block.text));else if(block.kind==="object")surface.append(action(block.label,()=>select(block.target)))}
-  } else if(view.kind==="table"){
-    const f=el("form"),input=el("input");input.type="number";input.value=view.initial;input.setAttribute("aria-label",view.parameter);
-    const output=el("div");const run=async()=>{const r=await rpc("preview",{entry:view.entry,inputs:{[view.parameter]:Number(input.value)}});if(epoch===generation)output.replaceChildren(table(r.result))};
-    const label=el("label",view.parameter);label.append(input);f.append(label);f.onsubmit=e=>{e.preventDefault();run().catch(error)};input.oninput=()=>run().catch(error);surface.append(f,output);await run();
-  } else if(view.kind==="curve"||view.kind==="mesh"||view.kind==="rig"){
-    const c=el("canvas");c.width=900;c.height=460;c.setAttribute("aria-label",view.title);surface.append(c);
-    let seq=0;const controls={...view.inputs};
-    const render=async()=>{const n=++seq,r=view.kind==="rig"?{result:await rpc("pose",{address:view.rig,tick:controls.tick})}:await rpc(view.kind==="mesh"?"run":"preview",{entry:view.entry,inputs:controls});if(epoch!==generation||seq!==n)return;frame=r;draw(c,r.result)};
-    for(const p of view.controls||[]){const l=el("label",p.name),input=el("input");input.type="range";input.min=p.min;input.max=p.max;input.value=controls[p.name];const out=el("output",input.value);l.append(input,out);surface.append(l);input.onchange=()=>{controls[p.name]=Number(input.value);out.textContent=input.value;render().catch(error)}}
-    if(view.timeline){
-      by("play").hidden=false;by("time").hidden=false;const t=by("tick");t.max=view.timeline.max;t.value=controls[view.timeline.name];by("clock").textContent=t.value;
-      const change=async()=>{controls[view.timeline.name]=Number(t.value);by("clock").textContent=t.value;await render()};
-      t.oninput=()=>change().catch(error);
-      by("play").onclick=()=>{if(timer){stop();return}by("play").textContent="Pause";let busy=false;timer=setInterval(async()=>{if(busy)return;busy=true;t.value=(Number(t.value)+1)%(Number(t.max)+1);try{await change()}catch(e){stop();error(e)}finally{busy=false}},90)};
-    }
-    let previous;c.onpointerdown=e=>{c.setPointerCapture(e.pointerId);previous=[e.clientX,e.clientY]};c.onpointerup=()=>previous=null;
-    c.onpointermove=e=>{if(previous&&frame?.result?.vertices){angle+=(e.clientX-previous[0])*.012;tilt+=(e.clientY-previous[1])*.012;previous=[e.clientX,e.clientY];draw(c,frame.result)}};
-    if(view.kind==="mesh"){const b=action("Construct surface",render);surface.prepend(b)}else await render();
-  } else if(view.kind==="layers"){
-    const c=el("canvas");c.width=768;c.height=336;surface.append(c);
-    const scene=await Promise.all(view.layers.map(async id=>({id,object:await rpc("inspect",{address:id})})));
-    if(epoch!==generation)return;
-    const ctx=c.getContext("2d"),[w,h]=view.extent;
-    const paint=()=>{ctx.fillStyle="#111917";ctx.fillRect(0,0,c.width,c.height);
-      for(const layer of scene){const shape=layer.object.value;ctx.strokeStyle=shape.color;ctx.fillStyle=shape.color;ctx.lineWidth=3;ctx.beginPath();
-        shape.points.forEach(([x,y],i)=>i?ctx.lineTo(x*c.width/w,y*c.height/h):ctx.moveTo(x*c.width/w,y*c.height/h));ctx.stroke();
-        for(const [x,y] of shape.points){ctx.beginPath();ctx.arc(x*c.width/w,y*c.height/h,5,0,Math.PI*2);ctx.fill()}}};
-    paint();let selection;
-    const xy=e=>{const rect=c.getBoundingClientRect();return [Math.round((e.clientX-rect.left)*w/rect.width),Math.round((e.clientY-rect.top)*h/rect.height)]};
-    c.onpointerdown=e=>{selection=null;const [x,y]=xy(e);let dist=12;
-      for(const layer of scene)layer.object.value.points.forEach(([px,py],index)=>{const d=Math.hypot(x-px,y-py);if(d<dist){dist=d;selection={layer,index}}});
-      if(selection){c.setPointerCapture(e.pointerId);by("status").textContent=selection.layer.id+" · vertex "+selection.index}};
-    const editable=()=>selection&&cap.edit&&selection.layer.object.authority==="editable"&&selection.layer.id.startsWith(cap.root+"/");
-    c.onpointermove=e=>{if(editable()){const [x,y]=xy(e);selection.layer.object.value.points[selection.index]=[Math.max(0,Math.min(w,x)),Math.max(0,Math.min(h,y))];paint()}};
-    c.onpointerup=async()=>{const active=selection;const canSave=editable();selection=null;if(!canSave)return;
-      try{const r=await rpc("edit",{id:active.layer.object.id,expected:packages[cap.root].revision,value:active.layer.object.value});
-        packages[cap.root].revision=r.revision;by("status").textContent=active.layer.id+" saved";}catch(e){await load(address);error(e)}};
-  } else if(view.kind==="lattice"){
-    const c=el("canvas");c.width=768;c.height=384;surface.append(c);
-    const ctx=c.getContext("2d"),t=by("tick");let ticket=0;
-    by("play").hidden=false;by("time").hidden=false;t.max=view.maxTicks;t.value=12;
-    const render=async()=>{const n=++ticket;const trace=await rpc("simulate",{address:view.system,ticks:Number(t.value),history:true});
-      if(n!==ticket||epoch!==generation)return;frame=trace;by("clock").textContent=t.value;ctx.fillStyle="#101a16";ctx.fillRect(0,0,c.width,c.height);
-      trace.history.forEach((row,j)=>row.forEach((active,i)=>{if(active){ctx.fillStyle="#b0dbab";
-        ctx.fillRect(i*c.width/row.length,j*c.height/(view.maxTicks+1),c.width/row.length-1,c.height/(view.maxTicks+1)-1)}}))};
-    t.oninput=()=>render().catch(error);by("play").onclick=()=>{if(timer){stop();return}by("play").textContent="Pause";let busy=false;
-      timer=setInterval(async()=>{if(busy)return;busy=true;t.value=(Number(t.value)+1)%(view.maxTicks+1);try{await render()}catch(e){error(e);stop()}finally{busy=false}},150)};await render();
-  } else if(view.kind==="media"){
-    const nodes=[];
-    for(const item of view.items){const n=el(item.mime.startsWith("image/")?"img":item.mime.startsWith("audio/")?"audio":"video");
-      n.src="/media?"+new URLSearchParams({...item,token});n.controls=true;n.alt=view.title;n.preload="metadata";nodes.push(n);surface.append(n)}
-    if(nodes.length>1){const media=nodes.filter(n=>n instanceof HTMLMediaElement);if(media.length>1){
-      surface.append(action("Play together",async()=>{for(const n of media)n.currentTime=0;await Promise.all(media.map(n=>n.play()))}));
-      media[0].ontimeupdate=()=>{for(const n of media.slice(1))if(Math.abs(n.currentTime-media[0].currentTime)>.18)n.currentTime=media[0].currentTime};}}
-  } else {surface.append(el("p","E_MATERIALIZATION · "+view.kind))}
+function drawing(card, expanded) {
+  const v = card.native, extent = v.extent || [v.width, v.height];
+  if (!extent.every(n => Number.isFinite(n) && n > 0) || !Array.isArray(v.paths)) return null;
+  const scene = svg("svg", { viewBox: `0 0 ${extent[0]} ${extent[1]}`, role: "img", "aria-label": card.title });
+  for (const path of [...v.paths].sort((a, b) => (a.layer || 0) - (b.layer || 0))) {
+    if (path.included === false) continue;
+    const d = path.d || (path.points?.length ? path.points.map((p, i) => `${i ? "L" : "M"}${p[0]} ${p[1]}`).join(" ") + (path.closed ? " Z" : "") : null);
+    if (!d) continue;
+    const node = svg("g", { opacity: path.opacity ?? 1 }), line = svg("path", { d, fill: path.fill || "none", stroke: path.strokeColor || path.stroke || "none", "stroke-width": path.width || 1, "stroke-linecap": path.linecap || "round" });
+    if (path.widths?.length === path.points?.length && path.points.length > 1) {
+      line.setAttribute("stroke", "none"); node.append(line); const color = path.strokeColor || path.stroke || "none";
+      for (let i = 1; i < path.points.length + (path.closed ? 1 : 0); i++) { const a = path.points[i - 1], b = path.points[i % path.points.length], wa = path.widths[i - 1] / 2, wb = path.widths[i % path.points.length] / 2, dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy); if (!length) continue;
+        const nx = -dy / length, ny = dx / length, points = [[a[0] + nx * wa, a[1] + ny * wa], [b[0] + nx * wb, b[1] + ny * wb], [b[0] - nx * wb, b[1] - ny * wb], [a[0] - nx * wa, a[1] - ny * wa]];
+        node.append(svg("polygon", { points: points.map(p => p.join(",")).join(" "), fill: color })); }
+      if ((path.linecap || "round") === "round") path.points.forEach((point, index) => node.append(svg("circle", { cx: point[0], cy: point[1], r: path.widths[index] / 2, fill: color })));
+    } else node.append(line);
+    if (path.feature) { node.dataset.feature = path.feature; node.setAttribute("tabindex", "0"); node.setAttribute("role", "button"); node.onclick = e => { e.stopPropagation(); selectFeature(card, path.feature).catch(error); }; node.onkeydown = e => { if (e.key === "Enter") node.onclick(e); }; }
+    scene.append(node);
+  } imageExploration(scene, expanded, null, card.viewGroup); return scene;
 }
-function menu(){
-  const q=by("filter").value.toLowerCase();by("objects").replaceChildren();
-  for(const row of rows.filter(r=>r.address.toLowerCase().includes(q))){
-    const b=action(row.address,()=>select(row.address));b.setAttribute("aria-current",String(address===row.address));by("objects").append(b)}
+function regions(card, parent) {
+  const v = card.native, extent = v.extent || [v.width, v.height];
+  if (!Array.isArray(v.regions) || !extent.every(n => n > 0)) return;
+  const overlay = el("div", null, "overlay"), scene = svg("svg", { viewBox: `0 0 ${extent[0]} ${extent[1]}`, preserveAspectRatio: "xMidYMid meet" });
+  for (const region of v.regions) {
+    const node = region.bounds?.length === 4 ? svg("rect", { x: region.bounds[0], y: region.bounds[1], width: region.bounds[2], height: region.bounds[3] }) : region.path ? svg("path", { d: region.path }) : null;
+    if (!node) continue; node.dataset.feature = region.feature || region.id; node.setAttribute("fill", "transparent"); node.setAttribute("stroke", "transparent");
+    node.onclick = e => { e.stopPropagation(); selectFeature(card, region.feature || region.id).catch(error); };
+    node.onpointerenter = () => node.setAttribute("stroke", "#d9c79b"); node.onpointerleave = () => node.setAttribute("stroke", "transparent"); scene.append(node);
+  } overlay.append(scene); parent.append(overlay); return overlay;
 }
-async function select(id){
-  const epoch=++generation;stop();frame=null;const o=await rpc("inspect",{address:id});if(epoch!==generation)return;
-  address=id;object=o;menu();by("status").textContent="";by("surface").replaceChildren();by("edit").replaceChildren();
-  by("play").hidden=true;by("time").hidden=true;by("package").textContent=id+"  /  "+o.type;
-  by("title").textContent=o.value?.title??id.split("/")[1];by("description").textContent=o.value?.description??"";
-  by("inspect").textContent=JSON.stringify(o,null,2);by("inspector").open=false;
-  if(o.type==="core:representation")await renderView(o.value,epoch);
-  else if(o.type.startsWith("theory:")){const result=await rpc("proof",{address:id});if(epoch===generation)by("surface").append(el("pre",JSON.stringify(result,null,2)))}
-  else if(o.type==="core:operator" && packages[id.split("/")[0]].manifest.entrypoints.includes(o.id)){
-    const form=el("div");form.className="form";const args={};for(const [k,t] of Object.entries(o.value.inputs)){const l=el("label",k+" · "+t),i=el("input");i.value=t==="int"?"0":t==="bool"?"false":t==="string"?'""':"{}";l.append(i);form.append(l);args[k]=i}
-    const result=el("pre");form.append(action("Execute",async()=>{const inputs=Object.fromEntries(Object.entries(args).map(([k,i])=>[k,JSON.parse(i.value)]));frame=await rpc("run",{entry:id,inputs});result.textContent=JSON.stringify(frame,null,2)}),result);by("surface").append(form)
-  } else by("surface").append(el("pre",JSON.stringify(o.value,null,2)));
-  if(epoch!==generation)return;by("surface").append(graph());
-  if(cap.edit&&o.authority==="editable"&&id.startsWith(cap.root+"/")){
-    const area=el("textarea");area.value=JSON.stringify(o.value,null,2);area.setAttribute("aria-label","Object value");
-    by("edit").append(area,action("Save revision",async()=>{await rpc("edit",{id:o.id,expected:packages[cap.root].revision,value:JSON.parse(area.value)});await load(id)}))}
+async function illustration(card, expanded) {
+  const box = el("div"), media = el("div", null, "media image-viewport"), item = items(card).find(m => m.mime?.startsWith("image/"));
+  if (item) { const image = el("img"); image.src = mediaURL(item, card); image.alt = card.title; image.loading = "lazy";
+    image.onerror = () => { image.remove(); unavailable(media, "The image resource could not be read from this revision."); };
+    media.append(image); const overlay = regions(card, media); imageExploration(image, expanded, overlay, card.viewGroup); if (!expanded) image.onclick = () => expand(card).catch(error);
+  } else { const scene = drawing(card, expanded); if (scene) media.append(scene); else unavailable(media); }
+  box.append(media, palette(card)); return box;
 }
-async function load(id){
-  [cap,packages,rows]=await Promise.all([rpc("capabilities"),rpc("packages"),rpc("query")]);by("profile").textContent=packages[cap.root].manifest.profile;
-  const target=id??packages[cap.root].manifest.metadata.studio?.home??rows[0]?.address;if(target)await select(target);else by("title").textContent=cap.root;
+async function mesh(card, expanded) {
+  const box = el("div"), viewport = el("div", null, "mesh-viewport"), canvas = el("canvas"), controls = el("div", null, "view-controls");
+  canvas.setAttribute("aria-label", `${card.title}, rotate, zoom and select native features`); canvas.tabIndex = 0; viewport.append(canvas);
+  const description = await rpc("sceneDescribe", { object: card.id, address: card.id, expected: card.handle.revision });
+  const ctx = canvas.getContext("2d"); let yaw = .25, pitch = .1, zoom = 1, mode = "surface", isolation = [], uvSet = 0, sectionAxis = "y", sectionPosition = .5, animationIndex, time = 0, loopAnimation = true, playing = false, playback = 0, lastTick = 0, request;
+  let ticket = 0, pointer = null, moved = false, disposed = false, pending = false;
+  const camera = () => ({ yaw, pitch, zoom, mode, isolation, uvSet, sectionAxis, sectionPosition, time, loopAnimation, ...(animationIndex == null ? {} : { animation: animationIndex }) });
+  const render = async () => { const sequence = ++ticket, width = Math.min(2048, Math.max(320, Math.round(viewport.clientWidth * devicePixelRatio))), height = Math.min(2048, expanded ? Math.round(innerHeight * .7 * devicePixelRatio) : Math.round(width * .86));
+    request?.abort(); request = new AbortController();
+    const response = await fetch("/frame?" + new URLSearchParams({ object: card.id, revision: card.handle.revision, namespace: card.handle.namespace, width, height, ...camera(), isolation: JSON.stringify(isolation), token }), { signal: request.signal });
+    if (!response.ok) throw new Error("The native asset viewport is unavailable for this representation.");
+    const image = await createImageBitmap(await response.blob()); if (!disposed && sequence === ticket) { canvas.width = image.width; canvas.height = image.height; ctx.drawImage(image, 0, 0); } image.close(); };
+  const schedule = () => { if (pending || disposed) return; pending = true; requestAnimationFrame(() => { pending = false; if (!disposed) render().catch(reason => { if (reason.name !== "AbortError") error(reason); }); }); };
+  canvas.onpointerdown = e => { pointer = [e.clientX, e.clientY]; moved = false; canvas.setPointerCapture(e.pointerId); };
+  canvas.onpointermove = e => { if (!pointer) return; const dx = e.clientX - pointer[0], dy = e.clientY - pointer[1]; moved ||= Math.abs(dx) + Math.abs(dy) > 2; yaw += dx * .009; pitch = Math.max(-1.5, Math.min(1.5, pitch + dy * .009)); pointer = [e.clientX, e.clientY]; schedule(); };
+  canvas.onpointerup = async e => { pointer = null; if (moved) return; const r = canvas.getBoundingClientRect(); try {
+    const hit = await rpc("scenePick", { object: card.id, address: card.id, expected: card.handle.revision, x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height, width: canvas.width, height: canvas.height, ...camera() });
+    if (hit.feature) await selectFeature(card, hit.feature); else if (hit.selection) { state.selection = { ...card.handle, nativeSelection: hit.selection }; selectionCaption(); await showContext(card, { native: hit.selection, evidence: hit.evidence }); } } catch (reason) { error(reason); } };
+  canvas.onpointercancel = () => pointer = null;
+  canvas.onwheel = e => { e.preventDefault(); zoom = Math.min(30, Math.max(.1, zoom * Math.exp(-e.deltaY * .001))); schedule(); };
+  canvas.onkeydown = e => { if (e.key === "ArrowLeft") yaw -= .1; else if (e.key === "ArrowRight") yaw += .1; else if (e.key === "ArrowUp") pitch -= .1; else if (e.key === "ArrowDown") pitch += .1; else return; e.preventDefault(); schedule(); };
+  const chooser = el("select"); chooser.setAttribute("aria-label", "Asset view"); for (const value of description.viewerModes || card.native.viewModes || ["surface"]) { const option = el("option", words(value)); option.value = value; chooser.append(option); }
+  const sliceControls = el("div", null, "view-controls"), axis = el("select"), depth = el("input"); axis.setAttribute("aria-label", "Section axis"); depth.setAttribute("aria-label", "Section position");
+  for (const value of ["x", "y", "z"]) { const option = el("option", value.toUpperCase()); option.value = value; axis.append(option); } axis.value = "y"; depth.type = "range"; depth.min = 0; depth.max = 1; depth.step = .001; depth.value = .5;
+  axis.onchange = () => { sectionAxis = axis.value; schedule(); }; depth.oninput = () => { sectionPosition = Number(depth.value); schedule(); }; sliceControls.append(axis, depth); sliceControls.hidden = true;
+  const uv = el("select"); uv.setAttribute("aria-label", "Authored UV set"); const uvSets = [...new Set((description.components || []).flatMap(component => component.uvSets || []))].sort((a, b) => a - b);
+  for (const value of uvSets) { const option = el("option", `UV ${value}`); option.value = value; uv.append(option); } uv.onchange = () => { uvSet = Number(uv.value); schedule(); }; uv.hidden = true;
+  chooser.onchange = () => { mode = chooser.value; sliceControls.hidden = mode !== "cross-section"; uv.hidden = mode !== "uv"; schedule(); }; controls.append(chooser, uv);
+  const isolate = el("select"); isolate.setAttribute("aria-label", "Isolate native component"); isolate.append(el("option", "Whole asset")); isolate.firstChild.value = "";
+  for (const component of description.components || []) { const option = el("option", component.label || component.name || String(component.node)); option.value = JSON.stringify(component.id); isolate.append(option); }
+  isolate.onchange = () => { isolation = isolate.value ? [JSON.parse(isolate.value)] : []; schedule(); }; controls.append(isolate, button("Reset view", () => { yaw = .25; pitch = .1; zoom = 1; isolation = []; isolate.value = ""; schedule(); }));
+  box.append(viewport, controls, sliceControls);
+  const clips = description.animation?.clips || [];
+  if (clips.length) { const timeline = el("div", null, "timeline"), clipPicker = el("select"), seek = el("input"), clock = el("output"), looping = el("input"), label = el("label", "Loop");
+    clipPicker.setAttribute("aria-label", "Authored animation"); seek.setAttribute("aria-label", "Native animation time"); seek.type = "range"; seek.step = "any"; looping.type = "checkbox"; looping.checked = true; label.prepend(looping);
+    for (const clip of clips) { const option = el("option", clip.name || `Animation ${clip.index + 1}`); option.value = clip.index; clipPicker.append(option); }
+    const setClip = () => { const clip = clips.find(clip => clip.index === Number(clipPicker.value)); animationIndex = clip.index; time = clip.start; seek.min = clip.start; seek.max = clip.end; seek.value = time; clock.textContent = timeLabel(time); schedule(); };
+    const tick = now => { if (disposed || !playing) return; const duration = Number(seek.max) - Number(seek.min); time += (now - lastTick) / 1000; lastTick = now;
+      if (time > Number(seek.max)) { if (loopAnimation && duration > 0) time = Number(seek.min) + (time - Number(seek.min)) % duration; else { time = Number(seek.max); playing = false; play.textContent = "Play"; } }
+      seek.value = time; clock.textContent = timeLabel(time); schedule(); playback = requestAnimationFrame(tick); };
+    const play = button("Play", node => { playing = !playing; node.textContent = playing ? "Pause" : "Play"; cancelAnimationFrame(playback); if (playing) { lastTick = performance.now(); playback = requestAnimationFrame(tick); } });
+    looping.onchange = () => { loopAnimation = looping.checked; schedule(); }; clipPicker.onchange = setClip; seek.oninput = () => { time = Number(seek.value); clock.textContent = timeLabel(time); state.selection = { ...card.handle, animation: animationIndex, time }; selectionCaption(); schedule(); };
+    timeline.append(clipPicker, play, seek, clock, label); box.append(timeline); setClip(); }
+  const observer = new ResizeObserver(schedule); observer.observe(viewport);
+  retain(() => { disposed = true; ticket++; request?.abort(); cancelAnimationFrame(playback); observer.disconnect(); }, expanded); requestAnimationFrame(schedule); return box;
 }
-by("filter").oninput=menu;
-by("export").onclick=()=>{if(!object)return;const data=frame??object,url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"})),a=el("a");a.href=url;a.download=object.id+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),500)};
-function openSelection(mode){
-  const picker=by("file");picker.value="";
-  picker.onchange=async()=>{if(!picker.files.length)return;try{
-    const reply=await fetch(mode,{method:"POST",headers:{"X-Asterion":token},body:picker.files[0]});
-    const message=await reply.json();if(!message.ok)throw Error(message.message);await load();
-  }catch(e){error(e)}};picker.click();
+function timeLabel(value) { return `${Math.floor(value / 60)}:${(value % 60).toFixed(2).padStart(5, "0")}`; }
+let audioContext;
+function waveform(canvas, samples, position) {
+  const w = canvas.width = Math.max(300, canvas.clientWidth * devicePixelRatio), h = canvas.height = 110 * devicePixelRatio, c = canvas.getContext("2d"); c.clearRect(0, 0, w, h); c.strokeStyle = "#b7c8c0"; c.lineWidth = devicePixelRatio; c.beginPath();
+  for (let x = 0; x < w; x++) { const start = Math.floor(x * samples.length / w), end = Math.max(start + 1, Math.floor((x + 1) * samples.length / w)); let lo = 1, hi = -1;
+    for (let i = start; i < Math.min(end, samples.length); i++) { lo = Math.min(lo, samples[i]); hi = Math.max(hi, samples[i]); } c.moveTo(x, h / 2 - hi * h * .42); c.lineTo(x, h / 2 - lo * h * .42); } c.stroke();
+  if (position != null) { c.strokeStyle = "#d9c79b"; c.beginPath(); c.moveTo(position * w, 0); c.lineTo(position * w, h); c.stroke(); }
 }
-by("open").onclick=()=>openSelection("/open");by("link").onclick=()=>openSelection("/link");
-by("relations").onclick=()=>{
-  stop();generation++;const surface=by("surface");surface.replaceChildren();
-  by("title").textContent="Relationships";by("description").textContent=address??"";
-  const edges=[];for(const row of rows)for(const r of row.refs)if(row.address===address||r.target===address)edges.push([row.address,r.relation,r.target]);
-  if(!edges.length){surface.append(el("p","No declared relationships."));return}
-  const svgNS="http://www.w3.org/2000/svg",h=edges.length*65+20,svg=document.createElementNS(svgNS,"svg");
-  svg.setAttribute("viewBox","0 0 760 "+h);svg.setAttribute("aria-label","Object relationships");
-  const add=(t,attrs,text)=>{const n=document.createElementNS(svgNS,t);for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v);if(text)n.textContent=text;svg.append(n);return n};
-  edges.forEach(([a,rel,b],i)=>{const y=35+65*i;add("line",{x1:160,x2:600,y1:y,y2:y,stroke:"#688879"});add("text",{x:380,y:y-8,fill:"#c3cec1","text-anchor":"middle"},rel);
-    for(const [x,id] of [[120,a],[640,b]]){add("rect",{x:x-116,y:y-20,width:232,height:40,rx:9,fill:"#26392f"});const n=add("text",{x,y:y+5,fill:"#d8e6d3","text-anchor":"middle",tabindex:0,role:"button"},id);n.onclick=()=>select(id).catch(error);n.onkeydown=e=>{if(e.key==="Enter")n.onclick()}}});
-  surface.append(svg);
-};
-by("revisions").onclick=async()=>{try{stop();generation++;const list=await rpc("history"),current=packages[cap.root].revision;
-  by("title").textContent="Revision comparison";by("description").textContent=cap.root;const surface=by("surface");surface.replaceChildren();
-  const select=el("select");for(const hash of list){const opt=el("option",hash.slice(0,16));opt.value=hash;select.append(opt)}const out=el("pre");
-  const compare=async()=>{out.textContent=JSON.stringify(await rpc("compare",{before:select.value,after:current}),null,2)};
-  select.onchange=()=>compare().catch(error);surface.append(select,out);await compare();
-}catch(e){error(e)}};
-load().catch(error);
+function scoreView(score, selected) {
+  const canvas = el("canvas", null, "score"), events = score.events || score.notes || []; if (!events.length) return el("p", "No aligned score is present.", "copy");
+  canvas.width = 1200; canvas.height = 260; const end = events.reduce((end, e) => Math.max(end, (e.startTick ?? e.onset ?? 0) + (e.durationTicks ?? e.duration ?? 0)), 1), pitches = events.map(e => e.pitch).filter(Number.isFinite), low = pitches.reduce((a, b) => Math.min(a, b), 48), high = pitches.reduce((a, b) => Math.max(a, b), 72), c = canvas.getContext("2d");
+  for (const event of events) { const x = (event.startTick ?? event.onset ?? 0) / end * 1160 + 20, w = (event.durationTicks ?? event.duration ?? 0) / end * 1160, y = 220 - (event.pitch - low) / Math.max(1, high - low) * 195; c.fillStyle = event.role === "melody" ? "#d9c79b" : "#8ab2b8"; c.fillRect(x, y, Math.max(2, w - 1), 6); }
+  canvas.onclick = e => { const r = canvas.getBoundingClientRect(), time = ((e.clientX - r.left) / r.width * canvas.width - 20) / 1160 * end; const event = events.find(e => time >= (e.startTick ?? e.onset) && time < (e.startTick ?? e.onset) + (e.durationTicks ?? e.duration)); if (event) selected(event); }; return canvas;
+}
+async function audioView(card, expanded) {
+  const box = el("div"), media = [];
+  for (const item of items(card).filter(m => m.mime?.startsWith("audio/"))) {
+    const node = el("audio"); node.controls = true; node.preload = "metadata"; node.src = mediaURL(item, card); media.push(node);
+    const wrap = el("div", null, "media"); wrap.append(node); if (item.attribution || item.label) wrap.append(el("p", item.attribution || item.label, "caption")); box.append(wrap);
+    const analysis = el("div", null, "audio-analysis"), wave = el("canvas"), spectrum = el("canvas"); wave.setAttribute("aria-label", "Actual waveform"); spectrum.setAttribute("aria-label", "Playing spectrum"); analysis.append(wave, spectrum); box.append(analysis);
+    let samples, analyser, source, raf = 0, disposed = false;
+    const draw = () => { if (disposed || !analyser) return; const bins = new Uint8Array(analyser.frequencyBinCount); analyser.getByteFrequencyData(bins);
+      const w = spectrum.width = Math.max(300, spectrum.clientWidth * devicePixelRatio), h = spectrum.height = 110 * devicePixelRatio, c = spectrum.getContext("2d"); c.fillStyle = "#8ab2b8";
+      for (let x = 0; x < w; x += 3) { const bin = Math.min(bins.length - 1, Math.floor(Math.exp(x / w * Math.log(bins.length)) - 1)), a = bins[bin] / 255; c.fillRect(x, h * (1 - a), 2, h * a); } if (!node.paused) raf = requestAnimationFrame(draw); };
+    node.addEventListener("play", async () => { try { audioContext ||= new (window.AudioContext || window.webkitAudioContext)(); await audioContext.resume();
+      if (!analyser) { analyser = audioContext.createAnalyser(); analyser.fftSize = 2048; source = audioContext.createMediaElementSource(node); source.connect(analyser); analyser.connect(audioContext.destination); }
+      if (!samples) { const response = await fetch(node.src); if (!response.ok) throw new Error("Audio samples are unavailable."); const buffer = await audioContext.decodeAudioData(await response.arrayBuffer()); samples = buffer.getChannelData(0); waveform(wave, samples); } draw(); } catch (reason) { error(reason); } });
+    node.addEventListener("timeupdate", () => { if (samples && node.duration) waveform(wave, samples, node.currentTime / node.duration); });
+    wave.onclick = e => { if (!node.duration) return; const r = wave.getBoundingClientRect(); node.currentTime = (e.clientX - r.left) / r.width * node.duration; state.selection = { ...card.handle, time: node.currentTime }; selectionCaption(); };
+    retain(() => { disposed = true; cancelAnimationFrame(raf); node.pause(); source?.disconnect(); analyser?.disconnect(); }, expanded);
+  }
+  if (!media.length) unavailable(box, "No playable audio is available in this revision.");
+  const alignment = card.native.score || card.native.alignment;
+  if (alignment?.events || alignment?.notes) box.append(scoreView(alignment, event => selectFeature(card, event.id).catch(error)));
+  if (alignment?.words || alignment?.phones) { const row = el("div", null, "legend"); for (const segment of alignment.words || alignment.phones) row.append(button(segment.text || segment.phone, () => { for (const node of media) node.currentTime = segment.start; return selectFeature(card, segment.id); })); box.append(row); }
+  if (card.native.stems?.length) { const stems = el("div", null, "stems"); for (const item of card.native.stems) {
+    const row = el("div", null, "stem"), label = el("label", item.label || item.role || "Stem"), mute = el("input"), node = el("audio"); mute.type = "checkbox"; mute.checked = true; node.controls = true; node.preload = "metadata"; node.src = mediaURL(item, card); mute.onchange = () => node.muted = !mute.checked;
+    media.push(node); label.prepend(mute); row.append(label, node); stems.append(row); retain(() => node.pause(), expanded); } box.append(stems); }
+  if (media.length > 1) { const controls = el("div", null, "view-controls"); controls.append(button("Play together", async () => { const time = media[0].currentTime; for (const node of media) node.currentTime = time; await Promise.all(media.map(node => node.play())); }), button("Pause together", () => media.forEach(node => node.pause()))); box.append(controls);
+    media[0].addEventListener("timeupdate", () => { for (const node of media.slice(1)) if (!media[0].paused && Math.abs(node.currentTime - media[0].currentTime) > .08) node.currentTime = media[0].currentTime; }); }
+  return box;
+}
+async function animation(card, expanded) {
+  const box = el("div"), wrap = el("div", null, "media"), v = card.native, video = items(card).find(m => m.mime?.startsWith("video/")), apng = items(card).find(m => ["image/apng", "image/png"].includes(m.mime));
+  if (video) { const node = el("video"); node.src = mediaURL(video, card); node.controls = true; node.loop = v.cyclic === true; node.preload = "metadata"; wrap.append(node); box.append(wrap);
+    node.addEventListener("timeupdate", () => { state.selection = { ...card.handle, time: node.currentTime }; selectionCaption(); });
+    if (v.framesPerSecond) { const fps = Array.isArray(v.framesPerSecond) ? v.framesPerSecond[0] / v.framesPerSecond[1] : v.framesPerSecond, controls = el("div", null, "view-controls"); controls.append(button("Previous frame", () => { node.pause(); node.currentTime = Math.max(0, node.currentTime - 1 / fps); }), button("Next frame", () => { node.pause(); node.currentTime = Math.min(node.duration, node.currentTime + 1 / fps); })); box.append(controls); } retain(() => node.pause(), expanded);
+  } else if (v.frames?.length) {
+    const node = el("img"), frames = v.frames, durations = frames.map(f => f.durationMs); if (durations.some(d => !Number.isFinite(d) || d <= 0)) throw new Error("Frame timing is unavailable or invalid.");
+    const duration = durations.reduce((a, b) => a + b, 0), timeline = el("div", null, "timeline"), slider = el("input"), clock = el("output"); slider.type = "range"; slider.min = 0; slider.max = frames.length - 1; slider.value = 0; node.alt = card.title; wrap.append(node);
+    let frame = 0, playing = false, timer, targetTime;
+    const paint = index => { frame = index; slider.value = index; node.src = mediaURL(frames[index], card); const time = durations.slice(0, index).reduce((a, b) => a + b, 0) / 1000; clock.textContent = `${timeLabel(time)} / ${timeLabel(duration / 1000)}`; state.selection = { ...card.handle, frame: index, time }; selectionCaption(); };
+    const schedule = () => { if (!playing) return; targetTime += durations[frame]; timer = setTimeout(() => { paint((frame + 1) % frames.length); schedule(); }, Math.max(0, targetTime - performance.now())); };
+    const toggle = button("Play", b => { playing = !playing; b.textContent = playing ? "Pause" : "Play"; clearTimeout(timer); if (playing) { targetTime = performance.now(); schedule(); } });
+    const seek = index => { clearTimeout(timer); paint(index); if (playing) { targetTime = performance.now(); schedule(); } };
+    slider.oninput = () => seek(Number(slider.value)); timeline.append(toggle, button("Previous", () => seek((frame + frames.length - 1) % frames.length)), slider, button("Next", () => seek((frame + 1) % frames.length)), clock); box.append(wrap, timeline); paint(0); retain(() => { playing = false; clearTimeout(timer); }, expanded);
+  } else if (apng) { const node = el("img"); node.alt = card.title; node.src = mediaURL(apng, card); wrap.append(node); box.append(wrap); }
+  else { unavailable(wrap, "The native loop or sequence is unavailable in this revision."); box.append(wrap); }
+  if (v.phases) box.append(valueView(v.phases)); if (v.contacts) box.append(relationships(v.contacts)); return box;
+}
+function relationships(relations) {
+  const box = el("div"); for (const [id, r] of entries(relations)) {
+    const row = el("article", null, "relationship"), head = el("div", null, "relationship-heading"), ports = r.ports || { from: r.from || r.subject, to: r.to || r.target };
+    for (const [role, target] of Object.entries(ports)) if (target) head.append(el("span", words(role)), sourceButton(target.object || target, target.label || target.object || target));
+    row.append(head); for (const value of [r.label || r.type, r.mechanism || r.consequence, r.scope || r.validity].filter(Boolean)) row.append(el("p", display(value))); if (id) row.dataset.relation = id; box.append(row);
+  } return box;
+}
+function taxonomy(card) {
+  const v = card.native, nodes = new Map([...entries(v.nodes), ...entries(v.entries || v.leaves)]), roots = v.roots || [], box = el("div", null, "card-body"), toolbar = el("div", null, "taxonomy-toolbar"), search = el("input", null, "search"), tree = el("div", null, "taxonomy-tree");
+  search.type = "search"; search.placeholder = "Find a branch or concept"; search.setAttribute("aria-label", "Search this methodology taxonomy"); toolbar.append(search); box.append(toolbar, tree);
+  function branch(id, chain, query) { if (chain.has(id)) throw new Error("A cyclic taxonomy relationship prevents traversal."); const node = nodes.get(id); if (!node) return null;
+    const next = new Set(chain); next.add(id); const children = [...(node.children || []), ...(node.leaves || [])].map(c => branch(c, next, query)).filter(Boolean), matches = !query || [node.name, node.label, node.description, id].filter(Boolean).join(" ").toLocaleLowerCase().includes(query);
+    if (!matches && !children.length) return null;
+    if (node.children || node.leaves || node.kind === "branch") { const item = el("details"); item.open = Boolean(query); item.append(el("summary", node.name || node.label || id), button("Select this branch", () => { state.task.selections.push({ branch: id, kind: "constrained", value: id }); return selectFeature(card, id); }, "taxonomy-leaf"), ...children); return item; }
+    const leaf = button(node.name || node.label || id, async b => { const current = state.task.selections.findIndex(s => s.leaf === id); if (current >= 0) state.task.selections.splice(current, 1); else state.task.selections.push({ leaf: id, kind: "fixed", value: id }); b.setAttribute("aria-pressed", String(current < 0)); await selectFeature(card, id); }, "taxonomy-leaf"); leaf.setAttribute("aria-pressed", String(state.task.selections.some(s => s.leaf === id))); return leaf;
+  }
+  const render = () => tree.replaceChildren(...roots.map(id => branch(id, new Set(), search.value.toLocaleLowerCase().trim())).filter(Boolean)); search.oninput = render; render(); toolbar.append(button("Wildcard ×", () => { state.task.selections.push({ wildcard: true, kind: "wildcard", value: "X" }); status("A wildcard was added to the current construction request."); })); return box;
+}
+function controls(card) {
+  const source = Array.isArray(card.native) ? card.native : card.native.controls || [card.native]; const box = el("div", null, "card-body"); for (const control of Array.isArray(source) ? source : Object.entries(source).map(([id, value]) => ({ id, ...value }))) {
+    const row = el("div", null, "control"), label = el("label", control.title || control.name || control.id), input = el("input"), output = el("output"); input.type = "range"; input.min = -100; input.max = 100; input.step = 1; input.value = state.task.controls[control.id] ?? 0; input.setAttribute("aria-label", label.textContent); output.textContent = input.value;
+    input.oninput = () => { state.task.controls[control.id] = Number(input.value); output.textContent = input.value; }; row.append(label, input, output); box.append(row); if (control.description) box.append(el("p", control.description, "copy"));
+  } return box;
+}
+function textView(card) {
+  const box = el("div"), text = el("article", null, "document"), navigation = el("nav", null, "document-nav"); navigation.setAttribute("aria-label", "Written work structure");
+  for (const block of card.native.blocks || card.native.paragraphs || [{ id: card.id, text: card.native.text || "" }]) {
+    const node = el(block.kind === "heading" ? `h${Math.min(6, Math.max(2, block.level || 2))}` : "p", block.text || ""); node.dataset.node = block.id;
+    if (block.kind === "heading") navigation.append(button(block.text, () => node.scrollIntoView({ block: "start", behavior: "smooth" })));
+    node.onmouseup = () => { const s = getSelection(); if (!s?.toString()) return; state.selection = { ...card.handle, node: block.id, text: s.toString(), anchorOffset: s.anchorOffset, focusOffset: s.focusOffset }; state.card = card; selectionCaption(); }; text.append(node);
+  } if (navigation.children.length) box.append(navigation); box.append(text); return box;
+}
+async function identity(card, expanded) {
+  const box = el("div", null, "card-body"), list = el("dl", null, "identity-data"); for (const key of ["name", "species", "transformation", "series", "personality", "lore", "powers", "status", "taxonomy"]) if (card.native[key] !== undefined) list.append(el("dt", words(key)), el("dd", display(card.native[key]))); box.append(list);
+  const voice = el("section", null, "voice"); voice.append(el("h3", "Voice")); for (const sample of card.voiceSamples || []) { for (const item of items(sample)) { const audio = el("audio"); audio.controls = true; audio.preload = "metadata"; audio.src = mediaURL(item, sample); voice.append(audio); retain(() => audio.pause(), expanded); } voice.append(el("p", display(sample.native.attribution || sample.native.source || sample.title))); }
+  if (!card.voiceSamples?.length) voice.append(el("p", card.native.voiceStatus || "Attributed voice samples are unavailable.", "copy")); box.append(voice); return box;
+}
+async function resolveCard(value) {
+  const object = typeof value === "string" ? value : value?.object;
+  if (!object) return value;
+  const result = await rpc("derivativeSelect", { object, expected: value?.revision || state.file.revision, version: state.version || undefined });
+  return value?.label ? { ...result.content, title: value.label } : result.content;
+}
+async function studies(card, expanded) {
+  const box = el("div", null, "card-body"), v = card.native; if (v.role || v.status) box.append(el("div", words(v.role || v.status), "study-label")); if (v.brief) box.append(el("p", display(v.brief), "copy"));
+  for (const pair of v.comparisons || []) { const row = el("div", null, "comparison"); for (const value of [pair.before || pair.reference, pair.after || pair.generated].filter(Boolean)) { const item = await resolveCard(value), figure = el("figure"); figure.append(await renderNative(item, expanded), el("figcaption", item.title)); row.append(figure); } box.append(row); }
+  for (const value of v.demonstrations || v.examples || []) box.append(await renderNative(await resolveCard(value), expanded));
+  for (const key of ["mechanism", "conclusions", "boundaries", "counterexamples", "evidence", "improvements", "regressions"]) if (v[key] !== undefined) { const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(v[key])); box.append(section); }
+  if (!box.children.length) box.append(el("p", "This revision contains no accepted study evidence for this selection.", "copy")); return box;
+}
+async function invoke(card, action, inputs = {}) {
+  if (action.state !== "bound") throw new Error("The selected operation is not available in this file.");
+  const declaration = native(action.declaration) || {}, creative = (action.mode || declaration.mode) === "creative";
+  const boundInputs = { ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs, nativeInputs: state.task.inputs, task: state.task };
+  const result = await rpc("derivativeInvoke", { object: card.id, operation: action.operation, creative, expected: state.file.revision, version: state.version || undefined, inputs: boundInputs, selection: state.selection, task: state.task });
+  if (result.revision && result.revision !== state.file.revision) await load(); return result;
+}
+function acceptsInput(slot, file) {
+  const types = slot.acceptedMimeTypes || slot.mimeTypes || [], extensions = slot.extensions || [];
+  return types.some(type => type === file.type || type.endsWith("/*") && file.type?.startsWith(type.slice(0, -1))) || extensions.some(ext => file.name?.toLocaleLowerCase().endsWith(ext.startsWith(".") ? ext.toLocaleLowerCase() : "." + ext.toLocaleLowerCase()));
+}
+function inputSlot(slot, card) {
+  const box = el("section", null, "native-input-slot"), title = el("h3", slot.label || words(slot.id)), list = el("div", null, "input-assets"), field = el("input"), message = el("output"), target = el("div", null, "input-drop-target");
+  if (!slot.id || !(slot.acceptedMimeTypes?.length || slot.mimeTypes?.length || slot.extensions?.length)) throw new Error("This operation has an incomplete native input declaration.");
+  field.type = "file"; field.multiple = slot.multiple === true; field.accept = [...(slot.acceptedMimeTypes || slot.mimeTypes || []), ...(slot.extensions || []).map(ext => ext.startsWith(".") ? ext : "." + ext)].join(","); field.hidden = true;
+  state.task.inputs[slot.id] ||= [];
+  const render = () => { list.replaceChildren(); for (const [index, handle] of state.task.inputs[slot.id].entries()) { const row = el("article", null, "input-asset"), details = el("div");
+    details.append(el("strong", handle.filename || handle.label || slot.label), el("span", `${handle.mime} · ${(handle.size / 1048576).toFixed(2)} MiB`, "caption"));
+    if (handle.mime?.startsWith("image/")) { const image = el("img"); image.src = mediaURL(handle, { handle }); image.alt = handle.filename || slot.label; row.append(image); }
+    else if (handle.mime?.startsWith("audio/")) { const audio = el("audio"); audio.controls = true; audio.preload = "metadata"; audio.src = mediaURL(handle, { handle }); row.append(audio); }
+    row.append(details, button("Remove from task", () => { state.task.inputs[slot.id].splice(index, 1); render(); })); list.append(row); } };
+  const importFiles = async files => { const selected = Array.from(files); if (!selected.length) return;
+    if (!slot.multiple && selected.length !== 1) throw new Error(`${slot.label || words(slot.id)} accepts one file.`);
+    if (slot.maximumItems && selected.length + (slot.multiple ? state.task.inputs[slot.id].length : 0) > slot.maximumItems) throw new Error(`This input accepts at most ${slot.maximumItems} files.`);
+    for (const file of selected) { if (!acceptsInput(slot, file)) throw new Error(`${file.name} does not match the declared native input types.`); if (slot.maxBytes && file.size > slot.maxBytes) throw new Error(`${file.name} exceeds this input's declared resource limit.`); }
+    const imported = []; target.setAttribute("aria-busy", "true");
+    try { for (const file of selected) { message.textContent = `Importing ${file.name}…`; const response = await fetch("/import", { method: "POST", headers: { "X-Asterion": token, "X-Filename": encodeURIComponent(file.name), "Content-Type": file.type || "application/octet-stream" }, body: file }), body = await response.json();
+      if (!response.ok || !body.ok) throw new Error(body.message || "The input file could not be imported."); const handle = body.result;
+      if (!handle?.namespace || !handle.revision || !handle.object || !handle.resource || !handle.sha256) throw new Error("The imported resource has no exact native identity."); imported.push(handle); }
+      state.task.inputs[slot.id] = slot.multiple ? [...state.task.inputs[slot.id], ...imported] : imported; message.textContent = `${imported.length} ${imported.length === 1 ? "input is" : "inputs are"} ready for this task.`; render();
+    } finally { target.removeAttribute("aria-busy"); } };
+  field.onchange = () => { importFiles(field.files).catch(error); field.value = ""; };
+  target.append(button(slot.chooseLabel || "Choose file", () => field.click()), el("span", "or drop a matching file here", "copy")); target.tabIndex = 0;
+  target.ondragover = event => { event.preventDefault(); target.classList.add("dragging"); }; target.ondragleave = () => target.classList.remove("dragging"); target.ondrop = event => { event.preventDefault(); target.classList.remove("dragging"); importFiles(event.dataTransfer.files).catch(error); };
+  target.onkeydown = event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); field.click(); } };
+  box.append(title); if (slot.description) box.append(el("p", slot.description, "copy")); box.append(field, target, message, list); render(); return box;
+}
+function taskParameters(declarations) {
+  const box = el("div", null, "task-parameters");
+  for (const declaration of declarations || []) { if (!declaration.id) continue; const row = el("label", declaration.label || words(declaration.id)); let field;
+    if (declaration.options) { field = el("select"); for (const option of declaration.options) { const choice = el("option", option.label || display(option.value ?? option)); choice.value = JSON.stringify(option.value ?? option); field.append(choice); }
+      if (state.task.parameters[declaration.id] !== undefined || declaration.default !== undefined) field.value = JSON.stringify(state.task.parameters[declaration.id] ?? declaration.default);
+      field.onchange = () => state.task.parameters[declaration.id] = JSON.parse(field.value);
+    } else if (declaration.type === "number" || declaration.type === "integer") { field = el("input"); field.type = "number"; if (declaration.minimum !== undefined) field.min = declaration.minimum; if (declaration.maximum !== undefined) field.max = declaration.maximum; field.step = declaration.step || (declaration.type === "integer" ? 1 : "any"); field.value = state.task.parameters[declaration.id] ?? declaration.default ?? "";
+      field.oninput = () => { if (field.checkValidity() && field.value !== "") state.task.parameters[declaration.id] = Number(field.value); }; }
+    else if (declaration.type === "boolean") { field = el("input"); field.type = "checkbox"; field.checked = state.task.parameters[declaration.id] ?? declaration.default ?? false; field.onchange = () => state.task.parameters[declaration.id] = field.checked; }
+    else continue;
+    if (declaration.default !== undefined && state.task.parameters[declaration.id] === undefined) state.task.parameters[declaration.id] = declaration.default;
+    row.append(field); if (declaration.units) row.append(el("span", declaration.units, "caption")); box.append(row);
+  } return box;
+}
+function production(card, expanded) {
+  const box = el("div", null, "card-body"), v = card.native; if (v.description || v.purpose) box.append(el("p", v.description || display(v.purpose), "copy"));
+  const instructions = el("textarea", null, "task-instructions"); instructions.placeholder = v.instructionPlaceholder || "Describe the result you want."; instructions.setAttribute("aria-label", "Production request");
+  const output = el("div", null, "operation-result"), actions = el("div", null, "actions"), bound = Object.entries(card.actions || {}).filter(([, a]) => a.state === "bound");
+  if (bound.length) { for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card)); box.append(taskParameters(v.parameterControls), instructions); for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
+    try { for (const slot of v.inputSlots || []) if (slot.required && !state.task.inputs[slot.id]?.length) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
+      const result = await invoke(card, action, { instruction: instructions.value }); output.replaceChildren(); for (const value of result.outputs || []) output.append(await renderNative(await resolveCard(value), expanded)); if (!result.outputs?.length) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason })); } finally { node.disabled = false; }
+  }, "primary")); box.append(actions, output); } else box.append(el("p", v.unavailabilityReason || "The file has no available production operation in this revision.", "copy"));
+  if (state.file.profile.startsWith("E") && state.file.clips?.length) { const clips = el("details", null, "native-details"); clips.append(el("summary", "Knowledge in this task")); for (const clip of state.file.clips) { const row = el("div", null, "clipped-knowledge"); row.append(button(clip.title || clip.namespace, () => selectNative(clip.object || clip.namespace)), button("Detach", async () => { await rpc("clipDetach", { namespace: clip.namespace, revision: clip.revision }); await load(); })); clips.append(row); } box.append(clips); } return box;
+}
+async function renderNative(card, expanded = false) {
+  if (!card?.native) return el("p", "The referenced native content is unavailable.", "unavailable");
+  switch (card.medium) {
+    case "illustration": return illustration(card, expanded);
+    case "mesh": return mesh(card, expanded);
+    case "identity": return identity(card, expanded);
+    case "independent-asset": { const row = el("div", null, "comparison"); row.append(await renderNative(card.illustration, expanded), await renderNative(card.mesh, expanded)); return row; }
+    case "audio": return audioView(card, expanded);
+    case "animation": return animation(card, expanded);
+    case "taxonomy": return taxonomy(card);
+    case "controls": return controls(card);
+    case "relations": return relationships(card.native.relations || card.native);
+    case "production": return production(card, expanded);
+    case "theme-version": { const box = el("div", null, "card-body"); if (card.native.description) box.append(el("p", card.native.description, "copy")); box.append(button("Explore this version", async () => { state.version = card.native.version || card.native.id || card.id; await load(); }, "primary")); return box; }
+    case "theme-system": { const box = el("div", null, "card-body"); for (const value of card.native.representations || []) box.append(await renderNative(await resolveCard(value), expanded)); for (const key of ["requirements", "dependencies", "variation", "interaction", "verification"]) { const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(card.native[key])); box.append(section); } return box; }
+    case "motion": { const box = el("div", null, "card-body"); for (const value of card.native.demonstrations || []) box.append(await renderNative(await resolveCard(value), expanded)); box.append(valueView({ phases: card.native.phases, targets: card.native.targets, fixed: card.native.fixed, variation: card.native.variation })); return box; }
+    case "study": case "audio-study": case "animation-study": case "mechanism-study": case "evolution": return studies(card, expanded);
+    case "style-grammar": case "music-grammar": case "mechanism": { const box = el("div", null, "card-body"); if (card.native.description) box.append(el("p", card.native.description, "copy")); for (const value of card.native.examples || []) box.append(await renderNative(await resolveCard(value), expanded)); box.append(valueView(card.native.rules || card.native.observables || card.native.grammar));
+      const actions = el("div", null, "actions"); for (const [name, action] of Object.entries(card.actions || {})) if (action.state === "bound") actions.append(button(words(name), async () => { const result = await invoke(card, action); await showContext(card, result.observation || result); })); box.append(actions); return box; }
+    case "result": case "native": { const v = card.native, media = items(card); if (v.blocks || v.text) return textView(card); if (v.vertices || v.assetType === "gltf" || media.some(i => i.mime?.startsWith("model/"))) return mesh(card, expanded); if (media.some(i => i.mime?.startsWith("audio/"))) return audioView(card, expanded); if (v.frames || media.some(i => i.mime?.startsWith("video/"))) return animation(card, expanded); if (v.paths || media.some(i => i.mime?.startsWith("image/"))) return illustration(card, expanded);
+      if (v.targetFile) { const target = await rpc("derivativeDescribe", { object: v.targetFile, expected: state.file.revision }), box = el("div"), navigation = el("nav", null, "nested-sections"), content = el("div");
+        if (!target.humanFacing) { box.append(el("p", "This native Identification Taxonomy is available to machine queries.", "copy")); return box; }
+        const open = async id => { for (const node of navigation.children) node.setAttribute("aria-current", node.dataset.section === id ? "page" : "false"); content.replaceChildren(await renderSections(target, id, expanded)); };
+        for (const section of target.sections || []) { const node = button(section.title, () => open(section.id)); node.dataset.section = section.id; navigation.append(node); }
+        box.append(navigation, content); if (target.sections?.length) await open(target.sections[0].id); return box; } return valueView(v.observations || v); }
+    default: { const box = el("div", null, "card-body"); box.append(valueView(card.native)); return box; }
+  }
+}
+async function renderCard(card, expanded) {
+  const outer = el("article", null, `card ${card.medium === "identity" ? "identity" : ""} ${card.medium === "illustration" ? "illustration" : ""}`);
+  if (card.role === "character.model") outer.classList.add("hero"); if (["production", "taxonomy", "theme-system", "theme-version", "evolution", "result", "relations"].includes(card.medium)) outer.classList.add("wide");
+  const head = el("header", null, "card-header"); head.append(el("h2", card.title), button("Explore", () => expand(card))); outer.append(head, await renderNative(card, expanded));
+  outer.onfocusin = () => { state.card = card; state.selection = card.handle; selectionCaption(); };
+  outer.onclick = event => { if (!event.target.closest("button,audio,video,input,select,textarea,canvas,svg")) selectNative(card.id).catch(error); }; return outer;
+}
+async function renderSections(file, id, expanded = false) { const atlas = el("div", null, "atlas"), section = file.sections?.find(s => s.id === id); if (section) for (const card of section.cards) atlas.append(await renderCard(card, expanded)); return atlas; }
+async function showSection(id) {
+  state.section = id; const generation = ++state.generation; dispose(); for (const node of by("sections").children) node.setAttribute("aria-current", node.dataset.section === id ? "page" : "false");
+  const content = await renderSections(state.file, id); if (generation !== state.generation) return; by("content").replaceChildren();
+  if (state.file.missing?.length) by("content").append(el("p", "This file is incomplete. Some required native content or operations are unavailable in this revision.", "incomplete-note"));
+  if (state.file.selectedVersion) by("content").append(el("p", `Version: ${state.file.selectedVersion}`, "copy")); by("content").append(content);
+}
+async function expand(card) { dispose(true); state.card = card; state.selection = card.handle; selectionCaption(); by("expanded-title").textContent = card.title; by("expanded-role").textContent = words(card.role || card.medium); by("expanded-content").replaceChildren(await renderNative(card, true)); if (!by("expanded").open) by("expanded").showModal(); await selectNative(card.id); }
+function selectionCaption() { const selected = state.selection, parts = [state.card?.title || state.file?.title || "This file"]; if (selected?.feature) parts.push(selected.feature); if (selected?.time !== undefined) parts.push(timeLabel(selected.time)); if (selected?.text) parts.push(`“${selected.text.slice(0, 100)}”`); by("selection-caption").textContent = parts.join(" · "); }
+async function showContext(card, context, related = []) {
+  by("context-title").textContent = card.title; by("context-content").replaceChildren();
+  for (const key of ["requirements", "dependencies", "variation", "interaction", "verification", "evidence", "provenance"]) { const value = context[key] ?? card.native[key]; if (value == null) continue; const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(value)); by("context-content").append(section); }
+  if (context.correspondences?.length) { const section = el("section", null, "detail-section"); section.append(el("h3", "Corresponding representations")); for (const relation of context.correspondences) section.append(sourceButton(relation.representation, relation.native?.title)); by("context-content").append(section); }
+  if (card.relations?.length || context.relations?.length) by("context-content").append(relationships(context.relations || card.relations));
+  if (related.length) { const section = el("section", null, "detail-section"); section.append(el("h3", "Related knowledge")); for (const object of related) section.append(sourceButton(object.id, native(object)?.title || object.id)); by("context-content").append(section); }
+  if (!by("context-content").children.length) by("context-content").append(valueView(context.native || card.native)); by("context").hidden = false;
+}
+async function selectNative(object) { const result = await rpc("derivativeSelect", { object, expected: state.file.revision, version: state.version || undefined }); state.selection = result.selection; state.card = result.content; selectionCaption(); await showContext(result.content, result.context || {}, result.related || []); }
+async function selectFeature(card, feature) { if (!feature) return selectNative(card.id); state.card = card; state.selection = { ...card.handle, feature }; selectionCaption(); const result = await rpc("derivativeSelect", { object: card.id, feature, expected: card.handle.revision, version: state.version || undefined });
+  const selected = result.featureRecord ? { ...card, native: native(result.featureRecord), title: display(native(result.featureRecord)) } : card;
+  await showContext(selected, { ...(result.context || {}), native: native(result.featureRecord) || result.context?.native, correspondences: result.correspondence?.correspondences, relations: result.featureRelations || result.context?.relations }, result.related || []); }
+async function load() {
+  const file = await rpc("derivativeDescribe", { version: state.version || undefined }); state.file = file; state.selection = null; state.card = null;
+  by("title").textContent = file.title || file.profileTitle; by("profile").textContent = file.profileTitle || file.profile; by("clip").hidden = !file.profile?.startsWith("E") && file.profile !== "K02"; by("conversation").hidden = !file.humanFacing; by("context").hidden = true; by("sections").replaceChildren();
+  if (!file.humanFacing) { dispose(); by("content").replaceChildren(el("div", "Identification Taxonomy is available through native queries and the Identification laboratory.", "scope-note")); return; }
+  for (const section of file.sections) { const node = button(section.title, () => showSection(section.id)); node.dataset.section = section.id; by("sections").append(node); }
+  const id = file.sections.some(s => s.id === state.section) ? state.section : file.sections[0]?.id; if (id) await showSection(id); selectionCaption(); status();
+}
+function openSelection(mode) {
+  const picker = by("file"); picker.value = ""; picker.onchange = async () => { if (!picker.files.length) return; try { status(mode === "/open" ? "Opening file…" : "Binding selected knowledge…"); const response = await fetch(mode, { method: "POST", headers: { "X-Asterion": token }, body: picker.files[0] }), reply = await response.json(); if (!response.ok || !reply.ok) throw new Error(reply.message || "The file could not be opened.");
+    if (mode === "/open") { state.version = null; state.section = null; state.task = { selections: [], controls: {}, inputs: {}, parameters: {} }; by("conversation-log").replaceChildren(); } await load(); } catch (reason) { error(reason); } }; picker.click();
+}
+async function ask(utterance, clarification) {
+  const context = { namespace: state.file.namespace, revision: state.file.revision, version: state.version, section: state.section, selection: state.selection, locale: navigator.language, units: "file-native" };
+  const response = await rpc("conversationResolve", { utterance, expected: state.file.revision, context, selection: state.selection, clarification, previous: state.lastResolution }); state.lastResolution = response.resolution || response.id || null;
+  const entry = el("article", null, "conversation-entry"); entry.append(el("p", utterance, "question"));
+  if (response.state === "ambiguous" || response.alternatives?.length) { entry.append(el("p", response.question || "Which interpretation do you mean?")); for (const alternative of response.alternatives || []) entry.append(button(alternative.label || display(alternative.intent), () => ask(utterance, { resolution: state.lastResolution, choice: alternative.id }))); }
+  else { entry.append(el("p", display(response.answer?.text || response.text || response.answer || response.reason || response.result))); for (const reference of response.references || []) entry.append(sourceButton(reference.object, reference.label));
+    if (response.patch && response.state === "awaiting-authorization") entry.append(button("Apply this change", async () => { const committed = await rpc("conversationCommit", { resolution: state.lastResolution, expected: state.file.revision, patch: response.patch }); entry.append(el("p", display(committed.answer || committed.reason || "The recorded change was applied."))); await load(); }));
+    if (response.revision && response.revision !== state.file.revision) await load(); }
+  by("conversation-log").append(entry); entry.scrollIntoView({ block: "nearest" });
+}
+by("ask-form").onsubmit = async event => { event.preventDefault(); const text = by("utterance").value.trim(); if (!text || !state.file) return; by("ask").disabled = true; try { await ask(text); by("utterance").value = ""; by("utterance").style.height = ""; } catch (reason) { error(reason); } finally { by("ask").disabled = false; } };
+by("utterance").oninput = () => { by("utterance").style.height = "auto"; by("utterance").style.height = `${Math.min(180, by("utterance").scrollHeight)}px`; };
+by("utterance").onkeydown = event => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); by("ask-form").requestSubmit(); } };
+by("open").onclick = by("welcome-open").onclick = () => openSelection("/open"); by("clip").onclick = () => openSelection("/link");
+by("home").onclick = event => { event.preventDefault(); if (state.file?.sections?.length) showSection(state.file.sections[0].id).catch(error); };
+by("file-menu").onclick = () => { const open = by("file-options").hidden; by("file-options").hidden = !open; by("file-menu").setAttribute("aria-expanded", String(open)); };
+by("context-dismiss").onclick = () => by("context").hidden = true; by("expanded-close").onclick = () => by("expanded").close(); by("expanded").onclose = () => { dispose(true); by("expanded-content").replaceChildren(); };
+by("export").onclick = async () => { by("file-options").hidden = true; if (!state.card) { status("Select the content you want to export."); return; } try {
+  by("expanded-title").textContent = `Export ${state.card.title}`; by("expanded-role").textContent = "Conventional files"; const box = el("div", null, "actions"), card = state.card;
+  for (const format of card.native.exports || []) box.append(button(format.label || format.format, async () => { const result = await rpc("nativeExport", { object: card.id, expected: state.file.revision, format: format.format }); if (!result.resource || !result.mime) throw new Error(result.reason || "The export has no materialized file."); const anchor = el("a"); anchor.href = mediaURL(result, card); anchor.download = result.filename; anchor.click(); }));
+  if (!box.children.length) unavailable(box, "No conventional export is available for this selection in this revision."); by("expanded-content").replaceChildren(box); if (!by("expanded").open) by("expanded").showModal(); } catch (reason) { error(reason); } };
+by("revisions").onclick = async () => { by("file-options").hidden = true; try { const history = await rpc("history"), box = el("div"); for (const revision of history.revisions || history) { const id = typeof revision === "string" ? revision : revision.id || revision.revision, row = el("article", null, "revision-entry"); row.append(el("h3", revision.title || id.slice(0, 16))); if (revision.reason) row.append(el("p", revision.reason)); row.append(button("Compare with current revision", async () => row.append(valueView(await rpc("compare", { before: id, after: state.file.revision }))))); box.append(row); }
+  by("expanded-role").textContent = "Retained history"; by("expanded-title").textContent = state.file.title; by("expanded-content").replaceChildren(box); if (!by("expanded").open) by("expanded").showModal(); } catch (reason) { error(reason); } };
+document.addEventListener("click", event => { if (!event.target.closest("#file-menu,#file-options")) by("file-options").hidden = true; });
+load().catch(reason => { if (!reason.message.includes("E_NO_FILE")) error(reason); });
