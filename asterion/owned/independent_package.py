@@ -875,7 +875,7 @@ class IndependentPackageReader:
                     if total > self.limits.closure_bytes:
                         fail("resource_exhausted", "Native closure byte grant exhausted")
                     children = self._dependencies(payload, include_replay, include_optional, frontier, manifest_digest=digest, observe=observe)
-                    metadata.reserve(256)
+                    metadata.reserve(512)
                     seen[digest] = actual
                     pending.extend((target, reference, depth + 1) for target, reference in reversed(children))
             with Allocation(self.budget) as order:

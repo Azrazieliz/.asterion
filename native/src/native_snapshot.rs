@@ -150,7 +150,10 @@ impl Projection<'_, '_, '_> {
             } else {
                 let mut found = None;
                 for table in ["objects", "assertions", "relations", "mechanisms"] {
-                    if let Some(record) = self.read_record(table, &id)? { found = Some((table, record)); break; }
+                    if let Some(record) = self.read_record(table, &id)? {
+                        if found.is_some() { return Err("E_IDENTITY: selected semantic identity occurs in multiple foundation tables".into()); }
+                        found = Some((table, record));
+                    }
                 }
                 found
             };
@@ -158,6 +161,7 @@ impl Projection<'_, '_, '_> {
                 if !self.absent.contains(&id) { self.reserve(ENTRY + id.len() as u64)?; self.absent.insert(id); }
                 continue;
             };
+            if table != "objects" && !self.absent.contains(&id) { self.reserve(ENTRY + id.len() as u64)?; self.absent.insert(id.clone()); }
             self.actions(&record, operations)?;
             if flags & EXPAND != 0 && table == "objects" { self.refs(native(&record), CARD | EXPAND, 0)?; }
             let payload = native(&record);
@@ -516,6 +520,8 @@ impl NativeSession {
         }
         if profile == "K07" && !header_only {
             let operations = p.copy(&body["operations"])?; p.put("operations", operations)?;
+            let taxonomy = body["data"].get("taxonomy").or_else(|| body.get("taxonomy")).unwrap_or(&Value::Null);
+            let taxonomy = p.copy(taxonomy)?; p.reserve(ENTRY)?; p.snapshot["data"]["taxonomy"] = taxonomy;
         }
         p.hydrate(&body["operations"])?;
         if profile == "K01" && !header_only {
@@ -573,4 +579,152 @@ fn contains_ref(value: &Value, id: &str) -> bool {
 fn projection_fatal(error: &dyn std::error::Error) -> bool {
     let message = error.to_string();
     message.starts_with("E_RESOURCE") || message.starts_with("E_LIMIT") || message.starts_with("E_CANCELLED") || message.starts_with("E_INTERNAL")
+}
+
+#[cfg(test)]
+mod deferred_scoped_projection {
+    // Future source contracts only. These package constructions and queries
+    // have not been executed during the owner's implementation-only phase.
+    use super::*;
+    use crate::neutral::identity::{Export, Genesis, RevisionManifest};
+    use crate::neutral::closure::{Closure, Edge};
+    use std::io::{Seek, SeekFrom, Write};
+
+    struct Fixture {
+        _directory: tempfile::TempDir,
+        path: PathBuf,
+        session: NativeSession,
+        chosen: String,
+        related: String,
+        untouched: String,
+        mechanism: String,
+        root_hash: Digest,
+        untouched_hash: Digest,
+    }
+    fn identity(namespace: NamespaceId, tag: u8) -> SemanticId {
+        let mut local = [tag;16]; local[6] = 0x40; local[8] = 0x80;
+        SemanticId { namespace, local }
+    }
+    fn fixture() -> Result<Fixture> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("actual-scoped-projection.asterion");
+        let key = ed25519_dalek::SigningKey::from_bytes(&[83;32]);
+        let mut namespace = [74;16]; namespace[6] = 0x40; namespace[8] = 0x80;
+        let namespace = NamespaceId(namespace);
+        let root = identity(namespace, 1); let chosen = identity(namespace, 2);
+        let related = identity(namespace, 3); let untouched = identity(namespace, 4);
+        let relation = identity(namespace, 5); let mechanism = identity(namespace, 6);
+        let mut writer = Writer::create(&path, ReadLimits::default())?;
+        let genesis = Genesis::bind(namespace, "deferred projection contract author", &key)?;
+        let genesis_hash = writer.put(ChunkKind::AUTHORITY, &genesis.bytes()?)?;
+        let root_record = json!({"id":root.to_string(),"kind":"Object","type":"native:profile","payload":{
+            "title":"Actual projection contract","content":{"style.identity":[chosen.to_string()],"style.grammar":[untouched.to_string()]},
+            "data":{},"operations":{"inspect.actual":mechanism.to_string()}}});
+        let chosen_record = json!({"id":chosen.to_string(),"kind":"Object","type":"style:identity","authority":{"owner":namespace.to_string()},
+            "payload":{"title":"Selected native identity","role":"style.identity","description":"Actual source content","actions":{"inspect":{"operation":"inspect.actual"}}}});
+        let related_record = json!({"id":related.to_string(),"kind":"Object","type":"style:related","payload":{"title":"Exact related authority","quantity":{"value":7,"unit":"m"}}});
+        let untouched_record = json!({"id":untouched.to_string(),"kind":"Object","type":"style:grammar","payload":{"title":"Unselected native grammar","description":"retained independently".repeat(4096)}});
+        let relation_record = json!({"id":relation.to_string(),"kind":"Relation","type":"native:contextual-relation","authority":{"owner":namespace.to_string()},
+            "payload":{"ports":{"source":[{"object":chosen.to_string()}],"target":[[related.to_string()]]},"role":"context"}});
+        let mechanism_record = json!({"id":mechanism.to_string(),"kind":"Mechanism","type":"native:declaration",
+            "payload":{"title":"Actual inspection declaration","effects":[],"qualification":{"runtime":"unverified"}}});
+        let mut object_map = MerkleMap::default(); let mut root_hash = None; let mut untouched_hash = None;
+        for (id, value) in [(root,&root_record),(chosen,&chosen_record),(related,&related_record),(untouched,&untouched_record)] {
+            let hash = writer.put(ChunkKind::OBJECT, &cbor::encode(&native_value(value)?, Default::default())?)?;
+            object_map = object_map.insert(&mut writer, &id.key(), hash)?;
+            if id == root { root_hash = Some(hash); } if id == untouched { untouched_hash = Some(hash); }
+        }
+        let relation_hash = writer.put(ChunkKind::RELATION, &cbor::encode(&native_value(&relation_record)?, Default::default())?)?;
+        let relation_map = MerkleMap::default().insert(&mut writer, &relation.key(), relation_hash)?;
+        let mechanism_hash = writer.put(ChunkKind::MECHANISM, &cbor::encode(&native_value(&mechanism_record)?, Default::default())?)?;
+        let mechanism_map = MerkleMap::default().insert(&mut writer, &mechanism.key(), mechanism_hash)?;
+        let root_hash = root_hash.ok_or("fixture root")?;
+        let contract = writer.put(ChunkKind::NATIVE, &cbor::encode(&cbor::Value::Null, Default::default())?)?;
+        let root_ref = writer.reference(root_hash)?;
+        let closure = writer.put(ChunkKind::CLOSURE, &Closure { operation:"asterion.profile".into(), roots:vec![Edge {
+            target:root_ref, class:neutral::identity::DependencyClass::Operative, scope:"asterion.profile".into(),
+        }] }.bytes()?)?;
+        let mut manifest = RevisionManifest::new(namespace, genesis_hash, Some(Profile::parse("K04")?))?;
+        for (table, root) in [("objects",object_map.root),("relations",relation_map.root),("mechanisms",mechanism_map.root)] {
+            manifest.semantic_roots.insert(table.into(),root.ok_or("fixture semantic root")?);
+        }
+        manifest.exports.insert("asterion.profile".into(), Export { object:root,contract,closure,policy:cbor::Value::Null });
+        let mut trust = TrustedKeys::default(); trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        let signed = SignedManifest::sign(manifest, AuthorityScope::publication(namespace,0), &key)?;
+        writer.commit(signed, |value|trust.authorize(value), &AtomicBool::new(false))?; drop(writer);
+        let keys = BTreeMap::from([(namespace.to_string(),vec![key.verifying_key().to_bytes().iter().map(|value|format!("{value:02x}")).collect::<String>()])]);
+        let session = NativeSession::open(&path,&json!({"trustedKeys":keys}))?;
+        Ok(Fixture { _directory:directory,path,session,chosen:chosen.to_string(),related:related.to_string(),untouched:untouched.to_string(),
+            mechanism:mechanism.to_string(),root_hash,untouched_hash:untouched_hash.ok_or("fixture unselected hash")? })
+    }
+    fn corrupt(fixture:&Fixture,hash:Digest) -> Result<()> {
+        let position = fixture.session.source.reader.inventory().get(&hash).ok_or("fixture locator")?.offset;
+        let mut file = std::fs::OpenOptions::new().write(true).open(&fixture.path)?;
+        file.seek(SeekFrom::Start(position + 56))?; file.write_all(&[0xff])?; file.sync_all()?; Ok(())
+    }
+    #[test]
+    fn selection_uses_exact_objects_relations_and_actions_without_reading_unselected_payloads() -> Result<()> {
+        let fixture = fixture()?; corrupt(&fixture,fixture.untouched_hash)?;
+        let cancel = Arc::new(AtomicBool::new(false)); let mut budget = Budget::new(fixture.session.host_limits.clone(),&cancel);
+        let q = json!({"method":"derivativeSelect","object":fixture.chosen});
+        let snapshot = fixture.session.snapshot_derivative_bounded(&q,&mut budget,cancel.clone())?;
+        assert!(snapshot["objects"].get(&fixture.chosen).is_some());
+        assert!(snapshot["objects"].get(&fixture.related).is_some());
+        assert!(snapshot["objects"].get(&fixture.untouched).is_none());
+        assert!(snapshot["mechanisms"].get(&fixture.mechanism).is_some());
+        assert_eq!(snapshot["projection"]["content"]["complete"],true);
+        assert_eq!(snapshot["projection"]["objects"]["complete"],false);
+        assert_eq!(snapshot["projection"]["relations"]["incidentTo"],json!([fixture.chosen]));
+        let memory = amount(&snapshot,budget.limits.memory_bytes)?; budget.limits.memory_bytes-=memory;
+        let selected = crate::derivatives::select_bounded(&snapshot,&q,&mut budget)?;
+        assert_eq!(selected["related"][0]["id"],fixture.related);
+        assert_eq!(selected["content"]["actions"]["inspect"]["state"],"bound");
+        let mut full = Budget::new(fixture.session.host_limits.clone(),&cancel);
+        assert!(fixture.session.snapshot_derivative_bounded(&json!({"method":"derivativeDescribe","section":"grammar"}),&mut full,cancel.clone()).is_err());
+        Ok(())
+    }
+    #[test]
+    fn header_only_admission_never_claims_unloaded_roles_or_read_unrelated_records() -> Result<()> {
+        let fixture = fixture()?; corrupt(&fixture,fixture.untouched_hash)?;
+        let cancel=Arc::new(AtomicBool::new(false));let mut budget=Budget::new(fixture.session.host_limits.clone(),&cancel);
+        let q=json!({"method":"derivativeDescribe","headerOnly":true});
+        let snapshot=fixture.session.snapshot_derivative_bounded(&q,&mut budget,cancel.clone())?;
+        assert!(snapshot["objects"].as_object().is_some_and(|objects|objects.is_empty()));
+        assert_eq!(snapshot["projection"]["content"]["complete"],false);
+        let described=crate::derivatives::describe_bounded(&snapshot,&q,&mut budget)?;
+        assert_eq!(described["state"],"scoped");assert_eq!(described["contentState"],"not-inspected");
+        assert!(described["sections"].as_array().is_some_and(|sections|sections.iter().all(|section|section["loaded"]==false)));
+        assert!(crate::derivatives::describe_bounded(&snapshot,&json!({"section":"overview"}),&mut budget).is_err());
+        Ok(())
+    }
+    #[test]
+    fn missing_object_proof_and_budget_failure_are_distinct() -> Result<()> {
+        let fixture=fixture()?;let cancel=Arc::new(AtomicBool::new(false));let mut budget=Budget::new(fixture.session.host_limits.clone(),&cancel);
+        let id=identity(fixture.session.source.reader.manifest().manifest.namespace,99).to_string();
+        let snapshot=fixture.session.snapshot_derivative_bounded(&json!({"method":"derivativeSelect","object":id}),&mut budget,cancel.clone())?;
+        assert_eq!(snapshot["projection"]["objects"]["absent"],json!([id]));
+        let error=crate::derivatives::select_bounded(&snapshot,&json!({"object":id}),&mut budget).err().ok_or("expected genuine absence")?;
+        assert!(error.to_string().starts_with("E_UNAVAILABLE"));
+        let mut denied=fixture.session.host_limits.clone();denied.read_bytes=0;
+        assert!(fixture.session.snapshot_derivative_bounded(&json!({"method":"derivativeSelect","object":fixture.chosen}),&mut Budget::new(denied,&cancel),cancel.clone()).is_err());
+        let stopped=Arc::new(AtomicBool::new(true));let mut budget=Budget::new(fixture.session.host_limits.clone(),&stopped);
+        assert!(fixture.session.snapshot_derivative_bounded(&json!({"headerOnly":true}),&mut budget,stopped.clone()).is_err());Ok(())
+    }
+    #[test]
+    fn retained_output_views_and_pure_presentation_controls_do_not_read_canonical_content() -> Result<()> {
+        let mut fixture=fixture()?;corrupt(&fixture,fixture.root_hash)?;
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(fixture.session.host_limits.clone(),&cancel);
+        crate::neutral_view::request_bounded(&mut fixture.session,&json!({"method":"viewOrbit","yaw":0.25}),&mut budget)?;
+        assert_eq!(budget.read_bytes,0);assert_eq!(fixture.session.view_state["yaw"],0.25);
+        let before=fixture.session.view_state.clone();
+        assert!(crate::neutral_view::request_bounded(&mut fixture.session,&json!({"method":"viewImage","imagePanX":2,"imageZoom":0}),&mut budget).is_err());
+        assert_eq!(fixture.session.view_state,before);
+        fixture.session.output_only=true;
+        fixture.session.generated=Arc::new(BTreeMap::from([(fixture.chosen.clone(),json!({"id":fixture.chosen,"kind":"Object","type":"native:retained-result",
+            "payload":{"role":"executable.results","title":"Actual retained result","text":"retained authored text"}}))]));
+        let cancel=Arc::new(AtomicBool::new(false));let mut budget=Budget::new(fixture.session.host_limits.clone(),&cancel);
+        let output=fixture.session.snapshot_derivative_bounded(&json!({"method":"derivativeSelect","object":fixture.chosen}),&mut budget,cancel.clone())?;
+        assert_eq!(budget.read_bytes,0);assert_eq!(output["outputView"],true);assert_eq!(output["canonicalPublication"],false);
+        assert_eq!(output["objects"][&fixture.chosen]["payload"]["text"],"retained authored text");Ok(())
+    }
 }

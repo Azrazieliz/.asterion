@@ -39,105 +39,84 @@ class NarrativeMemory:
         return {**value, "revision": digest(value)}
 
     def facts_at(self, time, *, viewpoint=None):
-        time = Fraction(str(time))
+        from .narrative import time_value
+        time = time_value(time)
         selected = {}
         for key, fact in self.assertions.items():
-            beginning = Fraction(str(fact.get("start", 0)))
-            ending = None if fact.get("end") is None else Fraction(str(fact["end"]))
+            beginning = time_value(fact.get("start", 0))
+            ending = None if fact.get("end") is None else time_value(fact["end"])
             if beginning <= time and (ending is None or time < ending) and (viewpoint is None or fact.get("viewpoints") is None or viewpoint in fact["viewpoints"]):
                 selected[key] = fact
         return selected
 
     def apply(self, plan, *, protected, budget):
-        """Apply a scoped original narrative plan without rewriting source canon."""
-        candidate = NarrativeMemory.from_record(self.record())
-        for entity in plan["entities"]:
-            identity = entity["id"]
-            if identity in candidate.entities and candidate.entities[identity] != entity:
-                raise OwnedFault("conflicting_plan", "Narrative plan redefines an existing entity", identity=identity)
-            candidate.entities.setdefault(identity, entity)
-        events = {event["id"]: event for event in plan["events"]}
-        if len(events) != len(plan["events"]) or events.keys() & candidate.events.keys():
-            raise OwnedFault("conflicting_plan", "Narrative event identity is duplicated")
-        ordered = sorted(plan["events"], key=lambda event: (Fraction(str(event["time"])), event["id"]))
-        complete, trace = set(candidate.events), []
-        for event in ordered:
-            budget.charge(work=1 + len(event["preconditions"]) + len(event["effects"]))
-            if any(entity not in candidate.entities for entity in event["participants"]) or event["viewpoint"] not in candidate.entities:
-                raise OwnedFault("unavailable_referent", "Narrative event refers to an absent actual entity")
-            if any(cause not in complete for cause in event["causes"]):
-                raise OwnedFault("conflicting_causality", "Narrative cause is absent, cyclic, or later than its effect", event=event["id"])
-            current = candidate.facts_at(event["time"])
-            for requirement in event["preconditions"]:
-                known = [fact for fact in current.values() if fact["entity"] == requirement["entity"] and fact["property"] == requirement["property"]]
-                supported = [fact for fact in known if fact["status"] in ("accepted", "observed", "inferred") and fact["value"] == requirement["value"]]
-                contradicted = [fact for fact in known if fact["status"] in ("accepted", "observed") and fact["value"] != requirement["value"]]
-                if not supported or contradicted:
-                    raise OwnedFault("unresolved_continuity", "Event precondition is not established by native narrative state",
-                                     event=event["id"], requirement=requirement, evidence=known)
-            changed = []
-            for index, effect in enumerate(event["effects"]):
-                if effect["entity"] not in candidate.entities:
-                    raise OwnedFault("unavailable_referent", "Narrative effect has no actual entity")
-                for key, old in list(candidate.assertions.items()):
-                    if old["entity"] != effect["entity"] or old["property"] != effect["property"] or old.get("end") is not None:
-                        continue
-                    if key in protected and old["value"] != effect["value"]:
-                        raise OwnedFault("protected_continuity", "Narrative event changes a protected canonical fact", assertion=key)
-                    if old["value"] != effect["value"]:
-                        # The former state remains authoritative in its prior
-                        # interval; subsequent fiction does not erase it.
-                        candidate.assertions[key] = {**old, "end": event["time"]}
-                        changed.append(key)
-                identity = digest({"event": event["id"], "effect": index, "value": effect})
-                candidate.assertions[identity] = {**effect, "status": "inferred", "source": event["id"],
-                    "start": event["time"], "end": None, "authority": "original-narrative-construction"}
-                changed.append(identity)
-            candidate.events[event["id"]] = event
-            complete.add(event["id"])
-            trace.append({"event": event["id"], "causes": event["causes"], "changed": changed,
-                          "memory": candidate.record()["revision"]})
-        return candidate, trace
+        from .narrative import revise_graph
+        result = revise_graph(self.record(), plan, protected=protected, budget=budget)
+        candidate = NarrativeMemory.from_record(result["memory"])
+        return candidate, {key: value for key, value in result.items() if key != "memory"}
 
 
 def plan_schema(memory, *, maximum_entities, maximum_events, maximum_claims, maximum_text_bytes):
+    from .narrative import event_schema, mutation_schema, temporal_schema
+    bounds = {"maximum_entities": maximum_entities, "maximum_events": maximum_events,
+              "maximum_claims": maximum_claims, "maximum_text_bytes": maximum_text_bytes}
     label = {"type": "string", "minLength": 1, "maxLength": maximum_text_bytes}
-    value = {"oneOf": [label, {"type": "number", "maxDigits": 20}, {"type": "boolean"}, {"type": "null"}]}
-    assertion = object_schema({"entity": label, "property": label, "value": value})
     bounded = lambda item, count, minimum=0: {"type": "array", "items": item, "minItems": minimum, "maxItems": count}
     entity = object_schema({"id": label, "name": label, "role": label,
                             "source": {"oneOf": [{"type": "null"}, {"enum": sorted(memory.entities)}]} if memory.entities else {"type": "null"}})
-    event = object_schema({"id": label, "time": {"type": "number", "minimum": 0, "maxDigits": 20},
-        "duration": {"type": "number", "minimum": 0, "maxDigits": 20}, "viewpoint": label,
-        "participants": bounded(label, maximum_entities, 1), "causes": bounded(label, maximum_events),
-        "preconditions": bounded(assertion, maximum_claims), "effects": bounded(assertion, maximum_claims),
-        "purpose": label, "discourse": label})
     # A factual passage, a local linguistic correction or a viewpoint edit
     # need not invent a new world event. Empty additions preserve the actual
     # source graph while still allowing nonempty authored/revised prose.
-    return object_schema({"entities": bounded(entity, maximum_entities), "events": bounded(event, maximum_events),
-                          "structure": bounded(label, maximum_events)})
+    return object_schema({"entities": bounded(entity, maximum_entities), "events": bounded(event_schema(bounds), maximum_events),
+                          "structure": bounded(label, maximum_events), "changes": mutation_schema(memory.record(), bounds),
+                          "temporal": temporal_schema(bounds)})
 
 
-def construct_plan(model, tokenizer, native, memory, *, assets, request, budget):
+def construct_plan(model, tokenizer, native, memory, *, assets, request, budget, retention):
     policy_record = request.get("planning_policy", assets.get("planning_policy"))
     if not policy_record:
         raise OwnedFault("unacquired", "Owned discourse decoding policy is unavailable")
     policy = policy_record if isinstance(policy_record, DecodePolicy) else DecodePolicy(**policy_record)
     bounds = request["discourse_limits"]
     schema = plan_schema(memory, **bounds)
-    result = decode_values(model.planner, tokenizer, native, schema, policy, budget)
-    if not result["complete"]:
-        raise OwnedFault("resumable_pause", "Discourse construction frontier is incomplete", decode=result)
-    accepted, rejected = [], []
-    for candidate in result["values"]:
-        try:
-            revised, trace = memory.apply(candidate["value"], protected=request.get("protected_assertions", ()), budget=budget)
-            accepted.append((candidate, revised, trace))
-        except OwnedFault as failure:
-            rejected.append({"value": candidate["value"], "code": failure.code, "details": failure.details})
+    limits = assets.get("discourse_repair_limits")
+    if not isinstance(limits, dict) or any(type(limits.get(key)) is not int or limits[key] <= 0 for key in ("maximum_revisions", "maximum_counterexamples", "context_capacity")):
+        raise OwnedFault("unavailable_resource", "Discourse correction requires actual complete admitted bounds")
+    accepted, rejected, search = [], [], []
+    initial_context = native
+    semantic_failures = {"invalid_time", "conflicting_plan", "stale_receipt", "authority_mismatch", "derived_assertion", "unavailable_referent", "unavailable_provenance",
+        "temporal_conflict", "conflicting_causality", "unresolved_continuity", "conflicting_effect", "protected_continuity"}
+    for iteration in range(limits["maximum_revisions"] + 1):
+        result = decode_values(model.planner, tokenizer, native, schema, policy, budget)
+        if not result["complete"]:
+            raise OwnedFault("resumable_pause", "Discourse construction frontier is incomplete", decode=result, search=search)
+        rejected = []
+        for candidate in result["values"]:
+            try:
+                revised, trace = memory.apply(candidate["value"], protected=request.get("protected_assertions", ()), budget=budget)
+                retention.claim((revised, trace, candidate))
+                accepted.append((candidate, revised, trace))
+            except OwnedFault as failure:
+                if failure.code not in semantic_failures:
+                    raise
+                rejected.append({"value": candidate["value"], "code": failure.code, "details": failure.details})
+        search.append({"iteration": iteration, "rejected": rejected, "accepted": len(accepted), "decode_policy": policy.revision})
+        retention.claim(search)
+        if accepted:
+            break
+        if iteration == limits["maximum_revisions"] or len(rejected) > limits["maximum_counterexamples"]:
+            break
+        captured = {"instruction": request.get("brief", ""), "nativeMemory": memory.record(), "sourceText": request.get("original_text"),
+                    "protected": request.get("protected_assertions", ()), "protectedSpans": request.get("protected_spans", ()), "counterexamples": rejected}
+        tokens = tokenizer.encode(canonical(captured).decode("utf-8"), bos=True, eos=True)
+        if len(tokens) > limits["context_capacity"]:
+            raise OwnedFault("resumable_pause", "Full causal counterexamples require a larger captured discourse context", search=search)
+        budget.charge(work=len(tokens) * model.spec.context_width * 4)
+        encoded = model.intent(torch.tensor([tokens], dtype=torch.long, device=native.device))
+        native = torch.cat((initial_context, encoded), 1)
+        retention.claim((encoded, native))
     if not accepted:
-        raise OwnedFault("unaccepted_candidate", "No proposed discourse satisfies actual continuity", rejected=rejected)
+        raise OwnedFault("unaccepted_candidate", "Bounded owned discourse revision has no coherent native candidate", rejected=rejected, search=search)
     if request.get("deterministic") and len(accepted) > 1:
         raise OwnedFault("ambiguous", "Several coherent discourse structures require an explicit choice", plans=[a[0]["value"] for a in accepted])
     # Selection is between actual distinct model-proposed, structurally coherent
@@ -150,9 +129,11 @@ def construct_plan(model, tokenizer, native, memory, *, assets, request, budget)
     tokens = torch.tensor([proposal["tokens"]], dtype=torch.long, device=native.device)
     hidden = model.planner.hidden(tokens, native)
     direct_plan_state = model.planner.state_projection(hidden)
-    return {"plan": proposal["value"], "memory": revised.record(), "causal_trace": trace,
+    outcome = {"plan": proposal["value"], "memory": revised.record(), "causal_trace": trace,
             "native_context": torch.cat((native, direct_plan_state), 1), "rejected": rejected,
-            "plan_tokens": proposal["tokens"]}
+            "plan_tokens": proposal["tokens"], "search": search}
+    retention.claim(outcome)
+    return outcome
 
 
 def parse_back(model, tokenizer, text, plan, native, *, policy, budget):

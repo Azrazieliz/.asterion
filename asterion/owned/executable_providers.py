@@ -167,7 +167,8 @@ class ExecutableNativeConstructor:
                 defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True)
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
-                                memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[])
+                                memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],
+                                permittedAmbiguities=[],semanticProtectedSpans=[])
             elif item.derivative=="E08":
                 defaults.update(taxonomy=None,characters=[])
             plan={"operation":operation,"entries":native_entries,"max_input_bytes":maximum_input,"mode":"creative",
@@ -347,7 +348,9 @@ class ExecutableNativeConstructor:
                 native_entries["export"]=codec(prefix+"glb","glb")
             elif item.derivative=="E07":
                 plan.update(kind="native-discourse-document",plan_capacity=profile["token_capacity"],
-                    discourse_limits=assets["discourse_limits"],semantic_calibration=assets["semantic_calibration"],revision_limits=assets["revision_limits"])
+                    discourse_limits=assets["discourse_limits"],semantic_calibration=assets["semantic_calibration"],revision_limits=assets["revision_limits"],
+                    semantic_limits=assets["semantic_limits"],semantic_parser_calibration=assets["semantic_parser_calibration"],
+                    discourse_repair_limits=assets["discourse_repair_limits"])
                 context_descriptor.update(input_name="captured_context",text_only=False,
                     contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                 memory=NarrativeMemory.from_record({"entities":{},"assertions":{},"events":{}})
@@ -356,6 +359,8 @@ class ExecutableNativeConstructor:
                 native_entries["document"]=decoder(prefix+"document",object_schema({"text":{"type":"string","minLength":1,"maxLength":profile["document_bytes"]}}),"",profile,context_capacity+profile["token_capacity"])
                 native_entries["revision"]=decoder(prefix+"source-revision",{"type":"null"},"revision",{**profile,"decode_policy":"revision_policy"},
                     assets["revision_limits"]["context_capacity"],dynamic_schema="value_schema",captured=True)
+                native_entries["semantic_parser"]=decoder(prefix+"duplex-semantics",{"type":"null"},"semantic_parser",{**profile,"decode_policy":"semantic_parser_policy"},
+                    assets["semantic_limits"]["context_capacity"],dynamic_schema="value_schema",captured=True)
                 native_entries["source_decode"]=codec(prefix+"source-document","text",kernel="media.decode")
                 native_entries["claim_tokens"]=prefix+"claim-tokens"
                 entries.append({"operation":native_entries["claim_tokens"],"entry":"sequence.tokenize","tokenizer":tokenizer,
@@ -450,10 +455,10 @@ class ExecutableNativeConstructor:
                     decoder(name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
                     operation = "construct/file/" + derivative + "/" + label
                     plans.append({**plan,"operation":operation,"kind":"native-neutral-file","derivative":derivative,
-                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{}},
+                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{}},
                         "mechanism_max_input_bytes":profile["maximum_constructed_input_bytes"],
-                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs"],
-                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs"))})
+                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets"],
+                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets"))})
                 plan=None
             if plan is not None:
                 plans.append(plan)

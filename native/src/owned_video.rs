@@ -29,23 +29,43 @@ fn required(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64()
 fn be32(bytes:&[u8],offset:usize)->Result<u32>{Ok(u32::from_be_bytes(bytes.get(offset..offset.checked_add(4).ok_or("E_LIMIT: byte offset")?).ok_or("E_TRUNCATED: video integer")?.try_into()?))}
 fn be64(bytes:&[u8],offset:usize)->Result<u64>{Ok(u64::from_be_bytes(bytes.get(offset..offset.checked_add(8).ok_or("E_LIMIT: byte offset")?).ok_or("E_TRUNCATED: video integer")?.try_into()?))}
 fn span<'a>(bytes:&'a[u8],start:usize,size:usize)->Result<&'a[u8]>{bytes.get(start..start.checked_add(size).ok_or("E_LIMIT: video span")?).ok_or_else(||"E_TRUNCATED: actual video packet".into())}
+fn amount(count:usize,each:usize)->Result<usize>{count.checked_mul(each).ok_or_else(||"E_LIMIT: actual video allocation extent".into())}
+fn offset(start:usize,index:usize,stride:usize)->Result<usize>{start.checked_add(amount(index,stride)?).ok_or_else(||"E_LIMIT: actual video table offset".into())}
+fn reserve_items<T>(items:&mut Vec<T>,additional:usize,b:&mut Budget)->Result<()>{
+    let needed=items.len().checked_add(additional).ok_or("E_LIMIT: actual video vector extent")?;
+    if needed>items.capacity(){let before=amount(items.capacity(),std::mem::size_of::<T>())?;let allocation=amount(needed,std::mem::size_of::<T>())?;
+        b.reserve(u64::try_from(allocation)?)?;if let Err(error)=items.try_reserve_exact(needed-items.len()){b.release(u64::try_from(allocation)?);return Err(error.into());}
+        b.release(u64::try_from(before)?);
+    }Ok(())
+}
+fn vector<T>(count:usize,b:&mut Budget)->Result<Vec<T>>{let mut result=Vec::new();reserve_items(&mut result,count,b)?;Ok(result)}
+fn held<T>(items:&Vec<T>)->Result<u64>{Ok(u64::try_from(amount(items.capacity(),std::mem::size_of::<T>())?)?)}
+fn bounded_vint(bytes:&[u8],start:usize,end:usize,id:bool)->Result<(u64,usize,bool)>{
+    if start>=end||end>bytes.len(){return Err("E_TRUNCATED: bounded EBML integer".into());}
+    let result=vint(&bytes[..end],start,id)?;
+    if start.checked_add(result.1).is_none_or(|value|value>end){return Err("E_TRUNCATED: bounded EBML integer width".into());}Ok(result)
+}
 
 #[derive(Clone,Copy)]
 struct Atom{kind:[u8;4],start:usize,end:usize}
 fn atoms(bytes:&[u8],start:usize,end:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Atom>>{
+    if start>end||end>bytes.len(){return Err("E_TRUNCATED: actual atom parent extent".into());}
     let mut at=start;let mut result=Vec::new();
-    while at<end{b.charge(1,c)?;let size=be32(bytes,at)?;let kind=span(bytes,at+4,4)?.try_into()?;let(header,length)=if size==1{(16,usize::try_from(be64(bytes,at+8)?)?)}else if size==0{(8,end-at)}else{(8,size as usize)};
+    while at<end{b.charge(1,c)?;if end-at<8{return Err("E_TRUNCATED: atom header within parent".into());}let size=be32(bytes,at)?;let kind=span(bytes,at+4,4)?.try_into()?;
+        let(header,length)=if size==1{if end-at<16{return Err("E_TRUNCATED: extended atom header".into());}(16,usize::try_from(be64(bytes,at+8)?)?)}else if size==0{(8,end-at)}else{(8,size as usize)};
         if length<header||at.checked_add(length).is_none_or(|value|value>end){return Err("E_TRUNCATED: video container atom".into());}
-        b.reserve(std::mem::size_of::<Atom>() as u64)?;result.push(Atom{kind,start:at+header,end:at+length});at+=length;
+        reserve_items(&mut result,1,b)?;result.push(Atom{kind,start:at+header,end:at+length});at+=length;
     }Ok(result)
 }
 fn child(bytes:&[u8],parent:Atom,kind:&[u8;4],b:&mut Budget,c:&AtomicBool)->Result<Atom>{
-    let children=atoms(bytes,parent.start,parent.end,b,c)?;let selected=children.iter().filter(|value|&value.kind==kind).copied().collect::<Vec<_>>();
-    if selected.len()!=1{return Err(format!("E_TYPE: unique actual video atom {:?}",kind).into());}Ok(selected[0])
+    let children=atoms(bytes,parent.start,parent.end,b,c)?;let mut selected=None;
+    for value in &children{if &value.kind==kind{if selected.is_some(){return Err(format!("E_TYPE: unique actual video atom {:?}",kind).into());}selected=Some(*value);}}
+    let retained=held(&children)?;drop(children);b.release(retained);selected.ok_or_else(||format!("E_TYPE: unique actual video atom {:?}",kind).into())
 }
 fn full(bytes:&[u8],atom:Atom)->Result<&[u8]>{span(bytes,atom.start,atom.end-atom.start)}
 
 fn movie_packets(bytes:&[u8],inputs:&Value,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Packet>,Value)>{
+    b.reserve(8192)?;
     let top=atoms(bytes,0,bytes.len(),b,c)?;let moov=top.iter().find(|value|&value.kind==b"moov").copied().ok_or("E_TYPE: actual movie metadata")?;
     if top.iter().any(|value|&value.kind==b"moof"){return Err("E_CAPABILITY: fragmented movie sample indexing is not available in this decoder".into());}
     let mut tracks=Vec::new();
@@ -53,11 +73,18 @@ fn movie_packets(bytes:&[u8],inputs:&Value,maximum:usize,b:&mut Budget,c:&Atomic
         let mdia=child(bytes,track,b"mdia",b,c)?;let h=full(bytes,child(bytes,mdia,b"hdlr",b,c)?)?;
         if h.get(8..12)!=Some(b"vide"){continue;}
         let tk=full(bytes,child(bytes,track,b"tkhd",b,c)?)?;let id=be32(tk,if tk.first()==Some(&1){20}else{12})?;
-        tracks.push((id,track,mdia));
+        reserve_items(&mut tracks,1,b)?;tracks.push((id,track,mdia));
     }
     let chosen=if let Some(id)=inputs.get("track").filter(|value|!value.is_null()){let id=u32::try_from(id.as_u64().ok_or("E_TYPE: video track")?)?;tracks.into_iter().find(|value|value.0==id).ok_or("E_NOT_FOUND: actual video track")?}
         else{if tracks.len()!=1{return Err("E_AMBIGUOUS: select the actual movie video track".into());}tracks.remove(0)};
     let(id,track,mdia)=chosen;
+    let track_header=full(bytes,child(bytes,track,b"tkhd",b,c)?)?;let track_matrix=match track_header.first(){Some(0)=>40,Some(1)=>52,_=>return Err("E_TYPE: movie track-header version".into())};
+    let identity=[0x0001_0000u32,0,0,0,0x0001_0000,0,0,0,0x4000_0000];let mut actual_track_matrix=[0u32;9];
+    for(index,value)in actual_track_matrix.iter_mut().enumerate(){*value=be32(track_header,offset(track_matrix,index,4)?)?;}
+    let track_width=be32(track_header,offset(track_matrix,9,4)?)?;let track_height=be32(track_header,offset(track_matrix,10,4)?)?;
+    let movie_header=full(bytes,child(bytes,moov,b"mvhd",b,c)?)?;let matrix_offset=match movie_header.first(){Some(0)=>36,Some(1)=>48,_=>return Err("E_TYPE: movie-header version".into())};
+    let mut actual_movie_matrix=[0u32;9];for(index,value)in actual_movie_matrix.iter_mut().enumerate(){*value=be32(movie_header,offset(matrix_offset,index,4)?)?;}
+    if actual_track_matrix!=identity||actual_movie_matrix!=identity{return Err("E_CAPABILITY: authored movie presentation matrix needs its actual geometric transform".into());}
     if atoms(bytes,track.start,track.end,b,c)?.iter().any(|value|&value.kind==b"edts"){return Err("E_CAPABILITY: an authored movie edit list needs its exact timeline decoder".into());}
     let header=full(bytes,child(bytes,mdia,b"mdhd",b,c)?)?;let version=*header.first().ok_or("E_TRUNCATED: media clock")?;
     let(scale,duration)=match version{0=>(be32(header,12)?,u64::from(be32(header,16)?)),1=>(be32(header,20)?,be64(header,24)?),_=>return Err("E_TYPE: movie media clock version".into())};
@@ -65,32 +92,45 @@ fn movie_packets(bytes:&[u8],inputs:&Value,maximum:usize,b:&mut Budget,c:&Atomic
     let table=child(bytes,child(bytes,mdia,b"minf",b,c)?,b"stbl",b,c)?;
     let description=full(bytes,child(bytes,table,b"stsd",b,c)?)?;
     if be32(description,4)?!=1||description.get(12..16)!=Some(b"png "){return Err("E_CAPABILITY: movie track needs its actual owned codec; this path decodes PNG samples".into());}
+    let description_size=usize::try_from(be32(description,8)?)?;
+    if description_size<86||description_size.checked_add(8)!=Some(description.len()){return Err("E_TYPE: actual movie visual sample description extent".into());}
+    let sample_width=u16::from_be_bytes(span(description,40,2)?.try_into()?);let sample_height=u16::from_be_bytes(span(description,42,2)?.try_into()?);
+    if sample_width==0||sample_height==0||track_width!=u32::from(sample_width)<<16||track_height!=u32::from(sample_height)<<16{return Err("E_CAPABILITY: movie display scaling requires its exact source transform".into());}
+    let mut pixel_aspect=None;
+    for extension in atoms(description,94,description.len(),b,c)?{match &extension.kind{
+        b"pasp"=>{let value=full(description,extension)?;let horizontal=be32(value,0)?;let vertical=be32(value,4)?;
+            if value.len()!=8||horizontal==0||horizontal!=vertical||pixel_aspect.is_some(){return Err("E_CAPABILITY: non-square or conflicting movie pixel aspect".into());}pixel_aspect=Some([horizontal,vertical]);},
+        b"clap"|b"colr"|b"fiel"=>return Err("E_CAPABILITY: authored clean aperture, color override or field presentation needs its exact decoder".into()),
+        b"btrt"=>{},
+        _=>return Err("E_CAPABILITY: unrecognized movie visual sample extension".into()),
+    }}
     let sizes=full(bytes,child(bytes,table,b"stsz",b,c)?)?;let uniform=be32(sizes,4)? as usize;let count=be32(sizes,8)? as usize;
     if count==0||count>maximum{return Err("E_BUDGET: complete movie frame count".into());}
-    let sizes=(0..count).map(|index|if uniform!=0{Ok(uniform)}else{Ok(be32(sizes,12+index*4)? as usize)}).collect::<Result<Vec<_>>>()?;
+    let mut actual_sizes=vector(count,b)?;for index in 0..count{b.charge(1,c)?;actual_sizes.push(if uniform!=0{uniform}else{be32(sizes,offset(12,index,4)?)? as usize});}let sizes=actual_sizes;
     let children=atoms(bytes,table.start,table.end,b,c)?;let offsets=children.iter().find(|value|&value.kind==b"co64"||&value.kind==b"stco").copied().ok_or("E_TYPE: actual movie chunk positions")?;
     let raw=full(bytes,offsets)?;let chunk_count=be32(raw,4)? as usize;
     if chunk_count==0||chunk_count>count{return Err("E_TYPE: actual movie chunk count".into());}
-    let positions=(0..chunk_count).map(|index|if &offsets.kind==b"co64"{Ok(usize::try_from(be64(raw,8+index*8)?)?)}else{Ok(be32(raw,8+index*4)? as usize)}).collect::<Result<Vec<_>>>()?;
+    let mut positions=vector(chunk_count,b)?;for index in 0..chunk_count{b.charge(1,c)?;positions.push(if &offsets.kind==b"co64"{usize::try_from(be64(raw,offset(8,index,8)?)?)?}else{be32(raw,offset(8,index,4)?)? as usize});}
     let stsc=full(bytes,child(bytes,table,b"stsc",b,c)?)?;let runs=be32(stsc,4)? as usize;
     if runs==0||runs>chunk_count{return Err("E_TYPE: actual movie sample/chunk runs".into());}
-    let mut mappings=Vec::new();for index in 0..runs{let first=be32(stsc,8+index*12)? as usize;let samples=be32(stsc,12+index*12)? as usize;let description=be32(stsc,16+index*12)?;
+    let mut mappings=vector(runs,b)?;for index in 0..runs{b.charge(1,c)?;let first=be32(stsc,offset(8,index,12)?)? as usize;let samples=be32(stsc,offset(12,index,12)?)? as usize;let description=be32(stsc,offset(16,index,12)?)?;
         if samples==0||description!=1||first==0||first>chunk_count||mappings.last().is_some_and(|(previous,_)|*previous>=first){return Err("E_TYPE: movie sample/chunk mapping".into());}mappings.push((first,samples));}
     if mappings[0].0!=1{return Err("E_TYPE: movie initial chunk mapping".into());}
-    let stts=full(bytes,child(bytes,table,b"stts",b,c)?)?;let clock_runs=be32(stts,4)? as usize;let mut durations=Vec::new();
-    for index in 0..clock_runs{let samples=be32(stts,8+index*8)? as usize;let delta=be32(stts,12+index*8)?;
+    let stts=full(bytes,child(bytes,table,b"stts",b,c)?)?;let clock_runs=be32(stts,4)? as usize;if clock_runs>count{return Err("E_TYPE: movie duration run count".into());}let mut durations=vector(count,b)?;
+    for index in 0..clock_runs{b.charge(1,c)?;let samples=be32(stts,offset(8,index,8)?)? as usize;let delta=be32(stts,offset(12,index,8)?)?;
         if delta==0||durations.len().checked_add(samples).is_none_or(|n|n>count){return Err("E_CLOCK: actual movie sample durations".into());}durations.extend(std::iter::repeat_n(delta,samples));}
     if durations.len()!=count{return Err("E_CLOCK: movie duration table coverage".into());}
-    let mut presentation=vec![0i64;count];
+    let mut presentation=vector(count,b)?;presentation.resize(count,0i64);
     if let Some(atom)=children.iter().find(|value|&value.kind==b"ctts"){
         let raw=full(bytes,*atom)?;let version=*raw.first().ok_or("E_TRUNCATED: composition header")?;if version>1{return Err("E_CLOCK: movie composition clock version".into());}let runs=be32(raw,4)? as usize;let mut at=0usize;
-        for index in 0..runs{let samples=be32(raw,8+index*8)? as usize;let raw_offset=be32(raw,12+index*8)?;let offset=if version==0{i64::from(raw_offset)}else{i64::from(raw_offset as i32)};
-            let end=at.checked_add(samples).filter(|n|*n<=count).ok_or("E_CLOCK: composition table extent")?;presentation[at..end].fill(offset);at=end;}
+        if runs>count{return Err("E_TYPE: movie composition run count".into());}
+        for index in 0..runs{b.charge(1,c)?;let samples=be32(raw,offset(8,index,8)?)? as usize;let raw_offset=be32(raw,offset(12,index,8)?)?;let displacement=if version==0{i64::from(raw_offset)}else{i64::from(raw_offset as i32)};
+            let end=at.checked_add(samples).filter(|n|*n<=count).ok_or("E_CLOCK: composition table extent")?;presentation[at..end].fill(displacement);at=end;}
         if at!=count{return Err("E_CLOCK: composition table coverage".into());}
     }
-    let mut packets=Vec::new();let(mut sample,mut mapping,mut clock)=(0usize,0usize,0u64);
+    let mut packets=vector(count,b)?;let(mut sample,mut mapping,mut clock)=(0usize,0usize,0u64);
     for (index,position)in positions.iter().enumerate(){while mapping+1<mappings.len()&&mappings[mapping+1].0<=index+1{mapping+=1;}let mut at=*position;
-        for _ in 0..mappings[mapping].1{if sample>=count{return Err("E_TYPE: excess movie samples".into());}let size=sizes[sample];span(bytes,at,size)?;
+        for _ in 0..mappings[mapping].1{b.charge(1,c)?;if sample>=count{return Err("E_TYPE: excess movie samples".into());}let size=sizes[sample];span(bytes,at,size)?;
             if !top.iter().any(|atom|&atom.kind==b"mdat"&&at>=atom.start&&at.checked_add(size).is_some_and(|end|end<=atom.end)){return Err("E_SCOPE: movie sample leaves actual media data".into());}
             packets.push(Packet{start:at,size,time:Time::new(i128::from(clock)+i128::from(presentation[sample]),u128::from(scale))?,duration:Some(Time::new(i128::from(durations[sample]),u128::from(scale))?)});
             at=at.checked_add(size).ok_or("E_LIMIT: movie offset")?;clock=clock.checked_add(u64::from(durations[sample])).ok_or("E_LIMIT: movie clock")?;sample+=1;}}
@@ -98,8 +138,11 @@ fn movie_packets(bytes:&[u8],inputs:&Value,maximum:usize,b:&mut Budget,c:&Atomic
     // Every denominator here divides this actual u32 media time scale. Restore
     // integer presentation ticks for ordering; reduced numerators alone do
     // not preserve rational order.
-    packets.sort_by_key(|packet|packet.time.n*(u128::from(scale)/packet.time.d)as i128);
-    Ok((packets,json!({"container":"quicktime","codec":"png","track":id,"timeScale":scale,"declaredDurationTicks":duration})))
+    b.charge(u64::try_from(count)?.checked_mul(u64::from(usize::BITS-count.max(1).leading_zeros())).ok_or("E_LIMIT: movie presentation sorting work")?,c)?;
+    packets.sort_unstable_by_key(|packet|packet.time.n*(u128::from(scale)/packet.time.d)as i128);
+    Ok((packets,json!({"container":"quicktime","codec":"png","track":id,"timeScale":scale,"declaredDurationTicks":duration,
+        "sampleExtent":[sample_width,sample_height],"trackDisplayExtent16_16":[track_width,track_height],"trackMatrixFixed":actual_track_matrix,"movieMatrixFixed":actual_movie_matrix,
+        "pixelAspect":pixel_aspect,"presentationTransforms":"validated-identity","pixelSpace":"presented-square-pixel-raster"})))
 }
 
 fn vint(bytes:&[u8],start:usize,id:bool)->Result<(u64,usize,bool)>{

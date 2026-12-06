@@ -97,6 +97,9 @@ class NativeSynthesisProvider:
         if item.derivative != self.derivative or not isinstance(context.backend, SessionBackend):
             raise OwnedFault("incompatible_provider", "New architecture construction requires the exact pinned E09 native session")
         sources = self.evidence_resolver(item.evidence_roots, item.grant, budget)
+        from .observations import observe_records
+        sources, media_assets = observe_records(item, context, sources, budget, operations=self.authority.get("observationOperations"),
+            execution_authorized=self.authority["executionAuthorized"])
         evidence = []
         for row in sources:
             if row["root"] not in item.evidence_roots or not row.get("native"):
@@ -176,7 +179,7 @@ class NativeSynthesisProvider:
             maximum_manifest_bytes=self.authority["graphAcquisition"]["maximumManifestBytes"])
         provider = NativeConstructionProvider(self.derivative, self.construction_operation, self.evidence_resolver,
             self.candidate_root/"portable", maximum_chunk_bytes=self.authority["maximumTransferChunkBytes"], authority=self.authority,
-            acquired_assets=assets, acquired_graphs=graphs)
+            acquired_assets=assets, acquired_graphs=graphs, media_assets=media_assets, source_records=sources)
         candidate = provider.construct(item, context, budget)
         candidate["architectureAcquisition"] = {"proposal":proposal, "candidate":outcome, "actualGraphInputs":graphs,
             "effectScope":scope, "receiverModelChanged":False, "independentAcceptance":"pending"}

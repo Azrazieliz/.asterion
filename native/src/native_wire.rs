@@ -1,0 +1,91 @@
+//! One bounded native-value transport at host and recursive file-call edges.
+//! This borrows the existing pinned router, typed projection and sandbox ABI;
+//! it neither creates a runtime service nor supplies file-domain intelligence.
+use super::*;
+
+impl NativeRouter{
+    pub(super) fn call_value_bounded(&mut self,kind:u32,input:&Value,maximum_work:u64,maximum_memory:u64,cancel:&AtomicBool)->Result<(Value,u64)>{
+        use operative::sandbox::NativeCalls;
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native argument encoding".into());}
+        let maximum_memory=maximum_memory.min(self.resources.memory_bytes);
+        let maximum_work=maximum_work.min(self.resources.work);
+        let input_memory=crate::native_program::value_bytes(input,maximum_memory,0)?;
+        let encode_memory=input_memory.checked_mul(4).and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: native wire encoder workspace")?;
+        if encode_memory>maximum_memory{return Err("E_RESOURCE_EXHAUSTED: complete native wire encoder workspace".into());}
+        let encode_work=input_memory.checked_mul(4).and_then(|work|work.checked_add(1)).ok_or("E_LIMIT: native wire encode work")?;
+        let call_work=maximum_work.checked_sub(encode_work).filter(|work|*work>0).ok_or("E_RESOURCE_EXHAUSTED: native wire encode work")?;
+        let codec=cbor::Limits{bytes:usize::try_from(maximum_memory/4)?.min(32<<20),items:usize::try_from(maximum_memory/1024)?.min(1_000_000),depth:128};
+        let encoded=cbor::encode(&native_value(input)?,codec)?;
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native argument encoding".into());}
+        // The argument bytes remain live during the callback. Its decode and
+        // execution receive the remaining allocation, never the outer cap.
+        let call_memory=maximum_memory.checked_sub(encoded.capacity()as u64).filter(|bytes|*bytes>=65536)
+            .ok_or("E_RESOURCE_EXHAUSTED: native wire argument and callee workspace")?;
+        let(bytes,called)=self.call_bounded(kind,&encoded,call_work,call_memory,cancel)?;
+        drop(encoded);
+        let decode_work=(bytes.len()as u64).checked_mul(8).and_then(|work|work.checked_add(1)).ok_or("E_LIMIT: native wire decode work")?;
+        let mut used=encode_work.checked_add(called).and_then(|work|work.checked_add(decode_work)).filter(|work|*work<=maximum_work)
+            .ok_or("E_RESOURCE_EXHAUSTED: complete native wire return work")?;
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native return projection".into());}
+        let result=decode_projection(&bytes,maximum_memory)?;
+        let result_memory=crate::native_program::value_bytes(&result,maximum_memory,0)?;
+        used=used.checked_add(result_memory.div_ceil(32)+1).filter(|work|*work<=maximum_work)
+            .ok_or("E_RESOURCE_EXHAUSTED: actual native return projection work")?;
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native return projection".into());}
+        Ok((result,used))
+    }
+}
+
+impl NativeSession{
+    fn router_copy_extent(&self)->Result<u64>{
+        let mut bytes=16384u64;
+        for(namespace,revision)in self.pinned_sources.keys(){bytes=bytes.checked_add(512+namespace.capacity()as u64+revision.capacity()as u64).ok_or("E_LIMIT: pinned router context")?;}
+        for(namespace,revision)in self.output_views.keys(){bytes=bytes.checked_add(512+namespace.capacity()as u64+revision.capacity()as u64).ok_or("E_LIMIT: retained router context")?;}
+        for text in [self.source.namespace(),self.source.revision(),self.caller.as_str()]{bytes=bytes.checked_add(4*(text.len()as u64)+512).ok_or("E_LIMIT: native router context")?;}
+        Ok(bytes)
+    }
+    fn host_router(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<(NativeRouter,memory::Reservation)>{
+        let mut limits=budget.limits.intersection(&self.limits_for(q)?);
+        let context=self.router_copy_extent()?;
+        let retention=self.reserve_external(context)?;
+        budget.charge(context.div_ceil(32)+1,0)?;
+        let available=self.available_memory()?;
+        limits.memory_bytes=limits.memory_bytes.checked_sub(context).map(|memory|memory.min(available))
+            .filter(|memory|*memory>=65536).ok_or("E_RESOURCE_EXHAUSTED: native router and actual child workspace")?;
+        limits.work=limits.work.min(budget.limits.work.checked_sub(budget.work).ok_or("E_RESOURCE_EXHAUSTED: host native work")?);
+        limits.read_bytes=limits.read_bytes.min(budget.limits.read_bytes.checked_sub(budget.read_bytes).ok_or("E_RESOURCE_EXHAUSTED: host native reads")?);
+        limits.output_bytes=limits.output_bytes.min(budget.limits.output_bytes.saturating_sub(budget.output_bytes));
+        limits.branches=limits.branches.min(budget.limits.branches.saturating_sub(budget.branches));
+        let mut router=self.router(cancel);router.restrict(limits);
+        // An existing caller meter has already observed all preceding reads.
+        // The exact same atomic meter precharges each actual child I/O.
+        if let Some(reads)=budget.read_meter(){router.reads=reads;}
+        Ok((router,retention))
+    }
+    fn settle_router_reads(budget:&mut Budget<'_>,reads:u64)->Result<()>{
+        if budget.read_meter().is_some(){budget.observed_precharged_reads(reads)}else{budget.charge(0,reads)}
+    }
+    pub(super) fn query_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let(mut router,_context)=self.host_router(q,budget,cancel.clone())?;
+        let read_start=router.reads.used();let work=router.resources.work;let memory=router.resources.memory_bytes;
+        let(result,used)=router.call_value_bounded(0,q,work,memory,&cancel)?;
+        let reads=router.reads.used().checked_sub(read_start).ok_or("E_INVARIANT: native router read observation")?;
+        budget.charge(used,0)?;Self::settle_router_reads(budget,reads)?;
+        budget.output(&result)?;Ok(result)
+    }
+    pub(super) fn invoke_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if !self.compute||self.source.reader.authority()!=AuthorityState::Authorized{return Err("E_PERMISSION: trusted native execution grant required".into());}
+        let(mut router,_context)=self.host_router(q,budget,cancel.clone())?;
+        let read_start=router.reads.used();let work=router.resources.work.min(q["maximumWork"].as_u64().unwrap_or(u64::MAX));let memory=router.resources.memory_bytes;
+        let(result,used)=if self.foreign_request(q){router.call_value_bounded(1,q,work,memory,&cancel)?}else{
+            if q.get("revision").is_some_and(|revision|revision!=self.source.revision()&&revision!="self"){return Err("E_STALE: invocation source pin".into());}
+            let result=router.invoke(self.source.namespace(),self.source.revision(),operative::field(q,"operation")?,&q["inputs"],q.get("seed"),cancel.clone(),work,memory)?;
+            let used=result["receipt"]["fuel"].as_u64().ok_or("E_EVIDENCE: actual execution fuel")?
+                .checked_add(result["receipt"]["hostWork"].as_u64().ok_or("E_EVIDENCE: actual host work")?).ok_or("E_LIMIT: actual invocation work")?;
+            (result,used)
+        };
+        let reads=router.reads.used().checked_sub(read_start).ok_or("E_INVARIANT: native invocation read observation")?;
+        budget.charge(used,0)?;Self::settle_router_reads(budget,reads)?;
+        budget.output(&result)?;Ok(result)
+    }
+}

@@ -14,6 +14,8 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_production.rs"]mod production;
 #[path="native_snapshot.rs"]mod scoped_snapshot;
 #[path="native_conformance.rs"]mod conformance;
+#[path="native_invocation.rs"]mod invocation;
+#[path="native_wire.rs"]mod wire;
 
 pub(crate) fn decode_hex<const N:usize>(text:&str)->Result<[u8;N]> {
     if text.len()!=N*2{return Err("E_TYPE: key/digest extent".into());}
@@ -117,7 +119,6 @@ fn merge_native(before:&cbor::Value,after:&Value)->Result<cbor::Value>{
     }
 }
 pub(crate) fn verify_statement(trust:&TrustedKeys,issuer:&str,domain:&str,body:&Value,proof:&Value)->Result<String>{
-    use ed25519_dalek::Verifier;
     let namespace=NamespaceId::from_str(issuer)?;
     let key=decode_hex::<32>(operative::field(proof,"publicKey")?)?;
     if trust.revoked.contains(&key)||!trust.keys.get(&namespace).is_some_and(|keys|keys.contains(&key)){
@@ -125,7 +126,7 @@ pub(crate) fn verify_statement(trust:&TrustedKeys,issuer:&str,domain:&str,body:&
     }
     let fingerprint=operative::digest(domain,body)?;
     let signature=ed25519_dalek::Signature::from_bytes(&decode_hex::<64>(operative::field(proof,"signature")?)?);
-    ed25519_dalek::VerifyingKey::from_bytes(&key)?.verify(fingerprint.as_bytes(),&signature)?;
+    ed25519_dalek::VerifyingKey::from_bytes(&key)?.verify_strict(fingerprint.as_bytes(),&signature)?;
     Ok(fingerprint)
 }
 fn kind(name:&str)->Result<ChunkKind>{
@@ -632,11 +633,7 @@ impl NativeSession {
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
                     Ok(json!({"info":self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?,"namespace":self.source.namespace(),"revision":self.source.revision()}))
                 }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers")){
-                    let mut router=self.router(cancel.clone());
-                    router.restrict(b.limits.clone());
-                    let input=cbor::encode(&native_value(&q)?,Default::default())?;
-                    let (result,_)=operative::sandbox::NativeCalls::call_bounded(&mut router,0,&input,b.limits.work,b.limits.memory_bytes,&cancel)?;
-                    projection(&cbor::decode(&result,Default::default())?)
+                    self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
                     let projection=operative::Projection::new(&self.snapshot(&cancel)?)?;operative::query(&projection,&q,&self.lease(),self.now,&mut b)
                 }else{
@@ -653,10 +650,10 @@ impl NativeSession {
                     let info=self.resource_info_bounded(id,&mut b)?;let bytes=self.resource_bounded(id,start,end,&mut b)?;
                     return Ok(json!({"bytes":bytes,"namespace":self.source.namespace(),"revision":self.source.revision(),"resource":id,"start":start,"end":end,"sha256":info["sha256"],"mime":info["mime"],"budget":b.receipt()}));
                 }
-                let mut router=self.router(cancel.clone());router.restrict(b.limits.clone());let mut request=q.clone();request["operation"]=json!("readResource");
-                let input=cbor::encode(&native_value(&request)?,Default::default())?;
-                let (result,_)=operative::sandbox::NativeCalls::call_bounded(&mut router,0,&input,b.limits.work,b.limits.memory_bytes,&cancel)?;
-                projection(&cbor::decode(&result,Default::default())?)
+                let copied=crate::native_program::value_bytes(&q,b.limits.memory_bytes,0)?.checked_add(4096).ok_or("E_LIMIT: resource request copy")?;
+                let _copy=self.reserve_external(copied)?;b.charge(copied.div_ceil(32)+1,0)?;
+                let mut request=q.clone();request["operation"]=json!("readResource");
+                self.query_metered(&request,&mut b,cancel.clone())
             }
             "nativeImport"=>self.import_resource(&q,&cancel),
             "nativeRegisterConstructed"=>self.register_constructed(&q,cancel),
@@ -691,7 +688,13 @@ impl NativeSession {
                 let _snapshot=self.reserve_external(memory)?;
                 b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(memory).filter(|bytes|*bytes>=65536).ok_or("E_RESOURCE_EXHAUSTED: selected snapshot and derivative projection")?;
                 let selected=crate::derivatives::select_bounded(&snapshot,&q,&mut b)?;
-                if !foreign{self.view_state["selected"]=selected["selection"].clone();}Ok(selected)
+                b.output(&selected)?;
+                if !foreign{
+                    let selection=crate::native_program::value_bytes(&selected["selection"],b.limits.memory_bytes,0)?;
+                    let retained=crate::native_program::value_bytes(&selected,b.limits.memory_bytes,0)?;
+                    if selection.checked_add(retained).is_none_or(|bytes|bytes>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: selected view-state retention".into());}
+                    self.view_state["selected"]=selected["selection"].clone();
+                }Ok(selected)
             }
             "derivativeDescribe"|"derivativeValidate"=>{
                 let snapshot=self.snapshot_derivative_bounded(&q,&mut b,cancel.clone())?;
@@ -768,44 +771,18 @@ impl NativeSession {
             "conversationPrompt"=>Ok(json!({"commandPrompt":{"native":true,"revision":self.source.revision(),
                 "hint":"Ask about the selected native knowledge or describe the precise change.","selection":self.view_state["selected"],"version":self.view_state["version"]}})),
             "viewOperation"=>{
-                let operation=crate::neutral_view::request(self,&q,&cancel)?;
+                let operation=crate::neutral_view::request_bounded(self,&q,&mut b)?;
                 let result=self.invoke_metered(&operation["operationRequest"],&mut b,cancel.clone())?;self.accept_production_metered(&result,&mut b,&cancel)
             }
             "sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
             "viewImage"|"viewScroll"|"viewGraph"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"=>
-                crate::neutral_view::request(self,&q,&cancel),
+                crate::neutral_view::request_bounded(self,&q,&mut b),
             "history"=>self.history(&q,&mut b),
             "compare"=>self.compare(&q,&mut b),
             "nativeExport"=>self.export(&q,cancel,&mut b),
             "verifyClosure"=>self.observe_neutral(&q,&mut b,&cancel),
             _=>crate::knowledge_native::request(&self.snapshot(&cancel)?,&q),
         }
-    }
-    fn invoke(&self,q:&Value,cancel:Arc<AtomicBool>)->Result<Value>{
-        if !self.compute||self.source.reader.authority()!=AuthorityState::Authorized{return Err("E_PERMISSION: trusted native execution grant required".into());}
-        let limits=self.limits_for(q)?;let work=q["maximumWork"].as_u64().unwrap_or(limits.work).min(limits.work);
-        let mut calls=self.router(cancel.clone());
-        calls.restrict(limits.clone());
-        if self.foreign_request(q){
-            let input=cbor::encode(&native_value(q)?,Default::default())?;
-            let (result,_)=operative::sandbox::NativeCalls::call_bounded(&mut calls,1,&input,work,limits.memory_bytes,&cancel)?;
-            return projection(&cbor::decode(&result,Default::default())?);
-        }
-        if q.get("revision").is_some_and(|revision|revision!=self.source.revision()){return Err("E_STALE: invocation source pin".into());}
-        calls.invoke(self.source.namespace(),self.source.revision(),operative::field(q,"operation")?,&q["inputs"],q.get("seed"),cancel,
-            work,limits.memory_bytes)
-    }
-    fn invoke_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-        let mut limits=budget.limits.clone();
-        limits.work=limits.work.checked_sub(budget.work).ok_or("E_RESOURCE_EXHAUSTED: nested host invocation work")?;
-        limits.read_bytes=limits.read_bytes.checked_sub(budget.read_bytes).ok_or("E_RESOURCE_EXHAUSTED: nested host invocation reads")?;
-        limits.output_bytes=limits.output_bytes.saturating_sub(budget.output_bytes);
-        let mut request=q.clone();request["budget"]=serde_json::to_value(limits)?;
-        let result=self.invoke(&request,cancel)?;
-        let work=result["receipt"]["fuel"].as_u64().ok_or("E_EVIDENCE: nested actual execution fuel")?
-            .checked_add(result["receipt"]["hostWork"].as_u64().ok_or("E_EVIDENCE: nested actual host work")?).ok_or("E_LIMIT: nested invocation work")?;
-        let reads=result["receipt"]["readBytes"].as_u64().ok_or("E_EVIDENCE: nested actual source reads")?;
-        budget.charge(work,reads)?;Ok(result)
     }
     fn graph_match(&mut self,q:&Value,cancel:&AtomicBool)->Result<Value>{
         let mut request=q.clone();let mut authenticated=false;
@@ -1273,11 +1250,24 @@ impl operative::conversation::EditAuthority for NativeEditAuthority<'_>{
             budget.charge(1,0)?;
             let mut limits=budget.limits.clone();limits.work=limits.work.saturating_sub(budget.work);limits.read_bytes=limits.read_bytes.saturating_sub(budget.read_bytes);
             limits.memory_bytes=limits.memory_bytes.checked_sub(input_memory).filter(|bytes|*bytes>0).ok_or("E_RESOURCE_EXHAUSTED: native reconciliation retained state")?;
-            let invocation=self.session.invoke(&json!({"operation":operation,"budget":limits,"inputs":{"before":before,"candidate":candidate,"affected":affected}}),self.cancel.clone())?;
-            let work=invocation["receipt"]["fuel"].as_u64().ok_or("E_INTEGRITY: reconciliation fuel")?.checked_add(invocation["receipt"]["hostWork"].as_u64().ok_or("E_INTEGRITY: reconciliation work")?).ok_or("E_LIMIT: reconciliation work")?;
-            budget.charge(work,invocation["receipt"]["readBytes"].as_u64().ok_or("E_INTEGRITY: reconciliation read receipt")?)?;
+            let candidate_bytes=crate::native_program::value_bytes(&candidate,budget.limits.memory_bytes,0)?;
+            let witness_bytes=witnesses.iter().try_fold(1024u64,|sum,value|->Result<u64>{sum.checked_add(crate::native_program::value_bytes(value,budget.limits.memory_bytes,0)?)
+                .ok_or_else(||"E_LIMIT: retained reconciliation witnesses".into())})?;
+            let affected_bytes=affected.iter().try_fold(4096u64,|sum,id|sum.checked_add(id.len()as u64+256).ok_or("E_LIMIT: affected proposition inputs"))?;
+            let request_bytes=crate::native_program::value_bytes(before,budget.limits.memory_bytes,0)?.checked_add(candidate_bytes)
+                .and_then(|bytes|bytes.checked_add(affected_bytes)).and_then(|bytes|bytes.checked_add(operation.len()as u64+8192)).ok_or("E_LIMIT: actual reconciliation input copy")?;
+            let live=input_memory.checked_add(candidate_bytes).and_then(|bytes|bytes.checked_add(witness_bytes)).and_then(|bytes|bytes.checked_add(request_bytes))
+                .ok_or("E_LIMIT: complete reconciliation live state")?;
+            let _retained=self.session.reserve_external(live)?;budget.charge(request_bytes.div_ceil(32)+1,0)?;
+            let request=json!({"operation":operation,"budget":limits,"inputs":{"before":before,"candidate":candidate,"affected":affected}});
+            let invocation=self.session.invoke_metered(&request,budget,self.cancel.clone())?;
             let result=&invocation["result"];
             if result["complete"]!=true||result["valid"]!=true{return Err("E_PENDING: required native reconciliation witness".into());}
+            let returned=crate::native_program::value_bytes(&invocation,budget.limits.memory_bytes,0)?;
+            let replacement=result.get("candidate").map(|value|crate::native_program::value_bytes(value,budget.limits.memory_bytes,0)).transpose()?.unwrap_or(0);
+            let retained=returned.checked_add(replacement).and_then(|bytes|bytes.checked_add(crate::native_program::value_bytes(result,budget.limits.memory_bytes,0).ok()?))
+                .ok_or("E_LIMIT: actual reconciliation result retention")?;
+            let _result=self.session.reserve_external(retained)?;budget.charge(retained.div_ceil(32)+1,0)?;
             candidate=result.get("candidate").cloned().unwrap_or(candidate);witnesses.push(result.clone());
         }
         // Relations that promise canonical coherence require an owned check.
@@ -1393,84 +1383,6 @@ impl NativeRouter {
         }
         b.output(&result)?;Ok(result)
     }
-    fn invoke(&mut self,namespace:&str,revision:&str,operation:&str,inputs:&Value,seed:Option<&Value>,cancel:Arc<AtomicBool>,maximum_work:u64,maximum_memory:u64)->Result<Value>{
-        let source=self.source(namespace,revision)?.clone();
-        let snapshot=PackageSnapshot::new(source.clone());let mut limits=self.resources.clone();limits.work=maximum_work;limits.memory_bytes=maximum_memory;
-        limits.output_bytes=limits.output_bytes.min(maximum_memory/4);
-        let read_start=self.reads.used();let mut budget=Budget::with_reads(limits,&cancel,self.reads.clone());
-        let export=source.manifest().manifest.exports.get(operation);
-        let id=export.map(|e|e.object.to_string()).unwrap_or_else(||operation.to_owned());
-        let call_id=format!("{namespace}@{}:{id}",source.revision());
-        if self.path.contains(&call_id)||self.path.len()>=64{return Err("E_INCOMPATIBLE: native invocation cycle or depth".into());}
-        let record=snapshot.record("mechanisms",&id,&mut budget)?.ok_or("E_UNAVAILABLE: owned mechanism")?;
-        let mechanism=record.get("payload").or_else(||record.get("value")).ok_or("E_TYPE: mechanism body")?;
-        if mechanism["abi"]!=operative::sandbox::ABI{return Err("E_UNSUPPORTED: portable mechanism ABI".into());}
-        if let Some(state)=mechanism["acquisitionState"].as_str(){
-            if matches!(state,"initialized"|"untrained"|"unacquired"){return Err("E_UNAVAILABLE: trained owned parameters not acquired".into());}
-        }
-        let mut contract:operative::contracts::Contract=serde_json::from_value(mechanism["contract"].clone())?;
-        if let Some(export)=export{
-            let reference=source.reference(export.contract)?;budget.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;
-            let actual=source.get_bounded(reference.digest,maximum_memory/8,&cancel)?;
-            if actual.kind!=ChunkKind::NATIVE||decode_projection(&actual.bytes,maximum_memory/4)?!=mechanism["contract"]{
-                return Err("E_INTEGRITY: signed export contract differs from its owned mechanism".into());
-            }
-        }
-        if contract.owner_revision=="self"{contract.owner_revision=source.revision().to_string();}
-        operative::contracts::require_all(&contract.preconditions,inputs,&mut budget)?;
-        if !contract.effects.is_empty(){return Err("E_PERMISSION: ordinary invocation is inference-only".into());}
-        let reference=source.reference(Digest::from_str(operative::field(&mechanism["body"],"chunk")?)?)?;
-        budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
-        let body=source.get_bounded(reference.digest,maximum_memory/4,&cancel)?;
-        if body.kind!=ChunkKind::NATIVE{return Err("E_INTEGRITY: portable body native chunk".into());}
-        if let Some(export)=export {
-            let roots=BTreeSet::from([export.closure]);
-            let maximum_read=budget.limits.read_bytes.saturating_sub(budget.read_bytes);let memory=maximum_memory/4;
-            let checked=source.checked(|reference|{budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;Ok(memory)},&cancel);
-            neutral::closure::plan(&checked,&roots,neutral::closure::Limits{bytes:maximum_read,memory_bytes:memory,..Default::default()},&cancel)?;
-        }
-        let mut path=self.path.clone();path.push(call_id);
-        let calls=NativeRouter{sources:self.sources.clone(),root:namespace.into(),root_revision:revision.into(),path,now:self.now,caller:self.caller.clone(),
-            trust:self.trust.clone(),leases:self.leases.clone(),clips:self.clips.clone(),mechanism:Some(id.clone()),cancel:cancel.clone(),continuations:self.continuations.clone(),live_clock:self.live_clock,
-            consumption:self.consumption.clone(),transients:self.transients.clone(),resources:self.resources.clone(),reads:self.reads.clone(),task_read:self.task_read.clone()};
-        let seed=seed.map(|s|serde_json::from_value::<[u8;32]>(s.clone())).transpose()?.unwrap_or([0;32]);
-        let imports=mechanism["imports"].as_array().ok_or("E_TYPE: mechanism import list")?.iter()
-            .map(|x|x.as_str().map(str::to_owned).ok_or_else(||"E_TYPE: import name".into())).collect::<Result<_>>()?;
-        let remaining_work=maximum_work.saturating_sub(budget.work);
-        if remaining_work<2{return Err("E_RESOURCE_EXHAUSTED: invocation budget".into());}
-        let total_memory=usize::try_from(maximum_memory)?;
-        let runtime_reservation=body.bytes.len().checked_mul(8).and_then(|n|n.checked_add(128<<10)).ok_or("E_RESOURCE_EXHAUSTED: portable runtime reservation")?;
-        if runtime_reservation>total_memory/4{return Err("E_RESOURCE_EXHAUSTED: portable program exceeds runtime memory reservation".into());}
-        let policy=operative::sandbox::Policy{module_bytes:(64<<20).min(total_memory/8),wasm_memory:(128<<20).min(total_memory/4),handle_bytes:total_memory/2,handles:65536,
-            output_bytes:usize::try_from(self.resources.output_bytes)?.min(total_memory/4),fuel:mechanism["fuel"].as_u64().unwrap_or(remaining_work/2).min(remaining_work/2),host_work:remaining_work/2,
-            request_work:remaining_work/2,allowed_imports:imports,seed,total_memory,runtime_reservation};
-        use sha2::Digest as _;
-        let hash=format!("{:x}",sha2::Sha256::digest(&body.bytes));
-        let input=cbor::encode(&native_value(inputs)?,Default::default())?;
-        let mut result=operative::sandbox::invoke(&body.bytes,&hash,mechanism["entry"].as_str().unwrap_or("invoke"),vec![input],policy,Box::new(calls),cancel.clone())?;
-        let value=decode_projection(&result.bytes,maximum_memory)?;
-        operative::contracts::require_all(&contract.postconditions,&value,&mut budget)?;
-        let fuel=result.receipt["fuel"].as_u64().ok_or("E_INTERNAL: actual portable fuel receipt")?;
-        let host=result.receipt["hostWork"].as_u64().ok_or("E_INTERNAL: actual native work receipt")?.checked_add(budget.work).ok_or("E_LIMIT: complete invocation work")?;
-        if fuel.checked_add(host).is_none_or(|work|work>maximum_work){return Err("E_RESOURCE_EXHAUSTED: actual invocation work including contract and closure checks".into());}
-        result.receipt["hostWork"]=json!(host);result.receipt["readBytes"]=json!(self.reads.used().saturating_sub(read_start));
-        result.receipt["readByteScope"]=json!("verified raw native content including semantic/index/parameter reads");
-        let mut log=self.consumption.lock().map_err(|_|"E_INTERNAL: native consumption receipt")?;
-        if value["artifacts"].is_array()||value["objects"].is_array(){
-            let fingerprint=operative::digest("native-produced-state",&value)?;
-            let receipt=json!({"namespace":namespace,"revision":revision,"mechanism":id,"resultDigest":fingerprint,
-                "receiptDigest":operative::digest("native-production-receipt",&result.receipt)?});
-            let observation=operative::digest("native-production-observation",&receipt)?;
-            if !log.productions.contains_key(&observation){
-                log.bytes=log.bytes.checked_add(crate::native_program::value_bytes(&receipt,maximum_memory,0)?.saturating_add(512))
-                    .filter(|n|*n<=maximum_memory/8).ok_or("E_RESOURCE_EXHAUSTED: native production lineage memory")?;
-                log.productions.insert(observation,receipt);
-            }
-        }
-        let dependencies=log.entries.values().cloned().collect::<Vec<_>>();let productions=log.productions.values().cloned().collect::<Vec<_>>();
-        Ok(json!({"result":value,"receipt":result.receipt,"namespace":snapshot.namespace(),"revision":snapshot.revision(),"mechanism":id,"dependencies":dependencies,"productions":productions,
-            "validatedPure":true}))
-    }
     fn foreign_lease(&self,namespace:&str,revision:&str,operation:&str,id:&str,_maximum_work:u64)->Result<operative::leases::Lease>{
         self.foreign_lease_for(&self.root,&self.root_revision,namespace,revision,operation,id)
     }
@@ -1542,6 +1454,10 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         self.call_bounded(kind,input,maximum_work,Limits::default().memory_bytes,cancel)
     }
     fn call_bounded(&mut self,kind:u32,input:&[u8],maximum_work:u64,maximum_memory:u64,cancel:&AtomicBool)->Result<(Vec<u8>,u64)>{
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native call admission".into());}
+        let maximum_work=maximum_work.min(self.resources.work);let maximum_memory=maximum_memory.min(self.resources.memory_bytes);
+        let decoding_work=(input.len()as u64).checked_mul(8).and_then(|work|work.checked_add(1)).filter(|work|*work<=maximum_work)
+            .ok_or("E_RESOURCE_EXHAUSTED: native call decode work")?;
         let size=usize::try_from(maximum_memory)?;
         if input.len()>size/8{return Err("E_RESOURCE_EXHAUSTED: nested request decoding reservation".into());}
         let codec=cbor::Limits{bytes:(32<<20).min(size/8),items:1_000_000.min(size/1024),depth:128};
@@ -1578,6 +1494,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         let snapshot=PackageSnapshot::new(source);let mut limits=self.resources.clone();limits.work=maximum_work;limits.memory_bytes=available;
         limits.output_bytes=limits.output_bytes.min(available/4);
         let mut b=Budget::with_reads(limits,cancel,self.reads.clone());
+        b.charge(decoding_work,0)?;
         let mut result=match kind {
             0=>{
                 let lease=foreign.clone().unwrap_or_else(||operative::leases::Lease{id:"native-call".into(),namespace:namespace.clone(),revision:snapshot.revision().into(),
@@ -1619,7 +1536,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
             1=>{
                 if let Some(lease)=&foreign{self.bind_foreign(&namespace,&revision,operative::field(&q,"operation")?,lease,&mut b)?;}
                 let result=self.invoke(&namespace,&revision,operative::field(&q,"operation")?,&q["inputs"],q.get("seed"),self.cancel.clone(),maximum_work.saturating_sub(b.work),available)?;
-                let work=result["receipt"]["fuel"].as_u64().unwrap_or(0).checked_add(result["receipt"]["hostWork"].as_u64().unwrap_or(0)).ok_or("E_LIMIT: invocation work")?;
+                let work=result["receipt"]["fuel"].as_u64().ok_or("E_EVIDENCE: actual invocation fuel")?.checked_add(result["receipt"]["hostWork"].as_u64().ok_or("E_EVIDENCE: actual invocation host work")?).ok_or("E_LIMIT: invocation work")?;
                 b.charge(work,0)?;result
             },
             2=>{
@@ -1632,18 +1549,7 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     let program=record.get("payload").ok_or("E_TYPE: symbolic program body")?;
                     let live_cancel=self.cancel.clone();
                     let mut nested=|kind:u32,input:&Value,maximum:u64,memory:u64|->Result<(Value,u64)>{
-                        let input_size=crate::native_program::value_bytes(input,memory,0)?;
-                        let (_,encoded)=crate::native_program::canonical_extent(input,memory,0)?;
-                        let scratch=input_size.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).ok_or("E_RESOURCE_EXHAUSTED: nested native encoding scratch")?;
-                        if scratch>=memory{return Err("E_RESOURCE_EXHAUSTED: nested native argument reservation".into());}
-                        let codec=cbor::Limits{bytes:usize::try_from((memory-scratch)/4)?.min(32<<20),items:usize::try_from((memory-scratch)/256)?.min(1_000_000),depth:128};
-                        let input=cbor::encode(&native_value(input)?,codec)?;
-                        let(bytes,work)=self.call_bounded(kind,&input,maximum,memory-scratch,&live_cancel)?;
-                        let result=decode_projection(&bytes,memory.saturating_sub(input.len() as u64))?;
-                        if crate::native_program::value_bytes(&result,memory,0)?.checked_mul(2).and_then(|n|n.checked_add(bytes.len() as u64)).and_then(|n|n.checked_add(input.len() as u64)).is_none_or(|n|n>memory){
-                            return Err("E_RESOURCE_EXHAUSTED: nested native response reservation".into());
-                        }
-                        Ok((result,work))
+                        self.call_value_bounded(kind,input,maximum,memory,&live_cancel)
                     };
                     crate::native_program::execute(program,&q["inputs"],&mut b,&mut nested)?
                 }else{crate::native_kernels::request(&q,&snapshot,&mechanism_id,&mut b)?}
@@ -1674,6 +1580,8 @@ impl operative::sandbox::NativeCalls for NativeRouter {
         if kind==0{if let Some(object)=result.as_object_mut(){object.remove("budget");}}
         let output=crate::native_program::value_bytes(&result,available,0)?;let(_,encoded)=crate::native_program::canonical_extent(&result,available,0)?;
         if output.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).is_none_or(|n|n>available){return Err("E_RESOURCE_EXHAUSTED: native return encoding scratch".into());}
+        b.charge(output.checked_mul(4).ok_or("E_LIMIT: native wire return work")?,0)?;
+        b.output(&result)?;
         let bytes=cbor::encode(&native_value(&result)?,codec)?;
         b.check()?;charge.finish(b.work)?;Ok((bytes,b.work))
     }

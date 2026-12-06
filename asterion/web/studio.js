@@ -96,23 +96,69 @@ function imageExploration(node, expanded, companion, group, scope) {
   node.onpointermove = e => { if (anchor) { x += e.clientX - anchor[0]; y += e.clientY - anchor[1]; anchor = [e.clientX, e.clientY]; update(); } };
   node.onpointerup = node.onpointercancel = () => anchor = null;
 }
+function nativePaint(value) {
+  if (value == null || value === "none") return "none";
+  if (typeof value === "string" && /^#?[a-fA-F0-9]{6}([a-fA-F0-9]{2})?$/.test(value)) return value.startsWith("#") ? value : "#" + value;
+  if (!Array.isArray(value) || ![3, 4].includes(value.length) || !value.every(n => Number.isFinite(n) && n >= 0 && n <= 255)) throw new Error("This native paint has no supported explicit color representation.");
+  const scale = value.some(n => n > 1) ? 255 : 1;
+  return `rgba(${value[0] * 255 / scale},${value[1] * 255 / scale},${value[2] * 255 / scale},${value.length === 4 ? value[3] / scale : 1})`;
+}
+function nativePathData(path) {
+  const point = value => {
+    if (!Array.isArray(value) || value.length !== 2 || !value.every(Number.isFinite)) throw new Error("Native vector control points must retain their actual two-dimensional coordinates.");
+    return value.join(" ");
+  };
+  if (Array.isArray(path.commands)) return path.commands.map(command => {
+    switch (command.op) {
+      case "move": case "M": return "M" + point(command.point);
+      case "line": case "L": return "L" + point(command.point);
+      case "quadratic": case "Q": return "Q" + point(command.control) + " " + point(command.point);
+      case "cubic": case "C": return "C" + point(command.control1) + " " + point(command.control2) + " " + point(command.point);
+      case "close": case "Z": return "Z";
+      default: throw new Error("The retained native path declares an unsupported command.");
+    }
+  }).join(" ");
+  const points = path.points || path.polygon;
+  if (Array.isArray(points) && points.length) return points.map((p, index) => `${index ? "L" : "M"}${point(p)}`).join(" ") + (path.closed === true ? " Z" : "");
+  if (typeof path.d === "string") return path.d;
+  return null;
+}
 function drawing(card, expanded) {
   const v = card.native, extent = v.extent || [v.width, v.height];
-  if (!extent.every(n => Number.isFinite(n) && n > 0) || !Array.isArray(v.paths)) return null;
+  if (!extent.every(n => Number.isFinite(n) && n > 0) || (!Array.isArray(v.paths) && !Array.isArray(v.regions)) || v.layers?.length) return null;
   const scene = svg("svg", { viewBox: `0 0 ${extent[0]} ${extent[1]}`, role: "img", "aria-label": card.title });
-  for (const path of [...v.paths].sort((a, b) => (a.layer || 0) - (b.layer || 0))) {
+  const bindFeature = (node, path) => {
+    if (!path.feature) return;
+    node.dataset.feature = path.feature; node.setAttribute("tabindex", "0"); node.setAttribute("role", "button");
+    node.onclick = e => { e.stopPropagation(); selectFeature(card, path.feature).catch(error); };
+    node.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); node.onclick(e); } };
+  };
+  for (const region of v.regions || []) {
+    if (region.included === false) continue;
+    if (region.opacity != null && (!Number.isFinite(region.opacity) || region.opacity < 0 || region.opacity > 1)) throw new Error("Native region opacity is outside its actual alpha domain.");
+    const d = nativePathData(region);
+    if (!d) throw new Error("The retained native region has no actual boundary construction.");
+    const node = svg("path", { d, fill: nativePaint(region.fill ?? region.color), "fill-rule": region.fillRule === "evenodd" ? "evenodd" : "nonzero", opacity: region.opacity ?? 1 });
+    bindFeature(node, region); scene.append(node);
+  }
+  for (const path of v.paths || []) {
     if (path.included === false) continue;
-    const d = path.d || (path.points?.length ? path.points.map((p, i) => `${i ? "L" : "M"}${p[0]} ${p[1]}`).join(" ") + (path.closed ? " Z" : "") : null);
-    if (!d) continue;
-    const node = svg("g", { opacity: path.opacity ?? 1 }), line = svg("path", { d, fill: path.fill || "none", stroke: path.strokeColor || path.stroke || "none", "stroke-width": path.width || 1, "stroke-linecap": path.linecap || "round" });
-    if (path.widths?.length === path.points?.length && path.points.length > 1) {
-      line.setAttribute("stroke", "none"); node.append(line); const color = path.strokeColor || path.stroke || "none";
+    if (path.opacity != null && (!Number.isFinite(path.opacity) || path.opacity < 0 || path.opacity > 1)) throw new Error("Native path opacity is outside its actual alpha domain.");
+    if (path.width != null && (!Number.isFinite(path.width) || path.width < 0)) throw new Error("Native stroke width must be a nonnegative finite value.");
+    const d = nativePathData(path);
+    if (!d) throw new Error("The retained native stroke has no actual path construction.");
+    const node = svg("g", { opacity: path.opacity ?? 1 }), line = svg("path", { d, fill: nativePaint(path.fill), stroke: nativePaint(path.strokeColor ?? path.stroke), "stroke-width": path.width ?? 1, "stroke-linecap": path.linecap || "round", "stroke-linejoin": path.linejoin || "round" });
+    if (path.widths != null && (!Array.isArray(path.widths) || !Array.isArray(path.points) || path.widths.length !== path.points.length || path.commands != null)) throw new Error("Variable native stroke widths must correspond to one explicit centreline point construction.");
+    if (Array.isArray(path.widths) && path.points.length > 1) {
+      if (!path.widths.every(width => Number.isFinite(width) && width >= 0)) throw new Error("Native stroke widths must retain their actual nonnegative values.");
+      line.setAttribute("stroke", "none"); node.append(line); const color = nativePaint(path.strokeColor ?? path.stroke), contours = [];
       for (let i = 1; i < path.points.length + (path.closed ? 1 : 0); i++) { const a = path.points[i - 1], b = path.points[i % path.points.length], wa = path.widths[i - 1] / 2, wb = path.widths[i % path.points.length] / 2, dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy); if (!length) continue;
         const nx = -dy / length, ny = dx / length, points = [[a[0] + nx * wa, a[1] + ny * wa], [b[0] + nx * wb, b[1] + ny * wb], [b[0] - nx * wb, b[1] - ny * wb], [a[0] - nx * wa, a[1] - ny * wa]];
-        node.append(svg("polygon", { points: points.map(p => p.join(",")).join(" "), fill: color })); }
-      if ((path.linecap || "round") === "round") path.points.forEach((point, index) => node.append(svg("circle", { cx: point[0], cy: point[1], r: path.widths[index] / 2, fill: color })));
+        contours.push(points.map((p, index) => `${index ? "L" : "M"}${p.join(" ")}`).join(" ") + " Z"); }
+      if ((path.linecap || "round") === "round") path.points.forEach(([x, y], index) => { const r = path.widths[index] / 2; if (r > 0) contours.push(`M${x + r} ${y} A${r} ${r} 0 1 0 ${x - r} ${y} A${r} ${r} 0 1 0 ${x + r} ${y} Z`); });
+      node.append(svg("path", { d: contours.join(" "), fill: color, "fill-rule": "nonzero" }));
     } else node.append(line);
-    if (path.feature) { node.dataset.feature = path.feature; node.setAttribute("tabindex", "0"); node.setAttribute("role", "button"); node.onclick = e => { e.stopPropagation(); selectFeature(card, path.feature).catch(error); }; node.onkeydown = e => { if (e.key === "Enter") node.onclick(e); }; }
+    bindFeature(node, path);
     scene.append(node);
   } imageExploration(scene, expanded, null, card.viewGroup, card.viewScope); return scene;
 }
@@ -121,7 +167,7 @@ function regions(card, parent) {
   if (!Array.isArray(v.regions) || !extent.every(n => n > 0)) return;
   const overlay = el("div", null, "overlay"), scene = svg("svg", { viewBox: `0 0 ${extent[0]} ${extent[1]}`, preserveAspectRatio: "xMidYMid meet" });
   for (const region of v.regions) {
-    const node = region.bounds?.length === 4 ? svg("rect", { x: region.bounds[0], y: region.bounds[1], width: region.bounds[2], height: region.bounds[3] }) : region.path ? svg("path", { d: region.path }) : null;
+    const d = nativePathData(region), node = region.bounds?.length === 4 ? svg("rect", { x: region.bounds[0], y: region.bounds[1], width: region.bounds[2], height: region.bounds[3] }) : d || region.path ? svg("path", { d: d || region.path }) : null;
     if (!node) continue; node.dataset.feature = region.feature || region.id; node.setAttribute("fill", "transparent"); node.setAttribute("stroke", "transparent");
     node.onclick = e => { e.stopPropagation(); selectFeature(card, region.feature || region.id).catch(error); };
     node.onpointerenter = () => node.setAttribute("stroke", "#d9c79b"); node.onpointerleave = () => node.setAttribute("stroke", "transparent"); scene.append(node);
@@ -708,7 +754,7 @@ async function renderNative(card, expanded = false) {
     case "mechanism": { const box = el("div", null, "card-body"); if (card.native.description) box.append(el("p", card.native.description, "copy")); for (const value of card.native.examples || []) box.append(await renderNative(await resolveCard(value, card), expanded));
       box.append(valueView(card.native.rules || card.native.observables || card.native.grammar || Object.fromEntries(Object.entries(card.native).filter(([key]) => !["actions", "examples", "description"].includes(key)))));
       const actions = el("div", null, "actions"); for (const [name, action] of Object.entries(card.actions || {})) if (action.state === "bound") actions.append(button(words(name), () => contextualAction(card, action))); box.append(actions); return box; }
-    case "result": case "native": { const v = card.native, media = items(card); if (v.blocks || v.text) return textView(card); if (v.vertices || v.assetType === "gltf" || media.some(i => i.mime?.startsWith("model/"))) return mesh(card, expanded); if (media.some(i => i.mime?.startsWith("audio/"))) return audioView(card, expanded); if (v.frames || media.some(i => i.mime?.startsWith("video/"))) return animation(card, expanded); if (v.paths || v.layers || media.some(i => i.mime?.startsWith("image/"))) return illustration(card, expanded);
+    case "result": case "native": { const v = card.native, media = items(card); if (v.blocks || v.text) return textView(card); if (v.vertices || v.assetType === "gltf" || media.some(i => i.mime?.startsWith("model/"))) return mesh(card, expanded); if (media.some(i => i.mime?.startsWith("audio/"))) return audioView(card, expanded); if (v.frames || media.some(i => i.mime?.startsWith("video/"))) return animation(card, expanded); if (v.paths || v.regions || v.layers || media.some(i => i.mime?.startsWith("image/"))) return illustration(card, expanded);
       if (v.score?.events) { const box = el("div", null, "card-body"); box.append(scoreView(v.score, (_, index) => selectFeature(card, { nativePath: `/score/events/${index}` }).catch(error)), valueView(v.clock), valueView(v.source)); return box; }
       if (v.targetFile) { const handle = typeof v.targetFile === "object" ? v.targetFile : { object: v.targetFile };
         if (!handle.namespace || !handle.revision || !handle.object) throw new Error("The constructed file has no independent pinned inspection handle.");

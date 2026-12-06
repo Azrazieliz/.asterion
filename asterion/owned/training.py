@@ -47,7 +47,7 @@ class TrainingPlan:
             raise OwnedFault("invalid_training_plan", "Invalid optimization policy")
         if self.dtype not in ("float32", "bfloat16"):
             raise OwnedFault("invalid_training_plan", "Unsupported acquisition dtype")
-        if self.sequence_root not in ("", "structure", "program", "observation", "frontend", "planner", "revision", "entailment", "linguistic", "knowledge", "native_structure", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "transcription", "radiance_scene"):
+        if self.sequence_root not in ("", "structure", "program", "observation", "frontend", "planner", "revision", "semantic_parser", "entailment", "linguistic", "knowledge", "native_structure", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "transcription", "radiance_scene"):
             raise OwnedFault("invalid_training_plan", "Sequence acquisition target is not an owned native component")
         if self.media_root not in ("", "audio", "waveform", "surface_texture"):
             raise OwnedFault("invalid_training_plan", "Media acquisition target is not an owned component")
@@ -439,7 +439,7 @@ REQUIRED_ACQUISITION_COMPONENTS = {
     "E04": frozenset({"temporal-codec", "temporal-flow", "spatial-motion", "spatial-construction", "native-conditioning", "edit-localization"}),
     "E05": frozenset({"sound-structure", "audio-codec", "audio-flow", "native-conditioning"}),
     "E06": frozenset({"phonology", "singing-score", "singing-alignment", "vocal-identity-construction", "speech-transcription", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
-    "E07": frozenset({"discourse-plan", "language-realization", "document-revision", "semantic-entailment"}),
+    "E07": frozenset({"discourse-plan", "discourse-revision", "language-realization", "document-revision", "semantic-repair", "duplex-semantic-parser", "semantic-entailment"}),
     "E08": frozenset({"perception", "native-observation"}),
     "E09": frozenset({"native-construction", "operator-induction", "source-image", "source-audio", "source-video", "source-geometry", "source-text", "architecture-synthesis"}),
 }
@@ -491,7 +491,9 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             "vocal-identity-construction": ("sequence", "identity_structure", ""),
             "performance": ("voice-performance", "", ""), "waveform-codec": ("codec", "", "waveform"),
             "waveform-flow": ("flow", "", "waveform"), "discourse-plan": ("sequence", "planner", ""),
-            "language-realization": ("sequence", "", ""), "document-revision": ("sequence", "revision", ""), "semantic-entailment": ("writing-entailment", "", ""),
+            "language-realization": ("sequence", "", ""), "document-revision": ("sequence", "revision", ""),
+            "discourse-revision": ("sequence", "planner", ""), "semantic-repair": ("sequence", "revision", ""),
+            "duplex-semantic-parser": ("sequence", "semantic_parser", ""), "semantic-entailment": ("writing-entailment", "", ""),
             "perception": ("perception", "", ""), "native-observation": ("sequence", "knowledge", ""), "native-construction": ("sequence", "program", ""),
             "operator-induction": ("creator", "", ""),
             "architecture-synthesis": ("sequence", "program", ""),

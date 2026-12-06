@@ -621,7 +621,7 @@ export class IndependentPackageReader {
           if(expected&&(expected.kind!==actual.kind||expected.raw!==actual.raw)||pins.has(digest)&&actual.kind!==1n)fail('invalid_closure','Actual chunk kind/extent differs from typed dependency');
           total+=actual.raw;if(total>this.limits.closureBytes)fail('resource_exhausted','Native closure raw-byte grant exhausted');
           const children=this.dependencies(digest,payload,includeReplay,includeOptional,frontier,observe);
-          metadata.reserve(320);seen.set(digest,actual);
+          metadata.reserve(512);seen.set(digest,actual);
           // Each returned edge owns exactly one live frontier reservation.
           // Moving it into the DFS stack does not create another data copy.
           for(let i=children.length-1;i>=0;--i){children[i].depth=depth+1n;pending.push(children[i]);}

@@ -25,8 +25,10 @@ from asterion.knowledge_providers import (
 )
 from asterion.knowledge_scene import scene_math, compile_solver, compile_theme_construction
 from asterion.knowledge_geometry import gltf_pose_functions, articulation_functions
-from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate
+from asterion.knowledge_character import compile_shape_reconstruction, compile_shape_verification
+from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate, compile_whole_form_search
 from asterion.knowledge_style import style_math, contour_functions
+from asterion.knowledge_style_acquisition import robust_regression, induce_rule_tree, acquire_style_rules
 
 
 def authored_musical_factors():
@@ -54,7 +56,9 @@ def authored_musical_factors():
             "separation": [{"lower": "bass", "upper": "inner", "minimum": 4, "maximum": 4},
                 {"lower": "inner", "upper": "upper", "minimum": 3, "maximum": 3}, {"lower": "upper", "upper": "lead", "minimum": 5, "maximum": 5}],
             "parallelIntervals": [], "coverageIncludesMelody": True, "density": {"minimum": 4, "maximum": 4}},
-        "construction": {"search": {"beamWidth": 4, "temperature": 0.0},
+        "construction": {"search": {"beamWidth": 4, "temperature": 0.0,
+            "formSearch": {"maximumBranches": 64, "maximumCandidates": 16, "maximumFrontierStates": 32,
+                "beamWidths": [4, 8], "priorityTemperature": 0.0}},
             "phraseGrammars": {"authored": {"starts": [{"value": "phrase", "weight": 1}], "ends": ["phrase"],
                 "states": {"phrase": {"function": "authored-phrase", "durations": [{"value": 4, "weight": 1}], "next": [],
                     "harmonyGrammar": "authored", "material": {"family": "authored", "key": "authored-motif", "mode": "develop-or-introduce",
@@ -171,20 +175,72 @@ class PortableKnowledgeTests(unittest.TestCase):
     def test_owned_skinning_preserves_bind_geometry_and_updates_surface_and_anchor(self):
         mesh_id = self.assembly.identity("body")
         bind = {"vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "faces": [[0, 1, 2]],
-            "vertexFaces": [[0], [0], [0]], "frame": "body-local",
+            "vertexFaces": [[0], [0], [0]], "frame": "body-local", "units": "m",
             "skinWeights": [[{"joint": "root", "weight": 1.0}] for _ in range(3)]}
+        articulation = {"barycentricSumTolerance": 1e-12, "rules": {"authored-bone": {
+            "encoding": "native-buffer", "kind": "vertex-distance", "representation": mesh_id,
+            "authority": self.namespace, "scope": "authored-mathematical-envelope", "evidence": ["authored-length-law"],
+            "left": {"kind": "mesh-vertex", "vertex": 0}, "right": {"kind": "mesh-vertex", "vertex": 1},
+            "minimum": 1.0, "maximum": 1.0, "frame": "body-local", "units": "m"}}}
         correspondence = {"feature": "authored-anchor", "representation": mesh_id,
             "locator": {"kind": "triangle-barycentric", "triangle": 0, "barycentric": [0.5, 0.25, 0.25]}}
-        result = self.invoke(compile_character_deform(self.profile_id), {"mesh": mesh_id, "frame": "body-local",
+        result = self.invoke(compile_character_deform(self.profile_id, articulation), {"mesh": mesh_id, "frame": "body-local",
             "transforms": {"root": [[1.0, 0.0, 0.0, 2.0], [0.0, 1.0, 0.0, 3.0], [0.0, 0.0, 1.0, 4.0], [0.0, 0.0, 0.0, 1.0]]}},
             ["mesh", "native", "anchors", "scope", "receiverModified"],
-            data={"character": {"correspondences": [correspondence]}},
+            data={"character": {"correspondences": [correspondence], "articulation": articulation}},
             setup=lambda assembly: assembly.object("body", "native:mesh", bind))
         self.assertEqual(bind["vertices"][0], [0, 0, 0])
         self.assertEqual(result["native"]["vertices"][0], [2, 3, 4])
         self.assertEqual(result["native"]["normals"], [[0, 0, 1]] * 3)
         self.assertEqual(result["anchors"][0]["position"], [2.25, 3.25, 4])
         self.assertFalse(result["receiverModified"])
+        self.assertTrue(result["native"]["intrinsicVerification"]["valid"])
+        self.assertFalse(result["native"]["intrinsicVerification"]["empiricalIdentityAccepted"])
+
+    def test_native_shape_reconciliation_rebuilds_correctives_and_rejects_an_unrelated_mesh(self):
+        mesh_id, base_id = self.assembly.identity("body"), self.assembly.identity("body-reference")
+        bind = {"vertices": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "faces": [[0, 1, 2]],
+            "frame": "body-local", "units": "m", "vertexFaces": [[0], [0], [0]], "material": "authored-material"}
+        articulation = {"barycentricSumTolerance": 1e-12, "rules": {"authored-orientation": {
+            "encoding": "native-buffer", "kind": "triangle-orientation", "representation": mesh_id,
+            "authority": self.namespace, "scope": "authored-shape-envelope", "evidence": ["authored-orientation-law"],
+            "triangles": [0], "minimumAreaRatio": 0.1, "minimumNormalCosine": 0.9}}}
+        shape = {"models": {"authored": {"representation": mesh_id, "baseObject": base_id,
+            "frame": "body-local", "units": "m", "evidence": ["authored-corrective-law"],
+            "normalPolicy": "derived-area-weighted-native-surface", "verificationTolerance": 1e-12,
+            "controls": {"bend": {"path": "/shapeControl", "reference": 0.0, "minimum": -1.0, "maximum": 1.0, "units": "1"}},
+            "modes": {"quadratic": {"powers": {"bend": 2}, "deltas": [[0, 0, 0], [0, 0, 0], [0, 1, 0]],
+                "evidence": ["authored-quadratic-law"]}}}}}
+        self.assembly.object("body", "native:mesh", deepcopy(bind))
+        self.assembly.object("body-reference", "native:mesh", deepcopy(bind))
+        self.assembly.program("shape-rebuild", compile_shape_reconstruction(self.namespace, shape, articulation),
+            ordinary_contract("regression", "shape-rebuild", ["before", "candidate", "records", "affected", "allocated", "seed"],
+                ["knowledge", "records", "chunks", "witnesses", "uncertainty"]))
+        self.assembly.program("shape-verify", compile_shape_verification(self.namespace, shape, articulation),
+            ordinary_contract("regression", "shape-verify", ["before", "candidate", "knowledge", "affected", "witnesses"],
+                ["complete", "valid", "checks", "scope", "empiricalIdentityAccepted"]))
+        before_records = deepcopy(self.assembly.records["objects"])
+        old_knowledge = {"shapeControl": 0.0, "nativeShape": shape, "articulation": articulation, "correspondences": []}
+        changed_knowledge = {**old_knowledge, "shapeControl": 0.5}
+        path, trust = self.write_fixture({"character": old_knowledge})
+        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+            proposal = session.request({"method": "nativeInvoke", "operation": "shape-rebuild", "inputs": {
+                "before": old_knowledge, "candidate": changed_knowledge, "records": list(before_records.values()),
+                "affected": ["/shapeControl"], "allocated": {}, "seed": 7}})["result"]
+            rebuilt = proposal["records"]["objects"][mesh_id]["payload"]
+            self.assertEqual(rebuilt["vertices"][2], [0, 1.25, 0])
+            self.assertEqual(rebuilt["faces"], bind["faces"])
+            self.assertEqual(rebuilt["material"], bind["material"])
+            candidate_records = {**before_records, **proposal["records"]["objects"]}
+            inputs = {"before": {"objects": before_records}, "candidate": {"objects": candidate_records},
+                "knowledge": changed_knowledge, "affected": ["/shapeControl"], "witnesses": proposal["witnesses"]}
+            checked = session.request({"method": "nativeInvoke", "operation": "shape-verify", "inputs": inputs})["result"]
+            self.assertTrue(checked["valid"])
+            self.assertFalse(checked["empiricalIdentityAccepted"])
+            corrupted = deepcopy(inputs)
+            corrupted["candidate"]["objects"][mesh_id]["payload"]["vertices"][2][1] = 1.5
+            checked = session.request({"method": "nativeInvoke", "operation": "shape-verify", "inputs": corrupted})["result"]
+            self.assertFalse(checked["valid"], "A plausible but unrelated surface cannot pass the declared source equation")
 
     def _graph_inputs(self, maximum_work):
         def node(value):
@@ -648,6 +704,82 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertAlmostEqual(paths[1]["sourceCorrespondence"]["samples"][0]["coordinate"], 0.6)
         self.assertTrue(any(point[1] != 0 for path in paths for point in path["points"][1:-1]))
         self.assertTrue(all(len(path["points"]) == len(path["widths"]) for path in paths))
+
+    def test_acquired_rule_tree_controls_the_same_native_role_predicate(self):
+        fit = [{"sourceWork": f"fit-{index}", "applicable": bool(index % 2), "features": {"salience": float(index % 2)}} for index in range(8)]
+        selection = [{"sourceWork": f"selection-{index}", "applicable": bool(index % 2), "features": {"salience": float(index % 2)}} for index in range(64)]
+        tree, evidence = induce_rule_tree(fit, selection, {"salience": {"kind": "numeric", "path": "/salience"}},
+            {"maximumDepth": 1, "maximumCandidates": 4, "minimumLeafWorks": 1, "probabilityPrior": 0.1,
+             "leafDescriptionBits": 1.0, "splitDescriptionBits": 1.0, "acceptanceProbability": 0.5},
+            budget=Budget(32 << 20, 1_000_000, 32 << 20))
+        self.assertEqual(tree["kind"], "split")
+        self.assertFalse(evidence["globalOptimality"])
+        result = self.invoke(Program(R(accepted=Call("style.matches", C({"role": "outline", "salience": 1.0}), C({"roles": ["outline"], "decisionTree": tree})),
+            omitted=Call("style.matches", C({"role": "outline", "salience": 0.0}), C({"roles": ["outline"], "decisionTree": tree})),
+            unknown=Call("style.matches", C({"role": "outline"}), C({"roles": ["outline"], "decisionTree": tree}))), style_math()),
+            {}, ["accepted", "omitted", "unknown"])
+        self.assertTrue(result["accepted"])
+        self.assertFalse(result["omitted"])
+        self.assertFalse(result["unknown"])
+
+    def test_whole_form_repair_leaves_the_failed_sample_and_explores_a_distinct_legal_form(self):
+        # This is an exact search counterexample: the first actual sampled form
+        # violates the authored material law, the other legal form satisfies it.
+        # It is not a miniature Artist intelligence or a musical quality gate.
+        from asterion.knowledge_providers import T, Len
+        form = {"states": {name: {"functions": ["ending"], "durations": [1], "next": []} for name in ("a", "b")},
+            "startStates": ["a", "b"], "endStates": ["a", "b"], "requiredFunctions": ["ending"], "sampling": "uniform-feasible"}
+        era = {"form": form, "construction": {"search": {"beamWidth": 1,
+            "formSearch": {"maximumBranches": 16, "maximumCandidates": 4, "maximumFrontierStates": 8,
+                "beamWidths": [1, 2], "priorityTemperature": 0.0}}}}
+        functions = musical_math()
+        functions["authored.first-form"] = {"parameters": [], "body": compile_form("authored", form, functions)}
+        valid = Q("ne", G(V("form"), "/sections/0/state"), G(Call("authored.first-form"), "/sections/0/state"))
+        functions["authored.material-law"] = {"parameters": ["form", "seed", "capacity"], "body": R(found=valid,
+            score=T(valid, R(sections=G(V("form"), "/sections"), mathematicalLaw=C("first-sampled-form-excluded")), C(None)),
+            candidatesBeforeOriginality=T(valid, C(1), C(0)), candidatesAfterOriginality=T(valid, C(1), C(0)),
+            reason=C("authored-native-search-counterexample"), globalMaterialInfeasibilityProved=C(False))}
+        source = compile_whole_form_search("authored", era, functions, "authored.material-law")
+        result = self.invoke(Program(source, functions), {"bars": 1, "tonic": 60, "ticksPerBeat": 4, "seed": 13},
+            ["found", "score", "winningForm", "attempts", "candidates", "branches", "wholeFormGraphExhausted", "globalMaterialInfeasibilityProved",
+             "resourceLimit", "frontier", "seenForms", "retainedFormStates", "sourcePolicy", "scope", "continuation"])
+        self.assertTrue(result["found"])
+        self.assertEqual(result["candidates"], 2)
+        self.assertNotEqual(result["attempts"][0]["digest"], result["attempts"][1]["digest"])
+        self.assertEqual([attempt["beamWidth"] for attempt in result["attempts"][0]["construction"]], [1, 2])
+        self.assertTrue(all(not attempt["found"] for attempt in result["attempts"][0]["construction"]))
+        self.assertEqual(result["score"]["sections"], result["winningForm"]["sections"])
+        self.assertFalse(result["globalMaterialInfeasibilityProved"])
+        self.assertIsNone(result["continuation"])
+
+
+class StyleAcquisitionSourceTests(unittest.TestCase):
+    """Later-phase numerical regressions; no source is fitted on import."""
+
+    def policy(self):
+        return {"maximumIterations": 128, "maximumActiveSetIterations": 64, "maximumConditionNumber": 1e10,
+            "rankTolerance": 1e-12, "coefficientTolerance": 1e-10, "kktTolerance": 1e-9, "huberThreshold": 1.0, "lossTolerance": 1e-10}
+
+    def test_source_balanced_huber_fit_retains_the_actual_outlier_residual(self):
+        coefficients, fitted = robust_regression([[1.0]] * 5, [[1.0], [1.0], [1.0], [1.0], [100.0]], [1.0] * 5,
+            [f"independent-work-{index}" for index in range(5)], [[[0.0, 10.0]]], [[1.0]], self.policy(),
+            budget=Budget(32 << 20, 1_000_000, 32 << 20))
+        self.assertAlmostEqual(coefficients[0][0], 1.25, places=8)
+        self.assertLess(fitted["residuals"][-1][0], -98.0)
+        self.assertFalse(fitted["independentArtisticAcceptance"])
+
+    def test_actual_parameter_envelope_is_enforced_by_stationarity(self):
+        coefficients, fitted = robust_regression([[-2.0], [-1.0], [1.0], [2.0]], [[-6.0], [-3.0], [3.0], [6.0]],
+            [1.0] * 4, [f"work-{index}" for index in range(4)], [[[0.0, 2.0]]], [[1.0]], self.policy(),
+            budget=Budget(32 << 20, 1_000_000, 32 << 20))
+        self.assertEqual(coefficients, [[2.0]])
+        self.assertEqual(fitted["activeSet"][0]["active"], [1])
+
+    def test_style_acquisition_refuses_untouched_test_measurement_values(self):
+        style = {"acquisitionPolicy": {"minimumFitWorks": 1, "minimumSelectionWorks": 1, "minimumUntouchedTestWorks": 1},
+            "observations": [{"id": "sealed-entry", "sourceWork": "held-out-work", "partition": "test", "evidence": ["root"], "target": [1.0]}]}
+        with self.assertRaisesRegex(Exception, "Untouched test works may expose only"):
+            acquire_style_rules(style, [{"id": "root"}], budget=Budget(1 << 20, 1000, 1 << 20))
 
 
 if __name__ == "__main__":

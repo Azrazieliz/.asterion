@@ -117,7 +117,7 @@ def copy_owned_assets(native, backend, budget, directory, *, maximum_chunk_bytes
 
 class NativeConstructionProvider:
     """Invoke the actual owned full-record compiler for one established profile."""
-    def __init__(self, derivative, operation, evidence_resolver, candidate_root, *, maximum_chunk_bytes, authority, acquired_assets=None, acquired_graphs=None):
+    def __init__(self, derivative, operation, evidence_resolver, candidate_root, *, maximum_chunk_bytes, authority, acquired_assets=None, acquired_graphs=None, media_assets=None, source_records=None):
         from .closure_native import DERIVATIVES
         if derivative not in DERIVATIVES or not isinstance(operation, str) or not operation:
             raise OwnedFault("invalid_provider", "Portable provider needs its actual derivative/owned operation")
@@ -127,6 +127,9 @@ class NativeConstructionProvider:
         self.maximum_chunk_bytes = maximum_chunk_bytes
         self.acquired_assets = deepcopy({} if acquired_assets is None else acquired_assets)
         self.acquired_graphs = deepcopy({} if acquired_graphs is None else acquired_graphs)
+        self.media_assets = deepcopy({} if media_assets is None else media_assets)
+        self.source_records = source_records
+        self.authority = dict(authority)
         if authority.get("executionAuthorized") is not True or authority.get("constructionGrant") is not True:
             raise OwnedFault("permission_denied", "Portable construction needs its actual host execution/construction grant")
 
@@ -140,7 +143,11 @@ class NativeConstructionProvider:
         fields = {"namespace", "identities", "profile_contract", "export_policy", "goals", "constraints", "nativeInputs", "existingFile", "immutableEvidence", "repair", "original"}
         if set(objective) - fields:
             raise OwnedFault("permission_denied", "A file-owned constructor receives only its declared native objective, never host authority paths", fields=sorted(set(objective)-fields))
-        evidence = self.evidence_resolver(item.evidence_roots, item.grant, budget)
+        evidence = self.evidence_resolver(item.evidence_roots, item.grant, budget) if self.source_records is None else self.source_records
+        from .observations import observe_records
+        evidence, media_assets = observe_records(item, context, evidence, budget, operations=self.authority.get("observationOperations"),
+            execution_authorized=self.authority["executionAuthorized"])
+        media_assets = {**self.media_assets, **media_assets}
         actual = []
         for row in evidence:
             if row["root"] not in item.evidence_roots or not row.get("native"):
@@ -149,7 +156,7 @@ class NativeConstructionProvider:
         response = context.backend._request({"method":"nativeInvoke", "namespace":context.backend.namespace, "revision":context.backend.revision,
             "operation":self.operation, "inputs":{"evidence":actual, "objective":objective, "seed":item.seed,
                 "revision":context.backend.revision, "deterministic":item.objective.get("deterministic", True),
-                "acquiredAssets":self.acquired_assets, "acquiredGraphs":self.acquired_graphs}}, budget)
+                "acquiredAssets":self.acquired_assets, "acquiredGraphs":self.acquired_graphs, "mediaAssets":media_assets}}, budget)
         result = response["result"]
         if result.get("sourceRevision") != context.backend.revision or result.get("derivative") != self.derivative or result.get("state") != "unaccepted-native-closure" or result.get("canonicalWrite") is not False:
             raise OwnedFault("invalid_candidate", "Owned provider did not return its actual pinned unpublished closure")
@@ -158,7 +165,7 @@ class NativeConstructionProvider:
             raise OwnedFault("invalid_candidate", "Owned compiler omitted its real independent neutral file construction")
         directory = self.candidate_root / digest({"work":item.identity, "derivative":item.derivative, "objective":objective,
                                                   "evidence":list(item.evidence_roots), "seed":item.seed, "provider":context.backend.revision})
-        native = copy_owned_assets(native, context.backend, budget, directory, maximum_chunk_bytes=self.maximum_chunk_bytes, admitted_assets=self.acquired_assets)
+        native = copy_owned_assets(native, context.backend, budget, directory, maximum_chunk_bytes=self.maximum_chunk_bytes, admitted_assets={**self.acquired_assets,**media_assets})
         return {"derivative":self.derivative, "native":native, "evidence":list(item.evidence_roots),
                 "uncertainty":native["uncertainty"], "status":"native_unaccepted_candidate", "providerRevision":context.backend.revision}
 

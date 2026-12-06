@@ -102,8 +102,12 @@
       "sources": [
         "asterion/owned/native_backend.py",
         "native/src/native_callbacks.rs",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/native_wire.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -118,8 +122,12 @@
       "source_line": 708,
       "state": "partial-source",
       "sources": [
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/operative/contracts.rs",
-        "native/src/native_session.rs"
+        "native/src/operative/sandbox.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -135,8 +143,12 @@
       "state": "partial-source",
       "sources": [
         "native/src/native_callbacks.rs",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/operative/leases.rs",
+        "native/src/operative/sandbox.rs",
         "native/tests/checkpoint19_leases.rs"
       ],
       "future_tests": [
@@ -287,9 +299,13 @@
       "sources": [
         "asterion/owned/resolver.py",
         "asterion/owned/resolver_native.py",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/operative/conversation.rs",
         "native/src/operative/mod.rs",
+        "native/src/operative/sandbox.rs",
         "native/src/owned_decode.rs"
       ],
       "future_tests": [],
@@ -323,9 +339,13 @@
       "source_line": 719,
       "state": "partial-source",
       "sources": [
-        "native/src/operative/contracts.rs",
+        "asterion/knowledge_providers.py",
         "native/src/knowledge_native.rs",
-        "asterion/knowledge_providers.py"
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_wire.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -360,7 +380,11 @@
       "sources": [
         "asterion/owned/creator.py",
         "asterion/owned/training.py",
-        "native/src/operative/evolution.rs"
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_wire.rs",
+        "native/src/operative/evolution.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -396,15 +420,20 @@
       "sources": [
         "asterion/owned/creator.py",
         "asterion/owned/training.py",
+        "native/src/native_invocation.rs",
         "native/src/native_kernels.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/neutral/container.rs",
         "native/src/neutral/merkle.rs",
         "native/src/operative/sandbox.rs",
         "native/src/owned_inference.rs"
       ],
-      "future_tests": [],
+      "future_tests": [
+        "native/src/native_program.rs",
+        "native/src/operative/sandbox.rs"
+      ],
       "omissions": [
         "Complete serialized portable task continuation, transitive resource accounting, retention/pin reclamation and scheduling/cache integration. Session-authenticated graph continuation is implemented; broad persistent native task resume is not yet complete."
       ],
@@ -419,8 +448,11 @@
       "sources": [
         "asterion/owned/ownership.py",
         "native/src/native_geometry.rs",
+        "native/src/native_invocation.rs",
         "native/src/native_memory.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/sandbox.rs",
         "native/src/operative/tasks_vfs.rs",
@@ -528,6 +560,7 @@
       "source_line": 730,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_character.py",
         "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
@@ -548,6 +581,7 @@
       "source_line": 731,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_character.py",
         "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
@@ -568,6 +602,7 @@
       "source_line": 732,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_character.py",
         "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
@@ -588,6 +623,7 @@
       "source_line": 733,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_character.py",
         "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
@@ -608,6 +644,7 @@
       "source_line": 734,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_character.py",
         "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
@@ -753,10 +790,13 @@
       "state": "partial-source",
       "sources": [
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
+        "asterion/knowledge_style.py",
+        "asterion/knowledge_style_acquisition.py",
+        "asterion/web/studio.js",
         "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
         "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "native/src/neutral_view/media.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -772,10 +812,13 @@
       "state": "partial-source",
       "sources": [
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
+        "asterion/knowledge_style.py",
+        "asterion/knowledge_style_acquisition.py",
+        "asterion/web/studio.js",
         "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
         "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "native/src/neutral_view/media.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -949,14 +992,22 @@
       "state": "partial-source",
       "sources": [
         "asterion/owned/networks.py",
-        "asterion/owned/production.py",
-        "asterion/owned/training.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/native_geometry.rs",
         "native/src/owned_inference.rs",
-        "native/src/derivatives.rs"
+        "native/src/owned_transport.rs",
+        "native/src/owned_transport_fields.rs",
+        "native/src/owned_transport_motion.rs",
+        "native/src/owned_transport_sampling.rs",
+        "native/src/owned_transport_volume.rs"
       ],
-      "future_tests": [],
+      "future_tests": [
+        "native/tests/checkpoint19_transport.rs"
+      ],
       "omissions": [
         "Full native production and domain obligations remain under active implementation; no general competence or source completeness is certified."
       ],
@@ -1058,12 +1109,18 @@
       "source_line": 756,
       "state": "partial-source",
       "sources": [
+        "asterion/owned/discourse.py",
+        "asterion/owned/discourse_native.py",
         "asterion/owned/document_revision.py",
         "asterion/owned/document_revision_native.py",
+        "asterion/owned/narrative.py",
+        "asterion/owned/narrative_native.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
         "asterion/owned/production.py",
+        "asterion/owned/semantic.py",
+        "asterion/owned/semantic_native.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
         "native/src/owned_inference.rs"
@@ -1106,6 +1163,7 @@
         "asterion/owned/graph_contract.py",
         "asterion/owned/graph_training.py",
         "asterion/owned/networks.py",
+        "asterion/owned/observations.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
         "asterion/owned/portable_creator.py",
@@ -1135,6 +1193,7 @@
         "asterion/owned/graph_contract.py",
         "asterion/owned/graph_training.py",
         "asterion/owned/networks.py",
+        "asterion/owned/observations.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
         "asterion/owned/portable_creator.py",
@@ -1164,6 +1223,7 @@
         "asterion/owned/graph_contract.py",
         "asterion/owned/graph_training.py",
         "asterion/owned/networks.py",
+        "asterion/owned/observations.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
         "asterion/owned/portable_creator.py",
@@ -1193,6 +1253,7 @@
         "asterion/owned/graph_contract.py",
         "asterion/owned/graph_training.py",
         "asterion/owned/networks.py",
+        "asterion/owned/observations.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
         "asterion/owned/portable_creator.py",
@@ -1907,54 +1968,71 @@
   ],
   "implementation_state": "incomplete-source-work-in-progress",
   "training_or_acquisition_executed": false,
-  "source_review": "Static source review only. New code has not been built, compiled, imported as product code, executed or tested. Complete source-level reconciliation is still pending; newly written reader/resource paths still need static review and later authorized runtime verification.",
+  "source_review": "Static source review only. No product import, build, compilation, execution, test, acquisition or training. New source has unclosed static integration obligations and no runtime or empirical acceptance evidence.",
   "outstanding_source_obligations": [
-    "Finish source reconciliation of durable scheduler, authenticated task continuation, invalidation and replay; physical aggregate SQLite main/WAL/temp/shm quotas now have source in operative/tasks_vfs.rs, not execution evidence.",
-    "Finish aggregate operation-memory/work/read accounting and isolated untrusted codec workers. NativeSession live host buffer scopes, bounded C/JNI serialization and actual view-cache capacities now have source; staged all-output retention, remaining parser/codec peaks and sink verification reads remain open.",
-    "Reconcile actual staged candidate Program/Mechanism execution and canonical CAS publication against all edit cases; local coherence must not substitute for independent competence acceptance.",
-    "Finish Evolution experience, candidate/promotion/rollback and complete viewer bindings with actual independent evidence.",
-    "Finish generic scoped foreign view/refinement beyond retained computed output views. Reciprocal callbacks now discover only actual signed and independently bound offers; all grants are keyed to exact consumer and source revisions. Automatic grant acquisition/source enrollment and full cross-file cases still need source reconciliation.",
-    "K01 now has file-owned raw GLB pose/skin/morph with all influence sets and exact graph matching; complete intrinsic-buffer validation and general evidence reconstruction remain open.",
-    "Complete K02 adopted methodology coverage, infeasible-branch behavior, all-subset intervention and full-population production against actual clauses.",
-    "K03 now has guarded role search, exact hard gates and continuous geometry/light construction; finish full solver/UI and whole-file behavioral reconciliation.",
-    "K04 general learned raster/brush extraction and constrained style reconstruction remain open; generic exact BVH ray-query source is being connected. K05 now owns harmonic/form/motif/arrangement construction, acoustic articulation acquisition and real reciprocal Sound callbacks; wider production buses and full learned timbre coverage still need implementation. K06 general nonlinear retargeting/interaction with E04 remains open.",
-    "Finish every K01-K06 derivative-specific whole-file behavioral reconstruction provider and verify native actions bind actual objects/programs.",
-    "Complete every Annex A content/layout/action source audit. Written mechanisms do not establish acquired operational content.",
-    "E04 portable spatial controller and direct 2D/APNG/Ugoira/video source paths now exist; finish all-case two-way deformable/rigid coupling and automatic material/rig/contact construction.",
-    "E02 spectral transport and owned radiance scene paths now exist; finish heterogeneous media, texture BSDF fields, moving-shutter geometry and independent radiometric calibration machinery.",
-    "Finish E03 inverse reconstruction, retopology and UV recovery; finish remaining E05/E06/E07/E08 semantic correction and continuation obligations. E07 acquired exact-span source-text revision now has source, while general fact/event graph mutation and comprehensive semantic repair remain open.",
-    "Finish native owned E09 all-sixteen synthesis/construction beyond the host effect adapter, independent successor and collection maintenance integration.",
-    "Raw-evidence preparation, acquired edit-localization curricula and alias-aware Python tensor ownership now have source. Finish acquisition/training stage reconciliation, all internal tensor activation/analytic memory lifetimes, portable dtype contracts and independent acceptance instruments for every domain.",
-    "Complete actual D01-D29/G01-G17 full-product acceptance runner and independently owned instruments, including every Annex A role/action/effect/output. Actual PNG/APNG/Ugoira/audio/video/text/GLB readers, independent GLB pose/material checks, frozen obligations and resumable paired production measurements now have source, not a complete acceptance implementation.",
+    "Continue complete source reconciliation of scheduler, authenticated task continuation, invalidation/replay and cross-store decisions; no full-product execution evidence exists.",
+    "Finish aggregate operation-memory/work/read/branch/output accounting, parser/codec/FFI peaks, untrusted worker confinement and sink verification. Source now includes callback/zero-handle/random metadata, one invocation grant across preconditions/VM/postconditions, bounded host/native transport and shared read meters. These reservations are not a verified whole-process bound.",
+    "Finish staged-edit and canonical CAS cases, Evolution experience/candidate/promotion/rollback and complete independent evidence bindings. Reconciliation now uses the actual parent invocation meter with retained input/witness accounting.",
+    "Finish scoped foreign refinement and automatic grant/source enrollment with exact consumer/source revision authority. Existing observed producer lineage and atomic local output retention are implemented source, not evidence of complete interfile behavior.",
+    "Finish exact 2D hit predicates, mixed-script shaping/fallback, per-derivative binding/task/race audit and UI resource profiles. Native paint now applies included/opacity/closure and one variable-width union; all pixel/UX tests remain unrun.",
+    "Pure caching intentionally admits only the sound implemented request-free subset. Broader cache admission still requires a real purity/trace proof.",
+    "K01: intrinsic native-buffer validation, acquired polynomial reconstruction and independent source-equation/normal/topology verification are written; broader intrinsic reconstruction and all independent 2D/voice source regimes remain incomplete.",
+    "K02: complete richer nonlinear modifier/role fitting, all-subset/fusion/population intervention, portable acquisition/repair assembly and full local taxonomy audit.",
+    "K03: complete numerical branch recovery and broader semantic constraint/reconciliation coverage, full contextual solver/UI and shared-version behavioral audit.",
+    "K04: robust source-separated fitting and native correspondence verification are written; finish command-curve transform/point-width parity, material/sheens/shadow/adjacency/repair induction and portable E09 fitting.",
+    "K05: complete-form search/beam widening/alternative-form backtracking and authenticated compose-task continuation are written; broader expressive/source-regime acquisition, timbre and nonlinear E05 graph interaction remain.",
+    "K06: complete general nonlinear coupled periodic/contact solve beyond the actual finite Fourier/M/C/K route, nonlinear retargeting and E04 interaction.",
+    "K07: complete independent scale/maintenance edge-case reconciliation with E09 and exact observation scope audit.",
+    "Audit every Annex A content, card, menu, action and source binding; approved operational content, source studies and fitted/learned parameters remain unacquired.",
+    "E01: finish analytic projective drawing/anatomical construction and all selected contour/material operators alongside the owned neural route.",
+    "E02: spectral texture fields, grid delta/ratio tracking, moving-shutter BVH refit and staged/adaptive radiometric moments are written. Finish volumetric emission, authenticated stage/controller/export integration and independent calibration machinery. GRIN and transient light-travel are not claimed; current media require nested boundaries.",
+    "E03: finish robust automatic inverse fitting, topology/retopology/UV correction and variable-topology architecture specialization.",
+    "E04: finish state-dependent coupled body/cloth/contact/CCD/force verification and direct native scene realization while preserving direct 2D.",
+    "E05: finish general branching/nonlinear and greater-than-two-channel production graphs. E06: finish broad coarticulatory/acoustic/source acquisition, multilingual frontend and semantic-control coverage.",
+    "E07: exact guarded graph revisions/replay, duplex full-passage semantic parsing and bounded source-span/plan repair are written. Finish weighted synchronous grammar/TAG, lexical/morphology induction and full long-document context continuation.",
+    "E08: finish default acquired generic taxonomy, robust pixel/landmark measurements, duplicate/split hypotheses, bounded observation correction and full open-set calibration/continuation.",
+    "E09: actual graph-model acquisition, raw-source observations, neutral closure assembly and real acquired/media chunk transfer are written. Finish authorized evidence discovery, broader typed analytic/provider synthesis (all specialized K acquisition), variable topology/new abstraction induction and comprehensive cross-representation semantic correction and collection maintenance.",
+    "Resolve native video parser arithmetic/metadata allocation/presentation defects from static source audit; finish cross-domain tensor/analytic lifetime accounting and dense integration review.",
+    "Complete actual D01-D29/G01-G17 full-product acceptance runner and independently owned instruments, including every Annex A role/action/effect/output. Three actual reader source paths and future comparison driver now join conventional-media/GLB readers and paired measurements. Byte-reader code is not actual G01 execution/effect evidence, complete acceptance implementation or domain quality.",
     "Complete clause-by-clause source audit, including all 85 ARC/INT/NCA and 8 selected-alternative rows. Source presence is not discharge."
   ],
   "assets_state": "No owned trained models/corpora acquired. Actual acquisition/training code is written but unexecuted; no fake weights or operational demonstration media constructed.",
   "changed_source_locations": [
     ".github/workflows",
+    "asterion/knowledge_character.py",
     "asterion/knowledge_geometry.py",
     "asterion/knowledge_music.py",
     "asterion/knowledge_providers.py",
     "asterion/knowledge_scene.py",
     "asterion/knowledge_style.py",
+    "asterion/knowledge_style_acquisition.py",
     "asterion/native_host.py",
     "asterion/native_tasks.py",
     "asterion/owned",
     "asterion/owned/closure_native.py",
+    "asterion/owned/discourse.py",
+    "asterion/owned/discourse_native.py",
     "asterion/owned/document_revision.py",
     "asterion/owned/document_revision_native.py",
     "asterion/owned/graph_contract.py",
     "asterion/owned/graph_training.py",
     "asterion/owned/independent_glb.py",
     "asterion/owned/independent_package.py",
+    "asterion/owned/narrative.py",
+    "asterion/owned/narrative_native.py",
     "asterion/owned/observation_native.py",
+    "asterion/owned/observations.py",
     "asterion/owned/ownership.py",
     "asterion/owned/package_observation.py",
     "asterion/owned/portable_creator.py",
     "asterion/owned/preparation.py",
+    "asterion/owned/semantic.py",
+    "asterion/owned/semantic_native.py",
     "asterion/owned/synthesis.py",
     "asterion/owned/synthesis_native.py",
     "asterion/studio.py",
     "asterion/web",
+    "asterion/web/studio.js",
     "native/Cargo.toml",
     "native/android",
     "native/src/derivatives.rs",
@@ -1966,6 +2044,7 @@
     "native/src/native_construct.rs",
     "native/src/native_edit.rs",
     "native/src/native_geometry.rs",
+    "native/src/native_invocation.rs",
     "native/src/native_kernels.rs",
     "native/src/native_memory.rs",
     "native/src/native_production.rs",
@@ -1975,21 +2054,29 @@
     "native/src/native_task_cache.rs",
     "native/src/native_task_stage.rs",
     "native/src/native_tasks.rs",
+    "native/src/native_wire.rs",
     "native/src/neutral",
     "native/src/neutral_view",
     "native/src/neutral_view.rs",
+    "native/src/neutral_view/media.rs",
     "native/src/operative",
+    "native/src/operative/sandbox.rs",
     "native/src/operative/tasks_vfs.rs",
     "native/src/owned_codec.rs",
     "native/src/owned_decode.rs",
     "native/src/owned_inference.rs",
     "native/src/owned_mechanics.rs",
     "native/src/owned_transport.rs",
+    "native/src/owned_transport_fields.rs",
+    "native/src/owned_transport_motion.rs",
+    "native/src/owned_transport_sampling.rs",
+    "native/src/owned_transport_volume.rs",
     "native/src/owned_video.rs",
     "native/src/scene_asset.rs",
     "native/src/scene_dynamic.rs",
     "native/tests",
     "native/tests/checkpoint19_budget.rs",
+    "native/tests/checkpoint19_transport.rs",
     "native/verification/independent_reader.mjs",
     "native/verification/independent_reader.test.mjs",
     "native/verification/independent_worker.mjs",
@@ -2002,26 +2089,33 @@
   "source_status": "active implementation; source has not been built, compiled, executed or accepted",
   "current_resumption": {
     "native_shared": [
-      "Finish source reconciliation of durable scheduler, authenticated task continuation, invalidation and replay; physical aggregate SQLite main/WAL/temp/shm quotas now have source in operative/tasks_vfs.rs, not execution evidence.",
-      "Finish aggregate operation-memory/work/read accounting and isolated untrusted codec workers. Actual C/JNI buffers, scoped derivative projections, viewer interaction/media retention and atomic cooperative result preparation now have source. Remaining parser/serialization peaks, implicit budget resets, native production receipt hashing, observation result lifetimes and sink verification reads remain open.",
-      "Reconcile actual staged candidate Program/Mechanism execution and canonical CAS publication against all edit cases; local coherence must not substitute for independent competence acceptance.",
-      "Finish Evolution experience, candidate/promotion/rollback and complete viewer bindings with actual independent evidence.",
-      "Finish generic scoped foreign view/refinement beyond retained computed output views. Reciprocal callbacks now discover only actual signed and independently bound offers; all grants are keyed to exact consumer and source revisions. Automatic grant acquisition/source enrollment and full cross-file cases still need source reconciliation."
+      "Continue complete source reconciliation of scheduler, authenticated task continuation, invalidation/replay and cross-store decisions; no full-product execution evidence exists.",
+      "Finish aggregate operation-memory/work/read/branch/output accounting, parser/codec/FFI peaks, untrusted worker confinement and sink verification. Source now includes callback/zero-handle/random metadata, one invocation grant across preconditions/VM/postconditions, bounded host/native transport and shared read meters. These reservations are not a verified whole-process bound.",
+      "Finish staged-edit and canonical CAS cases, Evolution experience/candidate/promotion/rollback and complete independent evidence bindings. Reconciliation now uses the actual parent invocation meter with retained input/witness accounting.",
+      "Finish scoped foreign refinement and automatic grant/source enrollment with exact consumer/source revision authority. Existing observed producer lineage and atomic local output retention are implemented source, not evidence of complete interfile behavior.",
+      "Finish exact 2D hit predicates, mixed-script shaping/fallback, per-derivative binding/task/race audit and UI resource profiles. Native paint now applies included/opacity/closure and one variable-width union; all pixel/UX tests remain unrun.",
+      "Pure caching intentionally admits only the sound implemented request-free subset. Broader cache admission still requires a real purity/trace proof."
     ],
     "knowledge": [
-      "K01 now has file-owned raw GLB pose/skin/morph with all influence sets and exact graph matching; complete intrinsic-buffer validation and general evidence reconstruction remain open.",
-      "Complete K02 adopted methodology coverage, infeasible-branch behavior, all-subset intervention and full-population production against actual clauses.",
-      "K03 now has guarded role search, exact hard gates and continuous geometry/light construction; finish full solver/UI and whole-file behavioral reconciliation.",
-      "K04 owned cage, projection, complete silhouette/visibility interval and stroke construction now have source; robust proxy-aligned acquisition/induction, richer material/shadow and general learned raster/brush extraction remain open. K05 complete-form repair, broad source regimes and full acquired timbre scope remain open. K06 general nonlinear retargeting/interaction with E04 remains open.",
-      "Finish every K01-K06 derivative-specific whole-file behavioral reconstruction provider and verify native actions bind actual objects/programs.",
-      "Complete every Annex A content/layout/action source audit. Written mechanisms do not establish acquired operational content."
+      "K01: intrinsic native-buffer validation, acquired polynomial reconstruction and independent source-equation/normal/topology verification are written; broader intrinsic reconstruction and all independent 2D/voice source regimes remain incomplete.",
+      "K02: complete richer nonlinear modifier/role fitting, all-subset/fusion/population intervention, portable acquisition/repair assembly and full local taxonomy audit.",
+      "K03: complete numerical branch recovery and broader semantic constraint/reconciliation coverage, full contextual solver/UI and shared-version behavioral audit.",
+      "K04: robust source-separated fitting and native correspondence verification are written; finish command-curve transform/point-width parity, material/sheens/shadow/adjacency/repair induction and portable E09 fitting.",
+      "K05: complete-form search/beam widening/alternative-form backtracking and authenticated compose-task continuation are written; broader expressive/source-regime acquisition, timbre and nonlinear E05 graph interaction remain.",
+      "K06: complete general nonlinear coupled periodic/contact solve beyond the actual finite Fourier/M/C/K route, nonlinear retargeting and E04 interaction.",
+      "K07: complete independent scale/maintenance edge-case reconciliation with E09 and exact observation scope audit.",
+      "Audit every Annex A content, card, menu, action and source binding; approved operational content, source studies and fitted/learned parameters remain unacquired."
     ],
     "executables": [
-      "E04 portable spatial controller and direct 2D/APNG/Ugoira/video source paths now exist; finish all-case two-way deformable/rigid coupling and automatic material/rig/contact construction.",
-      "E02 spectral transport and owned radiance scene paths now exist; finish heterogeneous media, texture BSDF fields, moving-shutter geometry and independent radiometric calibration machinery.",
-      "Finish E03 inverse reconstruction, retopology and UV recovery; finish remaining E05/E06/E07/E08 semantic correction and continuation obligations. E07 acquired exact-span source-text revision now has source, while general fact/event graph mutation and comprehensive semantic repair remain open.",
-      "Finish E09 raw-evidence observation, variable-topology specialization, all-sixteen provider fitting/assembly, general semantic correction, independent successor and collection maintenance. Actual native closure compiler, owned architecture proposal, graph acquisition and task-local acquired-chunk integration now have source, not trained competence.",
-      "Raw-evidence preparation, acquired edit-localization curricula and alias-aware Python tensor ownership now have source. Finish acquisition/training stage reconciliation, all internal tensor activation/analytic memory lifetimes, portable dtype contracts and independent acceptance instruments for every domain."
+      "E01: finish analytic projective drawing/anatomical construction and all selected contour/material operators alongside the owned neural route.",
+      "E02: spectral texture fields, grid delta/ratio tracking, moving-shutter BVH refit and staged/adaptive radiometric moments are written. Finish volumetric emission, authenticated stage/controller/export integration and independent calibration machinery. GRIN and transient light-travel are not claimed; current media require nested boundaries.",
+      "E03: finish robust automatic inverse fitting, topology/retopology/UV correction and variable-topology architecture specialization.",
+      "E04: finish state-dependent coupled body/cloth/contact/CCD/force verification and direct native scene realization while preserving direct 2D.",
+      "E05: finish general branching/nonlinear and greater-than-two-channel production graphs. E06: finish broad coarticulatory/acoustic/source acquisition, multilingual frontend and semantic-control coverage.",
+      "E07: exact guarded graph revisions/replay, duplex full-passage semantic parsing and bounded source-span/plan repair are written. Finish weighted synchronous grammar/TAG, lexical/morphology induction and full long-document context continuation.",
+      "E08: finish default acquired generic taxonomy, robust pixel/landmark measurements, duplicate/split hypotheses, bounded observation correction and full open-set calibration/continuation.",
+      "E09: actual graph-model acquisition, raw-source observations, neutral closure assembly and real acquired/media chunk transfer are written. Finish authorized evidence discovery, broader typed analytic/provider synthesis (all specialized K acquisition), variable topology/new abstraction induction and comprehensive cross-representation semantic correction and collection maintenance.",
+      "Resolve native video parser arithmetic/metadata allocation/presentation defects from static source audit; finish cross-domain tensor/analytic lifetime accounting and dense integration review."
     ],
     "acceptance": [
       "Complete actual D01-D29/G01-G17 full-product acceptance runner and independently owned instruments, including every Annex A role/action/effect/output. Three actual reader source paths and future comparison driver now join conventional-media/GLB readers and paired measurements. Byte-reader code is not actual G01 execution/effect evidence, complete acceptance implementation or domain quality.",
@@ -2164,8 +2258,12 @@
         "F08"
       ],
       "sources": [
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
-        "native/src/operative/leases.rs"
+        "native/src/native_wire.rs",
+        "native/src/operative/leases.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -2180,8 +2278,12 @@
       ],
       "sources": [
         "asterion/owned/native_backend.py",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/native_wire.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -2261,10 +2363,14 @@
         "asterion/owned/bundle.py",
         "asterion/owned/native_backend.py",
         "asterion/owned/package.py",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -2315,7 +2421,10 @@
         "F23"
       ],
       "sources": [
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
         "native/src/operative/leases.rs",
@@ -2358,8 +2467,12 @@
         "asterion/owned/native_evaluation.py",
         "asterion/owned/training.py",
         "native/src/native_evolution.rs",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_wire.rs",
         "native/src/operative/durable.rs",
-        "native/src/operative/evolution.rs"
+        "native/src/operative/evolution.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -2497,9 +2610,11 @@
         "asterion/owned/networks.py",
         "asterion/owned/production.py",
         "asterion/owned/training.py",
+        "native/src/native_invocation.rs",
         "native/src/native_kernels.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/neutral/container.rs",
         "native/src/neutral/merkle.rs",
         "native/src/operative/sandbox.rs",
@@ -2518,7 +2633,11 @@
       "sources": [
         "asterion/knowledge_providers.py",
         "native/src/knowledge_native.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_wire.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -2536,8 +2655,12 @@
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_wire.rs",
         "native/src/neutral_view.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -2569,8 +2692,12 @@
         "asterion/owned/bundle.py",
         "asterion/owned/native_backend.py",
         "asterion/owned/portable.py",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs",
         "native/src/owned_inference.rs"
       ],
       "state": "source-reconciliation-pending",
@@ -2584,8 +2711,12 @@
         "F07"
       ],
       "sources": [
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/native_wire.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -2824,7 +2955,11 @@
       "sources": [
         "asterion/owned/creator.py",
         "asterion/owned/training.py",
-        "native/src/operative/evolution.rs"
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_wire.rs",
+        "native/src/operative/evolution.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -2891,8 +3026,12 @@
       "sources": [
         "asterion/owned/resolver.py",
         "asterion/owned/resolver_native.py",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/operative/conversation.rs",
+        "native/src/operative/sandbox.rs",
         "native/src/owned_decode.rs"
       ],
       "state": "source-reconciliation-pending",
@@ -2909,9 +3048,11 @@
       "sources": [
         "asterion/owned/creator.py",
         "asterion/owned/training.py",
+        "native/src/native_invocation.rs",
         "native/src/native_kernels.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
         "native/src/neutral/merkle.rs",
@@ -3036,8 +3177,12 @@
       ],
       "sources": [
         "asterion/owned/native_backend.py",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/native_wire.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -3080,8 +3225,12 @@
         "F07"
       ],
       "sources": [
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/native_wire.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -3094,8 +3243,12 @@
         "F08"
       ],
       "sources": [
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
-        "native/src/operative/leases.rs"
+        "native/src/native_wire.rs",
+        "native/src/operative/leases.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -3109,8 +3262,12 @@
       ],
       "sources": [
         "asterion/owned/native_backend.py",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/native_wire.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -3214,7 +3371,11 @@
       "sources": [
         "asterion/knowledge_providers.py",
         "native/src/knowledge_native.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_wire.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -3232,8 +3393,12 @@
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_wire.rs",
         "native/src/neutral_view.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -3290,9 +3455,13 @@
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/neutral_view.rs",
-        "native/src/operative/contracts.rs"
+        "native/src/operative/contracts.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -3417,7 +3586,11 @@
       "sources": [
         "asterion/owned/creator.py",
         "asterion/owned/training.py",
-        "native/src/operative/evolution.rs"
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_wire.rs",
+        "native/src/operative/evolution.rs",
+        "native/src/operative/sandbox.rs"
       ],
       "state": "source-reconciliation-pending",
       "runtime_verified": false
@@ -3483,7 +3656,10 @@
         "F23"
       ],
       "sources": [
+        "native/src/native_invocation.rs",
+        "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_wire.rs",
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
         "native/src/operative/leases.rs",
@@ -3994,6 +4170,8 @@
       "text_digest": "75af12ed7f1d967b3c8dfc4cb54bf3db3f2894c02add9a48ada88e0cb79d124b",
       "requirement_excerpt": "**Purpose:** Independently consumable intrinsic identity and associated canon, neutral to a particular artwork, art style, pose or motion. Each transformation and each distinct ide",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4012,6 +4190,8 @@
       "text_digest": "ed49a92ded2a5babbe54a8b7de3dcaef74d29e4a5ea6e49c952b8472d116ebab",
       "requirement_excerpt": "**Required content and fixed human-facing organization:**",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4030,6 +4210,8 @@
       "text_digest": "adbff4f79f7ece1dc4df716b109b9687804a1f4f8d22787b7afa9567c61dc720",
       "requirement_excerpt": "| Character model | Actual 3D model with interactable meshes, meaningful geometry/topology, materials and articulation capabilities. |",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4048,6 +4230,8 @@
       "text_digest": "1d961cb0c85cbdba80c3a99e893fbc8b04c2a4c9ae8087c0aecd6caf07394139",
       "requirement_excerpt": "| Canonical full-body illustration | Typical canonical clothing; neutral stance and expression. |",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4066,6 +4250,8 @@
       "text_digest": "1673088e5e2eb6effcfd89153725047c30fb80d795004275d4cea94dcd47afd5",
       "requirement_excerpt": "| Clinical full-body illustration | Unclothed anatomical depiction for examining proportions; neutral stance and expression. |",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4084,6 +4270,8 @@
       "text_digest": "bdc160e1210fedd7a7c0283863b831d28ac0891070ecc5245607bd43702d4350",
       "requirement_excerpt": "| Detail illustrations | Independently constructed face/hair close-ups, anatomical and other distinguishing features. Not crops of existing reference imagery. |",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4102,6 +4290,8 @@
       "text_digest": "d7aab6b0969ff6bd5f72d15b0674b65c46c67d6460593e5eb4f48830349bda00",
       "requirement_excerpt": "| Canonical weapons | One 2D and one 3D representation per canonical weapon. |",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4120,6 +4310,8 @@
       "text_digest": "de6c1844f13aed4bab77118b2defba6ffc9bdc24576644a89ba779cff61d5e09",
       "requirement_excerpt": "| Canonical clothing and other items | One 2D and one 3D representation per canonical outfit/item, isolated from the character body; a neutral display doll is permissible. |",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4138,6 +4330,8 @@
       "text_digest": "901df08e5ef86eb31ba4ae57ef1713b872b9ddfb9052ad2cbab1ab3753871c05",
       "requirement_excerpt": "| Identity panel | Name, species/transformation-related identity, series, applicable existing Nexus/Core taxonomy IDs, personality, brief relevant lore, powers, status and other re",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4156,6 +4350,8 @@
       "text_digest": "dc1251792e39ee9eb549a0bf7ee0d9a173df9c290a3552672a5d06fba621d4c3",
       "requirement_excerpt": "| Voice pack | Playable attributed voice knowledge and authorized samples integrated into the identity panel. |",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4174,6 +4370,8 @@
       "text_digest": "064c212eb6d229b560c69e4fb14ae2dd4bace86ec05cea3440c51811bd2fdc39",
       "requirement_excerpt": "Every 2D illustration has its own colour palette and legend directly underneath. Preserve correspondence between palette, features, meshes, visual representations and identity. The",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4192,6 +4390,8 @@
       "text_digest": "0f8cf10742731da139394e1d69deafb259b9bae2e2569121ce84e6bbc173c0e0",
       "requirement_excerpt": "**Interface:** Premium card atlas and menus; main character model and identity panel, canonical and clinical illustrations, detail studies, clothing and equipment, voice within ide",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4210,6 +4410,8 @@
       "text_digest": "9335257cc545f06942b1d97e9ae05a1224d4e034ea82df6180370f8f62ac168b",
       "requirement_excerpt": "**Creation:** External visual, textual and authorized audio evidence; genuine existing meshes may be supplied via Koikatsu exports through KKBP and the existing NoWorld adapter, or",
       "sources": [
+        "asterion/knowledge_character.py",
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4685,10 +4887,13 @@
       "requirement_excerpt": "**Purpose:** Actual stylistic rendering and visual interpretation knowledge, independent of subject identity and thematic situation. A style must not impose incidental anatomy, col",
       "sources": [
         "asterion/knowledge_providers.py",
+        "asterion/knowledge_style.py",
+        "asterion/knowledge_style_acquisition.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
-        "native/src/neutral_view.rs"
+        "native/src/neutral_view.rs",
+        "native/src/neutral_view/media.rs"
       ],
       "state": "clause-source-reconciliation-pending",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -4703,10 +4908,13 @@
       "requirement_excerpt": "**Content:** Style identity and distinguishing tendencies; complete independent illustrations across subjects; morphological grammar (shape, anatomy, face, hair, proportions and ab",
       "sources": [
         "asterion/knowledge_providers.py",
+        "asterion/knowledge_style.py",
+        "asterion/knowledge_style_acquisition.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
-        "native/src/neutral_view.rs"
+        "native/src/neutral_view.rs",
+        "native/src/neutral_view/media.rs"
       ],
       "state": "clause-source-reconciliation-pending",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -4721,10 +4929,13 @@
       "requirement_excerpt": "**Interface:** Overview, Grammar, Studies, Variation. Complete visual examples and detailed, semantic exploration of actual rules. Rendering decomposition into geometry, lines, bas",
       "sources": [
         "asterion/knowledge_providers.py",
+        "asterion/knowledge_style.py",
+        "asterion/knowledge_style_acquisition.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
-        "native/src/neutral_view.rs"
+        "native/src/neutral_view.rs",
+        "native/src/neutral_view/media.rs"
       ],
       "state": "clause-source-reconciliation-pending",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -4756,6 +4967,7 @@
       "text_digest": "beb43e7723175771007e4d5d1075e6b1af4fe246c8777253bb78790e8cdbf6f7",
       "requirement_excerpt": "**Purpose:** Operational knowledge of how to reproduce a particular musical artist's artistic identity in new, original compositions. The identity of the artist's creative expressi",
       "sources": [
+        "asterion/knowledge_music.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4774,6 +4986,7 @@
       "text_digest": "6076d6fddeb41465987f90b2ba5b6f7cff205984e99c26e7d60eff8fe274a042",
       "requirement_excerpt": "**Content:** The artist's characteristic composition and melodic/harmonic relationships; rhythm, phrasing, dynamics, musical structures, transitions and arrangement; instrumentatio",
       "sources": [
+        "asterion/knowledge_music.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -4792,6 +5005,7 @@
       "text_digest": "8f3bcfa81effad11169cc466a3f50dc11ca0cba935556d0598709f132c271efb",
       "requirement_excerpt": "**Interface:** The Art Style principle adapted to music: Overview, Grammar, Studies and Variation, with complete musical examples, independently playable demonstrations of characte",
       "sources": [
+        "asterion/knowledge_music.py",
         "asterion/knowledge_providers.py",
         "asterion/web/studio.js",
         "native/src/derivatives.rs",
@@ -5146,7 +5360,13 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/native_geometry.rs",
+        "native/src/owned_inference.rs",
+        "native/src/owned_transport.rs",
+        "native/src/owned_transport_fields.rs",
+        "native/src/owned_transport_motion.rs",
+        "native/src/owned_transport_sampling.rs",
+        "native/src/owned_transport_volume.rs"
       ],
       "state": "clause-source-reconciliation-pending",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -5166,7 +5386,13 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/native_geometry.rs",
+        "native/src/owned_inference.rs",
+        "native/src/owned_transport.rs",
+        "native/src/owned_transport_fields.rs",
+        "native/src/owned_transport_motion.rs",
+        "native/src/owned_transport_sampling.rs",
+        "native/src/owned_transport_volume.rs"
       ],
       "state": "clause-source-reconciliation-pending",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -5186,7 +5412,13 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/native_geometry.rs",
+        "native/src/owned_inference.rs",
+        "native/src/owned_transport.rs",
+        "native/src/owned_transport_fields.rs",
+        "native/src/owned_transport_motion.rs",
+        "native/src/owned_transport_sampling.rs",
+        "native/src/owned_transport_volume.rs"
       ],
       "state": "clause-source-reconciliation-pending",
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
@@ -5440,10 +5672,16 @@
       "text_digest": "fb1dc8155af2c6370c648cce179c7c6ed01c7e085f848a3bcd3958718dc287a8",
       "requirement_excerpt": "**Purpose and output:** Actual authored text, including narrative, dialogue and other requested written works, with coherent language, style, structure, continuity and relevant kno",
       "sources": [
+        "asterion/owned/discourse.py",
+        "asterion/owned/discourse_native.py",
+        "asterion/owned/narrative.py",
+        "asterion/owned/narrative_native.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
         "asterion/owned/production.py",
+        "asterion/owned/semantic.py",
+        "asterion/owned/semantic_native.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
         "native/src/owned_inference.rs"
@@ -5460,10 +5698,16 @@
       "text_digest": "19db9eb2435126eca0e79e4a4f5f3e7246746c9c67f6c104fabb34fcc2a4b6f5",
       "requirement_excerpt": "**Competencies/content:** Linguistic and semantic construction; grammar, vocabulary, register, rhetoric and discourse; narrative structure, pacing, viewpoint, characterization, dia",
       "sources": [
+        "asterion/owned/discourse.py",
+        "asterion/owned/discourse_native.py",
+        "asterion/owned/narrative.py",
+        "asterion/owned/narrative_native.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
         "asterion/owned/production.py",
+        "asterion/owned/semantic.py",
+        "asterion/owned/semantic_native.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
         "native/src/owned_inference.rs"
@@ -5480,10 +5724,16 @@
       "text_digest": "3220c625ab77f84b1d4492266ba5a7450c2e2dc9050a8e6dfc98530f7e1b7f3e",
       "requirement_excerpt": "**Interface:** Intelligence presents explorable linguistic, narrative and revision studies. Laboratory displays actual generated text with structural navigation, contextual selecti",
       "sources": [
+        "asterion/owned/discourse.py",
+        "asterion/owned/discourse_native.py",
+        "asterion/owned/narrative.py",
+        "asterion/owned/narrative_native.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
         "asterion/owned/production.py",
+        "asterion/owned/semantic.py",
+        "asterion/owned/semantic_native.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
         "native/src/owned_inference.rs"
@@ -5560,10 +5810,14 @@
       "text_digest": "623bd6bb09d9bee5e98ef20a1963a35a3388d53b233b51dbe14eafd69a49c7a4",
       "requirement_excerpt": "**Established direction:** One general knowledge-construction executable with derivative-specific construction requirements and operational mechanisms. It creates actual populated ",
       "sources": [
+        "asterion/owned/closure_native.py",
         "asterion/owned/networks.py",
+        "asterion/owned/observations.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
+        "asterion/owned/portable_creator.py",
         "asterion/owned/production.py",
+        "asterion/owned/synthesis.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
         "native/src/owned_inference.rs"
@@ -5580,10 +5834,14 @@
       "text_digest": "5a13ffceed01455f8b72ab985f3a6bd0fbeef9995fae89f2ea364b395019657a",
       "requirement_excerpt": "**Contents:** Derivative requirements and content validation; input/evidence recognition and reconciliation; extraction, reconstruction, inference and construction of operational k",
       "sources": [
+        "asterion/owned/closure_native.py",
         "asterion/owned/networks.py",
+        "asterion/owned/observations.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
+        "asterion/owned/portable_creator.py",
         "asterion/owned/production.py",
+        "asterion/owned/synthesis.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
         "native/src/owned_inference.rs"
@@ -5600,10 +5858,14 @@
       "text_digest": "2528e234e20ac476b6ce5360065edd967d588359ad61635dbc3cf92545abacc8",
       "requirement_excerpt": "**Interface:** Intelligence presents real evidence-to-knowledge construction studies. Laboratory selects the target derivative and supplied evidence, exposes the actual created fil",
       "sources": [
+        "asterion/owned/closure_native.py",
         "asterion/owned/networks.py",
+        "asterion/owned/observations.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
+        "asterion/owned/portable_creator.py",
         "asterion/owned/production.py",
+        "asterion/owned/synthesis.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
         "native/src/owned_inference.rs"
@@ -5847,6 +6109,13 @@
     "Generic exact binary64 ray-query BVH and stable numeric grouping are connected to file-owned Style contour, cage and visibility-interval construction; scope/quality remains unobserved.",
     "Scoped pinned derivative snapshots, bounded describe/select/validate and viewer chrome/control/image accounting are connected in source. Required incident relation completeness uses a real bounded scan rather than an invented adjacency index.",
     "Independent Python and JavaScript neutral byte readers implement canonical CBOR, exact identities, raw/zstd framing, recovery, origin/trust, actual dependency pins and AVL verification. Existing native verifyClosure now exposes checked comparison observations. Later three-reader driver and adversarial wire fixtures are written, not run; full G01 effects/isolation/competence gates remain open.",
-    "E09 native all-derivative closure assembly plus owned architecture proposals, typed graph training and real acquired-parameter import are connected in source. Raw image/audio/video observation and remaining general synthesis paths are still under implementation; no acquired weights or constructor competence evidence exists."
+    "E09 native all-derivative closure assembly plus owned architecture proposals, typed graph training and real acquired-parameter import are connected in source. Raw image/audio/video observation and remaining general synthesis paths are still under implementation; no acquired weights or constructor competence evidence exists.",
+    "Sandbox accounts zero-length handle metadata, actual buffer capacity, callback receipts and named streams. Native invocation joins contract, VM, decoding, postcondition and lineage work; native_wire.rs joins bounded host/recursive argument/result transport and shared actual read meters.",
+    "Generic iterate implements exact bounded state/counter/complete semantics without Range allocation. Pure attempt catches only typed owned assertion failures, prohibits transitive/untaken native calls and rewrite effects, and preserves actual spent work; domain search remains file owned.",
+    "Generic random uses exactly representable open midpoint lattices (52-bit binary64 transform inputs; 23-bit binary32 uniform output) to avoid the rounded-one endpoint. This is a source defect correction, not an observed distribution or quality result.",
+    "Native vector paths are open unless explicitly closed; excluded elements are not painted; element opacity and layer opacity each apply once; varying-width paths use a winding union including the closing segment. Future pixel/resource contracts are source only.",
+    "K01 native intrinsic reconstruction/verification, K04 source-separated fitting/semantic correspondence, K05 whole-form recovery/continuation and real web command/region/width projection were added. Remaining acquisition and nonlinear/general coverage are tracked explicitly.",
+    "E07 actual guarded narrative graph mutation, exact rational temporal/causal replay, separately acquired full-passage parser and bounded semantic repair are connected; missing grammar/morphology/long-document source is not counted complete.",
+    "E02 spectral texture/normal fields, heterogeneous tracking, moving geometry/camera/lights, exact identity BVH refits and independent-pilot adaptive/resumable moments have source and future analytic tests. Authenticated continuation integration and remaining optical source are still pending."
   ]
 }

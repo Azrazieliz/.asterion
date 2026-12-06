@@ -4,6 +4,7 @@
 use crate::{native_session::NativeSession,operative::Snapshot,scene::{Frame,Hit,typography::{self,Face}},
     scene_asset::{NativeAsset,NativeView,RenderBudget},Result};
 use serde_json::{json,Value};
+use serde::Deserialize;
 use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::{Arc,atomic::{AtomicBool,Ordering}}};
 use tiny_skia::{Color,Pixmap};
 #[path="neutral_view/media.rs"]mod media;
@@ -103,6 +104,14 @@ fn frame_memory(f:&Frame)->Result<u64>{let mut bytes=(f.pixels.data().len()as u6
     if let Some(message)=&f.diagnostic{add(message.capacity()as u64+64)?;}Ok(bytes)
 }
 fn available(s:&NativeSession,held:u64)->Result<u64>{s.available_memory()?.checked_sub(held).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: native viewer live context and caches".into())}
+fn request_limits(s:&NativeSession,q:&Value)->Result<crate::operative::Limits>{
+    let mut limits=q.get("budget").map(crate::operative::Limits::deserialize).transpose()?.unwrap_or_else(||s.host_limits.clone());
+    if limits.work>s.host_limits.work||limits.read_bytes>s.host_limits.read_bytes||limits.output_bytes>s.host_limits.output_bytes||
+        limits.memory_bytes>s.host_limits.memory_bytes||limits.depth>s.host_limits.depth||limits.branches>s.host_limits.branches{
+        return Err("E_PERMISSION: native view request exceeds the host grant".into());
+    }
+    limits.memory_bytes=limits.memory_bytes.min(s.available_memory()?);Ok(limits)
+}
 fn asset(s:&NativeSession,snapshot:&Value,id:&str,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<(String,Arc<NativeAsset>,RenderBudget)>{
     check(c)?;let native=body(object(snapshot,id)?);let budget=RenderBudget::from_value(s.view_state.get("sceneBudget"))?;
     let resource=media::resource_id(native).ok();let key=format!("{}:{id}:{}",s.source.revision(),resource.unwrap_or("native-explicit-mesh"));
@@ -678,7 +687,8 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<(Frame,u64)
 
 /// Object-specific raster used by the same browser/native host frame endpoint.
 pub fn render_object(s:&NativeSession,q:&Value,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
-    guard(s,q)?;let grant=media::Grant::new(s,available(s,value_memory(&[q])?)?,s.host_limits.work,c)?;
+    guard(s,q)?;let caller=crate::operative::Budget::new(request_limits(s,q)?,c);
+    let grant=media::Grant::from_caller(s,&caller,available(s,value_memory(&[q])?)?)?;
     let snapshot=view_snapshot(s,q,&grant)?;let _snapshot=grant.hold(value_memory(&[&snapshot])?)?;
     let id=q["object"].as_str().ok_or("E_TYPE: frame object")?;
     let card=card_for(&snapshot,id,&grant)?;let _card=grant.hold(value_memory(&[&card])?)?;let held=value_memory(&[&snapshot,&card,q])?;
@@ -753,7 +763,7 @@ fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,h
     let mut push=|caption:&str,request:Value|->Result<()>{
         let size=value_memory(&[&request])?.checked_mul(2).and_then(|n|n.checked_add(caption.len()as u64*2+4096)).ok_or("E_LIMIT: native menu entry")?;
         retained_options=retained_options.checked_add(size).ok_or("E_LIMIT: native menu retention")?;
-        let _cap=grant.cap(available(s,held)?)?;let _allocation=grant.hold(retained_options)?;grant.charge(size.div_ceil(32))?;
+        let _cap=grant.cap(available(s,held)?)?;let _allocation=grant.hold(size)?;grant.charge(size.div_ceil(32))?;
         options.try_reserve(1)?;let mut item=serde_json::Map::new();item.insert("label".into(),Value::String(caption.into()));item.insert("request".into(),request);options.push(Value::Object(item));
         drop(_allocation);drop(_cap);drop(options_scope.take());options_scope=Some(grant.cap(menu_memory.checked_sub(retained_options).ok_or("E_RESOURCE_EXHAUSTED: retained menu options")?)?);Ok(())
     };
@@ -824,12 +834,12 @@ fn image_pick(snapshot:&Value,q:&Value,grant:&media::Grant<'_>,state:&mut Value,
 /// Pure host presentation controls do not read a semantic table or media
 /// chunk. Validation precedes the single replacement of presentation state,
 /// and both candidate and returned copies fit one live session reservation.
-fn state_request(s:&mut NativeSession,q:&Value,method:&str,c:&AtomicBool)->Result<Option<Value>>{
+fn state_request(s:&mut NativeSession,q:&Value,method:&str,work:&mut crate::operative::Budget<'_>)->Result<Option<Value>>{
     let clearing=method=="viewSelect"&&q["object"].is_null();
     if !clearing&&!matches!(method,"viewSection"|"viewOrbit"|"viewMode"|"viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"toggle"|"tick"|"textScale"){return Ok(None);}
-    check(c)?;let bytes=value_memory(&[&s.view_state,q])?.checked_mul(4).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: presentation state projection")?;
-    let mut work=crate::operative::Budget::new(s.host_limits.clone(),c);work.charge(bytes.div_ceil(16)+1,0)?;
-    let _memory=s.reserve_external(bytes.checked_add(196608).ok_or("E_LIMIT: fixed profile navigation memory")?)?;let mut state=s.view_state.clone();
+    let c=work.cancellation();check(c)?;let bytes=value_memory(&[&s.view_state,q])?.checked_mul(4).and_then(|n|n.checked_add(65536+196608)).ok_or("E_LIMIT: presentation state projection")?;
+    if bytes>work.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: native presentation state grant".into());}work.charge(bytes.div_ceil(16)+1,0)?;
+    let _memory=s.reserve_external(bytes)?;let mut state=s.view_state.clone();
     match method{
         "viewSelect"=>state["selected"]=Value::Null,
         "viewSection"=>{let profile=s.source.reader.manifest().manifest.profile.ok_or("E_PROFILE: native derivative")?.to_string();let definition=crate::derivatives::profile(&profile)?;
@@ -850,20 +860,24 @@ fn state_request(s:&mut NativeSession,q:&Value,method:&str,c:&AtomicBool)->Resul
         "textScale"=>{let percent=q["percent"].as_u64().filter(|v|(75..=200).contains(v)).ok_or("E_RANGE: text scale")?;state["textScale"]=json!(percent);},
         _=>return Err("E_INVARIANT: presentation-only dispatch".into()),
     }
-    check(c)?;let response=state.clone();s.view_state=state;Ok(Some(response))
+    check(c)?;let response=state.clone();work.output(&response)?;s.view_state=state;Ok(Some(response))
 }
 
 pub fn request(s:&mut NativeSession,q:&Value,c:&AtomicBool)->Result<Value>{
-    guard(s,q)?;check(c)?;let method=q["method"].as_str().ok_or("E_TYPE: view operation")?;
-    if let Some(value)=state_request(s,q,method,c)?{return Ok(value);}
+    let mut budget=crate::operative::Budget::new(request_limits(s,q)?,c);request_bounded(s,q,&mut budget)
+}
+pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operative::Budget<'_>)->Result<Value>{
+    let c=budget.cancellation();guard(s,q)?;check(c)?;let method=q["method"].as_str().ok_or("E_TYPE: view operation")?;
+    if let Some(value)=state_request(s,q,method,budget)?{return Ok(value);}
     if !matches!(method,"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"){
         return Err("E_OPERATION: native view method".into());
     }
     let state_bytes=value_memory(&[&s.view_state,q])?.checked_mul(4).and_then(|n|n.checked_add(196608)).ok_or("E_LIMIT: native view request state")?;
+    if state_bytes.checked_add(65536).is_none_or(|n|n>budget.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: view request and working memory grant".into());}
     let _state=s.reserve_external(state_bytes)?;let mut state=s.view_state.clone();
     let result={
-        let grant=media::Grant::new(s,s.available_memory()?,s.host_limits.work,c)?;
-        grant.charge(state_bytes.div_ceil(32))?;
+        let grant=media::Grant::from_caller(s,budget,s.available_memory()?.min(budget.limits.memory_bytes-state_bytes))?;
+        let output=(||->Result<Value>{grant.charge(state_bytes.div_ceil(32))?;
         let mut scope=q.clone();
         if scope["object"].is_null(){
             let object=if matches!(method,"audio"|"mediaSeek"){s.view_state["media"].as_str()}else{selected(s)};
@@ -873,7 +887,8 @@ pub fn request(s:&mut NativeSession,q:&Value,c:&AtomicBool)->Result<Value>{
         if method=="viewVersion"{scope["section"]=json!("overview");scope["object"]=Value::Null;}
         let snapshot=view_snapshot(s,&scope,&grant)?;let snapshot_bytes=value_memory(&[&snapshot])?;let _snapshot=grant.hold(snapshot_bytes)?;
         let held=snapshot_bytes;let output=request_readonly(s,&snapshot,q,method,&grant,held,&mut state,c)?;
-        let _result=grant.hold(value_memory(&[&output])?)?;grant.with_budget(|budget|budget.output(&output))?;check(c)?;output
+        let _result=grant.hold(value_memory(&[&output])?)?;grant.with_budget(|budget|budget.output(&output))?;check(c)?;Ok(output)})();
+        grant.finish(budget)?;output?
     };
     check(c)?;s.view_state=state;Ok(result)
 }

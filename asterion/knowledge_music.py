@@ -78,7 +78,7 @@ def musical_math(prefix="music"):
     return functions
 
 
-def compile_form(era_id, form, functions):
+def compile_form(era_id, form, functions, *, retain_graph=False):
     """Sparse obligation dynamic program with conditional weighted sampling.
 
     Reachable states retain their exact obligation sets and predecessor edges.
@@ -143,8 +143,11 @@ def compile_form(era_id, form, functions):
     sampled = Fold(Range(C(0), I("/bars")), R(node=Call("music.log-draw", Map(endings, R(value=V("item"), logMass=G(V("item"), "/logMass"))),
         R(seed=I("/seed"), era=C(era_id), field=C("terminal"))), sections=C([])),
         T(Q("gt", G(V("path"), "/node/elapsed"), C(0)), step, V("path")), "reverseIndex", "path")
-    return L([("graph", graph), ("sampled", sampled)], R(sections=Map(G(V("sampled"), "/sections"), Merge(V("item"), R(ordinal=V("index")))),
-        requiredFunctions=C(required), sampling=C("sparse-log-mass-conditioned-on-native-obligations"), retainedStates=Len(V("graph"))))
+    result = R(sections=Map(G(V("sampled"), "/sections"), Merge(V("item"), R(ordinal=V("index")))),
+        requiredFunctions=C(required), sampling=C("sparse-log-mass-conditioned-on-native-obligations"), retainedStates=Len(V("graph")))
+    if retain_graph:
+        result = Merge(result, R(nodes=V("graph"), endings=endings))
+    return L([("graph", graph), ("sampled", sampled)], result)
 
 
 def compile_sequence(prefix, grammar, source_resolution, functions):
@@ -568,7 +571,7 @@ def compile_originality(prefix, fingerprints, policy, functions):
           acousticComparison=C("required-after-signal-realization"), perceptualOriginality=C("unverified")))}
 
 
-def compile_era_material(era_id, era, functions, fingerprints, originality_policy):
+def compile_era_material(era_id, era, functions, fingerprints, originality_policy, *, attempt=False):
     """Compose the complete actual harmonic/motivic/arrangement event graph.
 
     The source is an acquired factor grammar, not a list of existing phrases.
@@ -632,9 +635,9 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
         return result
 
     harmony_options = dispatch(harmony_grammars, G(V("phrase"), "/native/harmonyGrammar"), "harmony", [
-        G(V("phrase"), "/durationTicks"), V("resolution"), R(seed=V("seed"), phrase=V("phrase"), field=C("harmony")), C(capacity), C(temperature)])
+        G(V("phrase"), "/durationTicks"), V("resolution"), R(seed=V("seed"), phrase=V("phrase"), field=C("harmony")), V("capacity"), C(temperature)])
     new_material = dispatch(families, G(V("material"), "/family"), "motif", [G(V("phrase"), "/durationTicks"), V("resolution"), V("tonic"),
-        G(V("harmony"), "/segments"), R(seed=V("seed"), phrase=V("phrase"), harmony=G(V("harmony"), "/segments")), C(capacity), C(temperature)])
+        G(V("harmony"), "/segments"), R(seed=V("seed"), phrase=V("phrase"), harmony=G(V("harmony"), "/segments")), V("capacity"), C(temperature)])
     developed = Call(prefix + ".develop", At(G(V("score"), "/library"), G(V("material"), "/key")), G(V("material"), "/transformations"), V("family"),
         G(V("phrase"), "/durationTicks"), V("tonic"), V("resolution"), G(V("harmony"), "/segments"), R(seed=V("seed"), phrase=V("phrase")), C(temperature))
     has_prior = Q("in", G(V("material"), "/key"), {"op": "keys", "value": G(V("score"), "/library")})
@@ -642,12 +645,12 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
         T(has_prior, developed, T(Q("eq", G(V("material"), "/mode"), C("develop-or-introduce")), new_material, C([]))))
     voicing_step = Call("music.rank", Fold(V("voicingBeam"), C([]), Concat(V("acc"), Map(Call(prefix + ".voicing", V("chord"),
         G(V("motif"), "/events"), G(V("voicingState"), "/lastPitches"), G(V("phrase"), "/native/function"), V("tonic"),
-        R(seed=V("seed"), phrase=V("phrase"), chord=V("chord")), C(capacity)),
+        R(seed=V("seed"), phrase=V("phrase"), chord=V("chord")), V("capacity")),
         R(lastPitches=Merge(G(V("voicingState"), "/lastPitches"), G(V("voicing"), "/pitches")),
           events=Concat(G(V("voicingState"), "/events"), G(V("voicing"), "/events")),
           factors=Concat(G(V("voicingState"), "/factors"), G(V("voicing"), "/factors")),
           chords=Concat(G(V("voicingState"), "/chords"), List(Merge(V("chord"), R(voicing=G(V("voicing"), "/pitches"), parallelMotion=G(V("voicing"), "/parallelMotion")))))),
-        "voicing")), "voicingState"), C(capacity))
+        "voicing")), "voicingState"), V("capacity"))
     arranged = Fold(G(V("harmony"), "/segments"), List(R(lastPitches=G(V("score"), "/lastPitches"), events=C([]), factors=C([]), chords=C([]))),
         voicing_step, "chord", "voicingBeam")
     event_id = {"op": "digest", "domain": "artist-native-event/v1", "value": R(seed=V("seed"), era=C(era_id),
@@ -674,29 +677,128 @@ def compile_era_material(era_id, era, functions, fingerprints, originality_polic
                 harmony=Map(G(V("arranged"), "/chords"), Merge(V("item"), R(startTick=Z("add", G(V("item"), "/startTick"), V("start"))))))))))))
     phrase_body = L([("material", G(V("phrase"), "/native/material")), ("family", At(C(families), G(V("material"), "/family")))],
         Call("music.rank", Fold(harmony_options, C([]), Concat(V("harmonicCandidates"),
-            Fold(materials, C([]), Concat(V("motifCandidates"), Map(arranged, phrase_result, "arranged")), "motif", "motifCandidates")), "harmony", "harmonicCandidates"), C(capacity)))
-    functions[prefix + ".phrase-material"] = {"parameters": ["score", "section", "phrase", "resolution", "tonic", "seed"], "body": phrase_body}
+            Fold(materials, C([]), Concat(V("motifCandidates"), Map(arranged, phrase_result, "arranged")), "motif", "motifCandidates")), "harmony", "harmonicCandidates"), V("capacity")))
+    functions[prefix + ".phrase-material"] = {"parameters": ["score", "section", "phrase", "resolution", "tonic", "seed", "capacity"], "body": phrase_body}
     phrase_options = dispatch(phrase_grammars, G(At(C(keyed(era["form"]["states"])), G(V("section"), "/state")), "/phraseGrammar"), "phrase", [
         Z("mul", Z("mul", G(V("section"), "/bars"), C(era["metre"]["beatsPerBar"])), V("resolution")), V("resolution"),
-        R(seed=V("seed"), section=V("section")), C(capacity), C(temperature)])
+        R(seed=V("seed"), section=V("section")), V("capacity"), C(temperature)])
     section_phrases = Fold(G(V("phrasePlan"), "/segments"), List(Merge(V("score"), R(currentPhrases=C([])))),
         Call("music.rank", Fold(V("sectionBeam"), C([]), Concat(V("acc"), Call(prefix + ".phrase-material", V("partialScore"), V("section"), V("phrase"),
-            V("resolution"), V("tonic"), V("seed"))), "partialScore"), C(capacity)), "phrase", "sectionBeam")
+            V("resolution"), V("tonic"), V("seed"), V("capacity"))), "partialScore"), V("capacity")), "phrase", "sectionBeam")
     section_body = Call("music.rank", Fold(phrase_options, C([]), Concat(V("acc"), Map(section_phrases,
         Merge(V("partialScore"), R(sections=Concat(G(V("partialScore"), "/sections"), List(Merge(V("section"), R(phrases=G(V("partialScore"), "/currentPhrases"))))),
-            factors=Concat(G(V("partialScore"), "/factors"), G(V("phrasePlan"), "/factors")))), "partialScore")), "phrasePlan"), C(capacity))
-    functions[prefix + ".section-material"] = {"parameters": ["score", "section", "resolution", "tonic", "seed"], "body": section_body}
+            factors=Concat(G(V("partialScore"), "/factors"), G(V("phrasePlan"), "/factors")))), "partialScore")), "phrasePlan"), V("capacity"))
+    functions[prefix + ".section-material"] = {"parameters": ["score", "section", "resolution", "tonic", "seed", "capacity"], "body": section_body}
     beam = Fold(G(V("form"), "/sections"), List(R(sections=C([]), events=C([]), library=C({}), motifs=C([]),
         lastPitches=C({role: value["initialPitch"] for role, value in roles.items()}), factors=C([]), currentPhrases=C([]))),
         Call("music.rank", Fold(V("scoreBeam"), C([]), Concat(V("acc"), Call(prefix + ".section-material", V("partialScore"), V("section"),
-            I("/ticksPerBeat"), I("/tonic"), I("/seed"))), "partialScore"), C(capacity)), "section", "scoreBeam")
-    accepted = Fold(beam, C([]), Concat(V("acc"), L([("originality", Call(prefix + ".originality", G(V("composition"), "/events")))],
+            I("/ticksPerBeat"), I("/tonic"), V("seed"), V("capacity"))), "partialScore"), V("capacity")), "section", "scoreBeam")
+    accepted = Fold(V("rawBeam"), C([]), Concat(V("acc"), L([("originality", Call(prefix + ".originality", G(V("composition"), "/events")))],
         T(G(V("originality"), "/clear"), List(Merge(V("composition"), R(originality=V("originality")))), C([])))), "composition")
-    return L([("assignment", Call(prefix + ".assign")), ("compositions", accepted)], Require(Q("gt", Len(V("compositions")), C(0)),
-        L([("selected", At(V("compositions"), C(0)))], R(events=Call("music.event-order", G(V("selected"), "/events")), sections=G(V("selected"), "/sections"),
+    score = L([("selected", At(V("compositions"), C(0)))], R(events=Call("music.event-order", G(V("selected"), "/events")), sections=G(V("selected"), "/sections"),
             arrangement=Merge(V("assignment"), R(motifs=G(V("selected"), "/motifs"), factorSum={"op": "numeric.sum", "values": G(V("selected"), "/factors")},
-                search=C({"algorithm": "owned-hierarchical-semi-Markov-factor-beam", "beamWidth": capacity, "globalOptimumClaimed": False}),
-                originality=G(V("selected"), "/originality"), signalChainsRealized=C(False))))), "bounded-musical-search-has-no-complete-feasible-and-score-original-construction"))
+                search=R(algorithm=C("owned-hierarchical-semi-Markov-factor-beam"), beamWidth=V("capacity"), globalOptimumClaimed=C(False)),
+                originality=G(V("selected"), "/originality"), signalChainsRealized=C(False)))))
+    result = L([("assignment", Call(prefix + ".assign")), ("rawBeam", beam), ("compositions", accepted)],
+        R(found=Q("gt", Len(V("compositions")), C(0)), score=T(Q("gt", Len(V("compositions")), C(0)), score, C(None)),
+            candidatesBeforeOriginality=Len(V("rawBeam")), candidatesAfterOriginality=Len(V("compositions")),
+            reason=T(Q("eq", Len(V("rawBeam")), C(0)), C("bounded-phrase-harmony-motif-arrangement-search"), C("score-originality-exclusion")),
+            globalMaterialInfeasibilityProved=C(False)))
+    functions[prefix + ".material-attempt"] = {"parameters": ["form", "seed", "capacity"], "body": result}
+    if attempt:
+        return prefix + ".material-attempt"
+    return L([("attempt", Call(prefix + ".material-attempt", V("form"), I("/seed"), C(capacity)))],
+        Require(G(V("attempt"), "/found"), G(V("attempt"), "/score"), "bounded-musical-search-has-no-complete-feasible-and-score-original-construction"))
+
+
+def compile_whole_form_search(era_id, era, functions, material_operation, *, authenticated_task=False):
+    """Repair complete original scores by backtracking the actual form DAG.
+
+    The first form retains conditional weighted sampling. Failed phrase,
+    harmonic, motivic, arrangement or originality constructions are retried
+    under the file's declared widening schedule, then another distinct legal
+    form is explored. No failed bounded beam proves musical impossibility.
+    """
+    policy = era["construction"]["search"]["formSearch"]
+    for field in ("maximumBranches", "maximumCandidates", "maximumFrontierStates"):
+        _positive_integer(policy[field], "formSearch." + field)
+    widths = policy["beamWidths"]
+    if not widths or any(type(value) is not int or value <= 0 for value in widths) or any(b <= a for a, b in zip(widths, widths[1:])) \
+            or widths[0] != era["construction"]["search"]["beamWidth"]:
+        fail("invalid_musical_repair", "Whole-score repair needs its actual strictly widening material search schedule")
+    temperature = finite(policy["priorityTemperature"])
+    if temperature < 0:
+        fail("invalid_musical_repair", "Whole-form search variation cannot have negative temperature")
+    prefix = "artist." + era_id + ".repair"
+    context_digest = {"op": "digest", "domain": "artist-owned-whole-form-task/v1", "value": R(
+        era=C(era_id), nativeEra=C(era), bars=I("/bars"), tonic=I("/tonic"), ticksPerBeat=I("/ticksPerBeat"), seed=I("/seed"))}
+    graph = compile_form(era_id, era["form"], functions, retain_graph=True)
+    form_digest = lambda form: {"op": "digest", "domain": "artist-complete-native-form/v1", "value": G(form, "/sections")}
+    trial_seed = R(seed=V("seed"), form=form_digest(V("form")), beamWidth=V("width"), purpose=C("whole-score-repair"))
+    attempt = L([("trialSeed", trial_seed), ("result", Call(material_operation, V("form"), V("trialSeed"), V("width")))],
+        R(score=G(V("result"), "/score"), attempts=Concat(G(V("state"), "/attempts"), List(R(
+            beamWidth=V("width"), seed=V("trialSeed"), found=G(V("result"), "/found"),
+            candidatesBeforeOriginality=G(V("result"), "/candidatesBeforeOriginality"), candidatesAfterOriginality=G(V("result"), "/candidatesAfterOriginality"),
+            reason=G(V("result"), "/reason"), globalMaterialInfeasibilityProved=C(False))))))
+    functions[prefix + ".try-form"] = {"parameters": ["form", "seed"], "body": Fold(C(widths), R(score=C(None), attempts=C([])),
+        T(Q("ne", G(V("state"), "/score"), C(None)), V("state"), attempt), "width", "state")}
+    priority = lambda node, suffix, sections: A("add", A("neg", A("add", G(node, "/logMass"), suffix)),
+        Call("music.variation-cost", R(seed=I("/seed"), era=C(era_id), node=G(node, "/key"), sections=sections, purpose=C("form-frontier")), C(temperature)))
+    initial_frontier = Map(G(V("formGraph"), "/endings"), R(node=G(V("item"), "/key"), sections=C([]), suffixLogWeight=C(0.0),
+        priority=priority(V("item"), C(0.0), C([]))))
+    first = R(sections=G(V("formGraph"), "/sections"))
+    first_trial = Call(prefix + ".try-form", V("firstForm"), I("/seed"))
+    initial = R(selected=G(V("firstTrial"), "/score"), winningForm=T(Q("ne", G(V("firstTrial"), "/score"), C(None)), V("firstForm"), C(None)),
+        frontier=V("frontier"), seenForms=List(form_digest(V("firstForm"))), candidates=C(1), stageCandidates=C(1), branches=C(0),
+        attempts=List(R(form=V("firstForm"), digest=form_digest(V("firstForm")), construction=G(V("firstTrial"), "/attempts"))),
+        resourceLimit=T(Q("gt", Len(V("frontier")), C(policy["maximumFrontierStates"])), C("frontier-capacity"), C(None)))
+    tail = Map(Range(C(1), Len(V("ordered"))), At(V("ordered"), V("item")))
+    completed = R(sections=Map(G(V("path"), "/sections"), Merge(V("item"), R(ordinal=V("index")))))
+    explored = Merge(V("state"), R(frontier=V("tail"), branches=Z("add", G(V("state"), "/branches"), C(1))))
+    try_completed = L([("form", completed), ("digest", form_digest(V("form")))],
+        T(Q("in", V("digest"), G(V("state"), "/seenForms")), explored,
+            T(Q("ge", G(V("state"), "/stageCandidates"), C(policy["maximumCandidates"])), Merge(V("state"), R(resourceLimit=C("complete-form-candidate-capacity"))),
+                L([("trial", Call(prefix + ".try-form", V("form"), I("/seed")))], Merge(explored,
+                    R(selected=G(V("trial"), "/score"), winningForm=T(Q("ne", G(V("trial"), "/score"), C(None)), V("form"), C(None)),
+                        seenForms=Concat(G(V("state"), "/seenForms"), List(V("digest"))), candidates=Z("add", G(V("state"), "/candidates"), C(1)),
+                        stageCandidates=Z("add", G(V("state"), "/stageCandidates"), C(1)),
+                        attempts=Concat(G(V("state"), "/attempts"), List(R(form=V("form"), digest=V("digest"), construction=G(V("trial"), "/attempts"))))))))))
+    children = Map(G(V("node"), "/parents"), L([
+        ("parent", At(Filter(G(V("graph"), "/nodes"), Q("eq", G(V("item"), "/key"), G(V("edge"), "/fromKey"))), C(0))),
+        ("sections", Concat(List(Merge(G(V("edge"), "/choice"), R(startBar=G(V("parent"), "/elapsed")))), G(V("path"), "/sections"))),
+        ("suffix", A("add", G(V("path"), "/suffixLogWeight"), G(V("edge"), "/choice/logWeight")))],
+        R(node=G(V("parent"), "/key"), sections=V("sections"), suffixLogWeight=V("suffix"), priority=priority(V("parent"), V("suffix"), V("sections")))), "edge")
+    expand = L([("children", children), ("frontier", Concat(V("tail"), V("children")))],
+        T(Q("gt", Len(V("frontier")), C(policy["maximumFrontierStates"])), Merge(V("state"), R(resourceLimit=C("frontier-capacity"))),
+            Merge(explored, R(frontier=V("frontier")))))
+    step = L([("ordered", {"op": "sort", "order": "numeric", "value": G(V("state"), "/frontier"), "key": G(V("item"), "/priority")}),
+        ("path", At(V("ordered"), C(0))), ("tail", tail),
+        ("node", At(Filter(G(V("graph"), "/nodes"), Q("eq", G(V("item"), "/key"), G(V("path"), "/node"))), C(0)))],
+        T(Q("eq", G(V("node"), "/elapsed"), C(0)), try_completed, expand))
+    functions[prefix + ".advance"] = {"parameters": ["graph", "state"], "body": step}
+    condition = Both(Q("eq", G(V("state"), "/selected"), C(None)), Q("gt", Len(G(V("state"), "/frontier")), C(0)),
+        Q("eq", G(V("state"), "/resourceLimit"), C(None)))
+    loop = {"op": "iterate", "initial": V("initial"), "condition": condition, "body": Call(prefix + ".advance", V("formGraph"), V("state")),
+        "maximum": C(policy["maximumBranches"]), "stateName": "state", "indexName": "branch"}
+    exhausted = Q("eq", Len(G(V("state"), "/frontier")), C(0))
+    finished = Either(Q("ne", G(V("state"), "/selected"), C(None)), exhausted)
+    final = L([("state", G(V("loop"), "/state"))], R(found=Q("ne", G(V("state"), "/selected"), C(None)), score=G(V("state"), "/selected"),
+        winningForm=G(V("state"), "/winningForm"), attempts=G(V("state"), "/attempts"), candidates=G(V("state"), "/candidates"), branches=G(V("state"), "/branches"),
+        wholeFormGraphExhausted=exhausted, globalMaterialInfeasibilityProved=C(False),
+        resourceLimit=T(G(V("loop"), "/complete"), G(V("state"), "/resourceLimit"), C("form-branch-capacity")),
+        frontier=G(V("state"), "/frontier"), seenForms=G(V("state"), "/seenForms"), retainedFormStates=G(V("formGraph"), "/retainedStates"),
+        sourcePolicy=C(policy), scope=C("whole-score-native-construction-and-repair"),
+        continuation=T(finished, C(None), R(context=context_digest, state=V("state"),
+            coverage=C("authenticated-durable-task-state" if authenticated_task else "requires-authorized-pinned-task-state")))))
+    if authenticated_task:
+        fresh = Q("eq", G(V("taskContext"), "/checkpoint/stage"), C(0))
+        first_trial = T(fresh, first_trial, C(None))
+        initial = T(fresh, initial, L([("retained", G(V("taskContext"), "/continuation"))],
+            Require(Q("eq", G(V("retained"), "/context"), context_digest), Merge(G(V("retained"), "/state"),
+                R(stageCandidates=C(0), resourceLimit=T(Q("eq", G(V("retained"), "/state/resourceLimit"), C("frontier-capacity")),
+                    C("frontier-capacity"), C(None)))), "authenticated-Artist-whole-form-frontier")))
+    return L([("formGraph", graph), ("firstForm", first), ("firstTrial", first_trial), ("frontier", initial_frontier),
+        ("initial", initial), ("loop", loop)], final)
 
 
 def fit_artist_native_structure(examples, era_id, era, *, budget):

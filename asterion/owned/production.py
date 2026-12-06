@@ -336,13 +336,13 @@ class ProductionSession:
             context = source_context(self.model, self.tokenizer, request["original_text"], context, memory,
                 assets=self.assets, request=request, budget=self.context.budget, retention=self._scratch)
         planning = construct_plan(self.model, self.tokenizer, context, memory,
-                                  assets=self.assets, request=request, budget=self.context.budget)
+                                  assets=self.assets, request=request, budget=self.context.budget, retention=self._scratch)
         context = planning["native_context"]
         self._scratch.claim(planning)
         revision = None
         if "original_text" in request:
             from .document_revision import revise_document
-            revision = revise_document(self.model, self.tokenizer, request["original_text"], context, memory, planning,
+            revision = revise_document(self.model, self.tokenizer, request["original_text"], context, NarrativeMemory.from_record(planning["memory"]), planning,
                 assets=self.assets, request=request, budget=self.context.budget, retention=self._scratch)
             text, generated = revision["text"], revision["tokens"]
             context = revision.pop("nativeContext")
@@ -350,11 +350,18 @@ class ProductionSession:
             prefix = self.tokenizer.encode(request.get("prefix", ""), bos=True)
             generated = self._sequence(self.model, prefix, context, request)
             text = self.tokenizer.decode(generated)
+        from .semantic import correct_document, rebase_spans
+        semantic_guards = list(request.get("semantic_protected_spans", ()))
+        if revision is not None:
+            semantic_guards.extend(rebase_spans(request.get("protected_spans", ()), revision["correspondence"]))
+        corrected = correct_document(self.model, self.tokenizer, text, planning["memory"], context,
+            assets=self.assets, request={**request,"semantic_protected_spans":semantic_guards}, budget=self.context.budget, retention=self._scratch)
+        text = corrected["text"]
         state = {"text": text, "tokens": generated, "document": request.get("document"),
                  "proposed_events": planning["plan"]["events"], "discourse": planning["plan"]["structure"],
                  "narrative_memory": planning["memory"], "causal_trace": planning["causal_trace"],
                  "plan_tokens": planning["plan_tokens"], "source_spans": request.get("source_spans", {}),
-                 "revision": revision}
+                 "revision": revision, "duplex_semantics": corrected}
         state["semantic_witnesses"] = parse_back(self.model, self.tokenizer, text, planning["plan"], context,
             policy=self.assets.get("semantic_calibration"), budget=self.context.budget)
         contradictions = [w for w in state["semantic_witnesses"] if w["status"] == "contradicted"]

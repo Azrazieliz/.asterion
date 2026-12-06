@@ -174,3 +174,40 @@ fn spectral_transport_retains_actual_radiance_and_is_seed_reproducible(){
     for value in first["varianceOfMean"]["values"].as_array().unwrap(){assert_eq!(value.as_f64(),Some(0.));}
     assert!(asterion_store::owned_transport::execute(&program,&input,&mut Budget::new(1<<24,1<<26),&AtomicBool::new(true)).is_err());
 }
+
+#[test]
+fn actual_native_animation_exports_reimport_exact_frames_and_source_clocks(){
+    let cancel=AtomicBool::new(false);
+    let media=json!({"shape":[1,4,2,1,1],"values":[1.,-1.,-1.,1.,-1.,-1.,1.,1.]});
+    let times=json!([{"numerator":1,"denominator":10},{"numerator":3,"denominator":20}]);
+    let decoder=json!({"schema":"asterion.codec/1","format":"video","maximumFrames":8,"maximumPixels":64,
+        "maximumFramePixels":16,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1048576});
+    for format in ["apng","ugoira","mov"]{
+        let encoded=asterion_store::owned_codec::encode(&json!({"schema":"asterion.codec/1","format":format,"input":"media",
+            "layout":"NCTHW","sampleDomain":"signed-unit","plays":0}),&json!({"media":media,"durations":times}),
+            &mut Budget::new(1<<26,1<<28),&cancel).unwrap();
+        let decoded=asterion_store::owned_codec::decode(&decoder,&json!({"bytes":encoded["bytes"],"track":null,"schedule":null}),
+            &mut Budget::new(1<<26,1<<28),&cancel).unwrap();
+        assert_eq!(decoded["frames"]["shape"],media["shape"]);
+        assert_eq!(decoded["frames"]["values"],media["values"]);
+        assert_eq!(decoded["durations"],times);
+        assert_eq!(decoded["positions"],json!([{"numerator":0,"denominator":1},{"numerator":1,"denominator":10}]));
+        assert_eq!(decoded["sourceSha256"],encoded["sha256"]);
+        assert_eq!(decoded["native"]["canonicalRepresentationReplaced"],false);
+    }
+}
+
+#[test]
+fn video_decode_checks_source_crc_cancellation_and_complete_coverage_bounds(){
+    let cancel=AtomicBool::new(false);
+    let encoded=asterion_store::owned_codec::encode(&json!({"schema":"asterion.codec/1","format":"apng","input":"media","layout":"NCTHW","sampleDomain":"signed-unit"}),
+        &json!({"media":{"shape":[1,4,2,1,1],"values":[1.,-1.,-1.,1.,-1.,-1.,1.,1.]},
+            "durations":[{"numerator":1,"denominator":10},{"numerator":1,"denominator":10}]}),&mut Budget::new(1<<26,1<<28),&cancel).unwrap();
+    let program=json!({"schema":"asterion.codec/1","format":"video","maximumFrames":1,"maximumPixels":64,
+        "maximumFramePixels":16,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1048576});
+    assert!(asterion_store::owned_codec::decode(&program,&json!({"bytes":encoded["bytes"]}),&mut Budget::new(1<<26,1<<28),&cancel).is_err());
+    let mut admitted=program.clone();admitted["maximumFrames"]=json!(2);
+    assert!(asterion_store::owned_codec::decode(&admitted,&json!({"bytes":encoded["bytes"]}),&mut Budget::new(1<<26,1<<28),&AtomicBool::new(true)).is_err());
+    let mut damaged=encoded["bytes"].clone();damaged["nativeBytes"][20]=json!(damaged["nativeBytes"][20].as_u64().unwrap()^1);
+    assert!(asterion_store::owned_codec::decode(&admitted,&json!({"bytes":damaged}),&mut Budget::new(1<<26,1<<28),&cancel).is_err());
+}

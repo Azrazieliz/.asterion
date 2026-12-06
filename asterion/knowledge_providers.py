@@ -1040,8 +1040,10 @@ def compile_character_fit():
         "native-landmark-fit-policy"), functions)
 
 
-def compile_character_deform(profile_id):
-    """Apply actual owned skin weights to task geometry and semantic anchors."""
+def compile_character_deform(profile_id, articulation):
+    """Apply actual owned skin weights and check the file's intrinsic rules."""
+    from .knowledge_character import intrinsic_functions
+    functions = intrinsic_functions(articulation)
     source = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=I("/mesh"), limit=C(1))}
     transform = At(I("/transforms"), G(V("influence"), "/joint"))
     matrix = G(transform, "/matrix", transform)
@@ -1081,15 +1083,19 @@ def compile_character_deform(profile_id):
             ("vector", Fold(V("incident"), C([0.0, 0.0, 0.0]), Map(C([0, 1, 2]),
                 A("add", At(V("acc"), V("dimension")), At(At(V("faceVectors"), V("faceIndex")), V("dimension"))), "dimension"), "faceIndex"))], normal),
             "exact-native-vertex-incidence")), "incident")
+    native = Merge(V("mesh"), R(vertices=V("vertices"), normals=vertex_normals, faceNormals=Map(V("faceVectors"), normal, "vector"),
+        deformation=R(operation=C("linear-blend-skinning"), sourceRevision=G(V("page"), "/revision"), transforms=I("/transforms")),
+        normalPolicy=C("derived-area-weighted-native-surface")))
     return Program(L([("character", owned_profile_domain(profile_id, "character")), ("page", source),
         ("mesh", G(At(G(V("page"), "/records"), C(0)), "/payload"))],
         Require(Both(Q("eq", Len(G(V("page"), "/records")), C(1)), Q("eq", Len(G(V("mesh"), "/skinWeights")), Len(G(V("mesh"), "/vertices"))),
+            Q("eq", G(V("character"), "/articulation"), C(articulation)),
             Q("eq", Len(G(V("mesh"), "/vertexFaces")), Len(G(V("mesh"), "/vertices"))), Q("eq", G(V("mesh"), "/frame"), I("/frame"))),
-            L([("vertices", vertices), ("faceVectors", face_vectors)],
-            R(mesh=I("/mesh"), native=Merge(V("mesh"), R(vertices=V("vertices"), normals=vertex_normals, faceNormals=Map(V("faceVectors"), normal, "vector"),
-                deformation=R(operation=C("linear-blend-skinning"), sourceRevision=G(V("page"), "/revision"), transforms=I("/transforms")),
-                normalPolicy=C("derived-area-weighted-native-surface"))), anchors=anchors,
-              scope=C("task-state"), receiverModified=C(False))), "actual-owned-native-mesh-frame-and-skin")))
+            L([("vertices", vertices), ("faceVectors", face_vectors), ("native", native),
+                ("verification", Call("character.native.verify", I("/mesh"), V("native"), V("mesh"), I("/transforms"), V("character")))],
+                Require(G(V("verification"), "/valid"), R(mesh=I("/mesh"), native=Merge(V("native"), R(intrinsicVerification=V("verification"))),
+                    anchors=anchors, scope=C("task-state"), receiverModified=C(False)), "Character-owned-intrinsic-native-envelope")),
+            "actual-owned-native-mesh-frame-and-skin")), functions)
 
 
 def compile_character_geometry(namespace, decoder_operation):
@@ -2055,7 +2061,7 @@ def compile_theme(theme, profile_id=None):
     return Program(Call("theme_resolve", source, I("/version")), theme_program_functions())
 
 
-def compile_artist(artist, profile_id=None):
+def compile_artist(artist, profile_id=None, *, search_only=False, task_operation=None):
     """Owned semi-Markov form search and native score construction.
 
     Form, pitch, rhythm and instrument roles come from the Artist's acquired
@@ -2067,21 +2073,47 @@ def compile_artist(artist, profile_id=None):
     entry = Require(C(False), C(None), "unknown-Artist-era")
     for era_id in reversed(sorted(eras)):
         era = eras[era_id]
-        from .knowledge_music import compile_form, compile_era_material
-        form = compile_form(era_id, era["form"], functions)
-        material = compile_era_material(era_id, era, functions, artist["sourceFingerprints"], artist["originality"])
-        body = L([("form", form), ("score", material)], R(era=C(era_id), sections=G(V("score"), "/sections"),
+        from .knowledge_music import compile_era_material, compile_whole_form_search
+        attempt = compile_era_material(era_id, era, functions, artist["sourceFingerprints"], artist["originality"], attempt=True)
+        search = compile_whole_form_search(era_id, era, functions, attempt, authenticated_task=task_operation is not None)
+        composed = R(era=C(era_id), sections=G(V("score"), "/sections"),
             events=G(V("score"), "/events"), ticksPerBeat=I("/ticksPerBeat"), metre=C(era["metre"]),
-            arrangement=G(V("score"), "/arrangement"), signalChains=C(era["signalChains"]),
+            arrangement=Merge(G(V("score"), "/arrangement"), R(wholeFormRepair=Obj(Filter(Entries(V("search")),
+                {"op": "not", "value": Q("in", At(V("item"), C(0)), C(["score", "frontier", "seenForms"]))})))), signalChains=C(era["signalChains"]),
             seed=I("/seed"), sourceFingerprints=C(artist["sourceFingerprints"]),
-            acceptance=C("requires-independent-originality-musical-and-acoustic-verification")))
+            acceptance=C("requires-independent-originality-musical-and-acoustic-verification"))
+        body = search if search_only or task_operation is not None else L([("search", search)],
+            Require(G(V("search"), "/found"), L([("score", G(V("search"), "/score"))], composed), "bounded-whole-form-and-material-search-needs-further-work"))
         if profile_id is not None:
             body = L([("currentArtist", owned_profile_domain(profile_id, "artist"))],
-                Require(Q("eq", At(G(V("currentArtist"), "/eras"), C(era_id)), C(era)), body,
+                Require(Both(Q("eq", At(G(V("currentArtist"), "/eras"), C(era_id)), C(era)),
+                    Q("eq", G(V("currentArtist"), "/sourceFingerprints"), C(artist["sourceFingerprints"])),
+                    Q("eq", G(V("currentArtist"), "/originality"), C(artist["originality"]))), body,
                     "current-owned-Artist-grammar-and-construction"))
         body = Require(Both(Q("gt", I("/bars"), C(0)), Q("gt", I("/ticksPerBeat"), C(0))), body, "positive-musical-time-domain")
         entry = T(Q("eq", I("/era"), C(era_id)), body, entry)
-    return Program(entry, functions)
+    program = Program(entry, functions)
+    if task_operation is None:
+        return program
+    def task_input(value):
+        if isinstance(value, list):
+            return [task_input(child) for child in value]
+        if not isinstance(value, dict) or value.get("op") == "const":
+            return value
+        if value.get("op") == "input":
+            return G(I("/request"), value.get("path", ""))
+        return {key: task_input(child) for key, child in value.items()}
+    program = task_input(program)
+    program["body"] = L([("taskContext", {"op": "native.query", "request": C({"operation": "taskContext"})})],
+        Require(Both(Q("eq", G(V("taskContext"), "/protocol"), C("asterion.task-context/1")), Q("eq", G(V("taskContext"), "/authenticated"), C(True)),
+            Q("eq", G(V("taskContext"), "/entry/mechanism"), C(task_operation)), Q("eq", G(V("taskContext"), "/request"), I("/request"))),
+            L([("result", program["body"])], R(protocol=C("asterion.continuation/1"),
+                status=T(G(V("result"), "/found"), C("completed"), T(G(V("result"), "/wholeFormGraphExhausted"), C("completed"),
+                    T(Q("eq", G(V("result"), "/resourceLimit"), C("frontier-capacity")), C("paused"), C("yielded")))),
+                phase=T(G(V("result"), "/found"), C("original-score-constructed"), C("bounded-whole-form-repair")),
+                nativeState=V("result"), continuation=G(V("result"), "/continuation"), retainedArtifacts=C([]))),
+            "live-host-authenticated-Artist-construction-task"))
+    return program
 
 
 def compile_artist_audition(namespace, profile_id, compose_operation, extent_operation):
@@ -2385,7 +2417,7 @@ def _validate_program(program, allowed_references):
         allowed = {"input", "const", "var", "let", "if", "array", "record", "object", "entries", "get", "at", "map", "filter", "fold",
                    "call", "native.query", "native.invoke", "arithmetic", "integer", "compare", "and", "or", "not", "assert", "match", "rewrite",
                    "patch", "length", "keys", "normalize", "digest", "chunk.digest", "concat", "sort", "unique", "merge", "range", "identity", "random", "rational",
-                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "geometry.ray-query", "group",
+                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "geometry.ray-query", "group", "iterate", "attempt",
                    "bytes.sha256", "bytes.length", "bytes.concat", "text.length", "text.chars", "text.slice"}
         stack = [program["body"], *[function["body"] for function in program.get("functions", {}).values()]]
         while stack:
@@ -3007,8 +3039,58 @@ class KnowledgeProvider:
             if representation not in representations and representation not in representations.values():
                 fail("unbound_Character_articulation", "An intrinsic articulation rule references no actual independently retained representation", rule=rule_id)
             rule["representation"] = representations.get(representation, representation)
+            if rule.get("kind") == "feature-distance":
+                for side in ("left", "right"):
+                    rule[side] = feature_ids.get(rule[side], rule[side])
             if rule["authority"] != assembly.namespace:
                 fail("foreign_Character_articulation", "Intrinsic Character articulation cannot assert another file's canonical authority", rule=rule_id)
+        if character.get("nativeShape"):
+            from .knowledge_character import compile_shape_reconstruction, compile_shape_verification, validate_shape_models
+            shape = character["nativeShape"]
+            shape["models"] = keyed(shape["models"])
+            native_reads, native_writes, triggers = [], [], set()
+            for name, model in shape["models"].items():
+                representation = representations.get(model["representation"], model["representation"])
+                if representation not in representations.values():
+                    fail("unbound_native_shape", "The shape model must address an actual independent Character representation", model=name)
+                target = assembly.records["objects"][representation]
+                if target["payload"].get("resource") or not target["payload"].get("vertices") or not target["payload"].get("faces"):
+                    fail("incompatible_native_shape", "A buffer shape model requires retained editable native geometry; resource-backed geometry needs its actual separate reconstruction route", model=name)
+                base_native = model.pop("baseNative", None)
+                if not isinstance(base_native, dict) or not base_native.get("vertices") or not base_native.get("faces") or base_native.get("resource"):
+                    fail("unacquired_native_shape", "An editable shape requires its actual acquired native reference buffers", model=name)
+                base = {**deepcopy(target["payload"]), **deepcopy(base_native)}
+                if base["faces"] != target["payload"]["faces"] or len(base["vertices"]) != len(target["payload"]["vertices"]):
+                    fail("incompatible_shape_topology", "A native corrective basis must preserve its actual independently represented topology", model=name)
+                model["representation"] = representation
+                model["baseObject"] = assembly.object("character/shape/" + name + "/base", target["type"], base, evidence=model["evidence"])
+                model["controls"] = keyed(model["controls"])
+                for control in model["controls"].values():
+                    path = control["path"].split("/")
+                    if len(path) > 2 and path[1] == "features":
+                        local = path[2].replace("~1", "/").replace("~0", "~")
+                        path[2] = pointer_segment(feature_ids.get(local, local))
+                        control["path"] = "/".join(path)
+                    triggers.add(control["path"])
+                native_reads.extend([{"table": "objects", "id": model["baseObject"]}, {"table": "objects", "id": representation}])
+                native_writes.append({"table": "objects", "id": representation})
+            validate_shape_models(shape)
+            assembly.program("character.shape.reconstruct", compile_shape_reconstruction(assembly.namespace, shape, articulation),
+                ordinary_contract("character", "shape-reconstruct", ["before", "candidate", "records", "affected", "allocated", "seed"],
+                    ["knowledge", "records", "chunks", "witnesses", "uncertainty"]), dependencies=[row["id"] for row in native_reads])
+            assembly.program("character.shape.verify", compile_shape_verification(assembly.namespace, shape, articulation),
+                ordinary_contract("character", "shape-verify", ["before", "candidate", "knowledge", "affected", "witnesses"],
+                    ["complete", "valid", "checks", "scope", "empiricalIdentityAccepted"]), dependencies=[row["id"] for row in native_reads])
+            specification = character.get("nativeReconciliation")
+            if not specification or not specification.get("validator"):
+                fail("unacquired_reconciliation", "Native mesh reconstruction does not replace the independently owned whole-Character validator")
+            specification["rules"] = keyed(specification["rules"])
+            rule_name = "native-buffer-shape"
+            rule = {"triggerPaths": sorted(triggers), "operation": "character.shape.reconstruct", "validator": "character.shape.verify",
+                "reads": native_reads, "writes": native_writes, "dependencies": []}
+            if rule_name in specification["rules"] and specification["rules"][rule_name] != rule:
+                fail("native_reconciliation_collision", "The acquired reconciliation graph already assigns a different native shape rule")
+            specification["rules"][rule_name] = rule
         profile_id = assembly.identity("asterion.profile")
         assembly.program("character.correspondence", compile_correspondence(character, profile_id),
                          ordinary_contract("character", "correspondence", ["feature", "representation"],
@@ -3024,7 +3106,7 @@ class KnowledgeProvider:
         assembly.program("character.graph-task", compile_character_graph_match(profile_id, task_operation=graph_task_id),
             ordinary_contract("character", "graph-task", ["protocol", "request", "context", "task", "nativeState", "continuation", "streams", "artifacts", "operationSeed"],
                 ["protocol", "status", "phase", "nativeState", "continuation", "retainedArtifacts"], nullable=["nativeState", "continuation"]), dependencies=[profile_id])
-        assembly.program("character.deform", compile_character_deform(profile_id), ordinary_contract("character", "deform",
+        assembly.program("character.deform", compile_character_deform(profile_id, articulation), ordinary_contract("character", "deform",
             ["mesh", "transforms", "frame"], ["mesh", "native", "anchors", "scope", "receiverModified"]), dependencies=[profile_id, *representations.values()])
         decoder = "character.geometry.decode-glb"
         assembly.program(decoder, {"schema": "asterion.codec/1", "format": "glb"}, ordinary_contract("character", "decode-glb", ["bytes"],
@@ -3305,6 +3387,11 @@ class KnowledgeProvider:
         knowledge[name] = values
 
     def _style(self, assembly, style, descriptors, item, evidence, context, budget):
+        if style.get("observations") is not None:
+            from .knowledge_style_acquisition import acquire_style_rules
+            acquired = acquire_style_rules(style, evidence, context=context, budget=budget)
+            style.clear()
+            style.update(acquired)
         assembly.object("style/identity", "style:identity", style["identity"], role="style.identity", binding="/identity")
         if not style.get("illustrations"):
             fail("incomplete_style", "Art Style must contain actual independent complete illustrations")
@@ -3443,6 +3530,16 @@ class KnowledgeProvider:
         if not assembly.has_operation("artist.compose"):
             assembly.program("artist.compose", compile_artist(artist, profile_id), ordinary_contract("artist", "compose", ["era", "bars", "tonic", "ticksPerBeat", "seed"],
                 ["era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"]), creative=True, dependencies=[profile_id])
+        if not assembly.has_operation("artist.search"):
+            assembly.program("artist.search", compile_artist(artist, profile_id, search_only=True),
+                ordinary_contract("artist", "search", ["era", "bars", "tonic", "ticksPerBeat", "seed"],
+                    ["found", "score", "winningForm", "attempts", "candidates", "branches", "wholeFormGraphExhausted", "globalMaterialInfeasibilityProved",
+                     "resourceLimit", "frontier", "seenForms", "retainedFormStates", "sourcePolicy", "scope", "continuation"]), creative=True, dependencies=[profile_id])
+        if not assembly.has_operation("artist.compose-task"):
+            task_operation = assembly.identity("mechanism/artist.compose-task")
+            assembly.program("artist.compose-task", compile_artist(artist, profile_id, task_operation=task_operation),
+                ordinary_contract("artist", "compose-task", ["protocol", "request", "context", "task", "nativeState", "continuation", "streams", "artifacts", "operationSeed"],
+                    ["protocol", "status", "phase", "nativeState", "continuation", "retainedArtifacts"], nullable=["nativeState", "continuation"]), dependencies=[profile_id])
         compose_contract = assembly.operation_contract("artist.compose")
         if set(compose_contract["inputs"]) != {"era", "bars", "tonic", "ticksPerBeat", "seed"} or set(compose_contract["outputs"]) != {
                 "era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"}:

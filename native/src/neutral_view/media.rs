@@ -20,6 +20,27 @@ impl<'a> Grant<'a>{
         if limits.memory_bytes<65536{return Err("E_RESOURCE_EXHAUSTED: media verification workspace".into());}
         Ok(Self{session,budget:Rc::new(RefCell::new(crate::operative::Budget::new(limits,cancel))),cancel})
     }
+    pub fn from_caller(session:&'a NativeSession,caller:&crate::operative::Budget<'a>,maximum_memory:u64)->Result<Self>{
+        let mut limits=caller.limits.intersection(&session.host_limits);
+        limits.work=limits.work.min(caller.limits.work.saturating_sub(caller.work));
+        limits.read_bytes=limits.read_bytes.min(caller.limits.read_bytes.saturating_sub(caller.read_bytes));
+        limits.output_bytes=limits.output_bytes.min(caller.limits.output_bytes.saturating_sub(caller.output_bytes));
+        limits.branches=limits.branches.min(caller.limits.branches.saturating_sub(caller.branches));
+        limits.memory_bytes=limits.memory_bytes.min(maximum_memory);
+        if limits.memory_bytes<65536{return Err("E_RESOURCE_EXHAUSTED: scoped native view workspace".into());}
+        let cancel=caller.cancellation();let budget=if let Some(reads)=caller.read_meter(){crate::operative::Budget::with_reads(limits,cancel,reads)}else{crate::operative::Budget::new(limits,cancel)};
+        Ok(Self{session,budget:Rc::new(RefCell::new(budget)),cancel})
+    }
+    /// Propagate performed work even when a view fails. A shared verified-byte
+    /// meter has already reserved those reads and must not be charged twice.
+    pub fn finish(&self,caller:&mut crate::operative::Budget<'_>)->Result<()>{
+        let used=self.budget.borrow();
+        let work=caller.work.checked_add(used.work).filter(|n|*n<=caller.limits.work).ok_or("E_RESOURCE_EXHAUSTED: aggregate native view work")?;
+        let read=caller.read_bytes.checked_add(used.read_bytes).filter(|n|*n<=caller.limits.read_bytes).ok_or("E_RESOURCE_EXHAUSTED: aggregate native view reads")?;
+        let output=caller.output_bytes.checked_add(used.output_bytes).filter(|n|*n<=caller.limits.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: aggregate native view output")?;
+        let branches=caller.branches.checked_add(used.branches).filter(|n|*n<=caller.limits.branches).ok_or("E_RESOURCE_EXHAUSTED: aggregate native view branches")?;
+        caller.work=work;caller.read_bytes=read;caller.output_bytes=output;caller.branches=branches;Ok(())
+    }
     pub fn memory(&self)->u64{self.budget.borrow().limits.memory_bytes}
     pub fn work_used(&self)->u64{self.budget.borrow().work}
     pub fn work_remaining(&self)->u64{let b=self.budget.borrow();b.limits.work.saturating_sub(b.work)}
@@ -180,9 +201,78 @@ fn native_path(value:&Value,c:&AtomicBool)->Result<tiny_skia::Path>{
     }else{
         let points=value["points"].as_array().or_else(||value["polygon"].as_array()).filter(|a|!a.is_empty()&&a.len()<=1_000_000).ok_or("E_LIMIT: native path points")?;
         for(i,v)in points.iter().enumerate(){if i%256==0{check(c)?;}let p=point(v)?;if i==0{path.move_to(p[0],p[1]);}else{path.line_to(p[0],p[1]);}}
-        if value["closed"]!=false{path.close();}
     }
+    // Point sequences and command paths are open unless the owned content
+    // explicitly closes them. Filling still uses the renderer's implicit
+    // contour closure, without adding an unintended closing ink segment.
+    if value["closed"]==true{path.close();}
     path.finish().ok_or_else(||"E_INTEGRITY: empty native path".into())
+}
+fn native_opacity(value:&Value)->Result<f32>{
+    match value.get("opacity"){
+        None=>Ok(1.),Some(value)=>value.as_f64().filter(|n|n.is_finite()&&(0.0..=1.0).contains(n))
+            .map(|n|n as f32).ok_or_else(||"E_RANGE: native element opacity".into()),
+    }
+}
+fn paint_vector_element(value:&Value,region:bool,canvas:&mut tiny_skia::Pixmap,work:&mut u64,live_bytes:&mut u64,
+    peak:&mut u64,maximum_memory:u64,maximum_work:u64,c:&AtomicBool)->Result<()>{
+    use tiny_skia::{FillRule,Paint,Stroke,Transform};
+    check(c)?;
+    *work=work.checked_add(1).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: native vector work")?;
+    if value["included"]==false||value["visible"]==false{return Ok(());}
+    let opacity=native_opacity(value)?;if opacity==0.{return Ok(());}
+    let extent=value["commands"].as_array().or_else(||value["points"].as_array()).or_else(||value["polygon"].as_array())
+        .filter(|items|!items.is_empty()&&items.len()<=1_000_000).ok_or("E_LIMIT: native vector construction extent")?.len()as u64;
+    let canvas_bytes=u64::from(canvas.width())*u64::from(canvas.height())*4;
+    // Retain one path and, for varying widths, its single union outline.
+    // One winding fill avoids accumulating the ink's alpha at ribbon joins.
+    let temporary=extent.checked_mul(768).and_then(|n|n.checked_add(16<<10)).ok_or("E_LIMIT: native vector scratch extent")?;
+    let before=*live_bytes;
+    let element_bytes=if opacity<1.{canvas_bytes}else{0};
+    *live_bytes=live_bytes.checked_add(temporary).and_then(|n|n.checked_add(element_bytes))
+        .filter(|n|*n<=maximum_memory).ok_or("E_RESOURCE_EXHAUSTED: native vector working memory")?;
+    *peak=(*peak).max(*live_bytes);
+    *work=work.checked_add(extent.checked_mul(384).ok_or("E_LIMIT: native vector construction work")?)
+        .and_then(|n|n.checked_add(canvas_bytes.checked_mul(if element_bytes>0{4}else{2})?))
+        .filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: native vector paint work")?;
+    let mut isolated=if element_bytes>0{Some(tiny_skia::Pixmap::new(canvas.width(),canvas.height()).ok_or("E_LIMIT: native element buffer")?)}else{None};
+    let target=match isolated.as_mut(){Some(pixmap)=>pixmap,None=>&mut *canvas};
+    let path=native_path(value,c)?;
+    let rule=match value["fillRule"].as_str(){None|Some("nonzero"|"winding")=>FillRule::Winding,Some("evenodd")=>FillRule::EvenOdd,_=>return Err("E_TYPE: native fill rule".into())};
+    let fill=if region{Some(value.get("fill").or_else(||value.get("color")).ok_or("E_TYPE: native region paint")?)}else{value.get("fill")};
+    if let Some(fill)=fill{let mut paint=Paint::default();paint.set_color(color(fill)?);target.fill_path(&path,&paint,rule,Transform::identity(),None);}
+    if !region{if let Some(ink)=value.get("strokeColor").or_else(||value.get("stroke")){
+        let mut paint=Paint::default();paint.set_color(color(ink)?);
+        if let Some(widths)=value["widths"].as_array(){
+            let points=value["points"].as_array().ok_or("E_TYPE: variable width path points")?;
+            if widths.len()!=points.len()||value.get("commands").is_some(){return Err("E_SHAPE: variable stroke widths belong to the explicit point sequence".into());}
+            let point=|index:usize|->Result<[f32;2]>{let p:[f32;2]=serde_json::from_value(points[index].clone())?;
+                if p.iter().any(|n|!n.is_finite()||n.abs()>1e8){return Err("E_RANGE: native variable path point".into());}Ok(p)};
+            let radius=|index:usize|->Result<f32>{Ok(widths[index].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or("E_RANGE: stroke width")? as f32*0.5)};
+            let mut outline=tiny_skia::PathBuilder::new();
+            // Explicit circles and consistently clockwise ribbons form a
+            // single winding union, including the authored closing segment.
+            for index in 0..points.len(){if index%256==0{check(c)?;}let p=point(index)?;let r=radius(index)?;
+                if let Some(circle)=tiny_skia::PathBuilder::from_circle(p[0],p[1],r){outline.push_path(&circle);}}
+            let segments=points.len().saturating_sub(1)+usize::from(value["closed"]==true&&points.len()>1);
+            for index in 0..segments{if index%256==0{check(c)?;}let next=(index+1)%points.len();let a=point(index)?;let b=point(next)?;
+                let wa=radius(index)?;let wb=radius(next)?;let dx=b[0]-a[0];let dy=b[1]-a[1];let length=dx.hypot(dy);
+                if length==0.||wa==0.&&wb==0.{continue;}let normal=[-dy/length,dx/length];
+                outline.move_to(a[0]+normal[0]*wa,a[1]+normal[1]*wa);
+                outline.line_to(a[0]-normal[0]*wa,a[1]-normal[1]*wa);
+                outline.line_to(b[0]-normal[0]*wb,b[1]-normal[1]*wb);
+                outline.line_to(b[0]+normal[0]*wb,b[1]+normal[1]*wb);outline.close();
+            }
+            if let Some(outline)=outline.finish(){target.fill_path(&outline,&paint,FillRule::Winding,Transform::identity(),None);}
+        }else{
+            let width=match value.get("width"){None=>1.,Some(width)=>width.as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or("E_RANGE: native stroke width")?};
+            if width>0.{let mut style=Stroke::default();style.width=width as f32;style.line_cap=tiny_skia::LineCap::Round;style.line_join=tiny_skia::LineJoin::Round;
+                target.stroke_path(&path,&paint,&style,Transform::identity(),None);}
+        }
+    }}
+    if let Some(isolated)=isolated{let mut paint=tiny_skia::PixmapPaint::default();paint.opacity=opacity;
+        canvas.draw_pixmap(0,0,isolated.as_ref(),&paint,Transform::identity(),None);}
+    *live_bytes=before;Ok(())
 }
 pub(super) fn rasterize_illustration(value:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,c:&AtomicBool)->Result<image::RgbaImage>{
     Ok(rasterize_illustration_bounded(value,extent,resolve,c,512<<20,4_000_000_000)?.0)
@@ -215,15 +305,15 @@ pub(super) fn rasterize_illustration_bounded(value:&Value,extent:Option<[u32;2]>
     check(c)?;let result=image::imageops::resize(&result,output[0],output[1],image::imageops::FilterType::Lanczos3);check(c)?;Ok((result,work,peak))
 }
 fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&Value,canvas:&mut tiny_skia::Pixmap,depth:usize,work:&mut u64,live_bytes:&mut u64,peak:&mut u64,maximum_memory:u64,maximum_work:u64,c:&AtomicBool)->Result<()>{
-    use tiny_skia::{FillRule,Paint,Stroke,Transform};
+    use tiny_skia::Transform;
     check(c)?;if depth>32{return Err("E_LIMIT: native layer depth".into());}
     *work=work.checked_add(1).filter(|n|*n<=maximum_work).ok_or("E_LIMIT: native paint work")?;
-    if value["visible"]==false{return Ok(());}
+    if value["visible"]==false||value["included"]==false{return Ok(());}
     let transform=if let Some(v)=value.get("transform"){
         let [a,b,c,d,e,f]:[f32;6]=serde_json::from_value(v.clone())?;
         if [a,b,c,d,e,f].iter().any(|v|!v.is_finite()||v.abs()>1e8){return Err("E_RANGE: layer transform".into());}Transform::from_row(a,b,c,d,e,f)
     }else{Transform::identity()};
-    let alpha=value["opacity"].as_f64().unwrap_or(1.);if !alpha.is_finite()||!(0.0..=1.0).contains(&alpha){return Err("E_RANGE: layer opacity".into());}
+    let alpha=native_opacity(value)?;if alpha==0.{return Ok(());}
     let blend=match value["blend"].as_str().unwrap_or("normal"){
         "normal"=>tiny_skia::BlendMode::SourceOver,"multiply"=>tiny_skia::BlendMode::Multiply,"screen"=>tiny_skia::BlendMode::Screen,
         "overlay"=>tiny_skia::BlendMode::Overlay,"darken"=>tiny_skia::BlendMode::Darken,"lighten"=>tiny_skia::BlendMode::Lighten,
@@ -253,37 +343,10 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
         drop(pixmap);drop(raw);*live_bytes=live_bytes.saturating_sub(scratch);
     }
     for region in value["regions"].as_array().into_iter().flatten(){
-        check(c)?;let extent=region["commands"].as_array().or_else(||region["points"].as_array()).or_else(||region["polygon"].as_array()).ok_or("E_TYPE: native region construction")?.len()as u64;
-        *work=work.checked_add(extent.saturating_mul(96)).and_then(|n|n.checked_add(group_bytes)).filter(|n|*n<=maximum_work).ok_or("E_LIMIT: native paint work")?;
-        let temporary=live_bytes.checked_add(extent*96).filter(|n|*n<=maximum_memory).ok_or("E_LIMIT: native region working memory")?;*peak=(*peak).max(temporary);
-        let path=native_path(region,c)?;let mut paint=Paint::default();paint.set_color(color(region.get("fill").or_else(||region.get("color")).ok_or("E_TYPE: native region paint")?)?);
-        group.fill_path(&path,&paint,if region["fillRule"]=="evenodd"{FillRule::EvenOdd}else{FillRule::Winding},Transform::identity(),None);
+        paint_vector_element(region,true,&mut group,work,live_bytes,peak,maximum_memory,maximum_work,c)?;
     }
     for stroke in value["paths"].as_array().into_iter().flatten(){
-        check(c)?;let extent=stroke["commands"].as_array().or_else(||stroke["points"].as_array()).or_else(||stroke["polygon"].as_array()).ok_or("E_TYPE: native stroke construction")?.len()as u64;
-        *work=work.checked_add(extent.saturating_mul(96)).and_then(|n|n.checked_add(group_bytes)).filter(|n|*n<=maximum_work).ok_or("E_LIMIT: native paint work")?;
-        let temporary=live_bytes.checked_add(extent*96).filter(|n|*n<=maximum_memory).ok_or("E_LIMIT: native stroke working memory")?;*peak=(*peak).max(temporary);let path=native_path(stroke,c)?;
-        if let Some(fill)=stroke.get("fill"){let mut paint=Paint::default();paint.set_color(color(fill)?);group.fill_path(&path,&paint,FillRule::Winding,Transform::identity(),None);}
-        if let Some(ink)=stroke.get("strokeColor").or_else(||stroke.get("stroke")){
-            let mut paint=Paint::default();paint.set_color(color(ink)?);
-            if let Some(widths)=stroke["widths"].as_array(){
-                let points=stroke["points"].as_array().ok_or("E_TYPE: variable width path points")?;
-                if widths.len()!=points.len(){return Err("E_SHAPE: variable stroke widths".into());}
-                for i in 1..points.len(){if i%256==0{check(c)?;}let a:[f32;2]=serde_json::from_value(points[i-1].clone())?;let b:[f32;2]=serde_json::from_value(points[i].clone())?;
-                    let wa=widths[i-1].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or("E_RANGE: stroke width")? as f32*0.5;
-                    let wb=widths[i].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or("E_RANGE: stroke width")? as f32*0.5;
-                    let dx=b[0]-a[0];let dy=b[1]-a[1];let length=dx.hypot(dy);if length==0.{continue;}let normal=[-dy/length,dx/length];
-                    let mut ribbon=tiny_skia::PathBuilder::new();ribbon.move_to(a[0]+normal[0]*wa,a[1]+normal[1]*wa);ribbon.line_to(b[0]+normal[0]*wb,b[1]+normal[1]*wb);
-                    ribbon.line_to(b[0]-normal[0]*wb,b[1]-normal[1]*wb);ribbon.line_to(a[0]-normal[0]*wa,a[1]-normal[1]*wa);ribbon.close();
-                    if let Some(path)=ribbon.finish(){group.fill_path(&path,&paint,FillRule::Winding,Transform::identity(),None);}
-                    for(p,radius)in [(a,wa),(b,wb)]{if let Some(path)=tiny_skia::PathBuilder::from_circle(p[0],p[1],radius){group.fill_path(&path,&paint,FillRule::Winding,Transform::identity(),None);}}
-                }
-            }else{
-                let width=stroke["width"].as_f64().unwrap_or(1.);if !width.is_finite()||width<0.||width>1e6{return Err("E_RANGE: native stroke width".into());}
-                let mut style=Stroke::default();style.width=width as f32;style.line_cap=tiny_skia::LineCap::Round;style.line_join=tiny_skia::LineJoin::Round;
-                group.stroke_path(&path,&paint,&style,Transform::identity(),None);
-            }
-        }
+        paint_vector_element(stroke,false,&mut group,work,live_bytes,peak,maximum_memory,maximum_work,c)?;
     }
     if let Some(layers)=value["layers"].as_array(){if layers.len()>10000{return Err("E_LIMIT: native layer count".into());}for layer in layers{paint_layer(resolve,layer,&mut group,depth+1,work,live_bytes,peak,maximum_memory,maximum_work,c)?;}}
     let mut paint=tiny_skia::PixmapPaint::default();paint.opacity=alpha as f32;paint.blend_mode=blend;
@@ -619,6 +682,31 @@ pub(super) fn info_granted(grant:&Grant<'_>,snapshot:&Value,id:&str,c:&AtomicBoo
 mod deferred_media_contracts{
     use super::*;
     use std::io::Write;
+    fn vectors(value:&Value)->Result<image::RgbaImage>{
+        Ok(rasterize_illustration_bounded(value,None,&|_,_,_|Err("unexpected raster dependency".into()),&AtomicBool::new(false),2<<20,2_000_000)?.0)
+    }
+    #[test]
+    fn actual_vector_inclusion_opacity_and_explicit_closure_reach_pixels()->Result<()>{
+        let hidden=json!({"width":32,"height":32,"regions":[{"included":false,"points":[[0,0],[32,0],[32,32]],"fill":"#ff0000"}],
+            "paths":[{"included":false,"points":[[4,4],[28,28]],"width":8,"strokeColor":"#0000ff"}]});
+        assert!(vectors(&hidden)?.pixels().all(|pixel|pixel.0==[0;4]));
+        let mut path=json!({"width":32,"height":32,"paths":[{"points":[[6,6],[26,6],[26,26]],"widths":[4,4,4],"strokeColor":"#ff000080","opacity":0.5}]});
+        let open=vectors(&path)?;assert_eq!(open.get_pixel(16,16).0,[0;4],"an open path has no diagonal closing stroke");
+        let alpha=open.get_pixel(26,6).0[3];assert!((62..=65).contains(&alpha),"ribbon/cap overlap must not multiply the stroke alpha");
+        path["paths"][0]["closed"]=json!(true);let closed=vectors(&path)?;
+        assert!((62..=65).contains(&closed.get_pixel(16,16).0[3]),"the authored last-to-first segment is painted once");
+        let opacity=json!({"width":32,"height":32,"opacity":0.5,"regions":[{"points":[[2,2],[30,2],[30,30],[2,30]],"fill":"#00ff00","opacity":0.5}]});
+        assert!((62..=65).contains(&vectors(&opacity)?.get_pixel(16,16).0[3]),"element opacity and containing-layer opacity each apply once");Ok(())
+    }
+    #[test]
+    fn vector_scope_rejects_conflicting_geometry_and_obeys_work_and_cancellation()->Result<()>{
+        let source=json!({"width":16,"height":16,"paths":[{"points":[[1,1],[14,14]],"commands":[{"op":"move","point":[1,1]},{"op":"line","point":[14,14]}],
+            "widths":[2,4],"strokeColor":"#000000"}]});
+        assert!(vectors(&source).unwrap_err().to_string().contains("explicit point sequence"));
+        let source=json!({"width":16,"height":16,"paths":[{"points":[[1,1],[14,14]],"width":2,"strokeColor":"#000000"}]});
+        assert!(rasterize_illustration_bounded(&source,None,&|_,_,_|Err("unexpected dependency".into()),&AtomicBool::new(false),2<<20,128).is_err());
+        assert!(rasterize_illustration_bounded(&source,None,&|_,_,_|Err("unexpected dependency".into()),&AtomicBool::new(true),2<<20,2_000_000).is_err());Ok(())
+    }
     fn crc32(bytes:&[u8])->u32{let mut crc=!0u32;for byte in bytes{crc^=u32::from(*byte);for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32.wrapping_mul(crc&1));}}!crc}
     fn chunk(out:&mut Vec<u8>,kind:&[u8;4],body:&[u8]){out.extend((body.len()as u32).to_be_bytes());out.extend(kind);out.extend(body);let mut check=kind.to_vec();check.extend(body);out.extend(crc32(&check).to_be_bytes());}
     fn compressed(pixel:[u8;4])->Result<Vec<u8>>{let mut z=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::default());z.write_all(&[0])?;z.write_all(&pixel)?;Ok(z.finish()?)}

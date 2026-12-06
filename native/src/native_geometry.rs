@@ -178,6 +178,35 @@ impl Bvh{
         match result{Ok(bvh)=>{budget.release(EXACT_SCRATCH);Ok(bvh)},Err(error)=>{budget.live_bytes=held;Err(error)}}
     }
     pub fn resident_bytes(&self)->u64{self.bytes}
+    /// Refit the existing deterministic partition to new actual positions.
+    /// Original triangle indices and equal-distance tie order never change.
+    /// All coordinates and all new bounds are admitted before publication, so
+    /// cancellation or invalid geometry leaves the previous BVH usable.
+    pub fn refit(&mut self,mut source:impl FnMut(usize)->Result<Triangle>,budget:&mut Budget,cancel:&AtomicBool)->Result<()>{
+        let scratch=(self.triangles.len()as u64).checked_mul(std::mem::size_of::<Primitive>()as u64)
+            .and_then(|n|n.checked_add((self.nodes.len()as u64).checked_mul(std::mem::size_of::<Bounds>()as u64)?))
+            .and_then(|n|n.checked_add(EXACT_SCRATCH+4096)).ok_or("E_LIMIT: BVH refit memory")?;
+        budget.reserve(scratch)?;
+        let result=(||->Result<()>{
+            let mut triangles=Vec::new();triangles.try_reserve_exact(self.triangles.len())?;
+            for index in 0..self.triangles.len(){budget.charge(48,cancel)?;let points=source(index)?;
+                if points.iter().flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite refitted geometry coordinates".into());}
+                if !nondegenerate(points,&mut Arithmetic{budget,cancel})?{return Err(format!("E_GEOMETRY: degenerate refitted triangle {index}").into());}
+                let mut bounds=Bounds::empty();for point in points{bounds.include(point);}
+                let center=std::array::from_fn(|axis|bounds.lower[axis]*0.5+bounds.upper[axis]*0.5);
+                triangles.push(Primitive{points,center,bounds});
+            }
+            let mut bounds=Vec::new();bounds.try_reserve_exact(self.nodes.len())?;bounds.resize(self.nodes.len(),Bounds::empty());
+            for index in(0..self.nodes.len()).rev(){budget.charge(24,cancel)?;let node=&self.nodes[index];let mut next=Bounds::empty();
+                if let Some(children)=node.children{for child in children{if child<=index||child>=bounds.len(){return Err("E_INVARIANT: BVH refit child order".into());}next.include(bounds[child].lower);next.include(bounds[child].upper);}}
+                else{for position in node.start..node.end{budget.charge(12,cancel)?;let triangle=&triangles[self.order[position]];next.include(triangle.bounds.lower);next.include(triangle.bounds.upper);}}
+                bounds[index]=next;
+            }
+            // No fallible work follows publication. The old allocation is
+            // released as the admitted replacement takes its place.
+            self.triangles=triangles;for(node,bounds)in self.nodes.iter_mut().zip(bounds){node.bounds=bounds;}Ok(())
+        })();budget.release(scratch);result
+    }
     fn compare(&self,a:usize,z:usize,axis:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<Ordering>{budget.charge(2,cancel)?;Ok(self.triangles[a].center[axis].total_cmp(&self.triangles[z].center[axis]).then(a.cmp(&z)))}
     fn sift(&mut self,start:usize,mut root:usize,length:usize,axis:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<()>{
         loop{let left=root.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: BVH heap index")?;if left>=length{return Ok(());}let mut largest=left;

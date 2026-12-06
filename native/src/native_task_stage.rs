@@ -104,9 +104,8 @@ impl NativeSession{
                 calls.invoke(&call.spec.entry.namespace,&call.spec.entry.revision,&call.spec.entry.operation,&inputs,Some(&json!(seed)),cancel.clone(),native_work,execution.memory_bytes)?
             }else{
                 let request=json!({"namespace":call.spec.entry.namespace,"revision":call.spec.entry.revision,"operation":call.spec.entry.operation,"inputs":inputs,"seed":seed});
-                let bytes=cbor::encode(&native_value(&request)?,Default::default())?;
-                let(bytes,work)=operative::sandbox::NativeCalls::call_bounded(&mut calls,1,&bytes,native_work,execution.memory_bytes,&cancel)?;
-                let mut invocation=decode_projection(&bytes,execution.memory_bytes)?;invocation["accounting"]["work"]=json!(work);invocation
+                let(mut invocation,work)=calls.call_value_bounded(1,&request,native_work,execution.memory_bytes,&cancel)?;
+                invocation["accounting"]["work"]=json!(work);invocation
             }
         };
         let native_work=if reused{0}else{match invocation["accounting"]["work"].as_u64(){Some(work)=>work,None=>

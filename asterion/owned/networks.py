@@ -442,6 +442,7 @@ class WritingModel(NativeSequence):
         super().__init__(spec)
         self.planner = NativeSequence(spec)
         self.revision = NativeSequence(spec)
+        self.semantic_parser = NativeSequence(spec)
         self.entailment = NativeSequence(spec)
         self.statement_truth = nn.Linear(spec.width, 3)
 

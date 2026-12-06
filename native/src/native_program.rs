@@ -9,6 +9,15 @@ use unicode_normalization::UnicodeNormalization;
 use sha2::{Digest,Sha256};
 #[path="native_assignment.rs"]mod assignment;
 type Scope=BTreeMap<String,Value>;
+/// Only this interpreter's explicit owned assertion can be handled by the
+/// pure attempt form. A string returned by a native provider, cancellation,
+/// resource exhaustion or malformed program is never a search counterexample.
+#[derive(Debug)]
+struct PredicateFailure{message:String}
+impl std::fmt::Display for PredicateFailure{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{write!(f,"E_PREDICATE: {}",self.message)}
+}
+impl std::error::Error for PredicateFailure{}
 /// The fourth argument is an ambient host memory grant, never a field of the
 /// file-visible request. A nested call must fit its input projection, runtime,
 /// output and transport scratch into the caller's remaining live allocation.
@@ -35,6 +44,11 @@ pub(crate) fn value_bytes(value:&Value,limit:u64,depth:u32)->Result<u64>{
     if bytes>limit{return Err("E_RESOURCE_EXHAUSTED: symbolic value memory".into());}Ok(bytes)
 }
 struct Memory{live:u64,peak:u64,limit:u64,work:u64,reported:u64,work_limit:u64}
+fn scope_bytes(scope:&Scope,limit:u64)->Result<u64>{
+    let mut bytes=(scope.len()as u64).checked_mul(MAP_ENTRY).and_then(|n|n.checked_add(MAP_BASE)).ok_or("E_LIMIT: scope entries")?;
+    for(key,value)in scope{bytes=bytes.checked_add(key.capacity()as u64).and_then(|n|n.checked_add(value_bytes(value,limit,0).ok()?))
+        .filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: scope memory")?;}Ok(bytes)
+}
 impl Memory{
     fn reserve(&mut self,bytes:u64)->Result<()>{
         self.work=self.work.checked_add(bytes.div_ceil(VALUE_BYTES.max(1))).filter(|n|*n<=self.work_limit).ok_or("E_RESOURCE_EXHAUSTED: symbolic allocation/copy work")?;
@@ -144,7 +158,46 @@ fn replace_pointer(target:&mut Value,pointer:&str,replacement:Value)->Result<()>
     if pointer.is_empty(){*target=replacement;return Ok(());}
     let at=target.pointer_mut(pointer).ok_or("E_PATH: program patch target absent")?;*at=replacement;Ok(())
 }
-struct Machine<'a,'b,'c>{program:&'a Value,input:&'a Value,budget:&'b mut Budget<'c>,native:&'b mut NativeCall<'a>,trace:Vec<Value>,trace_bytes:u64,memory:Memory}
+struct Machine<'a,'b,'c>{program:&'a Value,input:&'a Value,budget:&'b mut Budget<'c>,native:&'b mut NativeCall<'a>,trace:Vec<Value>,trace_bytes:u64,memory:Memory,pure_depth:u32}
+/// Inspect the complete executable subtree, including untaken alternatives and
+/// every transitively called function. Constants and match patterns are data;
+/// the evaluator has no dynamic eval. Rewriting is excluded because its trace
+/// is an observable retained effect. Recursive pure functions are admitted by
+/// a visited set and remain subject to the ordinary evaluation depth/work cap.
+fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&'a str>,budget:&mut Budget<'_>,memory:&mut Memory,depth:u32)->Result<()>{
+    budget.charge(1,0)?;if depth>budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: pure subtree inspection depth".into());}
+    match value{
+        Value::Array(values)=>{for value in values{pure_expression(value,program,checked,budget,memory,depth+1)?;}},
+        Value::Object(values)=>{
+            let operation=values.get("op").and_then(Value::as_str);
+            if let Some(operation)=operation{
+                match operation{
+                    "const"=>return Ok(()),
+                    "native.query"|"native.invoke"|"rewrite"=>return Err("E_EFFECT: an attempted subtree must be pure, including every called function".into()),
+                    "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
+                    "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
+                    "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
+                    "linear.assign"|"geometry.ray-query"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|
+                    "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
+                    "call"|"match"|"patch"=>{},
+                    _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
+                }
+                if operation=="call"{
+                    let function_name=name(value,"name")?;
+                    let function=program["functions"].get(function_name).ok_or("E_TYPE: owned function unavailable")?;
+                    if !checked.contains(function_name){memory.reserve(MAP_ENTRY)?;checked.insert(function_name);
+                        pure_expression(&function["body"],program,checked,budget,memory,depth+1)?;}
+                }
+            }
+            for(key,child)in values{
+                if operation==Some("match")&&key=="pattern"{continue;}
+                // The op selector itself is not executable syntax.
+                if key=="op"&&operation.is_some(){continue;}
+                pure_expression(child,program,checked,budget,memory,depth+1)?;
+            }
+        },_=>{},
+    }Ok(())
+}
 /// Return a conservative normalized JSON tree allocation and exact canonical
 /// encoded byte count without allocating a second tree or string buffer.
 pub(crate) fn canonical_extent(value:&Value,limit:u64,depth:u32)->Result<(u64,u64)>{
@@ -355,9 +408,12 @@ impl Machine<'_,'_,'_>{
                     self.budget.check()?;
                     let mut hash=Sha256::new();hash.update(b"ASTERION/owned-random/1\0");hash.update(&seed);hash.update(stream.as_bytes());hash.update(counter.to_le_bytes());
                     counter=counter.checked_add(1).ok_or("E_LIMIT: random counter")?;
-                    let raw=hash.finalize();let a=u64::from_le_bytes(raw[..8].try_into()?)>>11;let b=u64::from_le_bytes(raw[8..16].try_into()?)>>11;
-                    let u=(a as f64+0.5)/9_007_199_254_740_992.;let v=(b as f64+0.5)/9_007_199_254_740_992.;
-                    if distribution=="uniform"{values.push(json!(u as f32));}
+                    let raw=hash.finalize();let a=u64::from_le_bytes(raw[..8].try_into()?);let b=u64::from_le_bytes(raw[8..16].try_into()?);
+                    // A 53-bit midpoint can round to one in binary64, and a
+                    // subsequent binary32 cast has its own endpoint rounding.
+                    // Both lattices below represent every midpoint exactly.
+                    let u=((a>>12)as f64+0.5)/4_503_599_627_370_496.;let v=((b>>12)as f64+0.5)/4_503_599_627_370_496.;
+                    if distribution=="uniform"{values.push(json!((((a>>41)as f64+0.5)/8_388_608.)as f32));}
                     else{
                         let radius=libm::sqrt(-2.*libm::log(u));let angle=std::f64::consts::TAU*v;
                         values.push(json!((radius*libm::cos(angle))as f32));
@@ -397,6 +453,61 @@ impl Machine<'_,'_,'_>{
                 self.budget.charge(n,0)?;
                 self.memory.reserve(n.checked_mul(VALUE_BYTES).ok_or("E_RESOURCE_EXHAUSTED: range memory")?)?;
                 Value::Array((start..end).map(|n|json!(n)).collect())
+            }
+            "iterate"=>{
+                let state_name=e["stateName"].as_str().unwrap_or("state");let index_name=e["indexName"].as_str().unwrap_or("iteration");
+                if state_name.is_empty()||index_name.is_empty()||state_name==index_name{return Err("E_TYPE: iterate requires distinct nonempty state/index bindings".into());}
+                let stable=self.memory.live;let retained_trace=self.trace_bytes;
+                let state=self.eval(&e["initial"],scope,depth+1)?;
+                let maximum=self.eval(&e["maximum"],scope,depth+1)?.as_u64().ok_or("E_TYPE: iterate maximum must be a nonnegative exact integer")?;
+                let mut local=self.memory.scope(scope)?;
+                self.memory.slot(state_name)?;self.memory.slot(index_name)?;
+                local.insert(state_name.into(),state);local.insert(index_name.into(),json!(0u64));
+                let mut iterations=0u64;
+                let complete=loop{
+                    // This is the actual live state, not an array of planned
+                    // iterations. Replaced state and condition temporaries are
+                    // dropped between steps; observable traces remain charged.
+                    self.memory.live=stable.checked_add(self.trace_bytes-retained_trace).ok_or("E_LIMIT: iterate trace memory")?;
+                    self.memory.reserve(scope_bytes(&local,self.memory.limit)?)?;self.account_memory_work()?;
+                    self.budget.branch()?;
+                    let condition=boolean(&self.eval(&e["condition"],&local,depth+1)?)?;
+                    if !condition{break true;}
+                    if iterations==maximum{break false;}
+                    let next=self.eval(&e["body"],&local,depth+1)?;
+                    local.insert(state_name.into(),next);
+                    iterations=iterations.checked_add(1).ok_or("E_LIMIT: exact iterate counter")?;
+                    local.insert(index_name.into(),json!(iterations));
+                };
+                let state=local.remove(state_name).ok_or("E_INVARIANT: retained iterate state")?;drop(local);
+                self.memory.live=stable.checked_add(self.trace_bytes-retained_trace).ok_or("E_LIMIT: iterate result trace")?;
+                self.memory.retain(value_bytes(&state,self.memory.limit,0)?)?;
+                self.memory.reserve(MAP_BASE+3*MAP_ENTRY+3*VALUE_BYTES+64)?;
+                let mut result=serde_json::Map::new();result.insert("state".into(),state);result.insert("iterations".into(),json!(iterations));result.insert("complete".into(),json!(complete));Value::Object(result)
+            }
+            "attempt"=>{
+                let expression=e.get("value").ok_or("E_TYPE: attempted expression")?;
+                let stable=self.memory.live;
+                self.memory.reserve(u64::from(self.budget.limits.depth).checked_add(1).and_then(|n|n.checked_mul(256)).and_then(|n|n.checked_add(MAP_BASE)).ok_or("E_LIMIT: pure inspection stack")?)?;
+                let mut checked=BTreeSet::new();
+                pure_expression(expression,self.program,&mut checked,self.budget,&mut self.memory,0)?;
+                drop(checked);self.memory.live=stable;self.account_memory_work()?;
+                self.memory.reserve(2*MAP_BASE+5*MAP_ENTRY+6*VALUE_BYTES+128)?;
+                self.pure_depth=self.pure_depth.checked_add(1).ok_or("E_LIMIT: nested pure attempts")?;
+                let outcome=self.eval(expression,scope,depth+1);self.pure_depth-=1;
+                // Work spent on a rejected candidate is real. It cannot be
+                // reset by catching its predicate or by trying another plan.
+                self.account_memory_work()?;self.budget.check()?;
+                let mut result=serde_json::Map::new();
+                match outcome{
+                    Ok(value)=>{result.insert("accepted".into(),json!(true));result.insert("value".into(),value);result.insert("error".into(),Value::Null);},
+                    Err(error)=>match error.downcast::<PredicateFailure>(){
+                        Ok(failure)=>{let failure=*failure;self.memory.reserve(failure.message.capacity()as u64+VALUE_BYTES)?;
+                            let mut rejection=serde_json::Map::new();rejection.insert("code".into(),json!("E_PREDICATE"));rejection.insert("message".into(),Value::String(failure.message));
+                            result.insert("accepted".into(),json!(false));result.insert("value".into(),Value::Null);result.insert("error".into(),Value::Object(rejection));},
+                        Err(error)=>return Err(error),
+                    },
+                }Value::Object(result)
             }
             "map"|"filter"|"fold"=>{
                 let items=self.eval(&e["value"],scope,depth+1)?;let mut output=Vec::new();let mut output_heap=0u64;
@@ -657,7 +768,10 @@ impl Machine<'_,'_,'_>{
             }
             "not"=>json!(!boolean(&self.eval(&e["value"],scope,depth+1)?)?),
             "assert"=>{
-                if !boolean(&self.eval(&e["condition"],scope,depth+1)?)?{return Err(format!("E_PREDICATE: {}",e["code"].as_str().unwrap_or("required owned constraint")).into());}
+                if !boolean(&self.eval(&e["condition"],scope,depth+1)?)?{
+                    let message=match e.get("code"){None=>"required owned constraint",Some(value)=>value.as_str().ok_or("E_TYPE: owned predicate identifier")?};
+                    self.memory.reserve(message.len()as u64+64)?;return Err(Box::new(PredicateFailure{message:message.into()}));
+                }
                 self.eval(&e["value"],scope,depth+1)?
             }
             "call"=>{
@@ -675,6 +789,7 @@ impl Machine<'_,'_,'_>{
                 out.insert("bindings".into(),Value::Object(if matched{bindings.into_iter().collect()}else{Default::default()}));Value::Object(out)
             }
             "rewrite"=>{
+                if self.pure_depth>0{return Err("E_EFFECT: rewrite trace inside a pure attempt".into());}
                 let value=self.eval(&e["value"],scope,depth+1)?;let rules=self.eval(&e["rules"],scope,depth+1)?;
                 let maximum=e["maxPasses"].as_u64().ok_or("E_TYPE: rewrite pass grant")?;
                 if maximum==0||maximum>self.budget.limits.branches{return Err("E_RESOURCE_EXHAUSTED: rewrite passes".into());}
@@ -701,6 +816,7 @@ impl Machine<'_,'_,'_>{
                 }candidate
             }
             "native.query"|"native.invoke"=>{
+                if self.pure_depth>0{return Err("E_EFFECT: native call inside a pure attempt".into());}
                 let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;let maximum=self.budget.limits.work.saturating_sub(self.budget.work);
                 if maximum==0{return Err("E_RESOURCE_EXHAUSTED: native nested call".into());}
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: nested memory grant")?;
@@ -749,7 +865,7 @@ pub fn execute<'a>(program:&'a Value,input:&'a Value,budget:&mut Budget<'_>,nati
     if program["schema"]!="asterion.program/1"||program["numericPolicy"]!="strict-reference-v1"{return Err("E_UNSUPPORTED: native program/numeric policy".into());}
     let limit=budget.limits.memory_bytes;let live=value_bytes(program,limit,0)?.checked_add(value_bytes(input,limit,0)?).filter(|n|*n<=limit).ok_or("E_RESOURCE_EXHAUSTED: native program and input memory")?;
     let work_limit=budget.limits.work.saturating_sub(budget.work);
-    let mut machine=Machine{program,input,budget,native,trace:Vec::new(),trace_bytes:0,memory:Memory{live,peak:live,limit,work:0,reported:0,work_limit}};
+    let mut machine=Machine{program,input,budget,native,trace:Vec::new(),trace_bytes:0,memory:Memory{live,peak:live,limit,work:0,reported:0,work_limit},pure_depth:0};
     let result=machine.eval(&program["body"],&Scope::new(),0)?;
     // Trace is returned only when requested by the owning program contract;
     // deterministic nested operation receipts remain in the Wasm host receipt.
@@ -772,6 +888,54 @@ mod tests{
         execute(source,input,&mut budget,&mut native)
     }
     fn limits()->operative::Limits{operative::Limits{work:50_000_000,memory_bytes:8<<20,..Default::default()}}
+    #[test]
+    fn pure_attempt_catches_only_owned_predicates_and_preserves_exact_failure_identity()->Result<()>{
+        let body=json!({"op":"attempt","value":{"op":"call","name":"check","args":[{"op":"input"}]}});
+        let mut source=program(body);source["functions"]=json!({"check":{"parameters":["candidate"],"body":{
+            "op":"assert","condition":{"op":"get","value":{"op":"var","name":"candidate"},"path":"/valid"},
+            "code":"owned-causal-edge/α","value":{"op":"var","name":"candidate"}}}});
+        let accepted=json!({"valid":true,"facts":[1,2]});
+        assert_eq!(run(&source,&accepted,limits(),&AtomicBool::new(false))?,json!({"accepted":true,"value":accepted,"error":null}));
+        assert_eq!(run(&source,&json!({"valid":false}),limits(),&AtomicBool::new(false))?,
+            json!({"accepted":false,"value":null,"error":{"code":"E_PREDICATE","message":"owned-causal-edge/α"}}));
+        assert!(run(&source,&json!({"valid":"false"}),limits(),&AtomicBool::new(false)).unwrap_err().to_string().starts_with("E_TYPE:"));
+        assert!(run(&source,&accepted,limits(),&AtomicBool::new(true)).is_err());
+        let mut bounded=limits();bounded.work=20;
+        assert!(run(&source,&json!({"valid":false}),bounded,&AtomicBool::new(false)).is_err(),"resource exhaustion is never a rejected candidate");Ok(())
+    }
+    #[test]
+    fn attempted_subtree_rejects_indirect_and_untaken_effects_before_any_callback()->Result<()>{
+        for operation in ["native.query","native.invoke","rewrite"]{
+            let mut source=program(json!({"op":"attempt","value":{"op":"call","name":"first","args":[]}}));
+            source["functions"]=json!({
+                "first":{"parameters":[],"body":{"op":"if","condition":{"op":"const","value":false},
+                    "then":{"op":"call","name":"second","args":[]},"else":{"op":"const","value":7}}},
+                "second":{"parameters":[],"body":{"op":operation,"request":{"op":"const","value":{}}}}
+            });
+            let cancel=AtomicBool::new(false);let mut budget=Budget::new(limits(),&cancel);let mut calls=0;
+            let mut native=|_:u32,_:&Value,_:u64,_:u64|->Result<(Value,u64)>{calls+=1;Ok((Value::Null,1))};
+            assert!(execute(&source,&Value::Null,&mut budget,&mut native).unwrap_err().to_string().starts_with("E_EFFECT:"));
+            drop(native);assert_eq!(calls,0);
+        }
+        let literal=program(json!({"op":"attempt","value":{"op":"const","value":{"op":"native.invoke","request":"data only"}}}));
+        assert_eq!(run(&literal,&Value::Null,limits(),&AtomicBool::new(false))?["value"]["op"],"native.invoke");Ok(())
+    }
+    #[test]
+    fn bounded_iteration_distinguishes_completion_from_exhaustion_without_allocating_a_range()->Result<()>{
+        let body=json!({"op":"iterate","stateName":"sum","indexName":"step","initial":{"op":"const","value":0},
+            "maximum":{"op":"input","path":"/maximum"},"condition":{"op":"compare","operator":"lt",
+                "args":[{"op":"var","name":"step"},{"op":"input","path":"/stop"}]},
+            "body":{"op":"integer","operator":"add","args":[{"op":"var","name":"sum"},{"op":"var","name":"step"}]}});
+        let source=program(body);
+        assert_eq!(run(&source,&json!({"maximum":4,"stop":4}),limits(),&AtomicBool::new(false))?,json!({"state":6,"iterations":4,"complete":true}));
+        assert_eq!(run(&source,&json!({"maximum":3,"stop":4}),limits(),&AtomicBool::new(false))?,json!({"state":3,"iterations":3,"complete":false}));
+        assert_eq!(run(&source,&json!({"maximum":0,"stop":1}),limits(),&AtomicBool::new(false))?,json!({"state":0,"iterations":0,"complete":false}));
+        assert_eq!(run(&source,&json!({"maximum":u64::MAX,"stop":0}),limits(),&AtomicBool::new(false))?,json!({"state":0,"iterations":0,"complete":true}));
+        for maximum in [json!(-1),json!(1.0),json!("2")]{assert!(run(&source,&json!({"maximum":maximum,"stop":4}),limits(),&AtomicBool::new(false)).is_err());}
+        let mut bounded=limits();bounded.memory_bytes=128<<10;
+        assert_eq!(run(&source,&json!({"maximum":1000,"stop":1000}),bounded,&AtomicBool::new(false))?["state"],499500);
+        assert!(run(&source,&json!({"maximum":1000,"stop":1000}),limits(),&AtomicBool::new(true)).is_err());Ok(())
+    }
     #[test]
     fn pivoted_linear_solve_preserves_right_hand_shape_and_owned_coefficients()->Result<()>{
         let matrix=json!([[0.0,2.0],[1.0,3.0]]);let rhs=json!([4.0,5.0]);

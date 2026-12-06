@@ -53,11 +53,23 @@ def style_math():
     define("volume", ["points"], call("dot", call("sub", At(V("points"), C(1)), At(V("points"), C(0))),
         call("cross", call("sub", At(V("points"), C(2)), At(V("points"), C(0))),
             call("sub", At(V("points"), C(3)), At(V("points"), C(0))))))
+    tree_decision = L([("observed", G(V("value"), G(V("tree"), "/path"), C(None)))],
+        T(Q("eq", V("observed"), C(None)), C(False),
+            T(Q("eq", G(V("tree"), "/operator"), C("le")),
+                Require(G({"op": "match", "value": V("observed"), "pattern": {"$var": "number", "$type": "number"}}, "/matched"),
+                    Q("le", V("observed"), G(V("tree"), "/threshold")), "actual-numeric-style-tree-feature"),
+                Require(Q("eq", G(V("tree"), "/operator"), C("eq")), Q("eq", V("observed"), G(V("tree"), "/threshold")),
+                    "owned-style-tree-comparison"))))
+    define("tree", ["value", "tree"], T(Q("eq", G(V("tree"), "/kind"), C("leaf")), G(V("tree"), "/value"),
+        Require(Both(Q("eq", G(V("tree"), "/kind"), C("split")), Q("eq", G(V("tree"), "/missing"), C("reject"))),
+            T(Q("eq", G(V("value"), G(V("tree"), "/path"), C(None)), C(None)), C(False),
+                call("tree", V("value"), T(tree_decision, G(V("tree"), "/left"), G(V("tree"), "/right")))), "complete-owned-style-rule-tree")))
     define("matches", ["value", "rule"], Both(
         Either(Q("eq", Len(G(V("rule"), "/roles", C([]))), C(0)), Q("in", G(V("value"), "/role", C(None)), G(V("rule"), "/roles"))),
         Either(Q("eq", Len(G(V("rule"), "/features", C([]))), C(0)), Q("in", G(V("value"), "/feature", C(None)), G(V("rule"), "/features"))),
         Either(Q("eq", Len(G(V("rule"), "/materials", C([]))), C(0)), Q("in", G(V("value"), "/material", C(None)), G(V("rule"), "/materials"))),
-        Either(Q("eq", Len(G(V("rule"), "/classes", C([]))), C(0)), Q("in", G(V("value"), "/class", C(None)), G(V("rule"), "/classes")))))
+        Either(Q("eq", Len(G(V("rule"), "/classes", C([]))), C(0)), Q("in", G(V("value"), "/class", C(None)), G(V("rule"), "/classes"))),
+        T(Q("eq", G(V("rule"), "/decisionTree", C(None)), C(None)), C(True), call("tree", V("value"), G(V("rule"), "/decisionTree")))))
     return functions
 
 
@@ -84,6 +96,104 @@ def protected_functions():
     return functions
 
 
+def topology_functions(functions):
+    """Resolve abstraction correspondences against actual depiction objects."""
+    fields = ["paths", "regions", "controlPoints", "semanticAnchors", "parts"]
+    rows = Fold(C(fields), C([]), Concat(V("acc"), Map(G(V("native"), Concat(C("/"), V("field")), C([])),
+        R(scope=Concat(V("scope"), List(V("field"))), id=G(V("item"), "/id"), feature=G(V("item"), "/feature", C(None)),
+            role=G(V("item"), "/role", C(None)), record=V("item"), frame=G(V("item"), "/frame", G(V("native"), "/frame", C(None))),
+            units=G(V("item"), "/units", G(V("native"), "/units", C(None)))))), "field")
+    feature_rows = Map(Entries(G(V("native"), "/features", C({}))), R(scope=Concat(V("scope"), C(["features"])),
+        id=At(V("item"), C(0)), feature=At(V("item"), C(0)), role=G(At(V("item"), C(1)), "/role", C(None)), record=At(V("item"), C(1)),
+        frame=G(At(V("item"), C(1)), "/frame", G(V("native"), "/frame", C(None))), units=G(At(V("item"), C(1)), "/units", G(V("native"), "/units", C(None)))))
+    layers = Fold(G(V("native"), "/layers", C([])), C([]), Concat(V("acc"), Call("style.primary", V("layer"),
+        Concat(V("scope"), List(C("layers"), G(V("layer"), "/id"))))), "layer")
+    functions["style.primary"] = {"parameters": ["native", "scope"], "body": Concat(rows, feature_rows, layers)}
+    vertex = At(G(V("record"), "/vertices"), G(V("locator"), "/vertex"))
+    point = At(G(V("record"), "/points"), G(V("locator"), "/index"))
+    segment = L([("index", G(V("locator"), "/segment")), ("fraction", G(V("locator"), "/fraction")),
+        ("a", At(G(V("record"), "/points"), V("index"))), ("b", At(G(V("record"), "/points"), Z("add", V("index"), C(1))))],
+        Require(Both(Q("ge", V("fraction"), C(0.0)), Q("le", V("fraction"), C(1.0))), Call("style.add", V("a"),
+            Call("style.scale", Call("style.sub", V("b"), V("a")), V("fraction"))), "actual-style-segment-correspondence"))
+    barycentric = L([("face", At(G(V("record"), "/faces"), G(V("locator"), "/triangle"))), ("weights", G(V("locator"), "/barycentric"))],
+        Require(Both(Q("eq", Len(V("face")), C(3)), Q("eq", Len(V("weights")), C(3)),
+            Q("eq", Len(Filter(V("weights"), Both(Q("ge", V("item"), C(0.0)), Q("le", V("item"), C(1.0))))), C(3)),
+            Q("le", A("abs", A("sub", _sum(V("weights")), C(1.0))), V("tolerance"))),
+            Map(C([0, 1, 2]), _sum(Map(C([0, 1, 2]), A("mul", At(V("weights"), V("corner")),
+                At(At(G(V("record"), "/vertices"), At(V("face"), V("corner"))), V("axis"))), "corner")), "axis"),
+            "actual-style-barycentric-correspondence"))
+    command_point = L([("command", At(G(V("record"), "/commands"), G(V("locator"), "/command")))],
+        Require(Q("in", G(V("locator"), "/coordinate"), C(["point", "control", "control1", "control2"])),
+            At(V("command"), G(V("locator"), "/coordinate")), "actual-style-native-curve-control-locator"))
+    locate = T(Q("eq", G(V("locator"), "/kind"), C("command-control")), command_point,
+        T(Q("eq", G(V("locator"), "/kind"), C("point")), point,
+        T(Q("eq", G(V("locator"), "/kind"), C("position")), G(V("record"), "/position"),
+        T(Q("eq", G(V("locator"), "/kind"), C("path-segment")), segment,
+        T(Q("eq", G(V("locator"), "/kind"), C("mesh-vertex")), vertex,
+        Require(Q("eq", G(V("locator"), "/kind"), C("triangle-barycentric")), barycentric, "implemented-style-native-correspondence-locator"))))))
+    functions["style.locate"] = {"parameters": ["record", "locator", "tolerance"], "body": locate}
+
+
+def compile_topology(rule, identity, functions):
+    """Apply actual rewrites and verify their retained semantic/metric mapping."""
+    topology_functions(functions)
+    mappings = rule.get("sourceMappings", ())
+    if not rule.get("rewrites") or not mappings or type(rule.get("maximumPasses")) is not int or rule["maximumPasses"] <= 0:
+        fail("unacquired_style_topology", "Topological abstraction requires owned rewrites and actual source-to-retained mappings")
+    for mapping in mappings:
+        if not mapping.get("sources") or len(set(mapping["sources"])) != len(mapping["sources"]) or not mapping.get("retainedRole") \
+                or not mapping.get("target", {}).get("id") or not mapping.get("evidence") or not mapping.get("correspondences"):
+            fail("incomplete_style_correspondence", "Every omission/merge needs an actual target, source feature set, metric correspondences and evidence")
+        for correspondence in mapping["correspondences"]:
+            if correspondence.get("sourceFeature") not in mapping["sources"] or not correspondence.get("sourceObject"):
+                fail("unbound_style_correspondence", "Every metric correspondence must address one actual source depiction object")
+            _positive(correspondence["tolerance"], "correspondence.tolerance", zero=True)
+            _positive(correspondence["barycentricTolerance"], "correspondence.barycentricTolerance", zero=True)
+            if any(not correspondence.get(key) for key in ("sourceFrame", "targetFrame", "sourceUnits", "targetUnits")):
+                fail("unscoped_style_correspondence", "A topological abstraction keeps its actual source and target native frames and units")
+            matrix = correspondence["projectiveMap"]
+            if len(matrix) not in (3, 4) or any(len(row) not in (3, 4) for row in matrix) or len({len(row) for row in matrix}) != 1:
+                fail("invalid_style_correspondence", "An actual metric correspondence requires a dimensioned homogeneous map")
+            for row in matrix:
+                for value in row:
+                    finite(value)
+        if {row["sourceFeature"] for row in mapping["correspondences"]} != set(mapping["sources"]):
+            fail("incomplete_style_correspondence", "Every merged or omitted source feature needs its actual retained geometric correspondence")
+    metric = L([("matches", Filter(V("beforeRows"), Both(Q("eq", G(V("item"), "/id"), G(V("correspondence"), "/sourceObject")),
+        Q("eq", G(V("item"), "/feature"), G(V("correspondence"), "/sourceFeature")))))],
+        Require(Q("eq", Len(V("matches")), C(1)), L([("source", At(V("matches"), C(0))),
+            ("a", Call("style.locate", G(V("source"), "/record"), G(V("correspondence"), "/sourceLocator"), G(V("correspondence"), "/barycentricTolerance"))),
+            ("b", Call("style.locate", G(V("target"), "/record"), G(V("correspondence"), "/targetLocator"), G(V("correspondence"), "/barycentricTolerance"))),
+            ("homogeneous", Map(G(V("correspondence"), "/projectiveMap"), Call("style.dot", V("item"), Concat(V("a"), C([1.0]))))),
+            ("denominator", At(V("homogeneous"), Z("sub", Len(V("homogeneous")), C(1))))],
+            Require(Both(Q("ne", V("denominator"), C(0.0)), Q("eq", Len(V("b")), Z("sub", Len(V("homogeneous")), C(1))),
+                Q("eq", G(V("source"), "/frame"), G(V("correspondence"), "/sourceFrame")), Q("eq", G(V("source"), "/units"), G(V("correspondence"), "/sourceUnits")),
+                Q("eq", G(V("target"), "/frame"), G(V("correspondence"), "/targetFrame")), Q("eq", G(V("target"), "/units"), G(V("correspondence"), "/targetUnits"))),
+                L([("mapped", Map(Range(C(0), Len(V("b"))), A("div", At(V("homogeneous"), V("item")), V("denominator")))),
+                    ("error", Call("style.norm", Call("style.sub", V("mapped"), V("b"))))],
+                    Require(Q("le", V("error"), G(V("correspondence"), "/tolerance")), R(source=V("source"), target=V("target"),
+                        sourcePoint=V("a"), targetPoint=V("b"), mappedPoint=V("mapped"), residual=V("error"), declaration=V("correspondence")),
+                        "actual-style-merged-feature-metric-correspondence")), "actual-style-correspondence-frames-and-extents")),
+            "unambiguous-style-source-depiction-object"))
+    mapping = L([("sources", Filter(V("beforeRows"), Q("in", G(V("item"), "/feature"), G(V("mapping"), "/sources")))),
+        ("targets", Filter(V("afterRows"), Both(Q("eq", G(V("item"), "/id"), G(V("mapping"), "/target/id")),
+            Q("eq", G(V("item"), "/role"), G(V("mapping"), "/retainedRole")))))],
+        Require(Both(Q("eq", Len(V("targets")), C(1)), Q("eq", Len(Filter(G(V("mapping"), "/sources"),
+            Q("gt", Len(Filter(V("sources"), Q("eq", G(V("row"), "/feature"), V("sourceFeature")), "row")), C(0)), "sourceFeature")), Len(G(V("mapping"), "/sources")))),
+            L([("target", At(V("targets"), C(0)))], Merge(V("mapping"), R(sourceRecords=V("sources"), targetRecord=V("target"),
+                metricCorrespondences=Map(G(V("mapping"), "/correspondences"), metric, "correspondence")))), "actual-source-features-and-retained-topological-role"))
+    removed = Filter(V("beforeRows"), Q("eq", Len(Filter(V("afterRows"), Both(Q("eq", G(V("after"), "/scope"), G(V("before"), "/scope")),
+        Q("eq", G(V("after"), "/id"), G(V("before"), "/id")), Q("eq", G(V("after"), "/feature"), G(V("before"), "/feature"))), "after")), C(0)), "before")
+    covered = Q("eq", Len(Filter(V("removed"), Q("gt", Len(Filter(V("mappings"), Q("in", G(V("row"), "/feature"), G(V("mapping"), "/sources")), "mapping")), C(0)), "row")), Len(V("removed")))
+    retained = R(styleSourceMappings=Concat(G(V("native"), "/styleSourceMappings", C([])), V("mappings")),
+        styleConstruction=Concat(G(V("native"), "/styleConstruction", C([])), List(R(rule=C(identity), kind=C("verified-native-topological-abstraction"),
+            sourceNative=V("native"), removedRecords=V("removed"), mappings=V("mappings")))))
+    return L([("beforeRows", Call("style.primary", V("native"), C([]))),
+        ("rewritten", {"op": "rewrite", "value": V("native"), "rules": C(rule["rewrites"]), "maxPasses": rule["maximumPasses"]}),
+        ("afterRows", Call("style.primary", V("rewritten"), C([]))), ("mappings", Map(C(mappings), mapping, "mapping")), ("removed", removed)],
+        Require(covered, Merge(V("rewritten"), retained), "every-removed-native-depiction-object-has-an-actual-mapping"))
+
+
 def compile_cage(rule, identity, functions):
     """Constrained displacement cage over actual native points and patches.
 
@@ -92,6 +202,7 @@ def compile_cage(rule, identity, functions):
     control displacement; their original independent geometry is never rebuilt
     from a lower fidelity proxy.
     """
+    from .knowledge_style_curves import path_cage_bindings, transform_commands
     dimension = rule["dimension"]
     if dimension not in (2, 3) or not rule.get("frame") or not rule.get("units"):
         fail("invalid_style_frame", "Morphology needs its explicit native dimension, frame and units", rule=identity)
@@ -147,7 +258,7 @@ def compile_cage(rule, identity, functions):
     hard_targets = Map(Filter(V("targets"), Q("eq", G(V("item"), "/mode"), C("hard"))),
         R(coefficients=unit_row(G(V("target"), "/index")), displacement=G(V("target"), "/displacement"), source=G(V("target"), "/source")), "target")
     protected_paths = Fold(Concat(records("paths"), records("regions")), C([]), T(Q("in", G(V("item"), "/feature", C(None)), I("/protectedFeatures")),
-        Concat(V("acc"), Map(G(V("item"), "/pointBindings"), R(coefficients=call("binding", V("binding"), V("indices"), V("count")),
+        Concat(V("acc"), Map(path_cage_bindings(V("item")), R(coefficients=call("binding", V("binding"), V("indices"), V("count")),
             displacement=zero, source=R(feature=G(V("item"), "/feature"))), "binding")), V("acc")))
     protected_anchors = Map(Filter(records("semanticAnchors"), Q("in", G(V("item"), "/feature"), I("/protectedFeatures"))),
         R(coefficients=call("binding", G(V("item"), "/binding"), V("indices"), V("count")), displacement=zero, source=R(feature=G(V("item"), "/feature"))))
@@ -184,10 +295,19 @@ def compile_cage(rule, identity, functions):
     orientation = L([("before", Call(measure, original_cell)), ("after", Call(measure, changed_cell))],
         Both(Q("ne", V("before"), C(0.0)), Q("gt", A("mul", V("before"), V("after")), C(0.0)),
             Q("ge", A("abs", V("after")), A("mul", C(minimum_ratio), A("abs", V("before"))))))
-    move_record = lambda value: T(Q("in", G(value, "/feature", C(None)), I("/protectedFeatures")), value,
-        Require(Q("eq", Len(G(value, "/points")), Len(G(value, "/pointBindings"))), Merge(value,
-            R(points=Map(Range(C(0), Len(G(value, "/points"))), call("move", At(G(value, "/points"), V("pointIndex")),
-                At(G(value, "/pointBindings"), V("pointIndex")), V("indices"), V("displacements")), "pointIndex"))), "every-native-point-retains-its-cage-binding"))
+    def move_record(value):
+        fields = []
+        for field, binding in (("points", "pointBindings"), ("polygon", "polygonBindings")):
+            mapped = Map(Range(C(0), Len(G(value, "/" + field))), call("move", At(G(value, "/" + field), V("pointIndex")),
+                At(G(value, "/" + binding), V("pointIndex")), V("indices"), V("displacements")), "pointIndex")
+            fields.append(T(Q("eq", G(value, "/" + field, C(None)), C(None)), C({}),
+                Require(Q("eq", Len(G(value, "/" + field)), Len(G(value, "/" + binding))), R(**{field: mapped}),
+                    "every-native-point-retains-its-cage-binding")))
+        fields.append(T(Q("eq", G(value, "/commands", C(None)), C(None)), C({}),
+            R(commands=transform_commands(value, lambda point, binding: call("move", point, binding, V("indices"), V("displacements")), bindings=True))))
+        return T(Q("in", G(value, "/feature", C(None)), I("/protectedFeatures")), value,
+            Require(Either(*[Q("ne", G(value, "/" + field, C(None)), C(None)) for field in ("points", "polygon", "commands")]),
+                Merge(value, *fields), "native-morphology-needs-actual-retained-curve-construction"))
     moved_vertices = Map(Range(C(0), Len(G(V("part"), "/vertices"))), call("move", At(G(V("part"), "/vertices"), V("pointIndex")),
         At(G(V("part"), "/vertexBindings"), V("pointIndex")), V("indices"), V("displacements")), "pointIndex")
     face_normals = Map(G(V("part"), "/faces"), Call("style.cross",
@@ -452,7 +572,10 @@ def _validate_knots(knots, mode, field, *, nonnegative=True):
 
 def compile_stroke(rule, identity, functions):
     """Render actual resampled curve geometry, widths and explicit interruptions."""
+    from .knowledge_style_curves import curve_sampling_policy, native_curve_functions
     curve_functions(functions)
+    native_curve_functions(functions)
+    sampling_policy = curve_sampling_policy(rule.get("curveSampling"))
     mode, knots = rule.get("widthInterpolation", "linear"), rule["widthKnots"]
     _validate_knots(knots, mode, "widthKnots")
     if knots[0][0] != 0 or knots[-1][0] != 1:
@@ -520,12 +643,15 @@ def compile_stroke(rule, identity, functions):
             styleRule=C(identity), sourceCorrespondence=R(path=G(V("path"), "/id"), samples=Map(V("samples"),
                 R(coordinate=G(V("item"), "/coordinate"), segment=G(V("item"), "/sourceSegment"), fraction=G(V("item"), "/fraction"))))))), "interval")
     applicable = Both(Call("style.matches", V("path"), C(rule)), {"op": "not", "value": Q("in", G(V("path"), "/feature", C(None)), I("/protectedFeatures"))})
-    constructed = Fold(G(V("native"), "/paths"), C([]), Concat(V("acc"), T(applicable, L([("points", source_points), ("measure", Call("style.measure", V("points")))],
+    one_path = L([("points", source_points), ("measure", Call("style.measure", V("points")))],
         Require(Both(Q("gt", G(V("measure"), "/total"), C(0.0)), Q("eq", Len(Filter(V("points"), Q("eq", Len(V("item")), C(2)))), Len(V("points")))),
-            L([("coordinates", samples)], emitted), "nondegenerate-native-two-dimensional-stroke")), List(V("path")))), "path")
+            L([("coordinates", samples)], emitted), "nondegenerate-native-two-dimensional-stroke"))
+    prepared = Fold(Call("style.curves.prepare", V("path"), C(sampling_policy)), C([]),
+        Concat(V("parts"), L([("path", V("preparedPath"))], one_path)), "preparedPath", "parts")
+    constructed = Fold(G(V("native"), "/paths"), C([]), Concat(V("acc"), T(applicable, prepared, List(V("path")))), "path")
     return Merge(V("native"), R(paths=constructed, styleConstruction=Concat(G(V("native"), "/styleConstruction", C([])),
         List(R(rule=C(identity), kind=C("native-arclength-stroke"), sourcePaths=G(V("native"), "/paths"), intervals=C(intervals),
-            widthControls=C(knots), widthConditioners=C(factors), roughness=C(roughness), seed=I("/seed"))))))
+            widthControls=C(knots), widthConditioners=C(factors), roughness=C(roughness), nativeCurveProjection=C(sampling_policy), seed=I("/seed"))))))
 
 
 def compile_selection(rule, identity):
@@ -585,6 +711,7 @@ def compile_simple_rule(rule, identity):
     applies = Both(Call("style.matches", V("item"), C(rule)),
         {"op": "not", "value": Q("in", G(V("item"), "/feature", C(None)), I("/protectedFeatures"))})
     if rule["kind"] == "morphology-affine":
+        from .knowledge_style_curves import transform_commands
         matrix = rule["matrix"]
         if len(matrix) != 4 or any(len(row) != 4 for row in matrix) or matrix[3] != [0, 0, 0, 1]:
             fail("invalid_transform", "Style morphology requires an explicit affine native transform")
@@ -592,12 +719,19 @@ def compile_simple_rule(rule, identity):
         for row in matrix[:3]:
             coordinates.append(A("add", C(finite(row[3])), *[A("mul", C(finite(row[d])),
                 T(Q("lt", C(d), Len(V("point"))), At(V("point"), C(d)), C(0.0))) for d in range(3)]))
-        transformed = Require(Q("in", Len(V("point")), C([2, 3])),
+        transformed = Require(Both(Q("in", Len(V("point")), C([2, 3])),
+            Either(Q("eq", Len(V("point")), C(3)), C(all(matrix[2][index] == 0 for index in (0, 1, 3))))),
             T(Q("eq", Len(V("point")), C(2)), List(*coordinates[:2]), List(*coordinates)), "actual-native-affine-point-dimension")
-        mapped = Merge(V("item"), R(points=Map(G(V("item"), "/points"), transformed, "point")))
-        return Merge(V("native"), R(paths=Map(G(V("native"), "/paths"), T(applies, mapped, V("item"))),
+        fields = [T(Q("eq", G(V("item"), "/" + field, C(None)), C(None)), C({}),
+            R(**{field: Map(G(V("item"), "/" + field), transformed, "point")})) for field in ("points", "polygon")]
+        fields.append(T(Q("eq", G(V("item"), "/commands", C(None)), C(None)), C({}),
+            R(commands=transform_commands(V("item"), lambda point, binding: L([("point", point)], transformed)))))
+        mapped = Require(Either(*[Q("ne", G(V("item"), "/" + field, C(None)), C(None)) for field in ("points", "polygon", "commands")]),
+            Merge(V("item"), *fields), "native-affine-morphology-needs-actual-curve-construction")
+        return Merge(V("native"), R(paths=Map(G(V("native"), "/paths", C([])), T(applies, mapped, V("item"))),
+            regions=Map(G(V("native"), "/regions", C([])), T(applies, mapped, V("item"))),
             styleConstruction=Concat(G(V("native"), "/styleConstruction", C([])), List(R(rule=C(identity),
-                kind=C("explicit-affine-path-transform"), sourcePaths=G(V("native"), "/paths"), matrix=C(matrix))))))
+                kind=C("explicit-affine-path-transform"), sourcePaths=G(V("native"), "/paths", C([])), sourceRegions=G(V("native"), "/regions", C([])), matrix=C(matrix))))))
     if rule["kind"] == "palette-bands":
         bands = rule["bands"]
         if not bands or any(finite(a["upper"]) >= finite(b["upper"]) for a, b in zip(bands, bands[1:])):
@@ -630,13 +764,7 @@ def compile_style_program(style, profile_id=None, operation_bindings=None):
         elif rule["kind"] == "contour-selection":
             changed = compile_selection(rule, identity)
         elif rule["kind"] == "topology-rewrite":
-            if not rule.get("rewrites") or not rule.get("sourceMappings") or type(rule.get("maximumPasses")) is not int or rule["maximumPasses"] <= 0:
-                fail("unacquired_style_topology", "Topological abstraction requires owned rewrites and explicit source-to-retained mappings")
-            for mapping in rule["sourceMappings"]:
-                if not mapping.get("sources") or not mapping.get("retainedRole") or not mapping.get("evidence"):
-                    fail("incomplete_style_correspondence", "Every omission/merge needs its actual source correspondence and evidence")
-            changed = L([("rewritten", {"op": "rewrite", "value": V("native"), "rules": C(rule["rewrites"]), "maxPasses": rule["maximumPasses"]})],
-                Merge(V("rewritten"), R(styleSourceMappings=Concat(G(V("native"), "/styleSourceMappings", C([])), C(rule["sourceMappings"])))))
+            changed = compile_topology(rule, identity, functions)
         elif rule["kind"] == "owned-learned":
             if rule["mechanism"] not in bindings:
                 fail("unacquired_style_operator", "Learned Style operation needs its actual owned contract and mechanism", rule=identity)

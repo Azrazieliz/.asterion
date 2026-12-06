@@ -307,6 +307,8 @@ def articulation_functions(articulation, prefix="character"):
     functions = gltf_pose_functions()
     rows = []
     for identity, rule in sorted(keyed(articulation["rules"]).items()):
+        if rule.get("encoding") == "native-buffer":
+            continue
         if not rule.get("representation") or not rule.get("authority") or not rule.get("scope"):
             fail("unscoped_articulation", "Character articulation requires its actual representation, authority and scope", rule=identity)
         kind = rule["kind"]

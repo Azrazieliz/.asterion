@@ -68,6 +68,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
     incoming = get(invocation_inputs, "/acquiredAssets", {})
     functions["closure.catalog"] = function([], require(all_(keys(incoming), "key", {"op":"not", "value":compare("in", var("key"), const(sorted(asset_catalog)))}),
         merge(const(asset_catalog), incoming), "new-acquisition-does-not-rewrite-earlier-owned-catalog"))
+    functions["closure.media-catalog"] = function([], get(invocation_inputs, "/mediaAssets", {}))
     characters = {character: ord(character) for character in "0123456789abcdef-:"}
     functions["closure.ascii-id"] = function(["identity"], require(compare("eq", length(var("identity")), const(73)),
         record(nativeBytes=map_({"op": "text.chars", "value": var("identity")}, "character", at(const(characters), var("character")))), "actual-neutral-semantic-id"))
@@ -81,15 +82,33 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
     is_object, is_array = kind_is(value, "object"), kind_is(value, "array")
     native_ref = and_(is_object, compare("eq", keys(value), const(["nativeRef"])))
     asset_ref = and_(is_object, compare("eq", keys(value), const(["ownedAsset"])))
+    resource_ref = and_(is_object, compare("eq", keys(value), const(["nativeResource"])))
     owner_ref = and_(is_object, compare("eq", keys(value), const(["nativeOwner"])), compare("eq", get(value, "/nativeOwner"), const(True)))
     functions["closure.bind-value"] = function(["value", "ids"], branch(native_ref, at(var("ids"), get(value, "/nativeRef")),
         branch(asset_ref, get(at(call("closure.catalog"), get(value, "/ownedAsset")), "/descriptor"),
+        branch(resource_ref, get(at(call("closure.media-catalog"), get(value, "/nativeResource")), "/descriptor"),
         branch(owner_ref, {"op":"text.slice", "value":at(var("ids"), const("$profile")), "start":const(0), "end":const(36)},
         branch(is_array, map_(value, "child", call("closure.bind-value", var("child"), var("ids"))),
-        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value))))))
+        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value)))))))
     functions["closure.assets"] = function(["value"], branch(asset_ref, array(get(value, "/ownedAsset")),
         branch(is_array, flat(map_(value, "child", call("closure.assets", var("child")))),
         branch(is_object, flat(map_({"op": "entries", "value": value}, "pair", call("closure.assets", at(var("pair"), const(1))))), const([])))))
+    functions["closure.native-resources"] = function(["value"], branch(resource_ref, array(get(value, "/nativeResource")),
+        branch(is_array, flat(map_(value, "child", call("closure.native-resources", var("child")))),
+        branch(is_object, flat(map_({"op":"entries", "value":value}, "pair", call("closure.native-resources", at(var("pair"), const(1))))), const([])))))
+    functions["closure.native-resource"] = function(["name"], bind([
+        ("asset", at(call("closure.media-catalog"), var("name"))), ("handle", get(var("asset"), "/resource")),
+        ("scope", require(and_(compare("eq", get(var("asset"), "/origin"), const("observed-input")),
+            compare("eq", get(var("asset"), "/state"), const("materialized-evidence")), compare("eq", get(var("asset"), "/claimsCanonicalTruth"), const(False)),
+            compare("gt", length(get(var("asset"), "/evidence")), const(0))), const(True), "actual-authorized-native-media-input")),
+        ("info", get({"op":"native.query", "request":record(namespace=get(var("handle"), "/namespace"), revision=get(var("handle"), "/revision"),
+            id=get(var("handle"), "/object"), operation=const("resourceInfo"), lease=get(var("handle"), "/lease", None),
+            lease_epoch=get(var("handle"), "/lease_epoch", 0), generation=get(var("handle"), "/generation", 0), selector=get(var("handle"), "/selector", ""))}, "/info")),
+        ("actual", require(and_(compare("eq", get(var("info"), "/size"), get(var("asset"), "/descriptor/size")),
+            compare("eq", get(var("info"), "/size"), get(var("asset"), "/descriptor/bytes")),
+            compare("eq", get(var("info"), "/sha256"), get(var("asset"), "/descriptor/sha256")),
+            compare("eq", get(var("info"), "/chunks"), get(var("asset"), "/descriptor/chunks"))), const(True), "actual-complete-native-media-chunks")),
+    ], merge(var("asset"), record(name=var("name")))))
     functions["closure.asset"] = function(["name", "source_revision"], bind([
         ("asset", at(call("closure.catalog"), var("name"))),
         ("acquisition", get(var("asset"), "/acquisition")),
@@ -153,8 +172,8 @@ def full_file_program(namespace, plan, operations):
     values = [
         ("target_namespace", get(inputs, "/objective/namespace")),
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=inputs,
-            availableAssets=call("closure.catalog"),
-            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","owner":"nativeOwner","profile":"$profile"})))), "/result")),
+            availableAssets=call("closure.catalog"), availableResources=call("closure.media-catalog"),
+            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
         ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
@@ -171,6 +190,8 @@ def full_file_program(namespace, plan, operations):
         ("mechanisms", map_(get(proposal, "/mechanisms"), "row", call("closure.mechanism", var("row"), var("ids"), var("target_namespace"), get(inputs, "/seed"), get(inputs, "/revision")))),
         ("asset_names", {"op": "unique", "value": call("closure.assets", proposal)}),
         ("assets", map_(var("asset_names"), "asset", call("closure.asset", var("asset"), get(inputs, "/revision")))),
+        ("media_names", {"op":"unique", "value":call("closure.native-resources", proposal)}),
+        ("assets", concat(var("assets"), map_(var("media_names"), "name", call("closure.native-resource", var("name"))))),
         ("objects", concat(rows["objects"], map_(var("mechanisms"), "item", get(var("item"), "/program")))),
         ("assertions", rows["assertions"]), ("relations", rows["relations"]),
         ("operations", call("closure.bind-value", get(proposal, "/operations"), var("ids"))),
@@ -183,7 +204,7 @@ def full_file_program(namespace, plan, operations):
         ("resolver", require(const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports"))), const(True), "actual-human-request-resolver-closure")),
         ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),
             policy=get(inputs, "/objective/export_policy"), closureRoots=concat(array(record(table=const("objects"), id=var("profile_id"))),
-                map_(var("mechanism_rows"), "mechanism", record(table=const("mechanisms"), id=get(var("mechanism"), "/id"))))}))),
+                map_(var("mechanism_rows"), "mechanism", record(table=const("mechanisms"), id=get(var("mechanism"), "/id")))))}))),
         ("records", record(**{name: object_(var("mechanism_rows") if name == "mechanisms" else var(name), "row", get(var("row"), "/id"), var("row")) for name in groups})),
     ]
     constructed = record(portableClosure=const(True), namespace=var("target_namespace"), derivative=const(derivative), records=var("records"), content=var("content"), data=var("data"),

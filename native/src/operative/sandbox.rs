@@ -27,7 +27,7 @@ pub trait NativeCalls:Send {
 struct Buffer {bytes:Vec<u8>,writable:bool}
 struct State {
     limits:StoreLimits,policy:Policy,buffers:BTreeMap<i32,Buffer>,next:i32,
-    bytes:usize,work:u64,random:BTreeMap<u32,u64>,calls:Box<dyn NativeCalls>,
+    bytes:usize,metadata:usize,work:u64,random:BTreeMap<u32,u64>,calls:Box<dyn NativeCalls>,
     cancel:Arc<AtomicBool>,fault:Option<String>,receipts:Vec<serde_json::Value>,
 }
 impl State {
@@ -41,22 +41,31 @@ impl State {
         Ok(())
     }
     fn scratch(&self,length:usize)->Result<()> {
-        self.bytes.checked_add(self.policy.wasm_memory).and_then(|n|n.checked_add(self.policy.runtime_reservation))
+        self.bytes.checked_add(self.metadata).and_then(|n|n.checked_add(self.policy.wasm_memory)).and_then(|n|n.checked_add(self.policy.runtime_reservation))
             .and_then(|n|n.checked_add(length)).filter(|n|*n<=self.policy.total_memory).ok_or("E_RESOURCE_EXHAUSTED: aggregate native invocation memory")?;Ok(())
+    }
+    fn retain_metadata(&mut self,bytes:usize)->Result<()>{
+        self.valid()?;self.scratch(bytes)?;
+        self.metadata=self.metadata.checked_add(bytes).ok_or("E_LIMIT: retained sandbox metadata")?;Ok(())
     }
     fn admit_buffer(&mut self,length:usize)->Result<i32> {
         self.valid()?;
         if self.buffers.len()>=self.policy.handles {return Err("E_RESOURCE_EXHAUSTED: handle count".into());}
-        self.scratch(length)?;
+        // Even a zero-length handle retains its BTree node, typed descriptor
+        // and eventual input/result identity. Bytes alone are not its extent.
+        self.scratch(length.checked_add(256).ok_or("E_LIMIT: handle allocation")?)?;
         let total=self.bytes.checked_add(length).filter(|n|*n<=self.policy.handle_bytes).ok_or("E_RESOURCE_EXHAUSTED: handle bytes")?;
         let id=self.next;self.next=self.next.checked_add(1).ok_or("E_RESOURCE_EXHAUSTED: handle IDs")?;
-        self.bytes=total;Ok(id)
+        self.bytes=total;self.metadata=self.metadata.checked_add(256).ok_or("E_LIMIT: native handle metadata")?;Ok(id)
     }
     fn reserve(&mut self,length:usize,writable:bool)->Result<i32> {
-        let id=self.admit_buffer(length)?;self.buffers.insert(id,Buffer{bytes:vec![0;length],writable});Ok(id)
+        let id=self.admit_buffer(length)?;let mut bytes=Vec::new();bytes.try_reserve_exact(length)?;bytes.resize(length,0);
+        if bytes.capacity()>length{let extra=bytes.capacity()-length;self.scratch(extra)?;
+            self.bytes=self.bytes.checked_add(extra).filter(|bytes|*bytes<=self.policy.handle_bytes).ok_or("E_RESOURCE_EXHAUSTED: actual native buffer capacity")?;}
+        self.buffers.insert(id,Buffer{bytes,writable});Ok(id)
     }
     fn insert(&mut self,bytes:Vec<u8>,writable:bool)->Result<i32> {
-        let id=self.admit_buffer(bytes.len())?;self.buffers.insert(id,Buffer{bytes,writable});Ok(id)
+        let id=self.admit_buffer(bytes.capacity())?;self.buffers.insert(id,Buffer{bytes,writable});Ok(id)
     }
     fn fail(&mut self,error:impl ToString)->i32 {if self.fault.is_none(){self.fault=Some(error.to_string());}-1}
 }
@@ -110,16 +119,30 @@ fn request(mut caller:Caller<'_,State>,kind:i32,input:i32)->i32 {
         if cap==0{return Err("E_RESOURCE_EXHAUSTED: foreign call".into());}
         // Reserve the entire admitted slice before invoking foreign work.
         state.charge(cap)?;
-        let held=state.bytes.checked_add(state.policy.wasm_memory).and_then(|n|n.checked_add(state.policy.runtime_reservation))
+        let held=state.bytes.checked_add(state.metadata).and_then(|n|n.checked_add(state.policy.wasm_memory)).and_then(|n|n.checked_add(state.policy.runtime_reservation))
             .and_then(|n|n.checked_add(input.len())).ok_or("E_RESOURCE_EXHAUSTED: native call reservation")?;
         let available=state.policy.total_memory.checked_sub(held).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: nested native memory grant")?;
         let (output,spent)=state.calls.call_bounded(kind as u32,&input,cap,available as u64,&state.cancel)?;
         if spent>cap{return Err("E_RESOURCE_EXHAUSTED: foreign work exceeded reservation".into());}
         state.valid()?;state.work-=cap-spent;
         if output.len()>state.policy.output_bytes{return Err("E_RESOURCE_EXHAUSTED: native return bytes".into());}
-        state.scratch(input.len().checked_add(output.len()).ok_or("E_RESOURCE_EXHAUSTED: call result extent")?)?;
+        let scratch=input.capacity().checked_add(output.capacity()).and_then(|n|n.checked_add(8192)).ok_or("E_RESOURCE_EXHAUSTED: call result extent")?;
+        state.scratch(scratch)?;
+        state.charge((input.len()as u64).checked_add(output.len()as u64).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: actual call receipt work")?)?;
+        state.retain_metadata(4096)?;
+        // Reserve the replacement Vec capacity while the old allocation and
+        // actual foreign result are still live. The returned receipt remains
+        // owned by this invocation until its final host result is transferred.
+        if state.receipts.len()==state.receipts.capacity(){
+            let old=state.receipts.capacity();let next=old.checked_add(1).ok_or("E_LIMIT: callback receipt count")?;
+            state.scratch(next.checked_mul(std::mem::size_of::<serde_json::Value>()).and_then(|n|n.checked_add(input.capacity())).and_then(|n|n.checked_add(output.capacity()))
+                .ok_or("E_LIMIT: callback receipt capacity")?)?;
+            state.receipts.try_reserve_exact(1)?;
+            state.retain_metadata((state.receipts.capacity()-old).checked_mul(std::mem::size_of::<serde_json::Value>()).ok_or("E_LIMIT: retained callback receipt capacity")?)?;
+        }
         state.receipts.push(serde_json::json!({"kind":kind,"inputSha256":format!("{:x}",Sha256::digest(&input)),
             "outputSha256":format!("{:x}",Sha256::digest(&output)),"work":spent}));
+        state.scratch(input.capacity().checked_add(output.capacity()).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: returned native handle and request scratch")?)?;
         state.insert(output,false)
     })();match result{Ok(n)=>n,Err(e)=>caller.data_mut().fail(e)}
 }
@@ -128,7 +151,12 @@ fn random(mut caller:Caller<'_,State>,stream:i32,destination:i32,length:i32)->i3
         let length=usize::try_from(length)?;let destination=usize::try_from(destination)?;
         if length>caller.data().policy.output_bytes{return Err("E_RESOURCE_EXHAUSTED: random output".into());}
         caller.data_mut().charge(length as u64+1)?;
-        caller.data().scratch(length)?;
+        let fresh=!caller.data().random.contains_key(&(stream as u32));
+        caller.data().scratch(length.checked_add(if fresh{256}else{0}).ok_or("E_LIMIT: named random stream memory")?)?;
+        if fresh{
+            caller.data_mut().retain_metadata(256)?;
+            caller.data_mut().random.insert(stream as u32,0);
+        }
         let mut bytes=Vec::with_capacity(length);
         while bytes.len()<length {
             let state=caller.data_mut();let counter=state.random.entry(stream as u32).or_default();
@@ -161,8 +189,9 @@ pub fn invoke(body:&[u8],body_sha256:&str,entry:&str,inputs:Vec<Vec<u8>>,policy:
     }
     let limits=StoreLimitsBuilder::new().memory_size(policy.wasm_memory).table_elements(4096)
         .instances(1).memories(1).tables(1).build();
-    let mut state=State{limits,policy,buffers:BTreeMap::new(),next:1,bytes:0,work:0,
+    let mut state=State{limits,policy,buffers:BTreeMap::new(),next:1,bytes:0,metadata:0,work:0,
         random:BTreeMap::new(),calls,cancel,fault:None,receipts:Vec::new()};
+    state.retain_metadata(inputs.len().checked_mul(192).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: input identity vector and CBOR arguments")?)?;
     let mut ids=Vec::new();for input in inputs{ids.push(state.insert(input,false)?);}
     // Handle zero is deliberately never valid. The invocation receives a CBOR
     // vector of input handle IDs through another immutable native handle.
@@ -192,12 +221,57 @@ pub fn invoke(body:&[u8],body_sha256:&str,entry:&str,inputs:Vec<Vec<u8>>,policy:
         }
     }
     let result=result[0].i32().ok_or("E_COMPONENT: native result handle")?;
-    let length=store.data().buffers.get(&result).ok_or("E_HANDLE: returned native object")?.bytes.len();store.data().scratch(length)?;
+    let length=store.data().buffers.get(&result).ok_or("E_HANDLE: returned native object")?.bytes.len();
+    let counter_bytes=store.data().random.len().checked_mul(512).and_then(|n|n.checked_add(ids.len().checked_mul(64)?))
+        .and_then(|n|n.checked_add(entry.len().checked_mul(2)?)).and_then(|n|n.checked_add(16384)).ok_or("E_LIMIT: output receipt projection")?;
+    store.data().scratch(length.checked_add(counter_bytes).ok_or("E_LIMIT: result and receipt projection")?)?;
     let bytes=store.data().buffers.get(&result).ok_or("E_HANDLE: returned native object")?.bytes.clone();
     if bytes.len()>store.data().policy.output_bytes{return Err("E_RESOURCE_EXHAUSTED: result bytes".into());}
     store.data().valid()?;
-    Ok(Outcome{bytes,receipt:serde_json::json!({"abi":ABI,"body":body_sha256,"entry":entry,
-        "fuel":granted-store.get_fuel()?,"hostWork":store.data().work,
-        "seedCounters":store.data().random,"calls":store.data().receipts,
-        "immutableInputHandles":ids,"outputPromotionAuthorized":false})})
+    let fuel=granted-store.get_fuel()?;
+    let calls=std::mem::take(&mut store.data_mut().receipts);let state=store.data();
+    let mut receipt=serde_json::json!({"abi":ABI,"body":body_sha256,"entry":entry,
+        "fuel":fuel,"hostWork":state.work,"seedCounters":state.random,
+        "immutableInputHandles":ids,"outputPromotionAuthorized":false,
+        "retainedBufferBytes":state.bytes,"retainedMetadataBytes":state.metadata});
+    receipt["calls"]=serde_json::Value::Array(calls);
+    Ok(Outcome{bytes,receipt})
+}
+
+#[cfg(test)]
+mod retained_metadata_tests{
+    use super::*;
+    struct NoCalls;
+    impl NativeCalls for NoCalls{
+        fn call(&mut self,_:u32,_:&[u8],_:u64,_:&AtomicBool)->Result<(Vec<u8>,u64)>{Err("unused test capability".into())}
+        fn call_bounded(&mut self,_:u32,_:&[u8],_:u64,_:u64,_:&AtomicBool)->Result<(Vec<u8>,u64)>{Err("unused test capability".into())}
+    }
+    fn state(total:usize)->State{
+        State{limits:StoreLimitsBuilder::new().build(),policy:Policy{module_bytes:64,wasm_memory:0,handle_bytes:total,handles:65536,
+            output_bytes:total,fuel:1000,host_work:1000,request_work:1000,allowed_imports:BTreeSet::new(),seed:[0;32],total_memory:total,runtime_reservation:0},
+            buffers:BTreeMap::new(),next:1,bytes:0,metadata:0,work:0,random:BTreeMap::new(),calls:Box::new(NoCalls),cancel:Arc::new(AtomicBool::new(false)),
+            fault:None,receipts:Vec::new()}
+    }
+    #[test]
+    fn zero_length_handles_exhaust_their_real_metadata_grant(){
+        let mut state=state(1024);
+        for _ in 0..4{state.reserve(0,false).unwrap();}
+        let before=(state.buffers.len(),state.bytes,state.metadata,state.next);
+        assert!(state.reserve(0,false).is_err());
+        assert_eq!((state.buffers.len(),state.bytes,state.metadata,state.next),before);
+        assert_eq!(state.bytes,0);assert_eq!(state.metadata,1024);
+    }
+    #[test]
+    fn imported_vector_capacity_is_live_even_when_length_is_small(){
+        let mut state=state(1024);let mut bytes=Vec::with_capacity(512);bytes.push(1);
+        let capacity=bytes.capacity();let handle=state.insert(bytes,false).unwrap();
+        assert_eq!(state.buffers[&handle].bytes.len(),1);assert_eq!(state.bytes,capacity);
+        assert!(state.scratch(1024-capacity-256+1).is_err());
+    }
+    #[test]
+    fn cancelled_metadata_admission_keeps_no_new_handle(){
+        let mut state=state(1024);state.cancel.store(true,Ordering::Release);
+        assert!(state.retain_metadata(1).is_err());assert!(state.reserve(0,false).is_err());
+        assert_eq!(state.metadata,0);assert!(state.buffers.is_empty());
+    }
 }
