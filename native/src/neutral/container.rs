@@ -69,6 +69,12 @@ pub struct Recovery {
     pub ignored_tail_bytes: u64,
     pub rejected_footer_candidates: usize,
     pub scan_bytes: u64,
+    /// Actual physical metadata reads, including rejected footer candidates and
+    /// historical locator traversal; media/model payloads are not scanned.
+    pub metadata_read_bytes:u64,
+    /// True when a requested logical revision was recovered from a retained
+    /// signed manifest rather than a physical footer for that revision.
+    pub retained_logical_revision:bool,
 }
 
 pub struct Reader {
@@ -89,11 +95,14 @@ pub struct Reader {
 pub struct CheckedRead<'a,F>{reader:&'a Reader,charge:RefCell<F>,cancel:&'a AtomicBool}
 impl<F:FnMut(ChunkRef)->Result<u64>> ChunkRead for CheckedRead<'_,F>{
     fn get(&self,digest:Digest)->Result<Chunk>{
+        self.get_bounded(digest,u64::MAX,self.cancel)
+    }
+    fn get_bounded(&self,digest:Digest,maximum:u64,cancel:&AtomicBool)->Result<Chunk>{
         if self.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: scoped native read".into());}
         let reference=self.reader.reference(digest)?;
         if reference.kind==ChunkKind::MERKLE&&reference.raw_bytes>16<<10{return Err("E_MERKLE: encoded node exceeds native bounds".into());}
         let memory=(self.charge.borrow_mut())(reference)?;
-        self.reader.get_bounded(digest,memory,self.cancel)
+        self.reader.get_bounded(digest,memory.min(maximum),cancel)
     }
 }
 
@@ -105,10 +114,18 @@ fn crc32c(bytes: &[u8]) -> u32 {
     }
     !crc
 }
-fn read_at(file: &mut File, offset: u64, bytes: &mut [u8]) -> Result<()> {
+struct OpeningRead<'a>{file:&'a mut File,read:u64,maximum:u64,cancel:&'a AtomicBool}
+impl Read for OpeningRead<'_>{fn read(&mut self,bytes:&mut[u8])->std::io::Result<usize>{
+    if self.cancel.load(Ordering::Acquire){return Err(std::io::Error::other("E_CANCELLED: native opening metadata"));}
+    if bytes.is_empty(){return Ok(0);}
+    let remaining=self.maximum.saturating_sub(self.read);if remaining==0{return Err(std::io::Error::other("E_RESOURCE_EXHAUSTED: opening metadata read grant"));}
+    let n=bytes.len().min(64<<10).min(usize::try_from(remaining).unwrap_or(usize::MAX));let n=self.file.read(&mut bytes[..n])?;self.read+=n as u64;Ok(n)
+}}
+impl Seek for OpeningRead<'_>{fn seek(&mut self,position:SeekFrom)->std::io::Result<u64>{self.file.seek(position)}}
+fn read_at(file: &mut (impl Read+Seek), offset: u64, bytes: &mut [u8]) -> Result<()> {
     file.seek(SeekFrom::Start(offset))?; file.read_exact(bytes)?; Ok(())
 }
-fn header(file: &mut File) -> Result<()> {
+fn header(file: &mut (impl Read+Seek)) -> Result<()> {
     let mut bytes = [0; HEADER_BYTES as usize]; read_at(file, 0, &mut bytes)?;
     if &bytes[..8] != MAGIC || u16::from_le_bytes(bytes[8..10].try_into()?) != 1 ||
         u16::from_le_bytes(bytes[10..12].try_into()?) != 0 || u32::from_le_bytes(bytes[12..16].try_into()?) != 0 ||
@@ -129,7 +146,7 @@ fn header_bytes() -> [u8; HEADER_BYTES as usize] {
     let mut bytes = [0; HEADER_BYTES as usize]; bytes[..8].copy_from_slice(MAGIC);
     bytes[8..10].copy_from_slice(&1u16.to_le_bytes()); bytes[16..20].copy_from_slice(&(HEADER_BYTES as u32).to_le_bytes()); bytes
 }
-fn footer(file: &mut File, offset: u64, file_length: u64, limits: ReadLimits) -> Result<Commit> {
+fn footer(file: &mut (impl Read+Seek), offset: u64, file_length: u64, limits: ReadLimits) -> Result<Commit> {
     if offset < HEADER_BYTES || offset.checked_add(TRAILER_BYTES).is_none_or(|end| end > file_length) { return Err("E_CONTAINER: trailer bounds".into()); }
     let mut bytes = [0; TRAILER_BYTES as usize]; read_at(file, offset, &mut bytes)?;
     if &bytes[..8] != TRAILER_MAGIC || bytes[108..].iter().any(|b| *b != 0) ||
@@ -159,7 +176,7 @@ fn footer_bytes(commit: &Commit) -> [u8; TRAILER_BYTES as usize] {
     let checksum = crc32c(&bytes[..104]); bytes[104..108].copy_from_slice(&checksum.to_le_bytes()); bytes
 }
 
-fn record(file: &mut File, digest: Digest, location: Location, bound: u64, limits: ReadLimits, locator: bool) -> Result<Chunk> {
+fn record(file: &mut (impl Read+Seek), digest: Digest, location: Location, bound: u64, limits: ReadLimits, locator: bool) -> Result<Chunk> {
     if location.offset < HEADER_BYTES || location.length < RECORD_BYTES || location.offset.checked_add(location.length).is_none_or(|end| end > bound) {
         return Err("E_CONTAINER: record bounds".into());
     }
@@ -223,7 +240,7 @@ fn locator_bytes(directory:&BTreeMap<Digest,Location>,limits:ReadLimits)->Result
     for location in directory.values(){
         length=length.checked_add(35+head_bytes(location.offset)+head_bytes(location.length)+head_bytes(u64::from(location.kind.0))+head_bytes(location.raw_bytes)).ok_or("E_LIMIT: locator encoded extent")?;
     }
-    if length as u64>limits.directory_bytes||(directory.len()as u64).checked_mul(160).and_then(|n|n.checked_add(length as u64)).is_none_or(|n|n>limits.live_decode_bytes){return Err("E_LIMIT: locator serialization working set".into());}
+    if length as u64>limits.directory_bytes||(directory.len()as u64).checked_mul(256).and_then(|n|n.checked_add(length as u64+1024)).is_none_or(|n|n>limits.live_decode_bytes){return Err("E_LIMIT: locator serialization working set".into());}
     let mut bytes=Vec::new();bytes.try_reserve_exact(length)?;append_head(&mut bytes,5,directory.len()as u64);
     // Every key is a 32-byte digest, so BTree order is exactly deterministic
     // CBOR encoded-key order. No second generic tree or key-sort is necessary.
@@ -233,12 +250,12 @@ fn locator_bytes(directory:&BTreeMap<Digest,Location>,limits:ReadLimits)->Result
     }
     if bytes.len()!=length{return Err("E_INTERNAL: locator size accounting".into());}Ok(bytes)
 }
-fn directory(file: &mut File, commit: &Commit, limits: ReadLimits) -> Result<BTreeMap<Digest, Location>> {
+fn directory(file: &mut (impl Read+Seek), commit: &Commit, limits: ReadLimits) -> Result<BTreeMap<Digest, Location>> {
     let length = commit.locator_length.checked_sub(RECORD_BYTES).ok_or("E_CONTAINER: locator extent")?;
     let chunk = record(file, commit.locator_digest, Location { offset: commit.locator_offset, length: commit.locator_length,
         kind: ChunkKind::LOCATOR, raw_bytes: length }, commit.trailer_offset, limits, true)?;
     let mut cursor=LocatorCursor{bytes:&chunk.bytes,at:0};let entries=usize::try_from(cursor.head(5)?)?;
-    if entries>limits.directory_entries||(entries as u64).checked_mul(176).and_then(|n|n.checked_add(chunk.bytes.capacity()as u64)).is_none_or(|n|n>limits.live_decode_bytes){return Err("E_LIMIT: locator entries/live memory".into());}
+    if entries>limits.directory_entries||(entries as u64).checked_mul(272).and_then(|n|n.checked_add(chunk.bytes.capacity()as u64+1024)).is_none_or(|n|n>limits.live_decode_bytes){return Err("E_LIMIT: locator entries/live memory".into());}
     let mut output = BTreeMap::new(); let mut ranges = Vec::new(); ranges.try_reserve_exact(entries)?;let mut previous=None;
     for _ in 0..entries {
         if cursor.head(2)?!=32{return Err("E_CONTAINER: locator digest extent".into());}
@@ -259,19 +276,21 @@ fn directory(file: &mut File, commit: &Commit, limits: ReadLimits) -> Result<BTr
     Ok(output)
 }
 
-fn candidate(file: &mut File, offset: u64, physical: u64, limits: ReadLimits,
+fn candidate(file: &mut (impl Read+Seek), offset: u64, physical: u64, limits: ReadLimits,
     authorize: &dyn Fn(&SignedManifest) -> Result<()>, required: Option<Digest>) -> Result<(Commit, BTreeMap<Digest, Location>, SignedManifest, Digest)> {
     let commit = footer(file, offset, physical, limits)?;
     let directory = directory(file, &commit, limits)?;
+    let remaining=limits.live_decode_bytes.checked_sub((directory.len()as u64).checked_mul(256).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: reader directory memory")?).ok_or("E_LIMIT: reader retained directory memory")?;
+    let mut scoped=limits;scoped.live_decode_bytes=remaining;
     let location = *directory.get(&commit.manifest_digest).ok_or("E_CONTAINER: committed manifest absent")?;
     if location.kind != ChunkKind::MANIFEST { return Err("E_CONTAINER: manifest record kind".into()); }
-    let chunk = record(file, commit.manifest_digest, location, commit.locator_offset, limits, false)?;
-    let manifest = SignedManifest::from_bytes(&chunk.bytes)?;
+    let chunk = record(file, commit.manifest_digest, location, commit.locator_offset, scoped, false)?;
+    let manifest = SignedManifest::from_bytes_bounded(&chunk.bytes,remaining.checked_sub(chunk.bytes.capacity()as u64).ok_or("E_LIMIT: manifest retained bytes")?)?;drop(chunk);
     let revision = manifest.manifest.digest()?;
     if required.is_some_and(|required| required != revision) { return Err("E_CONFLICT: requested revision differs".into()); }
     let genesis_location = *directory.get(&manifest.manifest.genesis).ok_or("E_UNAVAILABLE: namespace genesis bytes")?;
-    if genesis_location.kind != ChunkKind::AUTHORITY { return Err("E_AUTHORITY: genesis chunk kind".into()); }
-    let genesis_chunk = record(file, manifest.manifest.genesis, genesis_location, commit.locator_offset, limits, false)?;
+    if genesis_location.kind != ChunkKind::AUTHORITY||genesis_location.raw_bytes>16<<10 { return Err("E_AUTHORITY: genesis chunk kind/extent".into()); }
+    let genesis_chunk = record(file, manifest.manifest.genesis, genesis_location, commit.locator_offset, scoped, false)?;
     let genesis = Genesis::from_bytes(&genesis_chunk.bytes)?;
     if genesis.namespace != manifest.manifest.namespace { return Err("E_AUTHORITY: genesis namespace differs".into()); }
     authorize(&manifest)?;
@@ -280,20 +299,28 @@ fn candidate(file: &mut File, offset: u64, physical: u64, limits: ReadLimits,
 
 impl Reader {
     pub fn open(path: impl AsRef<Path>, limits: ReadLimits, authorize: impl Fn(&SignedManifest) -> Result<()>) -> Result<Self> {
-        Self::from_file(File::open(path)?, limits, &authorize, AuthorityState::Authorized, None)
+        Self::from_file(File::open(path)?, limits, &authorize, AuthorityState::Authorized, None,None)
     }
     pub fn open_revision(path: impl AsRef<Path>, limits: ReadLimits, revision: Digest, authorize: impl Fn(&SignedManifest) -> Result<()>) -> Result<Self> {
-        Self::from_file(File::open(path)?, limits, &authorize, AuthorityState::Authorized, Some(revision))
+        Self::from_file(File::open(path)?, limits, &authorize, AuthorityState::Authorized, Some(revision),None)
+    }
+    pub fn open_bounded(path:impl AsRef<Path>,limits:ReadLimits,authorize:impl Fn(&SignedManifest)->Result<()>,maximum_read:u64,cancel:&AtomicBool)->Result<Self>{
+        Self::from_file(File::open(path)?,limits,&authorize,AuthorityState::Authorized,None,Some((maximum_read,cancel)))
+    }
+    pub fn open_revision_bounded(path:impl AsRef<Path>,limits:ReadLimits,revision:Digest,authorize:impl Fn(&SignedManifest)->Result<()>,maximum_read:u64,cancel:&AtomicBool)->Result<Self>{
+        Self::from_file(File::open(path)?,limits,&authorize,AuthorityState::Authorized,Some(revision),Some((maximum_read,cancel)))
     }
     /// Origin verification permits read-only inspection. It does not grant
     /// invocation, trusted publication, training, or access to another file.
     pub fn inspect(path: impl AsRef<Path>, limits: ReadLimits) -> Result<Self> {
-        Self::from_file(File::open(path)?, limits, &SignedManifest::verify_origin, AuthorityState::VerifiedOriginOnly, None)
+        Self::from_file(File::open(path)?, limits, &SignedManifest::verify_origin, AuthorityState::VerifiedOriginOnly, None,None)
     }
     fn from_file(mut file: File, limits: ReadLimits, authorize: &dyn Fn(&SignedManifest) -> Result<()>,
-        authority: AuthorityState, required: Option<Digest>) -> Result<Self> {
-        limits.validate()?; header(&mut file)?;
+        authority: AuthorityState, required: Option<Digest>,grant:Option<(u64,&AtomicBool)>) -> Result<Self> {
+        limits.validate()?;
         let physical = file.metadata()?.len();
+        let uncancelled=AtomicBool::new(false);let(maximum,cancel)=grant.unwrap_or((u64::MAX,&uncancelled));
+        let mut source=OpeningRead{file:&mut file,read:0,maximum,cancel};header(&mut source)?;
         if physical < HEADER_BYTES + TRAILER_BYTES { return Err("E_CONTAINER: no complete commit".into()); }
         let tail = physical - TRAILER_BYTES;
         let mut rejected = 0usize; let mut scanned = 0u64; let mut selected = None;
@@ -302,13 +329,13 @@ impl Reader {
         // chain. Do not scan candidate payloads merely to recover a prior pin.
         let origin = |manifest:&SignedManifest|manifest.verify_origin();
         let head_authority:&dyn Fn(&SignedManifest)->Result<()>=if required.is_some(){&origin}else{authorize};
-        if let Ok(result) = candidate(&mut file, tail, physical, limits, head_authority, None) { selected = Some(result); } else { rejected += 1; }
+        if let Ok(result) = candidate(&mut source, tail, physical, limits, head_authority, None) { selected = Some(result); } else { rejected += 1; }
         if selected.is_none() {
             let lower = physical.saturating_sub(limits.recovery_scan_bytes).max(HEADER_BYTES);
             let mut end = physical;
             'scan: while end > lower {
                 let start = end.saturating_sub(64 << 10).max(lower);
-                let mut bytes = vec![0; usize::try_from(end - start)?]; read_at(&mut file, start, &mut bytes)?;
+                let mut bytes = vec![0; usize::try_from(end - start)?]; read_at(&mut source, start, &mut bytes)?;
                 scanned = scanned.checked_add(end - start).ok_or("E_LIMIT: recovery byte count")?;
                 if bytes.len() >= 8 {
                     for at in (0..=bytes.len() - 8).rev() {
@@ -316,7 +343,7 @@ impl Reader {
                         let offset = start + at as u64;
                         if offset == tail || offset.checked_add(TRAILER_BYTES).is_none_or(|n| n > physical) { continue; }
                         if rejected >= limits.recovery_candidates { return Err("E_LIMIT: recovery footer candidates; explicit larger repair grant required".into()); }
-                        match candidate(&mut file, offset, physical, limits, head_authority, None) {
+                        match candidate(&mut source, offset, physical, limits, head_authority, None) {
                             Ok(result) => { selected = Some(result); break 'scan; },
                             Err(_) => rejected += 1,
                         }
@@ -326,20 +353,41 @@ impl Reader {
                 end = start + 7;
             }
         }
-        let mut selected = selected.ok_or("E_CONTAINER: no authorized complete commit within recovery grant")?;
+        let mut selected = selected.ok_or("E_CONTAINER: no authorized complete commit within recovery grant")?;let storage_commit=selected.0.clone();let mut retained_logical_revision=false;
         if let Some(required)=required{
             let namespace=selected.2.manifest.namespace;let genesis=selected.2.manifest.genesis;let mut traversed=0usize;
             while selected.3!=required{
-                if traversed>=limits.recovery_candidates{return Err("E_LIMIT: pinned revision history; explicit larger history grant required".into());}
-                let offset=selected.0.previous_trailer.ok_or("E_UNAVAILABLE: pinned revision absent from retained commit history")?;
-                selected=candidate(&mut file,offset,physical,limits,&origin,None)?;traversed+=1;
+                if selected.0.previous_trailer.is_none()||traversed>=limits.recovery_candidates{
+                    // Standalone materialization retains canonical Replay
+                    // manifest chunks but need not copy source-file trailers.
+                    // Search only typed manifest locators, never media bytes.
+                    if selected.0!=storage_commit{selected.1.clear();selected.1=directory(&mut source,&storage_commit,limits)?;selected.0=storage_commit.clone();}
+                    let mut examined=0usize;let mut found=None;
+                    for(digest,location)in &selected.1{
+                        if location.kind!=ChunkKind::MANIFEST{continue;}
+                        examined=examined.checked_add(1).filter(|n|*n<=limits.recovery_candidates).ok_or("E_LIMIT: retained logical manifest search; explicit larger history grant required")?;
+                        let chunk=record(&mut source,*digest,*location,storage_commit.locator_offset,limits,false)?;
+                        let resident=(selected.1.len()as u64).checked_mul(256).and_then(|n|n.checked_add(chunk.bytes.capacity()as u64+4096)).ok_or("E_LIMIT: retained history metadata")?;
+                        let manifest=SignedManifest::from_bytes_bounded(&chunk.bytes,limits.live_decode_bytes.checked_sub(resident).ok_or("E_LIMIT: retained history parse memory")?)?;
+                        if manifest.manifest.namespace!=namespace||manifest.manifest.genesis!=genesis{continue;}
+                        if manifest.manifest.digest()?==required{found=Some(manifest);break;}
+                    }
+                    match found{Some(manifest)=>{selected.2=manifest;selected.3=required;retained_logical_revision=true;break;},None=>return Err("E_UNAVAILABLE: exact revision absent from retained physical and logical history".into())}
+                }
+                let offset=selected.0.previous_trailer.ok_or("E_UNAVAILABLE: pinned revision history")?;
+                // The next historical locator supersedes this one. Release it
+                // before parsing the next root instead of doubling a large
+                // collection directory during the immutable history walk.
+                selected.1.clear();
+                selected=candidate(&mut source,offset,physical,limits,&origin,None)?;traversed+=1;
                 if selected.2.manifest.namespace!=namespace||selected.2.manifest.genesis!=genesis{return Err("E_IDENTITY: retained history changes namespace genesis".into());}
             }
             authorize(&selected.2)?;
         }
         let (commit, directory, manifest, revision)=selected;
+        let metadata_read_bytes=source.read;drop(source);
         let recovery = Recovery { physical_bytes: physical, ignored_tail_bytes: physical - commit.committed_end,
-            rejected_footer_candidates: rejected, scan_bytes: scanned };
+            rejected_footer_candidates: rejected, scan_bytes: scanned,metadata_read_bytes,retained_logical_revision };
         Ok(Self { file: Mutex::new(file), limits, directory, manifest, revision, commit, authority, recovery,admitted_indexes:Mutex::new(BTreeMap::new()) })
     }
     pub fn manifest(&self) -> &SignedManifest { &self.manifest }
@@ -348,13 +396,36 @@ impl Reader {
     pub fn authority(&self) -> AuthorityState { self.authority }
     pub fn recovery(&self) -> &Recovery { &self.recovery }
     pub fn inventory(&self) -> &BTreeMap<Digest, Location> { &self.directory }
+    /// Conservative retained host allocation for one independently pinned
+    /// reader. It excludes payloads that have not been consumed and includes
+    /// sparse tree-root/node allowances, native discovery/policies and the
+    /// bounded successful semantic-admission cache. No reencoding is needed.
+    pub fn resident_bytes(&self)->Result<u64>{
+        fn add(total:&mut u64,value:u64)->Result<()>{*total=total.checked_add(value).ok_or("E_LIMIT: retained reader memory extent")?;Ok(())}
+        fn tree(total:&mut u64,len:usize,entry:u64)->Result<()>{if len!=0{add(total,1024)?;add(total,(len as u64).checked_mul(entry).ok_or("E_LIMIT: reader tree extent")?)?;}Ok(())}
+        let mut total=std::mem::size_of::<Self>()as u64;tree(&mut total,self.directory.len(),256)?;
+        let manifest=&self.manifest.manifest;add(&mut total,(manifest.parents.capacity()as u64)*std::mem::size_of::<Digest>()as u64)?;
+        tree(&mut total,manifest.semantic_roots.len(),256)?;for key in manifest.semantic_roots.keys(){add(&mut total,key.capacity()as u64)?;}
+        for roots in [&manifest.owned_roots,&manifest.evidence_roots,&manifest.validation_receipts]{tree(&mut total,roots.len(),128)?;}
+        add(&mut total,(manifest.dependencies.capacity()as u64).checked_mul(std::mem::size_of::<super::identity::DependencyPin>()as u64).ok_or("E_LIMIT: retained dependency pins")?)?;
+        for dependency in &manifest.dependencies{add(&mut total,super::cbor::value_bytes(&dependency.policy,u64::MAX)?)?;}
+        tree(&mut total,manifest.exports.len(),3*std::mem::size_of::<(String,super::identity::Export)>()as u64)?;
+        for(name,export)in &manifest.exports{add(&mut total,name.capacity()as u64)?;add(&mut total,super::cbor::value_bytes(&export.policy,u64::MAX)?)?;}
+        add(&mut total,super::cbor::value_bytes(&manifest.discovery,u64::MAX)?)?;
+        add(&mut total,(self.manifest.signatures.capacity()as u64).checked_mul(std::mem::size_of::<super::identity::ScopedSignature>()as u64).ok_or("E_LIMIT: retained signatures")?)?;
+        for signature in &self.manifest.signatures{tree(&mut total,signature.scope.propositions.len(),128)?;add(&mut total,signature.scope.purpose.capacity()as u64)?;add(&mut total,super::cbor::value_bytes(&signature.scope.applicability,u64::MAX)?)?;}
+        // At most the four native semantic table roles can enter this cache.
+        // Reserve its eventual size so later admission cannot exceed a reader
+        // registry's already-granted aggregate memory reservation.
+        add(&mut total,4096)?;Ok(total)
+    }
     pub fn checked<'a,F:FnMut(ChunkRef)->Result<u64>>(&'a self,charge:F,cancel:&'a AtomicBool)->CheckedRead<'a,F>{CheckedRead{reader:self,charge:RefCell::new(charge),cancel}}
     pub fn get_bounded(&self,digest:Digest,memory:u64,cancel:&AtomicBool)->Result<Chunk>{
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native bounded read".into());}
         let location=*self.directory.get(&digest).ok_or("E_UNAVAILABLE: native chunk")?;
         let mut limits=self.limits;limits.live_decode_bytes=limits.live_decode_bytes.min(memory);
         let mut file=self.file.lock().map_err(|_|"E_INTERNAL: native reader mutex")?;
-        let chunk=record(&mut file,digest,location,self.commit.locator_offset,limits,false)?;
+        let chunk=record(&mut *file,digest,location,self.commit.locator_offset,limits,false)?;
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native bounded read".into());}Ok(chunk)
     }
     /// Origin signatures do not prove AVL ordering. Exact queries first admit
@@ -366,7 +437,11 @@ impl Reader {
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: semantic index admission".into());}
         if let Some(known)=self.admitted_indexes.lock().map_err(|_|"E_INTERNAL: semantic admission cache")?.get(table){let mut result=known.clone();result.nodes_read=0;return Ok(result);}
         let map=super::merkle::MerkleMap{root:self.manifest.manifest.semantic_roots.get(table).copied()};
-        let verification=map.verify_bounded(store,max_nodes.min(self.limits.directory_entries),memory,cancel)?;
+        let verification=map.verify_keys(store,max_nodes.min(self.limits.directory_entries),memory,cancel,&|key|{
+            if key.len()!=32{return Err("E_INTEGRITY: semantic index key extent".into());}
+            let id=super::identity::SemanticId{namespace:super::identity::NamespaceId(key[..16].try_into()?),local:key[16..].try_into()?};id.validate()?;
+            if id.namespace!=self.manifest.manifest.namespace{return Err("E_SCOPE: semantic index contains foreign-owned records".into());}Ok(())
+        })?;
         self.admitted_indexes.lock().map_err(|_|"E_INTERNAL: semantic admission cache")?.insert(table.into(),verification.clone());Ok(verification)
     }
     pub fn reference(&self, digest: Digest) -> Result<ChunkRef> {
@@ -380,7 +455,8 @@ impl Reader {
     }
     pub fn verify_closure(&self, include_replay: bool, cancel: &AtomicBool) -> Result<closure::Materialization> {
         closure::plan(self, &self.manifest.manifest.required_roots(include_replay), closure::Limits {
-            chunks: self.limits.directory_entries, bytes: self.limits.closure_bytes, include_replay, ..closure::Limits::default()
+            chunks: self.limits.directory_entries, bytes: self.limits.closure_bytes, include_replay,
+            memory_bytes:self.limits.live_decode_bytes.saturating_sub((self.directory.len()as u64).saturating_mul(256).saturating_add(4096)),..closure::Limits::default()
         }, cancel)
     }
     /// Opaque unknown kinds may be verified and copied without claiming that
@@ -393,8 +469,9 @@ impl ChunkRead for Reader {
     fn get(&self, digest: Digest) -> Result<Chunk> {
         let location = *self.directory.get(&digest).ok_or_else(|| format!("E_UNAVAILABLE: native chunk {digest}"))?;
         let mut file = self.file.lock().map_err(|_| "E_INTERNAL: native reader mutex")?;
-        record(&mut file, digest, location, self.commit.locator_offset, self.limits, false)
+        record(&mut *file, digest, location, self.commit.locator_offset, self.limits, false)
     }
+    fn get_bounded(&self,digest:Digest,memory:u64,cancel:&AtomicBool)->Result<Chunk>{Reader::get_bounded(self,digest,memory,cancel)}
 }
 
 struct BoundedBytes { bytes: Vec<u8>, limit: usize }
@@ -432,7 +509,7 @@ impl Writer {
         limits.validate()?;
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         fs2::FileExt::try_lock_exclusive(&file)?;
-        let reader = Reader::from_file(file.try_clone()?, limits, &authorize, AuthorityState::Authorized, None)?;
+        let reader = Reader::from_file(file.try_clone()?, limits, &authorize, AuthorityState::Authorized, None,None)?;
         if reader.revision != expected { return Err("E_CONFLICT: native append head differs".into()); }
         let end = file.metadata()?.len();
         Ok(Self { file: Mutex::new(file), limits, directory: reader.directory, previous: Some(reader.commit), head: Some(reader.manifest), logical_parent:None, end, stage_start: end, publication_uncertain: false })
@@ -447,7 +524,7 @@ impl Writer {
         authorize:impl Fn(&SignedManifest)->Result<()>)->Result<Self>{
         let mut writer=Self::append(path,limits,expected_storage_head,&authorize)?;
         let clone=writer.file.lock().map_err(|_|"E_INTERNAL: native writer mutex")?.try_clone()?;
-        let parent=Reader::from_file(clone,limits,&authorize,AuthorityState::Authorized,Some(logical_parent))?;
+        let parent=Reader::from_file(clone,limits,&authorize,AuthorityState::Authorized,Some(logical_parent),None)?;
         let storage=writer.head.as_ref().ok_or("E_CONTAINER: branch storage head absent")?;
         if parent.manifest.manifest.namespace!=storage.manifest.namespace||parent.manifest.manifest.genesis!=storage.manifest.genesis{
             return Err("E_IDENTITY: branch parent changes namespace genesis".into());
@@ -546,7 +623,8 @@ impl Writer {
             super::merkle::MerkleMap { root: Some(*root) }.verify(self, self.limits.directory_entries, cancel)?;
         }
         closure::plan(self, &manifest.manifest.required_roots(false), closure::Limits {
-            chunks: self.limits.directory_entries, bytes: self.limits.closure_bytes, ..closure::Limits::default()
+            chunks: self.limits.directory_entries, bytes: self.limits.closure_bytes,
+            memory_bytes:self.limits.live_decode_bytes.saturating_sub((self.directory.len()as u64).saturating_mul(256).saturating_add(4096)),..closure::Limits::default()
         }, cancel)?;
         let signed_bytes = manifest.bytes()?;
         let manifest_ref = self.put_chunk(ChunkKind::MANIFEST, &signed_bytes, Codec::Raw)?;
@@ -595,7 +673,14 @@ impl ChunkRead for Writer {
     fn get(&self, digest: Digest) -> Result<Chunk> {
         let location = *self.directory.get(&digest).ok_or_else(|| format!("E_UNAVAILABLE: native staged chunk {digest}"))?;
         let mut file = self.file.lock().map_err(|_| "E_INTERNAL: native writer mutex")?;
-        record(&mut file, digest, location, self.end, self.limits, false)
+        record(&mut *file, digest, location, self.end, self.limits, false)
+    }
+    fn get_bounded(&self,digest:Digest,memory:u64,cancel:&AtomicBool)->Result<Chunk>{
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: staged bounded read".into());}
+        let location=*self.directory.get(&digest).ok_or("E_UNAVAILABLE: staged native chunk")?;let mut limits=self.limits;limits.live_decode_bytes=limits.live_decode_bytes.min(memory);
+        let mut file=self.file.lock().map_err(|_|"E_INTERNAL: native writer mutex")?;
+        let chunk=record(&mut *file,digest,location,self.end,limits,false)?;
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: staged bounded read".into());}Ok(chunk)
     }
 }
 impl ChunkWrite for Writer {
@@ -613,4 +698,43 @@ pub fn selective_read(reader: &Reader, references: &BTreeSet<Digest>, byte_budge
         output.insert(*digest, reader.get(*digest)?);
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod imported_index_tests{
+    use super::*;
+    use crate::neutral::{cbor,identity::{AuthorityScope,NamespaceId,RevisionManifest,TrustedKeys},merkle::MerkleMap};
+    #[test]
+    fn a_valid_origin_signature_cannot_certify_false_avl_absence()->Result<()>{
+        // Emulate an external author that signs malformed index metadata. The
+        // normal Writer::commit deliberately rejects this tree, so this future
+        // adversarial fixture writes its valid physical envelope explicitly.
+        let directory=tempfile::tempdir()?;let path=directory.path().join("malformed-index.asterion");let cancel=AtomicBool::new(false);
+        let key=ed25519_dalek::SigningKey::from_bytes(&[83;32]);let mut id=[83;16];id[6]=0x43;id[8]=0x83;let namespace=NamespaceId(id);
+        let mut trust=TrustedKeys::default();trust.keys.insert(namespace,BTreeSet::from([key.verifying_key().to_bytes()]));
+        let limits=ReadLimits::default();let mut writer=Writer::create(&path,limits)?;
+        let genesis=writer.put(ChunkKind::AUTHORITY,&Genesis::bind(namespace,"deferred-adversarial-index",&key)?.bytes()?)?;
+        let payload=writer.put(ChunkKind::NATIVE,b"actual omitted value")?;
+        let semantic=|fill:u8|{let mut local=[fill;16];local[6]=0x40|(fill&15);local[8]=0x80|(fill&63);crate::neutral::SemanticId{namespace,local}.key().to_vec()};
+        let small=semantic(1);let middle=semantic(2);let large=semantic(3);
+        let leaf=cbor::Value::Array(vec![cbor::Value::Unsigned(1),cbor::Value::Bytes(large.clone()),payload.value(),cbor::Value::Null,cbor::Value::Null,
+            cbor::Value::Unsigned(1),cbor::Value::Unsigned(1),cbor::Value::Bytes(large.clone()),cbor::Value::Bytes(large.clone())]);
+        let leaf=writer.put(ChunkKind::MERKLE,&cbor::encode(&leaf,Default::default())?)?;
+        let root=cbor::Value::Array(vec![cbor::Value::Unsigned(1),cbor::Value::Bytes(middle),payload.value(),leaf.value(),cbor::Value::Null,
+            cbor::Value::Unsigned(2),cbor::Value::Unsigned(2),cbor::Value::Bytes(small),cbor::Value::Bytes(large.clone())]);
+        let root=writer.put(ChunkKind::MERKLE,&cbor::encode(&root,Default::default())?)?;
+        let mut manifest=RevisionManifest::new(namespace,genesis,None)?;manifest.semantic_roots.insert("objects".into(),root);
+        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,0),&key)?;
+        assert!(writer.commit(signed.clone(),|m|trust.authorize(m),&cancel).is_err());
+        let manifest=writer.put(ChunkKind::MANIFEST,&signed.bytes()?)?;
+        let locator=locator_bytes(&writer.directory,limits)?;let(locator_digest,location)=writer.write_record(ChunkKind::LOCATOR,&locator,Codec::Raw,true)?;
+        let commit=Commit{trailer_offset:writer.end,locator_offset:location.offset,locator_length:location.length,locator_digest,manifest_digest:manifest,
+            previous_trailer:None,committed_end:writer.end+TRAILER_BYTES};
+        {let mut file=writer.file.lock().map_err(|_|"fixture mutex")?;file.seek(SeekFrom::Start(commit.trailer_offset))?;file.write_all(&footer_bytes(&commit))?;file.sync_all()?;}drop(writer);
+        let reader=Reader::open(&path,limits,|m|trust.authorize(m))?;assert_eq!(reader.authority(),AuthorityState::Authorized);
+        assert_eq!((MerkleMap{root:Some(root)}).get(&reader,&large)?,None);
+        assert!(reader.verify_semantic_index("objects",&reader,100,8<<20,&cancel).is_err());
+        // Failed validation is never cached as an admitted exact range root.
+        assert!(reader.verify_semantic_index("objects",&reader,100,8<<20,&cancel).is_err());Ok(())
+    }
 }

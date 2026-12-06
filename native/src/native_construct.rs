@@ -251,3 +251,102 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
         Err(error)=>{if let Some(staging)=staging{let _=std::fs::remove_file(staging);}Err(error)}
     }
 }
+
+fn file_hash(path:&Path,maximum:u64,cancel:&AtomicBool)->Result<(String,u64)>{
+    let mut file=std::fs::File::open(path)?;let mut digest=Sha256::new();let mut total=0u64;let mut block=[0u8;65536];
+    loop{
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: candidate byte verification".into());}
+        let count=file.read(&mut block)?;if count==0{break;}
+        total=total.checked_add(count as u64).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: candidate byte grant")?;
+        digest.update(&block[..count]);
+    }Ok((format!("{:x}",digest.finalize()),total))
+}
+/// Stage a complete actual file before independent execution/quality review.
+/// This function does not move the final target or claim empirical acceptance.
+pub fn stage_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host candidate construction grant".into());}
+    let staging=Path::new(operative::field(q,"stagingPath")?);let target=Path::new(operative::field(q,"path")?);
+    if staging==target||staging.exists(){return Err("E_CONFLICT: candidate staging must be a separate unused destination".into());}
+    let trust=trust(q)?;
+    if let Some(expected)=q["expectedRevision"].as_str(){
+        let base=Path::new(operative::field(q,"baseFile")?);
+        let reader=Reader::open_revision(base,ReadLimits::default(),expected.parse()?,|m|trust.authorize(m))?;
+        if reader.manifest().manifest.namespace.to_string()!=operative::field(q,"namespace")?{return Err("E_AUTHORITY: candidate baseline namespace".into());}
+        Writer::materialize(&reader,staging,ReadLimits::default(),true,|m|trust.authorize(m),cancel)?;
+    }
+    let mut request=q.clone();request["path"]=json!(staging);
+    let mut result=construct(&request,cancel)?;
+    let maximum=q["maximumCandidateBytes"].as_u64().unwrap_or(ReadLimits::default().closure_bytes);
+    let(hash,bytes)=file_hash(staging,maximum,cancel)?;
+    result["candidateFile"]=json!(staging);result["candidateSha256"]=json!(hash);result["candidateBytes"]=json!(bytes);
+    result["targetPath"]=json!(target);result["state"]=json!("private_unpublished_candidate");result["published"]=json!(false);
+    Ok(result)
+}
+/// Publish exactly the independently inspected bytes under a stable target
+/// lock. The private candidate is retained for its review/evidence lineage.
+pub fn publish_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    use std::io::Write;use fs2::FileExt;
+    if q["construct"]!=true||q["edit"]!=true||q["publicationGrant"]!=true{return Err("E_PERMISSION: host candidate publication capability".into());}
+    let source=Path::new(operative::field(q,"candidateFile")?);let target=Path::new(operative::field(q,"path")?);
+    if source==target{return Err("E_TYPE: candidate and publication target must be separate".into());}
+    let namespace=NamespaceId::from_str(operative::field(q,"namespace")?)?;
+    let revision=Digest::from_str(operative::field(q,"revision")?)?;let trust=trust(q)?;
+    let mut candidate=std::fs::OpenOptions::new().read(true).open(source)?;
+    FileExt::try_lock_shared(&candidate)?;
+    let reader=Reader::open(source,ReadLimits::default(),|m|trust.authorize(m))?;
+    if reader.revision()!=revision||reader.manifest().manifest.namespace!=namespace||q["manifestChunk"]!=reader.manifest().chunk_digest()?.to_string(){
+        return Err("E_STALE: reviewed candidate file identity changed".into());
+    }
+    reader.verify_closure(true,cancel)?;
+    let parent=target.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let filename=target.file_name().ok_or("E_PATH: final file name")?;
+    let mut lock_name=filename.to_os_string();lock_name.push(".publication.lock");
+    let lock=std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(parent.join(lock_name))?;
+    FileExt::try_lock_exclusive(&lock)?;
+    let expected=q["expectedRevision"].as_str().map(Digest::from_str).transpose()?;
+    let target_lock=match std::fs::symlink_metadata(target){
+        Ok(metadata)=>{
+            if !metadata.file_type().is_file(){return Err("E_PATH: publication target must be an ordinary file".into());}
+            let file=std::fs::OpenOptions::new().read(true).write(true).open(target)?;FileExt::try_lock_exclusive(&file)?;Some(file)
+        }
+        Err(error)if error.kind()==std::io::ErrorKind::NotFound=>None,
+        Err(error)=>return Err(error.into()),
+    };
+    let existing=match std::fs::metadata(target){
+        Ok(_)=>Some(Reader::open(target,ReadLimits::default(),|m|trust.authorize(m))?),
+        Err(error)if error.kind()==std::io::ErrorKind::NotFound=>None,
+        Err(error)=>return Err(error.into()),
+    };
+    match (expected,&existing){
+        (None,None)=>{},
+        (Some(old),Some(existing))if existing.revision()==old&&existing.manifest().manifest.namespace==namespace=>{
+            if !reader.manifest().manifest.parents.contains(&old){return Err("E_CONFLICT: candidate does not extend expected published parent".into());}
+            if reader.manifest().manifest.profile!=existing.manifest().manifest.profile||reader.manifest().manifest.genesis!=existing.manifest().manifest.genesis{
+                return Err("E_AUTHORITY: candidate changes independent identity or derivative".into());
+            }
+        }
+        _=>return Err("E_CONFLICT: target changed before candidate publication".into()),
+    }
+    let mut staged=tempfile::NamedTempFile::new_in(parent)?;let mut hash=Sha256::new();let mut block=[0u8;65536];let mut bytes=0u64;
+    let maximum=q["maximumCandidateBytes"].as_u64().unwrap_or(ReadLimits::default().closure_bytes);
+    loop{
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: candidate publication".into());}
+        let count=candidate.read(&mut block)?;if count==0{break;}
+        bytes=bytes.checked_add(count as u64).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: candidate publication bytes")?;
+        staged.write_all(&block[..count])?;hash.update(&block[..count]);
+    }
+    let digest=format!("{:x}",hash.finalize());
+    if digest!=operative::field(q,"candidateSha256")?{return Err("E_INTEGRITY: independently reviewed candidate bytes changed".into());}
+    staged.as_file().sync_all()?;
+    if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: candidate publication promotion revoked".into());}
+    trust.authorize(reader.manifest())?;
+    if existing.is_some(){
+        let (file,temporary)=staged.keep()?;drop(file);let outcome=operative::durable::replace(&temporary,target);
+        if outcome.is_err(){let _=std::fs::remove_file(&temporary);}outcome?;
+    }else{staged.persist_noclobber(target)?;operative::durable::sync_directory(parent)?;}
+    drop(target_lock);
+    let object=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: candidate profile")?.object.to_string();
+    Ok(json!({"path":target,"namespace":namespace.to_string(),"revision":revision.to_string(),"object":object,
+        "manifestChunk":reader.manifest().chunk_digest()?.to_string(),"sha256":digest,"bytes":bytes,"published":true,
+        "byteIdenticalToReviewedCandidate":true,"empiricalReleaseVerified":false,"review":q["review"]}))
+}

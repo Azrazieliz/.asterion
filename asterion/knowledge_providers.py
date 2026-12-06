@@ -51,6 +51,10 @@ def finite(value):
     return value
 
 
+def pointer_segment(value):
+    return str(value).replace("~", "~0").replace("/", "~1")
+
+
 def source_pin(record):
     if not record.get("source") or not record.get("revision") or not record.get("rights"):
         fail("unavailable_evidence", "Knowledge evidence lacks source, exact revision or rights")
@@ -135,6 +139,61 @@ class FileEvidenceResolver:
             finally:
                 budget.release(size)
         return output
+
+
+class AcquiredModelResolver:
+    """Resolve an owned model only through an authorized immutable registry.
+
+    A creator-produced path is data, never access authority. The materializer
+    subsequently rechecks every actual parameter/source chunk before lowering
+    the model into the independent target file's portable closure.
+    """
+    def __init__(self, models, authorize, *, maximum_manifest_bytes=8 << 20):
+        self.models, self.authorize = dict(models), authorize
+        self.maximum_manifest_bytes = maximum_manifest_bytes
+
+    def __call__(self, specification, item, context, budget):
+        model = specification.get("model")
+        if model not in self.models or "owned_model" in specification:
+            fail("permission_denied", "Native acquisition must select an actual authorized model registry identity")
+        admitted = self.models[model]
+        self.authorize(item.grant, admitted, "knowledge-owned-intelligence")
+        root = Path(admitted["owned_model"]).resolve()
+        path = root / "manifest.json"
+        size = path.stat().st_size
+        if size <= 0 or size > self.maximum_manifest_bytes:
+            fail("resource_exhausted", "Owned model manifest exceeds its declared inspection extent")
+        budget.charge(work=size, reserve=size)
+        try:
+            manifest = json.loads(path.read_bytes())
+            revision = digest(manifest)
+            if revision != admitted["revision"] or specification.get("revision", revision) != revision:
+                fail("stale_receipt", "Owned Knowledge model differs from its exact admitted manifest revision")
+            profile = admitted["profile"]
+            if manifest.get("origin") != "asterion-developed" or manifest.get("architecture", {}).get("profile") != profile:
+                fail("incompatible_closure", "Knowledge model lineage/profile differs from its actual owned source")
+            if manifest.get("state") not in ("trained_candidate", "accepted") or manifest.get("steps", 0) <= 0:
+                fail("unacquired", "Initialized or absent parameters cannot become Knowledge intelligence")
+            if not manifest.get("parameters") or not manifest.get("lineage") or not manifest.get("evidence_roots"):
+                fail("incomplete_closure", "Knowledge intelligence lacks actual acquired parameters and source lineage")
+            entries = deepcopy(specification.get("entries", ()))
+            if not entries:
+                fail("incomplete_closure", "Owned Knowledge model declares no actual inference entry")
+            for entry in entries:
+                if entry.get("entry") in ("sequence.decode", "sequence.encode"):
+                    if not admitted.get("tokenizer") or entry.get("tokenizer", admitted["tokenizer"]) != admitted["tokenizer"]:
+                        fail("incompatible_tokenizer", "Knowledge decoder tokenizer must match actual acquired model lineage")
+                    entry["tokenizer"] = deepcopy(admitted["tokenizer"])
+                    if entry["entry"] == "sequence.decode" and profile == "E09" and entry.get("root", "program") != "program":
+                        fail("incompatible_closure", "E09 Knowledge decoding must bind its actual native program sequence")
+                    if entry["entry"] == "sequence.decode" and profile == "E09":
+                        entry["root"] = "program"
+                if entry.get("public") and entry.get("export_policy") != item.objective["export_policy"]:
+                    fail("permission_denied", "Knowledge inference export differs from its actual owner policy")
+            return {"owned_model": str(root), "revision": revision, "profile": profile, "entries": entries,
+                    "registryIdentity": model, "lineage": deepcopy(manifest["lineage"])}
+        finally:
+            budget.release(size)
 
 
 def parse_concept_source(text, pin):
@@ -249,6 +308,8 @@ class Assembly:
             fail("foreign_identity", "Update identity registry crosses an independent file namespace")
         self.records = {kind: {} for kind in ("objects", "assertions", "relations", "mechanisms")}
         self.content, self.data, self.operations = {}, {}, {}
+        self.pending_operations, self.owned_models = {}, []
+        self.native_bindings = []
         self.chunks, self.owned_roots, self.exports = [], set(), {}
         self.uncertainty, self.dependencies = [], []
 
@@ -256,6 +317,25 @@ class Assembly:
         if label not in self.identities:
             self.identities[label] = self.namespace + ":" + str(uuid.uuid4())
         return self.identities[label]
+
+    def has_operation(self, name):
+        return name in self.operations or name in self.pending_operations
+
+    def operation(self, name):
+        if name in self.operations:
+            return self.operations[name]
+        if name in self.pending_operations:
+            return self.pending_operations[name]
+        fail("unavailable_operation", "Knowledge has no owned native operation", operation=name)
+
+    def operation_contract(self, name):
+        if name in self.operations:
+            return self.records["mechanisms"][self.operations[name]]["payload"]["contract"]
+        for descriptor in self.owned_models:
+            for entry in descriptor["entries"]:
+                if entry["operation"] == name:
+                    return entry["contract"]
+        fail("unacquired_operation", "Knowledge operation has no actual native role contract", operation=name)
 
     def record(self, table, label, type_, payload, *, evidence=()):
         identity = self.identity(label)
@@ -268,11 +348,14 @@ class Assembly:
         self.records[table][identity] = record
         return identity
 
-    def object(self, label, type_, payload, *, role=None, evidence=()):
+    def object(self, label, type_, payload, *, role=None, evidence=(), binding=None, target_pointer="/payload", preserve=()):
         identity = self.record("objects", label, type_, payload, evidence=evidence)
         if role:
             if identity not in self.content.setdefault(role, []):
                 self.content[role].append(identity)
+        if binding is not None:
+            self.native_bindings.append({"table": "objects", "id": identity, "source": binding,
+                "target": target_pointer, "preserve": list(preserve)})
         return identity
 
     def bytes(self, raw, *, kind=6):
@@ -317,6 +400,19 @@ class Assembly:
                         "semanticRegions", "viewModes", "frame", "units", "actions", "provenance", "exports", "score", "alignment",
                         "frames", "framesPerSecond", "cyclic", "stems", "attribution", "source") if key in descriptor})
         payload["evidence"] = list(evidence)
+        if payload.get("vertices") is not None and payload.get("faces") is not None:
+            vertices, faces = payload["vertices"], payload["faces"]
+            if not vertices or not faces or any(len(vertex) != 3 for vertex in vertices):
+                fail("invalid_native_topology", "Native mesh requires actual three-dimensional vertices and faces", label=label)
+            adjacency = [[] for _ in vertices]
+            for face_index, face in enumerate(faces):
+                if len(face) != 3 or len(set(face)) != 3 or any(type(index) is not int or not 0 <= index < len(vertices) for index in face):
+                    fail("invalid_native_topology", "Native triangulated surface has an invalid incidence", label=label, face=face_index)
+                for index in face:
+                    adjacency[index].append(face_index)
+            if payload.get("vertexFaces") is not None and payload["vertexFaces"] != adjacency:
+                fail("invalid_native_topology", "Stored native incidence index disagrees with actual faces", label=label)
+            payload["vertexFaces"] = adjacency
         source_id = self.identity(label)
         if payload.get("resource") and not payload.get("exports"):
             formats = {"image/png": "png", "image/apng": "apng", "image/jpeg": "jpg", "image/webp": "webp",
@@ -374,7 +470,9 @@ class Assembly:
                 payload["exports"] = [{"format": format_, "label": format_.upper(), "operation": operation, "filename": filename}]
         return self.object(label, descriptor.get("type", "native:representation"), payload, role=role, evidence=evidence)
 
-    def program(self, name, program, contract, *, dependencies=(), effects=(), role=None, creative=False):
+    def program(self, name, program, contract, *, dependencies=(), effects=(), role=None, creative=False, kernel=None):
+        if self.has_operation(name):
+            fail("identity_collision", "Two Knowledge closures claim the same operation", operation=name)
         if program.get("schema") not in ("asterion.program/1", "asterion.codec/1") and program.get("version") != 1:
             fail("invalid_owned_program", "A Knowledge operation requires an actual portable program", operation=name)
         contract = deepcopy(contract)
@@ -382,8 +480,11 @@ class Assembly:
             fail("effect_contract_mismatch", "Owned operation effects differ from its actual native contract", operation=name)
         effects = tuple(effects or contract.get("effects", ()))
         contract["effects"] = list(effects)
-        kernel = "native.program" if program.get("schema") == "asterion.program/1" else "media.encode" if program.get("schema") == "asterion.codec/1" else "tensor.program"
-        program_id = self.object("program/" + name, {"native.program": "owned:native-program", "media.encode": "native:codec-program", "tensor.program": "owned:tensor-program"}[kernel], program)
+        inferred = "native.program" if program.get("schema") == "asterion.program/1" else "media.encode" if program.get("schema") == "asterion.codec/1" else "tensor.program"
+        kernel = kernel or inferred
+        if kernel != inferred and not (inferred == "media.encode" and kernel == "media.decode"):
+            fail("invalid_owned_kernel", "Owned program kind does not match the declared generic kernel", operation=name)
+        program_id = self.object("program/" + name, {"native.program": "owned:native-program", "media.encode": "native:codec-program", "media.decode": "native:codec-program", "tensor.program": "owned:tensor-program"}[kernel], program)
         body = native_dispatch_body(program_id, max_input_bytes=self.item.objective.get("maximum_input_bytes", 8 << 20), kernel=kernel)
         contract_id = self.object("contract/" + name, "native:contract", contract)
         mechanism = self.record("mechanisms", "mechanism/" + name, "owned:knowledge-closure", {
@@ -405,6 +506,7 @@ class Assembly:
                 "operations": self.operations, "records": self.records, "chunks": self.chunks,
                 "ownedRoots": sorted(self.owned_roots), "exports": self.exports, "identities": self.identities,
                 "dependencies": self.dependencies, "uncertainty": self.uncertainty,
+                "owned_models": self.owned_models, "pending_owned_operations": self.pending_operations,
                 "profile_export": {"contract": self.item.objective.get("profile_contract", ordinary_contract(DOMAIN[self.item.derivative], "profile", [], ["native"])),
                                    "policy": self.item.objective["export_policy"],
                                    "closureRoots": [{"table": kind, "id": identity} for kind, records in self.records.items() for identity in records]}}
@@ -446,6 +548,158 @@ def Program(body, functions=None):
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "body": body, "functions": functions or {}}
 
 
+def compile_native_model_adapter(decoder, adapter):
+    """Lower an acquired owned decoder into its actual native domain contract.
+
+    Structured values retain their representation-specific fields and identities.
+    The serialization tree is decoded exactly; no model description, generated
+    prompt or claimed implementation is returned as operational content.
+    """
+    from .owned.production_native import value_functions
+    if adapter.get("kind") != "native-value":
+        fail("unsupported_native_adapter", "Acquired Knowledge decoder needs an implemented native-value adapter")
+    functions = value_functions()
+    child = Require(Both(Q("gt", V("child"), V("current")), Q("lt", V("child"), V("count"))),
+        At(V("completed"), Z("sub", Z("sub", V("child"), V("current")), C(1))), "ordered-native-value-reference")
+    functions["knowledge.child"] = {"parameters": ["child", "current", "count", "completed"], "body": child}
+    kind, row = G(V("row"), "/kind"), V("row")
+    body = T(Q("eq", kind, C("null")), C(None), T(Q("in", kind, C(["boolean", "integer", "number", "string"])), G(row, "/value"),
+        T(Q("eq", kind, C("array")), Map(G(row, "/items"), Call("knowledge.child", V("item"), V("current"), V("count"), V("completed"))),
+            Require(Q("eq", kind, C("object")), Obj(Map(G(row, "/entries"), List(G(V("item"), "/key"),
+                Call("knowledge.child", G(V("item"), "/value"), V("current"), V("count"), V("completed"))))), "typed-native-value-kind"))))
+    functions["knowledge.node"] = {"parameters": ["row", "current", "count", "completed"],
+        "body": Require(Q("eq", G(row, "/id"), V("current")), body, "native-value-order")}
+    child_ids = Fold(V("nodes"), C([]), Concat(V("acc"), T(Q("eq", G(V("row"), "/kind"), C("array")), G(V("row"), "/items"),
+        T(Q("eq", G(V("row"), "/kind"), C("object")), Map(G(V("row"), "/entries"), G(V("item"), "/value")), C([])))), "row")
+    decoded_values = Fold(Range(C(0), V("count")), C([]), L([("current", Z("sub", Z("sub", V("count"), C(1)), V("offset")))],
+        Concat(List(Call("knowledge.node", At(V("nodes"), V("current")), V("current"), V("count"), V("acc"))), V("acc"))), "offset")
+    outputs = {}
+    constants = adapter.get("constant_metadata", {})
+    for role, pointer in adapter["outputs"].items():
+        if not isinstance(pointer, str) or pointer and not pointer.startswith("/"):
+            fail("invalid_native_adapter", "Native output must select an actual decoded value with a scoped pointer", role=role)
+        outputs[role] = G(V("result"), pointer)
+    for role, value in constants.items():
+        if role not in ("receiverModified", "canonicalMutation", "canonicalAdmission", "acquisitionPerformed") or value is not False or role in outputs:
+            fail("invalid_native_adapter", "Only actual unchanged-source metadata may be supplied independently of the decoded native content", role=role)
+        outputs[role] = C(False)
+    if set(outputs) != set(adapter["contract"]["outputs"]):
+        fail("invalid_native_adapter", "Owned native adapter outputs differ from their exact native role contract")
+    result = R(**outputs)
+    for predicate in reversed(adapter.get("postconditions", ())):
+        if not predicate.get("condition") or not predicate.get("code"):
+            fail("invalid_native_adapter", "Native output verification requires an actual owned predicate")
+        result = Require(predicate["condition"], result, predicate["code"])
+    return Program(L([
+        ("seed", G(I(), adapter.get("seedPath", "/seed"), {"op": "digest", "domain": "grounded-native-decoding/v1", "value": I()})),
+        ("call", {"op": "native.invoke", "request": R(operation=C(decoder), revision=C("self"), inputs=R(captured_context=I()))}),
+        ("proposal", G(Call("choose", G(V("call"), "/result"), V("seed"), C(adapter.get("deterministic", False))), "/value")),
+        ("nodes", G(V("proposal"), "/nodes")), ("count", Len(V("nodes"))), ("children", child_ids)],
+        Require(Both(Q("gt", V("count"), C(0)), Q("eq", G(V("proposal"), "/root"), C(0)),
+            Q("eq", Len(V("children")), Z("sub", V("count"), C(1))), Q("eq", Len({"op": "unique", "value": V("children")}), Len(V("children")))),
+            L([("values", decoded_values), ("result", At(V("values"), C(0)))], result), "complete-native-serialization-tree")), functions)
+
+
+def compile_knowledge_reconciliation(namespace, domain, profile_id, bindings, specification, operations):
+    """Reconcile canonical objects and dependent native content in one candidate.
+
+    Each reconstruction rule executes real owned code, receives scoped source
+    objects and reserved new identities, and is followed by a separately owned
+    validator. New binary content is returned as checked native chunks for the
+    host's atomic publication, never through an ambient filesystem path.
+    """
+    rules = keyed(specification["rules"])
+    ordered = dependency_order(rules)
+    functions = {}
+    def read(snapshot, table, identity):
+        return T(Q("in", identity, {"op": "keys", "value": Call("reconcile.table", snapshot, table)}), At(Call("reconcile.table", snapshot, table), identity),
+            L([("page", {"op": "native.query", "request": R(operation=C("get"), kind=table, id=identity, revision=C("self"), limit=C(1))})],
+                Require(Q("eq", Len(G(V("page"), "/records")), C(1)), At(G(V("page"), "/records"), C(0)), "reconciliation-native-record-unavailable")))
+    def invoke(operation, inputs):
+        return {"op": "native.invoke", "request": R(operation=C(operations[operation]), revision=C("self"), inputs=inputs)}
+    def insert(snapshot, table, record):
+        return Merge(snapshot, Obj(List(List(table, Merge(Call("reconcile.table", snapshot, table), Obj(List(List(G(record, "/id"), record))))))))
+    functions["reconcile.table"] = {"parameters": ["snapshot", "table"], "body": L([("rows", At(V("snapshot"), V("table")))],
+        T(G({"op": "match", "value": V("rows"), "pattern": {"$var": "rows", "$type": "array"}}, "/matched"),
+            Obj(Map(V("rows"), List(G(V("item"), "/id"), V("item")))), V("rows")))}
+    functions["reconcile.read"] = {"parameters": ["snapshot", "table", "identity"], "body": read(V("snapshot"), V("table"), V("identity"))}
+    functions["reconcile.insert"] = {"parameters": ["snapshot", "table", "record"], "body": insert(V("snapshot"), V("table"), V("record"))}
+    # patch paths in the VM are static. A binding-specific function retains each
+    # exact native target path and dispatches by the owned binding index.
+    bind_dispatch = Require(C(False), C(None), "unknown-native-binding")
+    for index, binding in reversed(list(enumerate(bindings))):
+        body = L([("record", Call("reconcile.read", V("snapshot"), C(binding["table"]), C(binding["id"]))),
+            ("source", G(V("knowledge"), binding["source"])), ("old", G(V("record"), binding["target"])),
+            ("replacement", Merge(Obj(Filter(Entries(V("old")), Q("in", At(V("item"), C(0)), C(binding["preserve"])))), V("source")) if binding["preserve"] else V("source")),
+            ("record", {"op": "patch", "value": V("record"), "changes": [{"path": binding["target"], "expected": V("old"), "replacement": V("replacement")}]})],
+            Call("reconcile.insert", V("snapshot"), C(binding["table"]), V("record")))
+        bind_dispatch = T(Q("eq", V("index"), C(index)), body, bind_dispatch)
+    functions["reconcile.binding"] = {"parameters": ["snapshot", "knowledge", "index"], "body": bind_dispatch}
+    functions["reconcile.project"] = {"parameters": ["candidate", "knowledge"], "body":
+        Fold(Range(C(0), C(len(bindings))), V("candidate"), Call("reconcile.binding", V("acc"), V("knowledge"), V("item")))}
+    state = R(candidate=V("candidate"), knowledge=V("knowledge"), chunks=G(I("/candidate"), "/chunks", C([])), witnesses=C([]), changed=C([]))
+    for identity in ordered:
+        rule = rules[identity]
+        if not rule.get("triggerPaths") or not rule.get("operation") or not rule.get("validator") or rule["operation"] == rule["validator"]:
+            fail("incomplete_native_reconciliation", "Every dependency rule needs actual triggers, construction and independent native verification", rule=identity)
+        if any(not isinstance(path, str) or not path.startswith("/") for path in rule["triggerPaths"]):
+            fail("invalid_native_reconciliation", "Reconciliation trigger must address native domain state", rule=identity)
+        reads, writes = rule.get("reads", []), rule.get("writes", [])
+        if any(row.get("table") not in ("objects", "assertions", "relations", "mechanisms") for row in [*reads, *writes]):
+            fail("invalid_native_reconciliation", "Reconstruction cannot write outside native semantic tables", rule=identity)
+        new_ids = {name: {"op": "identity", "namespace": C(namespace), "seed": R(revision=G(I("/before"), "/revision"),
+            requested=V("knowledge"), rule=C(identity), role=C(name)), "stream": "knowledge-native-reconciliation/" + identity + "/" + name}
+            for name in sorted(rule.get("newRoles", {}))}
+        trigger = Either(*[Q("ne", G(V("beforeKnowledge"), path, C(None)), G(G(V("state"), "/knowledge"), path, C(None))) for path in rule["triggerPaths"]],
+            *[Q("in", C(dependency), G(V("state"), "/changed")) for dependency in rule.get("dependencies", [])])
+        consumed = List(*[Call("reconcile.read", G(V("state"), "/candidate"), C(row["table"]), C(row["id"])) for row in reads])
+        proposed = invoke(rule["operation"], R(before=V("beforeKnowledge"), candidate=G(V("state"), "/knowledge"),
+            records=V("consumed"), affected=I("/affected"), allocated=V("allocated"),
+            seed=R(revision=G(I("/before"), "/revision"), requested=V("knowledge"), rule=C(identity))))
+        updated = G(V("state"), "/candidate")
+        for table in ("objects", "assertions", "relations", "mechanisms"):
+            allowed = Concat(C([row["id"] for row in writes if row["table"] == table]), List(*[
+                At(V("allocated"), C(role)) for role, declaration in sorted(rule.get("newRoles", {}).items()) if declaration["table"] == table]))
+            originals = [row["id"] for row in writes if row["table"] == table]
+            new_guard = Either(*[Both(Q("eq", G(V("record"), "/id"), At(V("allocated"), C(role))),
+                Q("eq", G(V("record"), "/type"), C(declaration["type"])))
+                for role, declaration in sorted(rule.get("newRoles", {}).items()) if declaration["table"] == table])
+            guard = Both(Q("in", G(V("record"), "/id"), allowed), Q("eq", G(V("record"), "/authority"), C(namespace)),
+                Q("eq", G(V("record"), "/kind"), C({"objects": "Object", "assertions": "Assertion", "relations": "Relation", "mechanisms": "Mechanism"}[table])),
+                T(Q("in", G(V("record"), "/id"), C(originals)), L([("original", Call("reconcile.read", V("acc"), C(table), G(V("record"), "/id")))],
+                    Both(Q("eq", G(V("original"), "/kind"), G(V("record"), "/kind")), Q("eq", G(V("original"), "/type"), G(V("record"), "/type")),
+                         Q("eq", G(V("original"), "/authority"), G(V("record"), "/authority")))), new_guard))
+            updated = Fold(Map(Entries(G(V("proposal"), "/records/" + table, C({}))), At(V("item"), C(1))), updated,
+                Require(guard, Call("reconcile.insert", V("acc"), C(table), V("record")), "native-reconstruction-write-footprint"), "record")
+        step = L([("allocated", R(**new_ids)), ("consumed", consumed), ("construction", proposed), ("proposal", G(V("construction"), "/result")),
+            ("nextKnowledge", G(V("proposal"), "/knowledge")), ("candidate", updated),
+            ("validation", invoke(rule["validator"], R(before=G(V("state"), "/candidate"), candidate=V("candidate"),
+                knowledge=V("nextKnowledge"), affected=I("/affected"), witnesses=G(V("proposal"), "/witnesses"))))],
+            Require(Both(Q("eq", G(V("validation"), "/result/complete"), C(True)), Q("eq", G(V("validation"), "/result/valid"), C(True))),
+                R(candidate=V("candidate"), knowledge=V("nextKnowledge"), chunks=Concat(G(V("state"), "/chunks"), G(V("proposal"), "/chunks", C([]))),
+                  changed=Concat(G(V("state"), "/changed"), List(C(identity))),
+                  witnesses=Concat(G(V("state"), "/witnesses"), List(R(rule=C(identity), construction=G(V("construction"), "/receipt"),
+                    validation=V("validation"), uncertainty=G(V("proposal"), "/uncertainty", C([])))))), "dependent-native-reconstruction-not-verified"))
+        state = L([("state", state)], T(trigger, step, V("state")))
+    profile = Call("reconcile.read", I("/candidate"), C("objects"), C(profile_id))
+    knowledge = G(V("profile"), "/payload/data/" + domain)
+    final = L([("state", state), ("candidate", Call("reconcile.project", G(V("state"), "/candidate"), G(V("state"), "/knowledge"))),
+        ("profile", Call("reconcile.read", V("candidate"), C("objects"), C(profile_id))),
+        ("profile", {"op": "patch", "value": V("profile"), "changes": [{"path": "/payload/data/" + domain,
+            "expected": G(V("profile"), "/payload/data/" + domain), "replacement": G(V("state"), "/knowledge")}]}),
+        ("candidate", Call("reconcile.insert", V("candidate"), C("objects"), V("profile"))),
+        ("candidate", Merge(V("candidate"), R(chunks=G(V("state"), "/chunks"), data=G(V("profile"), "/payload/data")),
+            G(V("profile"), "/payload/data"))),
+        ("verification", invoke(specification["validator"], R(before=I("/before"), candidate=V("candidate"), affected=I("/affected"))))],
+        Require(Both(Q("eq", G(V("verification"), "/result/complete"), C(True)), Q("eq", G(V("verification"), "/result/valid"), C(True))),
+            R(complete=C(True), valid=C(True), candidate=V("candidate"), witnesses=Concat(G(V("state"), "/witnesses"), List(V("verification"))),
+              constructionAuthority=C(namespace), scope=C("same-independent-file-atomic-native-reconciliation")), "complete-native-file-reconciliation-unproven"))
+    return Program(Require(Both(Q("eq", G(I("/before"), "/namespace"), C(namespace)), Q("eq", G(I("/candidate"), "/namespace"), C(namespace))),
+        L([("profile", profile), ("knowledge", knowledge),
+           ("beforeKnowledge", G(Call("reconcile.read", I("/before"), C("objects"), C(profile_id)), "/payload/data/" + domain)),
+           ("candidate", Call("reconcile.project", I("/candidate"), V("knowledge")))], final), "independent-native-reconciliation-authority"), functions)
+
+
 def random_functions():
     """Unbiased bounded rejection from a pinned seed and owned domain hash."""
     word = Fold(C([0, 1, 2, 3]), C(0), Z("or", Z("shl", V("acc"), C(8)), At(V("bytes"), V("item"))))
@@ -483,13 +737,206 @@ def ordinary_contract(domain, operation, input_roles, output_roles, *, nullable=
             "reference_checks": [], "applicability": f"owned-{domain}-{operation}"}
 
 
-def compile_correspondence(character):
-    records = C(character["correspondences"])
+def character_voice_contract():
+    contract = ordinary_contract("character", "voice", ["performance"], ["vocalState"])
+    contract["inputs"]["performance"].update(semantic_id="asterion:voice/performance", native_type="asterion:vocal-performance")
+    contract["outputs"]["vocalState"].update(semantic_id="asterion:voice/realization", native_type="asterion:vocal-realization")
+    return contract
+
+
+def compile_character_voice(identity_operation):
+    """Use owned vocal intelligence without a receiver-specific speaker latent."""
+    call = {"op": "native.invoke", "request": R(operation=C(identity_operation), revision=C("self"), inputs=R(performance=I("/performance")))}
+    state = V("vocalState")
+    frame_valid = Both(Q("ge", G(V("frame"), "/sample"), C(0)), Q("lt", G(V("frame"), "/sample"), G(state, "/sampleCount")),
+        Q("eq", Len(G(V("frame"), "/areas")), G(state, "/sectionCount")),
+        Q("eq", Len(Filter(G(V("frame"), "/areas"), Q("gt", V("item"), C(0.0)))), G(state, "/sectionCount")),
+        Q("ge", G(V("frame"), "/frequencyHz"), C(0.0)), Q("ge", G(V("frame"), "/voiced"), C(0.0)), Q("le", G(V("frame"), "/voiced"), C(1.0)),
+        Q("gt", G(V("frame"), "/glottal/openQuotient"), C(0.0)), Q("lt", G(V("frame"), "/glottal/openQuotient"), C(1.0)),
+        Q("gt", Len(G(V("frame"), "/glottal/pulseShape")), C(0)), Q("ge", A("abs", G(V("frame"), "/glottal/spectralTilt")), C(0.0)),
+        Q("ge", G(V("frame"), "/glottal/amplitude"), C(0.0)), Q("ge", G(V("frame"), "/noise/amplitude"), C(0.0)),
+        Q("ge", G(V("frame"), "/noise/location"), C(0)), Q("lt", G(V("frame"), "/noise/location"), G(state, "/sectionCount")),
+        Q("le", A("abs", G(V("frame"), "/lipReflection")), C(1.0)), Q("le", A("abs", G(V("frame"), "/glottalReflection")), C(1.0)),
+        Q("eq", Len(G(V("frame"), "/loss")), G(state, "/sectionCount")),
+        Q("eq", Len(Filter(G(V("frame"), "/loss"), Both(Q("ge", V("item"), C(0.0)), Q("le", V("item"), C(1.0))))), G(state, "/sectionCount")))
+    articulated = Both(Q("gt", G(state, "/sectionCount"), C(1)), Q("eq", Len(G(state, "/sectionLengths")), G(state, "/sectionCount")),
+        Q("eq", G(state, "/sectionLengthUnit"), C("m")), Q("in", G(state, "/areaUnit"), C(["m2", "cm2"])), Q("gt", G(state, "/propagationSpeed"), C(0.0)),
+        Q("eq", Len(Filter(G(state, "/sectionLengths"), Q("gt", V("item"), C(0.0)))), G(state, "/sectionCount")),
+        Q("ge", Len(G(state, "/frames")), C(2)),
+        Q("eq", Len(Filter(G(state, "/frames"), frame_valid, "frame")), Len(G(state, "/frames"))),
+        Q("eq", G(At(G(state, "/frames"), C(0)), "/sample"), C(0)),
+        Q("eq", G(At(G(state, "/frames"), Z("sub", Len(G(state, "/frames")), C(1))), "/sample"), Z("sub", G(state, "/sampleCount"), C(1))),
+        Q("eq", Len(Filter(Range(C(1), Len(G(state, "/frames"))), Q("gt", G(At(G(state, "/frames"), V("item")), "/sample"),
+            G(At(G(state, "/frames"), Z("sub", V("item"), C(1))), "/sample")))), Z("sub", Len(G(state, "/frames")), C(1))))
+    waveform = Either(Both(Q("ne", G(state, "/resource/namespace", C(None)), C(None)), Q("ne", G(state, "/resource/revision", C(None)), C(None)),
+                          Q("ne", G(state, "/resource/object", C(None)), C(None))),
+        Both(Q("gt", G(state, "/channels", C(0)), C(0)),
+            T(Q("eq", G(state, "/layout", C(None)), C("mono")), Both(Q("eq", G(state, "/channels"), C(1)), Q("eq", Len(G(state, "/samples")), G(state, "/sampleCount"))),
+              Both(Q("eq", Len(G(state, "/samples/values")), Z("mul", G(state, "/sampleCount"), G(state, "/channels"))),
+                T(Q("eq", G(state, "/layout"), C("NCT")), Q("eq", G(state, "/samples/shape"), List(C(1), G(state, "/channels"), G(state, "/sampleCount"))),
+                  Both(Q("eq", G(state, "/layout"), C("TC")), Q("eq", G(state, "/samples/shape"), List(G(state, "/sampleCount"), G(state, "/channels")))))))))
+    return Program(L([("realization", call), ("vocalState", G(V("realization"), "/result/vocalState"))],
+        Require(Both(Q("eq", G(state, "/sampleRate"), G(I("/performance"), "/sampleRate")),
+            Q("eq", G(state, "/sampleCount"), G(I("/performance"), "/sampleCount")),
+            Q("eq", G(state, "/clock/sampleRate"), G(state, "/sampleRate")), Q("eq", G(state, "/clock/sampleCount"), G(state, "/sampleCount")),
+            Q("gt", G(state, "/sampleRate"), C(0)), Q("gt", G(state, "/sampleCount"), C(0)),
+            Q("ne", G(state, "/identity", C(None)), C(None)), Q("ne", G(state, "/coverage", C(None)), C(None)),
+            T(Q("eq", G(state, "/mode"), C("articulatory-source-filter")), articulated,
+                Both(Q("eq", G(state, "/mode"), C("waveform")), waveform))), R(vocalState=V("vocalState")),
+            "actual-owned-vocal-realization-clock-and-controls")))
+
+
+def compile_correspondence(character, profile_id=None):
+    own = V("character") if profile_id is not None else C(character)
+    records = G(own, "/correspondences")
     matches = Filter(records, Both(Q("eq", G(V("edge"), "/feature"), I("/feature")),
         Either(Q("eq", G(I(), "/representation", C(None)), C(None)),
                Q("eq", G(V("edge"), "/representation"), G(I(), "/representation", C(None))))), "edge")
-    return Program(R(feature=At(C(character["features"]), I("/feature")), correspondences=matches,
-                     receiverModified=C(False), authority=C(character["authority"])))
+    result = R(feature=At(G(own, "/features"), I("/feature")), correspondences=matches,
+               receiverModified=C(False), authority=G(own, "/authority"))
+    return Program(L([("character", owned_profile_domain(profile_id, "character"))], result) if profile_id is not None else result)
+
+
+def compile_character_fit():
+    """File-owned calibrated triangulation and robust multiview refinement.
+
+    This constructs measured landmark candidates only. Independent illustration,
+    silhouette, surface and appearance construction remain actual separate
+    native operators rather than inferred hidden anatomy from this fit.
+    """
+    functions = {}
+    dot = Fold(C([0, 1, 2]), C(0.0), A("add", V("acc"), A("mul", At(V("left"), V("item")), At(V("right"), V("item")))))
+    functions["character.dot3"] = {"parameters": ["left", "right"], "body": dot}
+    row = Map(C([0, 1, 2]), A("sub", At(At(G(V("view"), "/projection"), V("axis")), V("coordinate")),
+        A("mul", At(G(V("view"), "/pixel"), V("axis")), At(At(G(V("view"), "/projection"), C(2)), V("coordinate")))), "coordinate")
+    initial_rows = Fold(V("views"), C([]), Concat(V("acc"), Map(C([0, 1]), L([("row", row)],
+        R(a=V("row"), b=A("sub", A("mul", At(G(V("view"), "/pixel"), V("axis")), At(At(G(V("view"), "/projection"), C(2)), C(3))),
+                    At(At(G(V("view"), "/projection"), V("axis")), C(3))),
+          weight=A("div", C(1.0), A("mul", A("max", Call("character.dot3", V("row"), V("row")), C(4.930380657631324e-32)),
+                G(V("view"), "/sigmaPixels"), G(V("view"), "/sigmaPixels"))))), "axis")), "view")
+    initial_matrix = Map(C([0, 1, 2]), Map(C([0, 1, 2]), Fold(V("rows"), C(0.0),
+        A("add", V("acc"), A("mul", G(V("row"), "/weight"), At(G(V("row"), "/a"), V("i")), At(G(V("row"), "/a"), V("j")))), "row"), "j"), "i")
+    initial_right = Map(C([0, 1, 2]), Fold(V("rows"), C(0.0), A("add", V("acc"),
+        A("mul", G(V("row"), "/weight"), At(G(V("row"), "/a"), V("i")), G(V("row"), "/b"))), "row"), "i")
+    functions["character.initial"] = {"parameters": ["views"], "body": L([("rows", initial_rows)],
+        {"op": "linear.solve", "matrix": initial_matrix, "right": initial_right})}
+    projected = Map(C([0, 1, 2]), A("add", At(At(G(V("view"), "/projection"), V("axis")), C(3)),
+        Call("character.dot3", At(G(V("view"), "/projection"), V("axis")), V("point"))), "axis")
+    residual = Map(C([0, 1]), A("sub", A("div", At(V("projected"), V("axis")), At(V("projected"), C(2))),
+        At(G(V("view"), "/pixel"), V("axis"))), "axis")
+    jacobian = Map(C([0, 1]), Map(C([0, 1, 2]), A("div", A("sub",
+        A("mul", At(At(G(V("view"), "/projection"), V("axis")), V("coordinate")), At(V("projected"), C(2))),
+        A("mul", At(V("projected"), V("axis")), At(At(G(V("view"), "/projection"), C(2)), V("coordinate")))),
+        A("mul", At(V("projected"), C(2)), At(V("projected"), C(2)))), "coordinate"), "axis")
+    observations = Map(V("views"), L([("projected", projected)], Require(Q("gt", A("mul", At(V("projected"), C(2)), G(V("view"), "/depthSign")), C(1e-12)), L([
+        ("residual", residual), ("normalized", A("div", A("sqrt", Fold(V("residual"), C(0.0), A("add", V("acc"), A("mul", V("item"), V("item"))))), G(V("view"), "/sigmaPixels"))),
+        ("robust", A("min", C(1.0), A("div", V("threshold"), A("max", V("normalized"), V("threshold")))))],
+        R(evidence=G(V("view"), "/evidence"), pixels=V("residual"), normalized=V("normalized"), robustWeight=V("robust"),
+          weight=A("div", V("robust"), A("mul", G(V("view"), "/sigmaPixels"), G(V("view"), "/sigmaPixels"))), jacobian=jacobian)),
+        "observed-landmark-must-be-in-declared-camera-halfspace")), "view")
+    information = Map(C([0, 1, 2]), Map(C([0, 1, 2]), Fold(V("observations"), C(0.0),
+        Fold(C([0, 1]), V("sum"), A("add", V("acc"), A("mul", G(V("observation"), "/weight"),
+            At(At(G(V("observation"), "/jacobian"), V("axis")), V("i")), At(At(G(V("observation"), "/jacobian"), V("axis")), V("j")))), "axis"), "observation", "sum"), "j"), "i")
+    gradient = Map(C([0, 1, 2]), Fold(V("observations"), C(0.0), Fold(C([0, 1]), V("sum"), A("sub", V("acc"),
+        A("mul", G(V("observation"), "/weight"), At(At(G(V("observation"), "/jacobian"), V("axis")), V("i")),
+            At(G(V("observation"), "/pixels"), V("axis")))), "axis"), "observation", "sum"), "i")
+    functions["character.information"] = {"parameters": ["views", "point", "threshold"], "body": L([("observations", observations)],
+        R(matrix=information, right=gradient, observations=V("observations")))}
+    iteration = L([("statistics", Call("character.information", V("views"), G(V("acc"), "/point"), I("/robustThreshold"))),
+        ("delta", {"op": "linear.solve", "matrix": G(V("statistics"), "/matrix"), "right": G(V("statistics"), "/right")}),
+        ("point", Map(C([0, 1, 2]), A("add", At(G(V("acc"), "/point"), V("item")), At(V("delta"), V("item")))))],
+        R(point=V("point"), iterations=Z("add", G(V("acc"), "/iterations"), C(1)),
+          converged=Q("le", A("sqrt", Call("character.dot3", V("delta"), V("delta"))), I("/tolerance"))))
+    view_shape = Both(Q("gt", G(V("view"), "/sigmaPixels"), C(0.0)),
+        Q("in", G(V("view"), "/depthSign"), C([-1, 1])), Q("eq", Len(G(V("view"), "/projection")), C(3)),
+        Q("eq", Len(Filter(G(V("view"), "/projection"), Q("eq", Len(V("item")), C(4)))), C(3)),
+        Q("eq", Len(G(V("view"), "/pixel")), C(2)),
+        Q("ne", G(V("view"), "/evidence/revision", C(None)), C(None)))
+    features = {"op": "unique", "value": Map(I("/observations"), G(V("item"), "/feature"))}
+    fit = Map(features, L([("allViews", Filter(I("/observations"), Q("eq", G(V("item"), "/feature"), V("feature")))),
+        ("views", Filter(V("allViews"), Q("eq", G(V("item"), "/visibility"), C("visible"))))],
+        T(Q("lt", Len(V("views")), C(2)), R(feature=V("feature"), state=C("underdetermined"), reason=C("fewer-than-two-visible-views"), observations=V("allViews")),
+            Require(Both(Q("eq", Len({"op": "unique", "value": Map(V("views"), G(V("item"), "/frame"))}), C(1)),
+                Q("eq", Len(Filter(V("views"), view_shape, "view")), Len(V("views")))), L([
+                ("initial", Call("character.initial", V("views"))),
+                ("fit", Fold(Range(C(0), I("/iterations")), R(point=V("initial"), iterations=C(0), converged=C(False)),
+                    T(G(V("acc"), "/converged"), V("acc"), iteration))),
+                ("final", Call("character.information", V("views"), G(V("fit"), "/point"), I("/robustThreshold")))],
+                R(feature=V("feature"), position=G(V("fit"), "/point"), frame=G(At(V("views"), C(0)), "/frame"),
+                  information=G(V("final"), "/matrix"), residuals=G(V("final"), "/observations"), iterations=G(V("fit"), "/iterations"),
+                  state=T(G(V("fit"), "/converged"), C("fitted"), C("iteration-bound")), observations=V("allViews"))),
+                "calibrated-native-camera-frame-and-evidence"))), "feature")
+    return Program(Require(Both(Q("ge", I("/iterations"), C(0)), Q("gt", I("/tolerance"), C(0.0)), Q("gt", I("/robustThreshold"), C(0.0))),
+        R(features=fit, scope=C("candidate-native-correspondence"), canonicalMutation=C(False), hiddenFeaturesInferred=C(False)),
+        "native-landmark-fit-policy"), functions)
+
+
+def compile_character_deform(profile_id):
+    """Apply actual owned skin weights to task geometry and semantic anchors."""
+    source = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=I("/mesh"), limit=C(1))}
+    transform = At(I("/transforms"), G(V("influence"), "/joint"))
+    matrix = G(transform, "/matrix", transform)
+    weighted = Fold(V("influences"), C([0.0, 0.0, 0.0]), L([("matrix", matrix), ("weight", G(V("influence"), "/weight"))],
+        Require(Both(Q("ge", V("weight"), C(0.0)), Q("le", V("weight"), C(1.0)), Q("eq", Len(V("matrix")), C(4)),
+            Q("eq", Len(Filter(V("matrix"), Q("eq", Len(V("item")), C(4)))), C(4)),
+            Q("eq", Len(Filter(C([0, 1, 2, 3]), Q("le", A("abs", A("sub", At(At(V("matrix"), C(3)), V("item")),
+                T(Q("eq", V("item"), C(3)), C(1.0), C(0.0)))), C(0.0)))), C(4))),
+            Map(C([0, 1, 2]), A("add", At(V("acc"), V("dimension")), A("mul", V("weight"),
+                A("add", At(At(V("matrix"), V("dimension")), C(3)), Fold(C([0, 1, 2]), C(0.0), A("add", V("total"),
+                    A("mul", At(At(V("matrix"), V("dimension")), V("coordinate")), At(V("vertex"), V("coordinate")))), "coordinate", "total")))), "dimension"),
+            "native-skin-weight-and-affine-frame")), "influence")
+    vertices = Map(G(V("mesh"), "/vertices"), L([("influences", At(G(V("mesh"), "/skinWeights"), V("index")))],
+        Require(Both(Q("eq", Len(V("vertex")), C(3)), Q("gt", Len(V("influences")), C(0)),
+            Q("le", A("abs", A("sub", Fold(V("influences"), C(0.0), A("add", V("acc"), G(V("item"), "/weight"))), C(1.0))), C(1e-8))),
+            weighted, "normalized-native-skin-weights")), "vertex")
+    anchors = Map(Filter(G(V("character"), "/correspondences"), Both(Q("eq", G(V("item"), "/representation"), I("/mesh")),
+        Q("eq", G(V("item"), "/locator/kind"), C("triangle-barycentric")))), L([
+        ("face", At(G(V("mesh"), "/faces"), G(V("edge"), "/locator/triangle"))),
+        ("weights", G(V("edge"), "/locator/barycentric"))], Require(Both(Q("eq", Len(V("face")), C(3)), Q("eq", Len(V("weights")), C(3)),
+            Q("eq", Len(Filter(V("weights"), Q("ge", V("item"), C(0.0)))), C(3)),
+            Q("le", A("abs", A("sub", Fold(V("weights"), C(0.0), A("add", V("acc"), V("item"))), C(1.0))), C(1e-8))),
+            R(feature=G(V("edge"), "/feature"), frame=I("/frame"), source=V("edge"),
+              position=Map(C([0, 1, 2]), Fold(C([0, 1, 2]), C(0.0), A("add", V("acc"), A("mul", At(V("weights"), V("corner")),
+                  At(At(V("vertices"), At(V("face"), V("corner"))), V("dimension")))), "corner"), "dimension")), "native-barycentric-correspondence")), "edge")
+    face_vectors = Map(G(V("mesh"), "/faces"), L([
+        ("a", At(V("vertices"), At(V("face"), C(0)))), ("b", At(V("vertices"), At(V("face"), C(1)))), ("c", At(V("vertices"), At(V("face"), C(2)))),
+        ("u", Map(C([0, 1, 2]), A("sub", At(V("b"), V("item")), At(V("a"), V("item"))))),
+        ("v", Map(C([0, 1, 2]), A("sub", At(V("c"), V("item")), At(V("a"), V("item")))))],
+        List(*[A("sub", A("mul", At(V("u"), C(a)), At(V("v"), C(b))), A("mul", At(V("u"), C(b)), At(V("v"), C(a))))
+            for a, b in ((1, 2), (2, 0), (0, 1))])), "face")
+    normal = L([("length", A("sqrt", Fold(V("vector"), C(0.0), A("add", V("acc"), A("mul", V("item"), V("item"))))))],
+        Require(Q("gt", V("length"), C(0.0)), Map(V("vector"), A("div", V("item"), V("length"))), "nondegenerate-deformed-native-surface"))
+    vertex_normals = Map(G(V("mesh"), "/vertexFaces"), L([("vertexIndex", V("index"))],
+        Require(Both(Q("gt", Len(V("incident")), C(0)), Q("eq", Len({"op": "unique", "value": V("incident")}), Len(V("incident"))),
+            Q("eq", Len(Filter(V("incident"), Q("in", V("vertexIndex"), At(G(V("mesh"), "/faces"), V("item"))))), Len(V("incident")))), L([
+            ("vector", Fold(V("incident"), C([0.0, 0.0, 0.0]), Map(C([0, 1, 2]),
+                A("add", At(V("acc"), V("dimension")), At(At(V("faceVectors"), V("faceIndex")), V("dimension"))), "dimension"), "faceIndex"))], normal),
+            "exact-native-vertex-incidence")), "incident")
+    return Program(L([("character", owned_profile_domain(profile_id, "character")), ("page", source),
+        ("mesh", G(At(G(V("page"), "/records"), C(0)), "/payload"))],
+        Require(Both(Q("eq", Len(G(V("page"), "/records")), C(1)), Q("eq", Len(G(V("mesh"), "/skinWeights")), Len(G(V("mesh"), "/vertices"))),
+            Q("eq", Len(G(V("mesh"), "/vertexFaces")), Len(G(V("mesh"), "/vertices"))), Q("eq", G(V("mesh"), "/frame"), I("/frame"))),
+            L([("vertices", vertices), ("faceVectors", face_vectors)],
+            R(mesh=I("/mesh"), native=Merge(V("mesh"), R(vertices=V("vertices"), normals=vertex_normals, faceNormals=Map(V("faceVectors"), normal, "vector"),
+                deformation=R(operation=C("linear-blend-skinning"), sourceRevision=G(V("page"), "/revision"), transforms=I("/transforms")),
+                normalPolicy=C("derived-area-weighted-native-surface"))), anchors=anchors,
+              scope=C("task-state"), receiverModified=C(False))), "actual-owned-native-mesh-frame-and-skin")))
+
+
+def compile_character_geometry(namespace, decoder_operation):
+    """Expose actual owned mesh buffers or fully decoded original GLB content."""
+    from .owned.production_native import resource_functions
+    functions = resource_functions()
+    query = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=I("/mesh"), limit=C(1))}
+    decoded = L([("resource", Call("read_resource", R(namespace=C(namespace), revision=G(V("page"), "/revision"), object=G(V("native"), "/resource"))))],
+        G({"op": "native.invoke", "request": R(operation=C(decoder_operation), revision=C("self"), inputs=R(bytes=G(V("resource"), "/bytes")))}, "/result"))
+    return Program(L([("page", query)], Require(Q("eq", Len(G(V("page"), "/records")), C(1)), L([
+        ("native", G(At(G(V("page"), "/records"), C(0)), "/payload")),
+        ("geometry", T(Q("ne", G(V("native"), "/vertices", C(None)), C(None)), V("native"),
+            Require(Q("eq", G(V("native"), "/mime"), C("model/gltf-binary")), decoded, "actual-owned-mesh-or-self-contained-glb")))],
+        R(mesh=I("/mesh"), native=V("geometry"), semanticBindings=G(V("native"), "/semanticBindings", C([])),
+          source=R(namespace=G(V("page"), "/namespace"), revision=G(V("page"), "/revision"), object=I("/mesh")), canonicalMutation=C(False))),
+        "actual-character-mesh-object")), functions)
 
 
 def compile_selection(methodology):
@@ -560,6 +1007,204 @@ def compile_controls(controls):
     return Program(body, functions)
 
 
+def compile_methodology_population(methodology):
+    """Measure every candidate pair and the complete native design population."""
+    descriptors = keyed(methodology["differentiation"]["descriptors"])
+    if not descriptors:
+        fail("unacquired_differentiation", "A Methodology must own actual native differentiation measurements")
+    minimum = finite(methodology["differentiation"]["minimumDistance"])
+    if minimum < 0:
+        fail("invalid_differentiation", "Native differentiation threshold must be nonnegative")
+    values, distances, weights = {}, {}, {}
+    for identity, descriptor in sorted(descriptors.items()):
+        weights[identity] = finite(descriptor.get("weight", 1))
+        if weights[identity] < 0:
+            fail("invalid_differentiation", "Native measurement weight cannot be negative", descriptor=identity)
+        if descriptor.get("path"):
+            if not descriptor["path"].startswith("/"):
+                fail("invalid_native_measurement", "Native descriptor path is not a scoped JSON pointer", descriptor=identity)
+            values[identity] = G(G(V("candidate"), "/native"), descriptor["path"], C(None))
+        elif descriptor.get("measure") in ("node-count", "relation-count"):
+            field = "/nodes" if descriptor["measure"] == "node-count" else "/relations"
+            values[identity] = Len(Entries(G(G(V("candidate"), "/native"), descriptor.get("graphPath", "/graph") + field)))
+        else:
+            fail("unacquired_native_measurement", "A descriptor requires an actual native path or structural measurement", descriptor=identity)
+        left, right = At(G(V("left"), "/values"), C(identity)), At(G(V("right"), "/values"), C(identity))
+        if descriptor["metric"] == "categorical":
+            distance = T(Q("eq", left, right), C(0.0), C(1.0))
+        elif descriptor["metric"] == "normalized-l2":
+            scale = finite(descriptor["scale"])
+            if scale <= 0:
+                fail("invalid_differentiation", "Native vector distance needs a positive declared scale", descriptor=identity)
+            distance = Require(Both(Q("eq", Len(left), Len(right)), Q("gt", Len(left), C(0))), A("div", A("sqrt",
+                Fold(Range(C(0), Len(left)), C(0.0), A("add", V("acc"), A("pow", A("sub", At(left, V("item")), At(right, V("item"))), C(2.0))))), C(scale)), "native-diversity-vector-shape")
+        elif descriptor["metric"] == "normalized-absolute":
+            scale = finite(descriptor["scale"])
+            if scale <= 0:
+                fail("invalid_differentiation", "Native scalar distance needs a positive declared scale", descriptor=identity)
+            distance = A("div", A("abs", A("sub", left, right)), C(scale))
+        elif descriptor["metric"] == "set-jaccard":
+            distance = L([("union", {"op": "unique", "value": Concat(left, right)}),
+                ("intersection", {"op": "unique", "value": Filter(left, Q("in", V("item"), right))})],
+                T(Q("eq", Len(V("union")), C(0)), C(0.0), A("sub", C(1.0), A("div", Len(V("intersection")), Len(V("union"))))))
+        else:
+            fail("invalid_differentiation", "Native differentiation metric has no owned implementation", descriptor=identity)
+        distances[identity] = T(Both(Q("ne", left, C(None)), Q("ne", right, C(None))), distance, C(None))
+    total_weight = sum(weights.values())
+    if total_weight <= 0:
+        fail("invalid_differentiation", "At least one actual native measurement must contribute")
+    measured = Map(I("/candidates"), R(index=V("index"), values=R(**values),
+        invariantValidation=G(V("candidate"), "/validation", C(None)), integrationEvidence=G(V("candidate"), "/integrationEvidence", C(None))), "candidate")
+    pairs = Fold(Range(C(0), Len(V("measured"))), C([]), Concat(V("acc"), Map(Range(Z("add", V("i"), C(1)), Len(V("measured"))),
+        L([("left", At(V("measured"), V("i"))), ("right", At(V("measured"), V("j"))), ("distances", R(**distances)),
+            ("observed", Q("eq", Len(Filter(Entries(V("distances")), Q("ne", At(V("item"), C(1)), C(None)))), C(len(descriptors)))),
+            ("distance", T(V("observed"), A("div", A("add", *[A("mul", C(weight), At(V("distances"), C(identity))) for identity, weight in weights.items()]), C(total_weight)), C(None)))],
+            R(pair=List(V("i"), V("j")), values=V("distances"), distance=V("distance"), minimum=C(minimum),
+              state=T(V("observed"), T(Q("ge", V("distance"), C(minimum)), C("distinct-under-native-metric"), C("native-population-collision")), C("unobserved-native-diversity")))), "j")), "i")
+    dimensions = List(*[L([("values", Map(V("measured"), At(G(V("item"), "/values"), C(identity))))],
+        R(descriptor=C(identity), count=Len({"op": "unique", "value": Filter(V("values"), Q("ne", V("item"), C(None)))}),
+          required=C(descriptor.get("minimumDistinct", 1)), observations=Len(Filter(V("values"), Q("ne", V("item"), C(None)))),
+          state=T(Both(Q("eq", Len(Filter(V("values"), Q("ne", V("item"), C(None)))), Len(V("measured"))),
+               Q("ge", Len({"op": "unique", "value": Filter(V("values"), Q("ne", V("item"), C(None)))}), C(descriptor.get("minimumDistinct", 1)))),
+               C("native-coverage-satisfied"), C("insufficient-native-coverage")))) for identity, descriptor in sorted(descriptors.items())])
+    failures = Concat(
+        Map(Filter(V("pairs"), Q("ne", G(V("item"), "/state"), C("distinct-under-native-metric"))), R(code=G(V("item"), "/state"), pair=G(V("item"), "/pair"), witness=V("item"))),
+        Map(Filter(V("dimensions"), Q("ne", G(V("item"), "/state"), C("native-coverage-satisfied"))), R(code=G(V("item"), "/state"), descriptor=G(V("item"), "/descriptor"), witness=V("item"))),
+        Map(Filter(V("measured"), Q("ne", G(V("item"), "/invariantValidation/valid", C(None)), C(True))),
+            R(code=C("native-invariant-unproven"), candidate=G(V("item"), "/index"), witness=G(V("item"), "/invariantValidation"))),
+        Map(Filter(V("measured"), Q("ne", G(V("item"), "/integrationEvidence/valid", C(None)), C(True))),
+            R(code=C("joint-integration-unproven"), candidate=G(V("item"), "/index"), witness=G(V("item"), "/integrationEvidence"))),
+        T(Q("eq", Len(V("measured")), I("/requested")), C([]), List(R(code=C("incomplete-population"), requested=I("/requested"), available=Len(V("measured"))))))
+    return Program(L([("measured", measured), ("pairs", pairs), ("dimensions", dimensions), ("failures", failures)],
+        R(state=T(Q("eq", Len(V("failures")), C(0)), C("native-predicates-satisfied"), C("incomplete")), pairs=V("pairs"), dimensions=V("dimensions"), failures=V("failures"),
+          accepted=C(False), artisticDifferentiation=C("requires-independent-comparison"))))
+
+
+def compile_methodology_validation(methodology):
+    """Compile acquired native predicates rather than trust generated flags."""
+    predicates = keyed(methodology["invariants"])
+    if not predicates:
+        fail("unacquired_native_predicates", "A Methodology needs actual file-owned construction predicates")
+    rows = []
+    for identity, predicate in sorted(predicates.items()):
+        expression = predicate.get("predicate")
+        if not isinstance(expression, dict) or not expression.get("op"):
+            fail("unacquired_native_predicate", "A constraint description is not an implemented native predicate", predicate=identity)
+        rows.append(R(id=C(identity), valid=expression, scope=C(predicate["scope"]), authority=C(predicate["authority"]),
+                      evidence=C(predicate.get("evidence", []))))
+    return Program(L([("predicates", List(*rows))], R(valid=Q("eq", Len(Filter(V("predicates"), Q("eq", G(V("item"), "/valid"), C(True)))), Len(V("predicates"))),
+        predicates=V("predicates"), authority=C(methodology["authority"]), independentArtisticEvaluation=C("required"))), methodology.get("predicateFunctions", {}))
+
+
+def compile_methodology_integration(methodology):
+    """Evaluate actual same-seed ablations and a declared joint native witness."""
+    integration = methodology["integration"]
+    threshold = finite(integration["minimumEffect"])
+    mixed_threshold = finite(integration["minimumMixedInteraction"])
+    if min(threshold, mixed_threshold) <= 0 or not integration["statisticPath"].startswith("/"):
+        fail("unacquired_integration_predicate", "Joint integration requires a native statistic and positive admitted thresholds")
+    joint = integration.get("jointPredicate")
+    if joint is not None and (not isinstance(joint, dict) or joint.get("op") == "const"):
+        fail("unimplemented_joint_predicate", "A joint integration witness requires an actual native predicate")
+    rows = Map(I("/counterfactuals"), R(mask=G(V("row"), "/mask"), active=G(V("row"), "/active"),
+        state=G(V("row"), "/state"), native=G(V("row"), "/native"), receipt=G(V("row"), "/receipt"),
+        statistic=T(Q("eq", G(V("row"), "/state"), C("constructed")), G(G(V("row"), "/native"), integration["statisticPath"], C(None)), C(None))), "row")
+    complete = Both(Q("eq", Len(V("rows")), V("count")), Q("eq", Len(Filter(V("rows"), Q("ne", G(V("item"), "/statistic"), C(None)))), V("count")))
+    effects = Map(Range(C(0), Len(I("/requiredConcepts"))), L([
+        ("mask", Z("xor", Z("sub", V("count"), C(1)), Z("shl", C(1), V("concept")))),
+        ("without", At(V("rows"), V("mask")))],
+        R(concept=At(I("/requiredConcepts"), V("concept")), counterfactual=V("without"),
+          change=T(Q("ne", G(V("without"), "/statistic"), C(None)), A("abs", A("sub", V("statistic"), G(V("without"), "/statistic"))), C(None)))), "concept")
+    mixed = T(V("complete"), Fold(V("rows"), C(0.0), A("add", V("acc"), A("mul",
+        T(Q("eq", Z("rem", Z("sub", Len(I("/requiredConcepts")), Len(G(V("row"), "/active"))), C(2)), C(0)), C(1.0), C(-1.0)),
+        G(V("row"), "/statistic"))), "row"), C(None))
+    return Program(L([("rows", rows), ("count", Z("shl", C(1), Len(I("/requiredConcepts")))),
+        ("statistic", G(I("/native"), integration["statisticPath"])), ("complete", complete), ("effects", effects), ("mixed", mixed),
+        ("joint", joint if joint is not None else C(False)),
+        ("allEffects", Q("eq", Len(Filter(V("effects"), Both(Q("ne", G(V("item"), "/change"), C(None)),
+            Q("ge", G(V("item"), "/change"), C(threshold))))), Len(I("/requiredConcepts"))))],
+        R(valid=Either(Q("le", Len(I("/requiredConcepts")), C(1)), Both(V("allEffects"), Either(
+              Both(V("complete"), Q("ge", A("abs", V("mixed")), C(mixed_threshold))), V("joint")))),
+          effects=V("effects"), mixedInteraction=V("mixed"), jointWitness=V("joint"), counterfactuals=V("rows"),
+          incompleteCounterfactuals=Filter(V("rows"), Q("ne", G(V("item"), "/state"), C("constructed"))),
+          independentArtisticEvaluation=C("required"))), integration.get("functions", {}))
+
+
+def compile_methodology_production(methodology, operation_ids):
+    """A complete native specialist task, including all-population repair.
+
+    Construction and literal understanding execute their actual file-owned
+    closures. All semantic state is supplied directly to the compatible media
+    producer under its declared construction role. No knowledge is converted
+    into a prompt, receiver adaptation or a transient substitute knowledge file.
+    """
+    def invoke(operation, inputs):
+        return {"op": "native.invoke", "request": R(operation=C(operation_ids[operation]), revision=C("self"), inputs=inputs)}
+    functions = {}
+    control_values = Obj(Map(Entries(I("/controls")), List(At(V("entry"), C(0)),
+        G(invoke("methodology.controls", R(control=At(V("entry"), C(0)), score=At(V("entry"), C(1)))), "/result")), "entry"))
+    literal = G(invoke("methodology.literal", R(literal=G(V("binding"), "/identity"), context=I("/context"),
+        seed=R(seed=I("/seed"), slot=G(V("binding"), "/slot"), candidate=V("candidateIndex")))), "/result")
+    bound = Map(V("bindings"), T(Q("eq", G(V("binding"), "/native", C(None)), C(None)), L([("literal", literal)],
+        Require(Both(Q("eq", G(V("literal"), "/canonicalAdmission"), C(False)), Q("ne", G(V("literal"), "/fragment", C(None)), C(None))),
+            Merge(V("binding"), R(native=G(V("literal"), "/fragment"), literalEvidence=G(V("literal"), "/evidence"), temporary=C(True))),
+            "unresolved-literal-cannot-become-canonical-or-empty")), V("binding")), "binding")
+    functions["methodology.bind-literals"] = {"parameters": ["bindings", "candidateIndex"], "body": bound}
+    native_context = Merge(I("/context"), R(instruction=I("/instruction"), selectedBindings=V("active"), controls=V("controls"),
+        seed=V("constructionSeed"), frozenSlots=Map(V("bindings"), G(V("item"), "/slot")), previousNative=V("previous"), counterexamples=V("counterexamples"),
+        variationScope=C(methodology["selectionPolicy"].get("variationScope", "owned-native-construction"))))
+    construct = invoke("methodology.construct", R(state=native_context))
+    active = Filter(V("bindings"), Q("ne", Z("and", V("mask"), Z("shl", C(1), V("index"))), C(0)), "binding")
+    counterfactuals = Map(Range(C(0), Z("shl", C(1), Len(V("bindings")))), L([("active", active), ("call", construct),
+        ("native", G(V("call"), "/result/native", C(None)))],
+        R(mask=V("mask"), active=Map(V("active"), G(V("item"), "/identity")), native=V("native"), receipt=G(V("call"), "/receipt"),
+          state=T(Q("eq", V("native"), C(None)), C("infeasible"), C("constructed")))), "mask")
+    functions["methodology.candidate"] = {"parameters": ["bindings", "candidateIndex", "controls", "repairIndex", "previous", "counterexamples"], "body": L([
+        ("constructionSeed", R(seed=I("/seed"), candidate=V("candidateIndex"), repair=V("repairIndex"))),
+        ("counterfactuals", counterfactuals), ("full", At(V("counterfactuals"), Z("sub", Len(V("counterfactuals")), C(1)))),
+        ("native", G(V("full"), "/native")), ("concepts", Map(V("bindings"), G(V("item"), "/identity")))],
+        Require(Q("ne", V("native"), C(None)), L([
+            ("validation", invoke("methodology.validate", R(native=V("native"), context=Merge(I("/context"), R(bindings=V("bindings"), controls=V("controls")))))),
+            ("integration", invoke("methodology.integration", R(native=V("native"), counterfactuals=V("counterfactuals"), requiredConcepts=V("concepts"))))],
+            R(index=V("candidateIndex"), native=V("native"), bindings=V("bindings"), controls=V("controls"), seed=V("constructionSeed"),
+              validation=G(V("validation"), "/result"), integrationEvidence=G(V("integration"), "/result"),
+              receipts=List(G(V("validation"), "/receipt"), G(V("integration"), "/receipt"), G(V("full"), "/receipt")))),
+            "complete-selected-native-design-infeasible"))}
+    initial = Map(G(V("selection"), "/candidates"), L([("bindings", Call("methodology.bind-literals", G(V("candidate"), "/bindings"), V("index")))],
+        Call("methodology.candidate", V("bindings"), V("index"), V("controls"), C(0), C(None), C([]))), "candidate")
+    population_call = lambda candidates: invoke("methodology.population", R(candidates=candidates, requested=I("/count")))
+    repair = L([("prior", V("acc")), ("population", G(V("prior"), "/population")),
+        ("failures", G(V("prior"), "/validation/failures")),
+        ("population", Map(V("population"), Call("methodology.candidate", G(V("candidate"), "/bindings"), V("index"), V("controls"),
+            Z("add", V("repair"), C(1)), G(V("candidate"), "/native"), R(population=V("population"), failures=V("failures"))), "candidate")),
+        ("validationCall", population_call(V("population")))],
+        R(population=V("population"), validation=G(V("validationCall"), "/result"),
+          journal=Concat(G(V("prior"), "/journal"), List(R(repair=Z("add", V("repair"), C(1)), failures=V("failures"),
+            receipt=G(V("validationCall"), "/receipt"), nativeDigest={"op": "digest", "domain": "methodology-population/v1", "value": V("population")})))))
+    producer = I("/producer")
+    production_inputs = Merge(G(producer, "/inputs"), Obj(List(List(G(producer, "/constructionRole"),
+        R(native=G(V("candidate"), "/native"), constraints=G(V("candidate"), "/validation"), integration=G(V("candidate"), "/integrationEvidence"),
+          source=R(authority=C(methodology["authority"]), operation=C(operation_ids["methodology.construct"])),
+          retainedBindings=G(V("candidate"), "/bindings"))))), R(seed=G(V("candidate"), "/seed"), revision=G(producer, "/revision"), instruction=I("/instruction")))
+    outputs = Map(G(V("final"), "/population"), R(index=G(V("candidate"), "/index"),
+        production={"op": "native.invoke", "request": R(namespace=G(producer, "/namespace"), revision=G(producer, "/revision"),
+            operation=G(producer, "/operation"), inputs=production_inputs, lease=G(producer, "/lease", C(None)),
+            lease_epoch=G(producer, "/lease_epoch", C(None)), generation=G(producer, "/generation", C(None)),
+            binding=G(producer, "/binding", C(None)))}), "candidate")
+    return Program(Require(Both(Q("ge", I("/maximumRepairs"), C(0)), Q("gt", I("/count"), C(0))), L([
+        ("selectionCall", invoke("methodology.select", R(selections=I("/selections"), count=I("/count"), seed=I("/seed")))),
+        ("selection", G(V("selectionCall"), "/result"))],
+        T(Q("ne", G(V("selection"), "/state"), C("bound-selection")),
+            R(state=C("clarification-required"), population=C([]), validation=V("selection"), outputs=C([]), journal=List(V("selectionCall")), receiverModified=C(False), empiricalAcceptance=C("pending")),
+            L([("controls", control_values), ("population", initial), ("validationCall", population_call(V("population"))),
+                ("initial", R(population=V("population"), validation=G(V("validationCall"), "/result"), journal=List(V("selectionCall"), V("validationCall")))),
+                ("final", Fold(Range(C(0), I("/maximumRepairs")), V("initial"), T(Q("eq", G(V("acc"), "/validation/state"), C("native-predicates-satisfied")), V("acc"), repair), "repair")),
+                ("ready", Q("eq", G(V("final"), "/validation/state"), C("native-predicates-satisfied")))],
+                R(state=T(V("ready"), C("constructed-native-population"), C("native-population-repair-bound")), population=G(V("final"), "/population"),
+                  validation=G(V("final"), "/validation"), outputs=T(V("ready"), outputs, C([])), journal=G(V("final"), "/journal"),
+                  receiverModified=C(False), empiricalAcceptance=C("pending-independent-finished-work-evaluation"))))), "native-specialist-population-budget"), functions)
+
+
 def compile_dpo(methodology, namespace):
     """Compile automatic typed graph matching and owned DPO productions.
 
@@ -582,7 +1227,7 @@ def compile_dpo(methodology, namespace):
             fail("invalid_graph_interface", "Owned production deletion/interface does not match its actual left and right graphs", rule=rule_id)
         if rule.get("scale") not in ("macro", "meso", "micro"):
             fail("invalid_graph_scale", "Native production has no actual construction scale", rule=rule_id)
-        for name in left.keys() & right.keys():
+        for name in sorted(left.keys() & right.keys()):
             for field in ("type", "role", "units", "frame"):
                 if field in left[name] and field in right[name] and left[name][field] != right[name][field]:
                     fail("incompatible_graph_interface", "A preserved typed interface cannot silently change role/unit/frame", rule=rule_id, node=name, field=field)
@@ -643,30 +1288,35 @@ def compile_dpo(methodology, namespace):
         generated_edges = []
         for name, edge in sorted(right_edges.items()):
             ports = edge.get("ports", {})
-            if not ports or any(target not in right and target not in left - removed for target in ports.values()):
+            if not ports or any(target not in right and target not in left.keys() - removed for target in ports.values()):
                 fail("unbound_graph_construction", "Owned right relation refers to no preserved or new role", rule=rule_id, relation=name)
             identity = At(G(V("mapping"), "/relations"), C(name)) if name in left_edges else fresh(name, "relation")
             bound_ports = R(**{role: node_ids[target] if target in node_ids else At(G(V("mapping"), "/nodes"), C(target)) for role, target in ports.items()})
-            generated_edges.append(List(identity, Merge(instantiate(edge), R(id=identity, ports=bound_ports))))
+            base = At(G(I("/state"), "/relations"), identity) if name in left_edges else C({})
+            generated_edges.append(List(identity, Merge(base, instantiate(edge), R(id=identity, ports=bound_ports))))
         retained_nodes = Obj(Filter(Entries(G(I("/state"), "/nodes")), {"op": "not", "value": Q("in", At(V("item"), C(0)), remove_nodes)}))
         retained_edges = Obj(surviving)
         required = I("/requiredConcepts")
         concept_check = Q("eq", Len(Filter(required, Q("in", V("item"), C(rule.get("jointConcepts", []))))), Len(required))
+        fresh_checks = [
+            *[{"op": "not", "value": Q("in", node_ids[name], {"op": "keys", "value": G(I("/state"), "/nodes")})} for name in sorted(right.keys() - left.keys())],
+            *[{"op": "not", "value": Q("in", fresh(name, "relation"), {"op": "keys", "value": G(I("/state"), "/relations")})} for name in sorted(right_edges.keys() - left_edges.keys())],
+        ]
         body = Require(Both(concept_check, Either(Q("le", Len(required), C(1)), C(bool(rule.get("nonfactorizationEvidence"))))),
             L([("matches", valid_maps)], Require(Q("gt", Len(V("matches")), C(0)),
-                L([("mapping", Call("draw", V("matches"), R(seed=I("/seed"), rule=C(rule_id)), C(0)))],
+                L([("mapping", Call("draw", V("matches"), R(seed=I("/seed"), rule=C(rule_id)), C(0)))], Require(Both(*fresh_checks),
                     R(native=Merge(I("/state"), R(nodes=Merge(retained_nodes, generated_nodes), relations=Merge(retained_edges, Obj(List(*generated_edges))))),
                       rule=C(rule_id), bindings=V("mapping"), receiverModified=C(False),
                       witness=R(type=C("typed-native-graph-production"), scale=C(rule["scale"]), requiredConcepts=required,
                         jointConcepts=C(rule.get("jointConcepts", [])), nonfactorizationEvidence=C(rule.get("nonfactorizationEvidence")),
                         removedNodes=remove_nodes, removedRelations=remove_relations),
-                      acceptance=C("requires-native-invariants-and-independent-artistic-evaluation"))), "no-legal-typed-graph-match")),
+                      acceptance=C("requires-native-invariants-and-independent-artistic-evaluation")), "new-native-identity-cannot-overwrite-existing-role")), "no-legal-typed-graph-match")),
             "native-production-must-exercise-actual-selected-concepts")
         dispatch = T(Q("eq", I("/rule"), C(rule_id)), body, dispatch)
     return Program(dispatch, functions)
 
 
-def compile_motion(motion):
+def compile_motion(motion, profile_id=None):
     """Compile file-owned periodic field evaluation, including exact derivative."""
     rows = []
     for identity, driver in keyed(motion["drivers"]).items():
@@ -674,7 +1324,8 @@ def compile_motion(motion):
         if type(numerator) is not int or type(denominator) is not int or min(numerator, denominator) <= 0:
             fail("invalid_period", "Motion period must be an exact positive rational")
         duration = numerator / denominator
-        phase = A("sub", A("div", I("/time"), C(duration)), A("floor", A("div", I("/time"), C(duration))))
+        phase_value = A("add", A("div", I("/time"), C(duration)), C(finite(driver.get("phase", 0))))
+        phase = A("sub", phase_value, A("floor", phase_value))
         if driver["basis"] == "harmonic":
             dimensions = len(driver["offset"])
             values, velocities = [], []
@@ -719,7 +1370,222 @@ def compile_motion(motion):
         else:
             fail("unknown_motion_basis", "Motion field basis requires its actual owned portable evaluator", basis=driver["basis"])
         rows.append(Merge(C({key: driver[key] for key in ("target", "effect", "frame", "units")}), C({"id": identity}), field))
+    # Live native fields are read from the pinned revision when the file is
+    # constructed. A canonical edit cannot leave an older copied phase or
+    # amplitude hidden inside an otherwise current executable closure.
+    if profile_id is not None:
+        functions = motion_program_functions()
+        drivers = Map(Entries(G(V("motion"), "/drivers")), L([
+            ("driver", At(V("entry"), C(1)))], Merge(V("driver"), R(id=At(V("entry"), C(0))),
+                Call("motion.field", V("driver"), I("/time")))), "entry")
+        return Program(L([("motion", owned_profile_domain(profile_id, "motion"))],
+            R(time=I("/time"), drivers=drivers, scope=C("task-state"), receiverModified=C(False))), functions)
     return Program(R(time=I("/time"), drivers=List(*rows), scope=C("task-state"), receiverModified=C(False)))
+
+
+def motion_program_functions():
+    """Owned time-field and periodic boundary algebra for native 2D and 3D.
+
+    The VM executes only generic arithmetic, iteration and a bounded linear
+    solve. Driver meaning, temporal basis, response equation, contact handling
+    and residual witnesses remain code and data in the owning Motion file.
+    """
+    functions = {}
+    functions["motion.gcd"] = {"parameters": ["a", "b"], "body": T(Q("eq", V("b"), C(0)), V("a"),
+        Call("motion.gcd", V("b"), Z("rem", V("a"), V("b"))))}
+    reduced = L([("g", Call("motion.gcd", At(V("period"), C(0)), At(V("period"), C(1))))],
+        List(Z("div", At(V("period"), C(0)), V("g")), Z("div", At(V("period"), C(1)), V("g"))))
+    functions["motion.period"] = {"parameters": ["period"], "body": Require(Both(Q("eq", Len(V("period")), C(2)),
+        Q("gt", At(V("period"), C(0)), C(0)), Q("gt", At(V("period"), C(1)), C(0))), reduced, "positive-exact-motion-period")}
+    functions["motion.common"] = {"parameters": ["left", "right"], "body": L([
+        ("a", Call("motion.period", V("left"))), ("b", Call("motion.period", V("right")))],
+        List(Z("mul", Z("div", At(V("a"), C(0)), Call("motion.gcd", At(V("a"), C(0)), At(V("b"), C(0)))), At(V("b"), C(0))),
+             Call("motion.gcd", At(V("a"), C(1)), At(V("b"), C(1)))))}
+    theta = A("mul", C(math.tau), G(V("term"), "/order"), V("phase"))
+    sine, cosine = At(G(V("term"), "/sin"), V("dimension")), At(G(V("term"), "/cos"), V("dimension"))
+    harmonic_value = Fold(G(V("driver"), "/harmonics"), At(G(V("driver"), "/offset"), V("dimension")),
+        A("add", V("acc"), A("mul", sine, A("sin", theta)), A("mul", cosine, A("cos", theta))), "term")
+    harmonic_velocity = Fold(G(V("driver"), "/harmonics"), C(0.0), A("add", V("acc"),
+        A("mul", A("div", A("mul", C(math.tau), G(V("term"), "/order")), V("duration")),
+            A("sub", A("mul", sine, A("cos", theta)), A("mul", cosine, A("sin", theta))))), "term")
+    valid_terms = Q("eq", Len(Filter(G(V("driver"), "/harmonics"), Both(
+        Q("gt", G(V("term"), "/order"), C(0)), Q("eq", Z("rem", G(V("term"), "/order"), C(1)), C(0)),
+        Q("eq", Len(G(V("term"), "/sin")), V("dimensions")), Q("eq", Len(G(V("term"), "/cos")), V("dimensions"))), "term")), Len(G(V("driver"), "/harmonics")))
+    harmonic = L([("dimensions", Len(G(V("driver"), "/offset")))], Require(Both(Q("gt", V("dimensions"), C(0)), valid_terms),
+        R(value=Map(Range(C(0), V("dimensions")), harmonic_value, "dimension"),
+          derivative=Map(Range(C(0), V("dimensions")), harmonic_velocity, "dimension")), "native-harmonic-shape"))
+    def control(delta):
+        return At(At(V("controls"), Z("rem", Z("add", V("segment"), C(delta)), Len(V("controls")))), V("dimension"))
+    coefficients = [("a", control(-1)), ("b", control(0)), ("c", control(1)), ("d", control(2)),
+        ("c0", A("mul", C(2), V("b"))), ("c1", A("sub", V("c"), V("a"))),
+        ("c2", A("add", A("mul", C(2), V("a")), A("mul", C(-5), V("b")), A("mul", C(4), V("c")), A("neg", V("d")))),
+        ("c3", A("add", A("neg", V("a")), A("mul", C(3), V("b")), A("mul", C(-3), V("c")), V("d")))]
+    cubic_value = L(coefficients, A("mul", C(0.5), A("add", V("c0"), A("mul", V("c1"), V("t")),
+        A("mul", V("c2"), V("t"), V("t")), A("mul", V("c3"), V("t"), V("t"), V("t")))))
+    cubic_velocity = L(coefficients, A("mul", A("div", A("mul", C(0.5), Len(V("controls"))), V("duration")),
+        A("add", V("c1"), A("mul", C(2), V("c2"), V("t")), A("mul", C(3), V("c3"), V("t"), V("t")))))
+    cubic = L([("controls", G(V("driver"), "/controls"))], Require(Q("ge", Len(V("controls")), C(4)), L([
+        ("dimensions", Len(At(V("controls"), C(0)))),
+        ("segment", Fold(Range(C(0), Len(V("controls"))), C(0), T(Q("ge", V("phase"), A("div", V("item"), Len(V("controls")))), V("item"), V("acc")))),
+        ("t", A("sub", A("mul", V("phase"), Len(V("controls"))), V("segment")))],
+        Require(Both(Q("gt", V("dimensions"), C(0)), Q("eq", Len(Filter(V("controls"), Q("eq", Len(V("item")), V("dimensions")))), Len(V("controls")))),
+            R(value=Map(Range(C(0), V("dimensions")), cubic_value, "dimension"),
+              derivative=Map(Range(C(0), V("dimensions")), cubic_velocity, "dimension")), "native-periodic-control-shape")), "native-periodic-control-count"))
+    functions["motion.field"] = {"parameters": ["driver", "time"], "body": L([
+        ("period", Call("motion.period", G(V("driver"), "/period"))),
+        ("duration", A("div", At(V("period"), C(0)), At(V("period"), C(1)))),
+        ("cycle", A("add", A("div", V("time"), V("duration")), G(V("driver"), "/phase", C(0.0)))),
+        ("phase", A("sub", V("cycle"), A("floor", V("cycle"))))],
+        T(Q("eq", G(V("driver"), "/basis"), C("harmonic")), harmonic,
+          T(Q("eq", G(V("driver"), "/basis"), C("periodic-cubic")), cubic,
+            Require(C(False), C(None), "unsupported-owned-motion-basis"))))}
+    functions["motion.channel"] = {"parameters": ["driver", "channel"], "body": Fold(
+        Range(C(0), Len(G(V("driver"), "/channels"))), C(-1), T(Q("eq", At(G(V("driver"), "/channels"), V("item")), V("channel")), V("item"), V("acc")))}
+    functions["motion.dft"] = {"parameters": ["values", "frequency"], "body": R(
+        real=Fold(Range(C(0), Len(V("values"))), C(0.0), A("add", V("acc"), A("mul", At(V("values"), V("sample")),
+            A("div", A("cos", A("div", A("mul", C(math.tau), V("frequency"), V("sample")), Len(V("values")))), Len(V("values"))))), "sample"),
+        imag=Fold(Range(C(0), Len(V("values"))), C(0.0), A("sub", V("acc"), A("mul", At(V("values"), V("sample")),
+            A("div", A("sin", A("div", A("mul", C(math.tau), V("frequency"), V("sample")), Len(V("values")))), Len(V("values"))))), "sample"))}
+    # Every physical channel declares the state and load units separately. Force
+    # and displacement are never silently grouped because their units happen to
+    # match, nor are unlike frames made compatible by a shared target label.
+    bound_drivers = Map(V("drivers"), L([("channels", G(V("driver"), "/channels", Range(C(0), V("n"))))],
+        Require(Both(Q("eq", G(V("driver"), "/frame"), G(V("system"), "/frame")),
+            Q("eq", G(V("driver"), "/units"), T(Q("eq", G(V("driver"), "/effect"), C("force")), G(V("system"), "/forceUnits"), G(V("system"), "/stateUnits"))),
+            Q("eq", Len({"op": "unique", "value": V("channels")}), Len(V("channels"))),
+            Q("eq", Len(Filter(V("channels"), Both(Q("ge", V("item"), C(0)), Q("lt", V("item"), V("n")), Q("eq", Z("rem", V("item"), C(1)), C(0))))), Len(V("channels")))),
+            Merge(V("driver"), R(channels=V("channels"))), "motion-response-frame-unit-channel-compatibility")), "driver")
+    sample_fields = Map(Range(C(0), V("frames")), Map(V("bound"), L([
+        ("field", Call("motion.field", V("driver"), A("div", A("mul", V("sample"), V("duration")), V("frames"))))],
+        Require(Q("eq", Len(G(V("field"), "/value")), Len(G(V("driver"), "/channels"))), Merge(V("driver"), V("field")), "motion-response-dimensionality")), "driver"), "sample")
+    channel_drivers = Filter(V("bound"), Q("in", V("dimension"), G(V("driver"), "/channels")), "driver")
+    contacts = Filter(channel_drivers, Q("eq", G(V("driver"), "/effect"), C("hard-contact")), "driver")
+    fixed = Map(Range(C(0), V("n")), Q("gt", Len(contacts), C(0)), "dimension")
+    def effective_matrix(name, property_name):
+        return Map(Range(C(0), V("n")), Map(Range(C(0), V("n")), A("add", At(At(G(V("system"), "/" + name), V("row")), V("column")),
+            T(Q("eq", V("row"), V("column")), Fold(V("bound"), C(0.0), T(Both(Q("eq", G(V("driver"), "/effect"), C("soft-trajectory")),
+                Q("in", V("row"), G(V("driver"), "/channels"))), Require(Q("ge", G(V("driver"), "/" + property_name), C(0.0)),
+                    A("add", V("acc"), G(V("driver"), "/" + property_name)), "passive-native-response"), V("acc")), "driver"), C(0.0))), "column"), "row")
+    force_component = Fold(V("sampleFields"), C(0.0), L([("channel", Call("motion.channel", V("driver"), V("dimension")))],
+        T(Q("lt", V("channel"), C(0)), V("acc"),
+            T(Q("eq", G(V("driver"), "/effect"), C("force")), A("add", V("acc"), At(G(V("driver"), "/value"), V("channel"))),
+                T(Q("eq", G(V("driver"), "/effect"), C("soft-trajectory")), A("add", V("acc"),
+                    A("mul", G(V("driver"), "/stiffness"), A("sub", At(G(V("driver"), "/value"), V("channel")), At(V("rest"), V("dimension")))),
+                    A("mul", G(V("driver"), "/damping"), At(G(V("driver"), "/derivative"), V("channel")))), V("acc"))))), "driver")
+    forcing = Map(V("fields"), Map(Range(C(0), V("n")), force_component, "dimension"), "sampleFields")
+    contact_values = Filter(V("sampleFields"), Both(Q("eq", G(V("driver"), "/effect"), C("hard-contact")),
+        Q("in", V("dimension"), G(V("driver"), "/channels"))), "driver")
+    prescribed = Map(V("fields"), Map(Range(C(0), V("n")), L([("contacts", contact_values)], T(Q("eq", Len(V("contacts")), C(0)), C(0.0), L([
+        ("values", Map(V("contacts"), At(G(V("driver"), "/value"), Call("motion.channel", V("driver"), V("dimension"))), "driver"))],
+        Require(Q("eq", Len(Filter(V("values"), Q("le", A("abs", A("sub", V("item"), At(V("values"), C(0)))), V("tolerance")))), Len(V("values"))),
+            A("sub", At(V("values"), C(0)), At(V("rest"), V("dimension"))), "contradictory-periodic-native-contact")))), "dimension"), "sampleFields")
+    z_real = A("sub", At(At(V("stiffness"), V("d")), V("e")), A("mul", V("omega"), V("omega"), At(At(G(V("system"), "/mass"), V("d")), V("e"))))
+    z_imag = A("mul", V("omega"), At(At(V("damping"), V("d")), V("e")))
+    matrix = Map(Range(C(0), Z("mul", C(2), V("n"))), L([("d", Z("rem", V("row"), V("n")))],
+        Map(Range(C(0), Z("mul", C(2), V("n"))), L([("e", Z("rem", V("column"), V("n")))],
+            T(At(V("fixed"), V("d")), T(Q("eq", V("row"), V("column")), C(1.0), C(0.0)),
+                T(Q("eq", Q("lt", V("row"), V("n")), Q("lt", V("column"), V("n"))), z_real,
+                    T(Q("lt", V("row"), V("n")), A("neg", z_imag), z_imag)))), "column")), "row")
+    right = Map(Range(C(0), Z("mul", C(2), V("n"))), L([("d", Z("rem", V("row"), V("n"))),
+        ("source", T(At(V("fixed"), V("d")), At(V("prescribedSpectrum"), V("d")), At(V("forceSpectrum"), V("d"))))],
+        T(Q("lt", V("row"), V("n")), G(V("source"), "/real"), G(V("source"), "/imag"))), "row")
+    residual_real = Fold(Range(C(0), V("n")), A("neg", G(At(V("forceSpectrum"), V("d")), "/real")),
+        A("add", V("acc"), A("mul", z_real, G(At(V("positions"), V("e")), "/real")), A("neg", A("mul", z_imag, G(At(V("positions"), V("e")), "/imag")))), "e")
+    residual_imag = Fold(Range(C(0), V("n")), A("neg", G(At(V("forceSpectrum"), V("d")), "/imag")),
+        A("add", V("acc"), A("mul", z_real, G(At(V("positions"), V("e")), "/imag")), A("mul", z_imag, G(At(V("positions"), V("e")), "/real"))), "e")
+    spectrum = Map(Range(C(0), V("frames")), L([
+        ("signed", T(Q("le", V("frequency"), Z("div", V("frames"), C(2))), V("frequency"), Z("sub", V("frequency"), V("frames")))),
+        ("omega", A("div", A("mul", C(math.tau), V("signed")), V("duration"))),
+        ("forceSpectrum", Map(Range(C(0), V("n")), Call("motion.dft", Map(V("forcing"), At(V("item"), V("dimension"))), V("frequency")), "dimension")),
+        ("prescribedSpectrum", Map(Range(C(0), V("n")), Call("motion.dft", Map(V("prescribed"), At(V("item"), V("dimension"))), V("frequency")), "dimension")),
+        ("solution", {"op": "linear.solve", "matrix": matrix, "right": right}),
+        ("positions", Map(Range(C(0), V("n")), R(real=At(V("solution"), V("dimension")), imag=At(V("solution"), Z("add", V("dimension"), V("n")))), "dimension")),
+        ("residual", Map(Range(C(0), V("n")), R(real=residual_real, imag=residual_imag), "d"))],
+        R(omega=V("omega"), frequency=V("frequency"), positions=V("positions"), residual=V("residual"))), "frequency")
+    def reconstruct(quantity):
+        theta = A("div", A("mul", C(math.tau), G(V("frequency"), "/frequency"), V("sample")), V("frames"))
+        component = At(G(V("frequency"), "/residual" if quantity == "contactReaction" else "/positions"), V("dimension"))
+        real, imag = G(component, "/real"), G(component, "/imag")
+        displacement = A("sub", A("mul", real, A("cos", theta)), A("mul", imag, A("sin", theta)))
+        if quantity == "derivative":
+            value = A("neg", A("mul", G(V("frequency"), "/omega"), A("add", A("mul", real, A("sin", theta)), A("mul", imag, A("cos", theta)))))
+        elif quantity == "acceleration":
+            value = A("neg", A("mul", G(V("frequency"), "/omega"), G(V("frequency"), "/omega"), displacement))
+        else:
+            value = displacement
+        initial = At(V("rest"), V("dimension")) if quantity == "value" else C(0.0)
+        result = Fold(V("spectrum"), initial, A("add", V("acc"), value), "frequency")
+        return T(At(V("fixed"), V("dimension")), result, C(0.0)) if quantity == "contactReaction" else result
+    trajectory = Map(Range(C(0), V("frames")), R(**{name: Map(Range(C(0), V("n")), reconstruct(name), "dimension")
+        for name in ("value", "derivative", "acceleration", "contactReaction")}), "sample")
+    residual = Fold(V("spectrum"), C(0.0), Fold(Range(C(0), V("n")), V("maximum"),
+        T(At(V("fixed"), V("dimension")), V("acc"), L([("r", At(G(V("frequency"), "/residual"), V("dimension")))],
+            A("max", V("acc"), A("sqrt", A("add", A("mul", G(V("r"), "/real"), G(V("r"), "/real")), A("mul", G(V("r"), "/imag"), G(V("r"), "/imag"))))))), "dimension"), "frequency", "maximum")
+    imaginary = Fold(Filter(V("spectrum"), Either(Q("eq", G(V("item"), "/frequency"), C(0)),
+        Both(Q("eq", Z("rem", V("frames"), C(2)), C(0)), Q("eq", G(V("item"), "/frequency"), Z("div", V("frames"), C(2)))))), C(0.0),
+        Fold(G(V("frequency"), "/positions"), V("maximum"), A("max", V("acc"), A("abs", G(V("item"), "/imag")))), "frequency", "maximum")
+    shape_valid = Both(*[Q("eq", Len(G(V("system"), "/" + name)), V("n")) for name in ("mass", "damping", "stiffness")],
+        *[Q("eq", Len(Filter(G(V("system"), "/" + name), Q("eq", Len(V("item")), V("n")))), V("n")) for name in ("mass", "damping", "stiffness")])
+    functions["motion.periodic-response"] = {"parameters": ["system", "drivers", "frames", "duration"], "body": L([
+        ("rest", G(V("system"), "/rest")), ("n", Len(V("rest"))), ("tolerance", G(V("system"), "/residualTolerance"))],
+        Require(Both(Q("gt", V("n"), C(0)), Q("ge", V("frames"), C(3)), Q("gt", V("tolerance"), C(0.0)), shape_valid), L([
+            ("bound", bound_drivers), ("fixed", fixed), ("fields", sample_fields), ("forcing", forcing), ("prescribed", prescribed),
+            ("stiffness", effective_matrix("stiffness", "stiffness")), ("damping", effective_matrix("damping", "damping")),
+            ("spectrum", spectrum), ("residual", residual), ("imaginary", imaginary)],
+            R(trajectory=trajectory, basis=C("periodic-discrete-fourier"), samples=V("frames"), period=V("duration"),
+              equation=C("M q'' + C q' + K(q-rest) = force + contact-reaction"), dynamicResidual=V("residual"), unpairedImaginaryResidual=V("imaginary"),
+              tolerance=V("tolerance"), state=T(Both(Q("le", V("residual"), V("tolerance")), Q("le", V("imaginary"), V("tolerance"))), C("periodic-boundary-solved"), C("residual-outside-tolerance")),
+              systemAuthority=G(V("system"), "/authority"), frame=G(V("system"), "/frame"), stateUnits=G(V("system"), "/stateUnits"), forceUnits=G(V("system"), "/forceUnits"),
+              continuousAppearanceVerification=C("required"))), "native-periodic-response-shape-and-tolerance"))}
+    return functions
+
+
+def compile_motion_compose(motion, profile_id):
+    """Bind actual clipped Motion revisions and solve overlapping response fields."""
+    functions = motion_program_functions()
+    source = V("source")
+    queried = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), namespace=G(source, "/namespace"),
+        revision=G(source, "/revision"), id=G(source, "/object"), limit=C(1))}
+    peer = L([("page", queried)], Require(Q("eq", Len(G(V("page"), "/records")), C(1)),
+        L([("record", At(G(V("page"), "/records"), C(0)))], Require(Q("eq", G(V("record"), "/type"), C("asterion:profile")),
+            R(source=source, motion=G(V("record"), "/payload/data/motion")), "clipped-source-must-own-native-motion")), "motion-source-pin-not-readable"))
+    all_drivers = Fold(V("motions"), C([]), Concat(V("acc"), Map(Entries(G(V("owned"), "/motion/drivers")),
+        Merge(At(V("entry"), C(1)), R(id=At(V("entry"), C(0)), source=G(V("owned"), "/source"))), "entry")), "owned")
+    physical = Filter(V("drivers"), Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory", "hard-contact"])))
+    targets = {"op": "unique", "value": Map(V("physical"), G(V("item"), "/target"))}
+    coupled = Map(V("targets"), L([("members", Filter(V("physical"), Q("eq", G(V("item"), "/target"), V("target"))))],
+        R(target=V("target"), sources={"op": "unique", "value": Map(V("members"), G(V("item"), "/source"))},
+          solution=Call("motion.periodic-response", At(I("/systems"), V("target")), V("members"), V("frames"), V("duration")))), "target")
+    kinematic = Map(Filter(V("drivers"), {"op": "not", "value": Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory", "hard-contact"]))}),
+        R(source=G(V("driver"), "/source"), id=G(V("driver"), "/id"), target=G(V("driver"), "/target"), effect=G(V("driver"), "/effect"),
+          frame=G(V("driver"), "/frame"), units=G(V("driver"), "/units"),
+          samples=Map(Range(C(0), V("frames")), Call("motion.field", V("driver"), A("div", A("mul", V("sample"), V("duration")), V("frames"))), "sample")), "driver")
+    seams = Map(V("drivers"), L([("a", Call("motion.field", V("driver"), C(0.0))), ("b", Call("motion.field", V("driver"), V("duration"))),
+        ("tolerance", G(V("driver"), "/closureTolerance"))], R(id=G(V("driver"), "/id"), source=G(V("driver"), "/source"), tolerance=V("tolerance"),
+            positionError=Fold(Range(C(0), Len(G(V("a"), "/value"))), C(0.0), A("max", V("acc"), A("abs", A("sub", At(G(V("a"), "/value"), V("item")), At(G(V("b"), "/value"), V("item")))))),
+            derivativeError=Fold(Range(C(0), Len(G(V("a"), "/derivative"))), C(0.0), A("max", V("acc"), A("abs", A("sub", At(G(V("a"), "/derivative"), V("item")), At(G(V("b"), "/derivative"), V("item")))))))), "driver")
+    self_query = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}
+    return Program(L([("selfPage", self_query), ("own", G(At(G(V("selfPage"), "/records"), C(0)), "/payload/data/motion")),
+        ("motions", Concat(List(R(source=R(namespace=G(V("selfPage"), "/namespace"), revision=G(V("selfPage"), "/revision"), object=C(profile_id)), motion=V("own"))), Map(I("/sources"), peer, "source"))),
+        ("drivers", all_drivers)], Require(Both(Q("gt", Len(V("drivers")), C(0)),
+            Q("eq", Len({"op": "unique", "value": Map(V("motions"), G(V("item"), "/source"))}), Len(V("motions")))), L([
+        ("period", Fold(V("drivers"), G(At(V("drivers"), C(0)), "/period"), Call("motion.common", V("acc"), G(V("item"), "/period")))),
+        ("duration", A("div", At(V("period"), C(0)), At(V("period"), C(1)))),
+        ("rate", Call("motion.period", I("/framesPerSecond"))),
+        ("numerator", Z("mul", At(V("period"), C(0)), At(V("rate"), C(0)))),
+        ("denominator", Z("mul", At(V("period"), C(1)), At(V("rate"), C(1))))],
+        Require(Both(Q("le", V("duration"), I("/maximumDuration")), Q("eq", Z("rem", V("numerator"), V("denominator")), C(0))), L([
+            ("frames", Z("div", V("numerator"), V("denominator"))), ("physical", physical), ("targets", targets),
+            ("coupled", coupled), ("kinematic", kinematic), ("seams", seams),
+            ("conflicts", Concat(Map(Filter(V("coupled"), Q("ne", G(V("item"), "/solution/state"), C("periodic-boundary-solved"))),
+                 R(code=C("periodic-response-residual"), target=G(V("item"), "/target"), witness=G(V("item"), "/solution"))),
+                 Map(Filter(V("seams"), Either(Q("gt", G(V("item"), "/positionError"), G(V("item"), "/tolerance")),
+                     Q("gt", G(V("item"), "/derivativeError"), G(V("item"), "/tolerance")))), R(code=C("native-motion-seam"), witness=V("item")))))],
+            Require(Q("gt", V("frames"), C(0)), R(period=V("period"), frameCount=V("frames"), framesPerSecond=V("rate"),
+                physical=V("coupled"), kinematic=V("kinematic"), seams=V("seams"), conflicts=V("conflicts"),
+                state=T(Q("eq", Len(V("conflicts")), C(0)), C("native-periodic-candidate"), C("unclosed-candidate")), duplicateEndpointFrame=C(False),
+                requiredVerification=C(["appearance-seam", "occlusion-and-contact", "protected-unaffected-content", "declared-discrete-event-closure"])), "positive-native-frame-count")),
+            "exact-native-period-and-frame-schedule")), "nonempty-native-motion-composition")), functions)
 
 
 def compile_style(style):
@@ -1633,7 +2499,7 @@ def validate_native_candidate(request, value, context):
         profile = request["derivative"]
         required = {
             "K01": ("identity", "features", "graph", "voice", "correspondences", "detailRoles"),
-            "K02": ("purpose", "rules", "controls", "taxonomy", "selectionPolicy", "differentiation"),
+            "K02": ("purpose", "rules", "controls", "taxonomy", "selectionPolicy", "differentiation", "invariants", "integration"),
             "K03": ("shared", "versions"),
             "K04": ("identity", "illustrations", "rules", "studies", "variation"),
             "K05": ("identity", "examples", "demonstrations", "eras", "studies", "variation"),
@@ -1665,6 +2531,7 @@ def validate_native_candidate(request, value, context):
                     fail("unsupported_higher_order_claim", "Joint Methodology production lacks its actual coupled structural witness")
             compile_selection(knowledge)
             compile_controls(knowledge["controls"])
+            compile_methodology_population(knowledge)
         elif profile == "K03":
             resolve_theme(knowledge)
             for version in keyed(knowledge["versions"]).values():
@@ -1721,7 +2588,7 @@ class E09KnowledgeAcquirer:
 class KnowledgeProvider:
     """Construct an independent K01–K07 native file through ordinary E09 work."""
     def __init__(self, derivative, evidence_resolver, *, acquirer=None, namespace_resolver=None, representation_producers=None,
-                 resolver=None, representation_resolver=None):
+                 resolver=None, representation_resolver=None, model_resolver=None):
         if derivative not in KNOWLEDGE:
             fail("invalid_provider", "Unknown Knowledge derivative")
         self.derivative, self.evidence_resolver = derivative, evidence_resolver
@@ -1730,6 +2597,7 @@ class KnowledgeProvider:
         self.representation_producers = dict(representation_producers or {})
         self.resolver = resolver
         self.representation_resolver = representation_resolver
+        self.model_resolver = model_resolver
 
     def _checked_representation(self, descriptor, item, context, budget):
         descriptor = deepcopy(descriptor)
@@ -1809,6 +2677,70 @@ class KnowledgeProvider:
                              dependencies=specification.get("dependencies", ()), effects=specification.get("effects", ()),
                              creative=specification.get("mode") == "creative")
 
+    def _owned_models(self, assembly, proposal, item, context, budget):
+        for requested in proposal.get("owned_models", ()):
+            if self.model_resolver is None:
+                fail("unavailable_dependency", "Knowledge model acquisition requires the actual authorized immutable model registry")
+            descriptor = self.model_resolver(requested, item, context, budget)
+            for entry in descriptor["entries"]:
+                name = entry["operation"]
+                if assembly.has_operation(name):
+                    fail("identity_collision", "Two acquired Knowledge closures declare the same native operation", operation=name)
+                identity = assembly.identity("mechanism/" + name)
+                if entry.get("identity", identity) != identity:
+                    fail("foreign_identity", "Acquired Knowledge operation attempts to replace an independent mechanism identity")
+                entry["identity"] = identity
+                assembly.pending_operations[name] = identity
+                adapter = entry.get("native_adapter")
+                if adapter is not None:
+                    if entry["entry"] != "sequence.decode" or not entry.get("encode_context", True) or set(entry["contract"]["inputs"]) != {"captured_context"}:
+                        fail("incompatible_native_adapter", "Native Knowledge adapter must invoke the actual captured-context decoder entry")
+                    if entry.get("schema", {}).get("properties", {}).get("derivative", {}).get("const") != item.derivative:
+                        fail("incompatible_native_adapter", "Native Knowledge decoder must retain its exact derivative-specific structured value grammar")
+                    assembly.program(adapter["operation"], compile_native_model_adapter(identity, adapter), adapter["contract"],
+                        creative=adapter.get("deterministic", False) is False)
+            assembly.owned_models.append(descriptor)
+
+    def _reconciliation(self, assembly, knowledge):
+        if self.derivative == "K07":
+            return
+        specification = knowledge.get("nativeReconciliation")
+        if not specification or not specification.get("validator"):
+            fail("unacquired_reconciliation", "Human-facing Knowledge requires its actual owned native edit reconstruction and whole-file validator")
+        rules = keyed(specification["rules"])
+        required = {specification["validator"], *[rule[key] for rule in rules.values() for key in ("operation", "validator")]}
+        if any(not assembly.has_operation(name) for name in required):
+            fail("unacquired_reconciliation", "Canonical edits reference absent owned construction or verification intelligence",
+                operations=sorted(name for name in required if not assembly.has_operation(name)))
+        for rule in rules.values():
+            for entry in [*rule.get("reads", ()), *rule.get("writes", ())]:
+                label = entry["id"]
+                entry["id"] = assembly.identities.get(label, label)
+                if entry["id"] not in assembly.records[entry["table"]]:
+                    fail("unavailable_reconciliation_target", "Canonical reconstruction refers to an absent actual native record", target=label)
+            for declaration in rule.get("newRoles", {}).values():
+                if declaration.get("table") not in assembly.records or not declaration.get("type"):
+                    fail("unbound_native_identity", "Reconstruction allocation requires an actual native kind and type")
+        specification["rules"] = rules
+        fields = knowledge.get("editableFields", {})
+        if not fields:
+            fail("incomplete_native_interaction", "Human-facing Knowledge requires actual conversational modification fields")
+        for name, field in fields.items():
+            path = field["pointer"]
+            matching = [identity for identity, rule in rules.items() if any(path == prefix or path.startswith(prefix + "/") or prefix.startswith(path + "/")
+                for prefix in rule["triggerPaths"])]
+            projected = any(path == binding["source"] or path.startswith(binding["source"] + "/") for binding in assembly.native_bindings)
+            if not matching and not (field.get("projectionOnly") is True and projected):
+                fail("unreconciled_native_field", "Editable native knowledge has no complete dependent reconstruction route", field=name)
+            field["reconciliation"] = sorted(set([*field.get("reconciliation", ()), "knowledge.reconcile"]))
+        knowledge["nativeBindings"] = deepcopy(assembly.native_bindings)
+        profile_id = assembly.identity("asterion.profile")
+        operations = {name: assembly.operation(name) for name in required}
+        assembly.program("knowledge.reconcile", compile_knowledge_reconciliation(assembly.namespace, DOMAIN[self.derivative], profile_id,
+            assembly.native_bindings, specification, operations), ordinary_contract("knowledge", "reconcile", ["before", "candidate", "affected"],
+            ["complete", "valid", "candidate", "witnesses", "constructionAuthority", "scope"]), dependencies=[profile_id])
+        assembly.data["mandatoryReconciliation"] = sorted(set([*assembly.data.get("mandatoryReconciliation", ()), "knowledge.reconcile"]))
+
     def construct(self, item, context, budget):
         if item.derivative != self.derivative:
             fail("invalid_provider", "Knowledge provider and WorkItem derivative differ")
@@ -1822,6 +2754,7 @@ class KnowledgeProvider:
             assembly.object("evidence/" + record["root"], "evidence:source", {"pin": source_pin(record),
                 "sha256": record["sha256"], "mime": record["mime"], "use": "construction-evidence"}, evidence=[record["root"]])
         self._owned_programs(assembly, proposal)
+        self._owned_models(assembly, proposal, item, context, budget)
         knowledge = deepcopy(proposal["knowledge"])
         knowledge["authority"] = item.authority
         descriptors = keyed(proposal.get("representations", {}))
@@ -1845,6 +2778,7 @@ class KnowledgeProvider:
             bound["ports"] = {role: local_identities.get(target, target) for role, target in row.get("ports", {}).items()}
             identity = assembly.record("relations", "relation/" + row["id"], row["type"], bound, evidence=row.get("evidence", ()))
             knowledge.setdefault("relationObjects", []).append(identity)
+        self._reconciliation(assembly, knowledge)
         assembly.data[DOMAIN[self.derivative]] = knowledge
         native = assembly.finish()
         native["profile_id"] = assembly.identity("asterion.profile")
@@ -1869,9 +2803,12 @@ class KnowledgeProvider:
                 "max_patch_changes": item.objective.get("max_patch_changes", 64),
                 "traversal_roles": sorted({row["payload"].get("role", row["type"]) for row in native["records"]["relations"].values()}),
                 "creative_operations": deepcopy(knowledge.get("creativeOperations", {}))}
+            resolver["catalog"]["records"]["mechanisms"].extend({"id": identity, "type": "owned:learned-closure", "queryable": True}
+                for identity in assembly.pending_operations.values())
             native["resolver"] = resolver
         return {"derivative": self.derivative, "native": native, "evidence": list(item.evidence_roots),
                 "uncertainty": native["uncertainty"], "status": "constructed-native-candidate",
+                "closureMaterializationRequired": bool(assembly.pending_operations),
                 "admission": "requires-independent-complete-profile-and-quality-witnesses"}
 
     def repair(self, candidate, counterexamples, item, context, budget):
@@ -1903,7 +2840,7 @@ class KnowledgeProvider:
             if not feature.get("role") or not feature.get("native"):
                 fail("incomplete_character_feature", "Character feature lacks actual role-specific native knowledge", feature=name)
             assembly.object("character/feature/" + name, "character:feature", {**feature, "canonicalLabel": name},
-                            evidence=feature.get("evidence", ()))
+                            evidence=feature.get("evidence", ()), binding="/features/" + pointer_segment(feature_ids[name]), preserve=["canonicalLabel"])
         character["features"] = {feature_ids[name]: {**feature, "id": feature_ids[name], "canonicalLabel": name} for name, feature in features.items()}
         representations = {}
         for label, role in (("model", "character.model"), ("canonical", "character.canonical"), ("clinical", "character.clinical")):
@@ -1937,12 +2874,21 @@ class KnowledgeProvider:
                 fail("invalid_voice_sample", "Character voice example is not independently playable audio")
             assembly.asset("character/voice/" + name, descriptor, role="character.voice.samples")
         for name in voice["mechanisms"]:
-            if name not in assembly.operations:
+            if not assembly.has_operation(name):
                 fail("unacquired_voice", "Character lacks actual owned vocal mechanism", operation=name)
-            assembly.content.setdefault("character.voice.mechanisms", []).append(assembly.operations[name])
+            assembly.content.setdefault("character.voice.mechanisms", []).append(assembly.operation(name))
+        identity_operation = voice.get("identityOperation")
+        if not identity_operation or not assembly.has_operation(identity_operation) or identity_operation == "character.voice":
+            fail("unacquired_vocal_identity", "Character must own its actual native performance-to-vocal realization intelligence")
+        vocal_contract = assembly.operation_contract(identity_operation)
+        if set(vocal_contract["inputs"]) != {"performance"} or set(vocal_contract["outputs"]) != {"vocalState"}:
+            fail("incompatible_vocal_contract", "Character identity intelligence must consume native performance and return actual vocal state")
+        assembly.program("character.voice", compile_character_voice(assembly.operation(identity_operation)), character_voice_contract())
+        voice["publicOperation"] = assembly.operation("character.voice")
+        assembly.content.setdefault("character.voice.mechanisms", []).append(voice["publicOperation"])
         identity["voice"] = voice
         identity["representations"] = representations
-        assembly.object("character/identity", "character:identity", identity, role="character.identity", evidence=item.evidence_roots)
+        assembly.object("character/identity", "character:identity", identity, role="character.identity", evidence=item.evidence_roots, binding="/identity")
         for edge in character["correspondences"]:
             if edge["representation"] not in representations:
                 fail("unavailable_correspondence", "Character correspondence does not resolve an independent native representation")
@@ -1975,9 +2921,19 @@ class KnowledgeProvider:
         graph["nodes"], graph["relations"] = graph_nodes, graph_relations
         character["localIdentities"] = {**feature_ids, **graph_ids, **representations}
         character["representations"] = representations
-        assembly.program("character.correspondence", compile_correspondence(character),
+        profile_id = assembly.identity("asterion.profile")
+        assembly.program("character.correspondence", compile_correspondence(character, profile_id),
                          ordinary_contract("character", "correspondence", ["feature", "representation"],
-                             ["feature", "correspondences", "receiverModified", "authority"], nullable=["representation"]), dependencies=representations.values())
+                             ["feature", "correspondences", "receiverModified", "authority"], nullable=["representation"]), dependencies=[profile_id, *representations.values()])
+        assembly.program("character.fit", compile_character_fit(), ordinary_contract("character", "fit",
+            ["observations", "iterations", "tolerance", "robustThreshold"], ["features", "scope", "canonicalMutation", "hiddenFeaturesInferred"]))
+        assembly.program("character.deform", compile_character_deform(profile_id), ordinary_contract("character", "deform",
+            ["mesh", "transforms", "frame"], ["mesh", "native", "anchors", "scope", "receiverModified"]), dependencies=[profile_id, *representations.values()])
+        decoder = "character.geometry.decode-glb"
+        assembly.program(decoder, {"schema": "asterion.codec/1", "format": "glb"}, ordinary_contract("character", "decode-glb", ["bytes"],
+            ["parts", "nodes", "skins", "animations", "document", "nativeBytes", "sourceSha256"]), kernel="media.decode")
+        assembly.program("character.geometry", compile_character_geometry(assembly.namespace, assembly.operation(decoder)),
+            ordinary_contract("character", "geometry", ["mesh"], ["mesh", "native", "semanticBindings", "source", "canonicalMutation"]), dependencies=representations.values())
 
     def _methodology(self, assembly, method, descriptors, item, evidence, context, budget):
         source = next((record for record in evidence if record.get("role") == "canonical-concept-taxonomy"), None)
@@ -1991,7 +2947,7 @@ class KnowledgeProvider:
                 entry["source"] = source_pin(source)
             method["taxonomy"] = {**source_taxonomy, "entries": actual_entries}
         validate_taxonomy(method["taxonomy"])
-        if "methodology.construct" not in assembly.operations:
+        if not assembly.has_operation("methodology.construct"):
             if not method.get("symbolicProductions"):
                 fail("unacquired_methodology", "Methodology lacks actual higher-order construction productions")
             program = Program(R(native={"op": "rewrite", "value": I("/state"), "rules": C(method["symbolicProductions"]),
@@ -2000,24 +2956,49 @@ class KnowledgeProvider:
         for identity, entry in method["taxonomy"]["entries"].items():
             if not entry.get("fragment") or not entry.get("constructionOperations"):
                 fail("unacquired_concept", "A Methodology leaf has no operative body-materialization knowledge", leaf=identity)
-            if any(name not in assembly.operations for name in entry["constructionOperations"]):
+            if any(not assembly.has_operation(name) for name in entry["constructionOperations"]):
                 fail("unacquired_concept", "A Methodology leaf references absent owned construction intelligence", leaf=identity)
         assembly.program("methodology.select", compile_selection(method), ordinary_contract("methodology", "select", ["selections", "count", "seed"],
             ["state", "candidates", "seed", "replacementAcrossCandidates", "taxonomyUnchanged", "producedArtwork", "selections"]), creative=True)
         assembly.program("methodology.controls", compile_controls(method["controls"]), ordinary_contract("methodology", "controls", ["control", "score"],
             ["value", "input", "units", "calibrationOrigin", "historicalCalibrationRecovered"]))
-        purpose = {**method["purpose"], "actions": {"Use methodology": "methodology.construct"}}
-        assembly.object("methodology/purpose", "methodology:purpose", purpose, role="methodology.purpose")
+        if any("left" in rule and "right" in rule for rule in keyed(method["rules"]).values()):
+            assembly.program("methodology.rewrite", compile_dpo(method, assembly.namespace),
+                ordinary_contract("methodology", "rewrite", ["state", "rule", "seed", "requiredConcepts"],
+                    ["native", "rule", "bindings", "receiverModified", "witness", "acceptance"]), creative=True)
+        if not assembly.has_operation("methodology.literal"):
+            fail("unacquired_literal_intelligence", "A complete Methodology requires its actual owned literal concept constructor")
+        if not assembly.has_operation("methodology.validate"):
+            assembly.program("methodology.validate", compile_methodology_validation(method), ordinary_contract("methodology", "validate", ["native", "context"],
+                ["valid", "predicates", "authority", "independentArtisticEvaluation"]))
+        if not assembly.has_operation("methodology.integration"):
+            assembly.program("methodology.integration", compile_methodology_integration(method), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"],
+                ["valid", "effects", "mixedInteraction", "jointWitness", "counterfactuals", "incompleteCounterfactuals", "independentArtisticEvaluation"]))
+        assembly.program("methodology.population", compile_methodology_population(method), ordinary_contract("methodology", "population", ["candidates", "requested"],
+            ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
+        operation_ids = {name: assembly.operation(name) for name in ("methodology.construct", "methodology.literal", "methodology.controls", "methodology.select",
+            "methodology.validate", "methodology.integration", "methodology.population")}
+        assembly.program("methodology.produce", compile_methodology_production(method, operation_ids), ordinary_contract("methodology", "produce",
+            ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed"],
+            ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), creative=True)
+        purpose = {**method["purpose"], "actions": {"Use methodology": "methodology.produce"}}
+        assembly.object("methodology/purpose", "methodology:purpose", purpose, role="methodology.purpose", binding="/purpose", preserve=["actions"])
         for identity, rule in keyed(method["rules"]).items():
             if len(rule.get("jointConcepts", ())) > 1 and not rule.get("nonfactorizationEvidence"):
                 fail("unsupported_higher_order_claim", "Joint construction must identify its actual coupled structural witness", rule=identity)
             assembly.object("methodology/rule/" + identity, "methodology:production", {**rule,
-                "mechanism": assembly.operations["methodology.construct"], "actions": {"Construct": "methodology.construct"}}, role="methodology.rules")
-        assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"], "actions": {"Apply controls": "methodology.controls"}}, role="methodology.controls")
-        assembly.object("methodology/taxonomy", "methodology:taxonomy", {**method["taxonomy"], "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy")
+                "mechanism": assembly.operation("methodology.construct"), "actions": {"Construct": "methodology.produce"}}, role="methodology.rules",
+                binding="/rules/" + pointer_segment(identity), preserve=["mechanism", "actions"])
+        assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"], "actions": {"Apply controls": "methodology.controls"}}, role="methodology.controls", binding="/controls", target_pointer="/payload/controls")
+        assembly.object("methodology/taxonomy", "methodology:taxonomy", {**method["taxonomy"], "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy", binding="/taxonomy", preserve=["actions"])
         assembly.object("methodology/laboratory", "methodology:laboratory", {"title": method["purpose"].get("title", "Construction"),
             "selectionPolicy": method["selectionPolicy"], "differentiation": method["differentiation"],
-            "actions": {"Construct": "methodology.construct"}}, role="methodology.laboratory")
+            "producerRole": "asterion:native/construction", "inputSlots": method["laboratoryInputs"],
+            "parameterControls": [{"id": "count", "label": "Candidates", "type": "integer", "minimum": 1,
+                "default": method["selectionPolicy"]["defaultPopulation"]},
+                {"id": "maximumRepairs", "label": "Maximum repair passes", "type": "integer", "minimum": 0,
+                 "default": method["selectionPolicy"]["maximumRepairs"]}],
+            "actions": {"Construct": {"operation": "methodology.produce", "inputs": {"context": method["taskContext"]}}}}, role="methodology.laboratory")
         for identity in method.get("experiments", ()):
             assembly.asset("methodology/experiment/" + identity, self._represent(identity, descriptors, item, method, context, budget), role="methodology.experiments")
 
@@ -2042,7 +3023,8 @@ class KnowledgeProvider:
                 "actions": {"Open complete version": {"operation": "theme.resolve", "inputs": {"version": identity}}}}, role="theme.versions")
         for identity, version in versions.items():
             content = {"theme.versions": list(version_ids.values())}
-            identity_id = assembly.object("theme/identity/" + identity, "theme:identity", version["identity"])
+            version_path = "/versions/" + pointer_segment(identity)
+            identity_id = assembly.object("theme/identity/" + identity, "theme:identity", version["identity"], binding=version_path + "/identity")
             content["theme.identity"] = [identity_id]
             plates = version["representations"]
             if not plates:
@@ -2054,16 +3036,19 @@ class KnowledgeProvider:
             for name, system in systems.items():
                 if any(field not in system for field in ("requirements", "dependencies", "variation", "interaction", "verification")):
                     fail("incomplete_theme_system", "Theme contextual system lacks a required operational dimension", version=identity, system=name)
-                content["theme.systems"].append(assembly.object(f"theme/system/{identity}/{name}", "theme:system", system))
+                source_path = version_path + "/systems/" + pointer_segment(name) if name in version.get("systems", {}) else "/systems/" + pointer_segment(name)
+                content["theme.systems"].append(assembly.object(f"theme/system/{identity}/{name}", "theme:system", system, binding=source_path))
             if not content["theme.systems"]:
                 fail("incomplete_theme_system", "Theme version has no constitutive native systems", version=identity)
             relationships = {**keyed(theme.get("relations", {})), **keyed(version.get("relations", {}))}
             for name, relation in relationships.items():
                 if not relation.get("ports") or not relation.get("type"):
                     fail("incomplete_theme_relation", "Theme relation is not bound to native typed participants")
-                relation_id = assembly.object(f"theme/relation/{identity}/{name}", "theme:relation", relation)
+                source_path = version_path + "/relations/" + pointer_segment(name) if name in version.get("relations", {}) else "/relations/" + pointer_segment(name)
+                relation_id = assembly.object(f"theme/relation/{identity}/{name}", "theme:relation", relation, binding=source_path)
                 content["theme.relations"].append(relation_id)
-                assembly.record("relations", f"theme/native-relation/{identity}/{name}", relation["type"], relation)
+                native_id = assembly.record("relations", f"theme/native-relation/{identity}/{name}", relation["type"], relation)
+                assembly.native_bindings.append({"table": "relations", "id": native_id, "source": source_path, "target": "/payload", "preserve": []})
             for name in version.get("variationStudies", ()):
                 content.setdefault("theme.variation", []).append(assembly.asset(f"theme/variation/{identity}/{name}",
                     self._represent(f"version/{identity}/variation/{name}", descriptors, item, theme, context, budget)))
@@ -2079,10 +3064,10 @@ class KnowledgeProvider:
             ["version", "identity", "rules", "origins", "order", "content", "objects", "systems", "relations", "source", "state"]), dependencies=[profile_id])
 
     def _studies(self, assembly, knowledge, descriptors, item, context, budget, domain, name):
-        values = knowledge[name]
+        values = keyed(knowledge[name])
         if not values:
             fail("incomplete_studies", "Knowledge requires actual native studies and counterexamples", domain=domain, study=name)
-        for identity, study in keyed(values).items():
+        for identity, study in values.items():
             native = deepcopy(study)
             examples = study.get("examples", ())
             if not examples:
@@ -2093,10 +3078,12 @@ class KnowledgeProvider:
                 descriptor = self._represent(label, descriptors, item, knowledge, context, budget)
                 example_id = assembly.asset(f"{domain}/{name}/{identity}/{label}", descriptor)
                 native["examples"].append({**(example if isinstance(example, dict) else {}), "object": example_id})
-            assembly.object(f"{domain}/{name}/{identity}", f"{domain}:study", native_study(native, assembly.records), role=f"{domain}.{name}")
+            values[identity] = native_study(native, assembly.records)
+            assembly.object(f"{domain}/{name}/{identity}", f"{domain}:study", values[identity], role=f"{domain}.{name}", binding="/" + name + "/" + pointer_segment(identity))
+        knowledge[name] = values
 
     def _style(self, assembly, style, descriptors, item, evidence, context, budget):
-        assembly.object("style/identity", "style:identity", style["identity"], role="style.identity")
+        assembly.object("style/identity", "style:identity", style["identity"], role="style.identity", binding="/identity")
         if not style.get("illustrations"):
             fail("incomplete_style", "Art Style must contain actual independent complete illustrations")
         for name in style["illustrations"]:
@@ -2105,9 +3092,11 @@ class KnowledgeProvider:
         if not rules:
             fail("unacquired_style", "Art Style has no operative visual grammar")
         for name, rule in rules.items():
-            if rule["kind"] == "owned-learned" and rule["mechanism"] not in assembly.operations:
+            if rule["kind"] == "owned-learned" and not assembly.has_operation(rule["mechanism"]):
                 fail("unacquired_style", "Art Style learned operator is absent", rule=name)
-            assembly.object("style/grammar/" + name, "style:grammar", {**rule, "actions": {"Apply grammar": "style.apply"}}, role="style.grammar")
+            assembly.object("style/grammar/" + name, "style:grammar", {**rule, "actions": {"Apply grammar": "style.apply"}}, role="style.grammar",
+                binding="/rules/" + pointer_segment(name), preserve=["actions"])
+        style["rules"] = rules
         self._studies(assembly, style, descriptors, item, context, budget, "style", "studies")
         self._studies(assembly, style, descriptors, item, context, budget, "style", "variation")
         assembly.program("style.apply", compile_style(style), ordinary_contract("style", "apply", ["native", "protectedFeatures"],
@@ -2121,7 +3110,7 @@ class KnowledgeProvider:
                 if existing is None:
                     fail("unscoped_artist_era", "Observed musical grammar has no explicitly scoped creative era", era=era)
                 artist["eras"][era] = {**existing, **grammar, "arrangement": existing["arrangement"], "signalChains": existing["signalChains"]}
-        assembly.object("artist/identity", "artist:identity", artist["identity"], role="artist.identity")
+        assembly.object("artist/identity", "artist:identity", artist["identity"], role="artist.identity", binding="/identity")
         for role, labels in (("artist.examples", artist["examples"]), ("artist.demonstrations", artist["demonstrations"])):
             if not labels:
                 fail("incomplete_artist_audio", "Artist knowledge requires actual audible examples and demonstrations", role=role)
@@ -2138,12 +3127,13 @@ class KnowledgeProvider:
                         native["stems"].append({"name": stem, "object": stem_id})
                 assembly.asset("artist/audio/" + name, {**descriptor, "native": native,
                     **({"stems": native["stems"]} if "stems" in native else {})}, role=role)
-        for name, era in keyed(artist["eras"]).items():
+        artist["eras"] = keyed(artist["eras"])
+        for name, era in artist["eras"].items():
             assembly.object("artist/grammar/" + name, "artist:musical-grammar", {**era, "id": name,
-                "actions": {"Compose": {"operation": "artist.compose", "inputs": {"era": name}}}}, role="artist.grammar")
+                "actions": {"Compose": {"operation": "artist.compose", "inputs": {"era": name}}}}, role="artist.grammar", binding="/eras/" + pointer_segment(name), preserve=["id", "actions"])
         self._studies(assembly, artist, descriptors, item, context, budget, "artist", "studies")
         self._studies(assembly, artist, descriptors, item, context, budget, "artist", "variation")
-        if "artist.compose" not in assembly.operations:
+        if not assembly.has_operation("artist.compose"):
             assembly.program("artist.compose", compile_artist(artist), ordinary_contract("artist", "compose", ["era", "bars", "tonic", "ticksPerBeat", "seed"],
                 ["era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"]), creative=True)
 
@@ -2159,20 +3149,28 @@ class KnowledgeProvider:
             if driver.get("representation") not in ("native-2d", "native-3d", "appearance"):
                 fail("incomplete_motion", "Motion driver must retain its actual native representation domain", driver=identity)
             assembly.object("motion/dynamics/" + identity, "motion:periodic-field", {**driver, "id": identity,
-                "actions": {"Evaluate field": "motion.evaluate"}}, role="motion.dynamics")
+                "actions": {"Evaluate field": "motion.evaluate"}}, role="motion.dynamics", binding="/drivers/" + pointer_segment(identity), preserve=["id", "actions"])
         motion["drivers"] = drivers
-        assembly.object("motion/identity", "motion:identity", motion["identity"], role="motion.identity")
+        assembly.object("motion/identity", "motion:identity", motion["identity"], role="motion.identity", binding="/identity")
         if len(motion["loops"]) < 2:
             fail("incomplete_motion_examples", "Motion requires multiple actual representative cyclic clips")
         for name in motion["loops"]:
             assembly.asset("motion/loop/" + name, self._represent(name, descriptors, item, motion, context, budget), role="motion.loops")
-        for identity, interaction in keyed(motion["interactions"]).items():
+        motion["interactions"] = keyed(motion["interactions"])
+        for identity, interaction in motion["interactions"].items():
             if not interaction.get("ports") or not interaction.get("type"):
                 fail("incomplete_motion_interaction", "Motion interaction must name actual native region/field participants")
-            assembly.object("motion/interaction/" + identity, "motion:interaction", interaction, role="motion.interactions")
-            assembly.record("relations", "motion/relation/" + identity, interaction["type"], interaction)
+            assembly.object("motion/interaction/" + identity, "motion:interaction", interaction, role="motion.interactions", binding="/interactions/" + pointer_segment(identity))
+            relation_id = assembly.record("relations", "motion/relation/" + identity, interaction["type"], interaction)
+            assembly.native_bindings.append({"table": "relations", "id": relation_id, "source": "/interactions/" + pointer_segment(identity), "target": "/payload", "preserve": []})
         self._studies(assembly, motion, descriptors, item, context, budget, "motion", "variation")
-        assembly.program("motion.evaluate", compile_motion(motion), ordinary_contract("motion", "evaluate", ["time"], ["time", "drivers", "scope", "receiverModified"]))
+        profile_id = assembly.identity("asterion.profile")
+        assembly.program("motion.evaluate", compile_motion(motion, profile_id), ordinary_contract("motion", "evaluate", ["time"], ["time", "drivers", "scope", "receiverModified"]),
+            dependencies=[profile_id])
+        assembly.program("motion.compose", compile_motion_compose(motion, profile_id), ordinary_contract("motion", "compose",
+            ["sources", "systems", "framesPerSecond", "maximumDuration"],
+            ["period", "frameCount", "framesPerSecond", "physical", "kinematic", "seams", "conflicts", "state", "duplicateEndpointFrame", "requiredVerification"]),
+            dependencies=[profile_id])
 
     def _taxonomy(self, assembly, taxonomy, descriptors, item, evidence, context, budget):
         families = keyed(taxonomy["families"])

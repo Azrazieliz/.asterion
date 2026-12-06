@@ -62,6 +62,28 @@ class NativeCoordinator:
         return self.journal.request(operation, namespace=self.namespace,
                                     signingKeyFile=self.signing_key_file, **body)["proof"]
 
+    def coherent_current(self, transaction, participants):
+        """Resolve one actual signed joint decision before reading current pins.
+
+        The native boundary verifies all configured stores, immutable proposals,
+        authority, candidate closures and delivery/currentness. A prepared or
+        unreachable store raises E_PENDING; this method never labels a partial
+        set of local CURRENT files as a coherent product view. Historical opens
+        use explicit file/revision pins independently of this operation.
+        """
+        bindings = {}
+        for identity, participant in sorted(dict(participants).items()):
+            require(participant.identity == identity, "E_AUTHORITY", "Current-reader participant identity differs")
+            options = getattr(participant, "options", None)
+            require(isinstance(options, dict) and isinstance(options.get("files"), dict)
+                    and isinstance(options.get("journal"), str),
+                    "E_PENDING", "Current-reader source journal and files are not locally bound")
+            bindings[identity] = {"journal": options["journal"], "files": deepcopy(options["files"])}
+        require(bindings, "E_DEPENDENCY", "A joint current read requires its real participants")
+        return self.journal.request("coherentState", transaction=transaction,
+                                    coordinatorJournal=self.journal.options["journal"],
+                                    participants=bindings)
+
     def publish(self, proposals, participants):
         participants = dict(participants)
         require(set(proposals) == set(participants) and proposals,

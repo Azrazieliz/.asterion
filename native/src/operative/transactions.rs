@@ -1,7 +1,7 @@
 //! Durable serializable revision-head transactions. Native content is immutable;
 //! only an authorized complete head vector is published. Prepared remote work
 //! stays blocked until a signed durable coordinator decision is available.
-use super::{canonical,digest,Budget};
+use super::{canonical,digest,Budget,Limits};
 use super::contracts;
 use crate::Result;
 use fs2::FileExt;
@@ -11,6 +11,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::fs::{File,OpenOptions};
 use std::io::Read;
 use std::path::{Path,PathBuf};
+use std::sync::atomic::AtomicBool;
 
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(deny_unknown_fields)]
@@ -39,11 +40,11 @@ pub struct DecisionReceipt {
     pub decision:Decision,pub participants:BTreeMap<String,String>,pub signature:Value,
 }
 pub trait Admission {
-    fn authorize(&self,proposal:&Proposal)->Result<()>;
-    fn validate_read(&self,guard:&ReadGuard,current:&HeadVector)->Result<()>;
-    fn verify_closure(&self,namespace:&str,revision:&str,roots:&BTreeSet<String>)->Result<()>;
-    fn witness_state(&self,proposal:&Proposal)->Result<Value>;
-    fn verify_decision(&self,receipt:&DecisionReceipt)->Result<()>;
+    fn authorize(&self,proposal:&Proposal,budget:&mut Budget<'_>)->Result<()>;
+    fn validate_read(&self,guard:&ReadGuard,current:&HeadVector,budget:&mut Budget<'_>)->Result<()>;
+    fn verify_closure(&self,namespace:&str,revision:&str,roots:&BTreeSet<String>,budget:&mut Budget<'_>)->Result<()>;
+    fn witness_state(&self,proposal:&Proposal,budget:&mut Budget<'_>)->Result<Value>;
+    fn verify_decision(&self,receipt:&DecisionReceipt,budget:&mut Budget<'_>)->Result<()>;
 }
 fn identifier(id:&str)->Result<()> {
     if id.is_empty()||id.len()>160||!id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')) {
@@ -56,6 +57,73 @@ fn read_json(path:&Path,cap:u64)->Result<Value> {
     let v:Value=serde_json::from_slice(&data)?;
     if canonical(&v)?!=data {return Err("E_INTEGRITY: journal canonical bytes".into());}Ok(v)
 }
+/// A first, nonmaterializing parse measures the owned JSON shape. Serialized
+/// length alone is not a memory bound for arrays of numbers or tiny map fields.
+struct JsonSize<'a,'b>{budget:&'a mut Budget<'b>,limit:u64,depth:u32}
+struct SizeSeed<'a,'b,'c>(&'a mut JsonSize<'b,'c>);
+impl JsonSize<'_,'_>{
+    fn add<E:serde::de::Error>(&self,a:u64,b:u64)->std::result::Result<u64,E>{a.checked_add(b).filter(|n|*n<=self.limit).ok_or_else(||E::custom("E_RESOURCE_EXHAUSTED: journal decoded memory"))}
+}
+impl<'de> serde::de::DeserializeSeed<'de> for SizeSeed<'_,'_,'_>{
+    type Value=u64;
+    fn deserialize<D:serde::Deserializer<'de>>(self,deserializer:D)->std::result::Result<u64,D::Error>{
+        self.0.budget.charge(2,0).map_err(serde::de::Error::custom)?;
+        if self.0.depth>=self.0.budget.limits.depth.min(128){return Err(serde::de::Error::custom("E_RESOURCE_EXHAUSTED: journal JSON depth"));}
+        self.0.depth+=1;let result=deserializer.deserialize_any(SizeVisitor(&mut *self.0));self.0.depth-=1;result
+    }
+}
+struct SizeVisitor<'a,'b,'c>(&'a mut JsonSize<'b,'c>);
+impl<'de> serde::de::Visitor<'de> for SizeVisitor<'_,'_,'_>{
+    type Value=u64;
+    fn expecting(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str("bounded native journal JSON")}
+    fn visit_bool<E:serde::de::Error>(self,_:bool)->std::result::Result<u64,E>{self.visit_unit()}
+    fn visit_i64<E:serde::de::Error>(self,_:i64)->std::result::Result<u64,E>{self.visit_unit()}
+    fn visit_u64<E:serde::de::Error>(self,_:u64)->std::result::Result<u64,E>{self.visit_unit()}
+    fn visit_f64<E:serde::de::Error>(self,_:f64)->std::result::Result<u64,E>{self.visit_unit()}
+    fn visit_unit<E:serde::de::Error>(self)->std::result::Result<u64,E>{self.0.add(0,std::mem::size_of::<Value>()as u64)}
+    fn visit_none<E:serde::de::Error>(self)->std::result::Result<u64,E>{self.visit_unit()}
+    fn visit_str<E:serde::de::Error>(self,value:&str)->std::result::Result<u64,E>{
+        self.0.budget.charge((value.len()as u64).div_ceil(32),0).map_err(E::custom)?;
+        self.0.add(std::mem::size_of::<Value>()as u64,(value.len()as u64).saturating_mul(2))
+    }
+    fn visit_string<E:serde::de::Error>(self,value:String)->std::result::Result<u64,E>{self.visit_str(&value)}
+    fn visit_seq<A:serde::de::SeqAccess<'de>>(self,mut sequence:A)->std::result::Result<u64,A::Error>{
+        let unit=std::mem::size_of::<Value>()as u64;let mut total=unit*5;
+        while let Some(value)=sequence.next_element_seed(SizeSeed(&mut *self.0))?{
+            // serde_json's generic array collector may double its capacity.
+            total=self.0.add(total,self.0.add(value,unit)?)?;
+        }Ok(total)
+    }
+    fn visit_map<A:serde::de::MapAccess<'de>>(self,mut map:A)->std::result::Result<u64,A::Error>{
+        let mut total=std::mem::size_of::<Value>()as u64+1024;
+        while let Some(key)=map.next_key::<String>()?{
+            self.0.budget.charge((key.len()as u64).div_ceil(32)+1,0).map_err(serde::de::Error::custom)?;
+            let value=map.next_value_seed(SizeSeed(&mut *self.0))?;
+            total=self.0.add(total,self.0.add(256+key.len()as u64,value)?)?;
+        }Ok(total)
+    }
+}
+pub(crate) fn read_json_bounded(path:&Path,cap:u64,b:&mut Budget<'_>)->Result<Value>{
+    b.check()?;let mut file=File::open(path)?;let metadata=file.metadata()?;let size=metadata.len();
+    if !metadata.is_file()||size>cap||size>b.limits.read_bytes.saturating_sub(b.read_bytes)||size.checked_add(1).and_then(|n|n.checked_mul(2)).is_none_or(|n|n>b.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: journal read/memory grant".into());
+    }
+    let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(size.checked_add(1).ok_or("E_LIMIT: journal extent")?)?)?;
+    let mut block=[0u8;65536];loop{b.check()?;let remaining=usize::try_from(size+1-bytes.len()as u64)?;let n=file.read(&mut block[..remaining.min(65536)])?;if n==0{break;}b.charge(0,n as u64)?;bytes.extend_from_slice(&block[..n]);if bytes.len()as u64>size{return Err("E_CONFLICT: immutable journal grew during read".into());}}
+    if bytes.len()as u64!=size{return Err("E_CONFLICT: immutable journal shrank during read".into());}
+    decode_json_bounded(&bytes,b)
+}
+pub(crate) fn decode_json_bounded(bytes:&[u8],b:&mut Budget<'_>)->Result<Value>{
+    use serde::de::DeserializeSeed;
+    let reservation=(bytes.len()as u64).checked_mul(2).ok_or("E_LIMIT: journal input extent")?;
+    let limit=b.limits.memory_bytes.checked_sub(reservation).ok_or("E_RESOURCE_EXHAUSTED: journal input memory")?;
+    let mut sizer=JsonSize{budget:b,limit,depth:0};let mut parser=serde_json::Deserializer::from_slice(bytes);
+    SizeSeed(&mut sizer).deserialize(&mut parser)?;parser.end()?;drop(sizer);drop(parser);
+    b.check()?;let value:Value=serde_json::from_slice(bytes)?;
+    let owned=crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?;let(native,encoded)=crate::native_program::canonical_extent(&value,b.limits.memory_bytes,0)?;
+    if owned.checked_add(native.checked_mul(2).ok_or("E_LIMIT: journal canonical scratch")?).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).and_then(|n|n.checked_add(bytes.len()as u64)).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: journal canonical memory".into());}
+    b.charge(encoded.div_ceil(32),0)?;if canonical(&value)?!=bytes{return Err("E_INTEGRITY: journal canonical bytes".into());}Ok(value)
+}
 fn durable_new(path:&Path,value:&Value)->Result<()> {
     let data=canonical(value)?;
     super::durable::create_immutable(path,&data)
@@ -67,15 +135,22 @@ impl Journal {
         let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(root.join("LOCK"))?;
         Ok(Self{root:root.to_path_buf(),lock})
     }
+    pub fn open_readonly(root:impl AsRef<Path>)->Result<Self>{
+        let root=root.as_ref();let lock=OpenOptions::new().read(true).open(root.join("LOCK"))?;
+        Ok(Self{root:root.to_path_buf(),lock})
+    }
     fn exclusive<T>(&self,f:impl FnOnce()->Result<T>)->Result<T> {
         FileExt::lock_exclusive(&self.lock)?;
         let result=f();let unlocked=FileExt::unlock(&self.lock);
         match result {Ok(v)=>{unlocked?;Ok(v)},Err(e)=>Err(e)}
     }
     fn current_unlocked(&self)->Result<HeadVector> {
-        let pointer=read_json(&self.root.join("CURRENT"),4096)?;
+        let cancel=AtomicBool::new(false);self.current_budgeted(&mut Budget::new(Limits::default(),&cancel))
+    }
+    fn current_budgeted(&self,b:&mut Budget<'_>)->Result<HeadVector>{
+        let pointer=read_json_bounded(&self.root.join("CURRENT"),4096,b)?;
         let hash=pointer["vector"].as_str().ok_or("E_INTEGRITY: vector pointer")?;identifier(hash)?;
-        let raw=read_json(&self.root.join(format!("vector-{hash}.json")),64<<20)?;
+        let raw=read_json_bounded(&self.root.join(format!("vector-{hash}.json")),64<<20,b)?;
         if digest("head-vector",&raw)?!=hash {return Err("E_INTEGRITY: head vector".into());}
         Ok(serde_json::from_value(raw)?)
     }
@@ -97,37 +172,40 @@ impl Journal {
         })
     }
     pub fn current(&self)->Result<HeadVector> {self.exclusive(||self.current_unlocked())}
-    fn reservations(&self,except:&str)->Result<BTreeSet<String>> {
+    pub fn current_bounded(&self,b:&mut Budget<'_>)->Result<HeadVector>{self.exclusive(||self.current_budgeted(b))}
+    fn reservations(&self,except:&str,b:&mut Budget<'_>)->Result<BTreeSet<String>> {
         let mut reserved=BTreeSet::new();
         for item in std::fs::read_dir(&self.root)? {
+            b.charge(1,0)?;
             let item=item?;let name=item.file_name();let Some(name)=name.to_str() else{continue;};
             let Some(id)=name.strip_prefix("prepare-").and_then(|s|s.strip_suffix(".json")) else{continue;};
             if id==except||self.root.join(format!("done-{id}.json")).exists(){continue;}
-            let proposal:Proposal=serde_json::from_value(read_json(&item.path(),64<<20)?)?;
+            let proposal:Proposal=serde_json::from_value(read_json_bounded(&item.path(),64<<20,b)?)?;
             reserved.extend(proposal.heads.keys().cloned());
             reserved.extend(proposal.reads.iter().map(|r|r.namespace.clone()));
+            if (reserved.len()as u64).checked_mul(256).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: transaction reservations memory".into());}
         }Ok(reserved)
     }
     fn validate(&self,p:&Proposal,a:&dyn Admission,b:&mut Budget<'_>)->Result<()> {
-        identifier(&p.id)?;a.authorize(p)?;
+        identifier(&p.id)?;a.authorize(p,b)?;
         if p.heads.is_empty()||p.heads.iter().all(|(namespace,revision)|p.parent.heads.get(namespace)==Some(revision)){
             return Err("E_TYPE: transaction must declare an actual changed head".into());
         }
-        let current=self.current_unlocked()?;
+        let current=self.current_budgeted(b)?;
         // Full read epoch is guarded to prevent write skew, including empty
         // ranges and constraint reads. Compatible retries use the same ID.
         if current!=p.parent {return Err("E_CONFLICT: serializable head vector moved".into());}
-        let reserved=self.reservations(&p.id)?;
+        let reserved=self.reservations(&p.id,b)?;
         if p.heads.keys().chain(p.reads.iter().map(|r|&r.namespace)).any(|x|reserved.contains(x)) {
             return Err("E_PENDING: participant reserved by prepared transaction".into());
         }
-        for r in &p.reads {b.charge(1,0)?;a.validate_read(r,&current)?;}
+        for r in &p.reads {b.charge(1,0)?;a.validate_read(r,&current,b)?;}
         for (namespace,revision) in &p.heads {
             b.charge(1,0)?;
             if !p.writes.contains_key(namespace){return Err("E_PERMISSION: undeclared write footprint".into());}
-            a.verify_closure(namespace,revision,&p.retention_roots)?;
+            a.verify_closure(namespace,revision,&p.retention_roots,b)?;
         }
-        contracts::require_all(&p.obligations,&a.witness_state(p)?,b)?;Ok(())
+        let witnesses=a.witness_state(p,b)?;contracts::require_all(&p.obligations,&witnesses,b)?;Ok(())
     }
     pub fn prepare(&self,p:&Proposal,a:&dyn Admission,b:&mut Budget<'_>)->Result<String> {
         self.exclusive(||{
@@ -135,11 +213,12 @@ impl Journal {
             identifier(&p.id)?;
             let path=self.root.join(format!("prepare-{}.json",p.id));
             if path.exists(){
-                if canonical(&read_json(&path,64<<20)?)?!=canonical(&value)?{return Err("E_CONFLICT: prepared transaction identity reused".into());}
-                a.authorize(p)?;
+                if canonical(&read_json_bounded(&path,64<<20,b)?)?!=canonical(&value)?{return Err("E_CONFLICT: prepared transaction identity reused".into());}
+                a.authorize(p,b)?;
                 return digest("prepared-proposal",&value);
             }
             self.validate(p,a,b)?;
+            b.check()?;
             durable_new(&path,&value)?;
             // Staged closure retention is a durable participant reservation.
             durable_new(&self.root.join(format!("retain-{}.json",p.id)),&json!({"roots":p.retention_roots}))?;
@@ -147,22 +226,27 @@ impl Journal {
         })
     }
     pub fn decide(&self,receipt:&DecisionReceipt,a:&dyn Admission)->Result<HeadVector> {
-        a.verify_decision(receipt)?;identifier(&receipt.transaction)?;
+        let cancel=AtomicBool::new(false);self.decide_bounded(receipt,a,&mut Budget::new(Limits::default(),&cancel))
+    }
+    pub fn decide_bounded(&self,receipt:&DecisionReceipt,a:&dyn Admission,b:&mut Budget<'_>)->Result<HeadVector>{
+        a.verify_decision(receipt,b)?;identifier(&receipt.transaction)?;
         self.exclusive(||{
             let id=&receipt.transaction;
-            let raw=read_json(&self.root.join(format!("prepare-{id}.json")),64<<20)?;
+            let raw=read_json_bounded(&self.root.join(format!("prepare-{id}.json")),64<<20,b)?;
             if digest("prepared-proposal",&raw)?!=receipt.proposal_digest {return Err("E_INTEGRITY: decision proposal".into());}
             let p:Proposal=serde_json::from_value(raw)?;
             if p.coordinator.as_ref().is_some_and(|x|x!=&receipt.coordinator) {return Err("E_PERMISSION: coordinator mismatch".into());}
+            b.check()?;
             durable_new(&self.root.join(format!("decision-{id}.json")),&serde_json::to_value(receipt)?)?;
-            self.finish_unlocked(&p,receipt)
+            self.finish_unlocked(&p,receipt,b)
         })
     }
-    fn finish_unlocked(&self,p:&Proposal,r:&DecisionReceipt)->Result<HeadVector> {
-        let current=self.current_unlocked()?;
+    fn finish_unlocked(&self,p:&Proposal,r:&DecisionReceipt,b:&mut Budget<'_>)->Result<HeadVector> {
+        b.check()?;
+        let current=self.current_budgeted(b)?;
         let done=self.root.join(format!("done-{}.json",p.id));
         if done.exists(){
-            let receipt=read_json(&done,4096)?;
+            let receipt=read_json_bounded(&done,4096,b)?;
             if receipt["proposal"]!=r.proposal_digest||receipt["decision"]!=serde_json::to_value(&r.decision)?{return Err("E_INTEGRITY: conflicting finished transaction".into());}
             return Ok(current);
         }
@@ -176,27 +260,33 @@ impl Journal {
             // waits; merging only this footprint preserves those independent
             // changes and prevents a durable COMMIT from becoming unapplyable.
             for namespace in p.heads.keys().chain(p.reads.iter().map(|read|&read.namespace)){
+                b.charge(1,0)?;
                 if already_applied&&p.heads.contains_key(namespace){continue;}
                 if current.heads.get(namespace)!=p.parent.heads.get(namespace){return Err("E_CONFLICT: reserved transaction dependency diverged".into());}
             }
-            if !already_applied{self.publish_unlocked(&next,&p.id)?;}
+            if !already_applied{b.check()?;self.publish_unlocked(&next,&p.id)?;}
         }
         durable_new(&done,&json!({"decision":r.decision,"proposal":r.proposal_digest}))?;
         Ok(if r.decision==Decision::Commit&&!already_applied{next}else{current})
     }
     pub fn recover(&self,a:&dyn Admission)->Result<Vec<Value>> {
+        let cancel=AtomicBool::new(false);self.recover_bounded(a,&mut Budget::new(Limits::default(),&cancel))
+    }
+    pub fn recover_bounded(&self,a:&dyn Admission,b:&mut Budget<'_>)->Result<Vec<Value>>{
         self.exclusive(||{
-            let mut paths:Vec<_>=std::fs::read_dir(&self.root)?.map(|e|e.map(|e|e.path())).collect::<std::io::Result<_>>()?;paths.sort();
+            let mut paths=Vec::new();let mut path_bytes=0u64;for entry in std::fs::read_dir(&self.root)?{b.charge(1,0)?;let path=entry?.path();
+                path_bytes=path_bytes.checked_add(path.as_os_str().len()as u64+64).filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: recovery path inventory")?;paths.push(path);}paths.sort();
             let mut result=Vec::new();
             for path in paths {
+                b.charge(1,0)?;
                 let Some(id)=path.file_name().and_then(|x|x.to_str()).and_then(|x|x.strip_prefix("prepare-")).and_then(|x|x.strip_suffix(".json")) else{continue;};
                 if self.root.join(format!("done-{id}.json")).exists(){continue;}
-                let p:Proposal=serde_json::from_value(read_json(&path,64<<20)?)?;
+                let p:Proposal=serde_json::from_value(read_json_bounded(&path,64<<20,b)?)?;
                 let decision=self.root.join(format!("decision-{id}.json"));
-                if !decision.exists(){result.push(json!({"transaction":id,"status":"prepared_pending_decision","historical":p.parent}));continue;}
-                let r:DecisionReceipt=serde_json::from_value(read_json(&decision,64<<20)?)?;a.verify_decision(&r)?;
+                if !decision.exists(){let value=json!({"transaction":id,"status":"prepared_pending_decision","historical":p.parent});b.output(&value)?;result.push(value);continue;}
+                let r:DecisionReceipt=serde_json::from_value(read_json_bounded(&decision,64<<20,b)?)?;a.verify_decision(&r,b)?;
                 if r.proposal_digest!=digest("prepared-proposal",&serde_json::to_value(&p)?)? {return Err("E_INTEGRITY: recovery decision".into());}
-                let vector=self.finish_unlocked(&p,&r)?;result.push(json!({"transaction":id,"decision":r.decision,"vector":vector}));
+                let vector=self.finish_unlocked(&p,&r,b)?;let value=json!({"transaction":id,"decision":r.decision,"vector":vector});b.output(&value)?;result.push(value);
             }Ok(result)
         })
     }
@@ -209,6 +299,19 @@ impl Journal {
     pub fn coordinator_decision(&self,id:&str)->Result<Value> {
         identifier(id)?;
         self.exclusive(||read_json(&self.root.join(format!("coordinator-{id}.json")),64<<20))
+    }
+    pub fn coordinator_decision_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Value>{
+        identifier(id)?;self.exclusive(||read_json_bounded(&self.root.join(format!("coordinator-{id}.json")),64<<20,b))
+    }
+    pub fn prepared_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        identifier(id)?;self.exclusive(||{let path=self.root.join(format!("prepare-{id}.json"));
+            match std::fs::metadata(&path){Ok(_)=>Ok(Some(read_json_bounded(&path,64<<20,b)?)),Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(error)=>Err(error.into())}
+        })
+    }
+    pub fn recorded_decision_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Option<DecisionReceipt>>{
+        identifier(id)?;self.exclusive(||{let path=self.root.join(format!("decision-{id}.json"));
+            match std::fs::metadata(&path){Ok(_)=>Ok(Some(serde_json::from_value(read_json_bounded(&path,64<<20,b)?)?)),Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(error)=>Err(error.into())}
+        })
     }
     pub fn prepared(&self,id:&str)->Result<Option<Value>>{
         identifier(id)?;

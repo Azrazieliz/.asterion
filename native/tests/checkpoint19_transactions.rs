@@ -109,8 +109,9 @@ fn undeclared_changes_and_absent_retention_bytes_do_not_pass_admission()->Result
     let wrong=SemanticId::mint(file.namespace)?.to_string();p.writes.insert(file.namespace.to_string(),BTreeSet::from([wrong]));
     let mut body=serde_json::to_value(&p)?;body.as_object_mut().ok_or("proposal object")?.remove("authority");
     p.authority=json!({"grants":[{"namespace":file.namespace.to_string(),"proof":proof(&file.key,"transaction-proposal",&body)?}]});
-    assert!(authority.authorize(&p).is_err());
-    assert!(authority.verify_closure(&file.namespace.to_string(),&file.new.to_string(),&BTreeSet::from(["00".repeat(32)])).is_err());
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);
+    assert!(authority.authorize(&p,&mut budget).is_err());
+    assert!(authority.verify_closure(&file.namespace.to_string(),&file.new.to_string(),&BTreeSet::from(["00".repeat(32)]),&mut budget).is_err());
     Ok(())
 }
 
@@ -126,4 +127,70 @@ fn aborted_physical_candidates_do_not_replace_the_published_head()->Result<()>{
     assert_eq!(session.source.revision(),file.old.to_string());
     assert_eq!(Reader::open(&file.path,ReadLimits::default(),|m|file.trust.authorize(m))?.revision(),file.new);
     Ok(())
+}
+
+#[test]
+fn cancelled_or_exhausted_admission_never_prepares_or_publishes()->Result<()>{
+    let root=tempfile::tempdir()?;let file=fixture(&root.path().join("bounded.asterion"),61)?;
+    let authority=admission(&[&file],&file);let journal=Journal::open(root.path().join("journal"))?;
+    journal.initialize(BTreeMap::from([(file.namespace.to_string(),file.old.to_string())]),|_|Ok(()))?;
+    let parent=journal.current()?;let p=proposal("bounded-prepare",parent.clone(),&file,&[&file],&file)?;
+    let cancellation=AtomicBool::new(true);let mut cancelled=Budget::new(Limits::default(),&cancellation);
+    assert!(journal.prepare(&p,&authority,&mut cancelled).is_err());assert!(journal.prepared(&p.id)?.is_none());assert_eq!(journal.current()?,parent);
+    let cancel=AtomicBool::new(false);let mut grant=Limits::default();grant.read_bytes=31;
+    let mut tiny=Budget::new(grant,&cancel);assert!(journal.prepare(&p,&authority,&mut tiny).is_err());assert!(journal.prepared(&p.id)?.is_none());
+    let mut sufficient=Budget::new(Limits::default(),&cancel);let vote=journal.prepare(&p,&authority,&mut sufficient)?;
+    assert!(sufficient.read_bytes>32+112);assert!(sufficient.work>1);
+    let mut cancelled=Budget::new(Limits::default(),&cancellation);
+    assert!(journal.decide_bounded(&decision(&p,&vote,&file,Decision::Commit)?,&authority,&mut cancelled).is_err());
+    assert_eq!(journal.current()?,parent);
+    let mut sufficient=Budget::new(Limits::default(),&cancel);
+    assert_eq!(journal.decide_bounded(&decision(&p,&vote,&file,Decision::Abort)?,&authority,&mut sufficient)?,parent);Ok(())
+}
+
+#[test]
+fn exact_index_admission_is_root_bound_and_cached_only_after_success()->Result<()>{
+    use std::{cell::Cell,sync::Arc};use asterion_store::operative::Snapshot;
+    let root=tempfile::tempdir()?;let file=fixture(&root.path().join("index.asterion"),71)?;
+    let reader=Reader::open_revision(&file.path,ReadLimits::default(),file.old,|m|file.trust.authorize(m))?;
+    let cancel=AtomicBool::new(false);let reads=Cell::new(0usize);
+    let store=reader.checked(|_|{reads.set(reads.get()+1);Ok(8<<20)},&cancel);
+    assert!(reader.verify_semantic_index("objects",&store,0,8<<20,&cancel).is_err());
+    let first=reader.verify_semantic_index("objects",&store,100,8<<20,&cancel)?;assert_eq!(first.entries,1);assert!(first.nodes_read>0);
+    let counted=reads.get();assert_eq!(reader.verify_semantic_index("objects",&store,0,8<<20,&cancel)?.nodes_read,0);assert_eq!(reads.get(),counted);drop(store);
+    let snapshot=asterion_store::native_session::PackageSnapshot::new(Arc::new(reader));let mut budget=Budget::new(Limits::default(),&cancel);
+    assert_eq!(snapshot.record("objects",&file.object.to_string(),&mut budget)?.ok_or("record")?["payload"]["remaining"],1);
+    assert!(snapshot.record("objects",&SemanticId::mint(file.namespace)?.to_string(),&mut budget)?.is_none());
+    let newer=Reader::open(&file.path,ReadLimits::default(),|m|file.trust.authorize(m))?;
+    assert!(newer.verify_semantic_index("objects",&newer,0,8<<20,&cancel).is_err());Ok(())
+}
+
+#[test]
+fn joint_current_resolution_blocks_partial_delivery_and_requires_both_actual_sources()->Result<()>{
+    let root=tempfile::tempdir()?;let a=fixture(&root.path().join("a.asterion"),81)?;let b=fixture(&root.path().join("b.asterion"),91)?;
+    let path_a=root.path().join("store-a");let path_b=root.path().join("store-b");let ja=Journal::open(&path_a)?;let jb=Journal::open(&path_b)?;
+    ja.initialize(BTreeMap::from([(a.namespace.to_string(),a.old.to_string())]),|_|Ok(()))?;jb.initialize(BTreeMap::from([(b.namespace.to_string(),b.old.to_string())]),|_|Ok(()))?;
+    let pa=proposal("joint-current",ja.current()?,&a,&[&a],&a)?;let pb=proposal("joint-current",jb.current()?,&b,&[&b],&a)?;
+    let mut aa=admission(&[&a,&b],&a);aa.participant="store-a".into();let mut ab=admission(&[&a,&b],&a);ab.participant="store-b".into();
+    let cancel=AtomicBool::new(false);let mut budget=Budget::new(Limits::default(),&cancel);let va=ja.prepare(&pa,&aa,&mut budget)?;let vb=jb.prepare(&pb,&ab,&mut budget)?;
+    let votes=BTreeMap::from([("store-a".to_owned(),va.clone()),("store-b".to_owned(),vb.clone())]);
+    let common=json!({"transaction":"joint-current","decision":"commit","proposals":votes,"votes":votes});
+    ja.record_coordinator("joint-current",&json!({"coordinator":a.namespace.to_string(),"body":common,"proof":proof(&a.key,"coordinator-decision",&common)?}))?;
+    let receipt=|digest:&str|->Result<DecisionReceipt>{let mut r=DecisionReceipt{transaction:"joint-current".into(),proposal_digest:digest.into(),coordinator:a.namespace.to_string(),
+        decision:Decision::Commit,participants:votes.clone(),signature:Value::Null};let mut body=serde_json::to_value(&r)?;body.as_object_mut().ok_or("receipt")?.remove("signature");r.signature=proof(&a.key,"transaction-decision",&body)?;Ok(r)};
+    ja.decide(&receipt(&va)?,&aa)?;
+    let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
+    let keys=BTreeMap::from([(a.namespace.to_string(),vec![hex(&a.key.verifying_key().to_bytes())]),(b.namespace.to_string(),vec![hex(&b.key.verifying_key().to_bytes())])]);
+    let files_a=BTreeMap::from([(a.namespace.to_string(),a.path.clone())]);let files_b=BTreeMap::from([(b.namespace.to_string(),b.path.clone())]);
+    let q=json!({"operation":"coherentState","journal":path_a,"participant":"store-a","files":files_a,"trustedKeys":keys,
+        "coordinators":[a.namespace.to_string()],"transaction":"joint-current","coordinatorJournal":path_a,"participants":{
+            "store-a":{"journal":path_a,"files":files_a},"store-b":{"journal":path_b,"files":files_b}}});
+    assert!(asterion_store::native_transactions::request(&q,&cancel).unwrap_err().to_string().contains("E_PENDING"));
+    jb.decide(&receipt(&vb)?,&ab)?;
+    let current=asterion_store::native_transactions::request(&q,&cancel)?;assert_eq!(current["status"],"coherent_current");assert!(current.get("epoch").is_none());
+    assert_eq!(current["heads"][a.namespace.to_string()],a.new.to_string());assert_eq!(current["heads"][b.namespace.to_string()],b.new.to_string());
+    assert_eq!(current["participants"]["store-a"]["vector"]["transaction"],"joint-current");
+    std::fs::remove_file(&b.path)?;
+    assert!(asterion_store::native_transactions::request(&q,&cancel).unwrap_err().to_string().contains("E_PENDING"));
+    assert_eq!(Reader::open_revision(&a.path,ReadLimits::default(),a.old,|m|a.trust.authorize(m))?.revision(),a.old);Ok(())
 }

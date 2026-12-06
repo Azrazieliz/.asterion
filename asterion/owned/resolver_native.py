@@ -49,7 +49,12 @@ def call(name, *args):
 
 
 def compare(operator, left, right):
-    return {"op": "compare", "operator": operator, "args": [left, right]}
+    result={"op": "compare", "operator": operator, "args": [left, right]}
+    if operator in ("lt","le","gt","ge"):
+        # Exact ordering uses the actual IEEE significand/exponent and integer
+        # numerator/denominator; it does not round wide integers into floats.
+        result["numeric"]="exact-real"
+    return result
 
 
 def branch(condition, yes, no):

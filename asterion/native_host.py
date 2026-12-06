@@ -44,6 +44,8 @@ class NativeLibrary:
             "ast_open": [ctypes.c_char_p, ctypes.c_size_t],
             "ast_request": [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t],
             "ast_construct": [ctypes.c_char_p, ctypes.c_size_t],
+            "ast_stage_candidate": [ctypes.c_char_p, ctypes.c_size_t],
+            "ast_publish_candidate": [ctypes.c_char_p, ctypes.c_size_t],
             "ast_transaction": [ctypes.c_char_p, ctypes.c_size_t],
             "ast_evolution": [ctypes.c_char_p, ctypes.c_size_t],
             "ast_frame": [ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32],
@@ -81,6 +83,16 @@ class NativeLibrary:
                 "E_PERMISSION", "Construction requires the host's granted publication capability")
         return self._json("ast_construct", request)
 
+    def stage_candidate(self, request):
+        require(request.get("construct") is True and request.get("edit") is True,
+                "E_PERMISSION", "Candidate staging requires the authorized construction envelope")
+        return self._json("ast_stage_candidate", request)
+
+    def publish_candidate(self, request):
+        require(request.get("construct") is True and request.get("edit") is True and request.get("publicationGrant") is True,
+                "E_PERMISSION", "Candidate publication requires the independent owner's host grant")
+        return self._json("ast_publish_candidate", request)
+
     def transaction(self, request):
         require(request.get("operation") in ("state", "inspect", "proposalDigest", "prepared", "coordinatorDecision") or request.get("transactionGrant") is True,
                 "E_PERMISSION", "Publication changes require the host transaction capability")
@@ -103,7 +115,7 @@ class NativeSession:
         self.library, self.root = library, Path(path).resolve(strict=True)
         self.options = dict(options or {})
         self.edit = self.options.get("edit") is True
-        self.packages = tuple(Path(p) for p in self.options.get("dependencies", ()))
+        self.packages = tuple(Path(p["path"] if isinstance(p, dict) else p) for p in self.options.get("dependencies", ()))
         self._lock = threading.RLock()
         self._handle = library._json("ast_open", {**self.options, "path": str(self.root)})["handle"]
 
@@ -132,9 +144,9 @@ class NativeSession:
     def resource_info(self, resource, revision=None, *, handle=None):
         capabilities = self.request({"method": "capabilities"})
         namespace = resource.split(":", 1)[0]
-        grant = {key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView")
+        grant = {key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView", "outputView")
                  if handle is not None and key in handle}
-        if namespace != capabilities["namespace"]:
+        if namespace != capabilities["namespace"] or revision not in (None, capabilities["revision"]) or grant.get("outputView"):
             require(revision, "E_STALE", "A clipped resource requires its actual source revision")
             result = self.request({"method": "nativeQuery", "params": {"namespace": namespace, "revision": revision,
                                     "operation": "resourceInfo", "id": resource, **grant}})
@@ -144,10 +156,11 @@ class NativeSession:
     def stream(self, resource, revision, start=0, end=None, *, handle=None):
         capabilities = self.request({"method": "capabilities"})
         namespace = resource.split(":", 1)[0]
-        if namespace == capabilities["namespace"]:
+        current = namespace == capabilities["namespace"] and revision == capabilities["revision"] and not (handle or {}).get("outputView")
+        if namespace == capabilities["namespace"] and revision is None:
             require(revision == capabilities["revision"], "E_STALE", "Media belongs to another pinned revision")
         info = self.resource_info(resource, revision, handle=handle)
-        grant = {key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView")
+        grant = {key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView", "outputView")
                  if handle is not None and key in handle}
         size = info["size"]
         end = size if end is None else end
@@ -155,7 +168,7 @@ class NativeSession:
         encoded = resource.encode("utf-8")
         while start < end:
             stop = min(start + (1 << 20), end)
-            if namespace == capabilities["namespace"]:
+            if current:
                 with self._lock:
                     require(self._handle, "E_HANDLE", "Native session is closed")
                     raw = self.library._bytes("ast_range", self._handle, encoded, len(encoded), start, stop)

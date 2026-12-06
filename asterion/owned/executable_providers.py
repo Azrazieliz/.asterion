@@ -87,8 +87,12 @@ class ExecutableNativeConstructor:
         if not capacities:
             raise OwnedFault("unavailable_resource", "Executable has no admitted native task resource profiles")
 
-        def contract(name, inputs, outputs):
-            return ordinary_contract(item.derivative.lower(), name, inputs, outputs)
+        def contract(name, inputs, outputs, *, nullable=()):
+            value = ordinary_contract(item.derivative.lower(), name, inputs, outputs, nullable=nullable)
+            if "nativeConstruction" in value["inputs"]:
+                value["inputs"]["nativeConstruction"]["semantic_id"] = "asterion:native/construction"
+                value["inputs"]["nativeConstruction"]["native_type"] = "asterion:native-construction"
+            return value
 
         def tensor(name, entry, shapes, *, root="", output_extent=None, outputs=()):
             value = {"operation":name,"entry":entry,"input_shapes":shapes,"root":root,"output_extent":output_extent,
@@ -100,16 +104,24 @@ class ExecutableNativeConstructor:
             value = {"operation":name,"entry":"sequence.decode","root":root,"schema":schema,
                 "policy":assets[profile["decode_policy"]],"tokenizer":tokenizer,"token_capacity":profile["token_capacity"],
                 "context_capacity":context_capacity,"max_input_bytes":maximum_input,"schema_input":dynamic_schema,
-                "encode_context":captured,"contract":contract(name,["captured_context"] if captured else ["context_tensor","context_mask"],
+                "encode_context":captured,"contract":contract(name,(["captured_context"] if captured else ["context_tensor","context_mask"])+([dynamic_schema] if dynamic_schema else []),
                 ["complete","values","decode_policy","bounded_search"])}
             entries.append(value)
             return name
 
         def codec(name, format_, *, input_="media", kernel="media.encode", **settings):
+            outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
+                "text":["text"],"glb":["parts","nodes","skins","animations","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
                 "contract":contract(name,["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","ugoira","mov") else [input_],
-                    ["pixels","sourceSha256","native"] if kernel=="media.decode" and format_=="image" else ["bytes","mime","sha256","format"])})
+                    outputs)})
+            return name
+
+        def signal(name,operation,inputs,**settings):
+            codecs.append({"operation":name,"program":{"schema":"asterion.signal/1","operation":operation,
+                "numericPolicy":"strict-reference-v1",**settings},"kernel":"signal.program","max_input_bytes":maximum_input,
+                "contract":contract(name,inputs,["signal","sampleRate","clock","state","measurement"])})
             return name
 
         def flow(name, profile, native_count, *, root="", source=False):
@@ -132,8 +144,35 @@ class ExecutableNativeConstructor:
                 "contract":contract(context_entry,["text"],["context","mask","tokenCount"])})
             operation="produce/"+label
             native_entries={"context":context_entry}
+            defaults={"namespace":assembly.namespace,"task":{},"selection":None,"deterministic":False,"nativeInputs":{}}
+            if item.derivative in ("E01","E02","E03","E04"):
+                defaults["nativeConstruction"]=None
+            if item.derivative=="E04":
+                defaults["duration"]=profile["duration"]
+            elif item.derivative=="E05":
+                defaults["processing"]={}
+            elif item.derivative=="E06":
+                defaults.update(transcript=None,voiceIdentity=None,score=None,alignment=None)
+            elif item.derivative=="E07":
+                defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
+                                memoryPointer="/payload/data/narrative",protectedAssertions=[])
+            elif item.derivative=="E08":
+                defaults.update(taxonomy=None,characters=[])
             plan={"operation":operation,"entries":native_entries,"max_input_bytes":maximum_input,"mode":"creative",
-                "export_policy":policy,"contract":contract(operation,["instruction","seed","revision"],["artifacts","objects","outputs","construction","state"])}
+                "export_policy":policy,"input_defaults":defaults,"context_shape":context_shape,"context_width":spec.context_width,
+                "contract":contract(operation,["instruction","seed","revision",*defaults],["artifacts","objects","outputs","construction","state"],nullable=defaults)}
+            native_capacity=context_capacity
+            if item.derivative in ("E01","E02","E03","E04"):
+                construction_profile=profile["construction"]
+                nodes,labels=construction_profile["nodes"],construction_profile["label_tokens"]
+                plan["construction_profile"]=construction_profile
+                native_capacity+=nodes
+                native_entries["construction_labels"]=prefix+"native-field-labels"
+                entries.append({"operation":native_entries["construction_labels"],"entry":"sequence.tokenize","tokenizer":tokenizer,
+                    "token_capacity":labels,"max_input_bytes":maximum_input,"input_name":"captured","text_only":False,
+                    "contract":contract(native_entries["construction_labels"],["captured"],["tokens","mask","tokenCount"])})
+                native_entries["construction_fields"]=tensor(prefix+"native-construction","native.construction",
+                    {"labels":[1,nodes,labels],"fields":[1,nodes,16],"adjacency":[1,nodes,nodes],"valid":[1,nodes]},outputs=["context","mask"])
             controls=[]
             if item.derivative in ("E01","E02","E04","E05","E06"):
                 extent=list(profile["extent"])
@@ -146,8 +185,8 @@ class ExecutableNativeConstructor:
                 plan.update(extent=extent,latent_shape=profile["latent_shape"],context_shape=context_shape)
                 if item.derivative in ("E01","E02","E04"):
                     plan["kind"]="native-visual-flow"
-                    native_entries["flow"]=flow(prefix+"flow",profile,context_capacity)
-                    native_entries["flow_source"]=flow(prefix+"flow-source",profile,context_capacity,source=True)
+                    native_entries["flow"]=flow(prefix+"flow",profile,native_capacity)
+                    native_entries["flow_source"]=flow(prefix+"flow-source",profile,native_capacity,source=True)
                     native_entries["source_codec"]=tensor(prefix+"source-encode","source.animation" if item.derivative=="E04" else "codec.encode",
                         {"media":[1,spec.input_channels,*extent[-2:]]},output_extent=extent,outputs=["latent"])
                     native_entries["source_decode"]=codec(prefix+"source-image","image",kernel="media.decode")
@@ -157,11 +196,24 @@ class ExecutableNativeConstructor:
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit")
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
                 elif item.derivative=="E05":
-                    plan.update(kind="native-score-audio",structure_capacity=profile["token_capacity"],samples=extent[0],sample_rate=spec.sample_rate)
+                    plan.update(kind="native-score-audio",structure_capacity=profile["token_capacity"],samples=extent[0],sample_rate=spec.sample_rate,
+                        channels=spec.input_channels,master_ceiling=profile["master_ceiling"])
                     native_entries["structure"]=decoder(prefix+"structure",structure_schema(**assets["sound_structure_limits"]),"structure",profile,context_capacity)
                     native_entries["structure_context"]=tensor(prefix+"score-context","sound.context",{"tokens":[1,profile["token_capacity"]],"native":context_shape,"native_mask":[1,1,1,context_capacity]},outputs=["context","mask"])
                     native_entries["flow"]=flow(prefix+"flow",profile,context_capacity+profile["token_capacity"],root=root)
                     native_entries["export"]=codec(prefix+"wav","wav",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,bitDepth=24)
+                    native_entries["score_tokens"]=prefix+"score-tokens"
+                    entries.append({"operation":native_entries["score_tokens"],"entry":"sequence.tokenize","tokenizer":tokenizer,
+                        "token_capacity":profile["token_capacity"],"max_input_bytes":maximum_input,"input_name":"captured","text_only":False,
+                        "contract":contract(native_entries["score_tokens"],["captured"],["tokens","mask","tokenCount"])})
+                    native_entries["mix"]=signal(prefix+"mix","mix",["stems","sampleRate","samples","channels"])
+                    native_entries["master"]=signal(prefix+"master","master-gain",["signal","sampleRate","ceiling","references"],
+                        support=profile["reconstruction_support"],oversampling=profile["peak_oversampling"])
+                    native_entries["gain"]=signal(prefix+"gain","gain",["signal","sampleRate","gain"])
+                    native_entries["filter"]=signal(prefix+"filter","biquad",["signal","sampleRate","coefficients","state"])
+                    native_entries["convolve"]=signal(prefix+"convolve","convolve",["signal","sampleRate","impulse"],block=profile["convolution_block"])
+                    native_entries["resample"]=signal(prefix+"resample","resample",["signal","sourceRate","sampleRate"],support=profile["reconstruction_support"])
+                    native_entries["impulse_decode"]=codec(prefix+"impulse-wav","wav",kernel="media.decode")
                 else:
                     capacity=profile["phone_capacity"]
                     plan.update(kind="native-phonology-voice",phone_capacity=capacity,samples=extent[0],sample_rate=spec.sample_rate)
@@ -176,20 +228,40 @@ class ExecutableNativeConstructor:
                     native_entries["export"]=codec(prefix+"wav","wav",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,bitDepth=24)
             elif item.derivative=="E03":
                 plan["kind"]="native-editable-surface"
-                native_entries["structure"]=decoder(prefix+"surface",spatial_schema(profile["surface_limits"]),"native_structure",profile,context_capacity)
+                native_entries["structure"]=decoder(prefix+"surface",spatial_schema(profile["surface_limits"]),"native_structure",profile,native_capacity)
                 native_entries["export"]=codec(prefix+"glb","glb")
             elif item.derivative=="E07":
-                plan.update(kind="native-discourse-document",plan_capacity=profile["token_capacity"])
+                plan.update(kind="native-discourse-document",plan_capacity=profile["token_capacity"],
+                    discourse_limits=assets["discourse_limits"],semantic_calibration=assets["semantic_calibration"])
+                entries[-1].update(input_name="captured_context",text_only=False,
+                    contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                 memory=NarrativeMemory.from_record({"entities":{},"assertions":{},"events":{}})
-                native_entries["plan"]=decoder(prefix+"plan",plan_schema(memory,**assets["discourse_limits"]),"planner",profile,context_capacity)
+                native_entries["plan"]=decoder(prefix+"plan",plan_schema(memory,**assets["discourse_limits"]),"planner",profile,context_capacity,dynamic_schema="value_schema")
                 native_entries["plan_context"]=tensor(prefix+"plan-context","sequence.context",{"tokens":[1,profile["token_capacity"]],"native":context_shape,"native_mask":[1,1,1,context_capacity]},root="planner",outputs=["context","mask"])
                 native_entries["document"]=decoder(prefix+"document",object_schema({"text":{"type":"string","minLength":1,"maxLength":profile["document_bytes"]}}),"",profile,context_capacity+profile["token_capacity"])
+                native_entries["claim_tokens"]=prefix+"claim-tokens"
+                entries.append({"operation":native_entries["claim_tokens"],"entry":"sequence.tokenize","tokenizer":tokenizer,
+                    "token_capacity":profile["entailment_token_capacity"],"max_input_bytes":maximum_input,"input_name":"captured","text_only":False,
+                    "contract":contract(native_entries["claim_tokens"],["captured"],["tokens","mask","tokenCount"])})
+                native_entries["judge"]=tensor(prefix+"entailment","writing.entailment",{
+                    "tokens":[1,profile["entailment_token_capacity"]],"native":[1,context_capacity+profile["token_capacity"],spec.context_width],
+                    "native_mask":[1,1,1,context_capacity+profile["token_capacity"]]},outputs=["logits"])
                 native_entries["export"]=codec(prefix+"text","txt",input_="text")
             elif item.derivative=="E08":
-                plan["kind"]="native-perception"
+                plan.update(kind="native-perception",instances=spec.instances,context_capacity=context_capacity,
+                    observation_limits=assets["observation_limits"],mask_calibration=assets["mask_calibration"],
+                    observation_calibration=assets["observation_calibration"],identity_calibration=assets["identity_calibration"],
+                    candidate_page_size=profile["candidate_page_size"],maximum_candidate_pages=profile["maximum_candidate_pages"],
+                    graph_work_per_candidate=profile["graph_work_per_candidate"])
+                entries[-1].update(input_name="captured_context",text_only=False,
+                    contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                 native_entries["source_decode"]=codec(prefix+"source-image","image",kernel="media.decode")
                 native_entries["perception"]=tensor(prefix+"perception","perception",{"image":[1,spec.input_channels,*profile["extent"]],"native":context_shape},
                     outputs=["class_logits","mask_logits","boxes","landmarks","knownness","variance","features"])
+                native_entries["evidence_context"]=tensor(prefix+"evidence-context","perception.context",
+                    {"features":[1,spec.instances,spec.width],"native":context_shape},outputs=["context"])
+                native_entries["interpret"]=decoder(prefix+"native-evidence",{"type":"null"},"knowledge",profile,
+                    context_capacity+spec.instances,dynamic_schema="value_schema")
             else:
                 # The native inference code is part of the E09 file itself;
                 # authorized host construction/acquisition supplies filesystem
@@ -210,10 +282,10 @@ class ExecutableNativeConstructor:
                     "actions":{"produce":{"operation":operation,"mode":"creative"}},"actionLabels":{"produce":configuration["action_label"]},
                     "inputSlots":[{"id":"source","label":"Source evidence" if source_required else "Source or reference","acceptedMimeTypes":mime,
                         "extensions":[],"required":source_required,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
-                    "parameterControls":controls,"nativeStateRetained":True},role="executable.production")
+                    "parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
         if item.derivative=="E09":
             assembly.object("production/creator","owned:production-interface",{"title":TITLES[item.derivative],"description":configuration["purpose"],
-                "actions":{plan["derivative"]:{"operation":plan["operation"],"mode":"deterministic"} for plan in plans},
+                "actions":{plan["operation"]:{"operation":plan["operation"],"mode":"deterministic"} for plan in plans},
                 "inputSlots":[{"id":"evidence","label":"Authorized source evidence","acceptedMimeTypes":["image/png","audio/wav","video/mp4","model/gltf-binary","text/plain","application/json"],
                     "extensions":[],"required":False,"multiple":True,"maxBytes":configuration["maximum_evidence_bytes"],"nativeRoles":["evidence"]}],
                 "providerEffects":"host-authorized-acquisition-construction-and-publication"},role="executable.production")

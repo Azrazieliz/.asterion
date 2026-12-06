@@ -242,8 +242,9 @@ pub fn encode(value: &Value, limits: Limits) -> Result<Vec<u8>> {
     Ok(encoder.bytes)
 }
 
-struct Decoder<'a> { bytes: &'a [u8], at: usize, remaining: usize, limits: Limits }
+struct Decoder<'a> { bytes: &'a [u8], at: usize, remaining: usize, limits: Limits,heap_remaining:usize }
 impl<'a> Decoder<'a> {
+    fn reserve(&mut self,bytes:usize)->Result<()>{self.heap_remaining=self.heap_remaining.checked_sub(bytes).ok_or("E_LIMIT: CBOR decoded live memory")?;Ok(())}
     fn take(&mut self, length: usize) -> Result<&'a [u8]> {
         let end = self.at.checked_add(length).filter(|n| *n <= self.bytes.len()).ok_or("E_CBOR: truncated value")?;
         let bytes = &self.bytes[self.at..end]; self.at = end; Ok(bytes)
@@ -296,17 +297,23 @@ impl<'a> Decoder<'a> {
             2 | 3 => {
                 let length = usize::try_from(argument)?;
                 if length > self.limits.bytes { return Err("E_LIMIT: CBOR byte string".into()); }
+                self.reserve(length)?;
                 let raw = self.take(length)?;
-                if major == 2 { Value::Bytes(raw.to_vec()) }
+                if major == 2 {let mut bytes=Vec::new();bytes.try_reserve_exact(length)?;bytes.extend_from_slice(raw);Value::Bytes(bytes)}
                 else {
                     let text = std::str::from_utf8(raw)?;
+                    // Canonical composition can temporarily buffer a long
+                    // combining sequence. Reserve that bounded iterator state
+                    // before inspecting it, then release the transient share.
+                    let scratch=if text.is_ascii(){0}else{length.checked_mul(8).ok_or("E_LIMIT: NFC iterator memory")?};self.reserve(scratch)?;
                     if !text.nfc().eq(text.chars()) { return Err("E_CBOR: non-NFC text".into()); }
-                    Value::Text(text.to_owned())
+                    self.heap_remaining+=scratch;let mut owned=String::new();owned.try_reserve_exact(length)?;owned.push_str(text);Value::Text(owned)
                 }
             },
             4 => {
                 let length = usize::try_from(argument)?;
                 if length > self.remaining || length > self.bytes.len() - self.at { return Err("E_LIMIT: CBOR array count".into()); }
+                self.reserve(length.checked_mul(std::mem::size_of::<Value>()).ok_or("E_LIMIT: CBOR array storage")?)?;
                 let mut values = Vec::new(); values.try_reserve_exact(length)?;
                 for _ in 0..length { values.push(self.value(depth + 1)?); }
                 Value::Array(values)
@@ -316,6 +323,7 @@ impl<'a> Decoder<'a> {
                 if length.checked_mul(2).is_none_or(|n| n > self.remaining || n > self.bytes.len() - self.at) {
                     return Err("E_LIMIT: CBOR map count".into());
                 }
+                self.reserve(length.checked_mul(std::mem::size_of::<(Value,Value)>()).ok_or("E_LIMIT: CBOR map storage")?)?;
                 let mut values = Vec::new(); values.try_reserve_exact(length)?;
                 let mut previous: Option<&[u8]> = None;
                 for _ in 0..length {
@@ -329,16 +337,40 @@ impl<'a> Decoder<'a> {
                 }
                 Value::Map(values)
             },
-            6 => Value::Tag(argument, Box::new(self.value(depth + 1)?)),
+            6 => {self.reserve(std::mem::size_of::<Value>())?;Value::Tag(argument, Box::new(self.value(depth + 1)?))},
             _ => return Err("E_CBOR: invalid major type".into()),
         })
     }
 }
 
 pub fn decode(bytes: &[u8], limits: Limits) -> Result<Value> {
+    let heap=limits.bytes.checked_mul(9).and_then(|n|n.checked_add(limits.items.checked_mul(std::mem::size_of::<Value>())?)).and_then(|n|n.checked_add(std::mem::size_of::<Value>())).ok_or("E_LIMIT: CBOR default decoded extent")?;
+    decode_bounded(bytes,limits,heap)
+}
+/// Bound the owned decoded tree before each allocation. Input bytes already
+/// belong to the caller and must be charged separately when both remain live.
+pub fn decode_bounded(bytes:&[u8],limits:Limits,heap:usize)->Result<Value>{
     if bytes.len() > limits.bytes { return Err("E_LIMIT: CBOR input bytes".into()); }
-    let mut decoder = Decoder { bytes, at: 0, remaining: limits.items, limits };
+    let mut decoder = Decoder { bytes, at: 0, remaining: limits.items, limits,heap_remaining:heap };
+    decoder.reserve(std::mem::size_of::<Value>())?;
     let value = decoder.value(0)?;
     if decoder.at != bytes.len() { return Err("E_CBOR: trailing data".into()); }
     Ok(value)
+}
+
+/// Retained native tree size, including capacities and boxed tag values. This
+/// lets a host share one grant with a subsequent lossless display projection.
+pub fn value_bytes(value:&Value,limit:u64)->Result<u64>{
+    fn walk(value:&Value,limit:u64,depth:usize)->Result<u64>{
+        if depth>128{return Err("E_LIMIT: CBOR retained value depth".into());}
+        let unit=std::mem::size_of::<Value>()as u64;let mut total=unit;
+        let add=|total:&mut u64,bytes:u64|->Result<()>{*total=total.checked_add(bytes).filter(|n|*n<=limit).ok_or("E_LIMIT: CBOR retained value memory")?;Ok(())};
+        match value{
+            Value::Bytes(bytes)=>add(&mut total,bytes.capacity()as u64)?,Value::Text(text)=>add(&mut total,text.capacity()as u64)?,
+            Value::Array(values)=>{add(&mut total,(values.capacity()as u64).checked_mul(unit).ok_or("E_LIMIT: CBOR array capacity")?)?;for value in values{add(&mut total,walk(value,limit,depth+1)?.saturating_sub(unit))?;}},
+            Value::Map(values)=>{add(&mut total,(values.capacity()as u64).checked_mul(2*unit).ok_or("E_LIMIT: CBOR map capacity")?)?;for(key,value)in values{add(&mut total,walk(key,limit,depth+1)?.saturating_sub(unit))?;add(&mut total,walk(value,limit,depth+1)?.saturating_sub(unit))?;}},
+            Value::Tag(_,value)=>add(&mut total,walk(value,limit,depth+1)?)?,_=>{},
+        }
+        if total>limit{return Err("E_LIMIT: CBOR retained value memory".into());}Ok(total)
+    }walk(value,limit,0)
 }

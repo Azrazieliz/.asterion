@@ -6,6 +6,7 @@ use crate::{native_session::PackageSnapshot,neutral::{ChunkRead,ChunkKind,identi
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,str::FromStr,sync::atomic::{AtomicBool,Ordering}};
 use sha2::{Digest as HashDigest,Sha256};
+use std::cell::RefCell;
 
 fn shape(value:&Value)->Result<Vec<usize>>{
     value.as_array().ok_or("E_TYPE: tensor shape")?.iter().map(|n|Ok(usize::try_from(n.as_u64().ok_or("E_TYPE: tensor axis")?)?)).collect()
@@ -59,6 +60,10 @@ pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Bu
     let mut numeric=owned_inference::Budget::new(budget.limits.memory_bytes,remaining);
     let parameters=NativeParameters{source};
     let cancelled=budget.cancellation();
+    if q["kernel"]=="signal.program"{
+        let value=crate::owned_signal::execute(program,&q["inputs"],&mut numeric,cancelled)?;
+        budget.charge(numeric.work,0)?;budget.output(&value)?;return Ok(value);
+    }
     if matches!(q["kernel"].as_str(),Some("sequence.decode"|"sequence.encode")){
         let value=if q["kernel"]=="sequence.decode"{crate::owned_decode::decode(program,&q["inputs"],&parameters,&mut numeric,cancelled)?}
             else{crate::owned_decode::encode(program,&q["inputs"],&parameters,&mut numeric,cancelled)?};
@@ -69,26 +74,46 @@ pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Bu
             if program["format"]!="png"{return Err("E_UNSUPPORTED: native illustration export format".into());}
             let port=program["input"].as_str().unwrap_or("illustration");let native=&q["inputs"][port];
             let extent=program.get("extent").filter(|v|!v.is_null()).map(|v|serde_json::from_value::<[u32;2]>(v.clone())).transpose()?;
+            let mut read_limits=budget.limits.clone();read_limits.work=remaining/3;read_limits.read_bytes=read_limits.read_bytes.saturating_sub(budget.read_bytes);
+            let reads=RefCell::new(Budget::new(read_limits,cancelled));
             let read=|id:&str,maximum:usize,c:&AtomicBool|->Result<Vec<u8>>{
-                let mut limits=operative::Limits::default();limits.read_bytes=maximum as u64;limits.output_bytes=maximum as u64;
-                let mut reads=Budget::new(limits,c);let record=source.record("objects",id,&mut reads)?.ok_or("E_UNAVAILABLE: owned illustration layer")?;
+                if c.load(Ordering::Acquire){return Err("E_CANCELLED: illustration input".into());}
+                let mut reads=reads.borrow_mut();
+                let record=source.record("objects",id,&mut reads)?.ok_or("E_UNAVAILABLE: owned illustration layer")?;
                 let resource=&record["payload"];let size=resource["size"].as_u64().ok_or("E_TYPE: layer byte size")?;
-                if size>maximum as u64{return Err("E_RESOURCE_EXHAUSTED: illustration layer bytes".into());}
+                if size>maximum as u64/2{return Err("E_RESOURCE_EXHAUSTED: illustration layer bytes and decode scratch".into());}
                 let mut bytes=Vec::with_capacity(usize::try_from(size)?);
                 for item in resource["chunks"].as_array().ok_or("E_TYPE: layer chunk map")?{
                     reads.check()?;let reference=crate::neutral::closure::ChunkRef::from_value(&crate::native_session::native_value(item.get("reference").unwrap_or(item))?)?;
                     let offset=item["offset"].as_u64().unwrap_or(0);let length=item["length"].as_u64().unwrap_or(reference.raw_bytes);
                     if bytes.len() as u64+length>size{return Err("E_INTEGRITY: layer extent".into());}
+                    if reference.raw_bytes.checked_mul(2).and_then(|n|n.checked_add(size)).is_none_or(|n|n>maximum as u64){return Err("E_RESOURCE_EXHAUSTED: illustration chunk scratch".into());}
+                    reads.charge(reference.raw_bytes,reference.raw_bytes)?;
                     bytes.extend(source.reader.slice(reference,offset,offset.checked_add(length).ok_or("E_RANGE: layer slice")?)?);
                 }
                 if bytes.len() as u64!=size{return Err("E_INTEGRITY: layer coverage".into());}Ok(bytes)
             };
-            let image=crate::neutral_view::rasterize_illustration(native,extent,&read,cancelled)?;
+            let image_size=crate::native_program::value_bytes(native,budget.limits.memory_bytes,0)?;
+            let available=budget.limits.memory_bytes.checked_sub(image_size).ok_or("E_RESOURCE_EXHAUSTED: illustration source state")?;
+            let(image,work,_peak)=crate::neutral_view::rasterize_illustration_bounded(native,extent,&read,cancelled,available,remaining/3)?;
+            let read_receipt=reads.borrow();budget.charge(read_receipt.work,read_receipt.read_bytes)?;drop(read_receipt);
+            budget.charge(work,0)?;
             let mut bytes=Vec::new();
             use image::ImageEncoder;
-            image::codecs::png::PngEncoder::new(&mut bytes).write_image(image.as_raw(),image.width(),image.height(),image::ExtendedColorType::Rgba8)?;
-            budget.charge(image.as_raw().len() as u64,0)?;
-            let value=json!({"sha256":format!("{:x}",Sha256::digest(&bytes)),"mime":"image/png","bytes":bytes,"width":image.width(),"height":image.height()});
+            struct Output<'a>{bytes:&'a mut Vec<u8>,maximum:usize,cancel:&'a AtomicBool}
+            impl std::io::Write for Output<'_>{
+                fn write(&mut self,chunk:&[u8])->std::io::Result<usize>{
+                    if self.cancel.load(Ordering::Acquire){return Err(std::io::Error::other("E_CANCELLED: raster encoding"));}
+                    if self.bytes.len().checked_add(chunk.len()).is_none_or(|length|length>self.maximum){return Err(std::io::Error::other("E_RESOURCE_EXHAUSTED: raster encoded output"));}
+                    self.bytes.extend_from_slice(chunk);Ok(chunk.len())
+                }
+                fn flush(&mut self)->std::io::Result<()>{Ok(())}
+            }
+            let pixels=image.as_raw().len() as u64;let maximum=available.checked_sub(pixels.checked_mul(3).ok_or("E_LIMIT: PNG encoder scratch")?).ok_or("E_RESOURCE_EXHAUSTED: PNG encoder buffers")?;
+            budget.charge(pixels.saturating_mul(8),0)?;
+            image::codecs::png::PngEncoder::new(Output{bytes:&mut bytes,maximum:usize::try_from(maximum/64)?,cancel:cancelled})
+                .write_image(image.as_raw(),image.width(),image.height(),image::ExtendedColorType::Rgba8)?;
+            let value=json!({"sha256":format!("{:x}",Sha256::digest(&bytes)),"mime":"image/png","bytes":{"nativeBytes":bytes},"width":image.width(),"height":image.height()});
             budget.output(&value)?;return Ok(value);
         }
         let value=if q["kernel"]=="media.encode"{crate::owned_codec::encode(program,&q["inputs"],&mut numeric,cancelled)?}

@@ -31,10 +31,11 @@ function nativePin(value, fallback = state.file) {
   if (!namespace || !revision) throw new Error("This selection has no independently pinned native authority.");
   const same = namespace === inherited.namespace && revision === inherited.revision,
     lease = handle.lease ?? (same ? inherited.lease : undefined), epoch = handle.lease_epoch ?? (same ? inherited.lease_epoch : undefined),
-    generation = handle.generation ?? (same ? inherited.generation : undefined), hostView = handle.hostView === true || same && inherited.hostView === true;
+    generation = handle.generation ?? (same ? inherited.generation : undefined), hostView = handle.hostView === true || same && inherited.hostView === true,
+    outputView = handle.outputView === true || same && inherited.outputView === true;
   return { namespace, revision, expected: revision, ...(lease ? { lease } : {}),
     ...(epoch == null ? {} : { lease_epoch: epoch }), ...(generation == null ? {} : { generation }),
-    ...(hostView ? { hostView: true } : {}), ...(handle.version || same && inherited.version ? { version: handle.version || inherited.version } : {}) };
+    ...(hostView ? { hostView: true } : {}), ...(outputView ? { outputView: true } : {}), ...(handle.version || same && inherited.version ? { version: handle.version || inherited.version } : {}) };
 }
 function words(value) { return String(value).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[._-]/g, " ").replace(/^./, c => c.toUpperCase()); }
 function display(value) {
@@ -65,7 +66,8 @@ function mediaURL(item, card) {
   if (!item.resource || !item.mime) throw new Error("This representation has no bound media resource.");
   const pin = nativePin({ ...card.handle, ...item, namespace: item.namespace || item.package || card.handle?.namespace });
   return "/media?" + new URLSearchParams({ package: pin.namespace, resource: item.resource, mime: item.mime, revision: pin.revision, token,
-    ...(pin.hostView ? { hostView: true } : {}), ...(pin.lease ? { lease: pin.lease, lease_epoch: pin.lease_epoch, generation: pin.generation } : {}) });
+    ...(pin.hostView ? { hostView: true } : {}), ...(pin.outputView ? { outputView: true } : {}),
+    ...(pin.lease ? { lease: pin.lease } : {}), ...(pin.lease_epoch == null ? {} : { lease_epoch: pin.lease_epoch }), ...(pin.generation == null ? {} : { generation: pin.generation }) });
 }
 function unavailable(box, message = "The required native content is unavailable in this revision.") { box.append(el("p", message, "unavailable")); }
 function palette(card) {
@@ -328,7 +330,8 @@ async function resolveCard(value, owner) {
   const object = typeof value === "string" ? value : value?.object;
   if (!object) return value;
   const result = await rpc("derivativeSelect", { ...nativePin(typeof value === "object" ? value : {}, owner || state.file), object });
-  return { ...result.content, ...(value?.label ? { title: value.label } : {}), ...(owner?.viewScope ? { viewScope: owner.viewScope } : {}), viewPath: owner?.viewPath || [], fileView: owner?.fileView };
+  return { ...result.content, handle: { ...result.content.handle, ...nativePin(typeof value === "object" ? value : {}, owner || state.file) },
+    ...(value?.label ? { title: value.label } : {}), ...(owner?.viewScope ? { viewScope: owner.viewScope } : {}), viewPath: owner?.viewPath || [], fileView: owner?.fileView };
 }
 async function studies(card, expanded) {
   const box = el("div", null, "card-body"), v = card.native; if (v.role || v.status) box.append(el("div", words(v.role || v.status), "study-label")); if (v.brief) box.append(el("p", display(v.brief), "copy"));
@@ -395,13 +398,64 @@ function taskParameters(declarations) {
     row.append(field); if (declaration.units) row.append(el("span", declaration.units, "caption")); box.append(row);
   } return box;
 }
+function nativeProducer(card) {
+  const file = card.fileView || state.file, semanticRole = card.native.producerRole, box = el("label", "Production executable", "producer-binding"), select = el("select"), note = el("p", null, "caption");
+  const candidates = file.contextualOffers || (file.clips || []).flatMap(clip => (clip.offers || []).map(offer => ({ ...clip, ...offer }))), unique = new Map();
+  for (const offer of candidates) {
+    const roles = offer.contract?.inputs || {}, constructionRole = offer.constructionRole || Object.keys(roles).find(name => roles[name].semantic_id === semanticRole);
+    if (!constructionRole || roles[constructionRole]?.semantic_id !== semanticRole || !offer.namespace || !offer.revision || !offer.operation) continue;
+    unique.set(`${offer.namespace}:${offer.revision}:${offer.operation}`, { ...offer, constructionRole });
+  }
+  const offers = [...unique.values()], empty = el("option", offers.length ? "Choose a compatible executable" : "No compatible executable is attached"); empty.value = ""; select.append(empty);
+  for (const [index, offer] of offers.entries()) { const option = el("option", offer.label || offer.title || `${offer.profile || "Executable"} · ${offer.operation}`); option.value = String(index); option.disabled = offer.bindingStatus !== "bound"; if (offer.reason) option.title = offer.reason; select.append(option); }
+  const choose = () => { const offer = select.value === "" ? null : offers[Number(select.value)]; if (!offer) { card.taskProducer = null; note.textContent = offers.length ? "Choose the executable that will realize this native construction." : "Attach a compatible executable with a scoped construction capability to use this Laboratory."; return; }
+    if (offer.bindingStatus !== "bound") { card.taskProducer = null; note.textContent = offer.reason || "This native operation has no admitted scoped binding."; return; }
+    card.taskProducer = offer; note.textContent = "This native role is bound to the attached executable."; };
+  select.onchange = choose; const admitted = offers.map((offer, index) => ({ offer, index })).filter(row => row.offer.bindingStatus === "bound"); if (admitted.length === 1) select.value = String(admitted[0].index); choose(); box.append(select, note); return box;
+}
+function producerInputs(offer, task) {
+  const declared = offer.contract.inputs, result = {}, defaults = offer.inputs || offer.defaults || {};
+  for (const name of Object.keys(declared)) {
+    if (name === offer.constructionRole || ["instruction", "seed", "revision"].includes(name)) continue;
+    if (name === "nativeInputs") result[name] = task.inputs;
+    else if (name === "deterministic") result[name] = false;
+    else if (task.parameters[name] !== undefined) result[name] = task.parameters[name];
+    else if (defaults[name] !== undefined) result[name] = defaults[name];
+    else if (!(offer.contract.preconditions || []).some(predicate => predicate.op === "present" && predicate.value?.path === `/${name}`)) result[name] = null;
+    else throw new Error(`The selected executable requires its declared ${words(name)} input.`);
+  }
+  return result;
+}
+async function operationOutputs(result, box, owner, expanded) {
+  let count = 0;
+  for (const value of result.outputs || []) {
+    if (value.production) { const section = el("section", null, "native-population-result"); section.append(el("h3", `Candidate ${Number(value.index) + 1}`));
+      count += await operationOutputs(value.production, section, owner, expanded); box.append(section);
+    } else { box.append(await renderNative(await resolveCard(value, owner), expanded)); count++; }
+  }
+  if (!result.outputs?.length && result.objects?.length) for (const object of result.objects) {
+    if (object.namespace && object.revision && object.object) { box.append(await renderNative(await resolveCard(object, owner), expanded)); count++; }
+  }
+  if (result.artifacts?.length) { const downloads = el("div", null, "actions");
+    for (const artifact of result.artifacts) { if (!artifact.resource || !artifact.mime) continue; const link = el("a", artifact.filename || words(artifact.format || "Download output"), "button");
+      link.href = mediaURL(artifact, { handle: { ...nativePin(artifact, owner), object: artifact.object } }); link.download = artifact.filename || ""; downloads.append(link); }
+    if (downloads.children.length) box.append(downloads);
+  }
+  return count;
+}
 function production(card, expanded) {
   const box = el("div", null, "card-body"), v = card.native; if (v.description || v.purpose) box.append(el("p", v.description || display(v.purpose), "copy"));
   const instructions = el("textarea", null, "task-instructions"); instructions.placeholder = v.instructionPlaceholder || "Describe the result you want."; instructions.setAttribute("aria-label", "Production request");
   const output = el("div", null, "operation-result"), actions = el("div", null, "actions"), bound = Object.entries(card.actions || {}).filter(([, a]) => a.state === "bound");
-  if (bound.length) { for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card)); box.append(taskParameters(v.parameterControls), instructions); for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
+  if (bound.length) { if (v.producerRole) box.append(nativeProducer(card)); for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card)); box.append(taskParameters(v.parameterControls), instructions); for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
     try { for (const slot of v.inputSlots || []) if (slot.required && !state.task.inputs[slot.id]?.length) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
-      const result = await invoke(card, action, { instruction: instructions.value }); output.replaceChildren(); for (const value of result.outputs || []) output.append(await renderNative(await resolveCard(value, card), expanded)); if (!result.outputs?.length) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason })); } finally { node.disabled = false; }
+      const inputs = { instruction: instructions.value };
+      if (v.producerRole) { const offer = card.taskProducer; if (!offer) throw new Error("Choose an attached executable with the required native construction role.");
+        inputs.producer = { namespace: offer.namespace, revision: offer.revision, operation: offer.operation, constructionRole: offer.constructionRole, inputs: producerInputs(offer, state.task),
+          ...(offer.lease ? { lease: offer.lease, lease_epoch: offer.lease_epoch, generation: offer.generation } : {}), ...(offer.binding ? { binding: offer.binding } : {}) };
+        inputs.context = { ...(action.binding?.inputs?.context || {}), nativeInputs: state.task.inputs, selection: state.selection, parameters: state.task.parameters };
+      }
+      const result = await invoke(card, action, inputs); output.replaceChildren(); const rendered = await operationOutputs(result, output, card, expanded); if (!rendered) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason, validation: result.validation })); } finally { node.disabled = false; }
   }, "primary")); box.append(actions, output); } else box.append(el("p", v.unavailabilityReason || "The file has no available production operation in this revision.", "copy"));
   if (state.file.profile.startsWith("E") && state.file.clips?.length) { const clips = el("details", null, "native-details"); clips.append(el("summary", "Knowledge in this task")); for (const clip of state.file.clips) { const row = el("div", null, "clipped-knowledge"); row.append(button(clip.title || clip.namespace, () => selectNative(clip.object || clip.namespace)), button("Detach", async () => { await rpc("clipDetach", { namespace: clip.namespace, revision: clip.revision }); await load(); })); clips.append(row); } box.append(clips); } return box;
 }

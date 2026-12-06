@@ -133,10 +133,13 @@
       "source_line": 709,
       "state": "partial-source",
       "sources": [
+        "native/src/native_session.rs",
         "native/src/operative/leases.rs",
-        "native/src/native_session.rs"
+        "native/tests/checkpoint19_leases.rs"
       ],
-      "future_tests": [],
+      "future_tests": [
+        "native/tests/checkpoint19_leases.rs"
+      ],
       "omissions": [
         "Finish actual-cost settlement, concurrent revocation propagation, and durable task/lease continuation integration."
       ],
@@ -218,12 +221,12 @@
       "source_line": 714,
       "state": "partial-source",
       "sources": [
-        "native/src/operative/transactions.rs",
+        "asterion/native_transactions.py",
         "native/src/native_construct.rs",
         "native/src/native_session.rs",
         "native/src/native_transactions.rs",
-        "asterion/native_transactions.py",
-        "native/src/operative/durable.rs"
+        "native/src/operative/durable.rs",
+        "native/src/operative/transactions.rs"
       ],
       "future_tests": [
         "native/tests/checkpoint19_transactions.rs"
@@ -241,9 +244,9 @@
       "state": "partial-source",
       "sources": [
         "native/src/native_session.rs",
+        "native/src/native_transactions.rs",
         "native/src/neutral/container.rs",
-        "native/src/operative/transactions.rs",
-        "native/src/native_transactions.rs"
+        "native/src/operative/transactions.rs"
       ],
       "future_tests": [
         "native/tests/checkpoint19_transactions.rs"
@@ -277,10 +280,11 @@
       "source_line": 717,
       "state": "partial-source",
       "sources": [
-        "native/src/operative/conversation.rs",
-        "native/src/native_session.rs",
         "asterion/owned/resolver.py",
         "asterion/owned/resolver_native.py",
+        "native/src/native_session.rs",
+        "native/src/operative/conversation.rs",
+        "native/src/operative/mod.rs",
         "native/src/owned_decode.rs"
       ],
       "future_tests": [],
@@ -385,15 +389,15 @@
       "source_line": 723,
       "state": "partial-source",
       "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/training.py",
+        "native/src/native_kernels.rs",
+        "native/src/native_program.rs",
+        "native/src/native_session.rs",
         "native/src/neutral/container.rs",
         "native/src/neutral/merkle.rs",
         "native/src/operative/sandbox.rs",
-        "native/src/owned_inference.rs",
-        "asterion/owned/creator.py",
-        "asterion/owned/training.py",
-        "native/src/native_program.rs",
-        "native/src/native_session.rs",
-        "native/src/native_kernels.rs"
+        "native/src/owned_inference.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -647,11 +651,13 @@
       "state": "partial-source",
       "sources": [
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
-        "native/src/derivatives.rs",
-        "native/src/neutral_view.rs",
+        "asterion/owned/construction_native.py",
+        "asterion/owned/creator.py",
         "asterion/web/studio.js",
-        "asterion/owned/creator.py"
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/native_session.rs",
+        "native/src/neutral_view.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -1703,20 +1709,23 @@
   ],
   "implementation_state": "incomplete-source-work-in-progress",
   "training_or_acquisition_executed": false,
-  "source_review": "Static reading only; no compilation, type-checking, tests, imports of product modules, inference or output generation.",
+  "source_review": "Static source review only; new code has not been built, compiled, imported as product code, executed or tested. Complete source-level reconciliation is still pending.",
   "outstanding_source_obligations": [
-    "Complete actual native end-to-end generation/perception/authoring plans for all E01-E09 and native real output materialization.",
-    "Complete analytic E02 optics/light transport; E03 topology/UV/texture/retopology/rig reconstruction and repair; E04 spatial multibody/cloth/contact routes.",
-    "Complete E05 long musical/event and source/acoustic DSP paths; E06 complete owned language/phone frontend and native expressive/singing path.",
-    "Complete E07 explicit discourse, causal/temporal continuity and local correction; E08 canonical taxonomy plus exact native Character graph matcher and calibration paths.",
-    "Complete E09 all-derivative provider enrollment, original/reconstruction inference, file association publication and noncircular bootstrap/succession.",
-    "Integrate actual cross-store admission/authority/retention with durable transaction journal and native host.",
-    "Integrate persistent independent-evaluation ledger, evidence lineage, selective Evolution promotion/rollback with real file revisions.",
-    "Finish all UI/native export bindings including E09 target-file inspection, declared production inputs, conventional format breadth and refinement state.",
-    "Complete pause/resume and serialized native computation continuation; reconcile bounded resource grants and exact accounting.",
-    "Write complete future D01-D29/G01-G17 acceptance, independent reader, quality/UX/scale/effect/retention and negative test machinery.",
-    "Perform full source-level Annex A and numbered inventory reconciliation; resolve all code gaps before declaring source completion.",
-    "Native Cargo.lock regeneration requires the later authorized dependency/build phase; no dependency resolution has been performed."
+    "Finish durable task scheduler and host callback, semantic stage continuations, task pin/retention lifecycle and cache/replay integration.",
+    "Finish aggregate source/cache/codec/worker memory and time reservations; isolated untrusted codec workers are not yet fully integrated across hosts.",
+    "Finish complete staged Program/Mechanism behavior validation before canonical activation; corrected native bytes now have a real atomic publication path.",
+    "Finish Evolution experience, candidate/promotion/rollback and complete viewer bindings with actual independent evidence.",
+    "Finish generic scoped foreign view/refinement beyond retained computed output views; exact multi-revision native query/invoke registry is now present.",
+    "Finish portable K01 graph matching and any remaining GLB-only articulation conversion; complete K-specific future acceptance source.",
+    "Reconcile all K02 whole-population production and K01-K06 edit paths against actual clauses and newly staged behavior.",
+    "Complete every Annex A content/layout/action source audit. Current source mechanisms do not establish acquired operational content.",
+    "Authorized operational assets and local taxonomy evidence must be materialized later; historical calibration and report-1 source remain unrecovered.",
+    "Finish E06 native score/phone/CTC performance and speech/singing controller, and remaining E05/E07/E08 correction/continuation paths.",
+    "Finish file-owned E04 nonlinear mechanics/controller realization, E02 physical radiance construction and E03 inverse/retopology/UV recovery.",
+    "Finish native owned E09 all-sixteen synthesis/construction beyond host effect adapter, independent successor and collection maintenance integration.",
+    "Finish complete raw-evidence preprocessing, acquisition/training stage reconciliation and independent acceptance instruments for every domain.",
+    "Write and reconcile remaining D01-D29/G01-G17 full-product acceptance code and Annex A action/effect/output checks.",
+    "Complete clause-by-clause source audit, including all 85 ARC/INT/NCA and 8 selected-alternative rows. Source presence is not discharge."
   ],
   "assets_state": "No owned trained models/corpora acquired. Actual acquisition/training code is written but unexecuted; no fake weights or operational demonstration media constructed.",
   "changed_source_locations": [
@@ -1751,31 +1760,3837 @@
   "source_status": "active implementation; source has not been built, compiled, executed or accepted",
   "current_resumption": {
     "native_shared": [
-      "Connect common signed cross-store decision resolution to readers.",
-      "Finish transitive execution/codec/resource budgets, actual lease settlement and revocation.",
-      "Implement durable portable execution continuations, task scheduling and retention-root lifecycle.",
-      "Complete Evolution experience/candidate/promotion/view bindings with actual independent evidence."
+      "Finish durable task scheduler and host callback, semantic stage continuations, task pin/retention lifecycle and cache/replay integration.",
+      "Finish aggregate source/cache/codec/worker memory and time reservations; isolated untrusted codec workers are not yet fully integrated across hosts.",
+      "Finish complete staged Program/Mechanism behavior validation before canonical activation; corrected native bytes now have a real atomic publication path.",
+      "Finish Evolution experience, candidate/promotion/rollback and complete viewer bindings with actual independent evidence.",
+      "Finish generic scoped foreign view/refinement beyond retained computed output views; exact multi-revision native query/invoke registry is now present."
     ],
     "knowledge": [
-      "Emit remaining Character fit/articulation/graph and Motion coupling operations as actual file-owned portable programs.",
-      "Complete Methodology literal instructions, higher-order artistic construction and independent structural population repair.",
-      "Reconcile K01-K06 source edits with actual owned operations and independent representations.",
-      "Materialize complete authorized local taxonomy/operational assets in the later acquisition phase; missing historical calibration remains explicitly unrecovered."
+      "Finish portable K01 graph matching and any remaining GLB-only articulation conversion; complete K-specific future acceptance source.",
+      "Reconcile all K02 whole-population production and K01-K06 edit paths against actual clauses and newly staged behavior.",
+      "Complete every Annex A content/layout/action source audit. Current source mechanisms do not establish acquired operational content.",
+      "Authorized operational assets and local taxonomy evidence must be materialized later; historical calibration and report-1 source remain unrecovered."
     ],
     "executables": [
-      "Complete native E03/E05-E09 production controllers and acquired executable provider integration.",
-      "Complete E03 inverse surface/retopology/UV recovery, E04 spatial physics and E02 calibrated physical-optics correction.",
-      "Complete native E05 signal/stem, E06 singing, E07 consistency and E08 full decision composition paths.",
-      "Complete E09 native owned end-to-end construction beyond host effect plumbing, all provider combinations, independent successor and 50000-entry maintenance."
+      "Finish E06 native score/phone/CTC performance and speech/singing controller, and remaining E05/E07/E08 correction/continuation paths.",
+      "Finish file-owned E04 nonlinear mechanics/controller realization, E02 physical radiance construction and E03 inverse/retopology/UV recovery.",
+      "Finish native owned E09 all-sixteen synthesis/construction beyond host effect adapter, independent successor and collection maintenance integration.",
+      "Finish complete raw-evidence preprocessing, acquisition/training stage reconciliation and independent acceptance instruments for every domain."
     ],
     "acceptance": [
-      "Write and reconcile the remaining D01-D29/G01-G17 full-product acceptance code and Annex A action/effect/output checks.",
-      "Perform complete clause-by-clause source audit against actual implementations; source presence alone is not discharge."
+      "Write and reconcile remaining D01-D29/G01-G17 full-product acceptance code and Annex A action/effect/output checks.",
+      "Complete clause-by-clause source audit, including all 85 ARC/INT/NCA and 8 selected-alternative rows. Source presence is not discharge."
     ],
     "later_phases": [
-      "No trained weights, acquired corpora, completed operational example files or empirical quality evidence were produced.",
-      "No product build, compilation, tests, inference, training, acquisition, benchmark or deployment was performed.",
-      "Dependency lock regeneration and all runtime/UX/performance checks remain for subsequent authorized phases."
+      "No product build, compilation, tests, inference, training, acquisition, benchmark or deployment has been performed.",
+      "No acquired/trained weights, training corpus, completed operational demonstration files or empirical quality evidence were produced.",
+      "Dependency lock regeneration and all runtime/UX/performance/independence/scale evidence remain separately authorized subsequent phases."
     ]
-  }
+  },
+  "architecture_decisions": [
+    {
+      "id": "ARC-01",
+      "source_line": 778,
+      "decision": "Heterogeneous typed computational-object format remains the correct foundation.",
+      "references": [
+        "F01",
+        "F03"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/package.py",
+        "native/src/native_session.rs",
+        "native/src/neutral/cbor.rs",
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/neutral/identity.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-02",
+      "source_line": 779,
+      "decision": "Object, Assertion, Relation and Mechanism remain the neutral first-class semantic categories.",
+      "references": [
+        "F03"
+      ],
+      "sources": [
+        "native/src/native_session.rs",
+        "native/src/neutral/cbor.rs",
+        "native/src/neutral/identity.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-03",
+      "source_line": 780,
+      "decision": "Revision is transactional semantics, not a fifth content kind.",
+      "references": [
+        "F03",
+        "F13"
+      ],
+      "sources": [
+        "asterion/native_transactions.py",
+        "native/src/native_construct.rs",
+        "native/src/native_session.rs",
+        "native/src/native_transactions.rs",
+        "native/src/neutral/cbor.rs",
+        "native/src/neutral/identity.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-04",
+      "source_line": 781,
+      "decision": "Native representations remain native; no compulsory universal conversion.",
+      "references": [
+        "F05"
+      ],
+      "sources": [
+        "asterion/owned/contracts.py",
+        "native/src/native_program.rs",
+        "native/src/operative/mod.rs",
+        "native/src/scene_asset.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-05",
+      "source_line": 782,
+      "decision": "Stable semantic ID and immutable content identity remain distinct.",
+      "references": [
+        "F04"
+      ],
+      "sources": [
+        "native/src/neutral/identity.rs",
+        "native/src/neutral/merkle.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-06",
+      "source_line": 783,
+      "decision": "Portable package includes actual required content and historical roots at declared scope. Local dedup is only a storage realization.",
+      "references": [
+        "F10"
+      ],
+      "sources": [
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/sandbox.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-07",
+      "source_line": 784,
+      "decision": "`.asterion` is selected as the common extension; it is an engineering convention, not a semantic dependency.",
+      "references": [
+        "F10",
+        "F24"
+      ],
+      "sources": [
+        "asterion/owned/exports.py",
+        "native/src/native_session.rs",
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/sandbox.rs",
+        "native/src/owned_codec.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-08",
+      "source_line": 785,
+      "decision": "Clipping creates a temporary semantic capability scope, never a conditioning context.",
+      "references": [
+        "F08"
+      ],
+      "sources": [
+        "native/src/native_session.rs",
+        "native/src/operative/leases.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-09",
+      "source_line": 786,
+      "decision": "Native query and typed invocation remain the machine interface.",
+      "references": [
+        "F06",
+        "F07"
+      ],
+      "sources": [
+        "asterion/owned/native_backend.py",
+        "native/src/native_session.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-10",
+      "source_line": 787,
+      "decision": "Only search projections and indexes are disposable. Owned operative learned representations materialize with their mechanisms.",
+      "references": [
+        "F11"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-11",
+      "source_line": 788,
+      "decision": "Correspondence between independent representations, no privileged master representation.",
+      "references": [
+        "F12"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-12",
+      "source_line": 789,
+      "decision": "Mandatory coherent canonical changes commit atomically or remain uncommitted.",
+      "references": [
+        "F13"
+      ],
+      "sources": [
+        "asterion/native_transactions.py",
+        "native/src/native_construct.rs",
+        "native/src/native_session.rs",
+        "native/src/native_transactions.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-13",
+      "source_line": 790,
+      "decision": "Authority is scoped to proposition/domain/revision and cannot be silently merged.",
+      "references": [
+        "F09"
+      ],
+      "sources": [
+        "native/src/knowledge_native.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/operative/conversation.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-14",
+      "source_line": 791,
+      "decision": "Knowledge owns subject-specific operational structures and mechanisms; Executables own general domain production/perception competence. Neither is “data for” the other.",
+      "references": [
+        "F01",
+        "F06"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/native_backend.py",
+        "asterion/owned/package.py",
+        "native/src/native_session.rs",
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-15",
+      "source_line": 792,
+      "decision": "Native forward and observation models, constructors and independent verification cooperate with substantial file-owned learned global generators and reasoning systems. A generic scheduler alone has no intelligence.",
+      "references": [
+        "F17",
+        "F19",
+        "R01"
+      ],
+      "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/geometry.py",
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "native/src/knowledge_native.rs",
+        "native/src/native_program.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-16",
+      "source_line": 793,
+      "decision": "No universal neural architecture or reasoning formalism; first-class Asterion-developed trainable mechanisms are permitted and required where needed for the full domain.",
+      "references": [
+        "F05",
+        "R01"
+      ],
+      "sources": [
+        "asterion/owned/contracts.py",
+        "native/src/native_program.rs",
+        "native/src/operative/mod.rs",
+        "native/src/scene_asset.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-17",
+      "source_line": 794,
+      "decision": "Select Wasm Core as the v1 CPU reference with bounded host ABI. Semantics, native domain representations and potential conforming runtimes remain distinct.",
+      "references": [
+        "F10",
+        "F23"
+      ],
+      "sources": [
+        "native/src/native_session.rs",
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/leases.rs",
+        "native/src/operative/sandbox.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-18",
+      "source_line": 795,
+      "decision": "K02 directly performs specialist creative construction; it does not merely guide a general generator.",
+      "references": [
+        "K02.1",
+        "K02.3"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/creator.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-19",
+      "source_line": 796,
+      "decision": "Candidate-branch evolution remains, now with discovery, external evidence separation and protected admission evaluation.",
+      "references": [
+        "F20",
+        "F21"
+      ],
+      "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/evaluation.py",
+        "asterion/owned/native_evaluation.py",
+        "asterion/owned/training.py",
+        "native/src/native_evolution.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/evolution.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-20",
+      "source_line": 797,
+      "decision": "E09 performs both reconstruction and original construction, including mechanism induction/synthesis.",
+      "references": [
+        "E09.1",
+        "E09.2"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-21",
+      "source_line": 798,
+      "decision": "Seed competence is acquired and owned directly before E09 through human/tool authoring, reconstruction, fit and acquisition.",
+      "references": [
+        "F26"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/creator.py",
+        "asterion/owned/data.py",
+        "asterion/owned/training.py"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-22",
+      "source_line": 799,
+      "decision": "K07/E08 recognition discipline matches the accessible Core/Nexus requirements.",
+      "references": [
+        "K07.1",
+        "K07.2"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "ARC-23",
+      "source_line": 800,
+      "decision": "Exactly K01–K07 and E01–E09 remain the second-order derivatives.",
+      "references": [
+        "F02"
+      ],
+      "sources": [
+        "native/src/derivatives.rs",
+        "native/src/neutral/identity.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-01",
+      "source_line": 806,
+      "decision": "Use domain-native computational state, but “belief state” is optional where uncertainty is absent.",
+      "references": [
+        "F17"
+      ],
+      "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "native/src/native_program.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-02",
+      "source_line": 807,
+      "decision": "Native structure is mandatory where required by semantics. Owned latent components are optional and independently validated.",
+      "references": [
+        "F05",
+        "F11"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/contracts.py",
+        "asterion/owned/portable.py",
+        "native/src/native_program.rs",
+        "native/src/operative/mod.rs",
+        "native/src/owned_inference.rs",
+        "native/src/scene_asset.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-03",
+      "source_line": 808,
+      "decision": "Typed state transitions remain the execution semantics.",
+      "references": [
+        "F17"
+      ],
+      "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "native/src/native_program.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-04",
+      "source_line": 809,
+      "decision": "Three compute regimes: direct execution, adaptive reasoning and exploratory search. No expensive meta-control for trivial tasks.",
+      "references": [
+        "F17",
+        "F22"
+      ],
+      "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/native_kernels.rs",
+        "native/src/native_program.rs",
+        "native/src/native_session.rs",
+        "native/src/neutral/container.rs",
+        "native/src/neutral/merkle.rs",
+        "native/src/operative/sandbox.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-05",
+      "source_line": 810,
+      "decision": "Every exact mandatory predicate passes per accepted output. The earlier proposed 90% target does not serve as an acceptance threshold. Track completion separately.",
+      "references": [
+        "F18"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-06",
+      "source_line": 811,
+      "decision": "Candidate diversity is assessed collectively and structurally, not merely through pointwise descriptors.",
+      "references": [
+        "K02.4",
+        "F18"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-07",
+      "source_line": 812,
+      "decision": "Probabilistic/set/structural uncertainty and abstention remain valid. Conformal/reject-option research supports explicit abstention, but its guarantees depend on calibration conditions and are not universal.",
+      "references": [
+        "F15"
+      ],
+      "sources": [
+        "asterion/owned/evaluation.py",
+        "native/src/operative/evolution.rs",
+        "native/src/operative/mod.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-08",
+      "source_line": 813,
+      "decision": "Typed direct native data, contract constraints and producer computation replace architecture-specific receiver adaptation. Receiver hashes stay fixed.",
+      "references": [
+        "F06",
+        "F11"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/native_backend.py",
+        "asterion/owned/portable.py",
+        "native/src/native_session.rs",
+        "native/src/operative/contracts.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-09",
+      "source_line": 814,
+      "decision": "Static shape and meaning, bound input probes and independent behavioral witnesses are separately checked.",
+      "references": [
+        "F07"
+      ],
+      "sources": [
+        "native/src/native_session.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-10",
+      "source_line": 815,
+      "decision": "Shared interoperability semantics do not create a universal creative taxonomy.",
+      "references": [
+        "F05",
+        "K02.2"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/contracts.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/native_program.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/mod.rs",
+        "native/src/scene_asset.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-11",
+      "source_line": 816,
+      "decision": "E01/E02 remain distinct full intelligences with substantial owned global image-native generation and optional controlled spatial realization; shared generic mechanisms do not collapse domains.",
+      "references": [
+        "E01.1",
+        "E02.1",
+        "R01",
+        "R02"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-12",
+      "source_line": 817,
+      "decision": "E03 must produce actual editable geometry/topology/material/rig state.",
+      "references": [
+        "E03.1"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-13",
+      "source_line": 818,
+      "decision": "E04 owns independent native 2D temporal generation and native 3D animation, explicit temporal structures and direct multi-Motion composition.",
+      "references": [
+        "E04.1",
+        "R02"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-14",
+      "source_line": 819,
+      "decision": "Unified Sound, no separate Music executable.",
+      "references": [
+        "E05.1"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-15",
+      "source_line": 820,
+      "decision": "Voice identity is Character-owned operational vocal knowledge, not a receiver-specific speaker embedding.",
+      "references": [
+        "K01.4",
+        "E06.1"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-16",
+      "source_line": 821,
+      "decision": "Substantial owned long-context language generation co-operates with native semantics, plans and verification; explicit grammar is useful but not the ceiling on fluency, reasoning or originality.",
+      "references": [
+        "E07.1",
+        "R01"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-17",
+      "source_line": 822,
+      "decision": "E08 remains evidence-scoped narrowing + Character correspondence + abstention.",
+      "references": [
+        "E08.1"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-18",
+      "source_line": 823,
+      "decision": "E09 includes inverse modelling, synthesis, mechanism induction and original operational construction.",
+      "references": [
+        "E09.1",
+        "E09.2"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-19",
+      "source_line": 824,
+      "decision": "Identifiability limits must remain explicit.",
+      "references": [
+        "E09.2",
+        "F15"
+      ],
+      "sources": [
+        "asterion/owned/evaluation.py",
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/operative/evolution.rs",
+        "native/src/operative/mod.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-20",
+      "source_line": 825,
+      "decision": "The ordinary engineering and acquired file-owned seeds of §9 precede E09. Portable operation is the criterion.",
+      "references": [
+        "F26"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/creator.py",
+        "asterion/owned/data.py",
+        "asterion/owned/training.py"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-21",
+      "source_line": 826,
+      "decision": "Facts, structural and parameter fitting, native composition, abstractions and typed synthesis replace adapter-based interoperability.",
+      "references": [
+        "F20"
+      ],
+      "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/training.py",
+        "native/src/operative/evolution.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-22",
+      "source_line": 827,
+      "decision": "Candidate branch plus external regression/integrity gates.",
+      "references": [
+        "F21"
+      ],
+      "sources": [
+        "asterion/owned/evaluation.py",
+        "asterion/owned/native_evaluation.py",
+        "native/src/native_evolution.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/evolution.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-23",
+      "source_line": 828,
+      "decision": "Self-generated data cannot prove its own correctness.",
+      "references": [
+        "F21"
+      ],
+      "sources": [
+        "asterion/owned/evaluation.py",
+        "asterion/owned/native_evaluation.py",
+        "native/src/native_evolution.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/evolution.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-24",
+      "source_line": 829,
+      "decision": "Promotion evaluation is protected from the candidate mechanism.",
+      "references": [
+        "F21"
+      ],
+      "sources": [
+        "asterion/owned/evaluation.py",
+        "asterion/owned/native_evaluation.py",
+        "native/src/native_evolution.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/evolution.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-25",
+      "source_line": 830,
+      "decision": "Human question and edit resolution, query results and rendered answers are deterministic in pinned context, with explicit material ambiguity and separate creative mode; machine invocation is native.",
+      "references": [
+        "F16",
+        "R05"
+      ],
+      "sources": [
+        "asterion/owned/resolver.py",
+        "asterion/owned/resolver_native.py",
+        "native/src/native_session.rs",
+        "native/src/operative/conversation.rs",
+        "native/src/owned_decode.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-26",
+      "source_line": 831,
+      "decision": "Shared kernels/caches/chunks are physical optimisation only. Semantic competence remains wholly file-owned.",
+      "references": [
+        "F10",
+        "F22"
+      ],
+      "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/training.py",
+        "native/src/native_kernels.rs",
+        "native/src/native_program.rs",
+        "native/src/native_session.rs",
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/neutral/merkle.rs",
+        "native/src/operative/sandbox.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-27",
+      "source_line": 832,
+      "decision": "Dependencies are revision-specific and revalidated explicitly.",
+      "references": [
+        "F13",
+        "F14"
+      ],
+      "sources": [
+        "asterion/native_transactions.py",
+        "native/src/native_construct.rs",
+        "native/src/native_session.rs",
+        "native/src/native_transactions.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "INT-28",
+      "source_line": 833,
+      "decision": "Derivative identity is an operational capability/invariant profile, not a tag or template.",
+      "references": [
+        "F02",
+        "F25"
+      ],
+      "sources": [
+        "asterion/web/studio.js",
+        "asterion/web/style.css",
+        "native/android/src/org/asterion/runtime/PackageView.java",
+        "native/src/derivatives.rs",
+        "native/src/neutral/identity.rs",
+        "native/src/neutral_view.rs",
+        "native/src/neutral_view/media.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-01",
+      "source_line": 839,
+      "decision": "Asterion is a heterogeneous native computational file format, not a model-conditioning format.",
+      "references": [
+        "F01",
+        "F05"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/contracts.py",
+        "asterion/owned/package.py",
+        "native/src/native_program.rs",
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/mod.rs",
+        "native/src/scene_asset.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-02",
+      "source_line": 840,
+      "decision": "Objects, Assertions, Relations and Mechanisms form the neutral semantic core.",
+      "references": [
+        "F03"
+      ],
+      "sources": [
+        "native/src/native_session.rs",
+        "native/src/neutral/cbor.rs",
+        "native/src/neutral/identity.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-03",
+      "source_line": 841,
+      "decision": "Semantic identity persists across immutable content-addressed revisions.",
+      "references": [
+        "F04"
+      ],
+      "sources": [
+        "native/src/neutral/identity.rs",
+        "native/src/neutral/merkle.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-04",
+      "source_line": 842,
+      "decision": "Knowledge and intelligence are file-owned native state plus executable semantic mechanisms.",
+      "references": [
+        "F01"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/package.py",
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-05",
+      "source_line": 843,
+      "decision": "Direct Knowledge consumption is state/constraint/operator cooperation; receiver training or adaptation is never required for consumption.",
+      "references": [
+        "F06"
+      ],
+      "sources": [
+        "asterion/owned/native_backend.py",
+        "native/src/native_session.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-06",
+      "source_line": 844,
+      "decision": "Reject adapter-based transfer as constitutive Knowledge and use searchable embeddings only as disposable indexes. A file-owned learned representation can be essential to an independently contracted operator.",
+      "references": [
+        "F11"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-07",
+      "source_line": 845,
+      "decision": "Owned weights and representations are essential when materially exercised under measurable native semantics and materialized with body, normalization, evidence and tests.",
+      "references": [
+        "F11"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/portable.py",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-08",
+      "source_line": 846,
+      "decision": "Mechanism interfaces specify semantic concept, role, units/frames, invariants, fidelity and revision—not only data shape.",
+      "references": [
+        "F07"
+      ],
+      "sources": [
+        "native/src/native_session.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-09",
+      "source_line": 847,
+      "decision": "Clipping creates a temporary least-authority capability scope; files remain independent authorities.",
+      "references": [
+        "F08"
+      ],
+      "sources": [
+        "native/src/native_session.rs",
+        "native/src/operative/leases.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-10",
+      "source_line": 848,
+      "decision": "Query and invocation operate directly over typed semantic structures/mechanisms; machine-to-machine prose is prohibited as the native protocol.",
+      "references": [
+        "F06"
+      ],
+      "sources": [
+        "asterion/owned/native_backend.py",
+        "native/src/native_session.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-11",
+      "source_line": 849,
+      "decision": "Interactive inspection projects or queries operative content. Independently authored canonical work, actual demonstrations, accepted studies and external evidence keep distinct origins and authorities.",
+      "references": [
+        "F12",
+        "F25"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "asterion/web/style.css",
+        "native/android/src/org/asterion/runtime/PackageView.java",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "native/src/neutral_view/media.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-12",
+      "source_line": 850,
+      "decision": "Stable meaning anchors native per-representation localization and fidelity witnesses. No master object is required.",
+      "references": [
+        "F12"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/derivatives.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-13",
+      "source_line": 851,
+      "decision": "Mandatory coherence commits atomically in one capable commit domain. Independently unavailable/unprepared parties leave an explicitly pending proposal and last verified vector.",
+      "references": [
+        "F13"
+      ],
+      "sources": [
+        "asterion/native_transactions.py",
+        "native/src/native_construct.rs",
+        "native/src/native_session.rs",
+        "native/src/native_transactions.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-14",
+      "source_line": 852,
+      "decision": "Executable intelligence operates directly over domain-native task state in direct, adaptive or exploratory mode.",
+      "references": [
+        "F17"
+      ],
+      "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/networks.py",
+        "asterion/owned/production.py",
+        "native/src/native_program.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-15",
+      "source_line": 853,
+      "decision": "Learned latent representations are optional mechanism-internal state, never a universal Asterion substrate.",
+      "references": [
+        "F05",
+        "F11"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/contracts.py",
+        "asterion/owned/portable.py",
+        "native/src/native_program.rs",
+        "native/src/operative/mod.rs",
+        "native/src/owned_inference.rs",
+        "native/src/scene_asset.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-16",
+      "source_line": 854,
+      "decision": "Hard exactly verifiable constraints are acceptance gates, not weighted preferences.",
+      "references": [
+        "F18"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "native/src/knowledge_native.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-17",
+      "source_line": 855,
+      "decision": "Creative differentiation is population/set-level and domain/methodology-specific.",
+      "references": [
+        "F18",
+        "K02.4"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-18",
+      "source_line": 856,
+      "decision": "Uncertainty, abstention and underdetermination are first-class computational outcomes.",
+      "references": [
+        "F15"
+      ],
+      "sources": [
+        "asterion/owned/evaluation.py",
+        "native/src/operative/evolution.rs",
+        "native/src/operative/mod.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-19",
+      "source_line": 857,
+      "decision": "K02 owns actual specialist construction/evaluation intelligence and participates only in corresponding specialist operations.",
+      "references": [
+        "K02.1",
+        "K02.3"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/creator.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-20",
+      "source_line": 858,
+      "decision": "K01/K03/K04/K05/K06 contain operative subject mechanisms, not receiver-specific conditioning artefacts.",
+      "references": [
+        "F06",
+        "K01.5",
+        "K03.2",
+        "K04.1",
+        "K05.1",
+        "K06.2"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/native_backend.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/native_session.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/contracts.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-21",
+      "source_line": 859,
+      "decision": "K07/E08 preserve evidence scope, taxonomy-directed narrowing, Character correspondence and non-forced identity.",
+      "references": [
+        "K07.1",
+        "K07.2",
+        "E08.1"
+      ],
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-22",
+      "source_line": 860,
+      "decision": "E01–E09 each own intrinsic general competence and work without Knowledge clips.",
+      "references": [
+        "F01",
+        "F24",
+        "E09.4"
+      ],
+      "sources": [
+        "asterion/owned/bundle.py",
+        "asterion/owned/exports.py",
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/native_session.rs",
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/owned_codec.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-23",
+      "source_line": 861,
+      "decision": "E03 completion requires genuine editable target representation where requested.",
+      "references": [
+        "E03.1"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-24",
+      "source_line": 862,
+      "decision": "E05 is unified Sound; music is a specialised state regime, not another Executable.",
+      "references": [
+        "E05.1"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-25",
+      "source_line": 863,
+      "decision": "E09 manipulates bounded typed operator terms, fits and rewrites native state, checks identifiability and exports actual runnable closures.",
+      "references": [
+        "E09.1",
+        "E09.2"
+      ],
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-26",
+      "source_line": 864,
+      "decision": "Learning includes parametric learning, structural induction, operator synthesis and composition discovery.",
+      "references": [
+        "F20"
+      ],
+      "sources": [
+        "asterion/owned/creator.py",
+        "asterion/owned/training.py",
+        "native/src/operative/evolution.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-27",
+      "source_line": 865,
+      "decision": "Evolution occurs on isolated candidate revisions and uses protected independent evaluation before promotion.",
+      "references": [
+        "F21"
+      ],
+      "sources": [
+        "asterion/owned/evaluation.py",
+        "asterion/owned/native_evaluation.py",
+        "native/src/native_evolution.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/evolution.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-28",
+      "source_line": 866,
+      "decision": "Self-generated artefacts can exercise/train mechanisms but cannot alone establish external truth or competency.",
+      "references": [
+        "F15",
+        "F21"
+      ],
+      "sources": [
+        "asterion/owned/evaluation.py",
+        "asterion/owned/native_evaluation.py",
+        "native/src/native_evolution.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/evolution.rs",
+        "native/src/operative/mod.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-29",
+      "source_line": 867,
+      "decision": "Only local physical copies may be deduplicated. A complete portable export materializes required and retained historical closure at the promised scope.",
+      "references": [
+        "F10"
+      ],
+      "sources": [
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/sandbox.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-30",
+      "source_line": 868,
+      "decision": "Semantics remain neutral. Choose a verifiable v1 Wasm Core reference/CPU and bounded optional GPU paths governed by identical contracts.",
+      "references": [
+        "F10",
+        "F23"
+      ],
+      "sources": [
+        "native/src/native_session.rs",
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/leases.rs",
+        "native/src/operative/sandbox.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-31",
+      "source_line": 869,
+      "decision": "Track separate historical consistency, current validated state, pending reconciliation, unknown/unavailable source and conflict. Pins must have retained bytes for replay.",
+      "references": [
+        "F13",
+        "F14"
+      ],
+      "sources": [
+        "asterion/native_transactions.py",
+        "native/src/native_construct.rs",
+        "native/src/native_session.rs",
+        "native/src/native_transactions.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/durable.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-32",
+      "source_line": 870,
+      "decision": "Library remains passive file storage/discovery; no Library Engine exists.",
+      "references": [
+        "F02"
+      ],
+      "sources": [
+        "native/src/derivatives.rs",
+        "native/src/neutral/identity.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-33",
+      "source_line": 871,
+      "decision": "The only second-order derivatives are K01–K07 and E01–E09.",
+      "references": [
+        "F02"
+      ],
+      "sources": [
+        "native/src/derivatives.rs",
+        "native/src/neutral/identity.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "NCA-34",
+      "source_line": 872,
+      "decision": "`.asterion` is the selected common package extension, subject only to later physical-format engineering validation.",
+      "references": [
+        "F10"
+      ],
+      "sources": [
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/operative/sandbox.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "A01",
+      "source_line": 878,
+      "decision": "Immutable typed native chunks plus persistent semantic maps and a strictly checked portable locator allow exact ownership and selective reads.",
+      "references": [],
+      "sources": [],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "A02",
+      "source_line": 879,
+      "decision": "A restricted reference ABI and file-owned closure give inspectable effect bounds independent of acceleration.",
+      "references": [],
+      "sources": [],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "A03",
+      "source_line": 880,
+      "decision": "Directional semantic binding plus explicit conversion and witnesses preserves authority and meaning as receiver internals change.",
+      "references": [],
+      "sources": [],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "A04",
+      "source_line": 881,
+      "decision": "Native structural/semantic constraints and substantial owned domain-specific learned production, perception and reasoning paths combine global synthesis with exact gating.",
+      "references": [
+        "G02",
+        "G14"
+      ],
+      "sources": [],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "A05",
+      "source_line": 882,
+      "decision": "Bounded typed synthesis, fit, verification and anti-unification generate actual new operative capabilities within admitted families.",
+      "references": [
+        "D15",
+        "D19"
+      ],
+      "sources": [],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "A06",
+      "source_line": 883,
+      "decision": "Separate native art, studies, demonstrations and external evidence with correspondence preserves independent authority and useful repair.",
+      "references": [
+        "D08"
+      ],
+      "sources": [],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "A07",
+      "source_line": 884,
+      "decision": "Serializable local commits and durable cross-authority two-phase prepare/commit provide exact coherence where participants support it.",
+      "references": [
+        "D22"
+      ],
+      "sources": [],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    },
+    {
+      "id": "A08",
+      "source_line": 885,
+      "decision": "Sealed evidence and physically available old closures enable independently evaluated local evolution and rollback.",
+      "references": [
+        "D18",
+        "D19"
+      ],
+      "sources": [],
+      "state": "source-reconciliation-pending",
+      "runtime_verified": false
+    }
+  ],
+  "annex_a_clauses": [
+    {
+      "id": "AnnexA-L956",
+      "source_line": 956,
+      "scope": "shared",
+      "section": "0. Status and scope",
+      "text_digest": "8e1a101f17e7c6f2775fb74e3ac1c0be8c38a821b3234484367d23922993a606",
+      "requirement_excerpt": "This is the consolidated functional specification for the Asterion files. It supersedes earlier provisional inventories and interface descriptions wherever they conflict. Checkpoin",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L958",
+      "source_line": 958,
+      "scope": "shared",
+      "section": "0. Status and scope",
+      "text_digest": "6a6a6a3e1e822e72d44baaec4de447b93e1c8975bba0d752582bc52e3e3ce8d9",
+      "requirement_excerpt": "**Established scope:** Asterion files exclusively. No coding, implementation, repository changes, training, device operations, or integration with other Asterion projects is author",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L960",
+      "source_line": 960,
+      "scope": "shared",
+      "section": "0. Status and scope",
+      "text_digest": "14a33276cf5b8550f8d750fdde292352a14130dd17365a1eb0cb49aa82bf3594",
+      "requirement_excerpt": "**Established Knowledge derivatives:** Character, Methodology, Theme (including the version-depth and interface corrections), Art Style, Artist, Motion, and Identification Taxonomy",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L964",
+      "source_line": 964,
+      "scope": "shared",
+      "section": "1. Purpose and rejected approaches — established",
+      "text_digest": "ce62409e8d1091896ffa3e5ba0fbbc8c4c087653689963705cebcd12ba48a7b3",
+      "requirement_excerpt": "Asterion is an operational knowledge and autonomous intelligence architecture, not a document container, prompt system, collection of AI wrappers or image-reference catalog. Actual",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L966",
+      "source_line": 966,
+      "scope": "shared",
+      "section": "1. Purpose and rejected approaches — established",
+      "text_digest": "835894ba09c94ec1695cb0c2b33d5c9b7fa3c62ab79cdf5c83cbcf09177161a1",
+      "requirement_excerpt": "Previous results were rejected because the Artoria file was effectively a collage of cropped sheet images, Character Creation was a list and drawer rather than a methodology expert",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L968",
+      "source_line": 968,
+      "scope": "shared",
+      "section": "1. Purpose and rejected approaches — established",
+      "text_digest": "0fc56e35f927907668cb6fc12046fc51c26dd09f7ba5c4cee4efa69272908282",
+      "requirement_excerpt": "Generated sheets are discontinued as authoritative knowledge. An image-generated sheet may contain inconsistencies, defects and omissions, and requires subsequent systems to interp",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L972",
+      "source_line": 972,
+      "scope": "shared",
+      "section": "2. File hierarchy and common requirements — established",
+      "text_digest": "616049f45126cdc15162d242510a0b24c3d9f730c4486a4468c0c02d812d607b",
+      "requirement_excerpt": "- Neutral Asterion format: the shared computational foundation.",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L973",
+      "source_line": 973,
+      "scope": "shared",
+      "section": "2. File hierarchy and common requirements — established",
+      "text_digest": "877c1564fc587a6c21149540cae2de4dda9348bb67ae448a0147b8dc3e9a011d",
+      "requirement_excerpt": "- First-order derivative Knowledge: content-specific operational knowledge, which can include executable mechanisms. Methodology executables belong within Methodology knowledge.",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L974",
+      "source_line": 974,
+      "scope": "shared",
+      "section": "2. File hierarchy and common requirements — established",
+      "text_digest": "2b921cda9e37de3fd81028d377f2e422ecd258d1a78024fdcafcd83b721650b9",
+      "requirement_excerpt": "- First-order derivative Executables: autonomous production/perception intelligence, with actual domain competencies, not a wrapper around a conventional model.",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L975",
+      "source_line": 975,
+      "scope": "shared",
+      "section": "2. File hierarchy and common requirements — established",
+      "text_digest": "3c06342ca80ffe5ece8c491c9d33d789218cb33462ce072386f0e8e0e1ac3778",
+      "requirement_excerpt": "- Second-order derivatives specialize the respective first-order family. Each defines the exact common content organization, format, layout and substantive interactions of its inst",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L976",
+      "source_line": 976,
+      "scope": "shared",
+      "section": "2. File hierarchy and common requirements — established",
+      "text_digest": "0d6235021329b79c1f575cb0c5b9c3512e89a5c74cae6e96426e61ecd950234a",
+      "requirement_excerpt": "- The library is the home of the files, not a Library Engine or an additional computational subsystem.",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L977",
+      "source_line": 977,
+      "scope": "shared",
+      "section": "2. File hierarchy and common requirements — established",
+      "text_digest": "a2e2b7cf26d5d31fe31b120744726c6863e2fe0e3e2f142f2961bb74a13be005",
+      "requirement_excerpt": "- All relevant files must be temporarily clipsable together without permanently merging, losing authority or discarding relevant information. Clipping is selective and contextual: ",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L978",
+      "source_line": 978,
+      "scope": "shared",
+      "section": "2. File hierarchy and common requirements — established",
+      "text_digest": "a84f818adff0e4a2dd2a7e92a1432fd11ff35e44ec5383d68bf84e689dff163d",
+      "requirement_excerpt": "- Human-facing representation and machine-facing knowledge are complementary views of the same operational authority. The Koikatsu PNG analogy illustrates a visually understandable",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L979",
+      "source_line": 979,
+      "scope": "shared",
+      "section": "2. File hierarchy and common requirements — established",
+      "text_digest": "708fdf06348a97e85c6cee96ed7138ecd4e41b9f901260973156e9d6ba7170e3",
+      "requirement_excerpt": "- Actual structured knowledge and operations must be directly accessible to executable consumers. No mandatory translation through prompts, human-readable summaries, lossy fixed-si",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L980",
+      "source_line": 980,
+      "scope": "shared",
+      "section": "2. File hierarchy and common requirements — established",
+      "text_digest": "17e8cf15b75e9b8a7e650a0460fc6ef4b9b8b6f92db131c81788eddd1ff2a022",
+      "requirement_excerpt": "- Questions, modifications, knowledge propagation, intrafile/interfile consistency, conflict resolution, reproducible recording, updates and self-improvement must be supported. The",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L981",
+      "source_line": 981,
+      "scope": "shared",
+      "section": "2. File hierarchy and common requirements — established",
+      "text_digest": "a58beeed9b80cc49c07955e06fd2d3ec92325614ff99bd6a1fe77d2e6576de3b",
+      "requirement_excerpt": "- Knowledge is neutral with respect to the circumstances of a particular use. Character does not hold prescribed motion or contextual poses; neutral reference stances and intrinsic",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L985",
+      "source_line": 985,
+      "scope": "shared",
+      "section": "Common visual and conversational interface — established direction",
+      "text_digest": "d6af64a1f6442ea6051e3b9c14059dcbbd03965f0b43a2033e92f5aa3efdb9d7",
+      "requirement_excerpt": "Every human-facing file uses an exceptionally clean, premium card-and-menu interface. Identification Taxonomy is the explicit machine-facing exception and needs no human-facing int",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L987",
+      "source_line": 987,
+      "scope": "shared",
+      "section": "Common visual and conversational interface — established direction",
+      "text_digest": "8bfebcb109e14e172486a922c60b54bfd0f2d6926e8573b1a5b57742fad15b9d",
+      "requirement_excerpt": "The owner does not manually edit meshes, illustrations, properties or graphs. Questions and requested modifications are conversational, with deterministic answers and recorded oper",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L989",
+      "source_line": 989,
+      "scope": "shared",
+      "section": "Common visual and conversational interface — established direction",
+      "text_digest": "2edef1e7301790d097f38b9b540bcfccff4bf1b57a520709007ea32c681c9fe2",
+      "requirement_excerpt": "Representation cards should expand into meaningful interactive workspaces. Contextual information should change according to the actual selected object, system and version. Generic",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L995",
+      "source_line": 995,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "75af12ed7f1d967b3c8dfc4cb54bf3db3f2894c02add9a48ada88e0cb79d124b",
+      "requirement_excerpt": "**Purpose:** Independently consumable intrinsic identity and associated canon, neutral to a particular artwork, art style, pose or motion. Each transformation and each distinct ide",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L997",
+      "source_line": 997,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "ed49a92ded2a5babbe54a8b7de3dcaef74d29e4a5ea6e49c952b8472d116ebab",
+      "requirement_excerpt": "**Required content and fixed human-facing organization:**",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1001",
+      "source_line": 1001,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "adbff4f79f7ece1dc4df716b109b9687804a1f4f8d22787b7afa9567c61dc720",
+      "requirement_excerpt": "| Character model | Actual 3D model with interactable meshes, meaningful geometry/topology, materials and articulation capabilities. |",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1002",
+      "source_line": 1002,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "1d961cb0c85cbdba80c3a99e893fbc8b04c2a4c9ae8087c0aecd6caf07394139",
+      "requirement_excerpt": "| Canonical full-body illustration | Typical canonical clothing; neutral stance and expression. |",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1003",
+      "source_line": 1003,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "1673088e5e2eb6effcfd89153725047c30fb80d795004275d4cea94dcd47afd5",
+      "requirement_excerpt": "| Clinical full-body illustration | Unclothed anatomical depiction for examining proportions; neutral stance and expression. |",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1004",
+      "source_line": 1004,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "bdc160e1210fedd7a7c0283863b831d28ac0891070ecc5245607bd43702d4350",
+      "requirement_excerpt": "| Detail illustrations | Independently constructed face/hair close-ups, anatomical and other distinguishing features. Not crops of existing reference imagery. |",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1005",
+      "source_line": 1005,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "d7aab6b0969ff6bd5f72d15b0674b65c46c67d6460593e5eb4f48830349bda00",
+      "requirement_excerpt": "| Canonical weapons | One 2D and one 3D representation per canonical weapon. |",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1006",
+      "source_line": 1006,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "de6c1844f13aed4bab77118b2defba6ffc9bdc24576644a89ba779cff61d5e09",
+      "requirement_excerpt": "| Canonical clothing and other items | One 2D and one 3D representation per canonical outfit/item, isolated from the character body; a neutral display doll is permissible. |",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1007",
+      "source_line": 1007,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "901df08e5ef86eb31ba4ae57ef1713b872b9ddfb9052ad2cbab1ab3753871c05",
+      "requirement_excerpt": "| Identity panel | Name, species/transformation-related identity, series, applicable existing Nexus/Core taxonomy IDs, personality, brief relevant lore, powers, status and other re",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1008",
+      "source_line": 1008,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "dc1251792e39ee9eb549a0bf7ee0d9a173df9c290a3552672a5d06fba621d4c3",
+      "requirement_excerpt": "| Voice pack | Playable attributed voice knowledge and authorized samples integrated into the identity panel. |",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1010",
+      "source_line": 1010,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "064c212eb6d229b560c69e4fb14ae2dd4bace86ec05cea3440c51811bd2fdc39",
+      "requirement_excerpt": "Every 2D illustration has its own colour palette and legend directly underneath. Preserve correspondence between palette, features, meshes, visual representations and identity. The",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1012",
+      "source_line": 1012,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "0f8cf10742731da139394e1d69deafb259b9bae2e2569121ce84e6bbc173c0e0",
+      "requirement_excerpt": "**Interface:** Premium card atlas and menus; main character model and identity panel, canonical and clinical illustrations, detail studies, clothing and equipment, voice within ide",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1014",
+      "source_line": 1014,
+      "scope": "K01",
+      "section": "K01. Character",
+      "text_digest": "9335257cc545f06942b1d97e9ae05a1224d4e034ea82df6180370f8f62ac168b",
+      "requirement_excerpt": "**Creation:** External visual, textual and authorized audio evidence; genuine existing meshes may be supplied via Koikatsu exports through KKBP and the existing NoWorld adapter, or",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1018",
+      "source_line": 1018,
+      "scope": "K02",
+      "section": "K02. Methodology",
+      "text_digest": "a9d259de7e42d38e811677fc004b64277f4bd40efda46a141c117e6a52d2f2b9",
+      "requirement_excerpt": "**Purpose:** Actual methodology-specific intelligence, not a description interpreted by an outside generator. A file contains the methodology, its own full taxonomy and its executa",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/creator.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1020",
+      "source_line": 1020,
+      "scope": "K02",
+      "section": "K02. Methodology",
+      "text_digest": "cad5f9ad01ab442796a4cf741c0e1de4f7045cae8bc6a21486b36f250cdf6fab",
+      "requirement_excerpt": "**Fixed human-facing organization:**",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/creator.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1022",
+      "source_line": 1022,
+      "scope": "K02",
+      "section": "K02. Methodology",
+      "text_digest": "056939101138becb77050d948255712909bfb0dffa16ec089576a8f90b74234c",
+      "requirement_excerpt": "1. Purpose & rules: purpose, binding rules, applicable creative controls, actual construction and evaluation mechanisms, with explorable visual explanations.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/creator.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1023",
+      "source_line": 1023,
+      "scope": "K02",
+      "section": "K02. Methodology",
+      "text_digest": "41f88b10b3d006a0369892b3569d9e7b7bc17667c46d6a4a3a82366551a0960a",
+      "requirement_excerpt": "2. Full taxonomy: complete methodology-specific hierarchy and its operational knowledge, with navigation, search, branch/leaf exploration, visual materializations and associated re",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/creator.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1024",
+      "source_line": 1024,
+      "scope": "K02",
+      "section": "K02. Methodology",
+      "text_digest": "7ca738559824e1639c9cc71efbd2bf3d95d5b1bb629767a3b017349f280b1f65",
+      "requirement_excerpt": "3. Laboratory: actual execution of the methodology; nondeterministic exploration to favour meaningful differentiation and variability; visual comparisons of substantially different",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/creator.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1026",
+      "source_line": 1026,
+      "scope": "K02",
+      "section": "K02. Methodology",
+      "text_digest": "f15e853f1919893f5987062e7a796970ec7a0767fd21c6b5c5aad36c9d87ac98",
+      "requirement_excerpt": "The machine-facing intelligence includes actual domain operations, constraints, taxonomy semantics, relationships, decision and construction mechanisms, and evaluation, sufficient ",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/creator.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1030",
+      "source_line": 1030,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "85d61922ee37d3972e2f66bf46df0c78b713a831fbe3a8efd518a840d4a75c96",
+      "requirement_excerpt": "**Purpose:** A coherent system of visual construction expressing a particular artistic intention or situation, especially for Artwork; it occupies an intermediate position between ",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1032",
+      "source_line": 1032,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "ada94c7bb786183cd588ea33e6793d40c1f56d970fff67550b1de10d89348b2d",
+      "requirement_excerpt": "**Fixed organization:** Identity and complete representations; Constitutive systems; Relationships; Versions and variation/constraints. The constitutive systems are specific to the",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1034",
+      "source_line": 1034,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "fb4759027a176c545d9f5b7d830c24b49c939321ff2e7bef800f21fc9ffe50df",
+      "requirement_excerpt": "- Artistic intention, narrative/emotional situation, defining qualities and visual meaning.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1035",
+      "source_line": 1035,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "2501abd4ad155a64ee2fcf0e468970f39953b5f0425bc47ef82216f1e4938a30",
+      "requirement_excerpt": "- Subjects, number of participants, roles, relative importance, interpersonal relationships and interactions.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1036",
+      "source_line": 1036,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "42234dc358bdc4c231e5a8a0d0e5a6448a44763e843a4b45545729f3b13f4bfc",
+      "requirement_excerpt": "- Body language: posture, gaze, expression, gesture, contact and adaptation to anatomy.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1037",
+      "source_line": 1037,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "bb621297f78920342f9f697a873d5ddb3ada4f464608a12f1aa1d2fcfa26794d",
+      "requirement_excerpt": "- Spatial construction: arrangement, distances, orientation, scale, depth, contact surfaces and environmental relationships.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1038",
+      "source_line": 1038,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "c431ca7c2f818e312015309067a0098b03c23c25a6d4eb9334b725ef28e6f6e9",
+      "requirement_excerpt": "- Camera: angle, elevation, perspective, focal length, distance, framing and valid viewpoints, with actual ranges or constraints where known.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1039",
+      "source_line": 1039,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "25117a816c483f1a6578e95e95ec3a4ef8b5c6ac0925b26ccae9173f0a7a9d2c",
+      "requirement_excerpt": "- Composition: focal hierarchy, visual flow, negative space, foreground/background, rhythm and balance.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1040",
+      "source_line": 1040,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "4bd8669b8b3197f5205f3f75b1bc2ecc2cefcf7fed7c964a2027d619d67de127",
+      "requirement_excerpt": "- Environment: architecture, objects, scenery, surfaces and functional/spatial relationships.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1041",
+      "source_line": 1041,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "b496da0b11283c01157e0baf411ec751614cb6fe4a39ec48787c258f1631fbbe",
+      "requirement_excerpt": "- Clothing and equipment: thematic requirements, adaptations, condition, construction and interaction with the surroundings.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1042",
+      "source_line": 1042,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "0fff3bbf7c61adff84d247429a517869eb8589975c83a465eb999127e0ebf781",
+      "requirement_excerpt": "- Materials: actual physical properties, appearance, deformation, absorption, deterioration and material interactions.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1043",
+      "source_line": 1043,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "0021dcbfa7a9f1f57146c3213984c327fcad270c6e8332eeacbeb46adedfbc77",
+      "requirement_excerpt": "- Lighting and colour: light direction/distribution, contrasts, reflections, palette relationships and purposes.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1044",
+      "source_line": 1044,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "8030e29f069536ec91a1d0eb0e692a60cd528081a51e1070ce46a0fcbda85fa8",
+      "requirement_excerpt": "- Physical processes: gravity, propagation, displacement, fluid behaviour, collision and other applicable processes.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1045",
+      "source_line": 1045,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "454edba9a40936ad6552fe0d52f46a10f7120956a6e95df6bbe892c32610cf7f",
+      "requirement_excerpt": "- Motion: dynamic relationships, timing, transitions and optional APNG-compatible movement where appropriate.",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1047",
+      "source_line": 1047,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "0a94e07f662afc5bd085e065e633dd79d299d8a69d0175d9526408716749c261",
+      "requirement_excerpt": "**Requirement dimensions:** obligation (mandatory/preferred/optional/prohibited); dependency (independent, character-, environment-, style- or property-dependent); permissible vari",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1049",
+      "source_line": 1049,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "95504252e272d6b8b41493ec70935e30bf0d994ac92dc44befda97477ef54040",
+      "requirement_excerpt": "**Versions:** Multiple versions coexist within one Theme file. Each inherits common thematic knowledge while having its own complete, fully developed construction and representatio",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1051",
+      "source_line": 1051,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "bf973da4575b12ecba29008084fbf67a344a30cada7ae3a4b033ff1b9d5fd820",
+      "requirement_excerpt": "**Interface:** Overview (identity and complete artworks), Systems (theme-specific cards and expandable workspaces), Relations (actual inspectable dependencies), Versions (full deve",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1053",
+      "source_line": 1053,
+      "scope": "K03",
+      "section": "K03. Theme",
+      "text_digest": "0478c9b5ac41d750a222e49b8697c981d166a019d289423868d7e719d38d7a70",
+      "requirement_excerpt": "Reference examples: Victory, Loss, Victory + Loss, Tea, Milkbath, including one- and two-character variants. They demonstrate very different organizing mechanisms, including hierar",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1057",
+      "source_line": 1057,
+      "scope": "K04",
+      "section": "K04. Art Style",
+      "text_digest": "e6b1ace6c53bb2f26dcb4ff8a4e566f05387f01c1922c2b8ad2aa328fd33c136",
+      "requirement_excerpt": "**Purpose:** Actual stylistic rendering and visual interpretation knowledge, independent of subject identity and thematic situation. A style must not impose incidental anatomy, col",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1059",
+      "source_line": 1059,
+      "scope": "K04",
+      "section": "K04. Art Style",
+      "text_digest": "2a99208c0f87c5ebd2c060a701924e68b6e0b78f1384ae96d133874ce53e0650",
+      "requirement_excerpt": "**Content:** Style identity and distinguishing tendencies; complete independent illustrations across subjects; morphological grammar (shape, anatomy, face, hair, proportions and ab",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1061",
+      "source_line": 1061,
+      "scope": "K04",
+      "section": "K04. Art Style",
+      "text_digest": "d0baef3e06e263f10fabb924db81a8c4658c7a5dd8212b914a6e909edb178a1f",
+      "requirement_excerpt": "**Interface:** Overview, Grammar, Studies, Variation. Complete visual examples and detailed, semantic exploration of actual rules. Rendering decomposition into geometry, lines, bas",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1065",
+      "source_line": 1065,
+      "scope": "shared",
+      "section": "4. Additional Knowledge derivatives — validated",
+      "text_digest": "fa8681929a57eceb6d325b4ec02c7af6ba5f3e264a53e8a7c054592af228559c",
+      "requirement_excerpt": "The owner clarified these three derivatives and directed completion of the Knowledge specification before properly discussing Executables. No application integration, existing taxo",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1069",
+      "source_line": 1069,
+      "scope": "K05",
+      "section": "K05. Artist",
+      "text_digest": "beb43e7723175771007e4d5d1075e6b1af4fe246c8777253bb78790e8cdbf6f7",
+      "requirement_excerpt": "**Purpose:** Operational knowledge of how to reproduce a particular musical artist's artistic identity in new, original compositions. The identity of the artist's creative expressi",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1071",
+      "source_line": 1071,
+      "scope": "K05",
+      "section": "K05. Artist",
+      "text_digest": "6076d6fddeb41465987f90b2ba5b6f7cff205984e99c26e7d60eff8fe274a042",
+      "requirement_excerpt": "**Content:** The artist's characteristic composition and melodic/harmonic relationships; rhythm, phrasing, dynamics, musical structures, transitions and arrangement; instrumentatio",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1073",
+      "source_line": 1073,
+      "scope": "K05",
+      "section": "K05. Artist",
+      "text_digest": "8f3bcfa81effad11169cc466a3f50dc11ca0cba935556d0598709f132c271efb",
+      "requirement_excerpt": "**Interface:** The Art Style principle adapted to music: Overview, Grammar, Studies and Variation, with complete musical examples, independently playable demonstrations of characte",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1077",
+      "source_line": 1077,
+      "scope": "K06",
+      "section": "K06. Motion",
+      "text_digest": "82ef39429c5a5b72c9e8e2bd180bfc55420f0e22ac3e549cb0b72a29805e8cf7",
+      "requirement_excerpt": "**Purpose:** Reusable motion knowledge specifically for animated artwork (APNG and Ugoira), especially repeated or cyclic movements such as flowing liquid, wind-driven hair, fabric",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1079",
+      "source_line": 1079,
+      "scope": "K06",
+      "section": "K06. Motion",
+      "text_digest": "0d076c7665827c5c50e7a26b5d6ad9377a879ba604b2072b44478d576242c5c7",
+      "requirement_excerpt": "**Content:** Actual movement patterns; affected elements or regions; temporal progression, cycle duration and phases; timing, amplitude, direction, trajectory and deformation; cont",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1081",
+      "source_line": 1081,
+      "scope": "K06",
+      "section": "K06. Motion",
+      "text_digest": "a5a29cb29e35dde865908aff912fbf70db56416ccab7fb2166e4467820b7a5b2",
+      "requirement_excerpt": "**Interface:** Fixed card-and-menu layout with Overview, Dynamics, Interactions and Variation. Multiple Motion files must be simultaneously clipsable. Prioritize looping visual dem",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1085",
+      "source_line": 1085,
+      "scope": "K07",
+      "section": "K07. Identification Taxonomy",
+      "text_digest": "382939bb33cea36aee0c3694b3113a86a26a108d79cc3124ec116a7c55b61a3d",
+      "requirement_excerpt": "**Purpose:** Machine-facing recognition and identity-resolution knowledge that directs the Identification executable toward the appropriate canonical identities. It is not a human-",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1087",
+      "source_line": 1087,
+      "scope": "K07",
+      "section": "K07. Identification Taxonomy",
+      "text_digest": "ef2fe4c7ef811ca95a05fe011ed4e09ee67cebfbd5deb0ef2a359750ac7b6c31",
+      "requirement_excerpt": "**Content:** Preserve the existing canonical Fusion taxonomy's IDs, families, definitions, labels, aliases, category and relationship structures, applicability and evidence rules, ",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1089",
+      "source_line": 1089,
+      "scope": "K07",
+      "section": "K07. Identification Taxonomy",
+      "text_digest": "63b7c4284bb0aeba563e5632730df3c9c7191567913c3d834cf0035575b5bdd4",
+      "requirement_excerpt": "**Interface:** No human-facing interface is required. Native, efficient computational queries and update operations remain mandatory. Preserve stable canonical IDs and references w",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1091",
+      "source_line": 1091,
+      "scope": "K07",
+      "section": "K07. Identification Taxonomy",
+      "text_digest": "184df5212b6dbb76e6eb5be473cec3d273266ed33aa38c368555cd30b7b70cd8",
+      "requirement_excerpt": "**Source authority for recognition semantics:** [Core canonical recognition order](https://github.com/Azrazieliz/Asterion-Core/blob/recovery/core-v2100-gaps-20261118/docs/productio",
+      "sources": [
+        "asterion/knowledge_providers.py",
+        "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1095",
+      "source_line": 1095,
+      "scope": "shared",
+      "section": "5. Executables — validated common functional specification",
+      "text_digest": "77859849f527280558010f545e7dec68d5bc6a63a633ac7a636e6eee1ce1c556",
+      "requirement_excerpt": "Executables are actual autonomous domain intelligences, not conventional model wrappers. They operate independently when no Knowledge is clipped, and directly consume applicable Kn",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1097",
+      "source_line": 1097,
+      "scope": "shared",
+      "section": "5. Executables — validated common functional specification",
+      "text_digest": "7507c0accec527f968ea0c0f9b93fad3b6dc87ee8125cdf5fc0bb782ad1b6ed4",
+      "requirement_excerpt": "The owner rejected the crowded competency-grid and separate Consumption destination. All Executables share exactly three primary destinations:",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1099",
+      "source_line": 1099,
+      "scope": "shared",
+      "section": "5. Executables — validated common functional specification",
+      "text_digest": "0f53856ba2fccb2a6d40b3021505ec5e9c96ba82adb6a8ba5298c37a3ef2e3d2",
+      "requirement_excerpt": "| Section | Required content and interaction |",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1101",
+      "source_line": 1101,
+      "scope": "shared",
+      "section": "5. Executables — validated common functional specification",
+      "text_digest": "327eaa553031f293008dac91bd34382b58e7f40685c40285a7c5a0c75118d112",
+      "requirement_excerpt": "| Laboratory | Actual production, perception or file construction; contextual clipped knowledge, instructions, evidence and output requirements; immersive exploration, comparison, ",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1102",
+      "source_line": 1102,
+      "scope": "shared",
+      "section": "5. Executables — validated common functional specification",
+      "text_digest": "d64bbd260b1e81932175255cc9f6268367ebb3d0aa7b59b68076c1069671798b",
+      "requirement_excerpt": "| Intelligence | Substantive exploration of actual domain competencies, mechanisms and demonstrations, not generic category grids. |",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1103",
+      "source_line": 1103,
+      "scope": "shared",
+      "section": "5. Executables — validated common functional specification",
+      "text_digest": "c7170f22236c53e712d56a93c4c4671c0ab1d9d86ec23a11d231a437aadc2393",
+      "requirement_excerpt": "| Evolution | Actual discoveries, improvements, regressions, revision comparisons and supporting evidence. |",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1105",
+      "source_line": 1105,
+      "scope": "shared",
+      "section": "5. Executables — validated common functional specification",
+      "text_digest": "6a7454ff3e7e071795865b251c7da3d67b66f0ae0ade0e9326d8e24895a9622c",
+      "requirement_excerpt": "Consumption is contextual within Laboratory, not a separate permanent menu. Its actual selected knowledge, operations, dependencies, constraints, adaptations and conflicts must rem",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1107",
+      "source_line": 1107,
+      "scope": "shared",
+      "section": "5. Executables — validated common functional specification",
+      "text_digest": "9ea99d22e9516406c4cb64fa66da9c319952ef7cd496316404aab1a916dd4253",
+      "requirement_excerpt": "Production outputs must be actual independently usable conventional files, including PNG for Anime, not merely internal representations or previews. Other appropriate export format",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1113",
+      "source_line": 1113,
+      "scope": "E01",
+      "section": "E01. Anime Image Generation",
+      "text_digest": "ce869227302d031031a8b97d333bdeb977f6c56cfaba47210adddf445428e52f",
+      "requirement_excerpt": "**Purpose and output:** Actual independently usable PNG images, including high-quality original and reference-faithful anime/stylized illustrations; consistent identities, independ",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1115",
+      "source_line": 1115,
+      "scope": "E01",
+      "section": "E01. Anime Image Generation",
+      "text_digest": "7b2292df96100dabefa27e708b9811ce88dfc1e714c7e828fd7987a36410221d",
+      "requirement_excerpt": "**Competencies/content:** Visual construction (anatomy, silhouettes, geometry, composition, perspective, occlusion, environments and relationships); anime-specific stylization, abs",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1117",
+      "source_line": 1117,
+      "scope": "E01",
+      "section": "E01. Anime Image Generation",
+      "text_digest": "28115e70fea3451e2b4f9011aa3de504477f43a83fc5406df4dc81720e6d7350",
+      "requirement_excerpt": "**Interface:** Intelligence displays structured visual studies across anatomy, shape, perspective, composition, rendering and correction. Laboratory displays full-resolution output",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1121",
+      "source_line": 1121,
+      "scope": "E02",
+      "section": "E02. Realistic Image Generation",
+      "text_digest": "0998ea8dc5abfa91728dcbd8f2a4b40a6b379c1c3c8a6afb0126c2b4149d3566",
+      "requirement_excerpt": "**Purpose and output:** Actual photorealistic and physically credible images, distinct from anime generation; original scenes, reference-faithful reconstruction and coherent contro",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1123",
+      "source_line": 1123,
+      "scope": "E02",
+      "section": "E02. Realistic Image Generation",
+      "text_digest": "a6313ef898e97e86e32491b796fccf2a6fcc36655ed1a94245764e63a1eacdde",
+      "requirement_excerpt": "**Competencies/content:** Realistic anatomy and geometry; optical/perspective relationships, lens and camera behaviour; physical appearance of materials, lighting, shadows, reflect",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1125",
+      "source_line": 1125,
+      "scope": "E02",
+      "section": "E02. Realistic Image Generation",
+      "text_digest": "d370aebc45d2e277c330eb151c6be83498efdddd8733af64c56594578aace202",
+      "requirement_excerpt": "**Interface:** Intelligence presents realistic anatomy, optics, materials, lighting and spatial studies. Laboratory presents full-resolution results, reference comparison, detail a",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1129",
+      "source_line": 1129,
+      "scope": "E03",
+      "section": "E03. 3D Generation",
+      "text_digest": "cb36ddf072ffcd529cd04fe807fda4dc79b78f1f2437e63e0db1d3db534c3db6",
+      "requirement_excerpt": "**Purpose and output:** Actual coherent and usable 3D assets, reconstructed from references or newly constructed. Deliver meshes and their operational properties, not screenshots, ",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1131",
+      "source_line": 1131,
+      "scope": "E03",
+      "section": "E03. 3D Generation",
+      "text_digest": "7053ae90ed805e2edd53a60552714dc13efeef9e4c8b0b1e38c2c74f57f27c59",
+      "requirement_excerpt": "**Competencies/content:** Spatial reconstruction; geometry, topology, surface construction, segmentation and component relationships; UVs, textures, materials and detail; articulat",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1133",
+      "source_line": 1133,
+      "scope": "E03",
+      "section": "E03. 3D Generation",
+      "text_digest": "d38baee0578dbe920ebc9849a2aaa24e04e23fdef131dae112dc143e14c25863",
+      "requirement_excerpt": "**Interface:** Intelligence contains interactable geometric/topological/material/rigging studies. Laboratory opens actual meshes with orbit, zoom, isolation, cross-sections, topolo",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1137",
+      "source_line": 1137,
+      "scope": "E04",
+      "section": "E04. Animation",
+      "text_digest": "36ba49b3b4a564f16f93de09bf1ea9ce8e5674bbe14fe2160c4f87c0a3fc5a35",
+      "requirement_excerpt": "**Purpose and output:** Actual moving visual content, including 2D/3D animation, video and applicable APNG outputs. It produces temporally coherent realizations; a Motion knowledge",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1139",
+      "source_line": 1139,
+      "scope": "E04",
+      "section": "E04. Animation",
+      "text_digest": "8b64903beb6856b19cad32476bfc1e55760572a9e44cb407d5f79bb97420ed5a",
+      "requirement_excerpt": "**Competencies/content:** Motion construction and adaptation, timing and phase coordination, anatomy and deformation, expressions and gestures, multi-subject interactions, physical",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1141",
+      "source_line": 1141,
+      "scope": "E04",
+      "section": "E04. Animation",
+      "text_digest": "d09f50de0748bbc8e648ca93347d87ea0912b3dfa21f4443f5e0ab144b5f377c",
+      "requirement_excerpt": "**Interface:** Intelligence includes playable movement/continuity/contact/camera studies. Laboratory includes synchronized playback, timeline, frame-by-frame inspection, motion pat",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1145",
+      "source_line": 1145,
+      "scope": "E05",
+      "section": "E05. Sound",
+      "text_digest": "ee32b5f7be411676b5de70e4b6d1245ea433064be80fa65a04ee307d4059ee32",
+      "requirement_excerpt": "**Purpose and output:** One unified Sound executable covering both music and non-musical sound, including sound effects and environmental audio. Produce actual playable audio (e.g.",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1147",
+      "source_line": 1147,
+      "scope": "E05",
+      "section": "E05. Sound",
+      "text_digest": "bac81b53368961141da2d90880e8145b1f8b2b1db07bf43fb359da4482c2fb7a",
+      "requirement_excerpt": "**Competencies/content:** Rhythm, metre, tempo, melody, harmony, form, phrasing, dynamics, orchestration, instrumentation, timbre, arrangement, transitions, musical structure, soun",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1149",
+      "source_line": 1149,
+      "scope": "E05",
+      "section": "E05. Sound",
+      "text_digest": "6155576bd1be791d9f6298cc72b8557216cb1cc75be814e91f281532a9f5c5d3",
+      "requirement_excerpt": "**Interface:** Intelligence presents audible studies of musical and production relationships. Laboratory includes synchronized playback, timeline/arrangement, stems or isolated com",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1153",
+      "source_line": 1153,
+      "scope": "E06",
+      "section": "E06. Voice Generation",
+      "text_digest": "e5f08667c89f8d7cb59035e596d6928873c34c894189cc3e14273905ab908295",
+      "requirement_excerpt": "**Purpose and output:** Actual spoken and sung vocal audio as requested, with consistent attributed vocal identity, pronunciation and expressive performance. Voice packs belong in ",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1155",
+      "source_line": 1155,
+      "scope": "E06",
+      "section": "E06. Voice Generation",
+      "text_digest": "3f8ddfe391dd3e2df25c23ab3a3f3b88dbd1d9eb805bd2fdf41285e8ac4afbaf",
+      "requirement_excerpt": "**Competencies/content:** Phonetic/linguistic realization, pronunciation, articulation, prosody, timbre, register, pitch, breath and dynamics; expressive delivery, emotion, speech ",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1157",
+      "source_line": 1157,
+      "scope": "E06",
+      "section": "E06. Voice Generation",
+      "text_digest": "60525af8a2b5ededdb5c73704a401df44b8d8e8a757e4c21bf29e4d7b241ef89",
+      "requirement_excerpt": "**Interface:** Intelligence presents playable articulation, register, prosody and performance studies. Laboratory includes playback, transcript/phoneme or note alignment, timing an",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1161",
+      "source_line": 1161,
+      "scope": "E07",
+      "section": "E07. Writing",
+      "text_digest": "fb1dc8155af2c6370c648cce179c7c6ed01c7e085f848a3bcd3958718dc287a8",
+      "requirement_excerpt": "**Purpose and output:** Actual authored text, including narrative, dialogue and other requested written works, with coherent language, style, structure, continuity and relevant kno",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1163",
+      "source_line": 1163,
+      "scope": "E07",
+      "section": "E07. Writing",
+      "text_digest": "19db9eb2435126eca0e79e4a4f5f3e7246746c9c67f6c104fabb34fcc2a4b6f5",
+      "requirement_excerpt": "**Competencies/content:** Linguistic and semantic construction; grammar, vocabulary, register, rhetoric and discourse; narrative structure, pacing, viewpoint, characterization, dia",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1165",
+      "source_line": 1165,
+      "scope": "E07",
+      "section": "E07. Writing",
+      "text_digest": "3220c625ab77f84b1d4492266ba5a7450c2e2dc9050a8e6dfc98530f7e1b7f3e",
+      "requirement_excerpt": "**Interface:** Intelligence presents explorable linguistic, narrative and revision studies. Laboratory displays actual generated text with structural navigation, contextual selecti",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1169",
+      "source_line": 1169,
+      "scope": "E08",
+      "section": "E08. Identification",
+      "text_digest": "dd4a5d967a5aedeb3304c31dca64eb626d682d7deae29ce6b015497f9210154b",
+      "requirement_excerpt": "**Purpose and output:** Actual recognition, identification, segmentation and extraction of operational knowledge from evidence, especially visual identification replacing conventio",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1171",
+      "source_line": 1171,
+      "scope": "E08",
+      "section": "E08. Identification",
+      "text_digest": "f730b4162184be6c04237758f90aa5a27830743423c4cb701ab1db6addb2945b",
+      "requirement_excerpt": "**Competencies/content:** Visual recognition of subjects, characters, elements, properties and spatial relations; feature localization, correspondence, material/appearance observat",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1173",
+      "source_line": 1173,
+      "scope": "E08",
+      "section": "E08. Identification",
+      "text_digest": "d3a50a21b4ca0413ad3634e2536a020fb6275760d2193027fa1442c7e1a15500",
+      "requirement_excerpt": "**Interface:** Intelligence presents matched evidence/recognition studies. Laboratory shows source images or other supported media, selected semantic regions, overlays, recognized ",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1177",
+      "source_line": 1177,
+      "scope": "E09",
+      "section": "E09. File Creator",
+      "text_digest": "623bd6bb09d9bee5e98ef20a1963a35a3388d53b233b51dbe14eafd69a49c7a4",
+      "requirement_excerpt": "**Established direction:** One general knowledge-construction executable with derivative-specific construction requirements and operational mechanisms. It creates actual populated ",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1179",
+      "source_line": 1179,
+      "scope": "E09",
+      "section": "E09. File Creator",
+      "text_digest": "5a13ffceed01455f8b72ab985f3a6bd0fbeef9995fae89f2ea364b395019657a",
+      "requirement_excerpt": "**Contents:** Derivative requirements and content validation; input/evidence recognition and reconciliation; extraction, reconstruction, inference and construction of operational k",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1181",
+      "source_line": 1181,
+      "scope": "E09",
+      "section": "E09. File Creator",
+      "text_digest": "2528e234e20ac476b6ce5360065edd967d588359ad61635dbc3cf92545abacc8",
+      "requirement_excerpt": "**Interface:** Intelligence presents real evidence-to-knowledge construction studies. Laboratory selects the target derivative and supplied evidence, exposes the actual created fil",
+      "sources": [
+        "asterion/owned/networks.py",
+        "asterion/owned/package.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1185",
+      "source_line": 1185,
+      "scope": "shared",
+      "section": "7. Functional acceptance across all derivatives — established principles",
+      "text_digest": "6950ebe58893c84cf906dd90508355de975385b346f0ed9e6272a0a18859d634",
+      "requirement_excerpt": "A file must not qualify merely because it opens, stores data, displays a screenshot, lists a taxonomy, runs a toy demonstration or produces a technically valid media file. Function",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1187",
+      "source_line": 1187,
+      "scope": "shared",
+      "section": "7. Functional acceptance across all derivatives — established principles",
+      "text_digest": "9a9e4b7ad6267086f31b88537e256bfa2e8774cd82e3ff062139c850c83b5520",
+      "requirement_excerpt": "Questions and changes must resolve against actual file content. Conflict, uncertainty and unsupported requests must be visible rather than silently discard or alter information. Th",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1191",
+      "source_line": 1191,
+      "scope": "shared",
+      "section": "8. Handoff to conceptual architecture — not implementation",
+      "text_digest": "7dd64c1ee7847ba807295c6e36e99eb233cf3a247d95c9c65ce4037415392f97",
+      "requirement_excerpt": "The next conversation must treat the validated functional specifications as requirements, and establish the actual computational architecture without imposing an implementation or ",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1193",
+      "source_line": 1193,
+      "scope": "shared",
+      "section": "8. Handoff to conceptual architecture — not implementation",
+      "text_digest": "d8b86ce3399bf049023c231b900b53f6d376adf07d6890b397149d4933bad050",
+      "requirement_excerpt": "- Neutral format, first- and second-order derivation, inheritance, prescribed organization and versioning; physical extension convention.",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1194",
+      "source_line": 1194,
+      "scope": "shared",
+      "section": "8. Handoff to conceptual architecture — not implementation",
+      "text_digest": "6251dc70b437a12aceb22160928430e8f1917f3109fa4fa1c401d7800d0450c2",
+      "requirement_excerpt": "- Native computational representations, semantic relationships, executable operations and expressive capabilities sufficient for every approved derivative, without forcing a lossy ",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1195",
+      "source_line": 1195,
+      "scope": "shared",
+      "section": "8. Handoff to conceptual architecture — not implementation",
+      "text_digest": "5662875c3f850535fa346eb01678692836c56f7d1ec3d9fd6e46bbbec9bbdd90",
+      "requirement_excerpt": "- Efficient shared query/operation interface for humans and executables, deterministic request resolution/recording, ambiguity and authorized changes.",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1196",
+      "source_line": 1196,
+      "scope": "shared",
+      "section": "8. Handoff to conceptual architecture — not implementation",
+      "text_digest": "70736433bfb7ed7b7370128c00c195eb50a333b5c9d5ba4d0a9563ab757f5801",
+      "requirement_excerpt": "- Temporary clipping, selective consumption, shared working context, dependency resolution, interaction, conflict and authority preservation; no independent Library Engine.",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1197",
+      "source_line": 1197,
+      "scope": "shared",
+      "section": "8. Handoff to conceptual architecture — not implementation",
+      "text_digest": "359526ca4b7a27965d8578a47d7c55e738f5f5df37f9af83337a93e6b06c67bb",
+      "requirement_excerpt": "- Actual autonomous production and perception mechanisms, their shared and domain-specific competencies, and the relationship between methodology intelligence and production execut",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1198",
+      "source_line": 1198,
+      "scope": "shared",
+      "section": "8. Handoff to conceptual architecture — not implementation",
+      "text_digest": "1928487d058fa8e09342584b92d081aa0416d50d29d4155ebf83ccba4a3c8219",
+      "requirement_excerpt": "- Deterministic file organization and individual creation, File Creator bootstrap, inference and evidence, cross-representation consistency and validation.",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1199",
+      "source_line": 1199,
+      "scope": "shared",
+      "section": "8. Handoff to conceptual architecture — not implementation",
+      "text_digest": "3935143914f1113a47ee3150d2bbb33a8bd9445f9cc04dbfdd2aeb8f82f19336",
+      "requirement_excerpt": "- Evolution of knowledge and actual computational intelligence, verification, reproducibility, rollback, safety/security, efficient access and scalability. These are conceptual des",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1200",
+      "source_line": 1200,
+      "scope": "shared",
+      "section": "8. Handoff to conceptual architecture — not implementation",
+      "text_digest": "9485b9c7d69af6fafc0e779d3b0c14c0af9243b0151fa0ae4dca8a05d6df95e8",
+      "requirement_excerpt": "- A consolidated, owner-validated architecture and only then the allocation of subsequent implementation requests.",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    },
+    {
+      "id": "AnnexA-L1202",
+      "source_line": 1202,
+      "scope": "shared",
+      "section": "8. Handoff to conceptual architecture — not implementation",
+      "text_digest": "a7b1c5d41a633c27047ca942c8296ded022b76d7470ef6b2a21582bb7fb8811c",
+      "requirement_excerpt": "**Final settlement:** Seven Knowledge derivatives and nine Executables are validated at the functional specification level. The shared three-section Executable organization, contex",
+      "sources": [
+        "native/src/neutral",
+        "native/src/operative",
+        "native/src/native_session.rs",
+        "native/src/derivatives.rs",
+        "asterion/web/studio.js"
+      ],
+      "state": "clause-source-reconciliation-pending",
+      "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
+      "runtime_verified": false
+    }
+  ],
+  "latest_shared_source_changes": [
+    "Exact (namespace,revision) source registry and exact evaluator revision binding; captured deterministic contexts retain multi-pin sets.",
+    "Reserved/settled shared lease cost, revoked-ancestor invalidation, handle checks and permission checks before result promotion.",
+    "Common signed cross-store decision resolution in explicit publication.coherence reads, with no fabricated global epoch.",
+    "Native-byte media transport, streaming canonical digest, explicit exact-real numeric ordering and bounded native chunk digest operators.",
+    "Actual nested producer lineage checks and retained output views in producer namespaces; source owner privileges are not implied.",
+    "Bound contextual construction offers and real content-hash checked reconciliation chunks before atomic publication.",
+    "Future lease and exact numeric boundary tests added in source only."
+  ]
 }

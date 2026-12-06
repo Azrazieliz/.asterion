@@ -16,6 +16,8 @@ pub struct Context {
     pub playback_position:Option<contracts::Rational>,pub referents:BTreeMap<String,Vec<String>>,
     pub confirmed:Vec<Value>,pub locale:String,pub units:BTreeMap<String,String>,
     pub revisions:BTreeMap<String,String>,pub lease:String,pub lease_epoch:u64,
+    #[serde(default)]
+    pub revision_pins:BTreeMap<String,std::collections::BTreeSet<String>>,
     pub contract_versions:BTreeMap<String,String>,pub resolver_revision:String,
     pub renderer_revision:String,pub numeric_policy:String,pub explicit_time:Option<u64>,
     pub creative_authorization:Option<CreativeAuthorization>,
@@ -76,9 +78,13 @@ impl Context {
             return Err("E_CONTEXT: incomplete deterministic request".into());
         }
         if let Some(h)=&self.selection {
-            if self.revisions.get(&h.namespace)!=Some(&h.revision)||h.lease!=self.lease||h.lease_epoch!=self.lease_epoch {
+            let pinned=self.revisions.get(&h.namespace)==Some(&h.revision)||self.revision_pins.get(&h.namespace).is_some_and(|pins|pins.contains(&h.revision));
+            if !pinned||h.lease!=self.lease||h.lease_epoch!=self.lease_epoch {
                 return Err("E_CONTEXT: selection does not match pinned scope".into());
             }
+        }
+        if !self.revision_pins.is_empty()&&self.revisions.iter().any(|(namespace,revision)|!self.revision_pins.get(namespace).is_some_and(|pins|pins.contains(revision))){
+            return Err("E_CONTEXT: default revision missing from the complete pin set".into());
         }
         if let Some(position)=&self.playback_position{position.validate()?;}
         if let Some(a)=&self.creative_authorization {

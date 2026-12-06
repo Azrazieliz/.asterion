@@ -44,6 +44,10 @@ impl Chunk {
 /// Reads return hash-verified immutable bytes. Storage/discovery owns no model.
 pub trait ChunkRead {
     fn get(&self, digest: Digest) -> Result<Chunk>;
+    /// Decode/copy within the supplied remaining live-memory grant. Every
+    /// native store implements this before allocation, including in-memory
+    /// stores; a caller must not merely inspect the returned size afterward.
+    fn get_bounded(&self,digest:Digest,memory:u64,cancel:&std::sync::atomic::AtomicBool)->Result<Chunk>;
 }
 
 /// A staged write does not publish an authoritative revision.
@@ -71,6 +75,11 @@ impl ChunkRead for MemoryStore {
     fn get(&self, digest: Digest) -> Result<Chunk> {
         self.chunks.get(&digest).cloned().ok_or_else(||
             format!("E_UNAVAILABLE: native chunk {digest}").into())
+    }
+    fn get_bounded(&self,digest:Digest,memory:u64,cancel:&std::sync::atomic::AtomicBool)->Result<Chunk>{
+        if cancel.load(std::sync::atomic::Ordering::Acquire){return Err("E_CANCELLED: native staged read".into());}
+        let chunk=self.chunks.get(&digest).ok_or("E_UNAVAILABLE: staged native chunk")?;
+        if chunk.bytes.len()as u64>memory{return Err("E_LIMIT: staged native copy memory".into());}Ok(chunk.clone())
     }
 }
 impl ChunkWrite for MemoryStore {

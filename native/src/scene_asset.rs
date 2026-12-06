@@ -464,7 +464,7 @@ pub enum NativeMode{Surface,Topology,Uv,CrossSection}
 pub struct NativeView{
     pub yaw:f32,pub pitch:f32,pub zoom:f32,pub mode:NativeMode,pub uv_set:u32,
     pub section_axis:usize,pub section_position:f32,pub selected:Option<String>,
-    pub isolation:Vec<(usize,Option<usize>)>,pub time:f32,pub animation:Option<usize>,pub loop_animation:bool,legacy:bool,
+    pub isolation:Vec<(usize,Option<usize>)>,pub time:f64,pub animation:Option<usize>,pub loop_animation:bool,legacy:bool,
 }
 impl Default for NativeView{
     fn default()->Self{Self{yaw:0.35,pitch:0.15,zoom:1.,mode:NativeMode::Surface,uv_set:0,
@@ -488,7 +488,7 @@ impl NativeView{
         out.section_position=scalar("sectionPosition",out.section_position)?;
         if !(0.0..=1.0).contains(&out.section_position){return Err("E_RANGE: cross-section position".into());}
         out.selected=v["feature"].as_str().map(str::to_owned);
-        out.time=scalar("time",0.)?;
+        out.time=v.get("time").map_or(Ok(0.0),|v|v.as_f64().filter(|n|n.is_finite()).ok_or("E_TYPE: finite native animation time"))?;
         if out.time<0.||out.time>1e12{return Err("E_RANGE: native animation time".into());}
         out.animation=v.get("animation").filter(|v|!v.is_null()).map(|v|->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: animation index")?)?)}).transpose()?;
         out.loop_animation=v["loopAnimation"]!=false;

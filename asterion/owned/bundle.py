@@ -112,7 +112,7 @@ def hashlib_file(stream):
 
 
 def save_candidate(destination, model, architecture, *, steps, evidence_roots, lineage,
-                   optimizer=None, training_state=None, native_programs=None, owned_assets=None):
+                   optimizer=None, training_state=None, native_programs=None, owned_assets=None, parameter_acquisition=None):
     """Write a complete candidate checkpoint atomically, never mark it accepted.
 
     Its metadata explicitly distinguishes trained source state from a portable
@@ -163,6 +163,7 @@ def save_candidate(destination, model, architecture, *, steps, evidence_roots, l
         manifest = {"version": 1, "origin": "asterion-developed", "architecture": architecture.record(),
                     "state": "trained_candidate" if steps else "initialized_candidate", "steps": steps,
                     "parameters": parameters, "sources": sources, "lineage": lineage,
+                    "parameter_acquisition": parameter_acquisition or {},
                     "evidence_roots": sorted(evidence_roots), "optimizer": optimizer_record,
                     "training": training_state, "native_programs": native_programs or {},
                     "owned_assets": owned_assets or {},

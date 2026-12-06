@@ -14,6 +14,8 @@ type Scope=BTreeMap<String,Value>;
 pub type NativeCall<'a>=dyn FnMut(u32,&Value,u64,u64)->Result<(Value,u64)>+'a;
 
 const VALUE_BYTES:u64=std::mem::size_of::<Value>()as u64;
+const MAP_BASE:u64=1024;
+const MAP_ENTRY:u64=256;
 /// A conservative bound on the actual owned JSON tree, including collection
 /// capacity and map nodes. Serialized length alone misses large numeric trees
 /// and cannot bound the simultaneous values/scopes of a nested program.
@@ -25,7 +27,7 @@ pub(crate) fn value_bytes(value:&Value,limit:u64,depth:u32)->Result<u64>{
         Value::String(s)=>add(&mut bytes,s.capacity()as u64)?,
         Value::Array(values)=>{add(&mut bytes,(values.capacity()as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: symbolic array extent")?)?;
             for value in values{add(&mut bytes,value_bytes(value,limit,depth+1)?.saturating_sub(VALUE_BYTES))?;}},
-        Value::Object(values)=>{add(&mut bytes,(values.len()as u64).checked_mul(128).ok_or("E_LIMIT: symbolic object extent")?)?;
+        Value::Object(values)=>{if !values.is_empty(){add(&mut bytes,MAP_BASE)?;}add(&mut bytes,(values.len()as u64).checked_mul(MAP_ENTRY).ok_or("E_LIMIT: symbolic object extent")?)?;
             for(key,value)in values{add(&mut bytes,key.capacity()as u64)?;add(&mut bytes,value_bytes(value,limit,depth+1)?.saturating_sub(VALUE_BYTES))?;}},
         _=>{},
     }
@@ -40,11 +42,11 @@ impl Memory{
     fn retain(&mut self,bytes:u64)->Result<()>{self.live=self.live.checked_add(bytes).filter(|n|*n<=self.limit).ok_or("E_RESOURCE_EXHAUSTED: aggregate symbolic live memory")?;self.peak=self.peak.max(self.live);Ok(())}
     fn copy(&mut self,value:&Value)->Result<Value>{self.reserve(value_bytes(value,self.limit,0)?)?;Ok(value.clone())}
     fn scope(&mut self,scope:&Scope)->Result<Scope>{
-        let mut bytes=(scope.len()as u64).checked_mul(128).ok_or("E_LIMIT: scope entries")?;
+        let mut bytes=(scope.len()as u64).checked_mul(MAP_ENTRY).and_then(|n|n.checked_add(MAP_BASE)).ok_or("E_LIMIT: scope entries")?;
         for(key,value)in scope{bytes=bytes.checked_add(key.len()as u64).and_then(|n|n.checked_add(value_bytes(value,self.limit,0).ok()?)).ok_or("E_RESOURCE_EXHAUSTED: scope copy memory")?;}
         self.reserve(bytes)?;Ok(scope.clone())
     }
-    fn slot(&mut self,name:&str)->Result<()>{self.reserve(128u64.checked_add(name.len()as u64).ok_or("E_LIMIT: scope binding")?)}
+    fn slot(&mut self,name:&str)->Result<()>{self.reserve(MAP_ENTRY.checked_add(name.len()as u64).ok_or("E_LIMIT: scope binding")?)}
 }
 
 fn name<'a>(v:&'a Value,k:&str)->Result<&'a str>{operative::field(v,k)}
@@ -125,9 +127,9 @@ pub(crate) fn canonical_extent(value:&Value,limit:u64,depth:u32)->Result<(u64,u6
         Value::String(s)=>{let(n,e)=string(s)?;(add(VALUE_BYTES,n)?,e)},
         Value::Array(values)=>{let mut native=add(VALUE_BYTES,(values.len()as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: canonical array")?)?;let mut encoded=2u64;
             for(index,v)in values.iter().enumerate(){let(n,e)=canonical_extent(v,limit,depth+1)?;native=add(native,n.saturating_sub(VALUE_BYTES))?;encoded=add(encoded,e+u64::from(index>0))?;}(native,encoded)},
-        Value::Object(values)=>{let mut native=add(VALUE_BYTES,(values.len()as u64).checked_mul(128).ok_or("E_LIMIT: canonical object")?)?;let mut encoded=2u64;
+        Value::Object(values)=>{let mut native=add(VALUE_BYTES+if values.is_empty(){0}else{MAP_BASE},(values.len()as u64).checked_mul(MAP_ENTRY).ok_or("E_LIMIT: canonical object")?)?;let mut encoded=2u64;
             for(index,(k,v))in values.iter().enumerate(){let(kn,ke)=string(k)?;let(n,e)=canonical_extent(v,limit,depth+1)?;native=add(add(native,kn)?,n.saturating_sub(VALUE_BYTES))?;encoded=add(add(encoded,ke)?,e+1+u64::from(index>0))?;}(native,encoded)},
-        Value::Null=>(VALUE_BYTES,4),Value::Bool(true)=>(VALUE_BYTES,4),Value::Bool(false)=>(VALUE_BYTES,5),Value::Number(n)=>(VALUE_BYTES,n.to_string().len()as u64),
+        Value::Null=>(VALUE_BYTES,4),Value::Bool(true)=>(VALUE_BYTES,4),Value::Bool(false)=>(VALUE_BYTES,5),Value::Number(n)=>(VALUE_BYTES,if n.is_f64()&&n.as_f64()==Some(0.0){3}else{n.to_string().len()as u64}),
     })
 }
 impl Machine<'_,'_,'_>{
@@ -140,7 +142,7 @@ impl Machine<'_,'_,'_>{
     }
     fn canonical(&mut self,value:&Value)->Result<Vec<u8>>{
         self.budget.check()?;let before=self.memory.live;let(native,encoded)=canonical_extent(value,self.memory.limit,0)?;
-        self.memory.reserve(native.checked_add(encoded.checked_mul(2).ok_or("E_LIMIT: canonical bytes")?).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: canonical scratch")?)?;
+        self.memory.reserve(native.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: canonical scratch")?)?;
         let bytes=operative::canonical(value)?;if bytes.len()as u64>encoded{return Err("E_INTEGRITY: canonical size preflight".into());}
         self.memory.live=before;self.memory.retain(bytes.capacity()as u64+24)?;Ok(bytes)
     }
@@ -238,7 +240,7 @@ impl Machine<'_,'_,'_>{
             }
             "array"=>{let items=list(&e["items"])?;self.memory.reserve((items.len()as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: array slots")?)?;
                 Value::Array(items.iter().map(|x|self.eval(x,scope,depth+1)).collect::<Result<_>>()?)},
-            "record"=>{let fields=e["fields"].as_object().ok_or("E_TYPE: record fields")?;
+            "record"=>{let fields=e["fields"].as_object().ok_or("E_TYPE: record fields")?;self.memory.reserve(MAP_BASE)?;
                 Value::Object(fields.iter().map(|(k,x)|{self.memory.slot(k)?;Ok((k.clone(),self.eval(x,scope,depth+1)?))}).collect::<Result<_>>()?)},
             "entries"=>{
                 let value=self.eval(&e["value"],scope,depth+1)?;
@@ -248,7 +250,7 @@ impl Machine<'_,'_,'_>{
                 for(k,v)in values{self.memory.reserve(k.len()as u64)?;entries.push(Value::Array(vec![Value::String(k.clone()),self.memory.copy(v)?]));}Value::Array(entries)
             }
             "object"=>{
-                let entries=self.eval(&e["entries"],scope,depth+1)?;let mut result=serde_json::Map::new();
+                let entries=self.eval(&e["entries"],scope,depth+1)?;self.memory.reserve(MAP_BASE)?;let mut result=serde_json::Map::new();
                 for entry in list(&entries)?{
                     let pair=list(entry)?;if pair.len()!=2{return Err("E_TYPE: object entry arity".into());}
                     let key=pair[0].as_str().ok_or("E_TYPE: object computed key")?;
@@ -333,7 +335,7 @@ impl Machine<'_,'_,'_>{
                         if values.len()<extent as usize{values.push(json!((radius*libm::sin(angle))as f32));}
                     }
                 }
-                self.memory.reserve((shape.len()as u64)*VALUE_BYTES+512)?;
+                self.memory.reserve((shape.len()as u64)*VALUE_BYTES+MAP_BASE+2*MAP_ENTRY)?;
                 let mut result=serde_json::Map::new();result.insert("shape".into(),Value::Array(shape.into_iter().map(Value::from).collect()));result.insert("values".into(),Value::Array(values));Value::Object(result)
             }
             "integer"=>{
@@ -357,7 +359,7 @@ impl Machine<'_,'_,'_>{
                 let product=reduce_rational(i128::from(value.numerator)*i128::from(scale.numerator),u128::from(value.denominator)*u128::from(scale.denominator))?;
                 let numerator=(i128::from(product.numerator)*i128::from(offset.denominator)).checked_add(i128::from(offset.numerator)*i128::from(product.denominator)).ok_or("E_NUMERIC: rational addition")?;
                 let result=reduce_rational(numerator,u128::from(product.denominator)*u128::from(offset.denominator))?;
-                if e["float"]==true{finite(result.numerator as f64/result.denominator as f64)?}else{serde_json::to_value(result)?}
+                if e["float"]==true{finite(result.numerator as f64/result.denominator as f64)?}else{self.memory.reserve(MAP_BASE+2*MAP_ENTRY+64)?;serde_json::to_value(result)?}
             }
             "range"=>{
                 let start=self.eval(&e["start"],scope,depth+1)?.as_i64().ok_or("E_TYPE: range start")?;
@@ -395,7 +397,7 @@ impl Machine<'_,'_,'_>{
                 else{let mut items=Vec::new();for arg in args{for value in list(&arg)?{self.memory.reserve(VALUE_BYTES)?;items.try_reserve_exact(1)?;items.push(self.memory.copy(value)?);}}Value::Array(items)}
             }
             "merge"=>{
-                let mut merged=serde_json::Map::new();for arg in self.arguments(e,scope,depth)?{
+                self.memory.reserve(MAP_BASE)?;let mut merged=serde_json::Map::new();for arg in self.arguments(e,scope,depth)?{
                     for(k,v)in arg.as_object().ok_or("E_TYPE: merge operand")?{
                         if merged.get(k).is_some_and(|old|old!=v)&&e["replace"]!=true{return Err("E_CONFLICT: explicit field merge required".into());}
                         self.memory.slot(k)?;merged.insert(k.clone(),self.memory.copy(v)?);
@@ -443,6 +445,21 @@ impl Machine<'_,'_,'_>{
                 let tolerance=match e.get("pivotTolerance"){None=>1e-12,Some(v)=>numeric(v)?};
                 self.solve(&matrix,&right,tolerance)?
             }
+            "chunk.digest"|"bytes.length"=>{
+                let bytes=self.eval(&e["bytes"],scope,depth+1)?;
+                let values=if bytes.as_object().is_some_and(|object|object.len()==1&&object.contains_key("nativeBytes")){
+                    list(&bytes["nativeBytes"])?
+                }else{list(&bytes)?};
+                if e["op"]=="bytes.length"{json!(values.len())}else{
+                    let kind=self.eval(&e["kind"],scope,depth+1)?;
+                    let kind=crate::neutral::ChunkKind(u16::try_from(kind.as_u64().ok_or("E_TYPE: native chunk kind")?)?);
+                    self.memory.reserve(values.len()as u64)?;self.budget.charge(values.len()as u64,0)?;
+                    let mut raw=Vec::with_capacity(values.len());
+                    for chunk in values.chunks(65536){self.budget.check()?;for value in chunk{raw.push(u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?);}}
+                    let digest=crate::neutral::identity::Digest::chunk(kind,&raw).to_string();
+                    self.memory.reserve(digest.capacity()as u64+VALUE_BYTES)?;Value::String(digest)
+                }
+            }
             "compare"=>{
                 let args=self.arguments(e,scope,depth)?;
                 if args.len()!=2{return Err("E_TYPE: comparison arity".into());}
@@ -451,7 +468,14 @@ impl Machine<'_,'_,'_>{
                         else{self.canonical(&args[0])?==self.canonical(&args[1])?};
                     return self.result(json!(if e["operator"]=="ne"{!same}else{same}));
                 }
-                self.memory.reserve(value_bytes(&args[0],self.memory.limit,0)?.checked_add(value_bytes(&args[1],self.memory.limit,0)?).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: predicate operand memory")?)?;
+                if let Some(policy)=e.get("numeric"){
+                    if policy!="exact-real"{return Err("E_UNSUPPORTED: explicit numeric comparison policy".into());}
+                    let order=contracts::exact_real_compare(&args[0],&args[1])?.ok_or("E_TYPE: exact-real comparison operands")?;
+                    use std::cmp::Ordering::{Less,Greater};
+                    return self.result(json!(match name(e,"operator")?{"lt"=>order==Less,"le"=>order!=Greater,"gt"=>order==Greater,"ge"=>order!=Less,
+                        _=>return Err("E_UNSUPPORTED: exact-real relational operator".into())}));
+                }
+                self.memory.reserve(value_bytes(&args[0],self.memory.limit,0)?.checked_add(value_bytes(&args[1],self.memory.limit,0)?).and_then(|n|n.checked_add(3*MAP_BASE+7*MAP_ENTRY)).ok_or("E_LIMIT: predicate operand memory")?)?;
                 let p=json!({"op":name(e,"operator")?,"left":{"literal":args[0]},"right":{"literal":args[1]}});
                 let truth=contracts::predicate(&p,&Value::Null,self.budget)?;
                 if truth==Truth::Unknown{return Err("E_UNKNOWN: exact comparison lacks applicable operands".into());}json!(truth==Truth::True)
@@ -470,14 +494,14 @@ impl Machine<'_,'_,'_>{
                 let function=self.memory.copy(self.program["functions"].get(name(e,"name")?).ok_or("E_TYPE: owned function unavailable")?)?;
                 let parameters=list(&function["parameters"])?;let args=self.arguments(e,scope,depth)?;
                 if parameters.len()!=args.len(){return Err("E_TYPE: owned function arity".into());}
-                let mut local=Scope::new();for(parameter,value)in parameters.iter().zip(args){let parameter=parameter.as_str().ok_or("E_TYPE: parameter name")?;self.memory.slot(parameter)?;local.insert(parameter.into(),value);}
+                self.memory.reserve(MAP_BASE)?;let mut local=Scope::new();for(parameter,value)in parameters.iter().zip(args){let parameter=parameter.as_str().ok_or("E_TYPE: parameter name")?;self.memory.slot(parameter)?;local.insert(parameter.into(),value);}
                 self.eval(&function["body"],&local,depth+1)?
             }
             "match"=>{
-                let value=self.eval(&e["value"],scope,depth+1)?;let mut bindings=Scope::new();
+                let value=self.eval(&e["value"],scope,depth+1)?;self.memory.reserve(2*MAP_BASE+2*MAP_ENTRY)?;let mut bindings=Scope::new();
                 let matched=pattern(&e["pattern"],&value,&mut bindings,self.budget,&mut self.memory,depth+1)?;
                 let mut out=serde_json::Map::new();out.insert("matched".into(),json!(matched));
-                self.memory.reserve(256+(bindings.len()as u64)*128)?;
+                self.memory.reserve(MAP_BASE+(bindings.len()as u64)*MAP_ENTRY)?;
                 out.insert("bindings".into(),Value::Object(if matched{bindings.into_iter().collect()}else{Default::default()}));Value::Object(out)
             }
             "rewrite"=>{
@@ -485,14 +509,14 @@ impl Machine<'_,'_,'_>{
                 let maximum=e["maxPasses"].as_u64().ok_or("E_TYPE: rewrite pass grant")?;
                 if maximum==0||maximum>self.budget.limits.branches{return Err("E_RESOURCE_EXHAUSTED: rewrite passes".into());}
                 let stable=self.memory.live.checked_sub(value_bytes(&value,self.memory.limit,0)?).ok_or("E_INTERNAL: rewrite value liveness")?;let retained_trace=self.trace_bytes;
-                let mut current=value;let mut hashes=BTreeSet::new();let mut complete=false;
+                self.memory.reserve(MAP_BASE)?;let mut current=value;let mut hashes=BTreeSet::new();let mut complete=false;
                 for _ in 0..maximum{
-                    self.memory.reserve(128)?;
+                    self.memory.reserve(MAP_ENTRY)?;
                     if !hashes.insert(self.digest("rewrite-state",&current)?){return Err("E_CYCLE: native rewrite cycle".into());}
                     let(next,changed)=self.rewrite_node(&current,list(&rules)?,scope,depth+1)?;current=next;
                     if !changed{complete=true;break;}
                     self.memory.live=stable.checked_add(self.trace_bytes-retained_trace).ok_or("E_LIMIT: rewrite trace memory")?;
-                    self.memory.retain(value_bytes(&current,self.memory.limit,0)?.checked_add((hashes.len()as u64)*192).ok_or("E_LIMIT: rewrite retained states")?)?;
+                    self.memory.retain(value_bytes(&current,self.memory.limit,0)?.checked_add((hashes.len()as u64)*192+MAP_BASE).ok_or("E_LIMIT: rewrite retained states")?)?;
                 }
                 if !complete{return Err("E_RESOURCE_EXHAUSTED: rewrite has not reached a normal form".into());}current
             }
@@ -527,21 +551,21 @@ impl Machine<'_,'_,'_>{
         self.budget.branch()?;let mut changed=false;
         let mut candidate=match value{
             Value::Array(a)=>{self.memory.reserve((a.len()as u64).checked_mul(VALUE_BYTES).ok_or("E_LIMIT: rewrite array slots")?)?;Value::Array(a.iter().map(|v|{let(v,c)=self.rewrite_node(v,rules,scope,depth+1)?;changed|=c;Ok(v)}).collect::<Result<_>>()?)},
-            Value::Object(o)=>Value::Object(o.iter().map(|(k,v)|{self.memory.slot(k)?;let(v,c)=self.rewrite_node(v,rules,scope,depth+1)?;changed|=c;Ok((k.clone(),v))}).collect::<Result<_>>()?),
+            Value::Object(o)=>{self.memory.reserve(MAP_BASE)?;Value::Object(o.iter().map(|(k,v)|{self.memory.slot(k)?;let(v,c)=self.rewrite_node(v,rules,scope,depth+1)?;changed|=c;Ok((k.clone(),v))}).collect::<Result<_>>()?)},
             _=>self.memory.copy(value)?,
         };
         for rule in rules{
             let before=self.memory.live;let trace_before=self.trace_bytes;
-            self.budget.branch()?;let mut bindings=Scope::new();
+            self.budget.branch()?;self.memory.reserve(MAP_BASE)?;let mut bindings=Scope::new();
             if !pattern(&rule["pattern"],&candidate,&mut bindings,self.budget,&mut self.memory,depth+1)?{drop(bindings);self.memory.live=before;continue;}
-            let mut local=self.memory.scope(scope)?;self.memory.reserve((bindings.len()as u64)*128)?;local.extend(bindings);self.memory.slot("matched")?;local.insert("matched".into(),self.memory.copy(&candidate)?);
+            let mut local=self.memory.scope(scope)?;self.memory.reserve((bindings.len()as u64)*MAP_ENTRY)?;local.extend(bindings);self.memory.slot("matched")?;local.insert("matched".into(),self.memory.copy(&candidate)?);
             if let Some(guard)=rule.get("guard"){
                 if !boolean(&self.eval(guard,&local,depth+1)?)?{drop(local);self.memory.live=before.checked_add(self.trace_bytes-trace_before).ok_or("E_LIMIT: rewrite guard trace")?;continue;}
             }
             let result=self.eval(&rule["replacement"],&local,depth+1)?;
             if result!=candidate{
                 let before=self.digest("rewrite-value",&candidate)?;let after=self.digest("rewrite-value",&result)?;
-                self.memory.reserve(1024+name(rule,"id")?.len()as u64)?;
+                self.memory.reserve(MAP_BASE+3*MAP_ENTRY+256+name(rule,"id")?.len()as u64)?;
                 let trace=json!({"rule":name(rule,"id")?,"before":before,"after":after});
                 let bytes=value_bytes(&trace,self.memory.limit,0)?;self.memory.reserve(bytes)?;self.trace.try_reserve_exact(1)?;
                 self.trace_bytes=self.trace_bytes.checked_add(bytes).ok_or("E_LIMIT: retained rewrite trace")?;self.trace.push(trace);
@@ -560,7 +584,7 @@ pub fn execute<'a>(program:&'a Value,input:&'a Value,budget:&mut Budget<'_>,nati
     // Trace is returned only when requested by the owning program contract;
     // deterministic nested operation receipts remain in the Wasm host receipt.
     let result=if program["returnTrace"]==true{
-        machine.memory.reserve(512)?;let mut out=serde_json::Map::new();out.insert("result".into(),result);out.insert("rewrites".into(),Value::Array(std::mem::take(&mut machine.trace)));Value::Object(out)
+        machine.memory.reserve(MAP_BASE+2*MAP_ENTRY)?;let mut out=serde_json::Map::new();out.insert("result".into(),result);out.insert("rewrites".into(),Value::Array(std::mem::take(&mut machine.trace)));Value::Object(out)
     }else{result};
     let encoded=machine.canonical(&result)?;machine.account_memory_work()?;
     machine.budget.output_bytes=machine.budget.output_bytes.checked_add(encoded.len()as u64).filter(|n|*n<=machine.budget.limits.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: complete symbolic output bytes")?;

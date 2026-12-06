@@ -13,6 +13,7 @@ pub mod native_program;
 pub mod owned_inference;
 pub mod owned_decode;
 pub mod owned_codec;
+pub mod owned_signal;
 pub mod neutral_view;
 pub mod component;
 pub mod component_binary;

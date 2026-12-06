@@ -15,6 +15,10 @@ use tiny_skia::{Color,Pixmap};
 pub fn rasterize_illustration(native:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool)->Result<image::RgbaImage>{
     media::rasterize_illustration(native,extent,resolve,cancel)
 }
+pub fn rasterize_illustration_bounded(native:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,
+    maximum_memory:u64,maximum_work:u64)->Result<(image::RgbaImage,u64,u64)>{
+    media::rasterize_illustration_bounded(native,extent,resolve,cancel,maximum_memory,maximum_work)
+}
 
 const BG:[u8;3]=[16,25,30];const CARD:[u8;3]=[24,36,42];const LINE:[u8;3]=[47,65,70];
 const INK:[u8;3]=[232,236,230];const MUTED:[u8;3]=[154,172,174];const ACCENT:[u8;3]=[132,215,193];

@@ -47,9 +47,12 @@ impl Lease {
     pub fn fingerprint(&self)->Result<String>{digest("lease",&self.body()?)}
 }
 
-struct Entry { lease:Lease,spent:u64,revoked:bool,signature_digest:String }
+struct Entry { lease:Lease,spent:u64,reserved:u64,revoked:bool,signature_digest:String }
+#[derive(Clone,Debug)]
+pub struct Reservation {pub token:u64,pub lease:Lease,pub maximum:u64}
+struct Pending {lineage:Vec<String>,maximum:u64}
 #[derive(Default)]
-pub struct LeaseBook { entries:BTreeMap<String,Entry>,generation:u64 }
+pub struct LeaseBook { entries:BTreeMap<String,Entry>,generation:u64,next_reservation:u64,pending:BTreeMap<u64,Pending> }
 impl LeaseBook {
     /// Signature verification is performed by the host trust authority against
     /// this exact canonical body. A signature is never accepted as self-trust.
@@ -71,7 +74,7 @@ impl LeaseBook {
                 return Err("E_PERMISSION: child lease does not preserve parent epoch".into());
             }
         }
-        self.entries.insert(lease.id.clone(),Entry{lease,spent:0,revoked:false,signature_digest});Ok(())
+        self.entries.insert(lease.id.clone(),Entry{lease,spent:0,reserved:0,revoked:false,signature_digest});Ok(())
     }
     fn lineage(&self,id:&str)->Result<Vec<String>> {
         let mut result=Vec::new();let mut at=Some(id.to_owned());let mut seen=BTreeSet::new();
@@ -83,35 +86,68 @@ impl LeaseBook {
         }
         Ok(result)
     }
-    pub fn reserve(&mut self,id:&str,caller:&str,operation:&str,now:u64,cost:u64)->Result<Lease> {
+    pub fn authorize(&self,id:&str,caller:&str,operation:&str,now:u64)->Result<Lease>{
         let line=self.lineage(id)?;
         let current=&self.entries.get(id).ok_or("E_PERMISSION: lease unavailable")?.lease;
         if current.caller!=caller {return Err("E_PERMISSION: lease caller".into());}
         for key in &line {
             let e=&self.entries[key];e.lease.check(&current.namespace,&current.revision,operation,now)?;
-            if e.spent.checked_add(cost).is_none_or(|x|x>e.lease.cost) {return Err("E_RESOURCE_EXHAUSTED: lease cost".into());}
         }
-        for key in &line {self.entries.get_mut(key).ok_or("E_INTERNAL: lease disappeared")?.spent+=cost;}
-        Ok(self.entries[id].lease.clone())
+        Ok(current.clone())
+    }
+    /// Reserve against every ancestor before work begins. Sibling delegations
+    /// share this accounting, so concurrent calls cannot each spend the same
+    /// parent allowance. The caller settles actual observed work exactly once.
+    pub fn reserve_cost(&mut self,id:&str,caller:&str,operation:&str,now:u64,cost:u64)->Result<Reservation>{
+        let lease=self.authorize(id,caller,operation,now)?;let line=self.lineage(id)?;
+        for key in &line{
+            let entry=&self.entries[key];
+            if entry.spent.checked_add(entry.reserved).and_then(|n|n.checked_add(cost)).is_none_or(|n|n>entry.lease.cost){
+                return Err("E_RESOURCE_EXHAUSTED: lease cost or concurrent reservation".into());
+            }
+        }
+        let token=self.next_reservation.checked_add(1).ok_or("E_LIMIT: lease reservation identity")?;
+        for key in &line{self.entries.get_mut(key).ok_or("E_INTERNAL: lease disappeared")?.reserved+=cost;}
+        self.next_reservation=token;self.pending.insert(token,Pending{lineage:line,maximum:cost});
+        Ok(Reservation{token,lease,maximum:cost})
+    }
+    pub fn settle(&mut self,token:u64,actual:u64)->Result<()> {
+        let pending=self.pending.get(&token).ok_or("E_CONFLICT: unknown or already settled lease reservation")?;
+        if actual>pending.maximum{return Err("E_RESOURCE_EXHAUSTED: actual work exceeds lease reservation".into());}
+        for key in &pending.lineage{
+            let entry=self.entries.get(key).ok_or("E_INTERNAL: reserved lease disappeared")?;
+            if entry.reserved<pending.maximum||entry.spent.checked_add(actual).is_none_or(|n|n>entry.lease.cost){return Err("E_INTERNAL: lease accounting invariant".into());}
+        }
+        let pending=self.pending.remove(&token).ok_or("E_INTERNAL: reservation disappeared")?;
+        for key in &pending.lineage{let entry=self.entries.get_mut(key).ok_or("E_INTERNAL: reserved lease disappeared")?;entry.reserved-=pending.maximum;entry.spent+=actual;}
+        Ok(())
+    }
+    /// Immediate, fully observed work. Long operations use reserve_cost/settle.
+    pub fn reserve(&mut self,id:&str,caller:&str,operation:&str,now:u64,cost:u64)->Result<Lease>{
+        let reservation=self.reserve_cost(id,caller,operation,now,cost)?;
+        self.settle(reservation.token,cost)?;Ok(reservation.lease)
+    }
+    pub fn usage(&self,id:&str)->Result<Value>{
+        let entry=self.entries.get(id).ok_or("E_PERMISSION: unknown lease")?;
+        Ok(json!({"lease":id,"spent":entry.spent,"reserved":entry.reserved,"maximum":entry.lease.cost,
+            "available":entry.lease.cost.saturating_sub(entry.spent.saturating_add(entry.reserved)),"revoked":entry.revoked}))
     }
     pub fn validate_handle(&self,h:&NativeHandle,caller:&str,now:u64)->Result<()> {
-        let _=self.lineage(&h.lease)?;
-        let lease=&self.entries[&h.lease].lease;
+        let lease=self.authorize(&h.lease,caller,"query",now)?;
         if h.lease_epoch!=lease.epoch || h.generation!=self.generation || lease.caller!=caller {
             return Err("E_PERMISSION: stale handle generation".into());
         }
         lease.check(&h.namespace,&h.revision,"query",now)?;lease.select(&h.object,&h.selector)
     }
     pub fn promote(&self,id:&str,caller:&str,now:u64,retention:&str)->Result<Value> {
-        let _=self.lineage(id)?;let lease=&self.entries[id].lease;
-        lease.check(&lease.namespace,&lease.revision,"invoke",now)?;
+        let lease=self.authorize(id,caller,"invoke",now)?;
         if lease.caller!=caller || !lease.retention.contains(retention) {return Err("E_PERMISSION: output retention".into());}
         Ok(json!({"lease":id,"epoch":lease.epoch,"retention":retention,"source":lease.revision}))
     }
     pub fn revoke(&mut self,id:&str,issuer:&str)->Result<()> {
         let e=self.entries.get_mut(id).ok_or("E_PERMISSION: unknown lease")?;
         if e.lease.issuer!=issuer {return Err("E_PERMISSION: revocation authority".into());}
-        e.revoked=true;e.lease.epoch=e.lease.epoch.checked_add(1).ok_or("E_LIMIT: lease epoch")?;Ok(())
+        if !e.revoked{e.revoked=true;self.invalidate_handles()?;}Ok(())
     }
     pub fn generation(&self)->u64{self.generation}
     pub fn invalidate_handles(&mut self)->Result<()> {

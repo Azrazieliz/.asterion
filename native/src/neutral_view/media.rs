@@ -126,30 +126,39 @@ fn native_path(value:&Value,c:&AtomicBool)->Result<tiny_skia::Path>{
     path.finish().ok_or_else(||"E_INTEGRITY: empty native path".into())
 }
 pub(super) fn rasterize_illustration(value:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,c:&AtomicBool)->Result<image::RgbaImage>{
+    Ok(rasterize_illustration_bounded(value,extent,resolve,c,512<<20,4_000_000_000)?.0)
+}
+pub(super) fn rasterize_illustration_bounded(value:&Value,extent:Option<[u32;2]>,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,c:&AtomicBool,
+    maximum_memory:u64,maximum_work:u64)->Result<(image::RgbaImage,u64,u64)>{
     check(c)?;
     let width=u32::try_from(value["width"].as_u64().or_else(||value["extent"][0].as_u64()).ok_or("E_TYPE: native image width")?)?;
     let height=u32::try_from(value["height"].as_u64().or_else(||value["extent"][1].as_u64()).ok_or("E_TYPE: native image height")?)?;
     if u64::from(width)*u64::from(height)>67_108_864{return Err("E_LIMIT: native 2D extent".into());}
+    let canvas_bytes=u64::from(width)*u64::from(height)*4;
+    if canvas_bytes>maximum_memory{return Err("E_RESOURCE_EXHAUSTED: native raster canvas".into());}
     let mut canvas=tiny_skia::Pixmap::new(width,height).ok_or("E_LIMIT: native 2D buffer")?;
     if let Some(background)=value.get("background"){canvas.fill(color(background)?);}
     let output=extent.unwrap_or([width,height]);
     let output_pixels=u64::from(output[0]).checked_mul(u64::from(output[1])).filter(|n|*n>0&&*n<=67_108_864).ok_or("E_LIMIT: native raster export extent")?;
-    let mut work=0u64;let mut live_bytes=u64::from(width)*u64::from(height)*4;paint_layer(resolve,value,&mut canvas,0,&mut work,&mut live_bytes,c)?;
+    let mut work=u64::from(width)*u64::from(height);let mut live_bytes=canvas_bytes;let mut peak=live_bytes;
+    if work>maximum_work{return Err("E_RESOURCE_EXHAUSTED: raster initialization work".into());}
+    paint_layer(resolve,value,&mut canvas,0,&mut work,&mut live_bytes,&mut peak,maximum_memory,maximum_work,c)?;
     let mut bytes=canvas.take();
     // tiny-skia stores premultiplied channels; media interfaces expose straight
     // alpha so independent encoded exports and the host composite agree.
     for pixel in bytes.chunks_exact_mut(4){let alpha=u32::from(pixel[3]);if alpha>0{for k in 0..3{pixel[k]=(u32::from(pixel[k])*255/alpha).min(255)as u8;}}}
     let result=image::RgbaImage::from_raw(width,height,bytes).ok_or("E_INTEGRITY: native 2D buffer extent")?;
-    if output==[width,height]{return Ok(result);}
+    if output==[width,height]{return Ok((result,work,peak));}
     // Resampling affects only the requested independent projection. The
     // native paths, layer stack and owned source pixels stay authoritative.
-    if live_bytes.checked_add(output_pixels*12).is_none_or(|n|n>512<<20){return Err("E_LIMIT: native raster resampling memory".into());}
-    check(c)?;let result=image::imageops::resize(&result,output[0],output[1],image::imageops::FilterType::Lanczos3);check(c)?;Ok(result)
+    let resample=live_bytes.checked_add(output_pixels*12).filter(|n|*n<=maximum_memory).ok_or("E_RESOURCE_EXHAUSTED: native raster resampling memory")?;peak=peak.max(resample);
+    work=work.checked_add(output_pixels.checked_mul(144).ok_or("E_LIMIT: resampling extent")?).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster resampling work")?;
+    check(c)?;let result=image::imageops::resize(&result,output[0],output[1],image::imageops::FilterType::Lanczos3);check(c)?;Ok((result,work,peak))
 }
-fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&Value,canvas:&mut tiny_skia::Pixmap,depth:usize,work:&mut u64,live_bytes:&mut u64,c:&AtomicBool)->Result<()>{
+fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&Value,canvas:&mut tiny_skia::Pixmap,depth:usize,work:&mut u64,live_bytes:&mut u64,peak:&mut u64,maximum_memory:u64,maximum_work:u64,c:&AtomicBool)->Result<()>{
     use tiny_skia::{FillRule,Paint,Stroke,Transform};
     check(c)?;if depth>32{return Err("E_LIMIT: native layer depth".into());}
-    *work=work.checked_add(1).filter(|n|*n<=4_000_000).ok_or("E_LIMIT: native paint work")?;
+    *work=work.checked_add(1).filter(|n|*n<=maximum_work).ok_or("E_LIMIT: native paint work")?;
     if value["visible"]==false{return Ok(());}
     let transform=if let Some(v)=value.get("transform"){
         let [a,b,c,d,e,f]:[f32;6]=serde_json::from_value(v.clone())?;
@@ -163,15 +172,17 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
     };
     // Opacity and the affine transform apply once to the complete layer group.
     let group_bytes=u64::from(canvas.width())*u64::from(canvas.height())*4;
-    *live_bytes=live_bytes.checked_add(group_bytes).filter(|n|*n<=512<<20).ok_or("E_LIMIT: live native layer buffers")?;
+    *live_bytes=live_bytes.checked_add(group_bytes).filter(|n|*n<=maximum_memory).ok_or("E_LIMIT: live native layer buffers")?;*peak=(*peak).max(*live_bytes);
+    *work=work.checked_add(group_bytes).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: native layer composite work")?;
     let mut group=tiny_skia::Pixmap::new(canvas.width(),canvas.height()).ok_or("E_LIMIT: native layer buffer")?;
     if let Ok(resource)=resource_id(value){
-        let allowance=(512u64<<20).checked_sub(*live_bytes).ok_or("E_LIMIT: native layer scratch")?;
+        let allowance=maximum_memory.checked_sub(*live_bytes).ok_or("E_LIMIT: native layer scratch")?;
         let raw=resolve(resource,usize::try_from(allowance.min(64<<20))?,c)?;
         if raw.len()as u64>allowance{return Err("E_LIMIT: native layer resource resolver extent".into());}
         let (w,h)=image::ImageReader::new(Cursor::new(&raw)).with_guessed_format()?.into_dimensions()?;
-        let scratch=(raw.len()as u64).checked_add(u64::from(w)*u64::from(h)*12).ok_or("E_LIMIT: native layer decode scratch")?;
-        *live_bytes=live_bytes.checked_add(scratch).filter(|n|*n<=512<<20).ok_or("E_LIMIT: native layer decode memory")?;
+        let scratch=(raw.len()as u64).checked_add(u64::from(w)*u64::from(h)*12).and_then(|n|n.checked_add(32<<20)).ok_or("E_LIMIT: native layer decode scratch")?;
+        *live_bytes=live_bytes.checked_add(scratch).filter(|n|*n<=maximum_memory).ok_or("E_LIMIT: native layer decode memory")?;*peak=(*peak).max(*live_bytes);
+        *work=work.checked_add(u64::from(w)*u64::from(h)*16).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster source work")?;
         let image=decode_still(&raw,c)?;let mut rgba=image.into_raw();
         for p in rgba.chunks_exact_mut(4){let alpha=u16::from(p[3]);for k in 0..3{p[k]=(u16::from(p[k])*alpha/255)as u8;}}
         let width=value["sourceWidth"].as_u64().map(u32::try_from).transpose()?;
@@ -183,15 +194,15 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
     }
     for region in value["regions"].as_array().into_iter().flatten(){
         check(c)?;let extent=region["commands"].as_array().or_else(||region["points"].as_array()).or_else(||region["polygon"].as_array()).ok_or("E_TYPE: native region construction")?.len()as u64;
-        *work=work.checked_add(extent).filter(|n|*n<=4_000_000).ok_or("E_LIMIT: native paint work")?;
-        if live_bytes.checked_add(extent*96).is_none_or(|n|n>512<<20){return Err("E_LIMIT: native region working memory".into());}
+        *work=work.checked_add(extent.saturating_mul(96)).and_then(|n|n.checked_add(group_bytes)).filter(|n|*n<=maximum_work).ok_or("E_LIMIT: native paint work")?;
+        let temporary=live_bytes.checked_add(extent*96).filter(|n|*n<=maximum_memory).ok_or("E_LIMIT: native region working memory")?;*peak=(*peak).max(temporary);
         let path=native_path(region,c)?;let mut paint=Paint::default();paint.set_color(color(region.get("fill").or_else(||region.get("color")).ok_or("E_TYPE: native region paint")?)?);
         group.fill_path(&path,&paint,if region["fillRule"]=="evenodd"{FillRule::EvenOdd}else{FillRule::Winding},Transform::identity(),None);
     }
     for stroke in value["paths"].as_array().into_iter().flatten(){
         check(c)?;let extent=stroke["commands"].as_array().or_else(||stroke["points"].as_array()).or_else(||stroke["polygon"].as_array()).ok_or("E_TYPE: native stroke construction")?.len()as u64;
-        *work=work.checked_add(extent).filter(|n|*n<=4_000_000).ok_or("E_LIMIT: native paint work")?;
-        if live_bytes.checked_add(extent*96).is_none_or(|n|n>512<<20){return Err("E_LIMIT: native stroke working memory".into());}let path=native_path(stroke,c)?;
+        *work=work.checked_add(extent.saturating_mul(96)).and_then(|n|n.checked_add(group_bytes)).filter(|n|*n<=maximum_work).ok_or("E_LIMIT: native paint work")?;
+        let temporary=live_bytes.checked_add(extent*96).filter(|n|*n<=maximum_memory).ok_or("E_LIMIT: native stroke working memory")?;*peak=(*peak).max(temporary);let path=native_path(stroke,c)?;
         if let Some(fill)=stroke.get("fill"){let mut paint=Paint::default();paint.set_color(color(fill)?);group.fill_path(&path,&paint,FillRule::Winding,Transform::identity(),None);}
         if let Some(ink)=stroke.get("strokeColor").or_else(||stroke.get("stroke")){
             let mut paint=Paint::default();paint.set_color(color(ink)?);
@@ -214,7 +225,7 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
             }
         }
     }
-    if let Some(layers)=value["layers"].as_array(){if layers.len()>10000{return Err("E_LIMIT: native layer count".into());}for layer in layers{paint_layer(resolve,layer,&mut group,depth+1,work,live_bytes,c)?;}}
+    if let Some(layers)=value["layers"].as_array(){if layers.len()>10000{return Err("E_LIMIT: native layer count".into());}for layer in layers{paint_layer(resolve,layer,&mut group,depth+1,work,live_bytes,peak,maximum_memory,maximum_work,c)?;}}
     let mut paint=tiny_skia::PixmapPaint::default();paint.opacity=alpha as f32;paint.blend_mode=blend;
     canvas.draw_pixmap(0,0,group.as_ref(),&paint,transform,None);*live_bytes=live_bytes.saturating_sub(group_bytes);Ok(())
 }

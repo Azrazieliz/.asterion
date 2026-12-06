@@ -258,12 +258,17 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         _=>return Err("E_UNSUPPORTED: portable media encoder format".into()),
     };
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: encoded media extent".into());}
-    let hash=format!("{:x}",Sha256::digest(&bytes));Ok(json!({"bytes":bytes,"mime":mime,"sha256":hash,"format":format}))
+    let hash=format!("{:x}",Sha256::digest(&bytes));Ok(json!({"bytes":{"nativeBytes":bytes},"mime":mime,"sha256":hash,"format":format}))
 }
 
 pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
-    let bytes=serde_json::from_value::<Vec<u8>>(inputs["bytes"].clone())?;
+    let encoded=&inputs["bytes"];
+    let encoded=encoded.get("nativeBytes").unwrap_or(encoded).as_array().ok_or("E_TYPE: native encoded byte string")?;
+    b.reserve(u64::try_from(encoded.len())?)?;
+    b.charge(u64::try_from(encoded.len())?,c)?;
+    let mut bytes=Vec::with_capacity(encoded.len());
+    for item in encoded{bytes.push(u8::try_from(item.as_u64().ok_or("E_TYPE: encoded byte")?)?);}
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: source media extent".into());}
     match program["format"].as_str().ok_or("E_TYPE: source codec")?{
         "image"=>{
@@ -294,11 +299,65 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                 let vertices=reader.read_positions().ok_or("E_TYPE: actual GLB positions")?.collect::<Vec<_>>();b.charge(u64::try_from(vertices.len())?,c)?;
                 let indices=reader.read_indices().map(|v|v.into_u32().collect::<Vec<_>>());let normals=reader.read_normals().map(|v|v.collect::<Vec<_>>());
                 let uv=reader.read_tex_coords(0).map(|v|v.into_f32().collect::<Vec<_>>());let joints=reader.read_joints(0).map(|v|v.into_u16().collect::<Vec<_>>());let weights=reader.read_weights(0).map(|v|v.into_f32().collect::<Vec<_>>());
-                parts.push(json!({"mesh":mesh.index(),"primitive":primitive.index(),"vertices":vertices,"indices":indices,"normals":normals,"uv":uv,"joints":joints,"weights":weights,"mode":format!("{:?}",primitive.mode()),"material":primitive.material().index()}));
+                let tangents=reader.read_tangents().map(|values|values.collect::<Vec<_>>());
+                let morphs=reader.read_morph_targets().map(|(positions,normals,tangents)|json!({
+                    "positions":positions.map(|v|v.collect::<Vec<_>>()),"normals":normals.map(|v|v.collect::<Vec<_>>()),"tangents":tangents.map(|v|v.collect::<Vec<_>>())})).collect::<Vec<_>>();
+                let mut texcoords=serde_json::Map::new();let mut colors=serde_json::Map::new();let mut joint_sets=serde_json::Map::new();let mut weight_sets=serde_json::Map::new();
+                for(semantic,accessor)in primitive.attributes(){
+                    b.charge(u64::try_from(accessor.count())?,c)?;
+                    match semantic{
+                        gltf::Semantic::TexCoords(set)=>{texcoords.insert(set.to_string(),json!(reader.read_tex_coords(set).ok_or("E_TYPE: actual texture-coordinate accessor")?.into_f32().collect::<Vec<_>>()));},
+                        gltf::Semantic::Colors(set)=>{colors.insert(set.to_string(),json!(reader.read_colors(set).ok_or("E_TYPE: actual vertex-color accessor")?.into_rgba_f32().collect::<Vec<_>>()));},
+                        gltf::Semantic::Joints(set)=>{joint_sets.insert(set.to_string(),json!(reader.read_joints(set).ok_or("E_TYPE: actual joint-index accessor")?.into_u16().collect::<Vec<_>>()));},
+                        gltf::Semantic::Weights(set)=>{weight_sets.insert(set.to_string(),json!(reader.read_weights(set).ok_or("E_TYPE: actual joint-weight accessor")?.into_f32().collect::<Vec<_>>()));},
+                        _=>{},
+                    }
+                }
+                parts.push(json!({"mesh":mesh.index(),"primitive":primitive.index(),"vertices":vertices,"indices":indices,"normals":normals,"tangents":tangents,
+                    "uv":uv,"texcoords":texcoords,"colors":colors,"joints":joints,"weights":weights,"jointSets":joint_sets,"weightSets":weight_sets,
+                    "morphTargets":morphs,"morphWeights":mesh.weights(),"mode":format!("{:?}",primitive.mode()),"material":primitive.material().index()}));
             }}
+            let nodes=parsed.nodes().map(|node|{let(translation,rotation,scale)=node.transform().decomposed();json!({
+                "index":node.index(),"name":node.name(),"matrix":node.transform().matrix(),"matrixLayout":"column-major",
+                "translation":translation,"rotation":rotation,"scale":scale,"children":node.children().map(|child|child.index()).collect::<Vec<_>>(),
+                "mesh":node.mesh().map(|mesh|mesh.index()),"skin":node.skin().map(|skin|skin.index()),"weights":node.weights(),"camera":node.camera().map(|camera|camera.index())})}).collect::<Vec<_>>();
+            let mut skins=Vec::new();for skin in parsed.skins(){
+                let joints=skin.joints().map(|joint|joint.index()).collect::<Vec<_>>();
+                let matrices=skin.reader(|buffer|if buffer.index()==0{Some(binary.as_slice())}else{None}).read_inverse_bind_matrices()
+                    .map(|values|values.map(|matrix|matrix.into_iter().flatten().collect::<Vec<_>>()).collect::<Vec<_>>());
+                if matrices.as_ref().is_some_and(|values|values.len()!=joints.len()){return Err("E_TYPE: actual skin inverse-bind extent".into());}
+                b.charge(u64::try_from(joints.len().checked_mul(16).ok_or("E_LIMIT: skin extent")?)?,c)?;
+                skins.push(json!({"index":skin.index(),"name":skin.name(),"joints":joints,"skeleton":skin.skeleton().map(|node|node.index()),
+                    "inverseBindMatrices":matrices,"matrixLayout":"column-major","inverseBindMatricesImplicitIdentity":skin.inverse_bind_matrices().is_none()}));
+            }
+            let mut animations=Vec::new();for animation in parsed.animations(){
+                let mut channels=Vec::new();for channel in animation.channels(){
+                    use gltf::animation::util::ReadOutputs;
+                    let reader=channel.reader(|buffer|if buffer.index()==0{Some(binary.as_slice())}else{None});
+                    let times=reader.read_inputs().ok_or("E_TYPE: actual animation clock")?.collect::<Vec<_>>();
+                    if times.is_empty()||times.iter().any(|time|!time.is_finite()||*time<0.)||times.windows(2).any(|pair|pair[0]>=pair[1]){return Err("E_TYPE: strictly increasing finite animation clock".into());}
+                    let (path,width,values)=match reader.read_outputs().ok_or("E_TYPE: actual animation samples")?{
+                        ReadOutputs::Translations(values)=>("translation",3,values.flatten().collect::<Vec<_>>()),
+                        ReadOutputs::Rotations(values)=>("rotation",4,values.into_f32().flatten().collect::<Vec<_>>()),
+                        ReadOutputs::Scales(values)=>("scale",3,values.flatten().collect::<Vec<_>>()),
+                        ReadOutputs::MorphTargetWeights(values)=>{
+                            let width=channel.target().node().mesh().and_then(|mesh|mesh.primitives().next().map(|primitive|primitive.morph_targets().count())).ok_or("E_TYPE: actual morph animation target")?;
+                            if width==0{return Err("E_TYPE: morph animation has no actual targets".into());}("weights",width,values.into_f32().collect::<Vec<_>>())
+                        },
+                    };
+                    let interpolation=match channel.sampler().interpolation(){gltf::animation::Interpolation::Linear=>"LINEAR",gltf::animation::Interpolation::Step=>"STEP",gltf::animation::Interpolation::CubicSpline=>"CUBICSPLINE"};
+                    let factor=if interpolation=="CUBICSPLINE"{3}else{1};
+                    let expected=times.len().checked_mul(width).and_then(|n|n.checked_mul(factor)).ok_or("E_LIMIT: animation sample extent")?;
+                    if values.len()!=expected||values.iter().any(|value|!value.is_finite()){return Err("E_TYPE: actual animation sample extent/numerical domain".into());}
+                    b.charge(u64::try_from(values.len())?,c)?;
+                    channels.push(json!({"target":{"node":channel.target().node().index(),"path":path},"times":times,
+                        "interpolation":interpolation,"sampleWidth":width,"samples":values.chunks_exact(width).map(|row|row.to_vec()).collect::<Vec<_>>(),
+                        "cubicTripletOrder":if factor==3{Some(["inTangent","value","outTangent"])}else{None}}));
+                }animations.push(json!({"index":animation.index(),"name":animation.name(),"channels":channels}));
+            }
             let length=bytes.len();let mut document=Value::Null;let mut cursor=12usize;
-            while cursor+8<=length{let n=u32::from_le_bytes(bytes[cursor..cursor+4].try_into()?)as usize;let kind=&bytes[cursor+4..cursor+8];cursor+=8;if cursor+n>length{return Err("E_TYPE: GLB chunk extent".into());}if kind==b"JSON"{document=serde_json::from_slice(&bytes[cursor..cursor+n])?;}cursor+=n;}
-            Ok(json!({"parts":parts,"document":document,"nativeBytes":bytes,"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
+            while cursor.checked_add(8).is_some_and(|end|end<=length){let n=u32::from_le_bytes(bytes[cursor..cursor+4].try_into()?)as usize;let kind=&bytes[cursor+4..cursor+8];cursor+=8;let end=cursor.checked_add(n).filter(|end|*end<=length).ok_or("E_TYPE: GLB chunk extent")?;if kind==b"JSON"{document=serde_json::from_slice(&bytes[cursor..end])?;}cursor=end;}
+            Ok(json!({"parts":parts,"nodes":nodes,"skins":skins,"animations":animations,"document":document,"nativeBytes":{"nativeBytes":bytes},"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
         },
         _=>Err("E_UNSUPPORTED: portable media decoder format".into()),
     }

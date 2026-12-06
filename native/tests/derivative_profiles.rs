@@ -159,10 +159,11 @@ fn mutation_of_receiver_state_is_not_needed_for_periodic_native_2d_motion(){
 
 #[test]
 fn coupled_periodic_force_solves_actual_native_response_without_duplicate_endpoint(){
-    let source=snapshot("K06","motion",json!({"systems":{"hair":{"rest":[0.],"mass":[[1.]],"damping":[[0.4]],"stiffness":[[20.]],"residualTolerance":1e-7}}}));
+    let source=snapshot("K06","motion",json!({"systems":{"hair":{"rest":[0.],"mass":[[1.]],"damping":[[0.4]],"stiffness":[[20.]],
+        "stateUnits":"m","forceUnits":"N","frame":"art","authority":"scene-owner","residualTolerance":1e-7}}}));
     let result=knowledge_native::motion_compose(&source,&json!({"motions":[{"source":{"namespace":"motion-a","revision":"pinned-a"},
         "drivers":{"force":{"target":"hair","effect":"force","basis":"harmonic","period":[2,1],"offset":[0.],
-            "harmonics":[{"order":1,"sin":[1.],"cos":[0.]}],"units":"m","frame":"art"}}}],
+            "harmonics":[{"order":1,"sin":[1.],"cos":[0.]}],"units":"N","frame":"art"}}}],
         "maximumDuration":10.,"framesPerSecond":[15,2]})).unwrap();
     assert_eq!(result["frameCount"],15);assert_eq!(result["duplicateEndpointFrame"],false);
     assert_eq!(result["state"],"coupled-periodic-loop-constructed");

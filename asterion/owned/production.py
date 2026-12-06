@@ -74,6 +74,22 @@ class ProductionSession:
         tokens = self.tokenizer.encode(request.get("brief", ""), bos=True, eos=True)
         with torch.no_grad():
             context = self.model.intent(torch.tensor([tokens], device=self.device, dtype=torch.long))
+        self._context_mask = torch.ones((1, 1, 1, context.shape[1]), device=self.device, dtype=torch.bool)
+        self._retained_construction = None
+        construction = request.get("nativeConstruction", request.get("native_construction"))
+        if construction is not None:
+            if not hasattr(self.model, "construction"):
+                raise OwnedFault("semantic_incompatibility", "This executable has no acquired native construction adapter")
+            from .construction import direct_context
+            profile = request.get("construction_profile", self.assets.get("construction_profile"))
+            if profile is None:
+                raise OwnedFault("unavailable_resource", "Direct native construction requires an admitted complete field profile")
+            with torch.no_grad():
+                fields, field_mask, retained = direct_context(self.model, self.tokenizer, construction, profile,
+                    device=self.device, budget=self.context.budget)
+            context = torch.cat((context, fields), 1)
+            self._context_mask = torch.cat((self._context_mask, field_mask), -1)
+            self._retained_construction = retained
         # Native fields have already been bound to typed roles by the resolver.
         # Their full original state remains accessible through the context.
         for binding in request.get("native_calls", ()):
@@ -89,9 +105,14 @@ class ProductionSession:
                 if values.ndim != 3 or values.shape[0] != 1 or values.shape[-1] != self.spec.context_width:
                     raise OwnedFault("semantic_incompatibility", "Native context projection contract mismatch", role=role)
                 context = torch.cat((context, values), 1)
+                self._context_mask = torch.cat((self._context_mask, torch.ones((1, 1, 1, values.shape[1]), device=self.device, dtype=torch.bool)), -1)
         return context
 
     def produce(self, request):
+        from .training import REQUIRED_ACQUISITION_COMPONENTS
+        missing = REQUIRED_ACQUISITION_COMPONENTS[self.spec.profile] - set(self.assets.get("acquisition_components", ()))
+        if missing:
+            raise OwnedFault("unacquired", "The executable has incomplete actual domain acquisition", components=sorted(missing))
         if request.get("profile") != self.spec.profile:
             raise OwnedFault("semantic_incompatibility", "Requested derivative differs from owned intelligence")
         if request.get("model_revision") != self.bundle.revision:
@@ -108,6 +129,7 @@ class ProductionSession:
                         "E04": self._animation, "E05": self._sound, "E06": self._voice,
                         "E07": self._writing, "E08": self._identification, "E09": self._creator}
             result = dispatch[self.spec.profile](request, context)
+            result.native_state["nativeConstruction"] = self._retained_construction
             result.native_state["retained_inputs"] = request.get("retained_inputs", {})
             for binding in request.get("native_calls", ()):
                 if binding["phase"] == "refinement":
@@ -129,6 +151,11 @@ class ProductionSession:
         factor = flow.codec.factor
         shape = (1, self.spec.latent_channels, *(math.ceil(n / factor) for n in extent))
         encoded_source = flow.codec.encode(source) if source is not None else None
+        if field is None and self.spec.profile in ("E01", "E02", "E04"):
+            mask = self._context_mask
+            if mask.shape[-1] != context.shape[1]:
+                raise OwnedFault("semantic_incompatibility", "Native construction context mask lost an appended role")
+            field = lambda state, time, native, source=None: flow(state, time, native, source=source, native_mask=mask)
         latent = integrate_field(field or flow, shape, context, steps=request["steps"], seed=request["seed"],
                                  device=self.device, budget=self.context.budget, source=encoded_source,
                                  initial=request.get("resume"), checkpoint=request.get("checkpoint"))
@@ -175,6 +202,7 @@ class ProductionSession:
             motion = self.context.invoke(request["motion_contract"], request["motion_inputs"])
             fields = torch.as_tensor(motion[request["motion_context_role"]], device=self.device, dtype=context.dtype)
             context = torch.cat((context, fields[None] if fields.ndim == 2 else fields), 1)
+            self._context_mask = torch.cat((self._context_mask, torch.ones((1, 1, 1, fields.shape[-2]), device=self.device, dtype=torch.bool)), -1)
         decoded, latent = self._flow(self.model, request, context, (count, height, width), source=source)
         frames = ((decoded[0].permute(1, 2, 3, 0).clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).cpu().numpy()
         if source_pixels is not None:

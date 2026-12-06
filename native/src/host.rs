@@ -209,10 +209,12 @@ pub unsafe extern "C" fn ast_open(data: *const u8, len: usize) -> AstBuffer {
 #[no_mangle]
 pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> AstBuffer {
     guard(|| {
-        Ok(serde_json::to_vec(&request(
-            id,
-            &serde_json::from_str(input(data, len)?)?,
-        )?)?)
+        if data.is_null()||len>64<<20{return Err("E_LIMIT: host request envelope".into());}
+        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        if len>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution")){
+            return Err("E_LIMIT: ordinary native request".into());
+        }
+        Ok(serde_json::to_vec(&request(id,&q)?)?)
     })
 }
 /// File construction is deliberately a host entry point, never a mechanism
@@ -223,6 +225,22 @@ pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
         if data.is_null()||len>64<<20{return Err("E_LIMIT: construction envelope".into());}
         let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
         Ok(serde_json::to_vec(&crate::native_construct::construct(&q,&AtomicBool::new(false))?)?)
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn ast_stage_candidate(data:*const u8,len:usize)->AstBuffer{
+    guard(||{
+        if data.is_null()||len>64<<20{return Err("E_LIMIT: candidate staging envelope".into());}
+        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        Ok(serde_json::to_vec(&crate::native_construct::stage_candidate(&q,&AtomicBool::new(false))?)?)
+    })
+}
+#[no_mangle]
+pub unsafe extern "C" fn ast_publish_candidate(data:*const u8,len:usize)->AstBuffer{
+    guard(||{
+        if data.is_null()||len>64<<20{return Err("E_LIMIT: candidate publication envelope".into());}
+        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        Ok(serde_json::to_vec(&crate::native_construct::publish_candidate(&q,&AtomicBool::new(false))?)?)
     })
 }
 /// A host-authorized publication journal is separate from all file mechanisms.

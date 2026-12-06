@@ -158,7 +158,6 @@ def video(path, frames, durations, *, codec="libx264", pixel_format="yuv420p", c
             frame = av.VideoFrame.from_ndarray(pixels, format="rgba" if pixels.shape[2] == 4 else "rgb24")
             frame.pts, frame.time_base = timestamp, Fraction(1, ticks)
             sample_durations[Fraction(timestamp, ticks)] = duration
-            frame.duration = int(duration * ticks)
             timestamp += int(duration * ticks)
             for packet in stream.encode(frame):
                 mux(packet)
@@ -230,7 +229,7 @@ def glb(path, asset):
         document["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": len(raw)})
         record = {"bufferView": view, "componentType": component, "count": len(array), "type": kind}
         if bounds:
-            record.update({"min": array.min(axis=0).tolist(), "max": array.max(axis=0).tolist()})
+            record.update({"min": np.atleast_1d(array.min(axis=0)).tolist(), "max": np.atleast_1d(array.max(axis=0)).tolist()})
         document["accessors"].append(record)
         return len(document["accessors"]) - 1
     materials = asset.get("materials", [])
@@ -252,7 +251,10 @@ def glb(path, asset):
         document["materials"].append(item)
     joints = asset.get("joints", [])
     for joint in joints:
-        node = {"name": joint["id"], "translation": joint["translation"], "rotation": joint.get("rotation", [0, 0, 0, 1])}
+        rotation=np.asarray(joint.get("rotation",[0,0,0,1]),dtype=float)
+        if rotation.shape!=(4,) or not np.isfinite(rotation).all() or not np.isclose(np.linalg.norm(rotation),1,rtol=0,atol=1e-6):
+            raise OwnedFault("invalid_asset","Actual joint rotation is not a normalized quaternion")
+        node = {"name": joint["id"], "translation": joint["translation"], "rotation": rotation.tolist()}
         if "scale" in joint:
             node["scale"] = joint["scale"]
         document["nodes"].append(node)
@@ -270,6 +272,10 @@ def glb(path, asset):
             raise OwnedFault("invalid_asset", "Actual inverse bind matrices are required")
         matrices = np.asarray(inverse, dtype="<f4").reshape(len(joints), 4, 4).transpose(0, 2, 1).reshape(len(joints), 16)
         document["skins"] = [{"joints": list(range(len(joints))), "inverseBindMatrices": accessor(matrices, "<f4", "MAT4", 5126)}]
+    timeline=asset.get("timeline")
+    cloth={} if not timeline else {row["component"]:row for row in timeline.get("cloth",())}
+    component_nodes={}
+    cloth_channels=[]
     for component in asset["components"]:
         vertices = np.asarray(component["vertices"], dtype="<f4")
         triangles = np.asarray(component["triangles"], dtype="<u4")
@@ -280,8 +286,11 @@ def glb(path, asset):
             if key in component:
                 if len(component[key]) != len(vertices):
                     raise OwnedFault("invalid_asset", "Vertex attribute extent mismatch")
+                if key=="normals" and not np.allclose(np.linalg.norm(np.asarray(component[key]),axis=1),1,rtol=0,atol=1e-5):
+                    raise OwnedFault("invalid_asset","Actual normals must be nonzero normalized geometry")
                 attributes[semantic] = accessor(component[key], "<f4", kind, 5126)
-        if "weights" in component:
+        skinned=len(component.get("weights",()))>0 and component["id"] not in cloth
+        if skinned:
             weights = np.asarray(component["weights"], dtype="<f4")
             indices = np.asarray(component["joint_indices"], dtype="<u2")
             if weights.shape != (len(vertices), 4) or indices.shape != weights.shape or not joints or (weights < 0).any() or not np.allclose(weights.sum(1), 1, atol=1e-6) or indices.max(initial=0) >= len(joints):
@@ -293,12 +302,69 @@ def glb(path, asset):
             if not 0 <= component["material"] < len(materials):
                 raise OwnedFault("invalid_asset", "Unknown component material")
             primitive["material"] = component["material"]
+        targets=[]
+        for target in component.get("morph_targets",()):
+            entry={}
+            for key,semantic in (("positions","POSITION"),("normals","NORMAL"),("tangents","TANGENT")):
+                if key in target:
+                    values=np.asarray(target[key],dtype="<f4")
+                    if values.shape!=vertices.shape:
+                        raise OwnedFault("invalid_asset","Actual morph target differs from its native vertex extent")
+                    entry[semantic]=accessor(values,"<f4","VEC3",5126)
+            if not entry:raise OwnedFault("invalid_asset","Empty native morph target")
+            targets.append(entry)
+        if component["id"] in cloth:
+            from .spatial import topology
+            sample=cloth[component["id"]]
+            if sample.get("space")!="world" or sample.get("deformation")!="final" or targets:
+                raise OwnedFault("incompatible_frame","Cloth export requires explicit final world samples, separate from authored morph channels")
+            positions=np.asarray(sample["positions"],dtype="<f4")
+            if positions.shape!=(len(timeline["times"]),len(vertices),3):raise OwnedFault("invalid_asset","Actual cloth timeline extent")
+            base_normals=np.asarray(component["normals"] if "normals" in component else topology({"vertices":vertices,"triangles":triangles},area_tolerance=0)["normals"],dtype="<f4")
+            if "NORMAL" not in attributes:attributes["NORMAL"]=accessor(base_normals,"<f4","VEC3",5126)
+            for posed in positions:
+                normals=topology({"vertices":posed,"triangles":triangles},area_tolerance=0)["normals"]
+                targets.append({"POSITION":accessor(posed-vertices,"<f4","VEC3",5126),
+                    "NORMAL":accessor(normals-base_normals,"<f4","VEC3",5126)})
+            cloth_channels.append({"target":{"kind":"component","id":component["id"]},"path":"weights","interpolation":"LINEAR",
+                "samples":np.eye(len(positions),dtype="<f4")})
+        if targets:primitive["targets"]=targets
         document["meshes"].append({"name": component["id"], "primitives": [primitive], "extras": {"semantic_id": component["id"]}})
+        if targets:document["meshes"][-1]["weights"]=[0.0]*len(targets)
         node = {"mesh": len(document["meshes"]) - 1, "name": component["id"]}
-        if "weights" in component:
+        if skinned:
             node["skin"] = 0
         document["nodes"].append(node)
-        document["scenes"][0]["nodes"].append(len(document["nodes"]) - 1)
+        node_index=len(document["nodes"])-1
+        document["scenes"][0]["nodes"].append(node_index)
+        component_nodes[component["id"]]=node_index
+    if timeline:
+        from .dsp import exact_time
+        node_ids={joint["id"]:index for index,joint in enumerate(joints)}
+        samplers,channels=[],[]
+        for channel in [*timeline.get("channels",()),*cloth_channels]:
+            clock=[exact_time(time) for time in channel.get("times",timeline["times"])]
+            times=np.asarray([float(time) for time in clock],dtype="<f4")
+            if not len(times) or not np.isfinite(times).all() or any(time<0 for time in clock) or not (np.diff(times)>0).all():
+                raise OwnedFault("invalid_clock","Standard animation sample precision cannot retain the selected native clock")
+            targets=node_ids if channel["target"]["kind"]=="joint" else component_nodes
+            if channel["target"]["id"] not in targets:raise OwnedFault("invalid_asset","Timeline target is not an actual native joint or component")
+            path_=channel["path"];interpolation=channel["interpolation"]
+            if path_ not in ("translation","rotation","scale","weights") or interpolation not in ("LINEAR","STEP","CUBICSPLINE"):
+                raise OwnedFault("unsupported_animation","Unknown native animation channel/interpolation")
+            values=np.asarray(channel["samples"],dtype="<f4")
+            node=targets[channel["target"]["id"]]
+            width=4 if path_=="rotation" else len(document["meshes"][document["nodes"][node]["mesh"]]["primitives"][0]["targets"]) if path_=="weights" else 3
+            shape=(len(times),3,width) if interpolation=="CUBICSPLINE" else (len(times),width)
+            if values.shape!=shape:raise OwnedFault("invalid_asset","Actual native animation samples do not match their clock/target")
+            if path_=="rotation":
+                rotations=values[:,1] if interpolation=="CUBICSPLINE" else values
+                if not np.allclose(np.linalg.norm(rotations,axis=-1),1,rtol=0,atol=1e-5):raise OwnedFault("invalid_rotation","Authored animation contains non-unit rotations")
+            input_=accessor(times,"<f4","SCALAR",5126,bounds=True)
+            output=accessor(values.reshape(-1) if path_=="weights" else values.reshape(-1,width),"<f4","SCALAR" if path_=="weights" else "VEC"+str(width),5126)
+            samplers.append({"input":input_,"output":output,"interpolation":interpolation})
+            channels.append({"sampler":len(samplers)-1,"target":{"node":node,"path":path_}})
+        if channels:document["animations"]=[{"name":timeline.get("name","Asterion native timeline"),"samplers":samplers,"channels":channels}]
     document["buffers"] = [{"byteLength": len(binary)}]
     encoded = canonical(document)
     encoded += b" " * ((-len(encoded)) % 4)

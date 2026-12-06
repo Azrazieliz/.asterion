@@ -435,7 +435,7 @@ pub fn methodology_population(snapshot:&Value,q:&Value)->Result<Value>{
     if candidates.len().checked_mul(candidates.len()).is_none_or(|n|n>MAX_WORK){return Err("E_LIMIT: pairwise population evaluation".into());}
     let descriptors=keyed(&methodology["differentiation"]["descriptors"])?;
     if descriptors.is_empty(){return Err("E_UNAVAILABLE: methodology differentiation semantics".into());}
-    let mut failures=Vec::new();let mut pairs=Vec::new();
+    let mut failures=Vec::new();let mut pairs=Vec::new();let mut coverage=Vec::new();
     for i in 0..candidates.len(){
         let a=&candidates[i];if a["exactInvariants"]!=true{failures.push(json!({"candidate":i,"code":"E_UNSATISFIED_INVARIANTS"}));}
         if a["integrationEvidence"].is_null(){failures.push(json!({"candidate":i,"code":"E_MISSING_INTEGRATION_EVIDENCE"}));}
@@ -461,9 +461,20 @@ pub fn methodology_population(snapshot:&Value,q:&Value)->Result<Value>{
             pairs.push(json!({"pair":[i,j],"distance":distance,"descriptors":values}));
         }
     }
+    for(id,descriptor)in &descriptors{
+        let minimum=descriptor["minimumDistinct"].as_u64().unwrap_or(1) as usize;
+        if minimum==0{return Err("E_RANGE: native coverage minimum".into());}
+        let mut values=BTreeSet::new();let mut observed=0usize;
+        for candidate in candidates{let value=&candidate["descriptors"][id];if !value.is_null(){
+            observed+=1;values.insert(crate::operative::canonical(value)?);
+        }}
+        if values.len()<minimum||observed!=candidates.len(){failures.push(json!({"descriptor":id,
+            "code":"E_INSUFFICIENT_NATIVE_COVERAGE","minimum":minimum,"distinct":values.len(),"observed":observed}));}
+        coverage.push(json!({"descriptor":id,"minimum":minimum,"distinct":values.len(),"observed":observed}));
+    }
     if candidates.len()!=expected{failures.push(json!({"code":"E_INCOMPLETE_POPULATION","requested":expected,"available":candidates.len()}));}
     Ok(json!({"pin":pin(snapshot),"state":if failures.is_empty(){"native-predicates-satisfied"}else{"incomplete"},
-        "failures":failures,"pairs":pairs,"artisticDifferentiation":"requires-independent-comparison","accepted":false}))
+        "failures":failures,"pairs":pairs,"coverage":coverage,"artisticDifferentiation":"requires-independent-comparison","accepted":false}))
 }
 
 fn applicability(rule:&Value,version:&Value)->Result<Option<bool>>{
@@ -909,9 +920,14 @@ fn periodic_coupling(system:&Value,drivers:&[&Value],frames:usize,duration:f64)-
     for driver in drivers{
         let effect=text(driver,"effect")?;
         if !matches!(effect,"force"|"soft-trajectory"|"hard-contact"){continue;}
+        let expected_units=if effect=="force"{&system["forceUnits"]}else{&system["stateUnits"]};
+        if expected_units.is_null()||system["frame"].is_null()||&driver["units"]!=expected_units||driver["frame"]!=system["frame"]{
+            return Err("E_INCOMPATIBLE: physical response requires separately declared state/load units and one actual frame".into());
+        }
         let channels=if driver["channels"].is_array(){array(&driver["channels"])?.iter().map(|v|
             v.as_u64().filter(|i|*i<n as u64).map(|i|i as usize).ok_or_else(||"E_RANGE: physical channel".into())).collect::<Result<Vec<_>>>()?}
             else{(0..n).collect::<Vec<_>>()};
+        if channels.is_empty()||channels.iter().collect::<BTreeSet<_>>().len()!=channels.len(){return Err("E_SHAPE: unique nonempty physical channels".into());}
         let strength=if effect=="soft-trajectory"{number(&driver["stiffness"])?}else{0.};
         let resistance=if effect=="soft-trajectory"{number(&driver["damping"])?}else{0.};
         if strength<0.||resistance<0.{return Err("E_RANGE: passive trajectory coupling".into());}
@@ -972,23 +988,26 @@ fn periodic_coupling(system:&Value,drivers:&[&Value],frames:usize,duration:f64)-
         "equation":"M q'' + C q' + K(q-rest) = force + contact-reaction",
         "dynamicResidual":max_residual,"unpairedImaginaryResidual":max_imaginary,"tolerance":tolerance,
         "state":if max_residual<=tolerance&&max_imaginary<=tolerance{"periodic-boundary-solved"}else{"residual-outside-tolerance"},
-        "continuousAppearanceVerification":"required","systemAuthority":system["authority"]}))
+        "continuousAppearanceVerification":"required","systemAuthority":system["authority"],"frame":system["frame"],
+        "stateUnits":system["stateUnits"],"forceUnits":system["forceUnits"]}))
 }
 
 pub fn motion_compose(snapshot:&Value,q:&Value)->Result<Value>{
     let motions=array(&q["motions"])?;if motions.is_empty()||motions.len()>64{return Err("E_LIMIT: simultaneous Motion files".into());}
-    let mut common=Rational{n:1,d:1};let mut first=true;let mut all=Vec::new();let mut hard=BTreeMap::<String,Value>::new();
+    let mut common=Rational{n:1,d:1};let mut first=true;let mut all=Vec::new();
     let mut conflicts=Vec::new();let mut groups=BTreeMap::<String,Vec<usize>>::new();
     for motion in motions{let source=&motion["source"];if source["revision"].as_str().is_none(){return Err("E_SCOPE: Motion source must be pinned".into());}
         for (id,driver) in keyed(&motion["drivers"])?{
             let period=rational(&driver["period"])?;
             common=if first{first=false;period}else{Rational{n:lcm(common.n,period.n)?,d:gcd(common.d,period.d)}};
             let target=text(&driver,"target")?.to_owned();let effect=text(&driver,"effect")?.to_owned();
-            let key=format!("{target}:{}:{}",driver["frame"],driver["units"]);
-            if effect=="hard-contact"{
-                if hard.get(&key).is_some_and(|previous|previous!=&driver){conflicts.push(json!({"target":target,"code":"E_CONTRADICTORY_CONTACT"}));}
-                else{hard.insert(key.clone(),driver.clone());}
-            }
+            // Forces and positional contact constraints share one physical
+            // response component despite having deliberately different units.
+            // A frame disagreement is rejected by that response solve; it must
+            // not silently split an overlapping physical target into two solves.
+            let key=if matches!(effect.as_str(),"force"|"soft-trajectory"|"hard-contact"){
+                serde_json::to_string(&json!(["physical",target]))?
+            }else{serde_json::to_string(&json!(["kinematic",target,driver["frame"],driver["units"]]))?};
             groups.entry(key).or_default().push(all.len());all.push(json!({"id":id,"driver":driver,"source":source}));
         }
     }

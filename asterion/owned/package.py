@@ -15,7 +15,7 @@ import uuid
 
 from .contracts import OwnedFault, canonical, digest
 from .bundle import read_record, hashlib_file, source_closure
-from .portable import lower, lower_decoder, lower_context, lower_flow
+from .portable import lower, lower_decoder, lower_context, lower_flow, lower_tokenizer
 
 
 def construct_digest(kind, data):
@@ -58,7 +58,7 @@ def native_dispatch_body(program_id, *, max_input_bytes, kernel="tensor.program"
     """
     if not 0 < max_input_bytes < 2**31 - 1024:
         raise OwnedFault("invalid_budget", "Portable input extent")
-    if kernel not in ("tensor.program", "tensor.flow", "native.program", "sequence.encode", "sequence.decode", "media.encode", "media.decode"):
+    if kernel not in ("tensor.program", "tensor.flow", "native.program", "sequence.encode", "sequence.decode", "media.encode", "media.decode", "signal.program"):
         raise OwnedFault("unsupported_kernel", "Portable dispatcher kernel is not an admitted generic program runtime")
     def cbor_text(value):
         raw = value.encode("utf-8")
@@ -140,6 +140,11 @@ class OwnedNeutralMaterializer:
     def _identity(self):
         return self.namespace + ":" + str(uuid.uuid4())
 
+    def _host(self, method, fallback, request):
+        if self.session is not None and getattr(self.session,"edit",False):
+            return self.session.request({**request,"method":method})
+        return fallback(request)
+
     def stage(self, item, candidate, witnesses, budget):
         native = deepcopy(candidate.get("native"))
         if not native or not all(key in native for key in ("content", "data", "operations", "records")):
@@ -213,11 +218,30 @@ class OwnedNeutralMaterializer:
             return specialized
 
         def mechanism(program, kernel, contract, max_input_bytes, *, acquired=None, identity=None):
+            if acquired is not None:
+                required = set()
+                def collect_parameters(value):
+                    if isinstance(value, dict):
+                        if "owned_name" in value:
+                            required.add(value["owned_name"])
+                        for item in value.values():
+                            collect_parameters(item)
+                    elif isinstance(value, list):
+                        for item in value:
+                            collect_parameters(item)
+                collect_parameters(program)
+                acquisition = acquired.get("parameter_acquisition", {})
+                missing = [name for name in sorted(required) if not acquisition.get(name, {}).get("updates", 0)
+                           or not acquisition[name].get("evidence") or not acquisition[name].get("objectives")]
+                if missing:
+                    raise OwnedFault("unacquired", "An actual reachable inference parameter has no acquisition evidence", parameters=missing)
             program_id = resource("owned:sequence-program" if kernel == "sequence.decode" else
-                                  "owned:native-program" if kernel == "native.program" else "owned:tensor-program", program)
+                                  "owned:native-program" if kernel == "native.program" else "owned:signal-program" if kernel=="signal.program" else "owned:tensor-program", program)
             body = native_dispatch_body(program_id, max_input_bytes=max_input_bytes, kernel=kernel)
             body_ref = inline(body)
             identity = identity or self._identity()
+            if identity.split(":",1)[0] != self.namespace or uuid.UUID(identity.split(":",1)[1]).version != 4:
+                raise OwnedFault("authority_mismatch", "Reserved mechanism identity is not owned by the target namespace")
             if identity in records["mechanisms"]:
                 raise OwnedFault("identity_collision", "Materialization would replace a native mechanism")
             payload = {"contract": contract, "entry": "run", "body": body_ref,
@@ -227,7 +251,8 @@ class OwnedNeutralMaterializer:
                        "origin": "asterion-developed", "effects": []}
             if acquired is not None:
                 payload.update(parameters=acquired["parameters"], acquisition=acquired["lineage"],
-                               acquisitionState=acquired["state"], evidence=acquired["evidence_roots"])
+                               acquisitionState=acquired["state"], evidence=acquired["evidence_roots"],
+                               parameterAcquisition={name: acquisition[name] for name in sorted(required)})
             records["mechanisms"][identity] = {"id": identity, "kind": "Mechanism", "type": "owned:learned-closure" if acquired else "owned:program-closure",
                                                "payload": payload}
             return identity
@@ -238,7 +263,7 @@ class OwnedNeutralMaterializer:
             for entry in entries:
                 if entry["operation"] in operations:
                     raise OwnedFault("identity_collision", "Two acquired closures claim the same native operation", operation=entry["operation"])
-                if entry["entry"] in ("sequence.decode", "sequence.encode"):
+                if entry["entry"] in ("sequence.decode", "sequence.encode", "sequence.tokenize"):
                     from .tokenization import ByteTokenizer
                     tokenizer = entry["tokenizer"]
                     if not isinstance(tokenizer, ByteTokenizer):
@@ -247,10 +272,13 @@ class OwnedNeutralMaterializer:
                         program = lower_decoder(specialized, entry["schema"], entry["policy"], tokenizer,
                             token_capacity=entry["token_capacity"], context_capacity=entry["context_capacity"],
                             sequence_root=entry.get("root", ""), schema_input=entry.get("schema_input"), encode_context=entry.get("encode_context", True))
+                    elif entry["entry"]=="sequence.tokenize":
+                        program=lower_tokenizer(specialized,tokenizer,token_capacity=entry["token_capacity"],
+                            input_name=entry.get("input_name","captured"),text_only=entry.get("text_only",False))
                     else:
                         program = lower_context(specialized, tokenizer, context_capacity=entry["context_capacity"],
                             input_name=entry.get("input_name", "text"), text_only=entry.get("text_only", True))
-                    kernel = entry["entry"]
+                    kernel = "sequence.encode" if entry["entry"]=="sequence.tokenize" else entry["entry"]
                 elif entry["entry"] == "tensor.flow":
                     program = lower_flow(specialized, entry["input_shapes"], steps=entry["steps"],
                         maximum_steps=entry["maximum_steps"], root=entry.get("root", ""))
@@ -258,7 +286,8 @@ class OwnedNeutralMaterializer:
                 else:
                     program = lower(specialized, entry["entry"], entry["input_shapes"], root=entry.get("root", ""), output_extent=entry.get("output_extent"))
                     kernel = "tensor.program"
-                operations[entry["operation"]] = mechanism(program, kernel, entry["contract"], entry["max_input_bytes"], acquired=specialized)
+                operations[entry["operation"]] = mechanism(program, kernel, entry["contract"], entry["max_input_bytes"],
+                    acquired=specialized, identity=entry.get("identity"))
                 if entry.get("public"):
                     operation_exports[entry["operation"]] = {"object": operations[entry["operation"]], "contract": entry["contract"],
                         "policy": entry["export_policy"], "closureRoots": [{"table": "mechanisms", "id": operations[entry["operation"]]}]}
@@ -285,6 +314,7 @@ class OwnedNeutralMaterializer:
                 operation_exports[descriptor["operation"]] = {"object": operations[descriptor["operation"]], "contract": descriptor["contract"],
                     "policy": descriptor["export_policy"], "closureRoots": [{"table": "mechanisms", "id": operations[descriptor["operation"]]}]}
                 records["mechanisms"][operations[descriptor["operation"]]]["payload"]["mode"] = descriptor.get("mode", "creative")
+                records["mechanisms"][operations[descriptor["operation"]]]["payload"]["inputDefaults"] = descriptor.get("input_defaults", {})
         for descriptor in native.get("studies", ()):
             from ..knowledge_providers import native_study
             names = descriptor["operations"]
@@ -343,17 +373,53 @@ class OwnedNeutralMaterializer:
                 "native_profile_valid": witnesses.get("profile_valid") is True or profile_witness.get("verdict") == "true",
                 "independent_witnesses": witnesses, "work_item": asdict_work(item)}
 
+    def prepare(self, item, candidate, budget):
+        """Materialize an actual private signed candidate before evaluation."""
+        prepared = self.stage(item, candidate, {}, budget)
+        public = {key: prepared["request"][key] for key in ("namespace", "profile", "records", "exports", "ownedRoots", "evidenceRoots", "dependencies")}
+        public["chunks"] = [{key: value for key, value in chunk.items() if key not in ("path", "bytes")}
+                            for chunk in prepared["request"]["chunks"]]
+        prepared["candidateDigest"] = digest(public)
+        if not self.publication.get("stagingPath"):
+            raise OwnedFault("unavailable_authority", "Construction requires an explicit private candidate staging destination")
+        stage_request={**prepared["request"],"stagingPath":self.publication["stagingPath"]}
+        if item.expected_revision:
+            stage_request["baseFile"]=self.publication["path"]
+        actual=self._host("nativeStageCandidate",self.library.stage_candidate,stage_request)
+        if actual.get("state")!="private_unpublished_candidate" or actual.get("published") is not False:
+            raise OwnedFault("invalid_staging", "Native host did not retain an actual private unpublished candidate")
+        if any(not actual.get(key) for key in ("candidateFile","candidateSha256","namespace","revision","object","manifestChunk")):
+            raise OwnedFault("invalid_staging", "Native candidate omitted its actual signed closure and byte identity")
+        prepared["candidate"]=actual
+        return prepared
+
+    def admit(self, prepared, verification):
+        if verification.get("candidateDigest") != prepared["candidateDigest"]:
+            raise OwnedFault("stale_receipt", "Independent construction witness does not bind the actual lowered candidate")
+        if verification.get("candidateSha256")!=prepared["candidate"]["candidateSha256"] or verification.get("candidateRevision")!=prepared["candidate"]["revision"]:
+            raise OwnedFault("stale_receipt", "Independent witness does not bind the actually executed private candidate bytes")
+        witnesses = verification.get("witnesses", {})
+        if verification.get("independent") is not True or witnesses.get("profile_valid", {}).get("verdict") != "true":
+            raise OwnedFault("unaccepted_candidate", "Actual native profile has no independent admitted witness")
+        return {**prepared, "independent_witnesses": verification, "native_profile_valid": True}
+
     def commit(self, staged, expected_revision, authority, grant):
         item = staged["work_item"]
         if item["authority"] != authority or item["grant"] != grant or item["expected_revision"] != expected_revision:
             raise OwnedFault("permission_denied", "Construction promotion differs from admitted owner scope")
         # Native host validates closure, profile, expected head and signing scope
         # again before the actual appendable neutral container is published.
-        published = self.library.construct(staged["request"])
+        candidate=staged["candidate"]
+        published = self._host("nativePublishCandidate",self.library.publish_candidate,{**self.publication,
+            **{key:candidate[key] for key in ("candidateFile","candidateSha256","namespace","revision","manifestChunk")},
+            "expectedRevision":expected_revision,"review":staged["independent_witnesses"]})
         required = ("namespace", "revision", "object", "manifestChunk")
         if any(not published.get(key) for key in required):
             raise OwnedFault("invalid_publication", "Native writer omitted the actual constructed-file identity")
         result = {key: value for key, value in published.items() if key not in ("signingKeyFile", "trustedKeys", "revokedKeys", "minimumEpochs")}
+        if published.get("byteIdenticalToReviewedCandidate") is not True or published["revision"]!=candidate["revision"]:
+            raise OwnedFault("stale_receipt", "Publication did not preserve the independently admitted exact candidate")
+        result["independentReview"]=staged["independent_witnesses"]
         result["targetFile"] = {key: published[key] for key in required}
         if self.registration is not None:
             # Registration is a host-authorized step after actual publication.

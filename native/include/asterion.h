@@ -11,6 +11,8 @@ AstBuffer ast_open(const uint8_t *options_json, size_t length);
 AstBuffer ast_request(uint64_t handle, const uint8_t *request_json, size_t length);
 /* Host-only construction. No file-originated kernel can call this boundary. */
 AstBuffer ast_construct(const uint8_t *construction_json, size_t length);
+AstBuffer ast_stage_candidate(const uint8_t *candidate_json, size_t length);
+AstBuffer ast_publish_candidate(const uint8_t *candidate_json, size_t length);
 AstBuffer ast_transaction(const uint8_t *transaction_json, size_t length);
 AstBuffer ast_evolution(const uint8_t *evaluation_json, size_t length);
 AstBuffer ast_frame(uint64_t handle, uint32_t width, uint32_t height);

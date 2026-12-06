@@ -34,6 +34,7 @@ class TrainingPlan:
     max_sample_bytes: int = 1 << 30
     sequence_root: str = ""
     media_root: str = ""
+    requires_native_construction: bool = False
     owned_assets: dict = field(default_factory=dict)
 
     def __post_init__(self):
@@ -45,7 +46,7 @@ class TrainingPlan:
             raise OwnedFault("invalid_training_plan", "Invalid optimization policy")
         if self.dtype not in ("float32", "bfloat16"):
             raise OwnedFault("invalid_training_plan", "Unsupported acquisition dtype")
-        if self.sequence_root not in ("", "structure", "program", "frontend", "planner", "entailment", "linguistic", "knowledge", "native_structure"):
+        if self.sequence_root not in ("", "structure", "program", "frontend", "planner", "entailment", "linguistic", "knowledge", "native_structure", "voice_score", "singing_alignment", "identity_structure"):
             raise OwnedFault("invalid_training_plan", "Sequence acquisition target is not an owned native component")
         if self.media_root not in ("", "audio", "waveform", "surface_texture"):
             raise OwnedFault("invalid_training_plan", "Media acquisition target is not an owned component")
@@ -155,6 +156,22 @@ def loss_for(model, sample, plan, generator):
         native = encoded if native is None else torch.cat((encoded, native), 1)
     if native is None:
         raise OwnedFault("invalid_target", "Training requires owned intent or native context")
+    construction_names = ("construction_labels", "construction_fields", "construction_adjacency", "construction_valid")
+    supplied = [name in sample for name in construction_names]
+    if any(supplied) or plan.requires_native_construction:
+        if not all(supplied) or not hasattr(model, "construction"):
+            raise OwnedFault("invalid_target", "Direct native acquisition requires actual typed fields, structural edges and owned adapter")
+        construction = model.construction(sample["construction_labels"].long(), sample["construction_fields"],
+            sample["construction_adjacency"], sample["construction_valid"])
+        live = sample["construction_valid"].bool()
+        if "construction_present" in sample:
+            present = sample["construction_present"].reshape(-1, 1).bool()
+            construction = construction * present[..., None]
+            live = live & present
+        if native_mask is None:
+            native_mask = torch.ones((native.shape[0], 1, 1, native.shape[1]), device=native.device, dtype=torch.bool)
+        native_mask = torch.cat((native_mask, live[:, None, None, :]), -1)
+        native = torch.cat((native, construction), 1)
     if "plan_tokens" in sample:
         plan_tokens = sample["plan_tokens"].long()
         plan_state = model.planner.state_projection(model.planner.hidden(plan_tokens, native))
@@ -190,11 +207,11 @@ def loss_for(model, sample, plan, generator):
         if plan.media_root == "surface_texture":
             predicted = flow(state, time, native, source=source, native_mask=native_mask)
         elif model.spec.profile == "E05":
-            predicted = model(state, time, native, sample["score_tokens"].long(), source=source)
+            predicted = model(state, time, native, sample["score_tokens"].long(), source=source, native_mask=native_mask)
         elif model.spec.profile == "E06":
-            predicted = model(state, time, native, sample["phones"].long(), sample["identity"], source=source)
+            predicted = model(state, time, native, sample["phones"].long(), sample["identity"], source=source, native_mask=native_mask)
         else:
-            predicted = flow(state, time, native, source=source)
+            predicted = flow(state, time, native, source=source, native_mask=native_mask)
         loss = F.mse_loss(predicted, target - noise)
         reconstructed = flow.codec.decode(latent, media.shape[2:])
         loss = loss + plan.codec_weight * reconstruction_loss(reconstructed, media, flow.dimensions)
@@ -227,11 +244,14 @@ def loss_for(model, sample, plan, generator):
     if plan.objective == "perception":
         return perception_loss(model(sample["media"], native), sample)
     if plan.objective == "voice-performance":
-        performance = model.performance(sample["phones"].long(), native)
+        performance = model.performance(sample["phones"].long(), native, note_hz=sample.get("note_hz"),
+                                        note_frames=sample.get("note_frames"), native_mask=native_mask)
         loss = F.l1_loss(performance["duration"].log(), sample["duration"].clamp_min(1).log())
         loss = loss + F.binary_cross_entropy(performance["voiced"], sample["voiced"])
         voiced = sample["voiced"]
         loss = loss + (((performance["hz"].log() - sample["hz"].clamp_min(1).log()).abs()) * voiced).sum() / voiced.sum().clamp_min(1)
+        loss = loss + F.binary_cross_entropy(performance["effort"], sample["effort"])
+        loss = loss + F.cross_entropy(performance["register_logits"].flatten(0, 1), sample["register"].long().flatten(), ignore_index=-100)
         return loss + F.mse_loss(performance["acoustic"], sample["acoustic"])
     if plan.objective == "voice-alignment":
         logits = model.alignment(sample["media"]).log_softmax(-1).transpose(0, 1)
@@ -250,7 +270,7 @@ def loss_for(model, sample, plan, generator):
 
 
 class Trainer:
-    def __init__(self, model, architecture, plan, corpus, budget, *, grants, expected_corpus, prior_lineage=(), prior_evidence=()):
+    def __init__(self, model, architecture, plan, corpus, budget, *, grants, expected_corpus, prior_lineage=(), prior_evidence=(), prior_parameter_acquisition=None):
         if "train_owned_candidate" not in grants or corpus.revision != expected_corpus:
             raise OwnedFault("permission_denied", "Training requires an explicit candidate grant and pinned corpus")
         self.model, self.architecture, self.plan = model, architecture, plan
@@ -264,6 +284,8 @@ class Trainer:
         self.lineage, self.metrics = list(prior_lineage), []
         self.prior_evidence = tuple(prior_evidence)
         self.last_checkpoint = None
+        self.parameter_acquisition = {name: {**value, "evidence": list(value["evidence"]), "objectives": list(value["objectives"])}
+                                      for name, value in (prior_parameter_acquisition or {}).items()}
 
     def restore(self, checkpoint, expected_revision):
         """Resume exact optimizer/cursor/random state from an immutable candidate."""
@@ -303,6 +325,7 @@ class Trainer:
         self.generator.set_state(torch.tensor(training["random_state"], dtype=torch.uint8))
         self.step, self.cursor, self.epoch = record["steps"], training["cursor"], training["epoch"]
         self.lineage = list(record["lineage"]) + [{"resumed": expected_revision}]
+        self.parameter_acquisition = record.get("parameter_acquisition", {})
         self.last_checkpoint = {"revision": expected_revision, "path": str(root), "state": record["state"]}
 
     def checkpoint(self, destination):
@@ -311,7 +334,7 @@ class Trainer:
                               optimizer=self.optimizer, training_state={"plan": digest(asdict(self.plan)),
                               "corpus": self.corpus.revision, "cursor": self.cursor, "epoch": self.epoch,
                               "random_state": self.generator.get_state().cpu().tolist(), "metrics": self.metrics},
-                              owned_assets=self.plan.owned_assets)
+                              owned_assets=self.plan.owned_assets, parameter_acquisition=self.parameter_acquisition)
         return self.last_checkpoint
 
     def run(self, checkpoint_root):
@@ -351,7 +374,13 @@ class Trainer:
                     rate = plan.learning_rate * warmup * 0.5 * (1 + math.cos(math.pi * min(progress, 1.0)))
                     for group in self.optimizer.param_groups:
                         group["lr"] = rate
+                    acquired = [name for name, parameter in self.model.named_parameters() if parameter.grad is not None]
                     self.optimizer.step()
+                    for name in acquired:
+                        receipt = self.parameter_acquisition.setdefault(name, {"updates": 0, "evidence": [], "objectives": []})
+                        receipt["updates"] += 1
+                        receipt["evidence"] = sorted(set((*receipt["evidence"], self.corpus.revision)))
+                        receipt["objectives"] = sorted(set((*receipt["objectives"], digest(asdict(plan)))))
                     self.optimizer.zero_grad(set_to_none=True)
                     self.step += 1
                     self.metrics.append({"step": self.step, "construction_loss": window_loss, "gradient_norm": float(norm)})
@@ -373,12 +402,12 @@ class Trainer:
 
 
 REQUIRED_ACQUISITION_COMPONENTS = {
-    "E01": frozenset({"codec", "image-flow"}),
-    "E02": frozenset({"codec", "realistic-image-flow"}),
-    "E03": frozenset({"geometry", "native-surface", "surface-codec", "surface-flow"}),
-    "E04": frozenset({"temporal-codec", "temporal-flow"}),
+    "E01": frozenset({"codec", "image-flow", "native-conditioning"}),
+    "E02": frozenset({"codec", "realistic-image-flow", "native-conditioning"}),
+    "E03": frozenset({"geometry", "native-surface", "surface-codec", "surface-flow", "native-conditioning"}),
+    "E04": frozenset({"temporal-codec", "temporal-flow", "native-conditioning"}),
     "E05": frozenset({"sound-structure", "audio-codec", "audio-flow"}),
-    "E06": frozenset({"phonology", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
+    "E06": frozenset({"phonology", "singing-score", "singing-alignment", "vocal-identity-construction", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
     "E07": frozenset({"discourse-plan", "language-realization", "semantic-entailment"}),
     "E08": frozenset({"perception", "native-observation"}),
     "E09": frozenset({"native-construction", "operator-induction"}),
@@ -401,6 +430,7 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
     if required - declared:
         raise OwnedFault("incomplete_acquisition", "Required owned model component has no acquisition path", missing=sorted(required - declared))
     lineage, prior_evidence, completed, checkpoints = [], [], [], []
+    parameter_acquisition = {}
     for index, stage in enumerate(stages):
         component = stage["component"]
         if component not in required:
@@ -417,24 +447,28 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             "temporal-flow": ("flow", "", ""), "sound-structure": ("sequence", "structure", ""),
             "audio-codec": ("codec", "", "audio"), "audio-flow": ("flow", "", "audio"),
             "phonology": ("sequence", "frontend", ""), "acoustic-alignment": ("voice-alignment", "", ""),
+            "singing-score": ("sequence", "voice_score", ""), "singing-alignment": ("sequence", "singing_alignment", ""),
+            "vocal-identity-construction": ("sequence", "identity_structure", ""),
             "performance": ("voice-performance", "", ""), "waveform-codec": ("codec", "", "waveform"),
             "waveform-flow": ("flow", "", "waveform"), "discourse-plan": ("sequence", "planner", ""),
             "language-realization": ("sequence", "", ""), "semantic-entailment": ("writing-entailment", "", ""),
             "perception": ("perception", "", ""), "native-observation": ("sequence", "knowledge", ""), "native-construction": ("sequence", "program", ""),
             "operator-induction": ("creator", "", ""),
+            "native-conditioning": ("sequence", "native_structure", "") if architecture.profile == "E03" else ("flow", "", ""),
         }
         expected = objectives[component]
         if (plan.objective, plan.sequence_root, plan.media_root) != expected:
             raise OwnedFault("invalid_acquisition", "Stage does not optimize the required actual owned component", component=component, expected=expected)
         component_assets = {**assets, "acquisition_components": [*completed, component], "quality_state": "unvalidated"}
-        plan = replace(plan, owned_assets=component_assets)
+        plan = replace(plan, owned_assets=component_assets, requires_native_construction=component == "native-conditioning" or plan.requires_native_construction)
         trainer = Trainer(model, architecture, plan, corpus, budget, grants=grants, expected_corpus=pin,
-                          prior_lineage=lineage, prior_evidence=prior_evidence)
+                          prior_lineage=lineage, prior_evidence=prior_evidence, prior_parameter_acquisition=parameter_acquisition)
         if stage.get("resume"):
             trainer.restore(stage["resume"]["path"], stage["resume"]["revision"])
         outcome = trainer.run(Path(directory) / f"{index:04d}-{component}")
         checkpoint = outcome["checkpoint"]
         record = read_record(Path(checkpoint["path"]) / "manifest.json")
+        parameter_acquisition = record["parameter_acquisition"]
         lineage = list(record["lineage"]) + [{"component": component, "checkpoint": checkpoint["revision"], "corpus": pin}]
         prior_evidence = sorted(set((*prior_evidence, pin)))
         completed.append(component)

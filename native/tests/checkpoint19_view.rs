@@ -94,6 +94,45 @@ fn owned_components_materials_and_joint_state_are_consumed_without_interchange_c
     assert_eq!(source["components"][0]["vertices"][0][0],-1.0);assert_eq!(source["materials"][0]["texture_rgba"][0][0],json!([0.0,1.0,0.0,1.0]));Ok(())
 }
 
+#[test]
+fn retained_timeline_cloth_uses_final_world_samples_and_preserves_exact_native_state()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut component=square();component["id"]=json!("cloth");
+    component["weights"]=json!(vec![[1.0,0.0,0.0,0.0];4]);component["joint_indices"]=json!(vec![[0,0,0,0];4]);
+    let first=component["vertices"].clone();let mut last=first.clone();for row in last.as_array_mut().ok_or("vertices")?{row[0]=json!(row[0].as_f64().ok_or("x")?+0.4);}
+    let source=json!({"components":[component],"joints":[{"id":"root","parent":null,"translation":[3.0,0.0,0.0]}],
+        "inverse_bind_matrices":[[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]]],
+        "timeline":{"duration":{"numerator":1,"denominator":1},"times":[{"numerator":0,"denominator":1},{"numerator":1,"denominator":1}],
+            "units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},"channels":[],
+            "cloth":[{"component":"cloth","space":"world","deformation":"final","positions":[first,last]}]}});
+    let original=source.clone();let asset=NativeAsset::from_mesh(&source,json!({}),&budget,&c)?;
+    assert_eq!(asset.describe()["animation"]["clips"][0]["surfaceTracks"],1);
+    assert_eq!(asset.describe()["animation"]["clips"][0]["clock"]["times"][1],json!({"numerator":1,"denominator":1}));
+    let mut view=camera();view.animation=Some(0);view.time=0.5;view.loop_animation=false;
+    let frame=asset.render(256,256,&view,&budget,&c)?;let selected=asset.pick(&frame,128,128,&c)?;
+    let positions=selected["selection"]["positions"].as_array().ok_or("posed positions")?;
+    for(index,position)in positions.iter().enumerate(){let vertex=selected["selection"]["indices"][index].as_u64().ok_or("vertex")?as usize;
+        assert!((position[0].as_f64().ok_or("x")?-source["components"][0]["vertices"][vertex][0].as_f64().ok_or("source x")?-0.2).abs()<1e-6,"final world positions must not receive the joint's additional 3m translation");}
+    assert_eq!(source,original);
+    let mut bad=source.clone();bad["timeline"]["times"][1]["denominator"]=json!(0);assert!(NativeAsset::from_mesh(&bad,json!({}),&budget,&c).is_err());
+    let mut bad=source;bad["timeline"]["cloth"][0]["positions"][0].as_array_mut().ok_or("cloth frame")?.pop();assert!(NativeAsset::from_mesh(&bad,json!({}),&budget,&c).is_err());Ok(())
+}
+
+#[test]
+fn retained_joint_clock_evaluates_actual_translation_without_exporting_glb()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut component=square();component["id"]=json!("surface");
+    component["weights"]=json!(vec![[1.0,0.0,0.0,0.0];4]);component["joint_indices"]=json!(vec![[0,0,0,0];4]);
+    let source=json!({"components":[component],"joints":[{"id":"root","parent":null,"translation":[0.0,0.0,0.0]}],
+        "inverse_bind_matrices":[[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]]],
+        "timeline":{"duration":{"numerator":1,"denominator":1},"times":[{"numerator":0,"denominator":1},{"numerator":1,"denominator":1}],
+            "units":{"position":"m","time":"s","rotation":"unit-quaternion-xyzw"},
+            "channels":[{"target":{"kind":"joint","id":"root"},"path":"translation","interpolation":"LINEAR","samples":[[0.0,0.0,0.0],[0.4,0.0,0.0]]}],"cloth":[]}});
+    let asset=NativeAsset::from_mesh(&source,json!({}),&budget,&c)?;let mut view=camera();view.animation=Some(0);view.time=0.5;view.loop_animation=false;
+    let frame=asset.render(256,256,&view,&budget,&c)?;let selected=asset.pick(&frame,128,128,&c)?;
+    for(index,position)in selected["selection"]["positions"].as_array().ok_or("posed positions")?.iter().enumerate(){let vertex=selected["selection"]["indices"][index].as_u64().ok_or("index")?as usize;
+        assert!((position[0].as_f64().ok_or("x")?-source["components"][0]["vertices"][vertex][0].as_f64().ok_or("source x")?-0.2).abs()<1e-6);}
+    Ok(())
+}
+
 fn floats(values:&[f32])->Vec<u8>{values.iter().flat_map(|v|v.to_le_bytes()).collect()}
 fn buffer(raw:&mut Vec<u8>,bytes:&[u8])->(usize,usize){while raw.len()%4!=0{raw.push(0);}let start=raw.len();raw.extend_from_slice(bytes);(start,bytes.len())}
 fn animated_glb()->Result<Vec<u8>>{

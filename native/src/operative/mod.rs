@@ -20,39 +20,45 @@ use unicode_normalization::UnicodeNormalization;
 /// A deterministic JSON projection, used for request and receipt hashes only.
 /// Native chunk identities use the neutral container's canonical CBOR codec.
 pub fn canonical(value: &Value) -> Result<Vec<u8>> {
-    fn normalize(v: &Value, depth: usize) -> Result<Value> {
-        if depth > 128 { return Err("E_LIMIT: canonical request depth".into()); }
-        Ok(match v {
-            Value::String(s) => Value::String(s.nfc().collect()),
-            Value::Array(a) => Value::Array(a.iter().map(|x| normalize(x, depth + 1)).collect::<Result<_>>()?),
-            Value::Object(o) => {
-                let mut ordered = BTreeMap::new();
-                for (k, v) in o {
-                    let k: String = k.nfc().collect();
-                    if ordered.insert(k, normalize(v, depth + 1)?).is_some() {
-                        return Err("E_ENCODING: duplicate normalized key".into());
-                    }
+    let mut output=Vec::new();write_canonical(value,&mut output)?;Ok(output)
+}
+/// Same canonical bytes as the normalized JSON projection, streamed without a
+/// second complete tree. Only normalized object keys and one string are live.
+pub fn write_canonical(value:&Value,writer:&mut impl std::io::Write)->Result<()>{
+    fn write(value:&Value,writer:&mut impl std::io::Write,depth:usize)->Result<()>{
+        if depth>128{return Err("E_LIMIT: canonical request depth".into());}
+        match value{
+            Value::Array(values)=>{writer.write_all(b"[")?;for(index,value)in values.iter().enumerate(){if index!=0{writer.write_all(b",")?;}write(value,writer,depth+1)?;}writer.write_all(b"]")?;},
+            Value::Object(values)=>{
+                let mut keys=BTreeMap::new();for(key,value)in values{
+                    let key=if key.is_ascii(){std::borrow::Cow::Borrowed(key.as_str())}else{std::borrow::Cow::Owned(key.nfc().collect::<String>())};
+                    if keys.insert(key,value).is_some(){return Err("E_ENCODING: duplicate normalized key".into());}
                 }
-                Value::Object(ordered.into_iter().collect())
-            }
-            Value::Number(n) => {
-                if n.as_i64().is_some() || n.as_u64().is_some() { v.clone() }
-                else {
-                    let x = n.as_f64().filter(|x| x.is_finite()).ok_or("E_ENCODING: nonfinite number")?;
-                    if x == 0.0 { json!(0.0) } else { json!(x) }
-                }
-            }
-            _ => v.clone(),
-        })
-    }
-    Ok(serde_json::to_vec(&normalize(value, 0)?)?)
+                writer.write_all(b"{")?;for(index,(key,value))in keys.into_iter().enumerate(){if index!=0{writer.write_all(b",")?;}
+                    serde_json::to_writer(&mut *writer,key.as_ref())?;writer.write_all(b":")?;write(value,writer,depth+1)?;
+                }writer.write_all(b"}")?;
+            },
+            Value::String(value)=>{if value.is_ascii(){serde_json::to_writer(&mut *writer,value)?;}else{serde_json::to_writer(&mut *writer,&value.nfc().collect::<String>())?;}},
+            Value::Number(number)if number.is_f64()=>{let value=number.as_f64().filter(|value|value.is_finite()).ok_or("E_ENCODING: nonfinite number")?;
+                serde_json::to_writer(&mut *writer,&if value==0.0{0.0}else{value})?;},
+            value=>serde_json::to_writer(&mut *writer,value)?,
+        }Ok(())
+    }write(value,writer,0)
 }
 pub fn digest(domain: &str, value: &Value) -> Result<String> {
-    let b = canonical(value)?;
+    struct Count(u64);impl std::io::Write for Count{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{self.0=self.0.checked_add(bytes.len()as u64).ok_or_else(||std::io::Error::other("E_LIMIT: canonical byte extent"))?;Ok(bytes.len())}
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    struct Hash<'a>(&'a mut Sha256);impl std::io::Write for Hash<'_>{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{self.0.update(bytes);Ok(bytes.len())}
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    let mut count=Count(0);write_canonical(value,&mut count)?;
     let mut h = Sha256::new();
     h.update(b"ASTERION/request/v1\0");
     h.update((domain.len() as u64).to_le_bytes()); h.update(domain.as_bytes());
-    h.update((b.len() as u64).to_le_bytes()); h.update(b);
+    h.update(count.0.to_le_bytes());write_canonical(value,&mut Hash(&mut h))?;
     Ok(format!("{:x}", h.finalize()))
 }
 pub fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str> {
@@ -101,7 +107,9 @@ impl<'a> Budget<'a> {
     }
     pub fn output(&mut self, value: &Value) -> Result<()> {
         self.check()?;
-        self.output_bytes = self.output_bytes.checked_add(canonical(value)?.len() as u64)
+        let (_,extent)=crate::native_program::canonical_extent(value,self.limits.memory_bytes,0)?;
+        self.charge(extent.div_ceil(64),0)?;
+        self.output_bytes = self.output_bytes.checked_add(extent)
             .ok_or("E_LIMIT: output overflow")?;
         if self.output_bytes > self.limits.output_bytes { return Err("E_RESOURCE_EXHAUSTED: output bytes".into()); }
         Ok(())

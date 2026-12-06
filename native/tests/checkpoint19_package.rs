@@ -5,7 +5,7 @@ use asterion_store::{neutral::{
     cbor::{self, Limits as CborLimits, Value},
     closure::{self, ChunkRef, Closure, Edge},
     container::{self, AuthorityState, Codec, ReadLimits, Reader, Writer},
-    identity::{AuthorityScope, DependencyClass, Digest, Genesis, KeyRotation, NamespaceId, RevisionManifest, SignedManifest, TrustedKeys},
+    identity::{AuthorityScope, DependencyClass,DependencyPin, Digest, Genesis, KeyRotation, NamespaceId, RevisionManifest, SignedManifest, TrustedKeys},
     merkle::MerkleMap, ChunkKind, ChunkRead, ChunkWrite, MemoryStore,
 }, Result};
 use ed25519_dalek::SigningKey;
@@ -115,6 +115,42 @@ fn host_discriminator_preserves_accepted_legacy_and_reports_unknown_neutral_vers
     let mut legacy=[0u8;32];legacy[..12].copy_from_slice(b"ASTERION\0\x01\0\0");legacy[12..16].copy_from_slice(&80u32.to_be_bytes());legacy[16..21].copy_from_slice(b"{\"id\"");
     assert!(!container::is_neutral_header(&legacy));
     assert!(!container::is_neutral_header(b"SQLite format 3\0"));
+}
+
+#[test]
+fn bounded_decode_and_opening_charge_actual_metadata_before_allocating()->Result<()>{
+    let value=Value::Array(vec![Value::Unsigned(0);10000]);let encoded=cbor::encode(&value,CborLimits::default())?;
+    assert!(cbor::decode_bounded(&encoded,CborLimits::default(),16<<10).is_err());
+    assert_eq!(cbor::decode_bounded(&encoded,CborLimits::default(),1<<20)?,value);
+    let directory=tempfile::tempdir()?;let path=directory.path().join("bounded.asterion");let(trust,revision,_,_)=file(&path)?;
+    assert!(Reader::open_revision_bounded(&path,ReadLimits::default(),revision,|m|trust.authorize(m),31,&AtomicBool::new(false)).is_err());
+    assert!(Reader::open_bounded(&path,ReadLimits::default(),|m|trust.authorize(m),1<<20,&AtomicBool::new(true)).is_err());
+    let reader=Reader::open_bounded(&path,ReadLimits::default(),|m|trust.authorize(m),1<<20,&AtomicBool::new(false))?;
+    assert!(reader.recovery().metadata_read_bytes>=32+112);assert!(reader.recovery().metadata_read_bytes<1<<20);Ok(())
+}
+
+#[test]
+fn standalone_replay_uses_retained_signed_manifest_pins_without_source_footers()->Result<()>{
+    let directory=tempfile::tempdir()?;let source=directory.path().join("source.asterion");let portable=directory.path().join("portable.asterion");
+    let(trust,first,old_payload,_)=file(&source)?;let key=SigningKey::from_bytes(&[7;32]);let cancel=AtomicBool::new(false);
+    let reader=Reader::open(&source,ReadLimits::default(),|m|trust.authorize(m))?;
+    let mut next=reader.manifest().manifest.clone();next.parents=vec![first];next.semantic_roots.clear();
+    next.dependencies.push(DependencyPin{namespace:next.namespace,revision:first,manifest_chunk:reader.commit().manifest_digest,class:DependencyClass::Replay,policy:Value::Null});
+    next.discovery=Value::text("explicit replay-retained revision");drop(reader);
+    let mut writer=Writer::append(&source,ReadLimits::default(),first,|m|trust.authorize(m))?;
+    let current_bytes=writer.put_chunk(ChunkKind::NATIVE,&vec![41;9<<20],Codec::Raw)?;next.owned_roots.insert(current_bytes.digest);
+    let next=sign(next,&key)?;let current=next.manifest.digest()?;writer.commit(next,|m|trust.authorize(m),&cancel)?;drop(writer);
+    let reader=Reader::open(&source,ReadLimits::default(),|m|trust.authorize(m))?;
+    Writer::materialize(&reader,&portable,ReadLimits::default(),true,|m|trust.authorize(m),&cancel)?;drop(reader);
+    let physical=Reader::open(&portable,ReadLimits::default(),|m|trust.authorize(m))?;
+    assert_eq!(physical.revision(),current);assert_eq!(physical.commit().previous_trailer,None);drop(physical);
+    // The original source may be unavailable: exact logical history is owned
+    // by this standalone file, independent of source offsets and trailers.
+    fs::remove_file(&source)?;
+    let old=Reader::open_revision_bounded(&portable,ReadLimits::default(),first,|m|trust.authorize(m),1<<20,&cancel)?;
+    assert_eq!(old.revision(),first);assert!(old.recovery().retained_logical_revision);
+    assert_eq!(old.get(old_payload.digest)?.bytes,b"retained native payload");assert!(old.recovery().metadata_read_bytes<1<<20);
+    old.verify_closure(true,&cancel)?;Ok(())
 }
 
 #[test]

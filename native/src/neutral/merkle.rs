@@ -196,9 +196,14 @@ impl MerkleMap {
     /// checked child summaries. A collection-sized map does not allocate a
     /// second in-memory map merely to establish exact absence/range semantics.
     pub fn verify_bounded(&self,store:&impl ChunkRead,max_nodes:usize,max_memory:usize,cancel:&AtomicBool)->Result<Verification>{
+        self.verify_keys(store,max_nodes,max_memory,cancel,&|_|Ok(()))
+    }
+    /// A native typed table may impose a stronger key contract in addition to
+    /// canonical AVL order; its cached admission must include that contract.
+    pub fn verify_keys(&self,store:&impl ChunkRead,max_nodes:usize,max_memory:usize,cancel:&AtomicBool,check_key:&impl Fn(&[u8])->Result<()>)->Result<Verification>{
         fn size(node:&Node)->usize{std::mem::size_of::<Node>()+node.key.capacity()+node.min.capacity()+node.max.capacity()}
         fn walk(store:&impl ChunkRead,digest:Digest,depth:usize,active:&mut BTreeSet<Digest>,reads:&mut usize,
-            live:&mut usize,max_nodes:usize,max_memory:usize,cancel:&AtomicBool)->Result<Node>{
+            live:&mut usize,max_nodes:usize,max_memory:usize,cancel:&AtomicBool,check_key:&impl Fn(&[u8])->Result<()>)->Result<Node>{
             if cancel.load(AtomicOrdering::Acquire){return Err("E_CANCELLED: Merkle admission".into());}
             if depth>MAX_HEIGHT{return Err("E_LIMIT: Merkle admission depth".into());}
             *reads=reads.checked_add(1).filter(|n|*n<=max_nodes).ok_or("E_LIMIT: Merkle admission node budget")?;
@@ -206,9 +211,11 @@ impl MerkleMap {
             // temporary CBOR value and node-key copies during decoding.
             if live.checked_add(64<<10).is_none_or(|n|n>max_memory){return Err("E_LIMIT: Merkle admission live memory".into());}
             if !active.insert(digest){return Err("E_MERKLE: cyclic index".into());}
-            let node=load(store,digest)?;*live=live.checked_add(size(&node)+128).ok_or("E_LIMIT: Merkle retained path")?;
-            let l=node.left.map(|child|walk(store,child,depth+1,active,reads,live,max_nodes,max_memory,cancel)).transpose()?;
-            let r=node.right.map(|child|walk(store,child,depth+1,active,reads,live,max_nodes,max_memory,cancel)).transpose()?;
+            let chunk=store.get_bounded(digest,(max_memory-*live)as u64,cancel)?;
+            if chunk.kind!=ChunkKind::MERKLE||chunk.digest()!=digest{return Err("E_INTEGRITY: Merkle admission node".into());}
+            let node=Node::parse(&chunk.bytes)?;drop(chunk);check_key(&node.key)?;*live=live.checked_add(size(&node)+128).ok_or("E_LIMIT: Merkle retained path")?;
+            let l=node.left.map(|child|walk(store,child,depth+1,active,reads,live,max_nodes,max_memory,cancel,check_key)).transpose()?;
+            let r=node.right.map(|child|walk(store,child,depth+1,active,reads,live,max_nodes,max_memory,cancel,check_key)).transpose()?;
             let actual=count(&l).checked_add(count(&r)).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: Merkle count")?;
             if (i64::from(height(&l))-i64::from(height(&r))).abs()>1||node.height!=1+height(&l).max(height(&r))||node.count!=actual||
                 l.as_ref().is_some_and(|left|left.max>=node.key)||r.as_ref().is_some_and(|right|right.min<=node.key)||
@@ -220,7 +227,7 @@ impl MerkleMap {
             active.remove(&digest);Ok(node)
         }
         let Some(root)=self.root else{return Ok(Verification{root:None,entries:0,height:0,nodes_read:0});};
-        let mut reads=0;let node=walk(store,root,0,&mut BTreeSet::new(),&mut reads,&mut 0,max_nodes,max_memory,cancel)?;
+        let mut reads=0;let node=walk(store,root,0,&mut BTreeSet::new(),&mut reads,&mut 0,max_nodes,max_memory,cancel,check_key)?;
         Ok(Verification{root:self.root,entries:node.count,height:node.height,nodes_read:reads})
     }
     /// A bounded in-order read. A continuation pins the exact immutable root,

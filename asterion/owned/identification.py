@@ -29,12 +29,14 @@ def observation_schema(families, *, instances, maximum_nodes, maximum_relations,
     relation = object_schema({"id": label, "type": label, "ports": array(port, maximum_nodes, 1),
                               "quantities": array(quantity, maximum_quantities)})
     attributes = []
+    image_attributes = []
     for identity, family in sorted(families.items()):
         terms = family.get("terms", family.get("values", {}))
         terms = list(terms) if isinstance(terms, dict) else [t if isinstance(t, str) else t["id"] for t in terms]
         if not terms:
             continue
-        attributes.append(object_schema({"family": {"const": identity}, "values": array({"enum": sorted(terms)}, len(terms)),
+        target=image_attributes if family.get("scope")=="image" else attributes
+        target.append(object_schema({"family": {"const": identity}, "values": array({"enum": sorted(terms)}, len(terms)),
             "visibility": {"enum": ["visible", "occluded", "not-visible", "uncertain"]},
             "applicability": {"enum": ["applicable", "inapplicable", "unknown"]},
             "probability": {**number, "minimum": 0, "maximum": 1}, "evidenceGroup": label}))
@@ -42,7 +44,9 @@ def observation_schema(families, *, instances, maximum_nodes, maximum_relations,
     subject = object_schema({"region": {"type": "integer", "minimum": 0, "maximum": instances-1},
         "nodes": array(node, maximum_nodes, 1), "relations": array(relation, maximum_relations),
         "attributes": array(attribute, len(families) if attributes else 0)})
-    return object_schema({"subjects": array(subject, instances), "scene_relations": array(relation, maximum_relations)})
+    image_attribute={"oneOf":image_attributes} if image_attributes else {"type":"null"}
+    return object_schema({"subjects": array(subject, instances), "scene_relations": array(relation, maximum_relations),
+                          "image_attributes":array(image_attribute,len(image_attributes))})
 
 
 def admitted_handle(context, value, role):
@@ -123,6 +127,8 @@ def subject_graph(subject, source, masks, *, assets, families, budget):
 
 def compare_collection(context, subject, taxonomy, request, assets):
     policy = require_calibration(assets.get("identity_calibration"), "identity")
+    if request.get("taxonomy_cursor") is not None:
+        raise OwnedFault("unavailable_continuation", "A bare page cursor cannot stand for the preceding candidate evidence; resume the captured product task")
     cursor, candidates, traces, complete = request.get("taxonomy_cursor"), [], [], False
     seen_cursors = set()
     page_limit = request["candidate_page_size"]
@@ -201,8 +207,12 @@ def identify(model, tokenizer, observed, native, *, context, request, assets):
     families = {}
     if request.get("taxonomy"):
         taxonomy = admitted_handle(context, request["taxonomy"], "identification-taxonomy")
-        record = exact_record(context, taxonomy, request.get("taxonomy_pointer", "/payload/data/taxonomy/families"))
-        families = record if isinstance(record, dict) else {row["id"]: row for row in record}
+        record = exact_record(context, taxonomy, request.get("taxonomy_pointer", "/payload/data/taxonomy"))
+        family_rows,term_rows=record["families"],record["terms"]
+        families = family_rows if isinstance(family_rows,dict) else {row["id"]:row for row in family_rows}
+        terms = term_rows if isinstance(term_rows,dict) else {row["id"]:row for row in term_rows}
+        families = {identity:{**family,"terms":{key:term for key,term in terms.items() if term["family"]==identity}}
+                    for identity,family in families.items()}
     limits = request.get("observation_limits", assets.get("observation_limits"))
     policy = assets.get("observation_decode_policy")
     if not limits or not policy:

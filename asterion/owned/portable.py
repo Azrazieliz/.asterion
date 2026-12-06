@@ -172,6 +172,43 @@ def intent(builder, tokens, spec):
     return builder.binary("mul", x, builder.reshape(valid, (*builder.shapes[tokens], 1)))
 
 
+def construction_context(builder, spec):
+    batch, nodes, capacity = builder.shapes["labels"]
+    if builder.shapes["fields"] != (batch, nodes, 16) or builder.shapes["adjacency"] != (batch, nodes, nodes) or builder.shapes["valid"] != (batch, nodes):
+        raise OwnedFault("invalid_program", "Native construction field and edge extents differ")
+    tokens = builder.reshape("labels", (batch * nodes, capacity))
+    valid = builder.binary("not_equal", tokens, scalar=0)
+    lexical_mask = builder.reshape(valid, (batch * nodes, 1, 1, capacity))
+    embedding = builder.parameter("construction.tokens.weight")
+    lexical = builder.node("embedding", (tokens, embedding), (batch * nodes, capacity, spec.context_width))
+    lexical = builder.position(lexical, (capacity,))
+    for i in range(2):
+        root = f"construction.lexical_norm.{i}"
+        normalized = builder.rms(lexical, root)
+        lexical = builder.binary("add", lexical, builder.attention(normalized, normalized, f"construction.lexical.{i}",
+            math.gcd(spec.context_width, 8), mask=lexical_mask))
+        lexical = builder.binary("add", lexical, builder.feed_forward(builder.rms(lexical, root), f"construction.lexical_ff.{i}"))
+    pooled_mask = builder.reshape(valid, (batch * nodes, 1, capacity))
+    pooled = builder.batch_matmul(pooled_mask, lexical)
+    count = builder.batch_matmul(pooled_mask, builder.constant((batch * nodes, capacity, 1), [1] * (batch * nodes * capacity)))
+    pooled = builder.binary("div", pooled, builder.unary("clamp", count, min=1, max=capacity))
+    pooled = builder.reshape(pooled, (batch, nodes, spec.context_width))
+    numeric = builder.linear(builder.unary("silu", builder.linear("fields", "construction.numeric.0")), "construction.numeric.2")
+    live = builder.reshape("valid", (batch, nodes, 1))
+    mask = builder.reshape("valid", (batch, 1, 1, nodes))
+    state = builder.binary("mul", builder.binary("add", pooled, numeric), live)
+    for i in range(4):
+        normalized = builder.rms(state, f"construction.norm.{i}")
+        edges = builder.batch_matmul("adjacency", normalized)
+        state = builder.binary("add", state, builder.linear(edges, f"construction.edge.{i}", False))
+        normalized = builder.rms(state, f"construction.norm.{i}")
+        state = builder.binary("add", state, builder.attention(normalized, normalized, f"construction.graph.{i}",
+            math.gcd(spec.context_width, 8), mask=mask))
+        state = builder.binary("add", state, builder.feed_forward(builder.rms(state, f"construction.norm.{i}"), f"construction.ff.{i}"))
+        state = builder.binary("mul", state, live)
+    return {"context": state, "mask": mask}
+
+
 def codec_encode(builder, media, spec, root=""):
     shape = builder.shapes[media]
     factor = 2 ** len(spec.codec_widths)
@@ -280,6 +317,8 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
     builder = ProgramBuilder(manifest["parameters"], input_shapes)
     if entry == "intent":
         result = {"context": intent(builder, "tokens", spec)}
+    elif entry == "native.construction":
+        result = construction_context(builder, spec)
     elif entry == "codec.encode":
         result = {"latent": codec_encode(builder, "media", spec, root)}
     elif entry == "codec.decode":
@@ -317,12 +356,27 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
         controls = builder.concatenate((duration, hz, voiced), 2)
         acoustic = builder.binary("add", builder.binary("add", "acoustic", builder.linear("identity", "identity_controls")),
                                   builder.linear(controls, "performance_controls"))
+        timeline = builder.concatenate((builder.reshape("start", (batch, length, 1)), builder.reshape("end", (batch, length, 1))), 2)
+        acoustic = builder.binary("add", acoustic, builder.linear(timeline, "timeline_controls"))
+        registers = builder.node("softmax", ("register_logits",), input_shapes["register_logits"], axis=2)
+        expressive = builder.concatenate((builder.reshape("effort", (batch, length, 1)), registers), 2)
+        acoustic = builder.binary("add", acoustic, builder.linear(expressive, "expression_controls"))
         context = builder.concatenate(("native", acoustic), 1)
         result = {"context": context, "mask": builder.concatenate(("native_mask", "phone_mask"), 3)}
     elif entry == "perception.context":
         result = {"context": builder.concatenate(("native", builder.linear("features", "evidence_context")), 1)}
     elif entry == "geometry.material-context":
         result = {"context": builder.concatenate(("native", builder.linear("material", "material_context")), 1)}
+    elif entry == "writing.entailment":
+        state=sequence_hidden(builder,"tokens","native",spec,"entailment",False,"native_mask" if "native_mask" in input_shapes else None)
+        batch,capacity=input_shapes["tokens"]
+        valid=builder.binary("not_equal","tokens",scalar=0)
+        row=builder.reshape(valid,(batch,1,capacity))
+        pooled=builder.batch_matmul(row,state)
+        count=builder.batch_matmul(row,builder.constant((batch,capacity,1),[1]*(batch*capacity)))
+        count=builder.unary("clamp",count,min=1,max=capacity)
+        pooled=builder.reshape(builder.binary("div",pooled,count),(batch,spec.width))
+        result={"logits":builder.linear(pooled,"statement_truth")}
     elif entry in ("sequence", "geometry", "creator", "voice.performance"):
         default = {"geometry": "program", "creator": "program", "voice.performance": "linguistic"}.get(entry, root)
         state = sequence_hidden(builder, "tokens", "native", spec, default, entry != "voice.performance", "native_mask" if "native_mask" in input_shapes else None)
@@ -356,9 +410,17 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
             pitch = builder.linear(state, "pitch")
             hz = builder.slice(pitch, (0, 0, 0), (b, length, 1))
             hz = builder.unary("exp", builder.unary("clamp", hz, min=math.log(30), max=math.log(4000)))
+            if "note_hz" in input_shapes:
+                deviation = builder.unary("tanh", builder.linear(state, "note_pitch_delta"))
+                deviation = builder.unary("exp", builder.binary("mul", deviation, scalar=math.log(2) / 12))
+                hz = builder.binary("mul", builder.reshape("note_hz", (b, length, 1)), deviation)
+            if "note_frames" in input_shapes:
+                duration = builder.reshape("note_frames", (b, length, 1))
             voiced = builder.unary("sigmoid", builder.slice(pitch, (0, 0, 1), (b, length, 1)))
             result = {"duration": builder.reshape(duration, (b, length)), "hz": builder.reshape(hz, (b, length)),
-                      "voiced": builder.reshape(voiced, (b, length)), "acoustic": builder.linear(state, "acoustic")}
+                      "voiced": builder.reshape(voiced, (b, length)), "acoustic": builder.linear(state, "acoustic"),
+                      "effort": builder.reshape(builder.unary("sigmoid", builder.linear(state, "effort")), (b, length)),
+                      "register_logits": builder.linear(state, "register")}
     elif entry == "perception":
         result = perception(builder, "image", "native", spec)
     else:
@@ -410,6 +472,16 @@ def lower_context(manifest, tokenizer, *, context_capacity, input_name="text", t
             "tokenizer": {"bos": tokenizer.BOS, "eos": tokenizer.EOS, "pad": tokenizer.PAD,
                           "byte_offset": tokenizer.BYTE_OFFSET, "merges": list(tokenizer.merges),
                           "pieces": {str(k): list(v) for k, v in tokenizer.pieces.items()}}}
+
+
+def lower_tokenizer(manifest,tokenizer,*,token_capacity,input_name="captured",text_only=False):
+    spec=Architecture.from_record(manifest["architecture"])
+    if tokenizer.vocabulary>spec.vocabulary or type(token_capacity) is not int or token_capacity<=0:
+        raise OwnedFault("invalid_program","Owned native tokenizer extent/vocabulary differs")
+    return {"version":1,"origin":"asterion-developed","numerical_policy":"strict-reference-v1","encode_only":True,
+        "token_capacity":token_capacity,"context_encode":{"input":input_name,"textOnly":text_only},
+        "tokenizer":{"bos":tokenizer.BOS,"eos":tokenizer.EOS,"pad":tokenizer.PAD,"byte_offset":tokenizer.BYTE_OFFSET,
+            "merges":list(tokenizer.merges),"pieces":{str(k):list(v) for k,v in tokenizer.pieces.items()}}}
 
 
 def lower_flow(manifest, input_shapes, *, steps, maximum_steps, root=""):

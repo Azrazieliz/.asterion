@@ -63,7 +63,11 @@ impl Closure {
             (2, Value::Array(roots.into_iter().map(Edge::value).collect::<Result<_>>()?))]), CborLimits::default())
     }
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let value = cbor::decode(bytes, CborLimits::default())?; value.exact_fields(&[0, 1, 2])?;
+        Self::from_bytes_bounded(bytes,256<<20)
+    }
+    pub fn from_bytes_bounded(bytes:&[u8],memory:u64)->Result<Self>{
+        if bytes.len()as u64>memory/4{return Err("E_LIMIT: closure descriptor working set".into());}
+        let value = cbor::decode_bounded(bytes, CborLimits::default(),usize::try_from(memory/8)?)?; value.exact_fields(&[0, 1, 2])?;
         if value.field(0)?.string()? != "asterion.closure/1" { return Err("E_CLOSURE: schema".into()); }
         let closure = Self { operation: value.field(1)?.string()?.into(), roots: value.field(2)?.array()?.iter().map(Edge::from_value).collect::<Result<_>>()? };
         if closure.bytes()? != bytes { return Err("E_CLOSURE: noncanonical dependency order".into()); }
@@ -72,9 +76,9 @@ impl Closure {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Limits { pub chunks: usize, pub bytes: u64, pub depth: usize, pub include_replay: bool, pub include_optional: bool }
+pub struct Limits { pub chunks: usize, pub bytes: u64, pub depth: usize, pub include_replay: bool, pub include_optional: bool,pub memory_bytes:u64 }
 impl Default for Limits {
-    fn default() -> Self { Self { chunks: 1_000_000, bytes: 64u64 << 30, depth: 1024, include_replay: false, include_optional: false } }
+    fn default() -> Self { Self { chunks: 1_000_000, bytes: 64u64 << 30, depth: 1024, include_replay: false, include_optional: false,memory_bytes:256<<20 } }
 }
 impl Limits {
     fn includes(&self, class: DependencyClass) -> bool {
@@ -98,18 +102,18 @@ fn references(value: &Value, out: &mut Vec<ChunkRef>, remaining: &mut usize) -> 
 pub(crate) fn dependencies(chunk: &Chunk, policy: Limits) -> Result<Vec<(Digest, Option<ChunkRef>)>> {
     if chunk.kind == ChunkKind::NATIVE { return Ok(Vec::new()); }
     if chunk.kind == ChunkKind::MANIFEST {
-        let manifest = SignedManifest::from_bytes(&chunk.bytes)?;
+        let manifest = SignedManifest::from_bytes_bounded(&chunk.bytes,policy.memory_bytes)?;
         let mut roots = manifest.manifest.required_roots(policy.include_replay);
         if policy.include_optional { roots.extend(manifest.manifest.dependencies.iter().map(|d| d.manifest_chunk)); }
         return Ok(roots.into_iter().map(|digest| (digest, None)).collect());
     }
     if chunk.kind == ChunkKind::MERKLE { return super::merkle::dependencies(&chunk.bytes); }
     if chunk.kind == ChunkKind::CLOSURE {
-        return Ok(Closure::from_bytes(&chunk.bytes)?.roots.into_iter().filter(|edge| policy.includes(edge.class))
+        return Ok(Closure::from_bytes_bounded(&chunk.bytes,policy.memory_bytes)?.roots.into_iter().filter(|edge| policy.includes(edge.class))
             .map(|edge| (edge.target.digest, Some(edge.target))).collect());
     }
     if [ChunkKind::OBJECT, ChunkKind::ASSERTION, ChunkKind::RELATION, ChunkKind::MECHANISM, ChunkKind::AUTHORITY].contains(&chunk.kind) {
-        let value = cbor::decode(&chunk.bytes, CborLimits::default())?;
+        let value = cbor::decode_bounded(&chunk.bytes, CborLimits::default(),usize::try_from(policy.memory_bytes/2)?)?;
         let mut refs = Vec::new(); references(&value, &mut refs, &mut 1_000_000)?;
         return Ok(refs.into_iter().map(|r| (r.digest, Some(r))).collect());
     }
@@ -128,6 +132,8 @@ pub struct Materialization {
 /// Verify all and only reachable declared dependencies. Chunks are released
 /// between visits; the plan retains hashes/extents, never entire model weights.
 pub fn plan(store: &impl ChunkRead, roots: &BTreeSet<Digest>, limits: Limits, cancel: &AtomicBool) -> Result<Materialization> {
+    let pending_item=std::mem::size_of::<(Digest,Option<ChunkRef>,usize)>()as u64;
+    if (roots.len()as u64).checked_mul(256+pending_item).and_then(|n|n.checked_add(4096)).is_none_or(|n|n>limits.memory_bytes){return Err("E_LIMIT: closure roots memory".into());}
     let mut result = Materialization { roots: roots.clone(), chunks: BTreeMap::new(), total_bytes: 0 };
     let mut pending = roots.iter().rev().map(|d| (*d, None, 0usize)).collect::<Vec<_>>();
     while let Some((digest, expected, depth)) = pending.pop() {
@@ -138,14 +144,18 @@ pub fn plan(store: &impl ChunkRead, roots: &BTreeSet<Digest>, limits: Limits, ca
             continue;
         }
         if result.chunks.len() >= limits.chunks { return Err("E_LIMIT: native closure chunk count".into()); }
-        let chunk = store.get(digest)?;
+        let metadata=(result.chunks.len()as u64).checked_add(roots.len()as u64).and_then(|n|n.checked_mul(256)).and_then(|n|n.checked_add((pending.capacity()as u64).checked_mul(pending_item)?)).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: closure metadata extent")?;
+        let remaining=limits.memory_bytes.checked_sub(metadata).ok_or("E_LIMIT: closure retained metadata memory")?;
+        let chunk = store.get_bounded(digest,remaining,cancel)?;
         let reference = ChunkRef::from_chunk(&chunk);
         if reference.digest != digest || expected.is_some_and(|r| r != reference) { return Err("E_INTEGRITY: closure member".into()); }
         result.total_bytes = result.total_bytes.checked_add(reference.raw_bytes).filter(|n| *n <= limits.bytes).ok_or("E_LIMIT: materialized closure bytes")?;
-        let children = dependencies(&chunk, limits)?;
+        let scratch=remaining.checked_sub(chunk.bytes.capacity()as u64).ok_or("E_LIMIT: closure decoded member memory")?;
+        let children = dependencies(&chunk, Limits{memory_bytes:scratch,..limits})?;
         if pending.len().checked_add(children.len()).is_none_or(|n| n > limits.chunks.saturating_mul(8)) {
             return Err("E_LIMIT: closure frontier".into());
         }
+        if ((pending.len()+children.len())as u64).checked_mul(pending_item).and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add((children.capacity()as u64).checked_mul(std::mem::size_of::<(Digest,Option<ChunkRef>)>()as u64)?)).and_then(|n|n.checked_add(((result.chunks.len()+roots.len()+1)as u64).checked_mul(256)?)).and_then(|n|n.checked_add(chunk.bytes.capacity()as u64+4096)).is_none_or(|n|n>limits.memory_bytes){return Err("E_LIMIT: closure dependency frontier memory".into());}
         result.chunks.insert(digest, reference);
         for (child, reference) in children.into_iter().rev() { pending.push((child, reference, depth + 1)); }
     }

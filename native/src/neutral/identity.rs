@@ -239,7 +239,7 @@ impl Genesis {
     }
     pub fn digest(&self) -> Result<Digest> { Ok(Digest::chunk(ChunkKind::AUTHORITY, &self.bytes()?)) }
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let value = cbor::decode(bytes, Limits::default())?;
+        let value = cbor::decode(bytes, Limits{bytes:16<<10,items:64,depth:8})?;
         let a = value.array()?;
         if a.len() != 2 { return Err("E_AUTHORITY: genesis envelope".into()); }
         a[0].exact_fields(&[0, 1, 2, 3])?;
@@ -425,7 +425,14 @@ impl SignedManifest {
         ]), Limits::default())
     }
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let value = cbor::decode(bytes, Limits::default())?;
+        Self::from_bytes_bounded(bytes,256<<20)
+    }
+    /// Signature verification reencodes the logical root. Reserve the decoded
+    /// tree, typed collections and those simultaneous canonical copies before
+    /// admitting attacker-controlled discovery or scope payloads.
+    pub fn from_bytes_bounded(bytes:&[u8],memory:u64)->Result<Self>{
+        if bytes.len()as u64>memory/4{return Err("E_LIMIT: signed manifest working set".into());}
+        let value = cbor::decode_bounded(bytes, Limits::default(),usize::try_from(memory/16)?)?;
         value.exact_fields(&[0, 1, 2])?;
         if value.field(0)?.string()? != "asterion.signed-revision/1" { return Err("E_MANIFEST: signed revision schema".into()); }
         let manifest = Self { manifest: RevisionManifest::from_value(value.field(1)?)?, signatures:

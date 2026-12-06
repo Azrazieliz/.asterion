@@ -1,28 +1,49 @@
 //! Concrete immutable-package admission for the existing host's local or
 //! multi-store transaction journals. The journal stores only publication
 //! vectors/decisions; it is not a library knowledge or execution service.
-use crate::{native_session::{projection,verify_statement},native_construct,
-    neutral::{ChunkRead,cbor,identity::{Digest,NamespaceId,SemanticId,TrustedKeys},container::{Reader,ReadLimits},merkle::MerkleMap},
+use crate::{native_session::verify_statement,native_construct,
+    neutral::{ChunkRead,identity::{Digest,NamespaceId,SemanticId,TrustedKeys},container::{Reader,ReadLimits},merkle::MerkleMap},
     operative::{self,Budget,Limits,transactions::{Admission,HeadVector,ReadGuard,Proposal,DecisionReceipt,Journal}},Result};
 use serde_json::{json,Value};
-use std::{collections::{BTreeMap,BTreeSet},path::PathBuf,str::FromStr,sync::atomic::AtomicBool};
+use std::{cell::RefCell,collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},str::FromStr,sync::atomic::AtomicBool};
 
 pub struct PackageAdmission {
     pub files:BTreeMap<String,PathBuf>,pub trust:TrustedKeys,
     pub coordinators:BTreeSet<String>,pub independent_evaluators:BTreeSet<String>,
     pub participant:String,
 }
+struct BudgetRead<'a,'b,'c>{reader:&'a Reader,budget:RefCell<&'b mut Budget<'c>>,memory:u64,cancel:&'c AtomicBool}
+impl<'a,'b,'c> BudgetRead<'a,'b,'c>{
+    fn new(reader:&'a Reader,budget:&'b mut Budget<'c>)->Self{let memory=budget.limits.memory_bytes/4;let cancel=budget.cancellation();Self{reader,budget:RefCell::new(budget),memory,cancel}}
+    fn maximum_nodes(&self)->usize{let b=self.budget.borrow();usize::try_from(b.limits.work.saturating_sub(b.work)).unwrap_or(usize::MAX)}
+    fn admit(&self,table:&str)->Result<()>{self.budget.borrow_mut().charge(1,0)?;self.reader.verify_semantic_index(table,self,self.maximum_nodes(),usize::try_from(self.memory)?,self.cancel)?;Ok(())}
+}
+impl ChunkRead for BudgetRead<'_,'_,'_>{
+fn get(&self,digest:Digest)->Result<crate::neutral::Chunk>{self.get_bounded(digest,self.memory,self.cancel)}
+fn get_bounded(&self,digest:Digest,memory:u64,cancel:&AtomicBool)->Result<crate::neutral::Chunk>{
+    let reference=self.reader.reference(digest)?;
+    if reference.kind==crate::neutral::ChunkKind::MERKLE&&reference.raw_bytes>16<<10{return Err("E_MERKLE: encoded node extent".into());}
+    self.budget.borrow_mut().charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
+    self.reader.get_bounded(digest,self.memory.min(memory),cancel)
+}}
+fn closure(reader:&Reader,roots:&BTreeSet<Digest>,b:&mut Budget<'_>)->Result<crate::neutral::closure::Materialization>{
+    let policy=crate::neutral::closure::Limits{chunks:usize::try_from(b.limits.memory_bytes/4096)?.min(1_000_000),
+        bytes:b.limits.read_bytes.saturating_sub(b.read_bytes),depth:(b.limits.depth as usize).min(1024),include_replay:true,include_optional:false,memory_bytes:b.limits.memory_bytes/4};
+    let store=BudgetRead::new(reader,b);
+    for table in ["objects","assertions","relations","mechanisms"]{store.admit(table)?;}
+    crate::neutral::closure::plan(&store,roots,policy,store.cancel)
+}
 pub fn publish_local(journal:&Journal,participant:&str,parent:HeadVector,namespace:&str,revision:&str,
     files:BTreeMap<String,PathBuf>,trust:TrustedKeys,key:&ed25519_dalek::SigningKey,
-    writes:BTreeSet<String>,cancel:&AtomicBool)->Result<HeadVector>{
+    writes:BTreeSet<String>,limits:Limits,cancel:&AtomicBool)->Result<HeadVector>{
     use ed25519_dalek::Signer;
     if writes.is_empty(){return Err("E_TYPE: empty canonical publication".into());}
     let admission=PackageAdmission{files,trust,participant:participant.into(),coordinators:BTreeSet::from([namespace.into()]),independent_evaluators:BTreeSet::new()};
-    let source=admission.reader(namespace,revision)?;
+    let mut budget=Budget::new(limits,cancel);let source=admission.reader(namespace,revision,&mut budget)?;
     let mut reads=Vec::new();
     for(name,old)in &parent.heads{
         if admission.files.contains_key(name){
-            let reader=admission.reader(name,old)?;
+            let reader=admission.reader(name,old,&mut budget)?;
             reads.push(ReadGuard{namespace:name.clone(),revision:old.clone(),records:BTreeMap::new(),
                 ranges:reader.manifest().manifest.semantic_roots.iter().map(|(table,root)|(table.clone(),root.to_string())).collect(),constraints:BTreeSet::new()});
         }
@@ -31,13 +52,13 @@ pub fn publish_local(journal:&Journal,participant:&str,parent:HeadVector,namespa
     let mut proposal=Proposal{id:id.clone(),parent,heads:BTreeMap::from([(namespace.into(),revision.into())]),reads,
         writes:BTreeMap::from([(namespace.into(),writes)]),obligations:Vec::new(),witnesses:BTreeSet::new(),authority:Value::Null,
         retention_roots:source.manifest().manifest.required_roots(true).into_iter().map(|root|root.to_string()).collect(),coordinator:Some(namespace.into())};
+    drop(source);
     let sign=|domain:&str,body:&Value|->Result<Value>{
         let digest=operative::digest(domain,body)?;let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
         Ok(json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())}))
     };
     let mut body=serde_json::to_value(&proposal)?;body.as_object_mut().ok_or("E_TYPE: proposal")?.remove("authority");
     proposal.authority=json!({"grants":[{"namespace":namespace,"proof":sign("transaction-proposal",&body)?}]});
-    let mut budget=Budget::new(Limits::default(),cancel);
     let proposal_digest=journal.prepare(&proposal,&admission,&mut budget)?;
     let votes=BTreeMap::from([(participant.to_owned(),proposal_digest.clone())]);
     let common=json!({"transaction":id,"decision":"commit","proposals":votes,"votes":votes});
@@ -46,19 +67,34 @@ pub fn publish_local(journal:&Journal,participant:&str,parent:HeadVector,namespa
         decision:crate::operative::transactions::Decision::Commit,participants:BTreeMap::from([(participant.into(),proposal_digest)]),signature:Value::Null};
     let mut body=serde_json::to_value(&receipt)?;body.as_object_mut().ok_or("E_TYPE: decision")?.remove("signature");
     receipt.signature=sign("transaction-decision",&body)?;
-    journal.decide(&receipt,&admission)
+    journal.decide_bounded(&receipt,&admission,&mut budget)
 }
 impl PackageAdmission{
-    fn reader(&self,namespace:&str,revision:&str)->Result<Reader>{
-        let reader=Reader::open_revision(self.files.get(namespace).ok_or("E_UNAVAILABLE: transaction participant file")?,ReadLimits::default(),Digest::from_str(revision)?,|m|self.trust.authorize(m))?;
+    fn limits(b:&Budget<'_>)->Result<ReadLimits>{
+        let memory=b.limits.memory_bytes/4;let reads=b.limits.read_bytes.saturating_sub(b.read_bytes);
+        if memory<64<<10||reads==0{return Err("E_RESOURCE_EXHAUSTED: participant opening grant".into());}
+        let mut limits=ReadLimits::default();limits.live_decode_bytes=limits.live_decode_bytes.min(memory);
+        limits.directory_entries=limits.directory_entries.min(usize::try_from(memory/512)?);
+        limits.directory_bytes=limits.directory_bytes.min(memory/4).min(reads);
+        limits.raw_record_bytes=limits.raw_record_bytes.min(memory/2);limits.stored_record_bytes=limits.stored_record_bytes.min(memory/2);
+        limits.recovery_scan_bytes=limits.recovery_scan_bytes.min(memory/4).min(reads);Ok(limits)
+    }
+    fn reader(&self,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Reader>{
+        b.check()?;let reader=Reader::open_revision_bounded(self.files.get(namespace).ok_or("E_UNAVAILABLE: transaction participant file")?,Self::limits(b)?,Digest::from_str(revision)?,|m|self.trust.authorize(m),b.limits.read_bytes.saturating_sub(b.read_bytes),b.cancellation())?;
+        b.charge(reader.recovery().metadata_read_bytes.div_ceil(64)+1,reader.recovery().metadata_read_bytes)?;
         if reader.manifest().manifest.namespace.to_string()!=namespace{return Err("E_AUTHORITY: participant namespace".into());}Ok(reader)
     }
-    fn signed_chunk(&self,id:&str)->Result<Value>{
+    fn latest(&self,path:&Path,b:&mut Budget<'_>)->Result<Reader>{
+        b.check()?;let reader=Reader::open_bounded(path,Self::limits(b)?,|m|self.trust.authorize(m),b.limits.read_bytes.saturating_sub(b.read_bytes),b.cancellation())?;
+        b.charge(reader.recovery().metadata_read_bytes.div_ceil(64)+1,reader.recovery().metadata_read_bytes)?;Ok(reader)
+    }
+    fn signed_chunk(&self,id:&str,b:&mut Budget<'_>)->Result<Value>{
         let digest=Digest::from_str(id)?;
         for path in self.files.values(){
-            let reader=Reader::open(path,ReadLimits::default(),|m|self.trust.authorize(m))?;
-            if let Ok(chunk)=reader.get(digest){
-                let record=projection(&cbor::decode(&chunk.bytes,Default::default())?)?;
+            let reader=self.latest(path,b)?;
+            if reader.inventory().contains_key(&digest){
+                let chunk=BudgetRead::new(&reader,b).get(digest)?;
+                let record=crate::native_session::decode_projection(&chunk.bytes,b.limits.memory_bytes/2)?;
                 let body=record.get("payload").unwrap_or(&record);
                 let issuer=operative::field(body,"issuer")?;
                 if !self.independent_evaluators.contains(issuer){return Err("E_AUTHORITY: independent transaction evaluator is not granted".into());}
@@ -69,11 +105,12 @@ impl PackageAdmission{
     }
 }
 impl Admission for PackageAdmission{
-    fn authorize(&self,p:&Proposal)->Result<()>{
+    fn authorize(&self,p:&Proposal,b:&mut Budget<'_>)->Result<()>{
+        b.charge(1,0)?;
         let mut body=serde_json::to_value(p)?;body.as_object_mut().ok_or("E_TYPE: transaction")?.remove("authority");
         let grants=p.authority["grants"].as_array().ok_or("E_AUTHORITY: per-owner transaction grants")?;
         for(namespace,revision)in &p.heads{
-            let parsed=NamespaceId::from_str(namespace)?;let target=self.reader(namespace,revision)?;
+            let parsed=NamespaceId::from_str(namespace)?;let target=self.reader(namespace,revision,b)?;
             if target.manifest().manifest.namespace!=parsed{return Err("E_AUTHORITY: target independent owner".into());}
             let write=p.writes.get(namespace).ok_or("E_PERMISSION: owner write footprint")?;
             if write.is_empty(){return Err("E_PERMISSION: empty write footprint".into());}
@@ -81,9 +118,9 @@ impl Admission for PackageAdmission{
             // A signature binds the full proposed revision; the declared
             // semantic footprint must also include every changed record so
             // impact and reconciliation cannot be bypassed by omission.
-            let previous=p.parent.heads.get(namespace).map(|revision|self.reader(namespace,revision)).transpose()?;
+            let previous=p.parent.heads.get(namespace).map(|revision|self.reader(namespace,revision,b)).transpose()?;
             for table in ["objects","assertions","relations","mechanisms"]{
-                let cancellation=AtomicBool::new(false);
+                BudgetRead::new(&target,b).admit(table)?;if let Some(previous)=&previous{BudgetRead::new(previous,b).admit(table)?;}
                 for(reader,other)in [(previous.as_ref(),Some(&target)),(Some(&target),previous.as_ref())]{
                     if let Some(reader)=reader{
                         let map=MerkleMap{root:reader.manifest().manifest.semantic_roots.get(table).copied()};
@@ -91,9 +128,9 @@ impl Admission for PackageAdmission{
                         if map.root==other_map.root{continue;}
                         let mut cursor=None;
                         loop{
-                            let page=map.range(reader,&[],None,cursor.as_ref(),1024,100_000,&cancellation)?;
+                            let store=BudgetRead::new(reader,b);let page=map.range(&store,&[],None,cursor.as_ref(),1024,store.maximum_nodes(),store.cancel)?;drop(store);
                             for(raw,hash)in page.entries{
-                                let other_hash=other.map(|r|other_map.get(r,&raw)).transpose()?.flatten();
+                                let other_hash=other.map(|r|other_map.get(&BudgetRead::new(r,b),&raw)).transpose()?.flatten();
                                 if other_hash!=Some(hash){
                                     if raw.len()!=32{return Err("E_INTEGRITY: semantic index key extent".into());}
                                     let id=SemanticId{namespace:NamespaceId(raw[..16].try_into()?),local:raw[16..].try_into()?};id.validate()?;
@@ -112,15 +149,16 @@ impl Admission for PackageAdmission{
             if !self.coordinators.contains(coordinator){return Err("E_AUTHORITY: coordinator is not granted".into());}
         }Ok(())
     }
-    fn validate_read(&self,guard:&ReadGuard,current:&HeadVector)->Result<()>{
+    fn validate_read(&self,guard:&ReadGuard,current:&HeadVector,b:&mut Budget<'_>)->Result<()>{
         if current.heads.get(&guard.namespace)!=Some(&guard.revision){return Err("E_CONFLICT: transaction read revision".into());}
-        let reader=self.reader(&guard.namespace,&guard.revision)?;
+        let reader=self.reader(&guard.namespace,&guard.revision,b)?;
         for(key,expected)in &guard.records{
             let(table,id)=key.split_once('/').ok_or("E_TYPE: semantic read guard")?;
             if !matches!(table,"objects"|"assertions"|"relations"|"mechanisms"){return Err("E_TYPE: read guard table".into());}
             let id=SemanticId::from_str(id)?;
             if id.namespace.to_string()!=guard.namespace{return Err("E_SCOPE: foreign read record".into());}
-            let hash=(MerkleMap{root:reader.manifest().manifest.semantic_roots.get(table).copied()}).get(&reader,&id.key())?;
+            let store=BudgetRead::new(&reader,b);store.admit(table)?;
+            let hash=(MerkleMap{root:reader.manifest().manifest.semantic_roots.get(table).copied()}).get(&store,&id.key())?;
             if hash.map(|d|d.to_string()).as_deref()!=Some(expected.as_str())&&!(hash.is_none()&&expected=="absent"){
                 return Err("E_CONFLICT: semantic compare guard".into());
             }
@@ -128,35 +166,39 @@ impl Admission for PackageAdmission{
         // The entire canonical table root guards selected ranges, including
         // negative/empty reads and phantoms, without a lossy index dependency.
         for(table,expected)in &guard.ranges{
+            BudgetRead::new(&reader,b).admit(table)?;
             let actual=reader.manifest().manifest.semantic_roots.get(table).map(ToString::to_string);
             if actual.as_deref()!=Some(expected.as_str())&&!(actual.is_none()&&expected=="absent"){return Err("E_CONFLICT: predicate/range root".into());}
         }
-        for constraint in &guard.constraints{reader.get(Digest::from_str(constraint)?)?;}
+        for constraint in &guard.constraints{BudgetRead::new(&reader,b).get(Digest::from_str(constraint)?)?;}
         Ok(())
     }
-    fn verify_closure(&self,namespace:&str,revision:&str,roots:&BTreeSet<String>)->Result<()>{
-        let reader=self.reader(namespace,revision)?;let cancellation=AtomicBool::new(false);
-        reader.verify_closure(true,&cancellation)?;
+    fn verify_closure(&self,namespace:&str,revision:&str,roots:&BTreeSet<String>,b:&mut Budget<'_>)->Result<()>{
+        let reader=self.reader(namespace,revision,b)?;
+        let admitted=closure(&reader,&reader.manifest().manifest.required_roots(true),b)?;
         for root in roots{
             let digest=Digest::from_str(root)?;
+            if admitted.chunks.contains_key(&digest){continue;}
             let mut found=false;
-            if reader.get(digest).is_ok(){
-                crate::neutral::closure::plan(&reader,&BTreeSet::from([digest]),Default::default(),&cancellation)?;found=true;
+            if reader.inventory().contains_key(&digest){
+                closure(&reader,&BTreeSet::from([digest]),b)?;found=true;
             }else{
                 for path in self.files.values(){
-                    let retained=Reader::open(path,ReadLimits::default(),|m|self.trust.authorize(m))?;
-                    if retained.get(digest).is_ok(){
-                        crate::neutral::closure::plan(&retained,&BTreeSet::from([digest]),Default::default(),&cancellation)?;found=true;break;
+                    let retained=self.latest(path,b)?;
+                    if retained.inventory().contains_key(&digest){
+                        closure(&retained,&BTreeSet::from([digest]),b)?;found=true;break;
                     }
                 }
             }
             if !found{return Err("E_UNAVAILABLE: transaction retention root has no materialized closure".into());}
         }Ok(())
     }
-    fn witness_state(&self,p:&Proposal)->Result<Value>{
+    fn witness_state(&self,p:&Proposal,b:&mut Budget<'_>)->Result<Value>{
         let mut checks=serde_json::Map::new();let mut evidence=Vec::new();
+        let mut retained=0u64;
         for witness in &p.witnesses{
-            let statement=self.signed_chunk(witness)?;
+            b.check()?;let statement=self.signed_chunk(witness,b)?;
+            retained=retained.checked_add(crate::native_program::value_bytes(&statement,b.limits.memory_bytes,0)?).filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: retained transaction witnesses")?;
             if statement["transaction"]!=p.id||statement["heads"]!=serde_json::to_value(&p.heads)?{return Err("E_STALE: transaction witness scope".into());}
             for(name,value)in statement["checks"].as_object().ok_or("E_TYPE: signed exact checks")?{
                 if checks.insert(name.clone(),value.clone()).is_some(){return Err("E_CONFLICT: duplicate independent check assertion".into());}
@@ -165,7 +207,8 @@ impl Admission for PackageAdmission{
         }
         Ok(json!({"transaction":p.id,"heads":p.heads,"checks":checks,"evidence":evidence}))
     }
-    fn verify_decision(&self,receipt:&DecisionReceipt)->Result<()>{
+    fn verify_decision(&self,receipt:&DecisionReceipt,b:&mut Budget<'_>)->Result<()>{
+        b.charge(1,0)?;
         if !self.coordinators.contains(&receipt.coordinator){return Err("E_AUTHORITY: untrusted decision coordinator".into());}
         if receipt.participants.get(&self.participant)!=Some(&receipt.proposal_digest){return Err("E_INTEGRITY: participant prepare vote is not in the signed decision".into());}
         let mut body=serde_json::to_value(receipt)?;body.as_object_mut().ok_or("E_TYPE: decision")?.remove("signature");
@@ -181,26 +224,94 @@ fn admission(q:&Value)->Result<PackageAdmission>{
     };
     Ok(PackageAdmission{files,trust:native_construct::trust(q)?,coordinators:read_set("coordinators")?,independent_evaluators:read_set("independentEvaluators")?,participant:operative::field(q,"participant")?.into()})
 }
+/// A joint current read must resolve the actual common decision and all named
+/// stores. Local CURRENT files alone cannot turn partial decision delivery
+/// into a coherent cross-store view. This operation never rolls a store forward
+/// and never chooses an unconfigured transport or a supposedly latest time.
+fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Value>{
+    use crate::operative::{contracts,transactions::Decision};
+    fn available<T>(value:Result<T>)->Result<T>{value.map_err(|error|{
+        if error.to_string().starts_with("E_UNAVAILABLE:")||error.downcast_ref::<std::io::Error>().is_some_and(|e|matches!(e.kind(),std::io::ErrorKind::NotFound|std::io::ErrorKind::TimedOut|std::io::ErrorKind::WouldBlock)){
+            format!("E_PENDING: required coherent-current source is unavailable: {error}").into()
+        }else{error}
+    })}
+    let transaction=operative::field(q,"transaction")?;
+    let coordinator_journal=available(Journal::open_readonly(operative::field(q,"coordinatorJournal")?))?;
+    if !coordinator_journal.has_coordinator_decision(transaction)?{return Err("E_PENDING: no durable common decision is available for this current read".into());}
+    let common=coordinator_journal.coordinator_decision_bounded(transaction,b)?;let coordinator=operative::field(&common,"coordinator")?;
+    if !root.coordinators.contains(coordinator){return Err("E_AUTHORITY: common-decision coordinator is not granted".into());}
+    verify_statement(&root.trust,coordinator,"coordinator-decision",&common["body"],&common["proof"])?;
+    if common["body"]["transaction"]!=transaction{return Err("E_INTEGRITY: common decision transaction".into());}
+    match common["body"]["decision"].as_str(){Some("commit")=>{},Some("abort")=>return Err("E_ABORTED: common transaction has no current candidate publication".into()),_=>return Err("E_INTEGRITY: common decision kind".into())}
+    let proposals:BTreeMap<String,String>=serde_json::from_value(common["body"]["proposals"].clone())?;
+    let votes:BTreeMap<String,String>=serde_json::from_value(common["body"]["votes"].clone())?;
+    if proposals.is_empty()||proposals!=votes{return Err("E_INTEGRITY: common COMMIT lacks every exact prepare vote".into());}
+    let supplied=q["participants"].as_object().ok_or("E_TYPE: explicit current-reader participant bindings")?;
+    let common_digest=operative::digest("coherent-common-decision",&common)?;
+    let mut participants=serde_json::Map::new();let mut heads=BTreeMap::<String,String>::new();let mut observations=Vec::new();let mut retained=0u64;
+    for(id,expected)in &proposals{
+        b.charge(1,0)?;let configuration=supplied.get(id).ok_or("E_PENDING: required current-reader participant is unavailable")?;
+        let journal_path=configuration["journal"].as_str().ok_or("E_PENDING: required participant journal is not bound")?;
+        let journal=Journal::open_readonly(journal_path).map_err(|error|format!("E_PENDING: required participant {id} cannot be read: {error}"))?;
+        let raw=journal.prepared_bounded(transaction,b)?.ok_or("E_PENDING: required participant has no durable exact prepare")?;
+        if operative::digest("prepared-proposal",&raw)?!=*expected{return Err("E_INTEGRITY: current-reader prepared proposal differs from common decision".into());}
+        let proposal:Proposal=serde_json::from_value(raw)?;
+        if proposal.id!=transaction||proposal.coordinator.as_deref()!=Some(coordinator){return Err("E_AUTHORITY: common decision is not the prepared owner-authorized coordinator".into());}
+        let files=configuration["files"].as_object().ok_or("E_PENDING: required participant source files are not bound")?.iter()
+            .map(|(namespace,path)|Ok((namespace.clone(),PathBuf::from(path.as_str().ok_or("E_TYPE: participant source path")?)))).collect::<Result<BTreeMap<_,_>>>()?;
+        let authority=PackageAdmission{files,trust:root.trust.clone(),coordinators:root.coordinators.clone(),independent_evaluators:root.independent_evaluators.clone(),participant:id.clone()};
+        let receipt=journal.recorded_decision_bounded(transaction,b)?.ok_or("E_PENDING: common COMMIT has not reached every participant")?;
+        authority.verify_decision(&receipt,b)?;
+        if receipt.transaction!=transaction||receipt.proposal_digest!=*expected||receipt.coordinator!=coordinator||receipt.participants!=proposals||receipt.decision!=Decision::Commit{
+            return Err("E_INTEGRITY: participant receipt disagrees with the common COMMIT".into());
+        }
+        available(authority.authorize(&proposal,b))?;
+        for(namespace,revision)in &proposal.heads{available(authority.verify_closure(namespace,revision,&proposal.retention_roots,b))?;}
+        let witnesses=available(authority.witness_state(&proposal,b))?;contracts::require_all(&proposal.obligations,&witnesses,b)?;
+        let vector=journal.current_bounded(b)?;
+        if vector.transaction.as_deref()!=Some(transaction){return Err("E_PENDING: requested common decision is not the participant's current published vector; resolve the current decision or open an explicit historical pin".into());}
+        for(namespace,revision)in &proposal.heads{
+            if vector.heads.get(namespace)!=Some(revision){return Err("E_PENDING: common COMMIT candidate is not fully published at its participant".into());}
+            if heads.insert(namespace.clone(),revision.clone()).is_some_and(|previous|previous!=*revision){return Err("E_CONFLICT: participants declare different heads for one independent namespace".into());}
+        }
+        let view=json!({"vector":vector,"proposalDigest":expected,"decision":"commit","heads":proposal.heads,"materialized":true});
+        retained=retained.checked_add(crate::native_program::value_bytes(&view,b.limits.memory_bytes,0)?).filter(|n|*n<=b.limits.memory_bytes/3).ok_or("E_RESOURCE_EXHAUSTED: coherent reader retained vectors")?;
+        participants.insert(id.clone(),view);observations.push((journal,vector));
+    }
+    // Two collections of unchanged monotone local vectors establish one
+    // coherent read interval. A concurrent publication causes retry, never a
+    // composite assembled from different decisions or local epochs.
+    for(journal,expected)in observations{b.charge(1,0)?;if journal.current_bounded(b)?!=expected{return Err("E_CONFLICT: participant advanced during coherent current resolution".into());}}
+    let reread=coordinator_journal.coordinator_decision_bounded(transaction,b)?;
+    if operative::digest("coherent-common-decision",&reread)?!=common_digest{return Err("E_CONFLICT: common decision changed during coherent read".into());}
+    let mut response=serde_json::Map::new();response.insert("status".into(),json!("coherent_current"));response.insert("transaction".into(),json!(transaction));
+    response.insert("coordinator".into(),json!(coordinator));response.insert("commonDecisionDigest".into(),Value::String(common_digest));
+    response.insert("participants".into(),Value::Object(participants));response.insert("heads".into(),serde_json::to_value(&heads)?);
+    response.insert("coherentScope".into(),Value::Array(heads.keys().map(|namespace|Value::String(namespace.clone())).collect()));response.insert("historical".into(),json!(false));
+    let response=Value::Object(response);b.output(&response)?;Ok(response)
+}
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
     let operation=operative::field(q,"operation")?;
-    if !matches!(operation,"state"|"inspect"|"proposalDigest"|"prepared"|"coordinatorDecision")&&q["transactionGrant"]!=true{return Err("E_PERMISSION: host transaction capability".into());}
-    let journal=Journal::open(operative::field(q,"journal")?)?;let authority=admission(q)?;
+    let readonly=matches!(operation,"state"|"inspect"|"proposalDigest"|"prepared"|"coordinatorDecision"|"coherentState");
+    if !readonly&&q["transactionGrant"]!=true{return Err("E_PERMISSION: host transaction capability".into());}
+    let journal=if readonly{Journal::open_readonly(operative::field(q,"journal")?)?}else{Journal::open(operative::field(q,"journal")?)?};let authority=admission(q)?;
     let mut budget=Budget::new(q.get("budget").map(|v|serde_json::from_value::<Limits>(v.clone())).transpose()?.unwrap_or_default(),cancel);
     match operation{
-        "state"|"inspect"=>Ok(serde_json::to_value(journal.current()?)?),
+        "coherentState"=>coherent_state(q,&authority,&mut budget),
+        "state"|"inspect"=>Ok(serde_json::to_value(journal.current_bounded(&mut budget)?)?),
         "proposalDigest"=>{
             let proposal:Proposal=serde_json::from_value(q["proposal"].clone())?;
             Ok(json!({"proposalDigest":operative::digest("prepared-proposal",&serde_json::to_value(&proposal)?)?}))
         }
         "prepared"=>{
-            let prepared=journal.prepared(operative::field(q,"transaction")?)?;
+            let prepared=journal.prepared_bounded(operative::field(q,"transaction")?,&mut budget)?;
             Ok(match prepared{Some(proposal)=>json!({"prepared":true,"proposalDigest":operative::digest("prepared-proposal",&proposal)?}),
                 None=>json!({"prepared":false})})
         }
         "coordinatorDecision"=>{
             let transaction=operative::field(q,"transaction")?;
             if !journal.has_coordinator_decision(transaction)?{return Ok(json!({"found":false}));}
-            let record=journal.coordinator_decision(transaction)?;
+            let record=journal.coordinator_decision_bounded(transaction,&mut budget)?;
             let coordinator=operative::field(&record,"coordinator")?;
             if !authority.coordinators.contains(coordinator){return Err("E_AUTHORITY: coordinator record authority".into());}
             verify_statement(&authority.trust,coordinator,"coordinator-decision",&record["body"],&record["proof"])?;
@@ -224,7 +335,7 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
         }
         "initialize"=>{
             let heads:BTreeMap<String,String>=serde_json::from_value(q["heads"].clone())?;
-            journal.initialize(heads,|vector|{for(namespace,revision)in &vector.heads{authority.reader(namespace,revision)?;}Ok(())})?;
+            journal.initialize(heads,|vector|{for(namespace,revision)in &vector.heads{authority.reader(namespace,revision,&mut budget)?;}Ok(())})?;
             Ok(serde_json::to_value(journal.current()?)?)
         }
         "prepare"=>{
@@ -234,9 +345,9 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
         }
         "decide"=>{
             let receipt:DecisionReceipt=serde_json::from_value(q["receipt"].clone())?;
-            Ok(json!({"status":"decided","vector":journal.decide(&receipt,&authority)?}))
+            Ok(json!({"status":"decided","vector":journal.decide_bounded(&receipt,&authority,&mut budget)?}))
         }
-        "recover"=>Ok(json!({"recovery":journal.recover(&authority)?})),
+        "recover"=>Ok(json!({"recovery":journal.recover_bounded(&authority,&mut budget)?})),
         "signProposal"|"signDecision"|"signCoordinator"=>{
             use std::io::Read;use ed25519_dalek::Signer;
             let namespace=operative::field(q,"namespace")?;let namespace_id=NamespaceId::from_str(namespace)?;

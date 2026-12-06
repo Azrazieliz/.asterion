@@ -237,7 +237,8 @@ class IndependentVerifier(Protocol):
 
 
 class Materializer(Protocol):
-    def stage(self, item, candidate, witnesses, budget) -> Mapping[str, Any]: ...
+    def prepare(self, item, candidate, budget) -> Mapping[str, Any]: ...
+    def admit(self, prepared, verification) -> Mapping[str, Any]: ...
     def commit(self, staged, expected_revision, authority, grant) -> Mapping[str, Any]: ...
     def associate(self, taxonomy, expected_revision, entry, character_revision, receipt) -> Mapping[str, Any]: ...
 
@@ -259,14 +260,15 @@ class Creator:
         candidate = provider.construct(item, self.context, self.context.budget)
         attempts = 0
         while True:
-            verification = self.verifier.verify(item, candidate, self.context.budget)
+            prepared = self.materializer.prepare(item, candidate, self.context.budget)
+            verification = self.verifier.verify(item, {**candidate, "materialized": prepared}, self.context.budget)
             if verification.get("verifier") != self.verifier.revision:
                 raise OwnedFault("invalid_verifier", "Independent evaluator revision changed")
             witnesses = verification.get("witnesses", {})
             missing = sorted(set(item.obligations) - witnesses.keys())
             failed = [key for key, value in witnesses.items() if value.get("verdict") != "true"]
             if not missing and not failed and verification.get("independent") is True:
-                staged = self.materializer.stage(item, candidate, verification, self.context.budget)
+                staged = self.materializer.admit(prepared, verification)
                 if not staged.get("materialized_closure") or not staged.get("native_profile_valid"):
                     return {"status": "incomplete_candidate", "candidate": candidate, "verification": verification,
                             "missing": ["materialized_closure_or_native_profile"]}

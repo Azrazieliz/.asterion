@@ -9,6 +9,7 @@ zstd = "0.13"
 unicode-normalization = "0.1"
 unicode-segmentation = "1.12"
 fs2 = "0.4"
+cpu-time = "1"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 serde = { version = "1", features = ["derive"] }
 ed25519-dalek = { version = "=2.2.0", features = ["rand_core"] }

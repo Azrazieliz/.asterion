@@ -41,7 +41,8 @@ def resource_functions():
     handle = var("handle")
     def request(operation, **fields):
         return {"op": "native.query", "request": record(namespace=get(handle, "/namespace"), revision=get(handle, "/revision"),
-            operation=const(operation), id=get(handle, "/object"), **fields)}
+            operation=const(operation), id=get(handle, "/object"), lease=get(handle,"/lease",None),
+            lease_epoch=get(handle,"/lease_epoch",0), generation=get(handle,"/generation",0), selector=get(handle,"/selector",""), **fields)}
     return {"read_resource": function(["handle"], bind([
         ("info", get(request("resourceInfo"), "/info")),
         ("size", get(var("info"), "/size")),
@@ -198,29 +199,8 @@ def voice_program(profile, namespace, plan, operations):
 def perception_program(profile, namespace, plan, operations):
     if profile != "E08":
         raise OwnedFault("incompatible_plan", "Owned evidence controller requires Identification")
-    entries = {name: operations[operation] for name, operation in plan["entries"].items()}
-    if not {"context", "source_decode", "perception"} <= entries.keys():
-        raise OwnedFault("incomplete_plan", "Identification lacks owned observation mechanisms")
-    inputs = {"op": "input", "path": ""}
-    values = [
-        ("sources", get(inputs, "/nativeInputs/source")),
-        ("source", require(compare("eq", length(var("sources")), const(1)), at(var("sources"), const(0)), "select-exact-source-evidence")),
-        ("raw", call("read_resource", var("source"))),
-        ("pixels", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("raw"), "/bytes"))), "/result/pixels")),
-        ("context", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result/context")),
-        ("observations", get(native_invocation(namespace, entries["perception"], record(image=var("pixels"), native=var("context"))), "/result/outputs")),
-    ]
-    if "interpret" in entries:
-        values.append(("identification", get(native_invocation(namespace, entries["interpret"], record(observations=var("observations"), source=var("source"),
-            taxonomy=get(inputs, "/taxonomy"), characters=get(inputs, "/characters", []))), "/result")))
-    else:
-        # This is explicitly retained observation state, never a successful
-        # identity claim. Construction admission requires the interpretation
-        # closure separately; the raw perception route remains independently useful.
-        values.append(("identification", record(status=const("unresolved"), observations=var("observations"), evidence=var("source"))))
-    body = bind(values, native_result(profile, namespace, plan, payload=record(observations=var("observations"), identification=var("identification"), source=var("source")),
-        construction=record(pixels=var("pixels"), observations=var("observations"), source=var("source"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))))
-    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": {**uuid_functions(), **resource_functions()}, "body": body}
+    from .identification_native import identification_program
+    return identification_program(namespace, plan, operations)
 
 
 def spatial_program(profile, namespace, plan, operations):
@@ -230,17 +210,21 @@ def spatial_program(profile, namespace, plan, operations):
     if not {"context", "structure", "export"} <= entries.keys():
         raise OwnedFault("incomplete_plan", "Editable 3D construction lacks its owned structural inference/codec")
     inputs = {"op": "input", "path": ""}
+    from .construction_native import native_functions, condition_bindings
+    functions = {**uuid_functions(), **value_functions(), **native_functions(namespace, plan, entries)}
     values = [
         ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
+        *condition_bindings(inputs),
         ("decoded", get(native_invocation(namespace, entries["structure"], record(context_tensor=get(var("encoded"), "/context"), context_mask=get(var("encoded"), "/mask"))), "/result")),
         ("selected", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", False))),
         ("asset", get(var("selected"), "/value")),
         ("encoded_output", get(native_invocation(namespace, entries["export"], record(media=var("asset"))), "/result")),
     ]
     body = bind(values, native_result(profile, namespace, plan, payload=merge(var("asset"), record(nativeStateRetained=const(True))),
-        construction=record(asset=var("asset"), tokens=get(var("selected"), "/tokens"), seed=get(inputs, "/seed"), ownedOperations=const(entries), empiricalAcceptance=const("pending")),
+        construction=record(asset=var("asset"), tokens=get(var("selected"), "/tokens"), seed=get(inputs, "/seed"),
+                            nativeConstruction=get(var("construction_context"), "/retained"), ownedOperations=const(entries), empiricalAcceptance=const("pending")),
         encoded=var("encoded_output"), format_="glb", medium="media:mesh"))
-    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": {**uuid_functions(), **value_functions()}, "body": body}
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": functions, "body": body}
 
 
 def creator_program(profile, namespace, plan, operations):
@@ -284,6 +268,8 @@ def visual_program(profile, namespace, plan, operations):
     if any(key not in plan["entries"] or plan["entries"][key] not in operations for key in required):
         raise OwnedFault("incomplete_plan", "Visual production lacks an actual owned inference/codec entry")
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
+    from .construction_native import native_functions, condition_bindings
+    functions.update(native_functions(namespace, plan, entries))
     context_shape = plan["context_shape"]
     latent_shape = plan["latent_shape"]
     if profile == "E04" and len(latent_shape) != 5 or profile != "E04" and len(latent_shape) != 4:
@@ -296,6 +282,7 @@ def visual_program(profile, namespace, plan, operations):
         ("seed", get(inputs, "/seed")),
         ("source", sources),
         ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
+        *condition_bindings(inputs),
         ("context", get(var("encoded"), "/context")),
         ("mask", get(var("encoded"), "/mask")),
         ("initial", initial),
@@ -328,6 +315,7 @@ def visual_program(profile, namespace, plan, operations):
     ])
     metadata = record(profile=const(profile), revision=get(inputs, "/revision"), seed=var("seed"), latent=var("latent"),
         instruction=get(inputs, "/instruction"), source=var("source_state"), context=var("context"), contextMask=var("mask"),
+        nativeConstruction=get(var("construction_context"), "/retained"),
         numericPolicy=const("strict-reference-v1"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0])))
@@ -347,13 +335,15 @@ def visual_program(profile, namespace, plan, operations):
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": functions, "body": body}
 
 
-def compile_production(profile, namespace, plan, operations):
+def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-visual-flow":
         return visual_program(profile, namespace, plan, operations)
     if plan.get("kind") == "native-score-audio":
-        return audio_program(profile, namespace, plan, operations)
+        from .sound_native import sound_program
+        return sound_program(namespace, plan, operations)
     if plan.get("kind") == "native-discourse-document":
-        return text_program(profile, namespace, plan, operations)
+        from .discourse_native import discourse_program
+        return discourse_program(namespace, plan, operations)
     if plan.get("kind") == "native-phonology-voice":
         return voice_program(profile, namespace, plan, operations)
     if plan.get("kind") == "native-editable-surface":
@@ -361,7 +351,8 @@ def compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-file-construction":
         return creator_program(profile, namespace, plan, operations)
     if plan.get("kind") == "native-perception":
-        return perception_program(profile, namespace, plan, operations)
+        from .identification_native import identification_program
+        return identification_program(namespace, plan, operations)
     if plan.get("kind") == "owned-program":
         # Domain providers may supply acquired/composed typed programs directly;
         # the complete AST and dependencies are retained in the owned closure.
@@ -370,3 +361,35 @@ def compile_production(profile, namespace, plan, operations):
             raise OwnedFault("incompatible_plan", "Derivative provider program is not an admitted portable term body")
         return program
     raise OwnedFault("incomplete_plan", "Derivative production compiler is unavailable", profile=profile, kind=plan.get("kind"))
+
+
+def compile_production(profile, namespace, plan, operations):
+    """Bind declared nullable defaults inside the actual owned program body.
+
+    Defaults are part of the signed mechanism, not UI-only behavior. Explicit
+    non-null caller values are preserved. Contracts still expose every input
+    role to native binders, including the direct construction role.
+    """
+    program = _compile_production(profile, namespace, plan, operations)
+    defaults = plan.get("input_defaults", {})
+    if not defaults:
+        return program
+
+    def replace_inputs(value):
+        if isinstance(value, list):
+            return [replace_inputs(item) for item in value]
+        if not isinstance(value, dict):
+            return value
+        if value.get("op") == "const":
+            return value
+        if value.get("op") == "input":
+            selected = call("production.inputs")
+            return get(selected, value["path"]) if value.get("path") else selected
+        return {key: replace_inputs(item) for key, item in value.items()}
+
+    program = replace_inputs(program)
+    original = {"op": "input", "path": ""}
+    actual = {name: branch(compare("eq", get(original, "/" + name, None), const(None)), const(default),
+                           get(original, "/" + name)) for name, default in defaults.items()}
+    program.setdefault("functions", {})["production.inputs"] = function([], merge(original, record(**actual)))
+    return program

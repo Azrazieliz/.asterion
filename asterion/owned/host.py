@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import asdict
 from pathlib import Path
+from hashlib import sha256
 
 from .contracts import OwnedFault, digest
 from .creator import Creator, OwnedModelProvider, WorkItem, CollectionJobs
@@ -19,7 +20,8 @@ from .tokenization import ByteTokenizer
 
 
 class NativeIndependentVerifier:
-    def __init__(self, context, contract, *, candidate_namespace, candidate_revision, request_role="candidate", result_role="verification"):
+    def __init__(self, context, contract, *, candidate_namespace, candidate_revision, native_library,
+                 candidate_open_options, plan_handle, request_role="candidate", result_role="verification"):
         self.context, self.contract = context, contract
         matches=[offer for offer in context.offers if offer.contract==contract]
         if len(matches)!=1 or matches[0].owner==candidate_namespace or matches[0].revision==candidate_revision:
@@ -27,16 +29,90 @@ class NativeIndependentVerifier:
         self.offer=matches[0]
         self.revision=self.offer.revision
         self.request_role,self.result_role=request_role,result_role
+        self.library,self.options,self.plan_handle=native_library,dict(candidate_open_options),plan_handle
+        if self.options.get("compute") is not True or self.options.get("edit") is not False or any(key in self.options for key in ("signingKeyFile","publicationGrant","acquisitionGrant")):
+            raise OwnedFault("permission_denied", "Independent candidate execution needs a read-only compute grant without signing or acquisition authority")
+        if plan_handle.namespace!=self.offer.owner or plan_handle.revision!=self.offer.revision:
+            raise OwnedFault("circular_evaluation", "Construction task plan is not owned by the independent pinned verifier")
+
+    def _execute(self,item,prepared,budget):
+        page=self.context.query(self.plan_handle,{"operation":"get","kind":"objects","pointer":"/payload"})
+        if not page.get("complete") or len(page.get("records",()))!=1:
+            raise OwnedFault("unavailable_verifier", "Independent frozen construction task plan is unavailable")
+        row=page["records"][0]
+        plan=row["value"] if "value" in row else row["payload"]
+        if plan["verifier"]!=self.revision or not plan.get("tasks") or not set(item.obligations)<=set(plan["obligations"]):
+            raise OwnedFault("incomplete_verifier", "Frozen independent plan does not cover every required construction obligation")
+        actual=prepared["candidate"]
+        identity=(actual["namespace"],actual["revision"])
+        observed=[]
+        with self.library.open(actual["candidateFile"],**{**self.options,"revision":actual["revision"],"edit":False}) as session:
+            pin=session.request({"method":"capabilities"})
+            if (pin.get("namespace"),pin.get("revision"))!=identity:
+                raise OwnedFault("stale_receipt", "Independent evaluator opened a different actual candidate")
+            closure=session.request({"method":"verifyClosure","history":True,"expected":actual["revision"]})
+            if closure.get("complete") is not True:
+                raise OwnedFault("corrupt_closure", "Actual private candidate closure is incomplete")
+            seen=set()
+            for task in plan["tasks"]:
+                if task["id"] in seen or task["derivative"]!=item.derivative:
+                    raise OwnedFault("invalid_verifier", "Independent construction tasks repeat or target another derivative")
+                seen.add(task["id"])
+                budget.charge(work=1)
+                work=min(task["maximumWork"],budget.max_work-budget.work)
+                memory=min(task["memoryBytes"],budget.max_bytes-budget.reservations)
+                request={"method":"nativeInvoke","namespace":identity[0],"revision":identity[1],"expected":identity[1],"hostView":False,
+                    "operation":task["operation"],"inputs":{**task["inputs"],"revision":identity[1]},"seed":task["seed"],
+                    "maximumWork":work,"budget":{"work":work,"memory_bytes":memory,"read_bytes":memory,"output_bytes":budget.max_outputs-budget.output_bytes}}
+                try:
+                    result=session.request(request)
+                    receipt=result.get("receipt",{})
+                    budget.charge(work=receipt.get("work",receipt.get("fuel",0)+receipt.get("hostWork",0)))
+                    observed.append({"task":task["id"],"result":result,"completed":True})
+                except Exception as failure:
+                    if budget.cancelled():
+                        raise OwnedFault("cancelled", "Independent construction evaluation was cancelled") from failure
+                    observed.append({"task":task["id"],"completed":False,"error":{"code":getattr(failure,"code","native_failure"),"message":str(failure)}})
+            final=session.request({"method":"capabilities"})
+            if (final.get("namespace"),final.get("revision"))!=identity:
+                raise OwnedFault("receiver_adaptation", "Independent verification changed its immutable candidate")
+        return {"plan":{"namespace":self.plan_handle.namespace,"revision":self.plan_handle.revision,"object":self.plan_handle.object_id},
+                "observations":observed,"closure":closure,"candidateRevision":identity[1],"candidateSha256":actual["candidateSha256"]}
 
     def verify(self, item, candidate, budget):
         # Host paths and signing controls are not passed into another file.
-        native=candidate["native"]
-        request={"derivative":item.derivative,"identity":item.identity,"mode":item.mode,"expectedRevision":item.expected_revision,
-            "authority":item.authority,"obligations":list(item.obligations),"evidence":list(item.evidence_roots),
-            "native":{key:native[key] for key in ("namespace","records","content","data","operations")},
-            "modelRevision":candidate.get("owned_model_revision"),"candidateDigest":digest({"native":native["records"],"data":native["data"]})}
-        result=self.context.invoke(self.contract,{self.request_role:request})[self.result_role]
-        if result.get("verifier")!=self.revision or result.get("independent") is not True:
+        prepared=candidate["materialized"]
+        native=prepared["request"]
+        execution=self._execute(item,prepared,budget)
+        chunks=[]
+        reserved=0
+        try:
+            for descriptor in native["chunks"]:
+                if "bytes" in descriptor:
+                    raw=bytes(descriptor["bytes"])
+                else:
+                    size=descriptor.get("length",Path(descriptor["path"]).stat().st_size-descriptor.get("offset",0))
+                    if size<0:
+                        raise OwnedFault("corrupt_closure", "Materialized closure has a negative resource extent")
+                    budget.charge(work=size,reserve=size*32)
+                    reserved+=size*32
+                    with Path(descriptor["path"]).open("rb") as stream:
+                        stream.seek(descriptor.get("offset",0))
+                        raw=stream.read(size)
+                    if len(raw)!=size:
+                        raise OwnedFault("corrupt_closure", "Materialized closure resource ended before its bound extent")
+                if sha256(raw).hexdigest()!=descriptor["expectedSha256"]:
+                    raise OwnedFault("corrupt_closure", "Materialized closure bytes changed before independent verification")
+                chunks.append({"kind":descriptor["kind"],"bytes":list(raw),"sha256":descriptor["expectedSha256"]})
+            request={"derivative":item.derivative,"identity":item.identity,"mode":item.mode,"expectedRevision":item.expected_revision,
+                "authority":item.authority,"obligations":list(item.obligations),"evidence":list(item.evidence_roots),
+                "native":{key:native[key] for key in ("namespace","profile","records","exports","ownedRoots","evidenceRoots","dependencies")},
+                "chunks":chunks,"execution":execution,"modelRevision":candidate.get("owned_model_revision"),"candidateDigest":prepared["candidateDigest"],
+                "candidateRevision":prepared["candidate"]["revision"],"candidateSha256":prepared["candidate"]["candidateSha256"]}
+            result=self.context.invoke(self.contract,{self.request_role:request})[self.result_role]
+        finally:
+            budget.release(reserved)
+        if result.get("verifier")!=self.revision or result.get("independent") is not True or result.get("candidateDigest")!=prepared["candidateDigest"]:
             raise OwnedFault("invalid_verifier", "Independent construction mechanism did not return its actual pinned witness")
         return result
 

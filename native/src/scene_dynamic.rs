@@ -81,15 +81,108 @@ enum Property{Translation,Rotation,Scale,Weights}
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Interpolation{Step,Linear,Cubic}
 #[derive(Clone)]
-struct Channel{node:usize,property:Property,interpolation:Interpolation,times:Vec<f32>,values:Vec<f32>,components:usize}
+struct Channel{node:usize,property:Property,interpolation:Interpolation,times:Vec<f64>,values:Vec<f32>,components:usize}
 #[derive(Clone)]
-struct Animation{name:String,channels:Vec<Channel>,start:f32,end:f32}
+struct SurfaceTrack{node:usize,primitive:usize,times:Vec<f64>,positions:Vec<Vec<V3>>,interpolation:Interpolation}
+#[derive(Clone)]
+struct Animation{name:String,channels:Vec<Channel>,surfaces:Vec<SurfaceTrack>,start:f64,end:f64,clock:Option<Value>}
 pub(super) struct Rig{nodes:Vec<Node>,order:Vec<usize>,skins:Vec<Skin>,animations:Vec<Animation>,bytes:usize}
+
+fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTreeMap<&str,usize>,joint_start:usize,nodes:&[Node],bytes:&mut usize,limit:usize,c:&AtomicBool)->Result<Animation>{
+    fn reserve(bytes:&mut usize,n:usize,limit:usize)->Result<()>{
+        *bytes=bytes.checked_add(n).filter(|n|*n<=limit).ok_or("E_LIMIT: retained timeline memory")?;Ok(())
+    }
+    fn seconds(value:&Value)->Result<f64>{
+        let numerator=value["numerator"].as_u64().ok_or("E_CLOCK: nonnegative exact timeline numerator")?;
+        let denominator=value["denominator"].as_u64().filter(|n|*n!=0).ok_or("E_CLOCK: positive exact timeline denominator")?;
+        let seconds=numerator as f64/denominator as f64;
+        if !seconds.is_finite()||seconds>1e12{return Err("E_CLOCK: timeline display range".into());}Ok(seconds)
+    }
+    fn clock(value:&Value,bytes:&mut usize,limit:usize,c:&AtomicBool)->Result<Vec<f64>>{
+        let values=value.as_array().filter(|v|!v.is_empty()).ok_or("E_CLOCK: explicit retained timeline times")?;
+        if values.len()>10_000_000{return Err("E_LIMIT: retained timeline keys".into());}
+        reserve(bytes,values.len().checked_mul(8).ok_or("E_LIMIT: timeline clock bytes")?,limit)?;
+        let mut times=Vec::with_capacity(values.len());
+        for(index,value)in values.iter().enumerate(){if index%4096==0{check(c)?;}let time=seconds(value)?;
+            if times.last().is_some_and(|last|*last>=time){return Err("E_CLOCK: distinct increasing timeline times must remain distinguishable for display".into());}times.push(time);
+        }Ok(times)
+    }
+    fn interpolation(value:&Value)->Result<Interpolation>{match value.as_str().unwrap_or("LINEAR"){
+        "STEP"=>Ok(Interpolation::Step),"LINEAR"=>Ok(Interpolation::Linear),"CUBICSPLINE"=>Ok(Interpolation::Cubic),_=>Err("E_CAPABILITY: retained timeline interpolation".into())}}
+    if value["units"]["position"]!="m"||value["units"]["time"]!="s"||value["units"]["rotation"]!="unit-quaternion-xyzw"{
+        return Err("E_UNITS: retained timeline must declare metres, seconds and unit xyzw rotations".into());
+    }
+    let times=clock(&value["times"],bytes,limit,c)?;let end=seconds(&value["duration"])?;
+    if times[0]!=0.||*times.last().ok_or("E_CLOCK: no retained timeline samples")?>end{return Err("E_CLOCK: retained timeline origin or duration".into());}
+    let rows=value["channels"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let cloth=value["cloth"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if rows.len()>65536||cloth.len()>instances.len(){return Err("E_LIMIT: retained timeline channels".into());}
+    reserve(bytes,rows.len().checked_mul(192).and_then(|n|n.checked_add(cloth.len().checked_mul(160)?)).ok_or("E_LIMIT: timeline metadata")?,limit)?;
+    let mut channels=Vec::with_capacity(rows.len());let mut used=BTreeSet::new();
+    for row in rows{
+        check(c)?;if row["target"]["kind"]!="joint"{return Err("E_CAPABILITY: retained channel target kind".into());}
+        let id=row["target"]["id"].as_str().ok_or("E_IDENTITY: retained channel joint")?;
+        let node=joint_start+*names.get(id).ok_or("E_SCOPE: retained channel owns no such joint")?;
+        if node>=nodes.len(){return Err("E_SCOPE: retained channel joint node".into());}
+        let property=match row["path"].as_str(){Some("rotation")=>Property::Rotation,Some("translation")=>Property::Translation,Some("scale")=>Property::Scale,_=>return Err("E_CAPABILITY: retained channel property".into())};
+        if !used.insert((node,property as u8)){return Err("E_CONFLICT: repeated retained joint property".into());}
+        let interpolation=interpolation(&row["interpolation"])?;let components=if property==Property::Rotation{4}else{3};
+        let channel_times=if let Some(own)=row.get("times"){
+            if row["clock"]["timeUnit"]!="s"||row["clock"]["encoding"]!="rational"{return Err("E_CLOCK: overriding channel times requires an explicit rational second clock".into());}
+            clock(own,bytes,limit,c)?
+        }else{reserve(bytes,times.len().checked_mul(8).ok_or("E_LIMIT: timeline clock copy")?,limit)?;times.clone()};
+        if channel_times.last().is_none_or(|t|*t>end){return Err("E_CLOCK: channel beyond timeline duration".into());}
+        let samples=row["samples"].as_array().filter(|v|v.len()==channel_times.len()).ok_or("E_SHAPE: retained channel sample extent")?;
+        let multiplicity=if interpolation==Interpolation::Cubic{3}else{1};
+        let scalars=samples.len().checked_mul(components).and_then(|n|n.checked_mul(multiplicity)).ok_or("E_LIMIT: retained channel scalars")?;
+        reserve(bytes,scalars.checked_mul(4).ok_or("E_LIMIT: retained channel bytes")?,limit)?;
+        let mut values=Vec::with_capacity(scalars);
+        for(index,sample)in samples.iter().enumerate(){if index%4096==0{check(c)?;}
+            let vectors:Vec<&Value>=if interpolation==Interpolation::Cubic{
+                sample.as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: cubic in tangent, value, out tangent")?.iter().collect()
+            }else{vec![sample]};
+            for(slot,vector)in vectors.iter().enumerate(){let vector=vector.as_array().filter(|v|v.len()==components).ok_or("E_SHAPE: retained channel vector")?;
+                let offset=values.len();for scalar in vector{values.push(scalar.as_f64().filter(|v|v.is_finite()&&v.abs()<=f32::MAX as f64).ok_or("E_TYPE: finite retained channel scalar")?as f32);}
+                if property==Property::Rotation&&(interpolation!=Interpolation::Cubic||slot==1){
+                    let squared=values[offset..].iter().map(|v|(*v as f64)*(*v as f64)).sum::<f64>();
+                    if (squared-1.).abs()>1e-4{return Err("E_INTEGRITY: retained rotation samples must be unit quaternions".into());}
+                }
+            }
+        }
+        channels.push(Channel{node,property,interpolation,times:channel_times,values,components});
+    }
+    let mut surfaces=Vec::with_capacity(cloth.len());let mut surface_ids=BTreeSet::new();
+    for row in cloth{
+        check(c)?;if row["space"]!="world"||row["deformation"]!="final"{return Err("E_CAPABILITY: retained cloth requires final world-space samples".into());}
+        let id=row["component"].as_str().ok_or("E_IDENTITY: retained cloth component")?;
+        let mut matching=parts.iter().enumerate().filter(|(_,part)|part["id"]==id);
+        let(index,_)=matching.next().ok_or("E_SCOPE: retained cloth component")?;
+        if matching.next().is_some(){return Err("E_CONFLICT: ambiguous retained cloth component identity".into());}
+        let instance=instances.get(index).ok_or("E_SCOPE: retained cloth instance")?;
+        if !surface_ids.insert((instance.node,instance.primitive)){return Err("E_CONFLICT: repeated retained cloth component".into());}
+        if row.get("times").is_some(){return Err("E_CLOCK: final cloth samples use the declared timeline clock".into());}
+        let interpolation=interpolation(&row["interpolation"])?;
+        if interpolation==Interpolation::Cubic{return Err("E_CAPABILITY: cloth cubic sampling requires explicit surface tangents".into());}
+        let frames=row["positions"].as_array().filter(|v|v.len()==times.len()).ok_or("E_SHAPE: retained cloth frame extent")?;
+        let count=instance.geometry.positions.len();
+        let extent=frames.len().checked_mul(count.checked_mul(12).and_then(|n|n.checked_add(32)).ok_or("E_LIMIT: cloth frame bytes")?).and_then(|n|n.checked_add(times.len().checked_mul(8)?)).ok_or("E_LIMIT: retained cloth bytes")?;
+        reserve(bytes,extent,limit)?;let mut positions=Vec::with_capacity(frames.len());
+        for frame in frames{if frame.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: retained cloth topology extent".into());}positions.push(native::floats::<3>(frame,c)?);}
+        surfaces.push(SurfaceTrack{node:instance.node,primitive:instance.primitive,times:times.clone(),positions,interpolation});
+    }
+    if channels.is_empty()&&surfaces.is_empty(){return Err("E_INCOMPLETE: retained timeline has no owned channels or surfaces".into());}
+    let clock_bytes=crate::native_program::value_bytes(&value["times"],limit.saturating_sub(*bytes)as u64,0)?
+        .checked_add(crate::native_program::value_bytes(&value["duration"],limit.saturating_sub(*bytes)as u64,0)?).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: retained exact clock metadata")?;
+    reserve(bytes,usize::try_from(clock_bytes)?,limit)?;
+    let name=value["name"].as_str().unwrap_or("Native animation");reserve(bytes,name.len(),limit)?;
+    Ok(Animation{name:name.into(),channels,surfaces,start:0.,end,clock:Some(json!({"times":value["times"],"duration":value["duration"],"units":"s","encoding":"rational"}))})
+}
 impl Rig{
     pub fn native(value:&Value,parts:&[&Value],instances:&[Instance],budget:&RenderBudget,limit:usize,c:&AtomicBool)->Result<Option<Self>>{
         let joints=value["joints"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let deformed=instances.iter().any(|i|!i.geometry.deformation.influences.is_empty()||!i.geometry.deformation.morphs.is_empty());
-        if joints.is_empty()&&!deformed{return Ok(None);}
+        if value.get("animations").is_some_and(|v|!v.is_null()){return Err("E_CAPABILITY: retained native animations require their explicit typed timeline".into());}
+        if joints.is_empty()&&!deformed&&value.get("timeline").is_none(){return Ok(None);}
         let start=instances.iter().map(|i|i.node).max().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: native rig node extent")?;
         let count=start.checked_add(joints.len()).filter(|n|*n<=budget.nodes).ok_or("E_LIMIT: native rig nodes")?;
         let mut bytes=count.checked_mul(192).and_then(|n|n.checked_add(joints.len().checked_mul(72)?)).filter(|n|*n<=limit).ok_or("E_LIMIT: native rig allocation")?;
@@ -133,7 +226,8 @@ impl Rig{
                 inverse.push(if value["matrixConvention"]=="column-major"{matrix}else{std::array::from_fn(|column|std::array::from_fn(|row|matrix[row][column]))});
             }vec![Skin{joints:(start..start+joints.len()).collect(),inverse}]
         };
-        Ok(Some(Self{nodes,order,skins,animations:Vec::new(),bytes}))
+        let animations=if let Some(timeline)=value.get("timeline"){vec![native_timeline(timeline,parts,instances,&names,start,&nodes,&mut bytes,limit,c)?]}else{Vec::new()};
+        Ok(Some(Self{nodes,order,skins,animations,bytes}))
     }
     pub fn load(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,limit:usize,c:&AtomicBool)->Result<Self>{
         if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: rig nodes".into());}
@@ -171,7 +265,7 @@ impl Rig{
         if doc.animations().len()>1024{return Err("E_LIMIT: animation clips".into());}
         let mut animations=Vec::new();
         for animation in doc.animations(){
-            let mut channels=Vec::new();let mut start=f32::INFINITY;let mut end=0f32;let mut bindings=BTreeSet::new();
+            let mut channels=Vec::new();let mut start=f64::INFINITY;let mut end=0f64;let mut bindings=BTreeSet::new();
             for channel in animation.channels(){
                 check(c)?;if channels.len()>=65536{return Err("E_LIMIT: animation channel count".into());}
                 let target=channel.target();let node=target.node().index();let property=match target.property(){
@@ -186,10 +280,10 @@ impl Rig{
                 if components==0||components>256{return Err("E_INTEGRITY: animation component count".into());}
                 let count=channel.sampler().input().count();let multiplicity=if interpolation==Interpolation::Cubic{3}else{1};
                 let scalars=count.checked_mul(components).and_then(|n|n.checked_mul(multiplicity)).ok_or("E_LIMIT: animation sampler extent")?;
-                bytes=bytes.checked_add(count.checked_add(scalars).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: animation bytes")?).filter(|n|*n<=limit).ok_or("E_LIMIT: animation bytes")?;
+                bytes=bytes.checked_add(count.checked_mul(8).and_then(|n|n.checked_add(scalars.checked_mul(4)?)).ok_or("E_LIMIT: animation bytes")?).filter(|n|*n<=limit).ok_or("E_LIMIT: animation bytes")?;
                 if count==0||count>10_000_000{return Err("E_LIMIT: animation timestamps".into());}
                 let reader=channel.reader(|buffer|if buffer.index()==0{Some(blob)}else{None});
-                let times=reader.read_inputs().ok_or("E_INTEGRITY: animation time sampler")?.collect::<Vec<_>>();
+                let times=reader.read_inputs().ok_or("E_INTEGRITY: animation time sampler")?.map(f64::from).collect::<Vec<_>>();
                 if times.len()!=count||times.iter().any(|t|!t.is_finite()||*t<0.)||times.windows(2).any(|w|w[0]>=w[1]){return Err("E_INTEGRITY: strictly ordered animation time".into());}
                 let values=match reader.read_outputs().ok_or("E_INTEGRITY: animation output sampler")?{
                     gltf::animation::util::ReadOutputs::Translations(v) if property==Property::Translation=>v.flatten().collect::<Vec<_>>(),
@@ -202,19 +296,19 @@ impl Rig{
                 start=start.min(times[0]);end=end.max(times[count-1]);channels.push(Channel{node,property,interpolation,times,values,components});
             }
             if channels.is_empty(){return Err("E_INTEGRITY: empty native animation".into());}
-            animations.push(Animation{name:animation.name().unwrap_or("Animation").into(),channels,start,end});
+            animations.push(Animation{name:animation.name().unwrap_or("Animation").into(),channels,surfaces:Vec::new(),start,end,clock:None});
         }
         Ok(Self{nodes,order,skins,animations,bytes})
     }
     pub fn describe(&self)->Value{json!({"nodes":self.nodes.len(),"skins":self.skins.len(),"decodedBytes":self.bytes,
-        "clips":self.animations.iter().enumerate().map(|(i,a)|json!({"index":i,"name":a.name,"start":a.start,"end":a.end,"channels":a.channels.len()})).collect::<Vec<_>>(),
+        "clips":self.animations.iter().enumerate().map(|(i,a)|json!({"index":i,"name":a.name,"start":a.start,"end":a.end,"channels":a.channels.len(),"surfaceTracks":a.surfaces.len(),"clock":a.clock})).collect::<Vec<_>>(),
         "interpolation":["STEP","LINEAR","CUBICSPLINE"],"rotation":"quaternion spherical interpolation; normalized cubic output",
         "deformation":"authored morph deltas followed by normalized linear blend skinning","canonicalState":"original bind buffers and transforms retained"})}
     fn pose(&self,view:&NativeView,c:&AtomicBool)->Result<(Vec<Node>,Vec<M4>)>{
         let mut nodes=self.nodes.clone();
         if let Some(index)=view.animation{
             let animation=self.animations.get(index).ok_or("E_RANGE: native animation index")?;
-            let time=if view.loop_animation&&animation.end>animation.start{animation.start+(view.time-animation.start).rem_euclid(animation.end-animation.start)}else{view.time.clamp(animation.start,animation.end)};
+            let time=animation_time(animation,view);
             for channel in &animation.channels{
                 check(c)?;let value=sample(channel,time)?;let node=&mut nodes[channel.node];
                 match channel.property{Property::Translation=>node.translation=value.try_into().map_err(|_|"E_SHAPE: translation")?,
@@ -229,6 +323,9 @@ impl Rig{
         }Ok((nodes,world))
     }
 }
+fn animation_time(animation:&Animation,view:&NativeView)->f64{
+    if view.loop_animation&&animation.end>animation.start{animation.start+(view.time-animation.start).rem_euclid(animation.end-animation.start)}else{view.time.clamp(animation.start,animation.end)}
+}
 fn quaternion(q:[f32;4])->Result<[f32;4]>{
     let length=q.iter().map(|v|v*v).sum::<f32>().sqrt();if !length.is_finite()||length<1e-12{return Err("E_INTEGRITY: degenerate rotation quaternion".into());}Ok(q.map(|v|v/length))
 }
@@ -238,9 +335,9 @@ fn trs(t:V3,q:[f32;4],s:V3)->M4{
     result[1]=[2.*(x*y-z*w)*s[1],(1.-2.*(x*x+z*z))*s[1],2.*(y*z+x*w)*s[1],0.];
     result[2]=[2.*(x*z+y*w)*s[2],2.*(y*z-x*w)*s[2],(1.-2.*(x*x+y*y))*s[2],0.];result[3]=[t[0],t[1],t[2],1.];result
 }
-fn sample(channel:&Channel,time:f32)->Result<Vec<f32>>{
+fn sample(channel:&Channel,time:f64)->Result<Vec<f32>>{
     let n=channel.times.len();let lower=channel.times.partition_point(|t|*t<=time).saturating_sub(1).min(n-1);let upper=(lower+1).min(n-1);
-    let span=channel.times[upper]-channel.times[lower];let u=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)}else{0.};
+    let span=channel.times[upper]-channel.times[lower];let u=if span>0.{((time-channel.times[lower])/span).clamp(0.,1.)as f32}else{0.};
     let components=channel.components;let stride=components*if channel.interpolation==Interpolation::Cubic{3}else{1};
     let center=if channel.interpolation==Interpolation::Cubic{components}else{0};
     let a=&channel.values[lower*stride+center..lower*stride+center+components];
@@ -249,7 +346,7 @@ fn sample(channel:&Channel,time:f32)->Result<Vec<f32>>{
     if channel.interpolation==Interpolation::Cubic{
         let out=&channel.values[lower*stride+2*components..lower*stride+3*components];let incoming=&channel.values[upper*stride..upper*stride+components];
         let u2=u*u;let u3=u2*u;
-        let values=(0..components).map(|k|(2.*u3-3.*u2+1.)*a[k]+(u3-2.*u2+u)*span*out[k]+(-2.*u3+3.*u2)*b[k]+(u3-u2)*span*incoming[k]).collect::<Vec<_>>();
+        let values=(0..components).map(|k|((2.*u3-3.*u2+1.)as f64*a[k]as f64+(u3-2.*u2+u)as f64*span*out[k]as f64+(-2.*u3+3.*u2)as f64*b[k]as f64+(u3-u2)as f64*span*incoming[k]as f64)as f32).collect::<Vec<_>>();
         if values.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: cubic animation overflow".into());}return Ok(values);
     }
     if channel.property==Property::Rotation{
@@ -263,14 +360,48 @@ fn sample(channel:&Channel,time:f32)->Result<Vec<f32>>{
 }
 
 pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<Asset>{
-    let Some(rig)=&asset.rig else{return Ok(asset.clone())};let(nodes,world)=rig.pose(view,c)?;
-    let mut result=asset.clone();result.rig=None;let mut bytes=rig.bytes+
-        asset.description["decodedGeometryBytes"].as_u64().unwrap_or(0) as usize+asset.description["decodedImageBytes"].as_u64().unwrap_or(0) as usize;
+    let Some(rig)=&asset.rig else{return Ok(asset.clone())};
+    let scratch=rig.nodes.len().checked_mul(256).and_then(|n|n.checked_add(rig.nodes.iter().map(|n|n.weights.len()*4).sum::<usize>())).ok_or("E_LIMIT: posed rig scratch")?;
+    let metadata=crate::native_program::value_bytes(&asset.description,budget.decoded_bytes as u64,0)?
+        .checked_add(crate::native_program::value_bytes(&asset.bindings,budget.decoded_bytes as u64,0)?).ok_or("E_LIMIT: posed metadata")?;
+    let mut bytes=rig.bytes.checked_add(usize::try_from(asset.description["decodedGeometryBytes"].as_u64().unwrap_or(0))?)
+        .and_then(|n|n.checked_add(usize::try_from(asset.description["decodedImageBytes"].as_u64().unwrap_or(0)).ok()?))
+        .and_then(|n|n.checked_add(scratch)).and_then(|n|n.checked_add(usize::try_from(metadata.checked_mul(2)?).ok()?))
+        .filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: posed aggregate memory")?;
+    let(nodes,world)=rig.pose(view,c)?;let mut result=asset.clone();result.rig=None;
+    let animation=view.animation.map(|index|rig.animations.get(index).ok_or("E_RANGE: native animation index")).transpose()?;
     let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];
     for instance in &mut result.instances{
         check(c)?;let node=&nodes[instance.node];let source=&instance.geometry;
+        let surface=animation.and_then(|clip|clip.surfaces.iter().find(|track|track.node==instance.node&&track.primitive==instance.primitive).map(|track|(track,animation_time(clip,view))));
         let has_deformation=node.skin.is_some()||!source.deformation.morphs.is_empty();
-        if !has_deformation{instance.world=world[instance.node];instance.normal=normal_matrix(instance.world)?;}
+        if let Some((track,time))=surface{
+            // Cloth samples already contain the final world-space solution.
+            // Applying the owning joint or component transform again would
+            // incorrectly double the file's solved motion.
+            let per_vertex=24+source.tangents.as_ref().map_or(0,|_|16)+source.colors.as_ref().map_or(0,|_|16)+source.uvs.len()*8;
+            let extent=source.positions.len().checked_mul(per_vertex).and_then(|n|n.checked_add(source.triangles.len().checked_mul(12)?))
+                .and_then(|n|n.checked_add(source.deformation.bytes())).ok_or("E_LIMIT: posed final surface bytes")?;
+            bytes=bytes.checked_add(extent).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: posed final surface memory")?;
+            let mut geometry=(**source).clone();
+            let lower=track.times.partition_point(|t|*t<=time).saturating_sub(1).min(track.times.len()-1);let upper=(lower+1).min(track.times.len()-1);
+            let span=track.times[upper]-track.times[lower];let u=if span>0.&&track.interpolation==Interpolation::Linear{((time-track.times[lower])/span).clamp(0.,1.)}else{0.};
+            for(index,target)in geometry.positions.iter_mut().enumerate(){if index%4096==0{check(c)?;}
+                for axis in 0..3{target[axis]=((1.-u)*track.positions[lower][index][axis]as f64+u*track.positions[upper][index][axis]as f64)as f32;}
+                if target.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: retained surface interpolation overflow".into());}
+            }
+            let normals=geometry.normals.get_or_insert_with(||vec![[0.;3];geometry.positions.len()]);normals.fill([0.;3]);
+            for(index,triangle)in geometry.triangles.iter().enumerate(){if index%4096==0{check(c)?;}
+                let[a,b,d]=triangle.map(|i|i as usize);let face=cross(sub(geometry.positions[b],geometry.positions[a]),sub(geometry.positions[d],geometry.positions[a]));
+                if face.iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: retained surface normal overflow".into());}
+                for vertex in [a,b,d]{normals[vertex]=add(normals[vertex],face);if normals[vertex].iter().any(|v|!v.is_finite()){return Err("E_MATERIALIZATION: retained surface normal accumulation overflow".into());}}
+            }
+            // Degenerate triangles contribute no lighting; actual triangle UVs
+            // supply tangent directions for normal-mapped material sampling.
+            if normals.iter().any(|n|dot(*n,*n)<=1e-20){geometry.normals=None;}else{for normal in normals{*normal=norm(*normal);}}
+            geometry.tangents=None;geometry.deformation=Deformation::default();instance.geometry=Arc::new(geometry);instance.world=IDENTITY;instance.normal=normal_matrix(IDENTITY)?;
+        }
+        else if !has_deformation{instance.world=world[instance.node];instance.normal=normal_matrix(instance.world)?;}
         else{
             bytes=bytes.checked_add(source.positions.len()*(12+source.normals.as_ref().map_or(0,|_|12)+source.tangents.as_ref().map_or(0,|_|16)+source.colors.as_ref().map_or(0,|_|16)+source.uvs.len()*8)+source.triangles.len()*12+source.deformation.bytes())
                 .filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: posed geometry memory")?;

@@ -157,7 +157,15 @@ pub fn encode(program:&Value,inputs:&Value,source:&dyn ParameterSource,budget:&m
     let binding=&program["context_encode"];let context_name=binding["input"].as_str().ok_or("E_MODEL: captured context input")?;
     let context=inputs.get(context_name).ok_or("E_CONTEXT: actual user input missing")?;
     let bytes=if binding["textOnly"]==true{context.as_str().ok_or("E_TYPE: actual user text")?.as_bytes().to_vec()}else{serde_json::to_vec(context)?};
-    let tokens=encode_bytes(&bytes,tokenizer,&pieces,budget,cancel)?;let encoder_input=binding["token_input"].as_str().ok_or("E_MODEL: context token binding")?;
+    let tokens=encode_bytes(&bytes,tokenizer,&pieces,budget,cancel)?;
+    if program["encode_only"]==true{
+        let capacity=size(program,"token_capacity")?;if tokens.len()>capacity{return Err("E_BUDGET: actual native token sequence exceeds its admitted capacity".into());}
+        let pad=size(tokenizer,"pad")?;let mut values=vec![pad;capacity];
+        for(index,&token)in tokens.iter().enumerate(){if token>16_777_216{return Err("E_MODEL: exact native token identity".into());}values[index]=token;}
+        budget.charge(u64::try_from(capacity)?,cancel)?;
+        return Ok(json!({"tokens":{"shape":[1,capacity],"values":values},"mask":{"shape":[1,1,1,capacity],"values":(0..capacity).map(|i|if i<tokens.len(){1}else{0}).collect::<Vec<_>>()},"tokenCount":tokens.len()}));
+    }
+    let encoder_input=binding["token_input"].as_str().ok_or("E_MODEL: context token binding")?;
     let encoder_shape=encoder["inputs"][encoder_input]["shape"].as_array().filter(|s|s.len()==2&&s[0]==1).ok_or("E_MODEL: context encoder shape")?;
     let capacity=usize::try_from(encoder_shape[1].as_u64().ok_or("E_MODEL: context capacity")?)?;
     if tokens.len()>capacity{return Err("E_BUDGET: complete context exceeds owned admitted capacity".into());}

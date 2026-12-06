@@ -163,6 +163,39 @@ fn number_compare(a:&Value,b:&Value)->Result<Option<std::cmp::Ordering>> {
     }
     Ok(None)
 }
+/// Explicit ordering of represented real numbers, without converting a wide
+/// integer to binary64 or forcing a subnormal into the bounded Rational type.
+/// Equality of typed native values remains a separate canonical-byte predicate.
+pub(crate) fn exact_real_compare(a:&Value,b:&Value)->Result<Option<std::cmp::Ordering>>{
+    use std::cmp::Ordering;
+    struct Real{negative:bool,numerator:u128,denominator:u128,exponent:i32}
+    fn parts(value:&Value)->Result<Option<Real>>{
+        if value.is_object()&&value.get("numerator").is_some(){
+            let rational:Rational=serde_json::from_value(value.clone())?;rational.validate()?;
+            return Ok(Some(Real{negative:rational.numerator<0,numerator:rational.numerator.unsigned_abs()as u128,
+                denominator:rational.denominator as u128,exponent:0}));
+        }
+        if let Some(value)=value.as_i64(){return Ok(Some(Real{negative:value<0,numerator:value.unsigned_abs()as u128,denominator:1,exponent:0}));}
+        if let Some(value)=value.as_u64(){return Ok(Some(Real{negative:false,numerator:value as u128,denominator:1,exponent:0}));}
+        if !value.as_number().is_some_and(|number|number.is_f64()){return Ok(None);}
+        let value=value.as_f64().filter(|value|value.is_finite()).ok_or("E_NUMERIC: finite exact-real operand")?;
+        let bits=value.to_bits();let exponent=((bits>>52)&0x7ff)as i32;let fraction=bits&((1u64<<52)-1);
+        let(significand,exponent)=if exponent==0{(fraction,-1074)}else{(fraction|(1u64<<52),exponent-1023-52)};
+        Ok(Some(Real{negative:bits>>63!=0&&significand!=0,numerator:significand as u128,denominator:1,exponent}))
+    }
+    let(Some(a),Some(b))=(parts(a)?,parts(b)?)else{return Ok(None);};
+    if a.negative!=b.negative{return Ok(Some(if a.negative{Ordering::Less}else{Ordering::Greater}));}
+    let left=a.numerator.checked_mul(b.denominator).ok_or("E_NUMERIC: exact-real cross product")?;
+    let right=b.numerator.checked_mul(a.denominator).ok_or("E_NUMERIC: exact-real cross product")?;
+    let order=if left==0||right==0{left.cmp(&right)}else{
+        let left_bits=128-left.leading_zeros()as i32;let right_bits=128-right.leading_zeros()as i32;
+        let order=(left_bits+a.exponent).cmp(&(right_bits+b.exponent));
+        if order!=Ordering::Equal{order}
+        else if a.exponent>=b.exponent{left.checked_shl((a.exponent-b.exponent)as u32).ok_or("E_NUMERIC: exact-real alignment")?.cmp(&right)}
+        else{left.cmp(&right.checked_shl((b.exponent-a.exponent)as u32).ok_or("E_NUMERIC: exact-real alignment")?)}
+    };
+    Ok(Some(if a.negative{order.reverse()}else{order}))
+}
 pub fn predicate(expression:&Value,state:&Value,budget:&mut Budget<'_>)->Result<Truth> {
     fn eval(e:&Value,s:&Value,b:&mut Budget<'_>,depth:u32)->Result<Truth> {
         b.charge(1,0)?;

@@ -41,7 +41,9 @@ def serve(session,port=0,*,ready=None):
                     require(secrets.compare_digest(q.pop("token",""),token),"E_PERMISSION","Invalid session")
                     require(getattr(session,"native",False),"E_CAPABILITY","Native viewport requires a neutral file")
                     capabilities=session.request({"method":"capabilities"})
-                    require(q.get("revision")==capabilities["revision"] and q.get("namespace")==capabilities["namespace"],"E_STALE","Viewport revision changed")
+                    require(q.get("revision") and q.get("namespace"),"E_STALE","Viewport requires an exact native source pin")
+                    if q.get("namespace")==capabilities["namespace"] and not q.get("outputView"):
+                        require(q.get("revision")==capabilities["revision"],"E_STALE","Viewport revision changed")
                     width,height=int(q.pop("width","960")),int(q.pop("height","720"))
                     for key in ("yaw","pitch","zoom","time","sectionPosition"):
                         if key in q: q[key]=float(q[key])
@@ -49,6 +51,7 @@ def serve(session,port=0,*,ready=None):
                         if key in q: q[key]=int(q[key])
                     if "loopAnimation" in q: q["loopAnimation"]=q["loopAnimation"]=="true"
                     if "hostView" in q: q["hostView"]=q["hostView"]=="true"
+                    if "outputView" in q: q["outputView"]=q["outputView"]=="true"
                     if "isolation" in q: q["isolation"]=json.loads(q["isolation"]) if q["isolation"] else None
                     q["expected"]=q["revision"]
                     return self.body(200,"image/png",session.frame(width,height,q))
@@ -68,6 +71,7 @@ def serve(session,port=0,*,ready=None):
                     grant={key:int(q[key]) for key in ("lease_epoch","generation") if key in q}
                     if "lease" in q: grant["lease"]=q["lease"]
                     if "hostView" in q: grant["hostView"]=q["hostView"]=="true"
+                    if "outputView" in q: grant["outputView"]=q["outputView"]=="true"
                     info=session.resource_info(name,rev,handle=grant)
                     size,mime=info["size"],info["mime"]
                 else:
