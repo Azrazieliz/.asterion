@@ -53,20 +53,21 @@ def causal_functions():
                 merge(var("acc"),{"op":"object","entries":array(array(var("id"),var("entity")))}),"stable-narrative-entity-identity"))}),
         ("events",get(var("plan"),"/events")),
         ("unique",require(compare("eq",length(var("events")),length({"op":"unique","value":map_(var("events"),"event",get(var("event"),"/id"))})),const(True),"unique-narrative-events")),
-    ],{"op":"fold","value":var("events"),"itemName":"event","initial":record(memory=merge(var("memory"),record(entities=var("entities"))),lastTime=const(0),trace=const([])),
+    ],{"op":"fold","value":var("events"),"itemName":"event","initial":record(memory=record(entities=var("entities"),assertions=get(var("memory"),"/assertions"),events=get(var("memory"),"/events")),lastTime=const(0),trace=const([])),
         "body":call("apply_event",var("acc"),var("event"),var("protected"))}))
     return functions
 
 
 def discourse_program(namespace,plan,operations):
     entries={key:operations[name] for key,name in plan["entries"].items()}
-    required={"context","plan","plan_context","document","claim_tokens","judge","export"}
+    required={"context","plan","plan_context","document","revision","source_decode","claim_tokens","judge","export"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Native Writing requires its actual causal and entailment mechanisms")
     calibration=plan["semantic_calibration"]
     if not calibration.get("calibration_revision") or not calibration.get("evidence") or calibration.get("temperature",0)<=0 or not 0<calibration.get("acceptance_probability",0)<1:
         raise OwnedFault("unacquired","Native parse-back requires actual independent calibration")
-    functions={**uuid_functions(),**value_functions(),**causal_functions()}
+    from .document_revision_native import revision_functions
+    functions={**uuid_functions(),**value_functions(),**causal_functions(),**revision_functions(namespace,entries,plan["revision_limits"])}
     base=plan_schema(NarrativeMemory.from_record({"entities":{},"assertions":{},"events":{}}),**plan["discourse_limits"])
     entity=base["properties"]["entities"]["items"]["properties"]
     properties={key:const(value) for key,value in entity.items() if key!="source"}
@@ -88,30 +89,38 @@ def discourse_program(namespace,plan,operations):
         calibration=const(calibration["calibration_revision"]),canonical_acceptance=const(False),source=const("owned-semantic-inference"))))
     inputs={"op":"input","path":""}
     values=[
+        ("source_document",call("revision.source",inputs)),
         ("memory",get(inputs,"/nativeMemory",{"entities":{},"assertions":{},"events":{}})),
         ("memory_handle",get(inputs,"/memoryHandle",None)),
         ("memory",branch(compare("eq",var("memory_handle"),const(None)),var("memory"),bind([
             ("selected",{"op":"native.query","request":scoped_request(var("memory_handle"),operation=const("get"),kind=const("objects"),id=get(var("memory_handle"),"/object"),pointer=get(inputs,"/memoryPointer"))}),
         ],get(require({"op":"and","items":[get(var("selected"),"/complete"),compare("eq",length(get(var("selected"),"/records")),const(1))]},
             at(get(var("selected"),"/records"),const(0)),"actual-pinned-narrative-memory"),"/value")))),
-        ("encoded",get(native_invocation(namespace,entries["context"],record(captured_context=record(instruction=get(inputs,"/instruction"),nativeMemory=var("memory"),protected=get(inputs,"/protectedAssertions",[])))),"/result")),
+        ("encoded",get(native_invocation(namespace,entries["context"],record(captured_context=record(instruction=get(inputs,"/instruction"),nativeMemory=var("memory"),
+            sourceText=branch(compare("eq",var("source_document"),const(None)),const(None),get(var("source_document"),"/text")),
+            protected=get(inputs,"/protectedAssertions",[]),protectedSpans=get(inputs,"/protectedSpans",[])))),"/result")),
         ("planned",get(native_invocation(namespace,entries["plan"],record(context_tensor=get(var("encoded"),"/context"),context_mask=get(var("encoded"),"/mask"),value_schema=call("plan_schema",var("memory")))),"/result")),
         ("selected",call("choose",var("planned"),get(inputs,"/seed"),get(inputs,"/deterministic",False))),
         ("plan",get(var("selected"),"/value")),
         ("causal",call("apply_plan",var("memory"),var("plan"),get(inputs,"/protectedAssertions",[]))),
         ("tokens",call("padded_tokens",get(var("selected"),"/tokens"),const(plan["plan_capacity"]))),
         ("condition",get(native_invocation(namespace,entries["plan_context"],record(tokens=var("tokens"),native=get(var("encoded"),"/context"),native_mask=get(var("encoded"),"/mask"))),"/result/outputs")),
-        ("documents",get(native_invocation(namespace,entries["document"],record(context_tensor=get(var("condition"),"/context"),context_mask=get(var("condition"),"/mask"))),"/result")),
-        ("document",call("choose",var("documents"),get(inputs,"/seed"),get(inputs,"/deterministic",False))),
+        ("revision",branch(compare("eq",var("source_document"),const(None)),const(None),call("revision.realize",get(var("source_document"),"/text"),var("memory"),var("plan"),
+            get(inputs,"/protectedSpans",[]),get(inputs,"/instruction"),get(inputs,"/seed"),get(inputs,"/deterministic",False)))),
+        ("document",branch(compare("eq",var("revision"),const(None)),bind([
+            ("documents",get(native_invocation(namespace,entries["document"],record(context_tensor=get(var("condition"),"/context"),context_mask=get(var("condition"),"/mask"))),"/result")),
+        ],call("choose",var("documents"),get(inputs,"/seed"),get(inputs,"/deterministic",False))),record(value=record(text=get(var("revision"),"/text")),tokens=get(var("revision"),"/tokens")))),
         ("text",get(var("document"),"/value/text")),
         ("witnesses",{"op":"fold","value":get(var("plan"),"/events"),"itemName":"event","initial":const([]),
             "body":concat(var("acc"),map_(concat(get(var("event"),"/preconditions"),get(var("event"),"/effects")),"claim",
                 call("judge_claim",var("text"),var("claim"),var("event"),get(var("condition"),"/context"),get(var("condition"),"/mask"))))}),
         ("consistent",require(all_(var("witnesses"),"witness",compare("ne",get(var("witness"),"/status"),const("contradicted"))),const(True),"semantic-parse-back-contradiction")),
         ("encoded_output",get(native_invocation(namespace,entries["export"],record(text=var("text"))),"/result")),
+        ("result_extent",require(compare("le",{"op":"bytes.length","bytes":get(var("encoded_output"),"/bytes")},const(plan["revision_limits"]["maximum_result_bytes"])),const(True),"complete-document-result-resource-profile")),
     ]
     retained=record(text=var("text"),plan=var("plan"),planTokens=get(var("selected"),"/tokens"),tokens=get(var("document"),"/tokens"),
-        narrativeMemory=get(var("causal"),"/memory"),causalTrace=get(var("causal"),"/trace"),semanticWitnesses=var("witnesses"),
+        narrativeMemory=get(var("causal"),"/memory"),sourceMemory=var("memory"),causalTrace=get(var("causal"),"/trace"),semanticWitnesses=var("witnesses"),
+        revision=var("revision"),sourceDocument=var("source_document"),
         seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,
         "body":bind(values,native_result("E07",namespace,plan,payload=retained,construction=retained,encoded=var("encoded_output"),format_="txt",medium="media:text"))}

@@ -11,11 +11,52 @@ use std::cell::{RefCell,Cell};
 fn shape(value:&Value)->Result<Vec<usize>>{
     value.as_array().ok_or("E_TYPE: tensor shape")?.iter().map(|n|Ok(usize::try_from(n.as_u64().ok_or("E_TYPE: tensor axis")?)?)).collect()
 }
-fn tensor(value:&Value)->Result<Tensor>{
+fn tensor(value:&Value)->Result<Tensor>{tensor_for(value,&Value::Null)}
+fn tensor_for(value:&Value,signature:&Value)->Result<Tensor>{
+    let dtype=value["dtype"].as_str().unwrap_or("float32");
+    let direct=matches!(dtype,"float32"|"f32"|"<f4"|"f32le");
+    let conversion=&signature["conversion"];
+    let exact=conversion["rounding"]=="exact"&&conversion["purpose"]=="lossless-integer-index";
+    if !direct&&!(conversion["to"]=="f32"&&conversion["from"].as_array().is_some_and(|types|types.iter().any(|source|source==dtype))&&
+        (exact||(conversion["rounding"]=="nearest-even"&&conversion["purpose"]=="derived-conditioning"))){
+        return Err("E_INCOMPATIBLE: f32 kernel needs an explicit owned conversion from the actual source dtype".into());
+    }
+    let scalar=|value:&Value|->Result<f32>{
+        let integer=match dtype{
+            "uint8"|"|u1"=>Some((0i128,u8::MAX as i128)),"uint16"|"<u2"=>Some((0,u16::MAX as i128)),
+            "uint32"|"<u4"=>Some((0,u32::MAX as i128)),"uint64"|"<u8"=>Some((0,u64::MAX as i128)),
+            "int8"|"|i1"=>Some((i8::MIN as i128,i8::MAX as i128)),"int16"|"<i2"=>Some((i16::MIN as i128,i16::MAX as i128)),
+            "int32"|"<i4"=>Some((i32::MIN as i128,i32::MAX as i128)),"int64"|"<i8"=>Some((i64::MIN as i128,i64::MAX as i128)),_=>None};
+        let actual=if let Some((minimum,maximum))=integer{
+            let represented=value.as_i64().map(i128::from).or_else(||value.as_u64().map(i128::from)).ok_or("E_TYPE: actual integer tensor scalar")?;
+            if represented<minimum||represented>maximum{return Err("E_TYPE: scalar exceeds its actual declared integer dtype".into());}
+            represented as f32
+        }else{
+            if exact{return Err("E_INCOMPATIBLE: exact integer conversion requires an actual integer source representation".into());}
+            if !matches!(dtype,"float32"|"f32"|"<f4"|"f32le"|"float64"|"<f8"|"f64"|"float16"|"<f2"|"bfloat16"){
+                return Err("E_TYPE: unsupported source tensor representation for this owned f32 conversion".into());
+            }
+            value.as_f64().filter(|number|number.is_finite()&&number.abs()<=f32::MAX as f64).ok_or("E_TYPE: finite f32 conditioning domain")? as f32
+        };
+        if exact&&operative::contracts::exact_real_compare(value,&json!(actual as f64))?!=Some(std::cmp::Ordering::Equal){
+            return Err("E_INCOMPATIBLE: lexical index cannot be represented losslessly in the selected f32 engine".into());
+        }Ok(actual)
+    };
     let dimensions=shape(&value["shape"])?;
-    let values=value["values"].as_array().ok_or("E_TYPE: tensor values")?.iter()
-        .map(|x|x.as_f64().filter(|x|x.is_finite()&&x.abs()<=f32::MAX as f64).map(|x|x as f32).ok_or_else(||"E_TYPE: finite f32 tensor value".into()))
-        .collect::<Result<Vec<_>>>()?;
+    let extent=dimensions.iter().try_fold(1usize,|size,axis|size.checked_mul(*axis).ok_or("E_LIMIT: input tensor extent"))?;
+    let values=if let Some(raw)=value.get("bytes"){
+        if !direct{return Err("E_INCOMPATIBLE: packed source conversion needs the owned source's declared byte decoder before this numerical input".into());}
+        if value.get("values").is_some(){return Err("E_TYPE: tensor has competing scalar and byte representations".into());}
+        let raw=raw.get("nativeBytes").unwrap_or(raw).as_array().ok_or("E_TYPE: actual f32le native bytes")?;
+        if raw.len()!=extent.checked_mul(4).ok_or("E_LIMIT: tensor byte extent")?{return Err("E_TYPE: actual f32le byte extent differs from shape".into());}
+        let mut values=Vec::new();values.try_reserve_exact(extent).map_err(|_|"E_RESOURCE_EXHAUSTED: f32 input allocation")?;
+        for bytes in raw.chunks_exact(4){let mut word=[0u8;4];for(index,value)in bytes.iter().enumerate(){word[index]=u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?;}
+            values.push(f32::from_le_bytes(word));}values
+    }else{
+        let raw=value["values"].as_array().ok_or("E_TYPE: tensor values")?;
+        if raw.len()!=extent{return Err("E_TYPE: actual tensor scalar extent differs from shape".into());}
+        raw.iter().map(scalar).collect::<Result<Vec<_>>>()?
+    };
     Tensor::new(dimensions,values)
 }
 struct NativeParameters<'a>{source:&'a PackageSnapshot,read_bytes:Cell<u64>,read_limit:u64,reads:Option<std::sync::Arc<operative::ReadMeter>>}
@@ -30,13 +71,17 @@ impl ParameterSource for NativeParameters<'_>{
         let mut values=Vec::with_capacity(extent);let mut hash=Sha256::new();let mut carry=Vec::new();let mut total=0usize;
         for reference in descriptor["chunks"].as_array().ok_or("E_INCOMPLETE: actual native parameter chunks")?{
             if cancelled.load(Ordering::Acquire){return Err("E_CANCELLED: parameter read".into());}
-            let scratch=reference["bytes"].as_u64().ok_or("E_TYPE: parameter chunk extent")?.checked_mul(2).ok_or("E_LIMIT: parameter scratch")?;
+            let actual=self.source.reader.reference(Digest::from_str(operative::field(reference,"chunk")?)?)?;
+            if actual.kind!=ChunkKind::NATIVE||reference["kind"].as_u64()!=Some(u64::from(actual.kind.0))||reference["bytes"].as_u64()!=Some(actual.raw_bytes){
+                return Err("E_INTEGRITY: parameter descriptor differs from actual bounded native chunk".into());
+            }
+            let scratch=actual.raw_bytes.checked_mul(2).ok_or("E_LIMIT: parameter scratch")?;
             let peak=budget.live_bytes.checked_add(scratch).filter(|n|*n<=budget.max_bytes).ok_or("E_RESOURCE_EXHAUSTED: parameter decode scratch")?;
             budget.peak_bytes=budget.peak_bytes.max(peak);
-            let raw=reference["bytes"].as_u64().ok_or("E_TYPE: actual parameter chunk bytes")?;
+            let raw=actual.raw_bytes;
             let used=self.read_bytes.get().checked_add(raw).filter(|bytes|*bytes<=self.read_limit).ok_or("E_RESOURCE_EXHAUSTED: parameter read grant")?;
             if let Some(reads)=&self.reads{reads.reserve(raw)?;}self.read_bytes.set(used);
-            let chunk=self.source.reader.get_bounded(Digest::from_str(operative::field(reference,"chunk")?)?,budget.max_bytes.saturating_sub(budget.live_bytes),cancelled)?;
+            let chunk=self.source.reader.get_bounded(actual.digest,budget.max_bytes.saturating_sub(budget.live_bytes),cancelled)?;
             if chunk.kind!=ChunkKind::NATIVE||reference["kind"].as_u64()!=Some(u64::from(chunk.kind.0))||reference["bytes"].as_u64()!=Some(chunk.bytes.len() as u64){return Err("E_INTEGRITY: parameter native reference".into());}
             total=total.checked_add(chunk.bytes.len()).filter(|n|*n<=bytes).ok_or("E_INTEGRITY: parameter overrun")?;
             hash.update(&chunk.bytes);carry.extend_from_slice(&chunk.bytes);
@@ -60,7 +105,9 @@ pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Bu
     let record=source.record("objects",program_id,budget)?.ok_or("E_INCOMPLETE: owned native program")?;
     let program=record.get("payload").ok_or("E_TYPE: owned program payload")?;
     let remaining=budget.limits.work.saturating_sub(budget.work);
+    let request_memory=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?;
     let resident=crate::native_program::value_bytes(&mechanism,budget.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(&record,budget.limits.memory_bytes,0)?)
+        .and_then(|bytes|bytes.checked_add(request_memory))
         .ok_or("E_RESOURCE_EXHAUSTED: owned program metadata memory")?;
     let compute_memory=budget.limits.memory_bytes.checked_sub(resident).filter(|bytes|*bytes>0).ok_or("E_RESOURCE_EXHAUSTED: owned kernel live memory")?;
     let mut numeric=owned_inference::Budget::new(compute_memory,remaining);
@@ -126,6 +173,10 @@ pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Bu
         let value=crate::owned_transport::execute(program,&q["inputs"],&mut numeric,cancelled)?;
         budget.charge(numeric.work,0)?;budget.output(&value)?;return Ok(value);
     }
+    if q["kernel"]=="geometry.ray-query"{
+        let value=crate::native_geometry::execute(program,&q["inputs"],&mut numeric,cancelled)?;
+        budget.charge(numeric.work,0)?;budget.output(&value)?;return Ok(value);
+    }
     if matches!(q["kernel"].as_str(),Some("sequence.decode"|"sequence.encode")){
         let value=if q["kernel"]=="sequence.decode"{crate::owned_decode::decode(program,&q["inputs"],&parameters,&mut numeric,cancelled)?}
             else{crate::owned_decode::encode(program,&q["inputs"],&parameters,&mut numeric,cancelled)?};
@@ -186,9 +237,15 @@ pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Bu
     }
     let input=if q["inputs"]["tensors"].is_object(){&q["inputs"]["tensors"]}else{&q["inputs"]};
     let input=input.as_object().ok_or("E_TYPE: native tensor inputs")?;
-    let inputs=input.iter().map(|(k,v)|Ok((k.clone(),tensor(v)?))).collect::<Result<BTreeMap<_,_>>>()?;
-    let input_bytes=inputs.values().try_fold(0u64,|sum,t|sum.checked_add(t.bytes()?).ok_or_else(||"E_LIMIT: tensor input bytes".into()))?;
-    if input_bytes>budget.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: tensor input memory".into());}
+    let input_bytes=input.values().try_fold(0u64,|sum,value|->Result<u64>{
+        let dimensions=shape(&value["shape"])?;let extent=dimensions.into_iter().try_fold(1u64,|size,axis|size.checked_mul(axis as u64).ok_or("E_LIMIT: input tensor shape"))?;
+        sum.checked_add(extent.checked_mul(4).ok_or("E_LIMIT: input tensor bytes")?).ok_or_else(||"E_LIMIT: input tensor allocation".into())
+    })?;
+    // The originals remain live while execute() makes its independently
+    // accounted graph values. Admission precedes tensor allocation.
+    numeric.reserve(input_bytes)?;
+    let signatures=if q["kernel"]=="tensor.flow"{&program["field"]["inputs"]}else{&program["inputs"]};
+    let inputs=input.iter().map(|(k,v)|Ok((k.clone(),tensor_for(v,&signatures[k])?))).collect::<Result<BTreeMap<_,_>>>()?;
     let result=match operative::field(q,"kernel")?{
         "tensor.program"=>owned_inference::execute(program,&inputs,&parameters,&mut numeric,cancelled)?,
         "tensor.flow"=>{
@@ -198,22 +255,52 @@ pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Bu
             let plan=&program["integration"];
             let state_name=operative::field(plan,"state")?;let time_name=operative::field(plan,"time")?;
             let velocity_name=operative::field(plan,"velocity")?;
-            let state=inputs.get(state_name).ok_or("E_TYPE: initial native state")?.clone();
+            let original=inputs.get(state_name).ok_or("E_TYPE: initial native state")?;
+            if numeric.live_bytes.checked_add(original.bytes()?).is_none_or(|bytes|bytes>numeric.max_bytes){return Err("E_RESOURCE_EXHAUSTED: initial flow state copy".into());}
+            let state=original.clone();
             let steps=usize::try_from(q["inputs"]["controls"]["steps"].as_u64().or_else(||plan["steps"].as_u64()).ok_or("E_TYPE: integration steps")?)?;
             if steps==0||steps as u64>plan["maximumSteps"].as_u64().ok_or("E_TYPE: integration limit")?{return Err("E_RESOURCE_EXHAUSTED: integration steps".into());}
             let time_shape=shape(&plan["timeShape"])?;let time_extent=time_shape.iter().try_fold(1usize,|a,n|a.checked_mul(*n).ok_or("E_LIMIT: time extent"))?;
             let output=owned_inference::integrate(state,steps,&mut numeric,cancelled,|state,time,b|{
-                let mut arguments=inputs.clone();arguments.insert(state_name.into(),state.clone());
-                arguments.insert(time_name.into(),Tensor::new(time_shape.clone(),vec![time as f32;time_extent])?);
-                owned_inference::execute(field,&arguments,&parameters,b,cancelled)?.remove(velocity_name).ok_or_else(||"E_TYPE: field velocity output".into())
+                let scratch=input_bytes.checked_add(state.bytes()?).and_then(|bytes|bytes.checked_add((time_extent as u64).checked_mul(4)?)).ok_or("E_LIMIT: flow native argument scratch")?;
+                b.reserve(scratch)?;
+                let result=(||{
+                    let mut arguments=inputs.clone();arguments.insert(state_name.into(),state.clone());
+                    arguments.insert(time_name.into(),Tensor::new(time_shape.clone(),vec![time as f32;time_extent])?);
+                    owned_inference::execute(field,&arguments,&parameters,b,cancelled)?.remove(velocity_name).ok_or_else(||"E_TYPE: field velocity output".into())
+                })();b.release(scratch);result
             })?;
             BTreeMap::from([(operative::field(plan,"output")?.to_owned(),output)])
         }
         _=>return Err("E_UNSUPPORTED: generic native kernel".into()),
     };
+    let result_bytes=result.values().try_fold(0u64,|sum,tensor|->Result<u64>{sum.checked_add(tensor.bytes()?).ok_or_else(||"E_LIMIT: owned result tensor memory".into())})?;
+    numeric.reserve(result_bytes)?;
+    let projected=result_bytes.checked_mul(16).and_then(|bytes|bytes.checked_add((result.len()as u64).checked_mul(8192)?)).ok_or("E_LIMIT: typed tensor output projection")?;
+    numeric.reserve(projected)?;
     budget.charge(numeric.work,0)?;budget.observed_precharged_reads(parameters.read_bytes.get())?;
-    let outputs=result.into_iter().map(|(name,t)|(name,json!({"shape":t.shape,"values":t.values}))).collect::<serde_json::Map<_,_>>();
+    let outputs=result.into_iter().map(|(name,t)|(name,json!({"shape":t.shape,"values":t.values,"dtype":"float32"}))).collect::<serde_json::Map<_,_>>();
     let value=json!({"outputs":outputs,"program":program_id,"namespace":source.namespace(),"revision":source.revision(),
         "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes});
     budget.output(&value)?;Ok(value)
+}
+
+#[cfg(test)]
+mod boundary_tests{
+    use super::*;
+    #[test]
+    fn declared_native_types_cannot_silently_enter_f32_kernel()->Result<()>{
+        assert!(tensor(&json!({"shape":[1],"values":[9_007_199_254_740_993u64],"dtype":"uint64"})).is_err());
+        assert!(tensor(&json!({"shape":[1],"values":[1.0000000000000002f64],"dtype":"float64"})).is_err());
+        let value=tensor(&json!({"shape":[1],"bytes":{"nativeBytes":1.25f32.to_le_bytes()},"dtype":"f32le"}))?;
+        assert_eq!(value.values,vec![1.25]);
+        assert!(tensor(&json!({"shape":[2],"bytes":{"nativeBytes":1.25f32.to_le_bytes()},"dtype":"f32le"})).is_err());
+        let declared=json!({"conversion":{"from":["float64"],"to":"f32","rounding":"nearest-even","purpose":"derived-conditioning"}});
+        let original=json!({"shape":[1],"values":[1.0000000000000002f64],"dtype":"float64"});
+        assert_eq!(tensor_for(&original,&declared)?.values,vec![1.0]);assert_eq!(original["values"][0],1.0000000000000002f64);
+        let lexical=json!({"conversion":{"from":["uint64"],"to":"f32","rounding":"exact","purpose":"lossless-integer-index"}});
+        assert!(tensor_for(&json!({"shape":[1],"values":[16_777_217u64],"dtype":"uint64"}),&lexical).is_err());
+        assert_eq!(tensor_for(&json!({"shape":[1],"values":[16_777_216u64],"dtype":"uint64"}),&lexical)?.values,vec![16_777_216.0]);
+        Ok(())
+    }
 }

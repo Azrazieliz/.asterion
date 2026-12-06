@@ -29,7 +29,8 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_open0(
     boundary(env, |e| {
         let path: String = e.get_string(&path)?.into();
         let opts: String = e.get_string(&opts)?.into();
-        Ok(host::open(&path, &serde_json::from_str(&opts)?)? as jlong)
+        if opts.len()>4<<20{return Err("E_LIMIT: native open options".into());}
+        Ok(host::open(&path, &host::parse_control(opts.as_bytes())?)? as jlong)
     })
 }
 #[no_mangle]
@@ -44,8 +45,8 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_request0(
         if q.len() > 4 << 20 {
             return Err("E_LIMIT".into());
         }
-        let v = host::request(id as u64, &serde_json::from_str(&q)?)?;
-        Ok(e.new_string(serde_json::to_string(&v)?)?.into_raw())
+        let encoded=host::request_encoded(id as u64,q.as_bytes(),4)?;
+        Ok(e.new_string(String::from_utf8(encoded)?)?.into_raw())
     })
 }
 #[no_mangle]

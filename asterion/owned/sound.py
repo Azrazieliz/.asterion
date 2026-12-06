@@ -51,7 +51,11 @@ def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_
 def verify_structure(score, *, samples, sample_rate, budget):
     if type(samples) is not int or type(sample_rate) is not int or samples <= 0 or sample_rate <= 0:
         raise OwnedFault("invalid_clock", "Sound duration and sample clock are mandatory")
-    end = Fraction(samples, sample_rate)
+    extent = score.get("renderExtent")
+    if extent is not None:
+        if extent.get("sampleRate") != sample_rate or extent.get("sampleCount") != samples or any(type(extent.get(key)) is not int for key in ("formSamples", "tailSamples", "sampleCount")) or extent["tailSamples"] < 0 or extent["formSamples"] <= 0 or extent["formSamples"] + extent["tailSamples"] != samples:
+            raise OwnedFault("invalid_clock", "Native source-tail extent differs from its actual form/sample clock")
+    end = Fraction(samples if extent is None else extent["formSamples"], sample_rate)
     source_ids = [source["id"] for source in score["sources"]]
     event_ids = [event["id"] for event in score["events"]]
     if len(set(source_ids)) != len(source_ids) or len(set(event_ids)) != len(event_ids):
@@ -101,9 +105,17 @@ def artist_score(native, proposal, *, sample_rate, maximum_samples, budget):
     seconds = lambda value: clock(value) * 60 / (tempo * ticks)
     exact = lambda value: {"numerator": value.numerator, "denominator": value.denominator}
     result = deepcopy(proposal)
-    roles = {event["role"] for event in score["events"]}
+    roles = {event["role"] for event in score["events"]} | {voice["role"] for voice in score["arrangement"]["voices"]}
     if not roles <= {source["id"] for source in result["sources"]}:
         raise OwnedFault("unaccepted_candidate", "The learned source proposal does not realize every actual Artist role", roles=sorted(roles))
+    source_operators = score["arrangement"].get("sourceOperators", {})
+    if set(source_operators) != roles:
+        raise OwnedFault("unavailable_binding", "Every actual Artist instrument role requires its admitted owned source realization", roles=sorted(roles))
+    if "renderTailSeconds" not in timing:
+        raise OwnedFault("unknown_extent", "Artist source tails require their actual explicit clock allowance")
+    tail = clock(timing["renderTailSeconds"])
+    if tail < 0:
+        raise OwnedFault("invalid_clock", "Artist source-tail allowance cannot be negative")
     events = []
     for index, event in enumerate(score["events"]):
         budget.charge(work=1)
@@ -113,21 +125,38 @@ def artist_score(native, proposal, *, sample_rate, maximum_samples, budget):
             "frequency_hz": frequency, "amplitude": event["velocity"], "articulation": event["articulation"],
             "causes": [], "harmonic_role": event["role"], "gesture": event["articulation"], "nativeArtistEvent": deepcopy(event)})
     sections = []
-    for section in score["sections"]:
-        sections.append({"id": digest({"source": native["source"], "section": section["index"]}),
+    for ordinal,section in enumerate(score["sections"]):
+        sections.append({"id": digest({"source": native["source"], "section": section,"ordinal":ordinal}),
             "start": exact(seconds(section["startBar"] * score["metre"]["beatsPerBar"] * ticks)),
             "duration": exact(seconds(section["bars"] * score["metre"]["beatsPerBar"] * ticks)), "purpose": section["state"],
             "meter_numerator": score["metre"]["beatsPerBar"] * beat.numerator, "meter_denominator": beat.denominator,
             "tempo_bpm": exact(tempo), "tonal_context": score["era"], "motif_relations": [], "nativeArtistSection": deepcopy(section)})
     if not sections:
         raise OwnedFault("invalid_score", "Artist has no actual temporal form")
-    samples = (clock(sections[-1]["start"]) + clock(sections[-1]["duration"])) * sample_rate
-    if samples.denominator != 1 or not 0 < samples <= maximum_samples:
+    form_samples = (clock(sections[-1]["start"]) + clock(sections[-1]["duration"])) * sample_rate
+    tail_samples = math.ceil(tail * sample_rate)
+    samples = form_samples + tail_samples
+    if form_samples.denominator != 1 or not 0 < form_samples or samples > maximum_samples:
         raise OwnedFault("resource_exhausted", "Complete Artist passage needs a compatible admitted sample extent", samples=str(samples))
-    result.update(events=[*events, *(event for event in result["events"] if event["source"] not in roles)], sections=sections,
+    result.update(events=events,sources=[source for source in result["sources"] if source["id"] in roles], sections=sections,
                   nativeArtistAuthority=deepcopy(native), protectedArtistEventIds=[event["id"] for event in events],
+                  renderExtent={"sampleRate":sample_rate,"formSamples":int(form_samples),"tailSamples":tail_samples,"sampleCount":int(samples),"tailAuthority":deepcopy(timing)},
                   canonicalAuthorityChanged=False, receiverAdaptation=False)
     return result, int(samples)
+
+
+def processing_chains(native,score,additional,*,sample_rate):
+    """Bind every authored Artist stage to the actual exact source role."""
+    roles={source["id"] for source in score["sources"]}
+    if not set(additional)<=roles:
+        raise OwnedFault("invalid_audio_control","A requested processing role is not an actual source")
+    original={}
+    if native is not None and "ticksPerBeat" in native["score"]:
+        chains=native["score"]["signalChains"]
+        if chains["schema"]!="asterion.signal-chains/1" or chains["sampleRate"]!=sample_rate or not set(chains["roles"])<=roles:
+            raise OwnedFault("semantic_incompatibility","Actual Artist processing representation/clock/roles differ")
+        original=chains["roles"]
+    return {role:[*original.get(role,()),*additional.get(role,())] for role in roles}
 
 
 def plan(model, tokenizer, native, *, assets, request, budget, native_mask=None):
@@ -152,7 +181,7 @@ def plan(model, tokenizer, native, *, assets, request, budget, native_mask=None)
         try:
             value, samples = candidate["value"], request["samples"]
             if request.get("nativeScore") is not None and "ticksPerBeat" in request["nativeScore"]["score"]:
-                value, samples = artist_score(request["nativeScore"], value, sample_rate=model.spec.sample_rate, maximum_samples=samples, budget=budget)
+                value, samples = artist_score(request["nativeScore"], value, sample_rate=model.spec.sample_rate, maximum_samples=request["maximum_output_samples"], budget=budget)
             trace = verify_structure(value, samples=samples, sample_rate=model.spec.sample_rate, budget=budget)
             candidates.append(({**candidate, "value": value, "samples": samples}, trace))
         except OwnedFault as failure:

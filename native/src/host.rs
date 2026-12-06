@@ -6,6 +6,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     ffi::c_void,
     panic::{catch_unwind, AssertUnwindSafe},
@@ -87,6 +88,11 @@ pub fn request(id: u64, q: &Value) -> Result<Value> {
     let host = get(id)?;
     let mut state = host.state.lock().map_err(|_| "E_INTERNAL")?;
     host.cancel.store(false, Ordering::Relaxed);
+    request_locked(&host,&mut state,q)
+}
+fn request_locked(host:&Host,state:&mut State,q:&Value)->Result<Value>{
+    let interactions=interaction_bytes(state,parse_limits(state)?.memory_bytes)?;
+    let _interactions=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(interactions)?),HostSession::Legacy(_)=>None};
     if q["method"]=="accessibilityTree"{
         return Ok(json!({"frame":state.frame_id,"viewport":state.viewport,
             "nodes":state.semantics.iter().map(AccessibleNode::as_json).collect::<Vec<_>>() }));
@@ -94,7 +100,7 @@ pub fn request(id: u64, q: &Value) -> Result<Value> {
     let q = if q["method"]=="accessibilityAction" {
         if q["frame"].as_u64()!=Some(state.frame_id){return Err("E_CONFLICT: stale accessibility frame".into());}
         let at=usize::try_from(q["index"].as_u64().ok_or("E_TYPE")?)?;
-        state.semantics.get(at).and_then(|n|n.action.clone()).ok_or("E_SCOPE: unavailable accessibility action")?
+        Cow::Owned(state.semantics.get(at).and_then(|n|n.action.clone()).ok_or("E_SCOPE: unavailable accessibility action")?)
     } else if q["method"] == "pointer" {
         let x = q["x"].as_f64().ok_or("E_TYPE")? as f32;
         let y = q["y"].as_f64().ok_or("E_TYPE")? as f32;
@@ -105,9 +111,9 @@ pub fn request(id: u64, q: &Value) -> Result<Value> {
         let Some(action) = crate::scene::gesture(&state.hits, start, [x, y]) else {
             return Ok(Value::Null);
         };
-        action
+        Cow::Owned(action)
     } else {
-        q.clone()
+        Cow::Borrowed(q)
     };
     let result=match &mut state.session{
         HostSession::Legacy(session)=>session.request(&q,&host.cancel)?,
@@ -121,6 +127,87 @@ pub fn request(id: u64, q: &Value) -> Result<Value> {
         state.semantics.clear();
     }
     Ok(result)
+}
+
+fn interaction_bytes(state:&State,maximum:u64)->Result<u64>{
+    let mut total=(state.hits.capacity()as u64).checked_mul(std::mem::size_of::<Hit>()as u64)
+        .and_then(|n|n.checked_add((state.semantics.capacity()as u64).checked_mul(std::mem::size_of::<AccessibleNode>()as u64)?))
+        .and_then(|n|n.checked_add(std::mem::size_of::<State>()as u64+256)).ok_or("E_LIMIT: retained host interactions")?;
+    let mut add=|bytes:u64|->Result<()>{total=total.checked_add(bytes).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: retained host interaction memory")?;Ok(())};
+    for hit in &state.hits{add(crate::native_program::value_bytes(&hit.action,maximum,0)?)?;}
+    for node in &state.semantics{add(node.label.capacity()as u64+64)?;if let Some(action)=&node.action{add(crate::native_program::value_bytes(action,maximum,0)?)?;}}
+    Ok(total)
+}
+fn parse_limits(state:&State)->Result<crate::operative::Limits>{
+    let mut limits=match &state.session{HostSession::Native(session)=>{let mut limits=session.host_limits.clone();limits.memory_bytes=session.available_memory()?;limits},
+        HostSession::Legacy(_)=>crate::operative::Limits::default()};
+    limits.memory_bytes=limits.memory_bytes.checked_sub(interaction_bytes(state,limits.memory_bytes)?).ok_or("E_RESOURCE_EXHAUSTED: host request memory after interactions")?;
+    Ok(limits)
+}
+fn parse_json(bytes:&[u8],limits:crate::operative::Limits,cancel:&AtomicBool)->Result<Value>{
+    if bytes.len()>64<<20{return Err("E_LIMIT: host control envelope".into());}
+    let maximum=limits.memory_bytes;let mut budget=crate::operative::Budget::new(limits,cancel);
+    crate::operative::transactions::json_extent(bytes,&mut budget)?;budget.check()?;
+    let value:Value=serde_json::from_slice(bytes)?;
+    if crate::native_program::value_bytes(&value,maximum,0)?.checked_add(bytes.len()as u64).is_none_or(|n|n>maximum){return Err("E_RESOURCE_EXHAUSTED: actual host control projection".into());}
+    Ok(value)
+}
+/// No source handle exists at standalone construction/open/control entry.
+/// Its envelope uses the existing host default grant before any Value tree is
+/// allocated. Per-operation resource settings remain separately validated.
+pub(crate) fn parse_control(bytes:&[u8])->Result<Value>{parse_json(bytes,crate::operative::Limits::default(),&AtomicBool::new(false))}
+/// Parse and dispatch under one session lock. A concurrent operation cannot
+/// consume the retained-memory allowance between admission and materialization.
+pub(crate) fn request_json(id:u64,bytes:&[u8])->Result<Value>{
+    let host=get(id)?;let mut state=host.state.lock().map_err(|_|"E_INTERNAL")?;host.cancel.store(false,Ordering::Relaxed);
+    let q=parse_json(bytes,parse_limits(&state)?,&host.cancel)?;
+    let _envelope=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(bytes.len()as u64)?),HostSession::Legacy(_)=>None};
+    if bytes.len()>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask")){
+        return Err("E_LIMIT: ordinary native request".into());
+    }
+    request_locked(&host,&mut state,&q)
+}
+/// Count the real serde JSON representation (without Unicode normalization),
+/// then encode into an admitted buffer. Dispatch, retained-state admission and
+/// serialization remain under one lock, including the JNI transfer allowance.
+pub(crate) fn request_encoded(id:u64,bytes:&[u8],transfer_copies:u64)->Result<Vec<u8>>{
+    if !(1..=4).contains(&transfer_copies){return Err("E_INTERNAL: host response transfer allowance".into());}
+    let host=get(id)?;let mut state=host.state.lock().map_err(|_|"E_INTERNAL")?;host.cancel.store(false,Ordering::Relaxed);
+    let limits=parse_limits(&state)?;let q=parse_json(bytes,limits.clone(),&host.cancel)?;
+    if bytes.len()>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask")){
+        return Err("E_LIMIT: ordinary native request".into());
+    }
+    let input=crate::native_program::value_bytes(&q,limits.memory_bytes,0)?.checked_add(bytes.len()as u64).ok_or("E_LIMIT: live host envelope extent")?;
+    let _envelope=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(input)?),HostSession::Legacy(_)=>None};
+    let result=request_locked(&host,&mut state,&q)?;
+    let available=parse_limits(&state)?.memory_bytes;
+    let tree=crate::native_program::value_bytes(&result,available,0)?;
+    let available=available.checked_sub(tree).and_then(|size|size.checked_sub(4096)).ok_or("E_RESOURCE_EXHAUSTED: host response tree and serialization scratch")?;
+    let requested=q.get("budget").filter(|value|!value.is_null()).map(|value|serde_json::from_value::<crate::operative::Limits>(value.clone())).transpose()?;
+    let maximum=available/transfer_copies;
+    let maximum=maximum.min(requested.as_ref().map_or(limits.output_bytes,|grant|grant.output_bytes.min(limits.output_bytes)));
+    struct Count<'a>{bytes:u64,maximum:u64,cancel:&'a AtomicBool}
+    impl std::io::Write for Count<'_>{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+            if self.cancel.load(Ordering::Acquire){return Err(std::io::Error::other("E_CANCELLED: host response encoding"));}
+            self.bytes=self.bytes.checked_add(bytes.len()as u64).filter(|sum|*sum<=self.maximum)
+                .ok_or_else(||std::io::Error::other("E_RESOURCE_EXHAUSTED: host encoded response grant"))?;Ok(bytes.len())
+        }
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    let mut count=Count{bytes:0,maximum,cancel:&host.cancel};serde_json::to_writer(&mut count,&result)?;
+    let extent=usize::try_from(count.bytes)?;
+    struct Encode<'a>{bytes:Vec<u8>,maximum:usize,cancel:&'a AtomicBool}
+    impl std::io::Write for Encode<'_>{
+        fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
+            if self.cancel.load(Ordering::Acquire){return Err(std::io::Error::other("E_CANCELLED: host response encoding"));}
+            if self.bytes.len().checked_add(bytes.len()).is_none_or(|sum|sum>self.maximum){return Err(std::io::Error::other("E_INTEGRITY: response encoding exceeded actual count"));}
+            self.bytes.extend_from_slice(bytes);Ok(bytes.len())
+        }
+        fn flush(&mut self)->std::io::Result<()>{Ok(())}
+    }
+    let mut output=Encode{bytes:Vec::new(),maximum:extent,cancel:&host.cancel};output.bytes.try_reserve_exact(extent)?;
+    serde_json::to_writer(&mut output,&result)?;Ok(output.bytes)
 }
 pub fn frame(id: u64, w: u32, h: u32) -> Result<Vec<u8>> {
     let host = get(id)?;
@@ -143,7 +230,8 @@ pub fn range(id: u64, name: &str, start: u64, end: u64) -> Result<Vec<u8>> {
     match &state.session{
         HostSession::Legacy(session)=>session.resource(name,start,end),
         HostSession::Native(session)=>{
-            let mut budget=crate::operative::Budget::new(session.host_limits.clone(),&host.cancel);
+            let mut limits=session.host_limits.clone();limits.memory_bytes=parse_limits(&state)?.memory_bytes;
+            let mut budget=crate::operative::Budget::new(limits,&host.cancel);
             session.resource_bounded(name,start,end,&mut budget)
         },
     }
@@ -155,6 +243,13 @@ pub fn object_frame(id:u64,q:&Value,w:u32,h:u32)->Result<Vec<u8>>{
         HostSession::Native(session)=>Ok(session.render_object(q,w,h,&host.cancel)?.pixels.take()),
         HostSession::Legacy(_)=>Err("E_UNSUPPORTED: native object viewport requires a neutral file".into()),
     }
+}
+fn object_frame_json(id:u64,bytes:&[u8],w:u32,h:u32)->Result<Vec<u8>>{
+    if bytes.len()>4<<20{return Err("E_LIMIT: native viewport envelope".into());}
+    let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;host.cancel.store(false,Ordering::Relaxed);
+    let q=parse_json(bytes,parse_limits(&state)?,&host.cancel)?;
+    match &state.session{HostSession::Native(session)=>Ok(session.render_object(&q,w,h,&host.cancel)?.pixels.take()),
+        HostSession::Legacy(_)=>Err("E_UNSUPPORTED: native object viewport requires a neutral file".into())}
 }
 pub fn close(id: u64) {
     if let Ok(mut r) = handles().lock() {
@@ -205,7 +300,7 @@ pub extern "C" fn ast_abi_version() -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn ast_open(data: *const u8, len: usize) -> AstBuffer {
     guard(|| {
-        let q: Value = serde_json::from_str(input(data, len)?)?;
+        let q=parse_control(input(data,len)?.as_bytes())?;
         let id = open(q["path"].as_str().ok_or("E_TYPE")?, &q)?;
         Ok(serde_json::to_vec(&json!({"handle":id}))?)
     })
@@ -214,11 +309,7 @@ pub unsafe extern "C" fn ast_open(data: *const u8, len: usize) -> AstBuffer {
 pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> AstBuffer {
     guard(|| {
         if data.is_null()||len>64<<20{return Err("E_LIMIT: host request envelope".into());}
-        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
-        if len>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask")){
-            return Err("E_LIMIT: ordinary native request".into());
-        }
-        Ok(serde_json::to_vec(&request(id,&q)?)?)
+        request_encoded(id,std::slice::from_raw_parts(data,len),1)
     })
 }
 /// File construction is deliberately a host entry point, never a mechanism
@@ -227,7 +318,7 @@ pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> As
 pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
     guard(||{
         if data.is_null()||len>64<<20{return Err("E_LIMIT: construction envelope".into());}
-        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        let q=parse_control(std::slice::from_raw_parts(data,len))?;
         Ok(serde_json::to_vec(&crate::native_construct::construct(&q,&AtomicBool::new(false))?)?)
     })
 }
@@ -235,7 +326,7 @@ pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
 pub unsafe extern "C" fn ast_stage_candidate(data:*const u8,len:usize)->AstBuffer{
     guard(||{
         if data.is_null()||len>64<<20{return Err("E_LIMIT: candidate staging envelope".into());}
-        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        let q=parse_control(std::slice::from_raw_parts(data,len))?;
         Ok(serde_json::to_vec(&crate::native_construct::stage_candidate(&q,&AtomicBool::new(false))?)?)
     })
 }
@@ -243,7 +334,7 @@ pub unsafe extern "C" fn ast_stage_candidate(data:*const u8,len:usize)->AstBuffe
 pub unsafe extern "C" fn ast_publish_candidate(data:*const u8,len:usize)->AstBuffer{
     guard(||{
         if data.is_null()||len>64<<20{return Err("E_LIMIT: candidate publication envelope".into());}
-        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        let q=parse_control(std::slice::from_raw_parts(data,len))?;
         Ok(serde_json::to_vec(&crate::native_construct::publish_candidate(&q,&AtomicBool::new(false))?)?)
     })
 }
@@ -252,19 +343,19 @@ pub unsafe extern "C" fn ast_publish_candidate(data:*const u8,len:usize)->AstBuf
 pub unsafe extern "C" fn ast_transaction(data:*const u8,len:usize)->AstBuffer{
     guard(||{
         if data.is_null()||len>64<<20{return Err("E_LIMIT: transaction envelope".into());}
-        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        let q=parse_control(std::slice::from_raw_parts(data,len))?;
         Ok(serde_json::to_vec(&crate::native_transactions::request(&q,&AtomicBool::new(false))?)?)
     })
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,h:u32)->AstBuffer{
-    guard(||object_frame(id,&serde_json::from_str(input(data,len)?)?,w,h))
+    guard(||object_frame_json(id,input(data,len)?.as_bytes(),w,h))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_evolution(data:*const u8,len:usize)->AstBuffer{
     guard(||{
         if data.is_null()||len>64<<20{return Err("E_LIMIT: independent evaluation envelope".into());}
-        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        let q=parse_control(std::slice::from_raw_parts(data,len))?;
         Ok(serde_json::to_vec(&crate::native_evolution::request(&q,&AtomicBool::new(false))?)?)
     })
 }
@@ -274,7 +365,7 @@ pub unsafe extern "C" fn ast_evolution(data:*const u8,len:usize)->AstBuffer{
 pub unsafe extern "C" fn ast_task(data:*const u8,len:usize)->AstBuffer{
     guard(||{
         if data.is_null()||len>64<<20{return Err("E_LIMIT: durable task envelope".into());}
-        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        let q=parse_control(std::slice::from_raw_parts(data,len))?;
         Ok(serde_json::to_vec(&crate::native_tasks::request(&q,&AtomicBool::new(false))?)?)
     })
 }
@@ -307,5 +398,27 @@ pub unsafe extern "C" fn ast_free(data: *mut c_void, len: usize) {
             data.cast::<u8>(),
             len,
         )))
+    }
+}
+
+#[cfg(test)]
+mod deferred_control_admission_tests{
+    use super::*;
+    #[test]
+    fn native_control_admits_owned_shape_before_json_materialization()->Result<()>{
+        let bytes=b"{\"method\":\"inspect\",\"values\":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]}";
+        let mut limits=crate::operative::Limits::default();limits.memory_bytes=512;
+        assert!(bytes.len()<limits.memory_bytes as usize);
+        assert!(parse_json(bytes,limits,&AtomicBool::new(false)).is_err());
+        let value=parse_json(bytes,crate::operative::Limits::default(),&AtomicBool::new(false))?;
+        assert_eq!(value["values"].as_array().ok_or("values")?.len(),16);
+        assert!(parse_json(bytes,crate::operative::Limits::default(),&AtomicBool::new(true)).is_err());Ok(())
+    }
+    #[test]
+    fn conventional_json_admission_preserves_noncanonical_spelling_and_depth_limits()->Result<()>{
+        let bytes=b" { \"method\" : \"inspect\", \"value\" : \"\\u00e9\" } ";
+        assert_eq!(parse_control(bytes)?["value"],"é");
+        let mut limits=crate::operative::Limits::default();limits.depth=2;
+        assert!(parse_json(b"{\"nested\":[[0]]}",limits,&AtomicBool::new(false)).is_err());Ok(())
     }
 }

@@ -28,6 +28,29 @@ fn outcome(call:&StageCall,status:StageStatus,data:&[u8])->Result<StageOutcome>{
 fn timing()->Timing{Timing{wall_nanos:1,thread_cpu_nanos:1,process_cpu_nanos:1,process_cpu_is_shared:true}}
 
 #[test]
+fn actual_sqlite_wal_and_database_growth_stay_inside_one_store_grant()->Result<()>{
+    let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);let mut policy=Policy::default();
+    policy.max_store_bytes=1<<20;policy.max_record_bytes=64<<10;
+    let mut journal=Journal::open(directory.path(),policy.clone(),true,&mut b)?;journal.submit(task("retained",0),&Boundary,&mut b)?;
+    let mut full=false;let mut committed=Vec::new();
+    for index in 0..128{let id=format!("fill-{index}");let mut specification=task(&id,0);specification.context=json!({"ownedContext":"x".repeat(16<<10),"entry":index});
+        match journal.submit(specification,&Boundary,&mut b){Ok(_)=>committed.push(id),Err(error)=>{assert!(error.to_string().contains("E_RESOURCE_EXHAUSTED"),"unexpected failure: {error}");full=true;break;}}
+        let sizes=journal.storage(&mut b)?;assert!(sizes["managedFileBytes"].as_u64().ok_or("file extent")?<=policy.max_store_bytes);
+    }
+    assert!(full,"source test must exercise actual WAL/main-page exhaustion");let sizes=journal.storage(&mut b)?;assert!(sizes["managedFileBytes"].as_u64().ok_or("extent")?<=policy.max_store_bytes);
+    assert_eq!(journal.state("retained",&mut b)?["task"]["stage"],0);drop(journal);
+    let reopened=Journal::open(directory.path(),policy,false,&mut b)?;assert_eq!(reopened.state("retained",&mut b)?["task"]["stage"],0);
+    for id in committed{assert_eq!(reopened.state(&id,&mut b)?["task"]["id"],id);}Ok(())
+}
+#[test]
+fn resource_grant_resize_cannot_race_a_live_registered_task_connection()->Result<()>{
+    let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);let mut policy=Policy::default();policy.max_store_bytes=8<<20;policy.max_record_bytes=1<<20;
+    let journal=Journal::open(directory.path(),policy.clone(),true,&mut b)?;let mut larger=policy.clone();larger.max_store_bytes=16<<20;
+    assert!(Journal::open(directory.path(),larger.clone(),true,&mut b).is_err());drop(journal);
+    let resized=Journal::open(directory.path(),larger.clone(),true,&mut b)?;assert_eq!(resized.storage(&mut b)?["maximumManagedFileBytes"],larger.max_store_bytes);Ok(())
+}
+
+#[test]
 fn restart_reclaims_only_lost_leases_and_repeats_the_exact_stage_seed()->Result<()>{
     let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);let p=Policy::default();
     let mut first=Journal::open(directory.path(),p.clone(),true,&mut b)?;first.submit(task("resume",0),&Boundary,&mut b)?;

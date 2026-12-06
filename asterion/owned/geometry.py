@@ -26,7 +26,7 @@ def joint_transform(joint, *, device=None, dtype=torch.float64):
     return matrix
 
 
-def construct_mesh(model, context, request, budget):
+def construct_mesh(model, context, request, budget, *, native_mask=None):
     """Interpret learned native geometry programs with exact incidence guards.
 
     Every accepted coordinate/material/face comes from the owned model or an
@@ -41,7 +41,7 @@ def construct_mesh(model, context, request, budget):
         budget.charge(work=len(tokens) * model.spec.width * model.spec.depth)
         vertices = None if current is None or not current["vertices"] else torch.tensor([current["vertices"]], device=device)
         joint_positions = None if not joints else torch.tensor([[j["translation"] for j in joints]], device=device)
-        output = model(torch.tensor([tokens], device=device), context, vertices, joint_positions)
+        output = model(torch.tensor([tokens], device=device), context, vertices, joint_positions,native_mask=native_mask)
         if current is None:
             allowed = [PART, MATERIAL, JOINT] + ([END] if components else [])
         else:
@@ -113,11 +113,16 @@ def construct_mesh(model, context, request, budget):
                            "axis": torch.nn.functional.normalize(axis, dim=0).cpu().tolist()})
         elif event == SKIN:
             weights = output["skin_weights"][0, -1]
-            count = min(4, len(joints))
-            values, indices = weights.topk(count)
-            values = values / values.sum()
-            values = values.cpu().tolist() + [0.0] * (4 - count)
-            indices = indices.cpu().tolist() + [0] * (4 - count)
+            if not torch.isfinite(weights).all() or bool((weights<0).any()) or weights.numel()!=len(joints):
+                raise OwnedFault("unaccepted_candidate","Generated complete skin influence field is invalid")
+            # Keep every actual learned influence. Conventional GLB divides
+            # these into paired four-slot sets without truncating native state.
+            values=weights.double().cpu().tolist()
+            total=math.fsum(values)
+            if total<=0:
+                raise OwnedFault("unaccepted_candidate","Generated skin has no actual joint support")
+            values=[value/total for value in values]
+            indices=list(range(len(joints)))
             # Each skin event labels the next unbound vertex; its native vertex
             # role is part of the autoregressive program state.
             bindings = current.setdefault("weights", [])

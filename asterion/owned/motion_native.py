@@ -55,7 +55,9 @@ def mechanical_schema(limits):
         "background":arr({"type":"integer","minimum":0,"maximum":255,"maxDigits":3},4,4)})
     step=object_schema({"time":time,"forces":arr(number,limits["coordinates"],1),"damping":nonnegative})
     return object_schema({"bindings":arr(binding,limits["coordinates"],1),"initialCoordinates":arr(number,limits["coordinates"],1),
-        "initialVelocity":arr(number,limits["coordinates"],1),"inverseMass":arr(nonnegative,limits["coordinates"],1),
+        "initialVelocity":arr(number,limits["coordinates"],1),"inverseMass":{"oneOf":[arr(nonnegative,limits["coordinates"],1),
+            object_schema({"diagonal":arr(nonnegative,limits["coordinates"],1)}),
+            object_schema({"matrix":arr(arr(number,limits["coordinates"],1),limits["coordinates"],1)})]},
         "stateScale":arr(positive,limits["coordinates"]*2,2),"fixed":arr(object_schema({"index":{**integer_,"maximum":limits["coordinates"]*2-1},"value":number}),limits["coordinates"]*2),
         "nodes":arr(expressions,limits["expression_nodes"],1),"constraints":arr(constraint,limits["constraints"]),
         "steps":arr(step,limits["steps"],1),"duration":time,"periodic":{"type":"boolean"},"view":view,
@@ -92,6 +94,7 @@ def equation_functions(namespace,plan,entries):
 
 
 def realization_functions(namespace,plan,entries):
+    from .construction_native import kind_is
     functions={}
     motion,scene=var("motion"),var("scene")
     binding=var("binding")
@@ -109,13 +112,19 @@ def realization_functions(namespace,plan,entries):
         ("distinct",require(compare("eq",length({"op":"unique","value":var("bindings")}),length(var("bindings"))),const(True),"one-native-binding-per-coordinate")),
         ("extent",length(var("bindings"))),
         ("shape",require(and_(compare("eq",length(get(motion,"/initialCoordinates")),var("extent")),
-            compare("eq",length(get(motion,"/initialVelocity")),var("extent")),compare("eq",length(get(motion,"/inverseMass")),var("extent")),
+            compare("eq",length(get(motion,"/initialVelocity")),var("extent")),
             compare("eq",length(get(motion,"/stateScale")),integer("mul",const(2),var("extent")))),const(True),"actual-native-mechanical-state-extent")),
         ("last_time",fold(get(motion,"/steps"),"step",const({"numerator":0,"denominator":1}),require(and_(
             compare("gt",get(var("step"),"/time"),var("acc")),compare("eq",length(get(var("step"),"/forces")),var("extent"))),get(var("step"),"/time"),"strict-complete-native-step-clock"))),
         ("complete_clock",require(and_(compare("le",var("last_time"),get(motion,"/duration")),compare("ge",var("last_time"),get(motion,"/duration"))),const(True),"mechanical-steps-cover-actual-duration")),
         ("pending",require(compare("eq",length(get(motion,"/unresolved")),const(0)),const(True),"unresolved-motion-equations-require-correction")),
-    ],motion))
+        ("mass",call("motion.mass",get(motion,"/inverseMass"),var("extent"))),
+    ],merge(motion,record(inverseMass=var("mass")))))
+    mass=var("mass")
+    diagonal=branch(kind_is(mass,"array"),mass,get(mass,"/diagonal",None))
+    functions["motion.mass"] = function(["mass","extent"],bind([("diagonal",diagonal)],
+        branch(compare("ne",var("diagonal"),const(None)),require(compare("eq",length(var("diagonal")),var("extent")),record(diagonal=var("diagonal")),"complete-native-diagonal-mass"),
+            require(and_(compare("eq",length(get(mass,"/matrix")),var("extent")),all_(get(mass,"/matrix"),"row",compare("eq",length(var("row")),var("extent")))),mass,"complete-native-generalized-mass"))))
     step=var("step")
     time=get(step,"/time")
     delta={"op":"rational","value":time,"offset":{"op":"rational","value":var("previous_time"),"scale":const(-1)},"float":True}
@@ -123,7 +132,7 @@ def realization_functions(namespace,plan,entries):
         ("controls",call("motion.controls",var("sources"),time)),
         ("constraints",call("motion.constraints",motion,time,var("controls"))),
     ],record(dt=delta,damping=get(step,"/damping"),forces=get(step,"/forces"),coordinateUnits=map_(get(motion,"/bindings"),"binding",get(binding,"/unit")),
-        inverseMass=record(diagonal=get(motion,"/inverseMass")),constraints=var("constraints"),controlReceipts=var("controls"))))
+        inverseMass=get(motion,"/inverseMass"),constraints=var("constraints"),controlReceipts=var("controls"))))
     schedule=fold(get(motion,"/steps"),"step",record(time=const({"numerator":0,"denominator":1}),steps=const([])),bind([
         ("definition",call("motion.step-definition",motion,step,get(var("acc"),"/time"),var("sources"))),
     ],record(time=time,steps=concat(get(var("acc"),"/steps"),array(var("definition"))))))
@@ -172,12 +181,15 @@ def realization_functions(namespace,plan,entries):
 
 
 def spatial_motion_program(namespace,plan,operations):
+    from .geometry_import import imported_geometry_functions
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
     required={"context","construction_labels","construction_fields","spatial_scene","spatial_plan","mechanical_step","mechanical_cycle","spatial_render",
         "spatial_glb","spatial_apng","spatial_ugoira","spatial_mov"}
     if not required<=entries.keys():
         raise OwnedFault("incomplete_plan","Native spatial animation lacks an actual owned planning/constraint/render/export path")
-    functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),
+    from .production_native import resource_functions
+    functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),
+        **imported_geometry_functions(namespace,plan,entries),
         **equation_functions(namespace,plan,entries),**realization_functions(namespace,plan,entries)}
     inputs={"op":"input","path":""}
     decoded_scene=get(native_invocation(namespace,entries["spatial_scene"],record(context_tensor=get(var("encoded"),"/context"),context_mask=get(var("encoded"),"/mask"))),"/result")
@@ -190,7 +202,10 @@ def spatial_motion_program(namespace,plan,operations):
         ("encoded",get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction"))),"/result")),
         ("base_encoded",var("encoded")),
         *condition_bindings(inputs),
-        ("scene",branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene"))),
+        ("imported_geometry",call("geometry.import",get(inputs,"/nativeInputs/geometry",[]),get(inputs,"/sourcePose"))),
+        ("scene",branch(compare("eq",var("imported_geometry"),const(None)),
+            branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene")),
+            require(compare("eq",get(inputs,"/nativeScene",None),const(None)),call("geometry.world-scene",var("imported_geometry")),"one-authoritative-scene-source-per-operation"))),
         ("scene_context",call("construction.context",record(scene=var("scene"),constraints=get(inputs,"/nativeConstruction",None),motionSources=get(inputs,"/motionSources",[])),
             get(var("base_encoded"),"/context"),get(var("base_encoded"),"/mask"))),
         ("motion",branch(compare("eq",get(inputs,"/nativeDynamics",None),const(None)),bind([
@@ -210,7 +225,7 @@ def spatial_motion_program(namespace,plan,operations):
     ]
     construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),view=var("view"),
         samples=var("times"),durations=var("durations"),renderMetadata=map_(var("rendered"),"frame",get(var("frame"),"/metadata")),
-        sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
+        importedGeometry=var("imported_geometry"),sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     body=bind(values,native_result("E04",namespace,plan,payload=merge(var("animated"),record(width=const(width),height=const(height),frameCount=const(frame_count),
         duration=get(var("motion"),"/duration"),native3D=const(True))),construction=construction,encoded=var("apng"),format_="apng",medium="media:animation",
         alternate_exports=(("ugoira",var("ugoira")),("mov",var("mov")),("glb",var("glb")))))

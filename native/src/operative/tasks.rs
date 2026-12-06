@@ -11,6 +11,7 @@ use serde_json::{json,Value};
 use sha2::{Digest as HashDigest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},path::{Path,PathBuf},str::FromStr,
     sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::Instant};
+#[path="tasks_vfs.rs"]mod bounded_store;
 
 const FORMAT:&str="asterion.task/1";
 const CHECKPOINT:&str="asterion.task-checkpoint/1";
@@ -39,7 +40,7 @@ impl Default for Policy{fn default()->Self{Self{max_tasks:100_000,max_running:16
 impl Policy{fn validate(&self)->Result<()>{self.capacity.validate()?;
     if self.max_tasks==0||self.max_tasks>10_000_000||self.max_running==0||self.max_running>self.max_tasks||self.queue_scan==0||self.queue_scan>100_000||
         self.max_dependencies==0||self.max_dependencies>100_000||self.max_record_bytes==0||self.max_record_bytes>self.max_store_bytes||
-        self.max_record_bytes>i32::MAX as u64-65536||self.max_store_bytes>i64::MAX as u64{return Err("E_RESOURCE: scheduler policy extent".into());}Ok(())}}
+        self.max_record_bytes>i32::MAX as u64-65536||self.max_store_bytes<1<<20||self.max_store_bytes>i64::MAX as u64{return Err("E_RESOURCE: scheduler policy extent".into());}Ok(())}}
 
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -190,6 +191,20 @@ fn terminal(status:&str)->bool{matches!(status,"completed"|"failed"|"cancelled"|
 fn source_revoked(db:&Connection,task:&str)->Result<bool>{Ok(db.query_row(
     "SELECT EXISTS(SELECT 1 FROM pins p JOIN source_revocations r ON r.namespace=p.namespace AND r.revision=p.revision WHERE p.task=?1)",[task],|r|r.get(0))?)}
 fn contended(error:&std::io::Error)->bool{error.kind()==std::io::ErrorKind::WouldBlock||error.raw_os_error()==fs2::lock_contended_error().raw_os_error()}
+fn lease_file(root:&Path,id:&str)->Result<File>{identifier(id)?;let path=root.join("leases").join(format!("{id}.lock"));
+    match std::fs::symlink_metadata(&path){Ok(metadata)if !metadata.file_type().is_file()||metadata.len()!=0=>return Err("E_INTEGRITY: task lease must be an empty regular file".into()),
+        Err(error)if error.kind()!=std::io::ErrorKind::NotFound=>return Err(error.into()),_=>{}}
+    Ok(OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?)
+}
+fn storage_error(error:Box<dyn std::error::Error>)->Box<dyn std::error::Error>{
+    if let Some(rusqlite::Error::SqliteFailure(code,_))=error.downcast_ref::<rusqlite::Error>(){match code.extended_code&0xff{
+        rusqlite::ffi::SQLITE_FULL=>return format!("E_RESOURCE_EXHAUSTED: durable task file-extent grant or host disk capacity ({error})").into(),
+        rusqlite::ffi::SQLITE_BUSY|rusqlite::ffi::SQLITE_LOCKED=>return format!("E_PENDING: durable task store is in concurrent use ({error})").into(),_=>{}}}error
+}
+fn storage_busy(error:&(dyn std::error::Error+'static))->bool{
+    error.downcast_ref::<std::io::Error>().is_some_and(contended)||error.downcast_ref::<rusqlite::Error>().is_some_and(|error|match error{
+        rusqlite::Error::SqliteFailure(code,_)=>matches!(code.extended_code&0xff,rusqlite::ffi::SQLITE_BUSY|rusqlite::ffi::SQLITE_LOCKED),_=>false})
+}
 fn space(db:&Connection,additional:u64,policy:&Policy)->Result<()>{let current:u64=db.query_row("SELECT value FROM statistics WHERE key='bytes'",[],|r|r.get(0))?;
     if current.checked_add(additional).is_none_or(|next|next>policy.max_store_bytes){return Err("E_RESOURCE_EXHAUSTED: durable task storage grant".into());}Ok(())}
 fn record_size(value:&Value,b:&mut Budget<'_>,maximum:u64)->Result<Vec<u8>>{
@@ -298,7 +313,7 @@ fn event(db:&Connection,id:&str,kind:&str,body:Value,p:&Policy,b:&mut Budget<'_>
 fn stored_resources(db:&Connection)->Result<(u64,Resources)>{Ok(db.query_row(
     "SELECT COUNT(*),COALESCE(SUM(work),0),COALESCE(SUM(memory),0),COALESCE(SUM(read_bytes),0),COALESCE(SUM(output_bytes),0),COALESCE(SUM(wall),0),COALESCE(SUM(cpu),0) FROM tasks WHERE status IN ('running','pause_requested','cancel_requested','invalidate_requested')",[],|r|Ok((r.get(0)?,Resources{work:r.get(1)?,memory_bytes:r.get(2)?,read_bytes:r.get(3)?,output_bytes:r.get(4)?,wall_nanos:r.get(5)?,cpu_nanos:r.get(6)?})))?)}
 
-pub struct Journal{root:PathBuf,db:Connection,policy:Policy,writable:bool}
+pub struct Journal{root:PathBuf,db:Connection,storage:bounded_store::Registration,policy:Policy,writable:bool}
 pub struct RunLease{lock:File,root:PathBuf,pub call:StageCall,worker:String}
 impl Drop for RunLease{fn drop(&mut self){let _=FileExt::unlock(&self.lock);}}
 impl Journal{
@@ -306,13 +321,17 @@ impl Journal{
         policy.validate()?;b.check()?;if b.limits.memory_bytes<=DB_RESERVATION{return Err("E_RESOURCE_EXHAUSTED: native scheduler connection reservation".into());}
         let root=root.as_ref();if writable{std::fs::create_dir_all(root)?;std::fs::create_dir_all(root.join("leases"))?;}
         let flags=if writable{OpenFlags::SQLITE_OPEN_READ_WRITE|OpenFlags::SQLITE_OPEN_CREATE}else{OpenFlags::SQLITE_OPEN_READ_ONLY};
-        let db=Connection::open_with_flags(root.join("tasks.sqlite3"),flags)?;db.busy_timeout(std::time::Duration::from_millis(0))?;
+        let storage=bounded_store::Registration::new(root,Some(policy.max_store_bytes),writable)?;
+        let db=storage.connect(flags)?;db.busy_timeout(std::time::Duration::from_millis(0))?;
         db.pragma_update(None,"foreign_keys",true)?;db.pragma_update(None,"trusted_schema",false)?;db.pragma_update(None,"cache_size",-2048i64)?;db.pragma_update(None,"temp_store","FILE")?;
+        db.pragma_update(None,"mmap_size",0i64)?;
         db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH,i32::try_from(policy.max_record_bytes.max(BLOB_BYTES as u64)+65536)?);
         db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_SQL_LENGTH,65536);db.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_EXPR_DEPTH,64);
         if writable{
             db.pragma_update(None,"journal_mode","WAL")?;db.pragma_update(None,"synchronous","FULL")?;
-            let page:u64=db.pragma_query_value(None,"page_size",|r|r.get(0))?;db.pragma_update(None,"max_page_count",policy.max_store_bytes/page)?;
+            db.pragma_update(None,"wal_autocheckpoint",128u64)?;db.pragma_update(None,"journal_size_limit",policy.max_store_bytes/8)?;
+            let page:u64=db.pragma_query_value(None,"page_size",|r|r.get(0))?;let pages=storage.main_limit()/page;db.pragma_update(None,"max_page_count",pages)?;
+            if db.pragma_query_value(None,"max_page_count",|r|r.get::<_,u64>(0))?>pages{return Err("E_RESOURCE_EXHAUSTED: retained SQLite pages exceed the admitted checkpoint reserve".into());}
             db.execute_batch("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS statistics(key TEXT PRIMARY KEY,value INTEGER NOT NULL) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS records(digest TEXT PRIMARY KEY CHECK(length(digest)=64),bytes INTEGER NOT NULL CHECK(bytes>=0 AND bytes=length(payload)),payload BLOB NOT NULL) WITHOUT ROWID;
@@ -334,15 +353,17 @@ impl Journal{
                 INSERT OR IGNORE INTO statistics(key,value) VALUES('bytes',0),('tasks',0),('next_ordinal',0);")?;
         }
         let version:String=db.query_row("SELECT value FROM meta WHERE key='schema'",[],|r|r.get(0))?;if version!="asterion.task-journal/1"{return Err("E_PROTOCOL: durable scheduler journal".into());}
-        b.charge(64,0)?;Ok(Self{root:root.to_path_buf(),db,policy,writable})
+        b.charge(64,0)?;Ok(Self{root:storage.root().to_path_buf(),db,storage,policy,writable})
     }
     fn write<T>(&mut self,b:&mut Budget<'_>,action:impl FnOnce(&Transaction<'_>,&Policy,&Path,&mut Budget<'_>)->Result<T>)->Result<T>{
         if !self.writable{return Err("E_PERMISSION: scheduler journal write capability".into());}b.check()?;
-        let transaction=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result=action(&transaction,&self.policy,&self.root,b)?;b.check()?;
-        let used:u64=transaction.query_row("SELECT value FROM statistics WHERE key='bytes'",[],|r|r.get(0))?;
-        if used>self.policy.max_store_bytes{return Err("E_RESOURCE_EXHAUSTED: retained task bytes".into());}transaction.commit()?;Ok(result)
+        (||->Result<T>{let transaction=self.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let result=action(&transaction,&self.policy,&self.root,b)?;b.check()?;
+            let used:u64=transaction.query_row("SELECT value FROM statistics WHERE key='bytes'",[],|r|r.get(0))?;
+            if used>self.policy.max_store_bytes{return Err("E_RESOURCE_EXHAUSTED: retained task bytes".into());}transaction.commit()?;Ok(result)
+        })().map_err(storage_error)
     }
+    pub fn storage(&self,b:&mut Budget<'_>)->Result<Value>{b.charge(4096,0)?;let result=self.storage.describe()?;b.output(&result)?;Ok(result)}
     pub fn submit(&mut self,specification:TaskSpec,a:&dyn Admission,b:&mut Budget<'_>)->Result<TaskState>{
         validate_spec(&specification,&self.policy,b)?;
         if specification.resident_bytes()?.checked_mul(4).and_then(|n|n.checked_add(DB_RESERVATION)).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: submission and canonical task projection memory".into());}
@@ -411,7 +432,7 @@ impl Journal{
                     let reason=event(db,&id,"admission_pending",json!({"error":error.to_string()}),policy,b)?;
                     db.execute("UPDATE tasks SET status='paused',reason=?2 WHERE id=?1",params![id,reason])?;pending.push(json!({"task":id,"reason":"admission_pending","error":error.to_string()}));continue;
                 }
-                let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(root.join("leases").join(format!("{id}.lock")))?;
+                let lock=lease_file(root,&id)?;
                 match FileExt::try_lock_exclusive(&lock){Ok(())=>{},Err(error)if contended(&error)=>{pending.push(json!({"task":id,"reason":"live_execution_lease"}));continue;},Err(error)=>return Err(error.into())}
                 let stage=current.stage.checked_add(1).filter(|v|*v<=i64::MAX as u64).ok_or("E_LIMIT: durable task stage")?;
                 let fence=current.fence.checked_add(1).filter(|v|*v<=i64::MAX as u64).ok_or("E_LIMIT: task execution fence")?;
@@ -562,11 +583,12 @@ impl Journal{
     pub fn recover(&mut self,after:Option<u64>,limit:u32,a:&dyn Admission,b:&mut Budget<'_>)->Result<Value>{
         if limit==0||limit>self.policy.queue_scan{return Err("E_RESOURCE_EXHAUSTED: recovery page size".into());}
         if u64::from(limit).checked_mul(4096).is_none_or(|n|n>b.limits.memory_bytes/8){return Err("E_RESOURCE_EXHAUSTED: task recovery page reservation".into());}
+        if !self.writable{return Err("E_PERMISSION: task recovery write capability".into());}let removed=self.storage.recover_temporary(b)?;
         self.write(b,|db,policy,root,b|{
             let mut query=db.prepare("SELECT id,ordinal FROM tasks WHERE status IN ('running','pause_requested','cancel_requested','invalidate_requested') AND ordinal>?1 ORDER BY ordinal LIMIT ?2")?;
             let rows=query.query_map(params![after.map(i64::try_from).transpose()?.unwrap_or(-1),limit],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;drop(query);
             let mut outcomes=Vec::new();let mut next=after;
-            for(id,ordinal)in rows{b.charge(1,0)?;next=Some(ordinal);let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(root.join("leases").join(format!("{id}.lock")))?;
+            for(id,ordinal)in rows{b.charge(1,0)?;next=Some(ordinal);let lock=lease_file(root,&id)?;
                 match FileExt::try_lock_exclusive(&lock){Ok(())=>{},Err(error)if contended(&error)=>{outcomes.push(json!({"task":id,"status":"live","recovered":false}));continue;},Err(error)=>return Err(error.into())}
                 let current=required_state(db,&id)?;let specification=spec(db,&current,policy,b)?;let prior=checkpoint(db,&current,policy,b)?;
                 let mut reason=Value::Null;let mut status=match current.status.as_str(){"cancel_requested"=>"cancelled","invalidate_requested"=>"invalidated","pause_requested"=>"paused",_=>"queued"};
@@ -575,7 +597,7 @@ impl Journal{
                 let receipt=event(db,&id,"recovered",json!({"checkpoint":current.checkpoint,"lostFence":current.fence,"status":status,"reason":reason,"uncheckpointedWork":"not retained","vmStackRestored":false}),policy,b)?;
                 db.execute("UPDATE tasks SET status=?2,worker=NULL,claim=NULL,reason=?3,work=0,memory=0,read_bytes=0,output_bytes=0,wall=0,cpu=0 WHERE id=?1",params![id,status,receipt])?;
                 FileExt::unlock(&lock)?;outcomes.push(json!({"task":id,"status":status,"checkpoint":current.checkpoint,"recovered":true}));
-            }Ok(json!({"tasks":outcomes,"after":next,"recovery":"only leases proven absent by the operating system"}))
+            }Ok(json!({"tasks":outcomes,"after":next,"removedOrphanTemporaryFiles":removed,"recovery":"only leases proven absent by the operating system"}))
         })
     }
     pub fn read_artifact(&self,task:&str,record:&str,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
@@ -717,11 +739,12 @@ impl TaskReadBinding{
 
 /// A separate read connection observes durable revocation without holding the
 /// publication lock or allowing file-owned code to access the host filesystem.
-pub struct RevocationProbe{db:Connection,id:String,fence:u64,claim:String}
+pub struct RevocationProbe{db:Connection,_storage:bounded_store::Registration,id:String,fence:u64,claim:String}
 impl RevocationProbe{
-    pub fn open(root:&Path,call:&StageCall)->Result<Self>{let db=Connection::open_with_flags(root.join("tasks.sqlite3"),OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    fn with_scope(root:&Path,id:String,fence:u64,claim:String)->Result<Self>{let storage=bounded_store::Registration::new(root,None,false)?;let db=storage.connect(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(std::time::Duration::from_millis(0))?;db.pragma_update(None,"cache_size",-256i64)?;
-        Ok(Self{db,id:call.spec.id.clone(),fence:call.fence,claim:call.idempotence_key.clone()})}
+        Ok(Self{db,_storage:storage,id,fence,claim})}
+    pub fn open(root:&Path,call:&StageCall)->Result<Self>{Self::with_scope(root,call.spec.id.clone(),call.fence,call.idempotence_key.clone())}
     pub fn revoked(&self)->Result<bool>{let(status,fence,key):(String,u64,Option<String>)=self.db.query_row("SELECT status,fence,claim FROM tasks WHERE id=?1",[&self.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         Ok(status!="running"||fence!=self.fence||key.as_deref()!=Some(self.claim.as_str()))}
 }
@@ -741,12 +764,15 @@ impl Watchdog{
         let stop=Arc::new(AtomicBool::new(false));let reason=Arc::new(Mutex::new(None));let stopped=stop.clone();let why=reason.clone();
         let thread=std::thread::Builder::new().name("asterion-task-budget".into()).spawn(move||{
             let start=Instant::now();let cpu=cpu_time::ProcessTime::try_now();
-            let probe=(||->Result<RevocationProbe>{let db=Connection::open_with_flags(root.join("tasks.sqlite3"),OpenFlags::SQLITE_OPEN_READ_ONLY)?;db.busy_timeout(std::time::Duration::from_millis(0))?;db.pragma_update(None,"cache_size",-256i64)?;Ok(RevocationProbe{db,id,fence,claim})})();
+            let mut probe=RevocationProbe::with_scope(&root,id.clone(),fence,claim.clone());let mut contention=0u32;
             while !stopped.load(Ordering::Acquire){
+                if probe.as_ref().is_err_and(|error|storage_busy(error.as_ref()))&&contention<8{contention+=1;probe=RevocationProbe::with_scope(&root,id.clone(),fence,claim.clone());}
                 let failure=if outer.load(Ordering::Acquire){Some("E_CANCELLED: task host request cancelled".to_owned())}
                     else if start.elapsed().as_nanos()>u128::from(resources.wall_nanos){Some("E_RESOURCE_EXHAUSTED: task wall deadline".to_owned())}
                     else{match &cpu{Ok(clock)=>match clock.try_elapsed(){Ok(elapsed)if elapsed.as_nanos()<=u128::from(resources.cpu_nanos)=>None,Ok(_)=>Some("E_RESOURCE_EXHAUSTED: conservative shared process CPU bound".into()),Err(error)=>Some(format!("E_CAPABILITY: process CPU clock failed: {error}"))},Err(error)=>Some(format!("E_CAPABILITY: process CPU clock unavailable: {error}"))}};
-                let failure=failure.or_else(||match &probe{Ok(probe)=>match probe.revoked(){Ok(false)=>None,Ok(true)=>Some("E_CANCELLED: durable task promotion revoked".into()),Err(error)=>Some(format!("E_PENDING: cancellation journal unavailable: {error}"))},Err(error)=>Some(format!("E_PENDING: cancellation journal unavailable: {error}"))});
+                let failure=failure.or_else(||match &probe{Ok(probe)=>match probe.revoked(){Ok(false)=>{contention=0;None},Ok(true)=>Some("E_CANCELLED: durable task promotion revoked".into()),
+                    Err(error)if storage_busy(error.as_ref())&&contention<8=>{contention+=1;None},Err(error)=>Some(format!("E_PENDING: cancellation journal unavailable: {error}"))},
+                    Err(error)if storage_busy(error.as_ref())&&contention<8=>None,Err(error)=>Some(format!("E_PENDING: cancellation journal unavailable: {error}"))});
                 if let Some(message)=failure{if let Ok(mut current)=why.lock(){*current=Some(message);}stage.store(true,Ordering::Release);break;}
                 std::thread::park_timeout(std::time::Duration::from_millis(10));
             }

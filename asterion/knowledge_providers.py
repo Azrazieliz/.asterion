@@ -718,11 +718,11 @@ def compile_knowledge_reconciliation(namespace, domain, profile_id, bindings, sp
 
 def random_functions():
     """Unbiased bounded rejection from a pinned seed and owned domain hash."""
-    word = Fold(C([0, 1, 2, 3]), C(0), Z("or", Z("shl", V("acc"), C(8)), At(V("bytes"), V("item"))))
-    body = Require(Both(Q("gt", V("count"), C(0)), Q("le", V("count"), C(2**32))), L([
+    word = Fold(C(list(range(8))), C(0), Z("or", Z("shl", V("acc"), C(8)), At(V("bytes"), V("item"))))
+    body = Require(Both(Q("gt", V("count"), C(0)), Q("le", V("count"), C(2**64 - 1))), L([
         ("bytes", {"op": "digest", "domain": "knowledge-native-uniform/v1", "bytes": True,
                    "value": R(seed=V("seed"), attempt=V("attempt"))}),
-        ("word", word), ("threshold", Z("rem", C(2**32), V("count")))],
+        ("word", word), ("threshold", Z("rem", Z("add", Z("rem", C(2**64 - 1), V("count")), C(1)), V("count")))],
         T(Q("ge", V("word"), V("threshold")), Z("rem", V("word"), V("count")),
           Require(Q("lt", V("attempt"), C(128)), Call("drawIndex", V("count"), V("seed"), Z("add", V("attempt"), C(1))), "bounded-random-rejection"))),
         "nonempty-uniform-pool")
@@ -757,6 +757,13 @@ def character_voice_contract():
     contract = ordinary_contract("character", "voice", ["performance"], ["vocalState"])
     contract["inputs"]["performance"].update(semantic_id="asterion:voice/performance", native_type="asterion:vocal-performance")
     contract["outputs"]["vocalState"].update(semantic_id="asterion:voice/realization", native_type="asterion:vocal-realization")
+    return contract
+
+
+def artist_articulation_contract():
+    contract = ordinary_contract("artist", "articulate", ["performance"], ["waveform"])
+    contract["inputs"]["performance"].update(semantic_id="asterion:sound/performance", native_type="asterion:instrument-performance")
+    contract["outputs"]["waveform"].update(semantic_id="asterion:audio/waveform", native_type="asterion:audio-waveform")
     return contract
 
 
@@ -836,8 +843,8 @@ def compile_character_graph_match(profile_id, *, task_operation=None):
             T(Both(Q("eq", G(V("observedQuantity"), "/units", C(None)), G(V("expected"), "/units", C(None))),
                    Q("eq", G(V("observedQuantity"), "/frame", C(None)), G(V("expected"), "/frame", C(None)))),
                 Require(Q("gt", G(V("observedQuantity"), "/uncertainty"), C(0.0)),
-                    A("add", V("cost"), A("min", C(1e6), A("pow", A("div", A("sub", G(V("observedQuantity"), "/value"), G(V("expected"), "/value")),
-                        G(V("observedQuantity"), "/uncertainty")), C(2)))), "positive-observed-quantity-uncertainty"), C(None)), V("cost")))
+                    A("add", V("cost"), A("pow", A("div", A("sub", G(V("observedQuantity"), "/value"), G(V("expected"), "/value")),
+                        G(V("observedQuantity"), "/uncertainty")), C(2))), "positive-observed-quantity-uncertainty"), C(None)), V("cost")))
     functions["graph.role-cost"] = {"parameters": ["observed", "canonical"], "body": T(role_compatible,
         Fold(Entries(G(V("observed"), "/quantities", C({}))), C(0.0),
             T(Q("eq", V("cost"), C(None)), C(None), quantity), "quantityEntry", "cost"), C(None))}
@@ -924,10 +931,8 @@ def compile_character_graph_match(profile_id, *, task_operation=None):
             best=G(V("search"), "/best"), bestFactors=G(V("search"), "/bestFactors"), frontier=G(V("search"), "/frontier"),
             coverage=C("authenticated-durable-task-state" if task_operation is not None else "requires-authorized-pinned-task-state"))),
         source=R(profile=C(profile_id), revision=G(V("graphPage"), "/revision")), receiverModified=C(False))
-    graph_valid = Both(Q("le", Len(V("observations")), C(256)), Q("le", Len(V("candidates")), C(256)),
-        Q("ge", I("/unmatchedCost"), C(0.0)), Q("ge", I("/relationMismatchCost"), C(0.0)), Q("ge", I("/unmatchedRelationCost"), C(0.0)),
-        Q("gt", I("/maximumSearchWork"), C(0)), Q("le", I("/maximumSearchWork"), C(1_000_000)),
-        Q("gt", I("/maximumFrontierStates"), C(0)), Q("le", I("/maximumFrontierStates"), C(100_000)),
+    graph_valid = Both(Q("ge", I("/unmatchedCost"), C(0.0)), Q("ge", I("/relationMismatchCost"), C(0.0)), Q("ge", I("/unmatchedRelationCost"), C(0.0)),
+        Q("gt", I("/maximumSearchWork"), C(0)), Q("gt", I("/maximumFrontierStates"), C(0)),
         Q("eq", Len(Filter(Entries(V("observedRelations")), Q("eq", Len(Filter(Entries(G(At(V("edge"), C(1)), "/ports")),
             Q("in", At(V("item"), C(1)), {"op": "keys", "value": G(I("/observed"), "/nodes")}))), Len(G(At(V("edge"), C(1)), "/ports"))), "edge")), Len(V("observedRelations"))))
     program = Program(L([("graphPage", {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}),
@@ -1098,7 +1103,7 @@ def compile_character_geometry(namespace, decoder_operation):
         ("native", G(At(G(V("page"), "/records"), C(0)), "/payload")),
         ("geometry", T(Q("ne", G(V("native"), "/vertices", C(None)), C(None)), V("native"),
             Require(Q("eq", G(V("native"), "/mime"), C("model/gltf-binary")), decoded, "actual-owned-mesh-or-self-contained-glb")))],
-        R(mesh=I("/mesh"), native=V("geometry"), semanticBindings=G(V("native"), "/semanticBindings", C([])),
+        R(mesh=I("/mesh"), native=Merge(V("geometry"), R(frame=G(V("native"), "/frame", C(None)), units=G(V("native"), "/units", C(None)))), semanticBindings=G(V("native"), "/semanticBindings", C([])),
           source=R(namespace=G(V("page"), "/namespace"), revision=G(V("page"), "/revision"), object=I("/mesh")), canonicalMutation=C(False))),
         "actual-character-mesh-object")), functions)
 
@@ -2109,7 +2114,7 @@ def compile_theme(theme, profile_id=None):
     return Program(Call("theme_resolve", source, I("/version")), theme_program_functions())
 
 
-def compile_artist(artist):
+def compile_artist(artist, profile_id=None):
     """Owned semi-Markov form search and native score construction.
 
     Form, pitch, rhythm and instrument roles come from the Artist's acquired
@@ -2121,155 +2126,43 @@ def compile_artist(artist):
     entry = Require(C(False), C(None), "unknown-Artist-era")
     for era_id in reversed(sorted(eras)):
         era = eras[era_id]
-        states = keyed(era["form"]["states"])
-        names = sorted(states)
-        indices = {name: index for index, name in enumerate(names)}
-        required = list(era["form"].get("requiredFunctions", ()))
-        if len(required) > 20:
-            fail("resource_exhausted", "Artist form obligation lattice requires a larger sparse program plan", era=era_id)
-        mask_count = 1 << len(required)
-        all_mask = mask_count - 1
-        initial = len(names)
-        start_states = era["form"]["startStates"]
-        end_indices = [indices[name] for name in era["form"]["endStates"]]
-        masks = {name: sum(1 << i for i, function in enumerate(required) if function in states[name].get("functions", ())) for name in names}
-        alternatives = []
-        for previous in [*names, None]:
-            next_names = start_states if previous is None else states[previous].get("next", ())
-            choices = []
-            for name in next_names:
-                if name not in states:
-                    fail("invalid_musical_form", "Artist form references an absent state", state=name)
-                for bars in states[name]["durations"]:
-                    if type(bars) is not int or bars <= 0:
-                        fail("invalid_musical_form", "Artist section length must be a positive number of bars")
-                    uniform = era["form"].get("sampling") == "uniform-feasible"
-                    transition_weights = era["form"].get("startWeights", {}) if previous is None else states[previous].get("nextWeights", {})
-                    duration_weights = states[name].get("durationWeights", {})
-                    transition_weight = transition_weights.get(name, 1 if uniform else None)
-                    duration_weight = duration_weights.get(str(bars), duration_weights.get(bars, 1 if uniform else None))
-                    if type(transition_weight) is not int or transition_weight <= 0 or type(duration_weight) is not int or duration_weight <= 0:
-                        fail("unacquired_music_distribution", "Artist form has no acquired sampling mass or explicit uniform policy", state=name)
-                    choices.append({"index": indices[name], "state": name, "bars": bars, "mask": masks[name],
-                                    "weight": transition_weight * duration_weight})
-            alternatives.append(choices)
-        # F(r, previous, obligations) is computed for increasing remaining bars.
-        # Every selected continuation consults this exact feasibility table.
-        column = lambda state, mask: Z("add", Z("mul", state, C(mask_count)), mask)
-        feasible_choice = Both(Q("le", G(V("choice"), "/bars"), V("remaining")),
-            At(At(V("table"), Z("sub", V("remaining"), G(V("choice"), "/bars"))),
-               column(G(V("choice"), "/index"), Z("or", V("mask"), G(V("choice"), "/mask")))))
-        cell = T(Q("eq", V("remaining"), C(0)), Both(Q("in", V("previous"), C(end_indices)), Q("eq", V("mask"), C(all_mask))),
-            Q("gt", Len(Filter(At(C(alternatives), V("previous")), feasible_choice, "choice")), C(0)))
-        row = Fold(Map(Range(C(0), C(len(names) + 1)), Map(Range(C(0), C(mask_count)), cell, "mask"), "previous"),
-                   C([]), Concat(V("acc"), V("item")))
-        table = Fold(Range(C(0), Z("add", I("/bars"), C(1))), C([]),
-                     Concat(V("table"), List(row)), name="remaining", accumulator="table")
-        choose_section = L([
-            ("remaining", G(V("formState"), "/remaining")), ("mask", G(V("formState"), "/mask")),
-            ("choices", Filter(At(C(alternatives), G(V("formState"), "/previous")), feasible_choice, "choice")),
-            ("chosen", Call("weighted", Map(V("choices"), R(value=V("choice"), weight=G(V("choice"), "/weight")), "choice"),
-                            R(seed=I("/seed"), section=V("sectionIndex"))))],
-            R(remaining=Z("sub", V("remaining"), G(V("chosen"), "/bars")), previous=G(V("chosen"), "/index"),
-              mask=Z("or", V("mask"), G(V("chosen"), "/mask")), sections=Concat(G(V("formState"), "/sections"),
-                List(Merge(V("chosen"), R(startBar=Z("sub", I("/bars"), V("remaining"))))))))
-        form = Fold(Range(C(0), I("/bars")), R(remaining=I("/bars"), previous=C(initial), mask=C(0), sections=C([])),
-                    T(Q("gt", G(V("formState"), "/remaining"), C(0)), choose_section, V("formState")),
-                    name="sectionIndex", accumulator="formState")
-        # Native rhythmic reachability prevents a random duration choice from
-        # stranding the last fraction of a section. No duration is invented.
-        beats = era["metre"]["beatsPerBar"]
-        scale = era["pitch"]["scale"]
-        period = era["pitch"].get("tuning", {}).get("semitonesPerOctave")
-        rhythm_ticks = era.get("rhythmTicksPerBeat")
-        if type(beats) is not int or beats <= 0 or not scale or any(type(pitch) is not int for pitch in scale):
-            fail("invalid_musical_grammar", "Artist metre and pitch grammar must be native discrete values")
-        if type(period) is not int or period <= 0 or type(rhythm_ticks) is not int or rhythm_ticks <= 0:
-            fail("unacquired_musical_units", "Artist pitch period and observed rhythm tick units must be explicit native source declarations", era=era_id)
-        for name in names:
-            state = states[name]
-            rhythms = state.get("rhythms", era.get("rhythms", ()))
-            intervals = state.get("intervals", era["pitch"].get("intervals", ()))
-            if not rhythms or not intervals:
-                fail("unacquired_music_distribution", "Artist pitch and rhythm require actual acquired native distributions", state=name)
-            if "articulation" not in state and "articulations" not in state and "articulations" not in era:
-                fail("unacquired_music_articulation", "Artist articulation cannot be invented from an absent musical grammar", state=name)
-            if "velocity" not in state and "velocity" not in era and "velocities" not in state and "velocities" not in era:
-                fail("unacquired_music_dynamics", "Artist note dynamics require their own acquired native grammar", state=name)
-            for choice in [*rhythms, *intervals]:
-                if type(choice["weight"]) is not int or choice["weight"] <= 0 or type(choice["value"]) is not int:
-                    fail("invalid_music_distribution", "Artist distributions require explicit positive integer sampling mass")
-            if any(choice["value"] <= 0 for choice in rhythms):
-                fail("invalid_music_duration", "Artist native rhythm durations must be positive ticks")
-        pitch_of = lambda degree: Z("add", I("/tonic"), Z("add",
-            Z("mul", C(period), Z("div", Z("sub", degree, Z("rem", degree, C(len(scale)))), C(len(scale)))),
-            At(C(scale), Z("rem", degree, C(len(scale))))))
-        rhythm_rows = {name: states[name].get("rhythms", era.get("rhythms", ())) for name in names}
-        interval_rows = {name: states[name].get("intervals", era["pitch"].get("intervals", ())) for name in names}
-        articulation_rows = {name: states[name].get("articulations", era.get("articulations",
-            [{"value": states[name]["articulation"], "weight": 1}] if "articulation" in states[name] else [])) for name in names}
-        velocity_rows = {name: states[name].get("velocities", era.get("velocities",
-            [{"value": states[name].get("velocity", era.get("velocity")), "weight": 1}])) for name in names}
-        for rows in (*articulation_rows.values(), *velocity_rows.values()):
-            if not rows or any(type(row["weight"]) is not int or row["weight"] <= 0 for row in rows):
-                fail("unacquired_music_distribution", "Artist articulation/dynamics have no acquired positive sampling mass")
-        for rows in velocity_rows.values():
-            if any(not 0 <= finite(row["value"]) <= 1 for row in rows):
-                fail("invalid_music_dynamics", "Artist note velocity is outside its native unit domain")
-        rhythm_reachable = Fold(Range(C(0), Z("add", V("length"), C(1))), C([]),
-            Concat(V("reachable"), List(T(Q("eq", V("tick"), C(0)), C(True), Q("gt", Len(Filter(V("rhythms"),
-                Both(Q("le", G(V("choice"), "/value"), V("tick")),
-                     At(V("reachable"), Z("sub", V("tick"), G(V("choice"), "/value")))), "choice")), C(0))))),
-            name="tick", accumulator="reachable")
-        interval_degree = Z("add", G(V("noteState"), "/degree"), G(V("choice"), "/value"))
-        valid_intervals = Filter(V("intervals"), Both(Q("ge", pitch_of(interval_degree), C(era["pitch"]["minimum"])),
-            Q("le", pitch_of(interval_degree), C(era["pitch"]["maximum"]))), "choice")
-        valid_rhythms = Filter(V("rhythms"), Both(Q("le", G(V("choice"), "/value"), V("remainingTicks")),
-            At(V("rhythmTable"), Z("sub", V("remainingTicks"), G(V("choice"), "/value")))), "choice")
-        note_step = L([
-            ("remainingTicks", Z("sub", V("length"), G(V("noteState"), "/elapsed"))),
-            ("step", Call("weighted", valid_intervals, R(seed=I("/seed"), section=G(V("section"), "/startBar"), note=V("noteIndex"), choice=C("pitch")))),
-            ("duration", Call("weighted", valid_rhythms, R(seed=I("/seed"), section=G(V("section"), "/startBar"), note=V("noteIndex"), choice=C("rhythm")))),
-            ("degree", Z("add", G(V("noteState"), "/degree"), V("step")))],
-            R(elapsed=Z("add", G(V("noteState"), "/elapsed"), V("duration")), degree=V("degree"),
-              events=Concat(G(V("noteState"), "/events"), List(R(role=C("melody"), pitch=pitch_of(V("degree")),
-                startTick=Z("add", V("start"), G(V("noteState"), "/elapsed")), durationTicks=V("duration"),
-                velocity=Call("weighted", At(C(velocity_rows), G(V("section"), "/state")),
-                    R(seed=I("/seed"), section=G(V("section"), "/startBar"), note=V("noteIndex"), choice=C("velocity"))),
-                articulation=Call("weighted", At(C(articulation_rows), G(V("section"), "/state")),
-                    R(seed=I("/seed"), section=G(V("section"), "/startBar"), note=V("noteIndex"), choice=C("articulation"))),
-                section=G(V("section"), "/state"))))))
-        notes = Fold(Range(C(0), V("length")), R(elapsed=C(0), degree=G(V("score"), "/degree"), events=G(V("score"), "/events")),
-            T(Q("lt", G(V("noteState"), "/elapsed"), V("length")), note_step, V("noteState")), name="noteIndex", accumulator="noteState")
-        score = Fold(G(V("form"), "/sections"), R(degree=C(0), events=C([])), L([
-            ("state", At(C(states), G(V("section"), "/state"))),
-            ("rhythms", Map(At(C(rhythm_rows), G(V("section"), "/state")), L([
-                ("ticks", Z("mul", G(V("choice"), "/value"), I("/ticksPerBeat")))],
-                Require(Q("eq", Z("rem", V("ticks"), C(rhythm_ticks)), C(0)), Merge(V("choice"), R(value=Z("div", V("ticks"), C(rhythm_ticks)))),
-                    "lossless-Artist-rhythm-clock-conversion")), "choice")),
-            ("intervals", At(C(interval_rows), G(V("section"), "/state"))),
-            ("length", Z("mul", Z("mul", G(V("section"), "/bars"), C(beats)), I("/ticksPerBeat"))),
-            ("start", Z("mul", Z("mul", G(V("section"), "/startBar"), C(beats)), I("/ticksPerBeat"))),
-            ("rhythmTable", rhythm_reachable)], Require(At(V("rhythmTable"), V("length")), notes, "Artist-rhythmic-section-closure")),
-            name="section", accumulator="score")
-        body = L([("table", table)], Require(At(At(V("table"), I("/bars")), C(initial * mask_count)),
-            L([("form", form), ("score", score)], R(era=C(era_id), sections=G(V("form"), "/sections"),
-                events=G(V("score"), "/events"), ticksPerBeat=I("/ticksPerBeat"), metre=C(era["metre"]),
-                arrangement=C(era["arrangement"]), signalChains=C(era["signalChains"]),
-                seed=I("/seed"), sourceFingerprints=C(artist.get("sourceFingerprints", [])),
-                acceptance=C("requires-independent-originality-musical-and-acoustic-verification"))), "Artist-form-and-obligation-feasibility"))
+        from .knowledge_music import compile_form, compile_era_material
+        form = compile_form(era_id, era["form"], functions)
+        material = compile_era_material(era_id, era, functions, artist["sourceFingerprints"], artist["originality"])
+        body = L([("form", form), ("score", material)], R(era=C(era_id), sections=G(V("score"), "/sections"),
+            events=G(V("score"), "/events"), ticksPerBeat=I("/ticksPerBeat"), metre=C(era["metre"]),
+            arrangement=G(V("score"), "/arrangement"), signalChains=C(era["signalChains"]),
+            seed=I("/seed"), sourceFingerprints=C(artist["sourceFingerprints"]),
+            acceptance=C("requires-independent-originality-musical-and-acoustic-verification")))
+        if profile_id is not None:
+            body = L([("currentArtist", owned_profile_domain(profile_id, "artist"))],
+                Require(Q("eq", At(G(V("currentArtist"), "/eras"), C(era_id)), C(era)), body,
+                    "current-owned-Artist-grammar-and-construction"))
         body = Require(Both(Q("gt", I("/bars"), C(0)), Q("gt", I("/ticksPerBeat"), C(0))), body, "positive-musical-time-domain")
         entry = T(Q("eq", I("/era"), C(era_id)), body, entry)
     return Program(entry, functions)
 
 
-def compile_artist_audition(namespace, profile_id, compose_operation):
+def compile_artist_audition(namespace, profile_id, compose_operation, extent_operation):
     """Cooperate with a scoped Sound file using the actual original score."""
     page = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}
     compose = {"op": "native.invoke", "request": R(operation=C(compose_operation), revision=C("self"), inputs=R(
         era=I("/era"), bars=I("/bars"), tonic=I("/tonic"), ticksPerBeat=I("/ticksPerBeat"), seed=I("/seed")))}
+    extent = {"op": "native.invoke", "request": R(operation=C(extent_operation), revision=C("self"), inputs=R(era=I("/era")))}
+    callback = {"op": "native.query", "request": R(operation=C("callbackOffers"), revision=C("self"),
+        recipient=R(namespace=G(I("/producer"), "/namespace"), revision=G(I("/producer"), "/revision")), exports=C(["artist.articulate"]))}
+    offer = L([("offers", G(V("callbacks"), "/offers"))], Require(Q("eq", Len(V("offers")), C(1)), At(V("offers"), C(0)), "unambiguous-admitted-Artist-source-callback"))
+    source_operator = Require(Both(Q("eq", G(V("sourceOffer"), "/bindingStatus"), C("bound")),
+        Q("eq", G(V("sourceOffer"), "/namespace"), C(namespace)), Q("eq", G(V("sourceOffer"), "/revision"), G(V("page"), "/revision")),
+        Q("eq", G(V("sourceOffer"), "/contract/inputs/performance/semantic_id"), C("asterion:sound/performance")),
+        Q("eq", G(V("sourceOffer"), "/contract/outputs/waveform/semantic_id"), C("asterion:audio/waveform"))),
+        Merge(Obj(Filter(Entries(V("sourceOffer")), Q("in", At(V("item"), C(0)),
+            C(["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "binding"])))), R(performanceRole=C("performance"), signalRole=C("waveform"))),
+        "actual-independently-bound-Artist-instrument-contract")
+    realized_score = Merge(V("compositionScore"), R(arrangement=Merge(G(V("compositionScore"), "/arrangement"),
+        R(sourceOperators=Obj(Map(G(V("compositionScore"), "/arrangement/voices"), List(G(V("item"), "/role"), V("sourceOperator"))))))))
     native_score = R(score=V("score"), clock=R(tempoBeatsPerMinute=I("/tempoBeatsPerMinute"), beatUnit=G(V("era"), "/metre/beatUnit"),
-        ticksPerBeat=I("/ticksPerBeat")), pitch=G(V("era"), "/pitch/tuning"),
+        ticksPerBeat=I("/ticksPerBeat"), renderTailSeconds=G(V("sourceExtent"), "/result/renderTailSeconds")), pitch=G(V("era"), "/pitch/tuning"),
         source=R(namespace=C(namespace), revision=G(V("page"), "/revision"), era=I("/era"), mechanism=C(compose_operation)), authority=C(namespace))
     duration = A("div", A("mul", C(60.0), I("/bars"), G(V("era"), "/metre/beatsPerBar")), I("/tempoBeatsPerMinute"))
     inputs = Merge(G(I("/producer"), "/inputs"), R(instruction=C(""), duration=duration, seed=I("/seed")),
@@ -2279,7 +2172,8 @@ def compile_artist_audition(namespace, profile_id, compose_operation):
     return Program(Require(Both(Q("gt", I("/tempoBeatsPerMinute"), C(0.0)), Q("gt", I("/ticksPerBeat"), C(0)), Q("gt", I("/bars"), C(0))),
         L([("page", page)], Require(Q("eq", Len(G(V("page"), "/records")), C(1)), L([
             ("artist", G(At(G(V("page"), "/records"), C(0)), "/payload/data/artist")), ("era", At(G(V("artist"), "/eras"), I("/era"))),
-            ("composition", compose), ("score", G(V("composition"), "/result")), ("production", produce),
+            ("composition", compose), ("compositionScore", G(V("composition"), "/result")), ("sourceExtent", extent), ("callbacks", callback),
+            ("sourceOffer", offer), ("sourceOperator", source_operator), ("score", realized_score), ("production", produce),
             ("scoreID", {"op": "identity", "namespace": C(namespace), "seed": R(score=native_score, seed=I("/seed")), "stream": "artist-original-score"})],
             R(nativeScore=native_score, outputs=List(R(index=C(0), production=V("production"))),
               objects=List(R(id=V("scoreID"), kind=C("Object"), type=C("artist:constructed-score"), authority=C(namespace),
@@ -2513,7 +2407,9 @@ def fit_artist_observations(examples, *, budget):
                 functions[section["function"]].update(section.get("roles", ()))
             for a, b in zip(sections, sections[1:]):
                 transitions[a["function"]][b["function"]] += 1
-            melody = sorted((event for event in example["events"] if event["role"] == "melody"), key=lambda event: event["startTick"])
+            if not example.get("primaryMelodyRole"):
+                fail("unavailable_musical_role", "Native acquisition needs the actual annotated melodic role, not an assumed universal role name", era=era)
+            melody = sorted((event for event in example["events"] if event["role"] == example["primaryMelodyRole"]), key=lambda event: event["startTick"])
             for event in melody:
                 rhythms[event["durationTicks"]] += 1
                 pitches.append(event["pitch"])
@@ -3082,6 +2978,9 @@ class KnowledgeProvider:
             if label != "model" and (not descriptor.get("palette") or not descriptor.get("legend")):
                 fail("incomplete_illustration", "Every independent Character illustration requires its actual palette and legend", role=role)
             representations[label] = assembly.asset("character/" + label, descriptor, role=role)
+            if label == "model" and (not assembly.records["objects"][representations[label]]["payload"].get("frame") or
+                                      not assembly.records["objects"][representations[label]]["payload"].get("units")):
+                fail("unscoped_Character_geometry", "The actual Character model must retain its authored coordinate frame and spatial units")
         if not character.get("detailRoles"):
             fail("incomplete_character", "Character native detail knowledge is absent")
         for name in character["detailRoles"]:
@@ -3098,6 +2997,8 @@ class KnowledgeProvider:
                 two_id = assembly.asset(f"character/{kind}/{name}/2d", two)
                 three_id = assembly.asset(f"character/{kind}/{name}/3d", three)
                 asset["representations"] = {"2d": two_id, "3d": three_id}
+                representations[f"{kind}/{name}/2d"] = two_id
+                representations[f"{kind}/{name}/3d"] = three_id
                 representations[f"{kind}/{name}"] = assembly.object(f"character/{kind}/{name}", "character:independent-asset", asset, role="character." + kind)
         voice = character["voice"]
         if not voice.get("samples") or not voice.get("mechanisms"):
@@ -3155,6 +3056,17 @@ class KnowledgeProvider:
         graph["nodes"], graph["relations"] = graph_nodes, graph_relations
         character["localIdentities"] = {**feature_ids, **graph_ids, **representations}
         character["representations"] = representations
+        articulation = character["articulation"]
+        if not 0 <= finite(articulation["quaternionLinearThreshold"]) < 1 or finite(articulation["barycentricSumTolerance"]) < 0:
+            fail("invalid_Character_numeric_policy", "Character articulation requires explicit finite native interpolation/correspondence tolerances")
+        articulation["rules"] = keyed(articulation["rules"])
+        for rule_id, rule in articulation["rules"].items():
+            representation = rule["representation"]
+            if representation not in representations and representation not in representations.values():
+                fail("unbound_Character_articulation", "An intrinsic articulation rule references no actual independently retained representation", rule=rule_id)
+            rule["representation"] = representations.get(representation, representation)
+            if rule["authority"] != assembly.namespace:
+                fail("foreign_Character_articulation", "Intrinsic Character articulation cannot assert another file's canonical authority", rule=rule_id)
         profile_id = assembly.identity("asterion.profile")
         assembly.program("character.correspondence", compile_correspondence(character, profile_id),
                          ordinary_contract("character", "correspondence", ["feature", "representation"],
@@ -3174,9 +3086,13 @@ class KnowledgeProvider:
             ["mesh", "transforms", "frame"], ["mesh", "native", "anchors", "scope", "receiverModified"]), dependencies=[profile_id, *representations.values()])
         decoder = "character.geometry.decode-glb"
         assembly.program(decoder, {"schema": "asterion.codec/1", "format": "glb"}, ordinary_contract("character", "decode-glb", ["bytes"],
-            ["parts", "nodes", "skins", "animations", "document", "nativeBytes", "sourceSha256"]), kernel="media.decode")
+            ["parts", "nodes", "skins", "animations", "images", "document", "nativeBytes", "sourceSha256"]), kernel="media.decode")
         assembly.program("character.geometry", compile_character_geometry(assembly.namespace, assembly.operation(decoder)),
             ordinary_contract("character", "geometry", ["mesh"], ["mesh", "native", "semanticBindings", "source", "canonicalMutation"]), dependencies=representations.values())
+        from .knowledge_geometry import compile_character_pose
+        assembly.program("character.pose-glb", compile_character_pose(profile_id, assembly.operation("character.geometry"), articulation),
+            ordinary_contract("character", "pose-glb", ["mesh", "pose"], ["mesh", "valid", "native", "anchors", "verification", "source", "scope", "canonicalMutation"]),
+            dependencies=[profile_id, assembly.operation("character.geometry")])
 
     def _methodology(self, assembly, method, descriptors, item, evidence, context, budget):
         source = next((record for record in evidence if record.get("role") == "canonical-concept-taxonomy"), None)
@@ -3481,14 +3397,46 @@ class KnowledgeProvider:
             dependencies=illustrations.values())
 
     def _artist(self, assembly, artist, descriptors, item, evidence, context, budget):
+        artist["eras"] = keyed(artist["eras"])
         if artist.get("scoreObservations"):
             fitted = fit_artist_observations(artist["scoreObservations"], budget=budget)
             for era, grammar in fitted.items():
                 existing = artist["eras"].get(era)
                 if existing is None:
                     fail("unscoped_artist_era", "Observed musical grammar has no explicitly scoped creative era", era=era)
-                artist["eras"][era] = {**existing, **grammar, "pitch": {**existing["pitch"], **grammar["pitch"]},
+                fitted_states = {}
+                original_states = keyed(existing["form"]["states"])
+                for state, values in grammar["form"]["states"].items():
+                    if state not in original_states:
+                        fail("unacquired_phrase_scope", "An observed form function has no acquired phrase construction", era=era, function=state)
+                    fitted_states[state] = {**original_states[state], **values}
+                fitted_form = {**existing["form"], **grammar["form"], "states": fitted_states,
+                    "requiredFunctions": existing["form"]["requiredFunctions"]}
+                artist["eras"][era] = {**existing, **grammar, "form": fitted_form, "pitch": {**existing["pitch"], **grammar["pitch"]},
                     "arrangement": existing["arrangement"], "signalChains": existing["signalChains"]}
+        if artist.get("structureObservations"):
+            from .knowledge_music import fit_artist_native_structure
+            scopes = {observation["era"] for observation in artist["structureObservations"]}
+            for era in scopes:
+                if era not in artist["eras"]:
+                    fail("unscoped_artist_era", "Aligned musical construction evidence has no actual era scope", era=era)
+                artist["eras"][era] = fit_artist_native_structure(artist["structureObservations"], era, artist["eras"][era], budget=budget)
+        if artist.get("instrumentObservations"):
+            from .knowledge_music import fit_native_articulations
+            for era in {observation["era"] for observation in artist["instrumentObservations"]}:
+                if era not in artist["eras"]:
+                    fail("unscoped_artist_era", "Acoustic acquisition evidence has no actual creative-era scope", era=era)
+                artist["eras"][era] = fit_native_articulations(artist["instrumentObservations"], era, artist["eras"][era], artist["instrumentFitPolicy"], budget=budget)
+        if artist.get("fingerprintObservations"):
+            from .knowledge_music import acquire_score_fingerprints
+            acquired = acquire_score_fingerprints(artist["fingerprintObservations"], artist["originality"]["scorePolicies"], budget=budget)
+            existing = {record["id"]: record for record in artist["sourceFingerprints"]}
+            for record in acquired:
+                previous = existing.get(record["id"])
+                if previous is not None and previous != record:
+                    fail("conflicting_originality_calibration", "A native source fingerprint has conflicting calibration or evidence", fingerprint=record["id"])
+                existing[record["id"]] = record
+            artist["sourceFingerprints"] = [existing[identity] for identity in sorted(existing)]
         assembly.object("artist/identity", "artist:identity", artist["identity"], role="artist.identity", binding="/identity")
         for role, labels in (("artist.examples", artist["examples"]), ("artist.demonstrations", artist["demonstrations"])):
             if not labels:
@@ -3506,7 +3454,6 @@ class KnowledgeProvider:
                         native["stems"].append({"name": stem, "object": stem_id})
                 assembly.asset("artist/audio/" + name, {**descriptor, "native": native,
                     **({"stems": native["stems"]} if "stems" in native else {})}, role=role)
-        artist["eras"] = keyed(artist["eras"])
         for name, era in artist["eras"].items():
             beat = era["metre"].get("beatUnit")
             tuning = era["pitch"].get("tuning", {})
@@ -3527,17 +3474,31 @@ class KnowledgeProvider:
                 binding="/eras/" + pointer_segment(name), preserve=["id", "actions", "producerRole", "parameterControls"])
         self._studies(assembly, artist, descriptors, item, context, budget, "artist", "studies")
         self._studies(assembly, artist, descriptors, item, context, budget, "artist", "variation")
+        profile_id = assembly.identity("asterion.profile")
+        if not assembly.has_operation("artist.articulate"):
+            from .knowledge_music import compile_artist_articulate
+            assembly.program("artist.articulate", compile_artist_articulate(artist, profile_id), artist_articulation_contract(), dependencies=[profile_id])
+        if not assembly.has_operation("artist.source-extent"):
+            from .knowledge_music import compile_artist_source_extent
+            assembly.program("artist.source-extent", compile_artist_source_extent(artist, profile_id),
+                ordinary_contract("artist", "source-extent", ["era"], ["renderTailSeconds", "evidence", "scope"]), dependencies=[profile_id])
+        articulation_contract = assembly.operation_contract("artist.articulate")
+        if set(articulation_contract["inputs"]) != {"performance"} or set(articulation_contract["outputs"]) != {"waveform"} or \
+                articulation_contract["inputs"]["performance"]["semantic_id"] != "asterion:sound/performance" or \
+                articulation_contract["outputs"]["waveform"]["semantic_id"] != "asterion:audio/waveform":
+            fail("incompatible_Artist_source", "Owned Artist source must retain the actual performance and waveform boundary")
         if not assembly.has_operation("artist.compose"):
-            assembly.program("artist.compose", compile_artist(artist), ordinary_contract("artist", "compose", ["era", "bars", "tonic", "ticksPerBeat", "seed"],
-                ["era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"]), creative=True)
+            assembly.program("artist.compose", compile_artist(artist, profile_id), ordinary_contract("artist", "compose", ["era", "bars", "tonic", "ticksPerBeat", "seed"],
+                ["era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"]), creative=True, dependencies=[profile_id])
         compose_contract = assembly.operation_contract("artist.compose")
         if set(compose_contract["inputs"]) != {"era", "bars", "tonic", "ticksPerBeat", "seed"} or set(compose_contract["outputs"]) != {
                 "era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"}:
             fail("incompatible_Artist_construction", "Owned Artist composition must preserve its exact native score and retained structure contract")
         profile_id = assembly.identity("asterion.profile")
-        assembly.program("artist.audition", compile_artist_audition(assembly.namespace, profile_id, assembly.operation("artist.compose")),
+        assembly.program("artist.audition", compile_artist_audition(assembly.namespace, profile_id, assembly.operation("artist.compose"), assembly.operation("artist.source-extent")),
             ordinary_contract("artist", "audition", ["era", "bars", "tonic", "ticksPerBeat", "tempoBeatsPerMinute", "producer", "seed"],
-                ["nativeScore", "outputs", "objects", "scoreObject", "constructionReceipt", "scope", "receiverModified"]), creative=True, dependencies=[profile_id])
+                ["nativeScore", "outputs", "objects", "scoreObject", "constructionReceipt", "scope", "receiverModified"]), creative=True,
+            dependencies=[profile_id, assembly.operation("artist.compose"), assembly.operation("artist.source-extent"), assembly.operation("artist.articulate")])
 
     def _motion(self, assembly, motion, descriptors, item, evidence, context, budget):
         drivers = keyed(motion["drivers"])

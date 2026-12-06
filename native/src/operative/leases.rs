@@ -54,6 +54,23 @@ struct Pending {lineage:Vec<String>,maximum:u64}
 #[derive(Default)]
 pub struct LeaseBook { entries:BTreeMap<String,Entry>,generation:u64,next_reservation:u64,pending:BTreeMap<u64,Pending> }
 impl LeaseBook {
+    pub fn resident_bytes(&self)->Result<u64>{
+        fn add(total:&mut u64,bytes:usize)->Result<()>{*total=total.checked_add(bytes as u64).ok_or("E_LIMIT: retained lease allocation")?;Ok(())}
+        let mut total=std::mem::size_of::<Self>()as u64;
+        for(id,entry)in &self.entries{
+            add(&mut total,1024+id.capacity()+entry.signature_digest.capacity())?;
+            let lease=&entry.lease;
+            for value in [&lease.id,&lease.namespace,&lease.revision,&lease.caller,&lease.purpose,&lease.issuer]{add(&mut total,value.capacity())?;}
+            if let Some(parent)=&lease.parent{add(&mut total,parent.capacity())?;}
+            add(&mut total,lease.selectors.capacity().checked_mul(std::mem::size_of::<Selector>()).ok_or("E_LIMIT: retained selectors")?)?;
+            for selector in &lease.selectors{add(&mut total,selector.object.capacity())?;add(&mut total,selector.path.capacity())?;}
+            for set in [&lease.operations,&lease.effects,&lease.retention]{for value in set{add(&mut total,128+value.capacity())?;}}
+        }
+        for pending in self.pending.values(){
+            add(&mut total,256)?;add(&mut total,pending.lineage.capacity().checked_mul(std::mem::size_of::<String>()).ok_or("E_LIMIT: retained lease ancestry")?)?;
+            for id in &pending.lineage{add(&mut total,id.capacity())?;}
+        }Ok(total)
+    }
     /// Signature verification is performed by the host trust authority against
     /// this exact canonical body. A signature is never accepted as self-trust.
     pub fn admit(&mut self,lease:Lease,proof:&Value,

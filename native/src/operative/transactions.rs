@@ -113,12 +113,19 @@ pub(crate) fn read_json_bounded(path:&Path,cap:u64,b:&mut Budget<'_>)->Result<Va
     if bytes.len()as u64!=size{return Err("E_CONFLICT: immutable journal shrank during read".into());}
     decode_json_bounded(&bytes,b)
 }
-pub(crate) fn decode_json_bounded(bytes:&[u8],b:&mut Budget<'_>)->Result<Value>{
+/// A nonmaterializing JSON shape admission. The result conservatively covers
+/// owned scalar/string/container slots; the parse scratch is admitted against
+/// the same caller grant. It does not impose canonical journal spelling, so
+/// native conventional-format readers can share the bounded parser.
+pub(crate) fn json_extent(bytes:&[u8],b:&mut Budget<'_>)->Result<u64>{
     use serde::de::DeserializeSeed;
     let reservation=(bytes.len()as u64).checked_mul(2).ok_or("E_LIMIT: journal input extent")?;
     let limit=b.limits.memory_bytes.checked_sub(reservation).ok_or("E_RESOURCE_EXHAUSTED: journal input memory")?;
     let mut sizer=JsonSize{budget:b,limit,depth:0};let mut parser=serde_json::Deserializer::from_slice(bytes);
-    SizeSeed(&mut sizer).deserialize(&mut parser)?;parser.end()?;drop(sizer);drop(parser);
+    let extent=SizeSeed(&mut sizer).deserialize(&mut parser)?;parser.end()?;Ok(extent)
+}
+pub(crate) fn decode_json_bounded(bytes:&[u8],b:&mut Budget<'_>)->Result<Value>{
+    json_extent(bytes,b)?;
     b.check()?;let value:Value=serde_json::from_slice(bytes)?;
     let owned=crate::native_program::value_bytes(&value,b.limits.memory_bytes,0)?;let(native,encoded)=crate::native_program::canonical_extent(&value,b.limits.memory_bytes,0)?;
     if owned.checked_add(native.checked_mul(2).ok_or("E_LIMIT: journal canonical scratch")?).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).and_then(|n|n.checked_add(bytes.len()as u64)).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: journal canonical memory".into());}

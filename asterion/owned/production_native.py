@@ -275,12 +275,36 @@ def visual_program(profile, namespace, plan, operations):
     if profile not in ("E01", "E02", "E04"):
         raise OwnedFault("incompatible_plan", "Visual flow program target")
     functions = {**uuid_functions(), **resource_functions()}
-    required = ("context", "flow", "flow_source", "codec", "source_codec", "source_decode", "export")
+    required = ("context", "flow", "flow_source", "codec", "source_codec", "source_decode", "edit_localization", "export")
     if any(key not in plan["entries"] or plan["entries"][key] not in operations for key in required):
         raise OwnedFault("incomplete_plan", "Visual production lacks an actual owned inference/codec entry")
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
     from .construction_native import native_functions, condition_bindings
     functions.update(native_functions(namespace, plan, entries))
+    from .construction_native import range_,and_,or_
+    from .identification_native import all_
+    height,width=plan["extent"][-2:]
+    count=height*width
+    probability=at(get(var("localization"),"/probability/values"),var("pixel"))
+    protected=at(var("protected"),var("pixel"))
+    policy=plan["edit_calibration"]
+    functions["visual.locality"]=function(["localization","protection"],bind([
+        ("shape",require(compare("eq",get(var("localization"),"/probability/shape"),const([1,1,height,width])),const(True),"actual-source-localization-extent")),
+        ("protected",branch(compare("eq",var("protection"),const(None)),const([False]*count),
+            require(and_(compare("eq",get(var("protection"),"/shape"),const([height,width])),compare("eq",length(get(var("protection"),"/values")),const(count))),
+                get(var("protection"),"/values"),"actual-native-protected-sample-extent"))),
+        ("boolean_protection",require(all_(var("protected"),"value",get({"op":"match","value":var("value"),"pattern":{"$var":"boolean","$type":"boolean"}},"/matched")),const(True),"actual-boolean-protection")),
+        ("grounded",require(all_(range_(const(count)),"pixel",or_(protected,compare("le",probability,const(policy["protectedMaximum"])),
+            compare("ge",probability,const(policy["editableMinimum"])))),const(True),"ambiguous-native-source-correspondence-requires-resolution")),
+    ],record(editable=map_(range_(const(count)),"pixel",and_({"op":"not","value":protected},compare("ge",probability,const(policy["editableMinimum"])))),
+        probability=get(var("localization"),"/probability"),explicitProtection=var("protected"),calibration=const(policy),
+        canonicalSourcePreserved=const(True),empiricalLocalityAcceptance=const("pending"))))
+    frames=plan["extent"][0] if profile=="E04" else 1
+    pixel=integer("rem",var("element"),const(count))
+    source_element=integer("add",integer("mul",integer("div",var("element"),const(count*frames)),const(count)),pixel)
+    functions["visual.preserve"]=function(["media","source"],record(shape=get(var("media"),"/shape"),
+        values=map_(range_(length(get(var("media"),"/values"))),"element",branch(at(get(var("source"),"/locality/editable"),pixel),
+            at(get(var("media"),"/values"),var("element")),at(get(var("source"),"/pixels/values"),source_element)))))
     context_shape = plan["context_shape"]
     latent_shape = plan["latent_shape"]
     if profile == "E04" and len(latent_shape) != 5 or profile != "E04" and len(latent_shape) != 4:
@@ -301,14 +325,17 @@ def visual_program(profile, namespace, plan, operations):
             ("selected", require(compare("eq", {"op": "length", "value": var("source")}, const(1)), at(var("source"), const(0)), "select-exact-native-image")),
             ("resource", call("read_resource", var("selected"))),
             ("decoded", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("resource"), "/bytes"))), "/result")),
+            ("localization",get(native_invocation(namespace,entries["edit_localization"],record(image=get(var("decoded"),"/pixels"),native=var("context"),native_mask=var("mask"))),"/result/outputs")),
+            ("locality",call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None))),
             ("source_latent", get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
-        ], record(latent=var("source_latent"), handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"))), const(None))),
+        ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"))), const(None))),
         ("flow_inputs", record(state=var("initial"), native=var("context"), native_mask=var("mask"),
                                time=const({"shape": [1], "values": [0]}))),
         ("latent", branch(compare("eq", var("source_state"), const(None)),
             get(native_invocation(namespace, entries["flow"], var("flow_inputs")), "/result/outputs/state"),
             get(native_invocation(namespace, entries["flow_source"], merge(var("flow_inputs"), record(source=get(var("source_state"), "/latent")))), "/result/outputs/state"))),
         ("media", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
+        ("media",branch(compare("eq",var("source_state"),const(None)),var("media"),call("visual.preserve",var("media"),var("source_state")))),
     ]
     if profile == "E04":
         values.append(("durations", map_({"op": "range", "start": const(0), "end": const(plan["extent"][0])}, "frame",
@@ -376,7 +403,8 @@ def _compile_production(profile, namespace, plan, operations):
         from .voice_native import voice_program
         return voice_program(namespace, plan, operations)
     if plan.get("kind") == "native-editable-surface":
-        return spatial_program(profile, namespace, plan, operations)
+        from .geometry_native import surface_program
+        return surface_program(namespace, plan, operations)
     if plan.get("kind") == "native-file-construction":
         return creator_program(profile, namespace, plan, operations)
     if plan.get("kind") == "native-perception":

@@ -255,11 +255,11 @@ fn periodic_cycle(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&Atomic
     };
     let matrix_count=variables.checked_mul(variables).ok_or("E_LIMIT: periodic Jacobian extent")?;
     budget.reserve(bytes(matrix_count.checked_add(variables.checked_mul(8).ok_or("E_LIMIT: periodic solve vectors")?).ok_or("E_LIMIT: periodic solve scratch")?,8)?)?;
-    let mut trace=Vec::new();let mut converged=false;
+    let mut trace=Vec::new();
     for iteration in 0..iterations{
         let error=residual(&initial,budget)?;let maximum=error.iter().map(|value|value.abs()).fold(0.,f64::max);
-        trace.push(json!({"iteration":iteration,"maximumScaledClosureResidual":maximum}));
-        if maximum<=tolerance{converged=true;break;}
+        trace.push(json!({"iteration":iteration,"maximumScaledShootingResidual":maximum}));
+        if maximum<=tolerance{break;}
         let mut jacobian=vec![0.;matrix_count];
         for column in 0..variables{
             budget.charge(variables as u64,cancel)?;
@@ -279,12 +279,17 @@ fn periodic_cycle(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&Atomic
         }
         if !accepted{break;}
     }
-    let error=residual(&initial,budget)?;let maximum=error.iter().map(|value|value.abs()).fold(0.,f64::max);
-    converged=converged||maximum<=tolerance;
+    let error=residual(&initial,budget)?;let shooting_maximum=error.iter().map(|value|value.abs()).fold(0.,f64::max);
     let(final_state,history)=integrate(&initial,true,budget)?;
+    // Gauge rows replace equations only while locating a candidate. They may
+    // never suppress an actual phase-space seam in the returned acceptance.
+    let closure=final_state.iter().zip(&initial).zip(&scale).map(|((returned,initial),scale)|(returned-initial)/scale).collect::<Vec<_>>();
+    let maximum=closure.iter().map(|value|value.abs()).fold(0.,f64::max);
+    let converged=shooting_maximum<=tolerance&&maximum<=tolerance;
     Ok(json!({"initial":{"coordinates":&initial[..n],"velocity":&initial[n..]},
         "final":{"coordinates":&final_state[..n],"velocity":&final_state[n..]},"converged":converged,
-        "maximumScaledClosureResidual":maximum,"scaledClosureResidual":error,"trace":trace,"frames":history,
+        "maximumScaledClosureResidual":maximum,"scaledClosureResidual":closure,
+        "maximumScaledShootingResidual":shooting_maximum,"scaledShootingResidual":error,"trace":trace,"frames":history,
         "method":"nonlinear-periodic-shooting","endpointBlending":false,"empiricalAcceptance":"pending"}))
 }
 

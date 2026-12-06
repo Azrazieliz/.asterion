@@ -312,6 +312,10 @@ fn generated(op:&str,attrs:&Value)->Result<Tensor>{
 
 /// Execute a canonical file-owned typed program. Live intermediate values are
 /// released at their final edge; parameter chunks are read only when reached.
+/// Input/output residency belongs to the caller. This function admits its
+/// actual internal copies and output-clone peak, then restores the caller's
+/// baseline on both success and failure. Callers must reserve returned tensors
+/// for the full lifetime of those arrays before another operation proceeds.
 pub fn execute(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn ParameterSource,budget:&mut Budget,cancelled:&AtomicBool)->Result<BTreeMap<String,Tensor>>{
     if program["version"]!=1||program["origin"]!="asterion-developed"{return Err("E_MODEL: unowned or unsupported program".into());}
     let nodes=program["nodes"].as_array().ok_or("E_MODEL: program nodes")?;
@@ -368,15 +372,33 @@ pub fn execute(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn Parame
 
 /// Deterministic reference Heun integration. Random initial state is an explicit
 /// pinned input; the caller records the owned seed stream and native context.
+/// As with execute(), the caller owns returned-array residency. A field callback
+/// accounts its internal computation and restores its entry live-byte baseline;
+/// this integrator admits and retains each returned velocity until its last use.
 pub fn integrate(mut state:Tensor,steps:usize,budget:&mut Budget,cancelled:&AtomicBool,mut field:impl FnMut(&Tensor,f32,&mut Budget)->Result<Tensor>)->Result<Tensor>{
     if steps==0{return Err("E_MODEL: zero flow steps".into());}
-    for step in 0..steps{
-        budget.charge(u64::try_from(state.values.len())?,cancelled)?;
-        let first=field(&state,step as f32/steps as f32,budget)?;
-        if first.shape!=state.shape{return Err("E_MODEL: vector field shape".into());}
-        let proposal=Tensor::new(state.shape.clone(),state.values.iter().zip(&first.values).map(|(x,v)|x+v/steps as f32).collect())?;
-        let second=field(&proposal,(step+1)as f32/steps as f32,budget)?;
-        if second.shape!=state.shape{return Err("E_MODEL: vector field shape".into());}
-        state=Tensor::new(state.shape.clone(),state.values.iter().zip(first.values.iter().zip(&second.values)).map(|(x,(a,b))|x+(a+b)/(2*steps)as f32).collect())?;
-    }Ok(state)
+    let baseline=budget.live_bytes;
+    let amount=state.bytes()?.checked_add(u64::try_from(state.shape.len())?.checked_mul(std::mem::size_of::<usize>() as u64).ok_or("E_LIMIT: flow shape")?).ok_or("E_LIMIT: flow array")?;
+    let outcome=(||{
+        budget.reserve(amount)?;
+        for step in 0..steps{
+            budget.charge(u64::try_from(state.values.len())?.checked_mul(6).ok_or("E_LIMIT: flow integration work")?,cancelled)?;
+            budget.reserve(amount)?;
+            let first=field(&state,step as f32/steps as f32,budget)?;
+            if first.shape!=state.shape{return Err("E_MODEL: vector field shape".into());}
+            budget.reserve(amount)?;
+            let proposal=Tensor::new(state.shape.clone(),state.values.iter().zip(&first.values).map(|(x,v)|x+v/steps as f32).collect())?;
+            budget.reserve(amount)?;
+            let second=field(&proposal,(step+1)as f32/steps as f32,budget)?;
+            if second.shape!=state.shape{return Err("E_MODEL: vector field shape".into());}
+            budget.reserve(amount)?;
+            let replacement=Tensor::new(state.shape.clone(),state.values.iter().zip(first.values.iter().zip(&second.values)).map(|(x,(a,b))|x+(a+b)/(2*steps)as f32).collect())?;
+            state=replacement;
+            drop(first);drop(proposal);drop(second);
+            budget.release(amount.checked_mul(4).ok_or("E_LIMIT: flow live state")?);
+        }
+        Ok(state)
+    })();
+    budget.live_bytes=baseline;
+    outcome
 }

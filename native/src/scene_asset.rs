@@ -69,6 +69,30 @@ struct Material{base:[f32;4],metallic:f32,roughness:f32,emissive:V3,double_sided
 #[derive(Clone)]
 struct Asset{description:Value,instances:Vec<Instance>,materials:Vec<Material>,images:Vec<TextureImage>,bounds:[V3;2],bindings:Value,rig:Option<Arc<dynamic::Rig>>}
 
+/// Checked conservative retention, based on owned capacities rather than the
+/// loader's nominal decoded-byte estimate. Arc allocation/header slack is
+/// charged at each retained edge; sharing can only make this an overestimate.
+/// The walk allocates no side table and never serializes retained metadata.
+struct RetainedScene(u64);
+impl RetainedScene{
+    fn add(&mut self,bytes:u64)->Result<()>{self.0=self.0.checked_add(bytes).ok_or("E_RESOURCE_EXHAUSTED: retained native scene memory")?;Ok(())}
+    fn allocation(&mut self,capacity:usize,width:usize)->Result<()>{if capacity!=0{self.add((capacity as u64).checked_mul(width as u64).and_then(|n|n.checked_add(64)).ok_or("E_RESOURCE_EXHAUSTED: native scene allocation extent")?)?;}Ok(())}
+    fn vec<T>(&mut self,values:&Vec<T>)->Result<()>{self.allocation(values.capacity(),std::mem::size_of::<T>())}
+    fn text(&mut self,value:&String)->Result<()>{self.allocation(value.capacity(),1)}
+    fn value(&mut self,value:&Value)->Result<()>{self.add(crate::native_program::value_bytes(value,u64::MAX,0)?)}
+    fn geometry(&mut self,value:&Geometry)->Result<()>{self.add(std::mem::size_of::<Geometry>()as u64+64)?;self.vec(&value.positions)?;
+        if let Some(values)=&value.normals{self.vec(values)?;}if let Some(values)=&value.tangents{self.vec(values)?;}if let Some(values)=&value.colors{self.vec(values)?;}
+        if !value.uvs.is_empty(){self.add(1024)?;}for values in value.uvs.values(){self.add(256)?;self.vec(values)?;}
+        self.vec(&value.triangles)?;self.vec(&value.attributes)?;for text in &value.attributes{self.text(text)?;}self.add(value.deformation.resident_bytes()?)?;Ok(())}
+    fn asset(&mut self,value:&Asset)->Result<()>{self.add(std::mem::size_of::<Asset>()as u64+64)?;self.value(&value.description)?;self.value(&value.bindings)?;
+        self.vec(&value.instances)?;for instance in &value.instances{self.text(&instance.node_name)?;self.geometry(&instance.geometry)?;}
+        self.vec(&value.materials)?;self.vec(&value.images)?;for image in &value.images{for levels in [&image.linear,&image.srgb]{self.vec(levels)?;
+            for level in levels{self.add(std::mem::size_of::<Vec<u8>>()as u64+64)?;self.vec(&level.rgba)?;}}}
+        if let Some(rig)=&value.rig{self.add(64)?;self.add(rig.resident_bytes()?)?;}Ok(())}
+    fn view(&mut self,value:&NativeView)->Result<()>{if let Some(selected)=&value.selected{self.text(selected)?;}self.vec(&value.isolation)?;self.vec(&value.lighting.directional)}
+    fn rendered(&mut self,value:&Rendered)->Result<()>{self.vec(&value.rgba)?;self.vec(&value.depth)?;self.vec(&value.ids)?;self.vec(&value.faces)}
+}
+
 fn checked_end(offset:usize,stride:usize,count:usize,element:usize,length:usize)->Result<()> {
     let end=if count==0{Some(offset)}else{count.checked_sub(1).and_then(|n|n.checked_mul(stride)).and_then(|n|n.checked_add(element)).and_then(|n|n.checked_add(offset))};
     if stride<element||end.is_none_or(|n|n>length){return Err("E_INTEGRITY: glTF accessor extent".into());}Ok(())
@@ -117,8 +141,8 @@ fn mipmaps(base:Level,srgb:bool,c:&AtomicBool)->Result<Vec<Level>>{
         result.push(Level{width:w,height:h,rgba:Arc::new(rgba)});
     }Ok(result)
 }
-fn load_images(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,c:&AtomicBool)->Result<(Vec<TextureImage>,usize)>{
-    let mut out=vec![];let mut total=0usize;let mut decoded_bytes=0usize;
+fn load_images(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,c:&AtomicBool)->Result<(Vec<TextureImage>,usize,u64)>{
+    let mut out=vec![];let mut total=0usize;let mut decoded_bytes=0usize;let mut work=0u64;
     for image in doc.images(){
         check(c)?;let (view,mime)=match image.source(){gltf::image::Source::View{view,mime_type}=>(view,mime_type),_=>return Err("E_CAPABILITY: external glTF image URI".into())};
         let format=match mime{"image/png"=>image::ImageFormat::Png,"image/jpeg"=>image::ImageFormat::Jpeg,_=>return Err("E_CAPABILITY: glTF image codec".into())};
@@ -128,28 +152,64 @@ fn load_images(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,c:&AtomicBool
         total=total.checked_add(pixels).filter(|n|*n<=budget.texture_pixels).ok_or("E_LIMIT: decoded texture pixels")?;
         let mut mip_pixels=0usize;let(mut mw,mut mh)=(w,h);
         while mw>1||mh>1{mw=(mw/2).max(1);mh=(mh/2).max(1);mip_pixels=mip_pixels.checked_add(mw as usize*mh as usize).ok_or("E_LIMIT: texture mip extent")?;}
-        decoded_bytes=decoded_bytes.checked_add(pixels*4).and_then(|n|n.checked_add(mip_pixels*8)).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: decoded asset bytes")?;
+        work=work.checked_add((pixels as u64).checked_mul(256).ok_or("E_LIMIT: GLB image decode work")?)
+            .and_then(|n|n.checked_add((mip_pixels as u64).checked_mul(128)?)).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(4)?))
+            .filter(|n|*n<=budget.fragment_work).ok_or("E_RESOURCE_EXHAUSTED: GLB image decode and mip work")?;
+        let output=pixels.checked_mul(4).ok_or("E_LIMIT: decoded texture conversion")?;
+        let retained=output.checked_add(mip_pixels.checked_mul(8).ok_or("E_LIMIT: texture mip buffers")?).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: texture retention")?;
+        let decode=budget.decoded_bytes.checked_sub(decoded_bytes).and_then(|n|n.checked_sub(output)).and_then(|n|n.checked_sub(65536))
+            .filter(|n|pixels.checked_mul(8).is_some_and(|minimum|*n>=minimum)).ok_or("E_RESOURCE_EXHAUSTED: GLB decoder, prior textures and RGBA conversion")?;
+        let next=decoded_bytes.checked_add(retained).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: decoded asset bytes")?;
         let mut reader=image::ImageReader::with_format(Cursor::new(raw),format);let mut limits=image::Limits::default();
-        limits.max_alloc=Some((budget.texture_pixels as u64*8).min(budget.decoded_bytes as u64));reader.limits(limits);
+        limits.max_alloc=Some(decode as u64);reader.limits(limits);
         let rgba=reader.decode()?.into_rgba8();
         if rgba.width()!=w||rgba.height()!=h{return Err("E_INTEGRITY: decoded texture dimensions".into());}
         let base=Level{width:w,height:h,rgba:Arc::new(rgba.into_raw())};
-        out.push(TextureImage{linear:mipmaps(base.clone(),false,c)?,srgb:mipmaps(base,true,c)?});
-    }Ok((out,decoded_bytes))
+        out.push(TextureImage{linear:mipmaps(base.clone(),false,c)?,srgb:mipmaps(base,true,c)?});decoded_bytes=next;
+    }Ok((out,decoded_bytes,work))
 }
-fn texture(texture:gltf::Texture,texcoord:u32)->Texture{
-    let sampler=texture.sampler();Texture{image:texture.source().index(),texcoord,wrap_s:sampler.wrap_s(),wrap_t:sampler.wrap_t(),
+fn supported_extensions(values:Option<&serde_json::Map<String,Value>>,allowed:&[&str])->Result<()>{
+    for key in values.into_iter().flat_map(|values|values.keys()){if !allowed.contains(&key.as_str()){return Err(format!("E_CAPABILITY: glTF extension {key}").into());}}Ok(())
+}
+fn texture(texture:gltf::Texture,texcoord:u32)->Result<Texture>{
+    supported_extensions(texture.extensions(),&[])?;
+    let sampler=texture.sampler();Ok(Texture{image:texture.source().index(),texcoord,wrap_s:sampler.wrap_s(),wrap_t:sampler.wrap_t(),
         mag:sampler.mag_filter().unwrap_or(gltf::texture::MagFilter::Linear),
-        min:sampler.min_filter().unwrap_or(gltf::texture::MinFilter::LinearMipmapLinear),transform:[[1.,0.,0.],[0.,1.,0.]]}
+        min:sampler.min_filter().unwrap_or(gltf::texture::MinFilter::LinearMipmapLinear),transform:[[1.,0.,0.],[0.,1.,0.]]})
 }
-fn material(m:gltf::Material)->Material{
-    let p=m.pbr_metallic_roughness();Material{base:p.base_color_factor(),metallic:p.metallic_factor(),roughness:p.roughness_factor(),
-        emissive:m.emissive_factor(),double_sided:m.double_sided(),mask:if m.alpha_mode()==gltf::material::AlphaMode::Mask{Some(m.alpha_cutoff().unwrap_or(0.5))}else{None},unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,
-        base_texture:p.base_color_texture().map(|t|texture(t.texture(),t.tex_coord())),
-        metal_texture:p.metallic_roughness_texture().map(|t|texture(t.texture(),t.tex_coord())),
-        normal_texture:m.normal_texture().map(|t|(texture(t.texture(),t.tex_coord()),t.scale())),
-        occlusion_texture:m.occlusion_texture().map(|t|(texture(t.texture(),t.tex_coord()),t.strength())),
-        emissive_texture:m.emissive_texture().map(|t|texture(t.texture(),t.tex_coord()))}
+fn transformed_texture(mut texture:Texture,offset:[f32;2],scale:[f32;2],rotation:f32,texcoord:Option<u32>)->Result<Texture>{
+    if offset.iter().chain(scale.iter()).any(|n|!n.is_finite())||!rotation.is_finite(){return Err("E_RANGE: glTF texture transform".into());}
+    let(cos,sin)=(rotation.cos(),rotation.sin());texture.transform=[[cos*scale[0],-sin*scale[1],offset[0]],[sin*scale[0],cos*scale[1],offset[1]]];
+    if let Some(set)=texcoord{texture.texcoord=set;}Ok(texture)
+}
+fn texture_info(info:gltf::texture::Info)->Result<Texture>{
+    supported_extensions(info.extensions(),&["KHR_texture_transform"])?;
+    let texture=texture(info.texture(),info.tex_coord())?;
+    if let Some(transform)=info.texture_transform(){transformed_texture(texture,transform.offset(),transform.scale(),transform.rotation(),transform.tex_coord())}else{Ok(texture)}
+}
+fn texture_extension(texture:Texture,value:Option<&Value>)->Result<Texture>{
+    let Some(value)=value else{return Ok(texture)};if !value.is_object(){return Err("E_TYPE: glTF texture-transform object".into());}
+    let offset=value.get("offset").map(|v|serde_json::from_value::<[f32;2]>(v.clone())).transpose()?.unwrap_or([0.;2]);
+    let scale=value.get("scale").map(|v|serde_json::from_value::<[f32;2]>(v.clone())).transpose()?.unwrap_or([1.;2]);
+    let rotation=value.get("rotation").map(|v|v.as_f64().filter(|n|n.is_finite()&&n.abs()<=f32::MAX as f64).map(|n|n as f32).ok_or("E_TYPE: finite glTF texture angle")).transpose()?.unwrap_or(0.);
+    let texcoord=value.get("texCoord").map(|v|->Result<u32>{Ok(u32::try_from(v.as_u64().ok_or("E_TYPE: glTF texture coordinate index")?)?)}).transpose()?;
+    transformed_texture(texture,offset,scale,rotation,texcoord)
+}
+fn material(m:gltf::Material)->Result<Material>{
+    supported_extensions(m.extensions(),&["KHR_materials_unlit","KHR_materials_emissive_strength"])?;
+    let p=m.pbr_metallic_roughness();let strength=m.emissive_strength().unwrap_or(1.);let mut emissive=m.emissive_factor();
+    if !strength.is_finite()||strength<0.{return Err("E_RANGE: GLB emissive strength".into());}
+    for channel in &mut emissive{*channel*=strength;if !channel.is_finite()||*channel<0.{return Err("E_RANGE: GLB emissive radiance".into());}}
+    let base=p.base_color_factor();let metallic=p.metallic_factor();let roughness=p.roughness_factor();
+    if base.iter().chain([&metallic,&roughness]).any(|n|!n.is_finite()||!(0.0..=1.0).contains(n)){return Err("E_RANGE: GLB material factors".into());}
+    let mask=if m.alpha_mode()==gltf::material::AlphaMode::Mask{let cutoff=m.alpha_cutoff().unwrap_or(0.5);if !cutoff.is_finite()||cutoff<0.{return Err("E_RANGE: GLB alpha cutoff".into());}Some(cutoff)}else{None};
+    Ok(Material{base,metallic,roughness,emissive,double_sided:m.double_sided(),mask,unlit:m.unlit(),blend:m.alpha_mode()==gltf::material::AlphaMode::Blend,
+        base_texture:p.base_color_texture().map(texture_info).transpose()?,metal_texture:p.metallic_roughness_texture().map(texture_info).transpose()?,
+        normal_texture:m.normal_texture().map(|t|->Result<_>{supported_extensions(t.extensions(),&["KHR_texture_transform"])?;let scale=t.scale();
+            if !scale.is_finite(){return Err("E_RANGE: GLB normal scale".into());}Ok((texture_extension(texture(t.texture(),t.tex_coord())?,t.extension_value("KHR_texture_transform"))?,scale))}).transpose()?,
+        occlusion_texture:m.occlusion_texture().map(|t|->Result<_>{supported_extensions(t.extensions(),&["KHR_texture_transform"])?;let strength=t.strength();
+            if !strength.is_finite()||!(0.0..=1.0).contains(&strength){return Err("E_RANGE: GLB occlusion strength".into());}Ok((texture_extension(texture(t.texture(),t.tex_coord())?,t.extension_value("KHR_texture_transform"))?,strength))}).transpose()?,
+        emissive_texture:m.emissive_texture().map(texture_info).transpose()?})
 }
 fn geometry(p:&gltf::Primitive,blob:&[u8],budget:&RenderBudget,available_bytes:usize,c:&AtomicBool)->Result<Geometry>{
     let count=p.get(&gltf::Semantic::Positions).ok_or("E_MATERIALIZATION: missing positions")?.count();
@@ -162,7 +222,7 @@ fn geometry(p:&gltf::Primitive,blob:&[u8],budget:&RenderBudget,available_bytes:u
         // in a tiny source. Validate cardinality before any iterator allocates.
         if a.count()!=count{return Err("E_INTEGRITY: vertex attribute count".into());}
         per_vertex+=match semantic{gltf::Semantic::Positions|gltf::Semantic::Normals=>12,
-            gltf::Semantic::Tangents|gltf::Semantic::Colors(0)=>16,gltf::Semantic::TexCoords(set) if set<=15=>8,_=>0};
+            gltf::Semantic::Tangents|gltf::Semantic::Colors(0)=>16,gltf::Semantic::TexCoords(_)=>8,_=>0};
     }
     let index_count=p.indices().map_or(count,|a|a.count());
     let expanded=match p.mode(){gltf::mesh::Mode::Triangles=>index_count/3,_=>index_count.saturating_sub(2)};
@@ -175,7 +235,6 @@ fn geometry(p:&gltf::Primitive,blob:&[u8],budget:&RenderBudget,available_bytes:u
     let normals=reader.read_normals().map(|i|i.collect::<Vec<_>>());let tangents=reader.read_tangents().map(|i|i.collect::<Vec<_>>());
     let colors=reader.read_colors(0).map(|i|i.into_rgba_f32().collect::<Vec<_>>());let mut uvs=BTreeMap::new();let mut attributes=vec![];
     for (semantic,_) in p.attributes(){attributes.push(format!("{semantic:?}"));if let gltf::Semantic::TexCoords(set)=semantic{
-        if set>15{return Err("E_LIMIT: texture coordinate sets".into());}
         let uv=reader.read_tex_coords(set).ok_or("E_INTEGRITY: texture coordinates")?.into_f32().collect::<Vec<_>>();uvs.insert(set,uv);
     }}
     for (length,finite) in normals.iter().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite())))
@@ -229,13 +288,32 @@ impl Asset{
         if raw.len()<20||&raw[..4]!=b"glTF"||u32::from_le_bytes(raw[4..8].try_into()?)!=2||u32::from_le_bytes(raw[8..12].try_into()?)as usize!=raw.len(){
             return Err("E_ENCODING: exact GLB 2 envelope required".into());
         }
+        // gltf::Gltf owns a BIN copy and its typed document while decoded
+        // geometry, metadata and images are built. Admit those simultaneous
+        // owners before the library parser allocates any of them.
+        let json_length=u32::from_le_bytes(raw[12..16].try_into()?)as usize;
+        let json_end=20usize.checked_add(json_length).filter(|n|*n<=raw.len()).ok_or("E_ENCODING: GLB JSON chunk extent")?;
+        if &raw[16..20]!=b"JSON"||json_length%4!=0{return Err("E_ENCODING: GLB first JSON chunk".into());}
+        let mut inspection=crate::operative::Limits::default();inspection.memory_bytes=budget.decoded_bytes as u64;inspection.work=budget.fragment_work;
+        let mut inspection=crate::operative::Budget::new(inspection,c);
+        let json_owned=crate::operative::transactions::json_extent(&raw[20..json_end],&mut inspection)?;
+        let binding_bytes=crate::native_program::value_bytes(&value["semanticBindings"],budget.decoded_bytes as u64,0)?;
+        // Generic measured object slots conservatively cover the typed glTF
+        // fields and the simultaneously materialized viewer descriptions.
+        let retained=json_owned.checked_mul(3).and_then(|n|n.checked_add((raw.len()-json_end)as u64))
+            .and_then(|n|n.checked_add((json_length as u64).checked_mul(2)?)).and_then(|n|n.checked_add(binding_bytes.checked_mul(2)?))
+            .and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: GLB document retention")?;
+        let inspection_work=inspection.work.checked_mul(4).ok_or("E_LIMIT: GLB syntax, typed parsing and validation work")?;
+        let mut admitted=budget.clone();admitted.decoded_bytes=usize::try_from((budget.decoded_bytes as u64).checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: GLB document, binary and description memory")?)?;
+        admitted.fragment_work=admitted.fragment_work.checked_sub(inspection_work).ok_or("E_RESOURCE_EXHAUSTED: GLB document inspection work")?;
+        let budget=&admitted;
         let gltf=gltf::Gltf::from_slice(&raw)?;let doc=&gltf.document;let blob=gltf.blob.as_deref().unwrap_or(&[]);
         if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: scene nodes".into());}
         let mut unsupported=vec![];
         if doc.buffers().any(|b|matches!(b.source(),gltf::buffer::Source::Uri(_))){
             unsupported.push(json!({"kind":"external-buffer","reason":"no ambient URI resolution"}));
         }else{validate_buffers(doc,blob)?;}
-        for extension in doc.extensions_used(){if extension!="KHR_materials_unlit"{unsupported.push(json!({"kind":"extension","name":extension}));}}
+        for extension in doc.extensions_used(){if !matches!(extension,"KHR_materials_unlit"|"KHR_texture_transform"|"KHR_materials_emissive_strength"){unsupported.push(json!({"kind":"extension","name":extension}));}}
         if !native_dynamic&&doc.skins().len()>0{unsupported.push(json!({"kind":"skinning","count":doc.skins().len()}));}
         if !native_dynamic&&doc.animations().len()>0{unsupported.push(json!({"kind":"animation","count":doc.animations().len()}));}
         for mesh in doc.meshes(){for p in mesh.primitives(){
@@ -280,13 +358,14 @@ impl Asset{
             "preservation":"original GLB retained exactly; no conversion overwrites source",
             "quality":"rendering competency is separate from specialist intelligence and owner acceptance"});
         description["binary"]["wholeSpanDigestVerified"]=json!(true);
+        description["preparationWork"]=json!(inspection_work);
         if !unsupported.is_empty(){return Ok(Self{description,instances:vec![],materials:vec![],images:vec![],bounds:[[0.;3];2],bindings:json!(bindings),rig:None});}
-        let (images,image_bytes)=load_images(doc,blob,budget,c)?;
-        let mut materials=doc.materials().map(material).collect::<Vec<_>>();let default_material=materials.len();
+        let (images,image_bytes,image_work)=load_images(doc,blob,budget,c)?;
+        let mut materials=doc.materials().map(material).collect::<Result<Vec<_>>>()?;let default_material=materials.len();
         materials.push(Material{base:[1.;4],metallic:1.,roughness:1.,emissive:[0.;3],double_sided:false,mask:None,unlit:false,blend:false,
             base_texture:None,metal_texture:None,normal_texture:None,occlusion_texture:None,emissive_texture:None});
         let mut cache=BTreeMap::new();let mut instances=vec![];let mut nodes=BTreeSet::new();
-        let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;
+        let mut stack=scene.nodes().map(|n|(n,IDENTITY,0usize)).collect::<Vec<_>>();let mut total_vertices=0usize;let mut total_triangles=0usize;let mut geometry_work=0u64;
         let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut geometry_bytes=0usize;
         while let Some((node,parent,depth))=stack.pop(){
             check(c)?;
@@ -297,6 +376,11 @@ impl Asset{
             if let Some(mesh)=node.mesh(){
                 let normal=normal_matrix(world)?;
                 for p in mesh.primitives(){
+                    let count=p.get(&gltf::Semantic::Positions).ok_or("E_MATERIALIZATION: missing positions")?.count();
+                    let indices=p.indices().map_or(count,|accessor|accessor.count());
+                    geometry_work=geometry_work.checked_add((count as u64).checked_mul(512).ok_or("E_LIMIT: GLB vertex preparation work")?)
+                        .and_then(|n|n.checked_add((indices as u64).checked_mul(1024)?)).and_then(|n|n.checked_add(2048))
+                        .filter(|n|n.checked_add(image_work).is_some_and(|sum|sum<=budget.fragment_work)).ok_or("E_RESOURCE_EXHAUSTED: GLB geometry and image work")?;
                     let key=(mesh.index(),p.index());
                     let geometry=if let Some(g)=cache.get(&key){Arc::clone(g)}else{
                         let g=geometry(&p,blob,budget,budget.decoded_bytes.saturating_sub(image_bytes+geometry_bytes),c)?;
@@ -326,6 +410,8 @@ impl Asset{
         description["vertices"]=json!(total_vertices);description["triangles"]=json!(total_triangles);description["bounds"]=json!(bounds);
         description["decodedGeometryBytes"]=json!(geometry_bytes);
         description["decodedImageBytes"]=json!(image_bytes);
+        description["mediaDecodeWork"]=json!(image_work);description["documentInspectionWork"]=json!(inspection_work);
+        description["preparationWork"]=json!(inspection_work.checked_add(image_work).and_then(|n|n.checked_add(geometry_work)).ok_or("E_LIMIT: GLB preparation work")?);
         description["textures"]=json!(images.iter().map(|i|json!({"width":i.linear[0].width,"height":i.linear[0].height,"mipLevels":i.linear.len()})).collect::<Vec<_>>());
         let rig=if native_dynamic{Some(Arc::new(dynamic::Rig::load(doc,blob,budget,budget.decoded_bytes.saturating_sub(geometry_bytes+image_bytes),c)?))}else{None};
         if let Some(rig)=&rig{description["animation"]=rig.describe();description["renderer"]=json!("native-gltf/2");}
@@ -523,7 +609,6 @@ impl NativeView{
             _=>return Err("E_UNSUPPORTED: native mesh view".into()),
         };
         out.uv_set=u32::try_from(v["uvSet"].as_u64().unwrap_or(0))?;
-        if out.uv_set>15{return Err("E_RANGE: UV set".into());}
         out.section_axis=match v["sectionAxis"].as_str().unwrap_or("y"){"x"=>0,"y"=>1,"z"=>2,_=>return Err("E_TYPE: cross-section axis".into())};
         out.section_position=scalar("sectionPosition",out.section_position)?;
         if !(0.0..=1.0).contains(&out.section_position){return Err("E_RANGE: cross-section position".into());}
@@ -616,9 +701,7 @@ fn render(asset:&Asset,width:u32,height:u32,yaw:f32,budget:&RenderBudget,c:&Atom
 fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool)->Result<Rendered>{
     if asset.description["renderSupported"]!=true{return Err(format!("E_CAPABILITY: unsupported glTF features {}",asset.description["unsupported"]).into());}
     let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=u32::MAX as usize/4).ok_or("E_LIMIT: asset viewport address extent")?;
-    let resident=usize::try_from(asset.description["decodedLiveBytes"].as_u64().unwrap_or_else(||
-        asset.description["decodedGeometryBytes"].as_u64().unwrap_or(0).saturating_add(asset.description["decodedImageBytes"].as_u64().unwrap_or(0))
-            .saturating_add(asset.description["animation"]["decodedBytes"].as_u64().unwrap_or(0))))?;
+    let mut retained=RetainedScene(0);retained.asset(asset)?;let resident=usize::try_from(retained.0)?;
     let transformed=asset.instances.iter().map(|i|i.geometry.positions.len()).max().unwrap_or(0).checked_mul(std::mem::size_of::<Option<Screen>>()).ok_or("E_LIMIT: transformed vertex memory")?;
     let fixed=resident.checked_add(count.checked_mul(12).ok_or("E_LIMIT: raster buffers")?).and_then(|n|n.checked_add(transformed))
         .and_then(|n|n.checked_add(asset.instances.len()*std::mem::size_of::<(u32,usize)>())).filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: aggregate native view memory")?;
@@ -713,6 +796,8 @@ fn render_native(asset:&Asset,width:u32,height:u32,view:&NativeView,budget:&Rend
 pub struct NativeAsset{asset:Arc<Asset>,source:String}
 pub struct NativeRendered{rendered:Rendered,source:String,view:NativeView,evaluated:Arc<Asset>}
 impl NativeRendered{
+    pub fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64+64);retained.text(&self.source)?;
+        retained.rendered(&self.rendered)?;retained.view(&self.view)?;retained.asset(&self.evaluated)?;Ok(retained.0)}
     pub fn rgba(&self)->&[u8]{&self.rendered.rgba}
     /// Camera-forward distance in source world units. Uncovered pixels are
     /// positive infinity and have face ID u32::MAX; they are never fake depth.
@@ -724,6 +809,11 @@ impl NativeRendered{
     pub fn view(&self)->Value{self.view.value()}
 }
 impl NativeAsset{
+    pub fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64+64);retained.text(&self.source)?;retained.asset(&self.asset)?;Ok(retained.0)}
+    /// Deterministic host admission units for actual decoded image/mip work.
+    /// These are declared conservative units, never measured CPU timings.
+    pub fn media_decode_work(&self)->u64{self.asset.description["mediaDecodeWork"].as_u64().unwrap_or(0)}
+    pub fn preparation_work(&self)->u64{self.asset.description["preparationWork"].as_u64().unwrap_or(0)}
     /// Direct explicit-mesh representation. No GLB conversion becomes a new
     /// authority; semantic coordinates and the authored material state remain
     /// the source of the viewport and exact picking.
@@ -733,9 +823,17 @@ impl NativeAsset{
     pub fn from_mesh_resources(value:&Value,origin:Value,budget:&RenderBudget,resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,c:&AtomicBool)->Result<Self>{
         check(c)?;let(native_bytes,encoded_bytes)=crate::native_program::canonical_extent(value,budget.decoded_bytes as u64,0)?;
         if native_bytes.checked_mul(2).and_then(|n|n.checked_add(encoded_bytes.checked_mul(2)?)).is_none_or(|n|n>budget.decoded_bytes as u64){return Err("E_LIMIT: native geometry identity scratch".into());}
-        let source=crate::operative::digest("native-explicit-mesh",value)?;
         let parts=value["parts"].as_array().or_else(||value["components"].as_array()).map(|v|v.iter().collect::<Vec<_>>()).unwrap_or_else(||vec![value]);
         if parts.is_empty()||parts.len()>budget.nodes{return Err("E_LIMIT: explicit mesh parts".into());}
+        let mut preparation=encoded_bytes.checked_mul(4).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: native scene identity work")?;
+        for part in &parts{check(c)?;let vertices=part.get("vertices").or_else(||part.get("positions")).and_then(Value::as_array).ok_or("E_TYPE: explicit positions")?.len();
+            let triangles=part.get("faces").or_else(||part.get("triangles")).and_then(Value::as_array).ok_or("E_TYPE: explicit triangle topology")?.len();
+            preparation=preparation.checked_add((vertices as u64).checked_mul(512).ok_or("E_LIMIT: native vertex work")?)
+                .and_then(|n|n.checked_add((triangles as u64).checked_mul(1024)?)).and_then(|n|n.checked_add(2048)).ok_or("E_LIMIT: native geometry work")?;
+            if let Some(rows)=part["weights"].as_array(){for row in rows{if let Some(row)=row.as_array(){preparation=preparation.checked_add((row.len()as u64).checked_mul(128).ok_or("E_LIMIT: native influence work")?).ok_or("E_LIMIT: native skin work")?;}}}
+        }
+        let mut admitted=budget.clone();admitted.fragment_work=budget.fragment_work.checked_sub(preparation).ok_or("E_RESOURCE_EXHAUSTED: native scene preparation work")?;
+        let budget=&admitted;let source=crate::operative::digest("native-explicit-mesh",value)?;
         let mut instances=Vec::new();let mut materials=Vec::new();let mut bounds=[[f32::INFINITY;3],[f32::NEG_INFINITY;3]];let mut bytes=0usize;
         let mut vertices=0usize;let mut triangles=0usize;let mut textures=native::Textures::new(resolve,budget);let mut identities=BTreeSet::new();
         for (index,part) in parts.iter().enumerate(){
@@ -745,22 +843,32 @@ impl NativeAsset{
             let count=position_values.as_array().ok_or("E_TYPE: explicit positions")?.len();let face_count=face_values.as_array().ok_or("E_TYPE: explicit triangles")?.len();
             vertices=vertices.checked_add(count).filter(|n|*n<=budget.vertices).ok_or("E_LIMIT: explicit vertices")?;
             triangles=triangles.checked_add(face_count).filter(|n|*n<=budget.triangles).ok_or("E_LIMIT: explicit triangles")?;
-            let uv_count=part["uvSets"].as_object().map_or_else(||usize::from(part["uvs"].is_array()||part["uv"].is_array()),|v|v.len());
-            if uv_count>16{return Err("E_LIMIT: explicit UV sets".into());}
-            for key in ["normals","tangents","colors","uvs","uv"]{if let Some(v)=part.get(key){if v.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: explicit attribute extent".into());}}}
-            let per_vertex=12+usize::from(part.get("normals").is_some())*12+usize::from(part.get("tangents").is_some())*16+usize::from(part.get("colors").is_some())*16+uv_count*8;
+            let uv_sets=part["uvSets"].as_object().or_else(||part["texcoords"].as_object());
+            if part["uvSets"].is_object()&&part["texcoords"].is_object()&&part["uvSets"]!=part["texcoords"]{return Err("E_CONFLICT: native texture-coordinate map aliases differ".into());}
+            let uv_alias=part.get("uvs").or_else(||part.get("uv")).filter(|v|!v.is_null());
+            let uv_count=uv_sets.map_or(0,|v|v.len()).checked_add(usize::from(uv_alias.is_some())).ok_or("E_LIMIT: UV set count")?;
+            let color_values=if part["colors"].is_object(){part["colors"].get("0")}else{part.get("colors").filter(|v|!v.is_null())};
+            for key in ["normals","tangents","uvs","uv"]{if let Some(v)=part.get(key).filter(|v|!v.is_null()){if v.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: explicit attribute extent".into());}}}
+            if color_values.is_some_and(|v|v.as_array().is_none_or(|v|v.len()!=count)){return Err("E_SHAPE: native color-set extent".into());}
+            if let Some(sets)=part["colors"].as_object(){for(set,values)in sets{let index=set.parse::<u32>()?;if index.to_string()!=*set{return Err("E_IDENTITY: canonical native color set".into());}
+                let values=values.as_array().filter(|v|v.len()==count).ok_or("E_SHAPE: native color set vertex extent")?;
+                for(index,row)in values.iter().enumerate(){if index%4096==0{check(c)?;}let channels=row.as_array().filter(|v|v.len()==4).ok_or("E_SHAPE: native color vector")?;
+                    if channels.iter().any(|v|v.as_f64().is_none_or(|v|!v.is_finite()||!(0.0..=1.0).contains(&v))){return Err("E_RANGE: native color set".into());}}}}
+            let per_vertex=12usize.checked_add(usize::from(!part["normals"].is_null())*12).and_then(|n|n.checked_add(usize::from(!part["tangents"].is_null())*16))
+                .and_then(|n|n.checked_add(usize::from(color_values.is_some())*16)).and_then(|n|n.checked_add(uv_count.checked_mul(8)?)).ok_or("E_LIMIT: explicit vertex attribute bytes")?;
             bytes=bytes.checked_add(count.checked_mul(per_vertex).and_then(|n|n.checked_add(face_count.checked_mul(12)?)).ok_or("E_LIMIT: explicit geometry allocation")?)
                 .filter(|n|*n<=budget.decoded_bytes.saturating_sub(textures.bytes)).ok_or("E_LIMIT: explicit decoded bytes")?;
             let positions=native::floats::<3>(position_values,c)?;let faces=native::indices::<3>(face_values,c)?;
             if positions.is_empty()||faces.is_empty()||positions.iter().flatten().any(|n|!n.is_finite())||faces.iter().flatten().any(|i|*i as usize>=positions.len()){
                 return Err("E_INTEGRITY: explicit mesh topology or coordinates".into());
             }
-            let normals=part.get("normals").map(|v|native::floats::<3>(v,c)).transpose()?;
-            let tangents=part.get("tangents").map(|v|native::floats::<4>(v,c)).transpose()?;
-            let colors=part.get("colors").map(|v|native::floats::<4>(v,c)).transpose()?;
+            let normals=part.get("normals").filter(|v|!v.is_null()).map(|v|native::floats::<3>(v,c)).transpose()?;
+            let tangents=part.get("tangents").filter(|v|!v.is_null()).map(|v|native::floats::<4>(v,c)).transpose()?;
+            let colors=color_values.map(|v|native::floats::<4>(v,c)).transpose()?;
             let mut uvs=BTreeMap::new();
-            if let Some(sets)=part["uvSets"].as_object(){for(set,points)in sets{let set=set.parse::<u32>()?;if set>15{return Err("E_LIMIT: explicit UV sets".into());}if points.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: native UV extent".into());}uvs.insert(set,native::floats::<2>(points,c)?);}}
-            else if let Some(points)=part.get("uvs").or_else(||part.get("uv")){uvs.insert(0,native::floats::<2>(points,c)?);}
+            if let Some(sets)=uv_sets{for(set,points)in sets{let index=set.parse::<u32>()?;if index.to_string()!=*set{return Err("E_IDENTITY: canonical native UV set".into());}
+                if points.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: native UV extent".into());}uvs.insert(index,native::floats::<2>(points,c)?);}}
+            if let Some(points)=uv_alias{let alias=native::floats::<2>(points,c)?;if let Some(original)=uvs.get(&0){if original!=&alias{return Err("E_CONFLICT: native first UV aliases differ".into());}}else{uvs.insert(0,alias);}}
             for(length,finite)in normals.iter().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite())))
                 .chain(tangents.iter().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite()))))
                 .chain(colors.iter().map(|v|(v.len(),v.iter().flatten().all(|n|n.is_finite()))))
@@ -771,7 +879,7 @@ impl NativeAsset{
                 colors.as_ref().is_some_and(|v|v.iter().flatten().any(|n|!(0.0..=1.0).contains(n))){return Err("E_INTEGRITY: native normals, tangents or colors".into());}
             let deformation=dynamic::native_deformation(part,count,budget.decoded_bytes.saturating_sub(bytes+textures.bytes),c)?;bytes+=deformation.bytes();
             let material_value=if let Some(index)=part["material"].as_u64(){value["materials"].get(usize::try_from(index)?).ok_or("E_SCOPE: native material index")?}else{part.get("material").unwrap_or(&Value::Null)};
-            let material=textures.material(material_value,bytes,c)?;
+            let material=textures.material_for(value,material_value,bytes,c)?;
             for tex in [&material.base_texture,&material.metal_texture,&material.emissive_texture].into_iter().flatten().chain(material.normal_texture.as_ref().map(|(t,_)|t)).chain(material.occlusion_texture.as_ref().map(|(t,_)|t)){
                 if !uvs.contains_key(&tex.texcoord){return Err("E_MATERIALIZATION: native texture requires its actual UV set".into());}}
             let mat=materials.len();materials.push(material);
@@ -793,7 +901,8 @@ impl NativeAsset{
         let mut modes=vec!["surface","topology","cross-section"];if instances.iter().any(|i|!i.geometry.uvs.is_empty()){modes.push("uv");}
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],"source":source,
             "renderSupported":true,"renderer":"native-explicit-mesh/1","viewerModes":modes,"vertices":vertices,"triangles":triangles,
-            "bounds":bounds,"decodedGeometryBytes":bytes,"decodedImageBytes":textures.bytes,"textures":textures.sources,"semanticBindings":bindings,
+            "bounds":bounds,"decodedGeometryBytes":bytes,"decodedImageBytes":textures.bytes,"mediaDecodeWork":textures.work,
+            "preparationWork":preparation.checked_add(textures.work).ok_or("E_LIMIT: complete scene preparation work")?,"textures":textures.sources,"semanticBindings":bindings,
             "nodes":instances.iter().map(|i|json!({"index":i.node,"name":i.node_name,"mesh":i.mesh,"transform":i.world})).collect::<Vec<_>>(),
             "components":instances.iter().map(|i|json!({"id":{"node":i.node,"primitive":i.primitive},"node":i.node,"primitive":i.primitive,"label":i.node_name,"uvSets":i.geometry.uvs.keys().collect::<Vec<_>>()})).collect::<Vec<_>>(),
             "primitives":instances.iter().map(|i|json!({"node":i.node,"mesh":i.mesh,"primitive":i.primitive,"material":i.material,"vertices":i.geometry.positions.len(),"triangles":i.geometry.triangles.len(),"attributes":i.geometry.attributes})).collect::<Vec<_>>()});
@@ -881,19 +990,12 @@ pub fn rasterize_native_scene(native:&Value,settings:&Value,width:u32,height:u32
     check(cancel)?;
     if !settings["camera"].is_object()||!settings["lighting"].is_object()||!settings["background"].is_array(){return Err("E_TYPE: independent scene projection requires explicit camera, lighting and RGBA background".into());}
     let view=NativeView::from_value(settings)?;
-    let(_,encoded)=crate::native_program::canonical_extent(native,budget.decoded_bytes as u64,0)?;
-    let parts=native["components"].as_array().or_else(||native["parts"].as_array());
-    let mut vertices=0u64;let mut triangles=0u64;
-    for part in parts.map(Vec::as_slice).unwrap_or(std::slice::from_ref(native)){
-        check(cancel)?;let positions=part.get("vertices").or_else(||part.get("positions")).and_then(Value::as_array).ok_or("E_TYPE: native scene positions")?;
-        let faces=part.get("triangles").or_else(||part.get("faces")).and_then(Value::as_array).ok_or("E_TYPE: native scene topology")?;
-        vertices=vertices.checked_add(positions.len()as u64).ok_or("E_LIMIT: scene vertex work")?;triangles=triangles.checked_add(faces.len()as u64).ok_or("E_LIMIT: scene topology work")?;
-    }
-    let fixed=encoded.checked_mul(4).and_then(|n|n.checked_add(vertices.checked_mul(512)?)).and_then(|n|n.checked_add(triangles.checked_mul(1024)?))
-        .and_then(|n|n.checked_add(u64::from(width).checked_mul(u64::from(height))?.checked_mul(8)?)).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: independent scene work extent")?;
+    let fixed=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(8)).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: independent scene work extent")?;
     let per_fragment=512u64.checked_add((view.lighting.directional.len()as u64).checked_mul(128).ok_or("E_LIMIT: scene light work")?).ok_or("E_LIMIT: scene fragment work")?;
-    let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decoding and geometry work")?/per_fragment;
+    let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decoding and geometry work")?;
     let asset=NativeAsset::from_mesh_resources(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel)?;
+    let fixed=fixed.checked_add(asset.preparation_work()).ok_or("E_LIMIT: scene preparation work")?;
+    bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decode and raster work")?/per_fragment;
     let frame=asset.render(width,height,&view,&bounded,cancel)?;
     let work=fixed.checked_add(frame.rendered.work.checked_mul(per_fragment).ok_or("E_LIMIT: scene raster work")?).ok_or("E_LIMIT: scene total work")?;
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
@@ -913,7 +1015,24 @@ pub struct NativeAssetCache{
     asset:Option<(String,Arc<NativeAsset>)>,frame:Option<(String,Arc<NativeRendered>)>,
 }
 impl NativeAssetCache{
+    /// Full currently retained geometry, rigs, image pyramids, source metadata
+    /// and frame buffers. Shared Arc targets are conservatively counted per
+    /// owning edge so neither a cached pose nor a shared texture is omitted.
+    pub fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64);
+        if let Some((key,value))=&self.asset{retained.text(key)?;retained.add(std::mem::size_of::<NativeAsset>()as u64+64)?;retained.text(&value.source)?;retained.asset(&value.asset)?;}
+        if let Some((key,value))=&self.frame{retained.text(key)?;retained.add(std::mem::size_of::<NativeRendered>()as u64+64)?;retained.text(&value.source)?;
+            retained.rendered(&value.rendered)?;retained.view(&value.view)?;retained.asset(&value.evaluated)?;}
+        Ok(retained.0)
+    }
     pub fn find(&self,key:&str)->Option<Arc<NativeAsset>>{self.asset.as_ref().filter(|(k,_)|k==key).map(|(_,a)|Arc::clone(a))}
+    /// Construction and scoped resource callbacks run before taking the cache
+    /// borrow, so their caller can account the session without reentrancy.
+    pub fn retain(&mut self,key:String,asset:Arc<NativeAsset>){self.frame=None;self.asset=Some((key,asset));}
+    pub fn clear_frame(&mut self){self.frame=None;}
+    pub fn find_frame(&self,key:&str,width:u32,height:u32,view:&NativeView)->Result<Option<Arc<NativeRendered>>>{
+        let wanted=format!("{key}:{width}:{height}:{}",serde_json::to_string(&view.value())?);
+        Ok(self.frame.as_ref().filter(|(key,_)|key==&wanted).map(|(_,frame)|Arc::clone(frame)))
+    }
     pub fn load(&mut self,key:&str,raw:&[u8],descriptor:&Value,origin:Value,budget:&RenderBudget,c:&AtomicBool)->Result<Arc<NativeAsset>>{
         if let Some(asset)=self.find(key){return Ok(asset);}
         self.asset=None;self.frame=None;

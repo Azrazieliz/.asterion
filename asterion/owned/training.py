@@ -38,7 +38,7 @@ class TrainingPlan:
     owned_assets: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        if self.objective not in ("codec", "flow", "sequence", "geometry", "perception", "voice-performance", "voice-alignment", "speech-transcription", "writing-entailment", "creator"):
+        if self.objective not in ("codec", "flow", "sequence", "geometry", "perception", "edit-localization", "voice-performance", "voice-alignment", "speech-transcription", "writing-entailment", "creator"):
             raise OwnedFault("invalid_training_plan", "Unknown objective")
         if min(self.steps, self.accumulation, self.checkpoint_every, self.max_sample_bytes) <= 0:
             raise OwnedFault("invalid_training_plan", "Invalid training bounds")
@@ -46,7 +46,7 @@ class TrainingPlan:
             raise OwnedFault("invalid_training_plan", "Invalid optimization policy")
         if self.dtype not in ("float32", "bfloat16"):
             raise OwnedFault("invalid_training_plan", "Unsupported acquisition dtype")
-        if self.sequence_root not in ("", "structure", "program", "frontend", "planner", "entailment", "linguistic", "knowledge", "native_structure", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "transcription", "radiance_scene"):
+        if self.sequence_root not in ("", "structure", "program", "frontend", "planner", "revision", "entailment", "linguistic", "knowledge", "native_structure", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "transcription", "radiance_scene"):
             raise OwnedFault("invalid_training_plan", "Sequence acquisition target is not an owned native component")
         if self.media_root not in ("", "audio", "waveform", "surface_texture"):
             raise OwnedFault("invalid_training_plan", "Media acquisition target is not an owned component")
@@ -145,6 +145,10 @@ def perception_loss(result, sample):
 
 
 def loss_for(model, sample, plan, generator):
+    if plan.objective == "codec":
+        flow = getattr(model, plan.media_root) if plan.media_root else getattr(model, "audio", getattr(model, "waveform", model))
+        media = sample["media"]
+        return reconstruction_loss(flow.codec(media), media, flow.dimensions)
     if plan.objective == "speech-transcription":
         acoustic, acoustic_mask = model.speech_context(sample["media"], sample["sample_lengths"])
         logits = model.transcription(sample["tokens"].long(), acoustic, native_mask=acoustic_mask)
@@ -183,6 +187,18 @@ def loss_for(model, sample, plan, generator):
             native_mask = torch.ones((native.shape[0], 1, 1, native.shape[1]), device=native.device, dtype=torch.bool)
         native_mask = torch.cat((native_mask, (plan_tokens != 0)[:, None, None, :]), -1)
         native = torch.cat((native, plan_state), 1)
+    if plan.objective=="edit-localization":
+        logits=model.edit(sample["source"],native,native_mask)
+        truth=sample["editable"].to(logits.dtype)
+        validity=sample["editable_valid"].to(logits.dtype)
+        if truth.shape!=logits.shape or validity.shape!=logits.shape or validity.sum()<=0:
+            raise OwnedFault("invalid_target","Actual acquired source/region correspondence is incomplete")
+        if ((truth<0)|(truth>1)|(validity<0)|(validity>1)).any():
+            raise OwnedFault("invalid_target","Acquired edit-region labels are outside their real binary domain")
+        loss=(F.binary_cross_entropy_with_logits(logits,truth,reduction="none")*validity).sum()/validity.sum()
+        probability=logits.sigmoid()*validity
+        dice=1-(2*(probability*truth).sum()+1)/(probability.sum()+(truth*validity).sum()+1)
+        return loss+dice
     if model.spec.profile == "E08" and plan.objective == "sequence" and "media" in sample:
         observations = model(sample["media"], native)
         native = model.native_evidence_context(observations, native)
@@ -190,15 +206,13 @@ def loss_for(model, sample, plan, generator):
             native_mask = torch.cat((native_mask, torch.ones((native.shape[0], 1, 1, model.spec.instances), device=native.device, dtype=torch.bool)), -1)
     if model.spec.profile == "E02" and plan.sequence_root == "radiance_scene" and "media" in sample:
         native, native_mask = model.physical_context(sample["media"], native, native_mask)
+    if model.spec.profile == "E03" and "reference_images" in sample:
+        native,native_mask=model.observation_context(sample["reference_images"],native,native_mask,sample.get("reference_valid"))
     if plan.media_root == "surface_texture" and "material" in sample:
         material_context = model.material_context(sample["material"])
         native = torch.cat((native, material_context), 1)
         if native_mask is not None:
             native_mask = torch.cat((native_mask, torch.ones((native.shape[0], 1, 1, material_context.shape[1]), device=native.device, dtype=torch.bool)), -1)
-    if plan.objective == "codec":
-        flow = getattr(model, plan.media_root) if plan.media_root else getattr(model, "audio", getattr(model, "waveform", model))
-        media = sample["media"]
-        return reconstruction_loss(flow.codec(media), media, flow.dimensions)
     if plan.objective == "flow":
         flow = getattr(model, plan.media_root) if plan.media_root else getattr(model, "audio", getattr(model, "waveform", model))
         media = sample["media"]
@@ -236,7 +250,7 @@ def loss_for(model, sample, plan, generator):
     if plan.objective == "writing-entailment":
         return F.cross_entropy(model.judge(sample["statement_tokens"].long(), native), sample["truth"].long())
     if plan.objective == "geometry":
-        result = model(sample["tokens"].long(), native, sample.get("vertices"), sample.get("joints"))
+        result = model(sample["tokens"].long(), native, sample.get("vertices"), sample.get("joints"),native_mask=native_mask)
         loss = F.cross_entropy(result["logits"].flatten(0, 1), sample["targets"].long().flatten(), ignore_index=-100)
         for name in ("coordinates", "normals", "uv", "material", "joint", "skin_weights"):
             if name in sample:
@@ -408,13 +422,13 @@ class Trainer:
 
 
 REQUIRED_ACQUISITION_COMPONENTS = {
-    "E01": frozenset({"codec", "image-flow", "native-conditioning"}),
-    "E02": frozenset({"codec", "realistic-image-flow", "native-conditioning", "radiometric-construction"}),
-    "E03": frozenset({"geometry", "native-surface", "surface-codec", "surface-flow", "native-conditioning"}),
-    "E04": frozenset({"temporal-codec", "temporal-flow", "spatial-motion", "spatial-construction", "native-conditioning"}),
+    "E01": frozenset({"codec", "image-flow", "native-conditioning", "edit-localization"}),
+    "E02": frozenset({"codec", "realistic-image-flow", "native-conditioning", "radiometric-construction", "edit-localization"}),
+    "E03": frozenset({"geometry", "native-surface", "reference-reconstruction", "surface-codec", "surface-flow", "native-conditioning"}),
+    "E04": frozenset({"temporal-codec", "temporal-flow", "spatial-motion", "spatial-construction", "native-conditioning", "edit-localization"}),
     "E05": frozenset({"sound-structure", "audio-codec", "audio-flow", "native-conditioning"}),
     "E06": frozenset({"phonology", "singing-score", "singing-alignment", "vocal-identity-construction", "speech-transcription", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
-    "E07": frozenset({"discourse-plan", "language-realization", "semantic-entailment"}),
+    "E07": frozenset({"discourse-plan", "language-realization", "document-revision", "semantic-entailment"}),
     "E08": frozenset({"perception", "native-observation"}),
     "E09": frozenset({"native-construction", "operator-induction"}),
 }
@@ -444,11 +458,16 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
         selected_evidence = tuple(stage.get("evidence_roots", evidence_roots))
         if not selected_evidence:
             raise OwnedFault("unavailable_evidence", "An owned component has no authorized acquisition evidence", component=component)
-        corpus, pin, grants = corpus_resolver(selected_evidence, grant)
+        if hasattr(corpus_resolver,"for_stage"):
+            corpus, pin, grants = corpus_resolver.for_stage(stage,selected_evidence,grant)
+        else:
+            corpus, pin, grants = corpus_resolver(selected_evidence, grant)
         plan = TrainingPlan(**stage["plan"])
         objectives = {
+            "edit-localization": ("edit-localization", "", ""),
             "codec": ("codec", "", ""), "image-flow": ("flow", "", ""), "realistic-image-flow": ("flow", "", ""),
             "geometry": ("geometry", "", ""), "native-surface": ("sequence", "native_structure", ""), "surface-codec": ("codec", "", "surface_texture"),
+            "reference-reconstruction": ("geometry", "", ""),
             "surface-flow": ("flow", "", "surface_texture"), "temporal-codec": ("codec", "", ""),
             "temporal-flow": ("flow", "", ""), "sound-structure": ("sequence", "structure", ""),
             "spatial-motion": ("sequence", "spatial_plan", ""),
@@ -461,7 +480,7 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             "vocal-identity-construction": ("sequence", "identity_structure", ""),
             "performance": ("voice-performance", "", ""), "waveform-codec": ("codec", "", "waveform"),
             "waveform-flow": ("flow", "", "waveform"), "discourse-plan": ("sequence", "planner", ""),
-            "language-realization": ("sequence", "", ""), "semantic-entailment": ("writing-entailment", "", ""),
+            "language-realization": ("sequence", "", ""), "document-revision": ("sequence", "revision", ""), "semantic-entailment": ("writing-entailment", "", ""),
             "perception": ("perception", "", ""), "native-observation": ("sequence", "knowledge", ""), "native-construction": ("sequence", "program", ""),
             "operator-induction": ("creator", "", ""),
             "native-conditioning": ("sequence", "native_structure", "") if architecture.profile == "E03" else ("flow", "", "audio" if architecture.profile == "E05" else ""),

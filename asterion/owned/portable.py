@@ -315,10 +315,50 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
     """
     spec = Architecture.from_record(manifest["architecture"])
     builder = ProgramBuilder(manifest["parameters"], input_shapes)
+    # Lexical indices are discrete native values. The portable arithmetic
+    # engine stores f32, so admit only an exactly representable index copy;
+    # an arbitrary native u64 may never be silently rounded into a token.
+    for name in ("tokens", "labels", "phones"):
+        if name in builder.inputs:
+            builder.inputs[name]["conversion"] = {
+                "from": ["int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64",
+                         "|i1", "|u1", "<i2", ">i2", "<u2", ">u2", "<i4", ">i4", "<u4", ">u4", "<i8", ">i8", "<u8", ">u8"],
+                "to": "f32", "rounding": "exact", "purpose": "lossless-integer-index"}
+    # These are explicit derived conditioning copies consumed by f32 learned
+    # operators. Original physical waveform values remain independently held
+    # by the source file/native construction; this is never an authority cast.
+    if entry in ("codec.encode","voice.alignment","voice.transcription.context") and "media" in builder.inputs:
+        builder.inputs["media"]["conversion"]={"from":["float64","<f8",">f8"],"to":"f32","rounding":"nearest-even","purpose":"derived-conditioning"}
     if entry == "intent":
         result = {"context": intent(builder, "tokens", spec)}
     elif entry == "native.construction":
         result = construction_context(builder, spec)
+    elif entry == "visual.edit-localization":
+        batch,channels,height,width=input_shapes["image"]
+        factor=2**len(spec.codec_widths)
+        state=builder.pad("image",(batch,channels,height+(-height)%factor,width+(-width)%factor))
+        skips=[]
+        for i in range(len(spec.codec_widths)):
+            state=builder.convolution(state,f"edit.encoder.{i}.0",stride=2,padding=1)
+            state=builder.residual(state,f"edit.encoder.{i}.1");skips.append(state)
+        state=builder.convolution(state,"edit.project")
+        shape=builder.shapes[state]
+        state=builder.transpose(builder.reshape(state,(batch,spec.width,shape[2]*shape[3])),(0,2,1))
+        state=builder.position(state,shape[2:])
+        for i in range(spec.depth):
+            block=f"edit.blocks.{i}"
+            normalized=builder.rms(state,block+".norms.0")
+            state=builder.binary("add",state,builder.attention(normalized,normalized,block+".self_attention",spec.heads))
+            state=builder.binary("add",state,builder.attention(builder.rms(state,block+".norms.1"),"native",block+".native_attention",spec.heads,
+                mask="native_mask" if "native_mask" in input_shapes else None))
+            state=builder.binary("add",state,builder.feed_forward(builder.rms(state,block+".norms.2"),block+".ff"))
+        state=builder.reshape(builder.transpose(builder.rms(state,"edit.norm"),(0,2,1)),shape)
+        state=builder.convolution(state,"edit.restore")
+        for i in reversed(range(len(skips))):
+            state=builder.residual(builder.binary("add",state,skips[i]),f"edit.decode.{i}")
+            state=builder.convolution(state,f"edit.up.{i}",stride=2,padding=1,transpose=True)
+        logits=builder.slice(state,(0,0,0,0),(batch,1,height,width))
+        result={"logits":logits,"probability":builder.unary("sigmoid",logits)}
     elif entry == "codec.encode":
         result = {"latent": codec_encode(builder, "media", spec, root)}
     elif entry == "codec.decode":
@@ -337,6 +377,23 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
         batch, channels, *extent = builder.shapes[latent]
         fields = builder.transpose(builder.reshape(latent, (batch, channels, math.prod(extent))), (0,2,1))
         result = {"context": builder.linear(fields, "radiance_source_context")}
+    elif entry == "geometry.reference-context":
+        state="media"
+        for i in range(len(spec.codec_widths)):
+            state=builder.convolution(state,f"reference_stages.{i}.0",stride=2,padding=1)
+            state=builder.residual(state,f"reference_stages.{i}.1")
+        state=builder.convolution(state,"reference_projection")
+        batch,channels,height,width=builder.shapes[state]
+        state=builder.transpose(builder.reshape(state,(batch,channels,height*width)),(0,2,1))
+        encoded=[]
+        for y in range(height):
+            for x in range(width):
+                for channel in range(channels):
+                    scale=math.exp(-math.log(10000.)*(channel//2*2)/channels)
+                    trig=math.sin if channel%2==0 else math.cos
+                    encoded.append((trig(y*scale)+trig(x*scale))/math.sqrt(2.))
+        position=builder.constant((1,height*width,channels),encoded)
+        result={"context":builder.binary("add",state,position)}
     elif entry in ("voice.alignment", "voice.transcription.context"):
         state = "media"
         for i in range(len(spec.codec_widths)):

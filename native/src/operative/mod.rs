@@ -85,6 +85,14 @@ impl Default for Limits {
                memory_bytes: 256 << 20, depth: 128, branches: 100_000 }
     }
 }
+impl Limits {
+    /// Child operations can only narrow every independent resource dimension.
+    pub fn intersection(&self,other:&Self)->Self{
+        Self{work:self.work.min(other.work),read_bytes:self.read_bytes.min(other.read_bytes),
+            output_bytes:self.output_bytes.min(other.output_bytes),memory_bytes:self.memory_bytes.min(other.memory_bytes),
+            depth:self.depth.min(other.depth),branches:self.branches.min(other.branches)}
+    }
+}
 pub struct Budget<'a> {
     pub limits: Limits, pub work: u64, pub read_bytes: u64,
     pub output_bytes: u64, pub branches: u64, cancel: &'a AtomicBool,

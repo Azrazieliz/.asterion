@@ -106,7 +106,7 @@ class NativeLibrary:
         return self._json("ast_evolution", request)
 
     def task(self, request):
-        require(request.get("operation") in ("describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events")
+        require(request.get("operation") in ("describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage")
                 or request.get("taskGrant") is True,
                 "E_PERMISSION", "Durable task changes require the host task capability")
         require(request.get("operation") != "run", "E_SCOPE", "Task stages require a granted live native session")
@@ -212,6 +212,12 @@ class NativeSession:
         rows = b"".join(b"\0" + pixels[y * width * 4:(y + 1) * width * 4] for y in range(height))
         return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
-    def with_dependency(self, path):
-        options = {**self.options, "dependencies": [str(p) for p in (*self.packages, Path(path))]}
+    def with_dependency(self, path, *, revision=None):
+        # Preserve every existing exact revision binding. Rebuilding this list
+        # from display paths would silently replace historical pins with heads.
+        dependencies = list(self.options.get("dependencies", ()))
+        selected = str(Path(path)) if revision is None else {"path": str(Path(path)), "revision": revision}
+        if selected not in dependencies:
+            dependencies.append(selected)
+        options = {**self.options, "dependencies": dependencies}
         return NativeSession(self.library, self.root, options)

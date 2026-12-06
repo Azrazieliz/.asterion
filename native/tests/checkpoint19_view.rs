@@ -1,7 +1,7 @@
 //! Future native viewer contract tests. Intentionally unexecuted in the
 //! implementation-only phase; these are geometry/media assertions, not a
 //! substitute for the full qualitative derivative/UX acceptance programme.
-use asterion_store::{scene_asset::{rasterize_native_scene,NativeAsset,NativeMode,NativeView,RenderBudget},scene::{gesture,Hit},Result};
+use asterion_store::{scene_asset::{rasterize_native_scene,NativeAsset,NativeAssetCache,NativeMode,NativeView,RenderBudget},scene::{gesture,Hit},Result};
 use serde_json::{json,Value};
 use std::sync::atomic::AtomicBool;
 
@@ -69,6 +69,79 @@ fn geometry_resource_limits_and_cancellation_remain_explicit()->Result<()>{
     assert!(NativeAsset::from_mesh(&square(),json!({}),&budget,&c).is_err());
     let mut bad=square();bad["faces"][0][1]=json!(100);assert!(NativeAsset::from_mesh(&bad,json!({}),&RenderBudget::default(),&c).is_err());
     let cancel=AtomicBool::new(true);assert!(NativeAsset::from_mesh(&square(),json!({}),&RenderBudget::default(),&cancel).is_err());Ok(())
+}
+#[test]
+fn native_cache_retention_includes_geometry_metadata_and_all_real_frame_buffers()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut cache=NativeAssetCache::default();let empty=cache.resident_bytes()?;
+    let asset=cache.load_mesh("actual-native-square",&square(),json!({"title":"retained origin"}),&budget,&c)?;let loaded=cache.resident_bytes()?;assert!(loaded>empty);
+    let frame=cache.frame("actual-native-square",&asset,64,64,&camera(),&budget,&c)?;
+    assert!(cache.resident_bytes()? >= loaded+frame.rgba().len()as u64+frame.depth().len()as u64*4+frame.face_ids().len()as u64*4);
+    cache.clear();assert_eq!(cache.resident_bytes()?,empty);Ok(())
+}
+#[test]
+fn native_skin_keeps_every_sparse_influence_after_four_slot_grouping()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut component=square();component["id"]=json!("surface");
+    component["weights"]=json!(vec![vec![0.1,0.1,0.1,0.1,0.6];4]);component["joint_indices"]=json!(vec![vec![0,1,2,3,4];4]);
+    let identity=json!([[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]]);
+    let source=json!({"components":[component],"joints":[{"id":"j0","parent":null},{"id":"j1","parent":null},{"id":"j2","parent":null},{"id":"j3","parent":null},
+        {"id":"j4","parent":null,"translation":[0.5,0.0,0.0]}],"inverse_bind_matrices":vec![identity;5]});
+    let before=source.clone();let asset=NativeAsset::from_mesh(&source,json!({}),&budget,&c)?;let frame=asset.render(256,256,&camera(),&budget,&c)?;
+    let hit=asset.pick(&frame,128,128,&c)?;let positions=hit["selection"]["positions"].as_array().ok_or("actual skinned hit")?;
+    for(index,position)in positions.iter().enumerate(){let vertex=hit["selection"]["indices"][index].as_u64().ok_or("source index")?as usize;
+        assert!((position[0].as_f64().ok_or("posed x")?-source["components"][0]["vertices"][vertex][0].as_f64().ok_or("source x")?-0.3).abs()<1e-5);}
+    assert_eq!(source,before);let mut invalid=source;invalid["components"][0]["weights"][0][4]=json!(0.7);
+    assert!(NativeAsset::from_mesh(&invalid,json!({}),&budget,&c).is_err());Ok(())
+}
+#[test]
+fn original_gltf_material_images_and_texture_transforms_remain_operative_on_world_geometry()->Result<()>{
+    use sha2::{Digest,Sha256};
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let mut component=square();component["id"]=json!("posed-source");
+    component["material"]=json!(0);component["texcoords"]=json!({"17":component["uvs"]});component.as_object_mut().ok_or("component")?.remove("uvs");
+    component["space"]=json!("world");component["deformation"]=json!("final");component["weights"]=json!([]);component["joint_indices"]=json!([]);
+    component["morphTargets"]=json!([{"positions":vec![[10.0,0.0,0.0];4]}]);component["morphWeights"]=json!([1.0]);
+    component["colors"]=json!({"0":vec![[1.0,1.0,1.0,1.0];4],"3":vec![[0.0,0.0,1.0,1.0];4]});
+    let pixels=image::RgbaImage::from_raw(2,1,vec![255,0,0,255,0,255,0,255]).ok_or("pixels")?;let mut encoded=std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(pixels).write_to(&mut encoded,image::ImageFormat::Png)?;let bytes=encoded.into_inner();let hash=format!("{:x}",Sha256::digest(&bytes));
+    let original=json!({"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":17,
+        "extensions":{"KHR_texture_transform":{"offset":[0.75,0.5],"scale":[0.0,0.0]}}}},"extensions":{"KHR_materials_unlit":{}}});
+    let source=json!({"components":[component],"materials":[{"gltf":original,"source":{"material":0}}],"joints":[],"inverse_bind_matrices":[],
+        "sourceGltf":{"document":{"asset":{"version":"2.0"},"materials":[original],"textures":[{"source":0,"sampler":0}],
+            "samplers":[{"magFilter":9728,"minFilter":9728,"wrapS":33071,"wrapT":33071}]},
+            "images":[{"index":0,"mime":"image/png","state":"materialized","sha256":hash,"bytes":{"nativeBytes":bytes}}]}});
+    let unchanged=source.clone();let asset=NativeAsset::from_mesh(&source,json!({}),&budget,&c)?;let frame=asset.render(128,128,&camera(),&budget,&c)?;
+    assert_eq!(&frame.rgba()[(64*128+64)*4..(64*128+64)*4+4],&[0,255,0,255]);assert!(!asset.pick(&frame,64,64,&c)?["selection"].is_null());assert_eq!(source,unchanged);
+    let mut missing=source.clone();missing["sourceGltf"]["images"][0]["state"]=json!("external-dependency-not-acquired");assert!(NativeAsset::from_mesh(&missing,json!({}),&budget,&c).is_err());
+    let mut altered=source.clone();altered["sourceGltf"]["images"][0]["sha256"]=json!("00".repeat(32));assert!(NativeAsset::from_mesh(&altered,json!({}),&budget,&c).is_err());
+    let mut unsupported=source;unsupported["materials"][0]["gltf"]["extensions"]["KHR_materials_clearcoat"]=json!({"clearcoatFactor":1.0});
+    unsupported["sourceGltf"]["document"]["materials"][0]=unsupported["materials"][0]["gltf"].clone();assert!(NativeAsset::from_mesh(&unsupported,json!({}),&budget,&c).is_err());Ok(())
+}
+#[test]
+fn raw_glb_preserves_texture_transform_uv_override_and_original_material_extensions()->Result<()>{
+    let c=AtomicBool::new(false);let budget=RenderBudget::default();let source=square();let mut bin=Vec::new();
+    for row in source["vertices"].as_array().ok_or("vertices")?{for n in row.as_array().ok_or("vertex")?{bin.extend((n.as_f64().ok_or("coordinate")?as f32).to_le_bytes());}}
+    for row in source["uvs"].as_array().ok_or("uvs")?{for n in row.as_array().ok_or("uv")?{bin.extend((n.as_f64().ok_or("uv coordinate")?as f32).to_le_bytes());}}
+    for index in [0u16,1,2,0,2,3]{bin.extend(index.to_le_bytes());}
+    let image=image::RgbaImage::from_raw(2,1,vec![255,0,0,255,0,255,0,255]).ok_or("pixels")?;let mut image_bytes=std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image).write_to(&mut image_bytes,image::ImageFormat::Png)?;let image_bytes=image_bytes.into_inner();
+    let image_offset=bin.len();bin.extend(&image_bytes);let byte_length=bin.len();while bin.len()%4!=0{bin.push(0);}
+    let transform=json!({"offset":[0.75,0.5],"scale":[0,0],"rotation":0,"texCoord":17});
+    let document=json!({"asset":{"version":"2.0"},"extensionsUsed":["KHR_texture_transform","KHR_materials_unlit","KHR_materials_emissive_strength"],
+        "buffers":[{"byteLength":byte_length}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":48},{"buffer":0,"byteOffset":48,"byteLength":32},
+            {"buffer":0,"byteOffset":80,"byteLength":12},{"buffer":0,"byteOffset":image_offset,"byteLength":image_bytes.len()}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-1,-1,0],"max":[1,1,0]},
+            {"bufferView":1,"componentType":5126,"count":4,"type":"VEC2"},{"bufferView":2,"componentType":5123,"count":6,"type":"SCALAR"}],
+        "images":[{"bufferView":3,"mimeType":"image/png"}],"samplers":[{"magFilter":9728,"minFilter":9728,"wrapS":33071,"wrapT":33071}],"textures":[{"sampler":0,"source":0}],
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"extensions":{"KHR_texture_transform":transform}}},
+            "normalTexture":{"index":0,"scale":-1,"extensions":{"KHR_texture_transform":transform}},
+            "occlusionTexture":{"index":0,"extensions":{"KHR_texture_transform":transform}},"extensions":{"KHR_materials_unlit":{},"KHR_materials_emissive_strength":{"emissiveStrength":2}}}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_17":1},"indices":2,"material":0}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0});
+    let mut json=serde_json::to_vec(&document)?;while json.len()%4!=0{json.push(b' ');}
+    let mut raw=b"glTF".to_vec();raw.extend(2u32.to_le_bytes());raw.extend(u32::try_from(12+8+json.len()+8+bin.len())?.to_le_bytes());
+    raw.extend(u32::try_from(json.len())?.to_le_bytes());raw.extend(b"JSON");raw.extend(json);raw.extend(u32::try_from(bin.len())?.to_le_bytes());raw.extend(b"BIN\0");raw.extend(bin);
+    let asset=NativeAsset::load(&raw,&json!({}),json!({}),&budget,&c)?;assert_eq!(asset.describe()["renderSupported"],true);
+    assert_eq!(asset.describe()["materials"][0]["normalTexture"]["extensions"]["KHR_texture_transform"],transform);
+    let frame=asset.render(128,128,&camera(),&budget,&c)?;assert_eq!(&frame.rgba()[(64*128+64)*4..(64*128+64)*4+4],&[0,255,0,255]);
+    let mut denied=budget;denied.decoded_bytes=4096;assert!(NativeAsset::load(&raw,&json!({}),json!({}),&denied,&c).is_err());Ok(())
 }
 #[test]
 fn transparent_native_surfaces_composite_real_layers_and_pick_the_visible_front()->Result<()>{

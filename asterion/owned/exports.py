@@ -291,12 +291,25 @@ def glb(path, asset):
                 attributes[semantic] = accessor(component[key], "<f4", kind, 5126)
         skinned=len(component.get("weights",()))>0 and component["id"] not in cloth
         if skinned:
-            weights = np.asarray(component["weights"], dtype="<f4")
-            indices = np.asarray(component["joint_indices"], dtype="<u2")
-            if weights.shape != (len(vertices), 4) or indices.shape != weights.shape or not joints or (weights < 0).any() or not np.allclose(weights.sum(1), 1, atol=1e-6) or indices.max(initial=0) >= len(joints):
-                raise OwnedFault("invalid_asset", "Rig weights are not usable")
-            attributes["WEIGHTS_0"] = accessor(weights, "<f4", "VEC4", 5126)
-            attributes["JOINTS_0"] = accessor(indices, "<u2", "VEC4", 5123)
+            weights,indices=component["weights"],component["joint_indices"]
+            if len(weights)!=len(vertices) or len(indices)!=len(vertices) or not joints:
+                raise OwnedFault("invalid_asset", "Actual native skin has a different vertex or joint domain")
+            maximum=0
+            for row,palette in zip(weights,indices):
+                if len(row)==0 or len(row)!=len(palette) or any(not isinstance(index,(int,np.integer)) or isinstance(index,(bool,np.bool_)) or not 0<=index<min(len(joints),65536) for index in palette):
+                    raise OwnedFault("invalid_asset", "Actual native skin palette exceeds the conventional output's index domain")
+                if not np.isfinite(row).all() or min(row)<0 or not math.isclose(math.fsum(row),1,rel_tol=0,abs_tol=1e-6):
+                    raise OwnedFault("invalid_asset", "Complete actual skin influences must be finite and normalized")
+                maximum=max(maximum,len(row))
+            for start in range(0,maximum,4):
+                values=np.zeros((len(vertices),4),dtype="<f4")
+                palette=np.zeros((len(vertices),4),dtype="<u2")
+                for vertex,(row,joint_row) in enumerate(zip(weights,indices)):
+                    count=min(4,max(0,len(row)-start))
+                    values[vertex,:count]=row[start:start+count]
+                    palette[vertex,:count]=joint_row[start:start+count]
+                attributes[f"WEIGHTS_{start//4}"]=accessor(values,"<f4","VEC4",5126)
+                attributes[f"JOINTS_{start//4}"]=accessor(palette,"<u2","VEC4",5123)
         primitive = {"attributes": attributes, "indices": accessor(triangles.flatten(), "<u4", "SCALAR", 5125), "mode": 4}
         if "material" in component:
             if not 0 <= component["material"] < len(materials):

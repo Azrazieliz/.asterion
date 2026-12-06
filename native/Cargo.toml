@@ -18,6 +18,7 @@ getrandom = "=0.3.4"
 rustybuzz = "=0.20.1"
 unicode-linebreak = "=0.1.5"
 libm = "=0.2.16"
+num-bigint = "0.4"
 serde_json = "1"
 flate2 = "1"
 tempfile = "3"
@@ -33,7 +34,7 @@ flacenc = { version = "=0.5.1", default-features = false }
 jni = { version = "0.21", default-features = false }
 sdl2 = { version = "0.38", features = ["bundled", "static-link"], optional = true }
 minifb = { version = "0.28", default-features = false, features = ["x11"], optional = true }
-gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "KHR_materials_unlit"] }
+gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_unlit", "KHR_texture_transform", "KHR_materials_emissive_strength"] }
 image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [lib]

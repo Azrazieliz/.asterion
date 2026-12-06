@@ -1,0 +1,279 @@
+//! Generic bounded geometry. Source triangle identities and all artistic or
+//! physical policy remain in the file-owned program.
+//!
+//! The BVH uses outward-rounded slabs only to reject definitely disjoint
+//! bounds. Triangle membership, distance order, interval admission, and equal
+//! distance ties use exact integers for the supplied finite binary64 values.
+//! Returned coordinates are rounded to binary64 with directed enclosing bounds;
+//! this does not assert that measured input geometry is exact physical truth.
+use crate::{owned_inference::Budget,Result};
+use num_bigint::{BigInt,Sign};
+use serde_json::{json,Value};
+use std::{cmp::Ordering,collections::BTreeMap,sync::atomic::AtomicBool};
+
+pub type Point=[f64;3];
+pub type Triangle=[Point;3];
+const INTEGER_BITS:u64=16_384;
+// The maximum expression above has fewer than 100 simultaneous bounded
+// integers. This source policy also reserves multiplication/division scratch.
+// Actual allocator/ABI peak remains a later empirical resource gate.
+const EXACT_SCRATCH:u64=2<<20;
+
+#[derive(Clone,Copy,Debug)]
+pub struct Ray{pub origin:Point,pub direction:Point}
+#[derive(Clone,Copy,Debug)]
+pub struct Interval{pub minimum:f64,pub maximum:f64,pub include_minimum:bool,pub include_maximum:bool}
+impl Interval{
+    pub fn closed(minimum:f64,maximum:f64)->Self{Self{minimum,maximum,include_minimum:true,include_maximum:true}}
+    pub fn open(minimum:f64,maximum:f64)->Self{Self{minimum,maximum,include_minimum:false,include_maximum:false}}
+    fn validate(self)->Result<()>{if self.minimum.is_nan()||self.maximum.is_nan()||self.minimum>self.maximum||self.minimum==f64::INFINITY||self.maximum==f64::NEG_INFINITY{
+        return Err("E_RANGE: geometry ray parameter interval".into());}Ok(())}
+}
+#[derive(Clone,Copy,Debug)]
+pub struct Hit{
+    pub index:usize,pub parameter:f64,pub parameter_bounds:[f64;2],
+    pub barycentric:Point,pub barycentric_bounds:[[f64;2];3],
+    pub position:Point,pub position_bounds:[[f64;2];3],pub front_facing:bool,
+}
+#[derive(Clone,Copy)]struct Bounds{lower:Point,upper:Point}
+impl Bounds{
+    fn empty()->Self{Self{lower:[f64::INFINITY;3],upper:[f64::NEG_INFINITY;3]}}
+    fn include(&mut self,p:Point){for axis in 0..3{self.lower[axis]=self.lower[axis].min(p[axis]);self.upper[axis]=self.upper[axis].max(p[axis]);}}
+    fn hit(self,ray:Ray,interval:Interval,upper:f64)->bool{
+        let mut low=interval.minimum;let mut high=interval.maximum.min(upper);
+        for axis in 0..3{
+            let d=ray.direction[axis];let origin=ray.origin[axis];
+            if d==0.{if origin<self.lower[axis]||origin>self.upper[axis]{return false;}continue;}
+            let a=quotient_interval(subtract_interval(self.lower[axis],origin),d);
+            let z=quotient_interval(subtract_interval(self.upper[axis],origin),d);
+            low=low.max(a[0].min(z[0]));high=high.min(a[1].max(z[1]));
+            if low>high{return false;}
+        }true
+    }
+}
+fn next_up(v:f64)->f64{if v==f64::INFINITY{return v;}if v==0.{return f64::from_bits(1);}f64::from_bits(if v>0.{v.to_bits()+1}else{v.to_bits()-1})}
+fn next_down(v:f64)->f64{if v==f64::NEG_INFINITY{return v;}if v==0.{return -f64::from_bits(1);}f64::from_bits(if v>0.{v.to_bits()-1}else{v.to_bits()+1})}
+fn subtract_interval(a:f64,b:f64)->[f64;2]{let v=a-b;[next_down(v),next_up(v)]}
+fn quotient_interval(v:[f64;2],d:f64)->[f64;2]{
+    let(a,z)=if d>0.{(v[0]/d,v[1]/d)}else{(v[1]/d,v[0]/d)};
+    if a.is_nan()||z.is_nan(){[f64::NEG_INFINITY,f64::INFINITY]}else{[next_down(a),next_up(z)]}
+}
+
+/// A finite number as an exact signed mantissa times a power of two. Removing
+/// trailing zero bits avoids carrying thousands of zero limbs in ordinary
+/// scenes while preserving the full subnormal-to-maximum finite range.
+fn parts(value:f64)->(bool,u64,i32){
+    let bits=value.to_bits();let field=((bits>>52)&2047)as i32;let fraction=bits&((1u64<<52)-1);
+    let mantissa=if field==0{fraction}else{fraction|(1u64<<52)};
+    if mantissa==0{return(false,0,0);}
+    let trailing=mantissa.trailing_zeros();
+    (bits>>63!=0,mantissa>>trailing,if field==0{-1074}else{field-1075}+trailing as i32)
+}
+fn exponent(values:impl Iterator<Item=f64>)->i32{values.filter(|v|*v!=0.).map(|v|parts(v).2).min().unwrap_or(0)}
+struct Arithmetic<'a>{budget:&'a mut Budget,cancel:&'a AtomicBool}
+impl Arithmetic<'_>{
+    fn work(&mut self,n:u64)->Result<()>{self.budget.charge(n.max(1),self.cancel)}
+    fn extent(bits:u64)->Result<()>{if bits>INTEGER_BITS{return Err("E_NUMERIC: exact geometry integer extent".into());}Ok(())}
+    fn scaled(&mut self,v:f64,power:i32)->Result<BigInt>{
+        let(negative,mantissa,e)=parts(v);if mantissa==0{return Ok(BigInt::from(0u8));}
+        let shift=usize::try_from(e.checked_sub(power).ok_or("E_LIMIT: exact geometry exponent")?)?;
+        Self::extent(64+shift as u64)?;self.work((64+shift as u64).div_ceil(32))?;
+        let value=BigInt::from(mantissa)<<shift;Ok(if negative{-value}else{value})
+    }
+    fn add(&mut self,a:&BigInt,b:&BigInt)->Result<BigInt>{let bits=a.bits().max(b.bits())+1;Self::extent(bits)?;self.work(bits.div_ceil(32))?;Ok(a+b)}
+    fn sub(&mut self,a:&BigInt,b:&BigInt)->Result<BigInt>{let bits=a.bits().max(b.bits())+1;Self::extent(bits)?;self.work(bits.div_ceil(32))?;Ok(a-b)}
+    fn mul(&mut self,a:&BigInt,b:&BigInt)->Result<BigInt>{Self::extent(a.bits()+b.bits())?;self.work(a.bits().div_ceil(32).max(1).checked_mul(b.bits().div_ceil(32).max(1)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: exact geometry work")?)?;Ok(a*b)}
+    fn shift(&mut self,a:&BigInt,n:usize)->Result<BigInt>{Self::extent(a.bits()+n as u64)?;self.work((a.bits()+n as u64).div_ceil(32))?;Ok(a<<n)}
+    fn compare(&mut self,a:&BigInt,b:&BigInt)->Result<Ordering>{self.work(a.bits().max(b.bits()).div_ceil(32))?;Ok(a.cmp(b))}
+    fn vector(&mut self,p:Point,e:i32)->Result<[BigInt;3]>{Ok([self.scaled(p[0],e)?,self.scaled(p[1],e)?,self.scaled(p[2],e)?])}
+    fn vector_sub(&mut self,a:&[BigInt;3],b:&[BigInt;3])->Result<[BigInt;3]>{Ok([self.sub(&a[0],&b[0])?,self.sub(&a[1],&b[1])?,self.sub(&a[2],&b[2])?])}
+    fn cross(&mut self,a:&[BigInt;3],b:&[BigInt;3])->Result<[BigInt;3]>{
+        let mut out=[BigInt::from(0u8),BigInt::from(0u8),BigInt::from(0u8)];
+        for axis in 0..3{let i=(axis+1)%3;let j=(axis+2)%3;let x=self.mul(&a[i],&b[j])?;let y=self.mul(&a[j],&b[i])?;out[axis]=self.sub(&x,&y)?;}Ok(out)
+    }
+    fn dot(&mut self,a:&[BigInt;3],b:&[BigInt;3])->Result<BigInt>{let mut out=BigInt::from(0u8);for axis in 0..3{let p=self.mul(&a[axis],&b[axis])?;out=self.add(&out,&p)?;}Ok(out)}
+    fn ratio_compare(&mut self,n:&BigInt,d:&BigInt,m:&BigInt,e:&BigInt)->Result<Ordering>{let a=self.mul(n,e)?;let b=self.mul(m,d)?;self.compare(&a,&b)}
+    fn bound_compare(&mut self,n:&BigInt,d:&BigInt,bound:f64)->Result<Ordering>{
+        if bound==f64::NEG_INFINITY{return Ok(Ordering::Greater);}if bound==f64::INFINITY{return Ok(Ordering::Less);}
+        let(negative,mantissa,power)=parts(bound);let value=BigInt::from(mantissa);let value=if negative{-value}else{value};
+        let right=self.mul(&value,d)?;if power<0{let left=self.shift(n,power.unsigned_abs()as usize)?;self.compare(&left,&right)}else{let right=self.shift(&right,power as usize)?;self.compare(n,&right)}
+    }
+    /// Round an exact rational to nearest, ties to even, and its two adjacent
+    /// directed bounds. No decimal conversion or unproven error epsilon occurs.
+    fn display(&mut self,n:&BigInt,d:&BigInt)->Result<Display>{
+        if d.sign()!=Sign::Plus{return Err("E_INVARIANT: positive geometry denominator".into());}
+        if n.sign()==Sign::NoSign{return Ok(Display{value:0.,lower:0.,upper:0.});}
+        let negative=n.sign()==Sign::Minus;let magnitude=if negative{-n}else{n.clone()};
+        let mut e=i32::try_from(magnitude.bits())?-i32::try_from(d.bits())?;
+        let order=if e>=0{let shifted=self.shift(d,e as usize)?;self.compare(&magnitude,&shifted)?}else{let shifted=self.shift(&magnitude,e.unsigned_abs()as usize)?;self.compare(&shifted,d)?};
+        if order==Ordering::Less{e-=1;}
+        if e>1023{return Err("E_NUMERIC: exact hit result exceeds finite binary64 output".into());}
+        let scale=if e>=-1022{52-e}else{1074};
+        let(a,z)=if scale>=0{(self.shift(&magnitude,scale as usize)?,d.clone())}else{(magnitude,self.shift(d,scale.unsigned_abs()as usize)?)};
+        self.work(a.bits().div_ceil(32).max(1).checked_mul(z.bits().div_ceil(32).max(1)).and_then(|n|n.checked_mul(8)).ok_or("E_LIMIT: exact quotient work")?)?;
+        let q=&a/&z;let product=self.mul(&q,&z)?;let remainder=self.sub(&a,&product)?;
+        let(sign,digits)=q.to_u64_digits();if sign==Sign::Minus||digits.len()>1{return Err("E_INVARIANT: geometry significand extent".into());}let q=digits.first().copied().unwrap_or(0);
+        let bits=if e>=-1022{if q<(1u64<<52)||q>=(1u64<<53){return Err("E_INVARIANT: normal geometry significand".into());}((e+1023)as u64)<<52|(q-(1u64<<52))}else{if q>(1u64<<52){return Err("E_INVARIANT: subnormal geometry significand".into());}q};
+        let lower=f64::from_bits(bits);let upper=if remainder.sign()==Sign::NoSign{lower}else{next_up(lower)};
+        if !upper.is_finite(){return Err("E_NUMERIC: geometry directed bound exceeds finite binary64".into());}
+        let twice=self.shift(&remainder,1)?;let rounding=self.compare(&twice,&z)?;
+        let value=if rounding==Ordering::Greater||(rounding==Ordering::Equal&&q&1!=0){upper}else{lower};
+        Ok(if negative{Display{value:-value,lower:-upper,upper:-lower}}else{Display{value,lower,upper}})
+    }
+}
+#[derive(Clone,Copy)]struct Display{value:f64,lower:f64,upper:f64}
+impl Display{fn bounds(self)->[f64;2]{[self.lower,self.upper]}}
+struct ExactHit{index:usize,n:BigInt,d:BigInt,u:BigInt,v:BigInt,front:bool}
+fn nondegenerate(points:Triangle,a:&mut Arithmetic<'_>)->Result<bool>{
+    let e=exponent(points.into_iter().flatten());let p0=a.vector(points[0],e)?;let p1=a.vector(points[1],e)?;let p2=a.vector(points[2],e)?;
+    let e1=a.vector_sub(&p1,&p0)?;let e2=a.vector_sub(&p2,&p0)?;Ok(a.cross(&e1,&e2)?.iter().any(|v|v.sign()!=Sign::NoSign))
+}
+fn exact_hit(index:usize,points:Triangle,ray:Ray,interval:Interval,a:&mut Arithmetic<'_>)->Result<Option<ExactHit>>{
+    let e=exponent(points.into_iter().flatten().chain(ray.origin).chain(ray.direction));
+    let p0=a.vector(points[0],e)?;let p1=a.vector(points[1],e)?;let p2=a.vector(points[2],e)?;
+    let origin=a.vector(ray.origin,e)?;let direction=a.vector(ray.direction,e)?;
+    let e1=a.vector_sub(&p1,&p0)?;let e2=a.vector_sub(&p2,&p0)?;let p=a.cross(&direction,&e2)?;let mut d=a.dot(&e1,&p)?;
+    // A coplanar ray has no unique transverse crossing. Its entire overlap is
+    // not silently collapsed to an invented point or numerical epsilon.
+    if d.sign()==Sign::NoSign{return Ok(None);}
+    let front=d.sign()==Sign::Plus;let s=a.vector_sub(&origin,&p0)?;let mut u=a.dot(&s,&p)?;let q=a.cross(&s,&e1)?;let mut v=a.dot(&direction,&q)?;let mut n=a.dot(&e2,&q)?;
+    if !front{d=-d;u=-u;v=-v;n=-n;}
+    if u.sign()==Sign::Minus||v.sign()==Sign::Minus{return Ok(None);}let uv=a.add(&u,&v)?;if a.compare(&uv,&d)?==Ordering::Greater{return Ok(None);}
+    let low=a.bound_compare(&n,&d,interval.minimum)?;let high=a.bound_compare(&n,&d,interval.maximum)?;
+    if low==Ordering::Less||(!interval.include_minimum&&low==Ordering::Equal)||high==Ordering::Greater||(!interval.include_maximum&&high==Ordering::Equal){return Ok(None);}
+    Ok(Some(ExactHit{index,n,d,u,v,front}))
+}
+fn display_hit(hit:&ExactHit,points:Triangle,a:&mut Arithmetic<'_>)->Result<Hit>{
+    let t=a.display(&hit.n,&hit.d)?;let uv=a.add(&hit.u,&hit.v)?;let w=a.sub(&hit.d,&uv)?;let weights=[w,hit.u.clone(),hit.v.clone()];
+    let mut barycentric=[0.;3];let mut barycentric_bounds=[[0.;2];3];for axis in 0..3{let d=a.display(&weights[axis],&hit.d)?;barycentric[axis]=d.value;barycentric_bounds[axis]=d.bounds();}
+    let e=exponent(points.into_iter().flatten());let mut position=[0.;3];let mut position_bounds=[[0.;2];3];
+    for axis in 0..3{let mut numerator=BigInt::from(0u8);for row in 0..3{let p=a.scaled(points[row][axis],e)?;let product=a.mul(&p,&weights[row])?;numerator=a.add(&numerator,&product)?;}
+        let(n,d)=if e<0{(numerator,a.shift(&hit.d,e.unsigned_abs()as usize)?)}else{(a.shift(&numerator,e as usize)?,hit.d.clone())};
+        let d=a.display(&n,&d)?;position[axis]=d.value;position_bounds[axis]=d.bounds();}
+    Ok(Hit{index:hit.index,parameter:t.value,parameter_bounds:t.bounds(),barycentric,barycentric_bounds,position,position_bounds,front_facing:hit.front})
+}
+
+struct Primitive{points:Triangle,center:Point,bounds:Bounds}
+struct Node{bounds:Bounds,start:usize,end:usize,children:Option<[usize;2]>}
+pub struct Bvh{triangles:Vec<Primitive>,order:Vec<usize>,nodes:Vec<Node>,root:Option<usize>,bytes:u64}
+impl Bvh{
+    /// Build from immutable actual input order. The owned point copy prevents a
+    /// caller from changing geometry after bounds admission. Degenerate input
+    /// triangles fail explicitly; empty geometry is a valid all-miss query.
+    pub fn build(count:usize,leaf:usize,mut source:impl FnMut(usize)->Result<Triangle>,budget:&mut Budget,cancel:&AtomicBool)->Result<Self>{
+        budget.charge(1,cancel)?;if leaf==0{return Err("E_RANGE: positive BVH leaf extent".into());}
+        let bytes=(count as u64).checked_mul((std::mem::size_of::<Primitive>()+std::mem::size_of::<usize>()+2*std::mem::size_of::<Node>())as u64).and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: BVH memory extent")?;
+        let held=budget.live_bytes;budget.reserve(bytes.checked_add(EXACT_SCRATCH).ok_or("E_LIMIT: BVH admission")?)?;
+        let result=(||->Result<Self>{
+            let mut triangles=Vec::new();triangles.try_reserve_exact(count)?;let mut order=Vec::new();order.try_reserve_exact(count)?;
+            let mut nodes=Vec::new();nodes.try_reserve_exact(count.checked_mul(2).ok_or("E_LIMIT: BVH nodes")?)?;
+            for index in 0..count{budget.charge(48,cancel)?;let points=source(index)?;if points.iter().flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite actual geometry coordinates".into());}
+                if !nondegenerate(points,&mut Arithmetic{budget,cancel})?{return Err(format!("E_GEOMETRY: degenerate source triangle {index}").into());}
+                let mut bounds=Bounds::empty();for point in points{bounds.include(point);}let center=std::array::from_fn(|axis|bounds.lower[axis]*0.5+bounds.upper[axis]*0.5);
+                triangles.push(Primitive{points,center,bounds});order.push(index);
+            }
+            let mut bvh=Self{triangles,order,nodes,root:None,bytes};if count!=0{bvh.root=Some(bvh.build_node(0,count,leaf,0,budget,cancel)?);}Ok(bvh)
+        })();
+        match result{Ok(bvh)=>{budget.release(EXACT_SCRATCH);Ok(bvh)},Err(error)=>{budget.live_bytes=held;Err(error)}}
+    }
+    pub fn resident_bytes(&self)->u64{self.bytes}
+    fn compare(&self,a:usize,z:usize,axis:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<Ordering>{budget.charge(2,cancel)?;Ok(self.triangles[a].center[axis].total_cmp(&self.triangles[z].center[axis]).then(a.cmp(&z)))}
+    fn sift(&mut self,start:usize,mut root:usize,length:usize,axis:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<()>{
+        loop{let left=root.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: BVH heap index")?;if left>=length{return Ok(());}let mut largest=left;
+            if left+1<length&&self.compare(self.order[start+left],self.order[start+left+1],axis,budget,cancel)?==Ordering::Less{largest=left+1;}
+            if self.compare(self.order[start+root],self.order[start+largest],axis,budget,cancel)?!=Ordering::Less{return Ok(());}
+            self.order.swap(start+root,start+largest);root=largest;
+        }
+    }
+    fn sort(&mut self,start:usize,end:usize,axis:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<()>{
+        let length=end-start;for root in(0..length/2).rev(){self.sift(start,root,length,axis,budget,cancel)?;}
+        for tail in(1..length).rev(){self.order.swap(start,start+tail);self.sift(start,0,tail,axis,budget,cancel)?;}Ok(())
+    }
+    fn build_node(&mut self,start:usize,end:usize,leaf:usize,depth:u32,budget:&mut Budget,cancel:&AtomicBool)->Result<usize>{
+        if depth>=usize::BITS{return Err("E_LIMIT: balanced BVH depth".into());}let mut bounds=Bounds::empty();let mut centers=Bounds::empty();
+        for i in start..end{budget.charge(12,cancel)?;let triangle=&self.triangles[self.order[i]];bounds.include(triangle.bounds.lower);bounds.include(triangle.bounds.upper);centers.include(triangle.center);}
+        let index=self.nodes.len();self.nodes.push(Node{bounds,start,end,children:None});
+        if end-start>leaf{let mut axis=0;for next in 1..3{if centers.upper[next]*0.5-centers.lower[next]*0.5>centers.upper[axis]*0.5-centers.lower[axis]*0.5{axis=next;}}
+            self.sort(start,end,axis,budget,cancel)?;let middle=start+(end-start)/2;
+            let left=self.build_node(start,middle,leaf,depth+1,budget,cancel)?;let right=self.build_node(middle,end,leaf,depth+1,budget,cancel)?;self.nodes[index].children=Some([left,right]);
+        }Ok(index)
+    }
+    /// Exact distance ordering with original input index as the equal-distance
+    /// tie break. Exclusions are sorted original indices, never guessed labels.
+    pub fn closest(&self,ray:Ray,interval:Interval,excluded:&[usize],budget:&mut Budget,cancel:&AtomicBool)->Result<Option<Hit>>{
+        interval.validate()?;if ray.origin.iter().chain(&ray.direction).any(|v|!v.is_finite())||ray.direction.iter().all(|v|*v==0.){return Err("E_TYPE: finite nonzero actual ray direction".into());}
+        if excluded.windows(2).any(|w|w[0]>=w[1])||excluded.last().is_some_and(|id|*id>=self.triangles.len()){return Err("E_TYPE: sorted distinct actual triangle exclusions".into());}
+        budget.charge(excluded.len()as u64+1,cancel)?;let Some(root)=self.root else{return Ok(None);};
+        budget.reserve(EXACT_SCRATCH)?;let result=(||->Result<Option<Hit>>{
+            let mut stack=[0usize;128];stack[0]=root;let mut length=1;let mut best:Option<ExactHit>=None;let mut upper=interval.maximum;
+            let mut arithmetic=Arithmetic{budget,cancel};
+            while length!=0{length-=1;let node=&self.nodes[stack[length]];arithmetic.work(32)?;if !node.bounds.hit(ray,interval,upper){continue;}
+                if let Some(children)=node.children{if length+2>stack.len(){return Err("E_LIMIT: balanced BVH traversal depth".into());}stack[length]=children[1];stack[length+1]=children[0];length+=2;continue;}
+                for position in node.start..node.end{let index=self.order[position];arithmetic.work((usize::BITS-excluded.len().leading_zeros())as u64+1)?;if excluded.binary_search(&index).is_ok(){continue;}
+                    let Some(hit)=exact_hit(index,self.triangles[index].points,ray,interval,&mut arithmetic)?else{continue;};
+                    let replace=if let Some(current)=&best{match arithmetic.ratio_compare(&hit.n,&hit.d,&current.n,&current.d)?{Ordering::Less=>true,Ordering::Equal=>hit.index<current.index,Ordering::Greater=>false}}else{true};
+                    if replace{upper=arithmetic.display(&hit.n,&hit.d)?.upper;best=Some(hit);}
+                }
+            }
+            best.as_ref().map(|hit|display_hit(hit,self.triangles[hit.index].points,&mut arithmetic)).transpose()
+        })();budget.release(EXACT_SCRATCH);result
+    }
+}
+
+fn real(value:&Value)->Result<f64>{
+    let value64=value.as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite geometry scalar")?;
+    if crate::operative::contracts::exact_real_compare(value,&json!(value64))?!=Some(Ordering::Equal){return Err("E_NUMERIC: geometry integer requires an exact binary64 conversion".into());}Ok(value64)
+}
+fn point(value:&Value)->Result<Point>{let row=value.as_array().filter(|r|r.len()==3).ok_or("E_TYPE: geometry three-vector")?;Ok([real(&row[0])?,real(&row[1])?,real(&row[2])?])}
+fn triangle(value:&Value)->Result<Triangle>{let rows=value["vertices"].as_array().filter(|r|r.len()==3).ok_or("E_TYPE: actual triangle vertices")?;Ok([point(&rows[0])?,point(&rows[1])?,point(&rows[2])?])}
+fn identity(value:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Vec<u8>>{
+    let(native,encoded)=crate::native_program::canonical_extent(value,budget.max_bytes,0)?;
+    let scratch=native.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: geometry identity extent")?;
+    budget.reserve(scratch)?;budget.charge(scratch.div_ceil(16),cancel)?;let result=crate::operative::canonical(value);budget.release(scratch);
+    let bytes=result?;budget.reserve(bytes.capacity()as u64+24)?;Ok(bytes)
+}
+/// Batch expression entry. JSON identities are canonical native projections;
+/// normalized duplicate identities are rejected, and an unknown exclusion is
+/// an error. Query intervals and triangle boundaries are closed. Parallel and
+/// coplanar rays have no transverse hit, as declared by the kernel's policy.
+pub fn query(triangle_values:&Value,ray_values:&Value,leaf:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    let triangles=triangle_values.as_array().ok_or("E_TYPE: geometry triangle array")?;let rays=ray_values.as_array().ok_or("E_TYPE: geometry ray array")?;
+    budget.charge(1,cancel)?;let held=budget.live_bytes;
+    let result=(||->Result<Value>{
+        let map_bytes=(triangles.len()as u64).checked_mul(320).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: triangle identity map")?;budget.reserve(map_bytes)?;
+        let mut identities=BTreeMap::new();for(index,row)in triangles.iter().enumerate(){let id=row.get("id").ok_or("E_TYPE: actual source triangle identity")?;let key=identity(id,budget,cancel)?;
+            budget.charge((key.len()as u64).checked_mul((usize::BITS-triangles.len().leading_zeros())as u64+1).ok_or("E_LIMIT: identity ordering work")?,cancel)?;
+            if identities.insert(key,index).is_some(){return Err("E_IDENTITY: duplicate canonical source triangle identity".into());}}
+        let bvh=Bvh::build(triangles.len(),leaf,|index|triangle(&triangles[index]),budget,cancel)?;
+        budget.reserve((rays.len()as u64).checked_mul(std::mem::size_of::<Value>()as u64).and_then(|n|n.checked_add(32)).ok_or("E_LIMIT: ray result array")?)?;
+        let mut output=Vec::new();output.try_reserve_exact(rays.len())?;
+        for row in rays{budget.charge(32,cancel)?;let ray=Ray{origin:point(&row["origin"])?,direction:point(&row["direction"])?};let interval=Interval::closed(real(&row["minimum"])?,real(&row["maximum"])?);
+            let exclusions=row["exclude"].as_array().ok_or("E_TYPE: explicit source triangle exclusion array")?;
+            let scratch=(exclusions.len()as u64).checked_mul(16).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: ray exclusion extent")?;budget.reserve(scratch)?;
+            let mut excluded=Vec::new();excluded.try_reserve_exact(exclusions.len())?;
+            for id in exclusions{let key=identity(id,budget,cancel)?;budget.charge((key.len()as u64).checked_mul((usize::BITS-triangles.len().leading_zeros())as u64+1).ok_or("E_LIMIT: exclusion lookup work")?,cancel)?;
+                let index=*identities.get(&key).ok_or("E_IDENTITY: ray excludes an absent source triangle")?;budget.release(key.capacity()as u64+24);excluded.push(index);}
+            // The input order is irrelevant; insertion into a sorted unique set
+            // is bounded before its native sort and is cancellable per query.
+            let sorting=(excluded.len()as u64).checked_mul((usize::BITS-excluded.len().leading_zeros())as u64+1).ok_or("E_LIMIT: exclusion sorting work")?;budget.charge(sorting,cancel)?;excluded.sort_unstable();excluded.dedup();
+            let hit=bvh.closest(ray,interval,&excluded,budget,cancel)?;drop(excluded);budget.release(scratch);
+            if let Some(hit)=hit{let source=&triangles[hit.index]["id"];let source_bytes=crate::native_program::value_bytes(source,budget.max_bytes,0)?;
+                budget.reserve(source_bytes.checked_add(24_576).ok_or("E_LIMIT: exact ray result memory")?)?;budget.charge(source_bytes.div_ceil(16)+256,cancel)?;
+                output.push(json!({"triangle":source,"index":hit.index,"parameter":hit.parameter,"barycentric":hit.barycentric,"position":hit.position,"frontFacing":hit.front_facing,
+                    "bounds":{"parameter":hit.parameter_bounds,"barycentric":hit.barycentric_bounds,"position":hit.position_bounds},
+                    "numericPolicy":"exact-binary64-input-predicates/directed-binary64-output-v1"}));
+            }else{output.push(Value::Null);}
+        }Ok(Value::Array(output))
+    })();
+    match result{Ok(value)=>{let actual=crate::native_program::value_bytes(&value,budget.max_bytes,0)?;budget.live_bytes=held;budget.reserve(actual)?;Ok(value)},Err(error)=>{budget.live_bytes=held;Err(error)}}
+}
+/// File-owned kernel descriptor route. Admission sizes and named ports belong
+/// to the immutable program; they do not supply a scene prior or visibility
+/// interpretation. The expression route uses the same exact implementation.
+pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    if program["schema"]!="asterion.geometry.ray-query/1"||program["numericPolicy"]!="exact-binary64-input-predicates/directed-binary64-output-v1"||program["coplanarPolicy"]!="no-transverse-hit"||program["degeneratePolicy"]!="reject"{
+        return Err("E_TYPE: explicit geometry ray-query numerical policy".into());}
+    let triangles=&inputs[program["trianglesInput"].as_str().ok_or("E_TYPE: actual triangle input port")?];let rays=&inputs[program["raysInput"].as_str().ok_or("E_TYPE: actual ray input port")?];
+    for(values,key)in[(triangles,"maximumTriangles"),(rays,"maximumRays")]{let n=values.as_array().ok_or("E_TYPE: geometry input array")?.len()as u64;if n>program[key].as_u64().ok_or("E_TYPE: explicit geometry input bound")?{return Err("E_BUDGET: geometry input extent".into());}}
+    let leaf=usize::try_from(program["leafTriangles"].as_u64().ok_or("E_TYPE: geometry leaf extent")?)?;query(triangles,rays,leaf,budget,cancel)
+}

@@ -5,6 +5,7 @@
 //! admission reports content/binding failures separately from empirical competence.
 use crate::Result;
 use serde_json::{json, Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy)]
@@ -261,8 +262,8 @@ fn guard(snapshot: &Value, request: &Value) -> Result<()> {
 
 /// A selected internal Theme version is a complete resolved native projection.
 /// Root authority and revision remain the Theme's; no independent file is made.
-fn selected_snapshot(snapshot: &Value, request: &Value) -> Result<Value> {
-    if profile_id(snapshot)? != "K03" || request.get("version").is_none() { return Ok(snapshot.clone()); }
+fn selected_snapshot<'a>(snapshot: &'a Value, request: &Value) -> Result<Cow<'a, Value>> {
+    if profile_id(snapshot)? != "K03" || request.get("version").is_none() { return Ok(Cow::Borrowed(snapshot)); }
     let version = text(request, "version")?;
     let resolved = crate::knowledge_native::theme_resolve(snapshot, &json!({"version":version}))?;
     if resolved["state"] != "resolved" { return Err("E_CONFLICT: selected Theme version is unresolved".into()); }
@@ -274,7 +275,7 @@ fn selected_snapshot(snapshot: &Value, request: &Value) -> Result<Value> {
     }
     selected["selectedVersion"] = json!(version);
     selected["resolvedTheme"] = resolved;
-    Ok(selected)
+    Ok(Cow::Owned(selected))
 }
 
 pub fn describe(snapshot: &Value, request: &Value) -> Result<Value> {

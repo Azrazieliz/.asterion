@@ -46,8 +46,8 @@ def spatial_schema(limits):
     component = object_schema({"id":label,"vertices":array(vec(3),limits["vertices"],3),
         "triangles":array(array(integer,3,3),limits["faces"],1),"normals":array(vec(3),limits["vertices"],3),
         "uv":array(vec(2),limits["vertices"],3),"material":integer,
-        "weights":array(array({**number,"minimum":0,"maximum":1},4,4),limits["vertices"]),
-        "joint_indices":array(array(integer,4,4),limits["vertices"])})
+        "weights":array(array({**number,"minimum":0,"maximum":1},limits["skin_influences"],1),limits["vertices"]),
+        "joint_indices":array(array(integer,limits["skin_influences"],1),limits["vertices"])})
     return object_schema({"components":array(component,limits["components"],1),"materials":array(material,limits["materials"],1),
         "joints":array(joint,limits["joints"]),"inverse_bind_matrices":array(array(vec(4),4,4),limits["joints"])})
 
@@ -116,7 +116,7 @@ class ExecutableNativeConstructor:
         def codec(name, format_, *, input_="media", kernel="media.encode", **settings):
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
                 "audio":["audio","sampleRate","sourceSha256","native"],
-                "text":["text"],"glb":["parts","nodes","skins","animations","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format"]
+                "text":["text"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
                 "contract":contract(name,["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","ugoira","mov") else [input_],
@@ -153,6 +153,11 @@ class ExecutableNativeConstructor:
             defaults={"namespace":assembly.namespace,"task":{},"selection":None,"deterministic":False,"nativeInputs":{}}
             if item.derivative in ("E01","E02","E03","E04"):
                 defaults["nativeConstruction"]=None
+            if item.derivative in ("E01","E02","E04"):
+                defaults["nativeProtection"]=None
+            if item.derivative=="E03":
+                defaults["referenceCameras"]=[]
+                defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
             elif item.derivative=="E05":
@@ -161,13 +166,15 @@ class ExecutableNativeConstructor:
                 defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True)
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
-                                memoryPointer="/payload/data/narrative",protectedAssertions=[])
+                                memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[])
             elif item.derivative=="E08":
                 defaults.update(taxonomy=None,characters=[])
             plan={"operation":operation,"entries":native_entries,"max_input_bytes":maximum_input,"mode":"creative",
                 "export_policy":policy,"input_defaults":defaults,"context_shape":context_shape,"context_width":spec.context_width,
                 "contract":contract(operation,["instruction","seed","revision",*defaults],["artifacts","objects","outputs","construction","state"],nullable=defaults)}
             native_capacity=context_capacity
+            if item.derivative in ("E03","E04"):
+                native_entries["geometry_decode"]=codec(prefix+"source-geometry","glb",kernel="media.decode")
             if item.derivative in ("E01","E02","E03","E04","E05"):
                 construction_profile=profile["construction"]
                 nodes,labels=construction_profile["nodes"],construction_profile["label_tokens"]
@@ -190,6 +197,12 @@ class ExecutableNativeConstructor:
                 native_entries["codec"]=tensor(prefix+"decode","codec.decode",{"latent":profile["latent_shape"]},root=root,output_extent=extent,outputs=["media"])
                 plan.update(extent=extent,latent_shape=profile["latent_shape"],context_shape=context_shape)
                 if item.derivative in ("E01","E02","E04"):
+                    from .editing import calibration_policy
+                    calibration_policy(assets["edit_calibration"])
+                    plan["edit_calibration"]=assets["edit_calibration"]
+                    native_entries["edit_localization"]=tensor(prefix+"edit-localization","visual.edit-localization",
+                        {"image":[1,spec.input_channels,*extent[-2:]],"native":[1,native_capacity,spec.context_width],"native_mask":[1,1,1,native_capacity]},
+                        outputs=["logits","probability"])
                     plan["kind"]="native-visual-flow"
                     native_entries["flow"]=flow(prefix+"flow",profile,native_capacity)
                     native_entries["flow_source"]=flow(prefix+"flow-source",profile,native_capacity,source=True)
@@ -211,7 +224,7 @@ class ExecutableNativeConstructor:
                             ("constrained-step","mechanical_step",["state","coordinateUnits","dt","damping","forces","inverseMass","constraints","controlReceipts"],
                                 ["state","coordinateUnits","converged","residuals","trace","constraintVelocityChange","integration"]),
                             ("periodic-cycle","mechanical_cycle",["initial","stateScale","fixed","steps"],
-                                ["initial","final","converged","maximumScaledClosureResidual","scaledClosureResidual","trace","frames","method","endpointBlending","empiricalAcceptance"])):
+                                ["initial","final","converged","maximumScaledClosureResidual","scaledClosureResidual","maximumScaledShootingResidual","scaledShootingResidual","trace","frames","method","endpointBlending","empiricalAcceptance"])):
                             native_entries[key]=prefix+key
                             codecs.append({"operation":native_entries[key],"program":{**spatial["mechanics"],"schema":"asterion.mechanics/1",
                                 "numericPolicy":"strict-reference-v1","operation":operation_kind,"warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
@@ -223,14 +236,16 @@ class ExecutableNativeConstructor:
                         native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb")
                         for name in ("apng","ugoira","mov"):
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0)
-                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[]}
+                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
                         spatial_operation="produce/spatial/"+label
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,
                             "contract":contract(spatial_operation,["instruction","seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
                         assembly.object("production/spatial/"+label,"owned:production-interface",{
                             "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",
                             "actions":{"produce":{"operation":spatial_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct spatial animation"},
-                            "inputSlots":[],"parameterControls":controls,"inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
+                            "inputSlots":[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
+                                "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}],
+                            "parameterControls":controls,"inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
                     elif item.derivative=="E02":
                         from .radiance_native import physical_schema
                         physical=profile["physical"]
@@ -318,17 +333,29 @@ class ExecutableNativeConstructor:
                         bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])
             elif item.derivative=="E03":
                 plan["kind"]="native-editable-surface"
-                native_entries["structure"]=decoder(prefix+"surface",spatial_schema(profile["surface_limits"]),"native_structure",profile,native_capacity)
+                references=profile["references"]
+                reference_extent=references["extent"]
+                reference_count=math.prod([math.ceil(value/(2**len(spec.codec_widths))) for value in reference_extent])
+                plan.update(reference_profile=references,reference_context_count=reference_count)
+                native_entries["reference_decode"]=codec(prefix+"reference-image","image",kernel="media.decode",
+                    conditioningExtent=[reference_extent[1],reference_extent[0]],conditioningChannels=spec.input_channels)
+                native_entries["reference_fields"]=tensor(prefix+"reference-fields","geometry.reference-context",
+                    {"media":[1,spec.input_channels,*reference_extent]},outputs=["context"])
+                native_entries["structure"]=decoder(prefix+"surface",spatial_schema(profile["surface_limits"]),"native_structure",profile,
+                    native_capacity+references["maximum_views"]*reference_count)
                 native_entries["export"]=codec(prefix+"glb","glb")
             elif item.derivative=="E07":
                 plan.update(kind="native-discourse-document",plan_capacity=profile["token_capacity"],
-                    discourse_limits=assets["discourse_limits"],semantic_calibration=assets["semantic_calibration"])
+                    discourse_limits=assets["discourse_limits"],semantic_calibration=assets["semantic_calibration"],revision_limits=assets["revision_limits"])
                 context_descriptor.update(input_name="captured_context",text_only=False,
                     contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                 memory=NarrativeMemory.from_record({"entities":{},"assertions":{},"events":{}})
                 native_entries["plan"]=decoder(prefix+"plan",plan_schema(memory,**assets["discourse_limits"]),"planner",profile,context_capacity,dynamic_schema="value_schema")
                 native_entries["plan_context"]=tensor(prefix+"plan-context","sequence.context",{"tokens":[1,profile["token_capacity"]],"native":context_shape,"native_mask":[1,1,1,context_capacity]},root="planner",outputs=["context","mask"])
                 native_entries["document"]=decoder(prefix+"document",object_schema({"text":{"type":"string","minLength":1,"maxLength":profile["document_bytes"]}}),"",profile,context_capacity+profile["token_capacity"])
+                native_entries["revision"]=decoder(prefix+"source-revision",{"type":"null"},"revision",{**profile,"decode_policy":"revision_policy"},
+                    assets["revision_limits"]["context_capacity"],dynamic_schema="value_schema",captured=True)
+                native_entries["source_decode"]=codec(prefix+"source-document","text",kernel="media.decode")
                 native_entries["claim_tokens"]=prefix+"claim-tokens"
                 entries.append({"operation":native_entries["claim_tokens"],"entry":"sequence.tokenize","tokenizer":tokenizer,
                     "token_capacity":profile["entailment_token_capacity"],"max_input_bytes":maximum_input,"input_name":"captured","text_only":False,
@@ -366,12 +393,16 @@ class ExecutableNativeConstructor:
             if plan is not None:
                 plans.append(plan)
                 source_required=item.derivative=="E08"
-                mime=["image/png","image/jpeg","image/webp"] if item.derivative in ("E01","E02","E04","E08") else ["model/gltf-binary"] if item.derivative=="E03" else ["audio/wav","audio/flac","audio/mpeg"] if item.derivative in ("E05","E06") else ["text/plain","text/markdown","application/json"]
+                mime=["image/png","image/jpeg","image/webp"] if item.derivative in ("E01","E02","E03","E04","E08") else ["audio/wav","audio/flac","audio/mpeg"] if item.derivative in ("E05","E06") else ["text/plain","text/markdown"] if item.derivative=="E07" else ["text/plain","text/markdown","application/json"]
+                slots=[{"id":"source","label":"Source evidence" if source_required else "Source or reference","acceptedMimeTypes":mime,
+                    "extensions":[],"required":source_required,"multiple":item.derivative=="E03","maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}]
+                if item.derivative=="E03":
+                    slots.append({"id":"geometry","label":"Existing editable geometry","acceptedMimeTypes":["model/gltf-binary"],
+                        "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]})
                 production=assembly.object("production/"+label,"owned:production-interface",{
                     "title":TITLES[item.derivative],"description":configuration["purpose"],"resourceProfile":profile,
                     "actions":{"produce":{"operation":operation,"mode":"creative"}},"actionLabels":{"produce":configuration["action_label"]},
-                    "inputSlots":[{"id":"source","label":"Source evidence" if source_required else "Source or reference","acceptedMimeTypes":mime,
-                        "extensions":[],"required":source_required,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
+                    "inputSlots":slots,
                     "parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
         if item.derivative=="E09":
             assembly.object("production/creator","owned:production-interface",{"title":TITLES[item.derivative],"description":configuration["purpose"],

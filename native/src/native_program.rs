@@ -512,7 +512,7 @@ impl Machine<'_,'_,'_>{
                 }
                 let mut wrapper=serde_json::Map::new();wrapper.insert("nativeBytes".into(),Value::Array(bytes));Value::Object(wrapper)
             }
-            "chunk.digest"|"bytes.length"=>{
+            "chunk.digest"|"bytes.length"|"bytes.sha256"=>{
                 let bytes=self.eval(&e["bytes"],scope,depth+1)?;
                 let values=if bytes.as_object().is_some_and(|object|object.len()==1&&object.contains_key("nativeBytes")){
                     list(&bytes["nativeBytes"])?
@@ -521,6 +521,17 @@ impl Machine<'_,'_,'_>{
                 if e["op"]=="bytes.length"{
                     for chunk in values.chunks(65536){self.budget.check()?;for value in chunk{u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?;}}
                     json!(values.len())
+                }else if e["op"]=="bytes.sha256"{
+                    // This is the ordinary digest of actual bytes, distinct
+                    // from the neutral chunk type/length domain separation.
+                    self.memory.reserve(65536+64+VALUE_BYTES)?;self.account_memory_work()?;
+                    let mut raw=[0u8;65536];let mut hash=Sha256::new();
+                    for chunk in values.chunks(raw.len()){
+                        self.budget.check()?;
+                        for(index,value)in chunk.iter().enumerate(){raw[index]=u8::try_from(value.as_u64().ok_or("E_TYPE: native octet")?)?;}
+                        hash.update(&raw[..chunk.len()]);
+                    }
+                    Value::String(format!("{:x}",hash.finalize()))
                 }else{
                     let kind=self.eval(&e["kind"],scope,depth+1)?;
                     let kind=crate::neutral::ChunkKind(u16::try_from(kind.as_u64().ok_or("E_TYPE: native chunk kind")?)?);

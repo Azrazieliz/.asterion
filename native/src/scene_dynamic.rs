@@ -8,6 +8,11 @@ pub(super) struct Deformation{
     morphs:Vec<(Option<Vec<V3>>,Option<Vec<V3>>,Option<Vec<V3>>)>,
 }
 impl Deformation{
+    pub(super) fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64);
+        retained.vec(&self.influences)?;for(joints,weights)in &self.influences{retained.vec(joints)?;retained.vec(weights)?;}
+        retained.vec(&self.morphs)?;for(positions,normals,tangents)in &self.morphs{for values in [positions,normals,tangents].into_iter().flatten(){retained.vec(values)?;}}
+        Ok(retained.0)
+    }
     pub fn bytes(&self)->usize{
         self.influences.iter().map(|(j,w)|j.len()*8+w.len()*16).sum::<usize>()+
             self.morphs.iter().map(|(p,n,t)|p.as_ref().map_or(0,|v|v.len()*12)+n.as_ref().map_or(0,|v|v.len()*12)+t.as_ref().map_or(0,|v|v.len()*12)).sum::<usize>()
@@ -17,7 +22,7 @@ pub(super) fn deformation(p:&gltf::Primitive,blob:&[u8],count:usize,limit:usize,
     let mut result=Deformation::default();let reader=p.reader(|buffer|if buffer.index()==0{Some(blob)}else{None});
     let mut sets=BTreeSet::new();let mut bytes=0usize;
     for (semantic,a) in p.attributes(){if let gltf::Semantic::Joints(set)|gltf::Semantic::Weights(set)=semantic{
-        if set>15||a.count()!=count{return Err("E_LIMIT: skin influence sets or extent".into());}sets.insert(set);
+        if a.count()!=count{return Err("E_LIMIT: skin influence extent".into());}sets.insert(set);
     }}
     for set in sets{
         check(c)?;bytes=bytes.checked_add(count.checked_mul(24).ok_or("E_LIMIT: skin bytes")?).filter(|n|*n<=limit).ok_or("E_LIMIT: skin bytes")?;
@@ -46,13 +51,40 @@ pub(super) fn deformation(p:&gltf::Primitive,blob:&[u8],count:usize,limit:usize,
 
 pub(super) fn native_deformation(value:&Value,count:usize,limit:usize,c:&AtomicBool)->Result<Deformation>{
     let mut result=Deformation::default();let mut bytes=0usize;
+    if value["space"]=="world"&&value["deformation"]=="final"{
+        for field in ["weights","joint_indices"]{if value.get(field).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|a|!a.is_empty())){
+            return Err("E_CONFLICT: final world geometry also declares unapplied skin influences".into());}}
+        // The original skin/morph channels remain in sourcePrimitive and the
+        // independent originalGeometry closure. This selected representation
+        // already contains their actual world result and must not apply twice.
+        return Ok(result);
+    }
     if value.get("weights").is_some()||value.get("joint_indices").is_some(){
         for key in ["weights","joint_indices"]{if value[key].as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: native skin attribute extent".into());}}
-        bytes=count.checked_mul(24).filter(|n|*n<=limit).ok_or("E_LIMIT: native skin allocation")?;
-        let weights=native::floats::<4>(&value["weights"],c)?;let mut joints=Vec::with_capacity(count);
-        for row in native::indices::<4>(&value["joint_indices"],c)?{joints.push([u16::try_from(row[0])?,u16::try_from(row[1])?,u16::try_from(row[2])?,u16::try_from(row[3])?]);}
-        for(index,row)in weights.iter().enumerate(){if index%4096==0{check(c)?;}if row.iter().any(|v|*v<0.)||(row.iter().sum::<f32>()-1.).abs()>1e-5{return Err("E_INTEGRITY: normalized native joint weights".into());}}
-        result.influences.push((joints,weights));
+        let weights=value["weights"].as_array().ok_or("E_SHAPE: native joint weights")?;
+        let joints=value["joint_indices"].as_array().ok_or("E_SHAPE: native joint indices")?;
+        let mut widest=0usize;
+        // Native sparse rows remain complete. The four-wide representation is
+        // only an internal SIMD/interchange grouping, never a top-k selection.
+        for(index,(weights,joints))in weights.iter().zip(joints).enumerate(){if index%1024==0{check(c)?;}
+            let weights=weights.as_array().filter(|v|!v.is_empty()).ok_or("E_SHAPE: positive-length native influence row")?;
+            let joints=joints.as_array().filter(|v|v.len()==weights.len()).ok_or("E_SHAPE: aligned native joint and weight row")?;
+            widest=widest.max(weights.len());let mut total=0f64;let mut represented=0f64;
+            for(slot,(weight,joint))in weights.iter().zip(joints).enumerate(){if slot%4096==0{check(c)?;}
+                let weight=weight.as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<=1.).ok_or("E_TYPE: finite nonnegative native joint weight")?;
+                u16::try_from(joint.as_u64().ok_or("E_TYPE: native joint index")?)?;total+=weight;represented+=f64::from(weight as f32);
+            }
+            if (total-1.).abs()>1e-5||(represented-1.).abs()>1e-5{return Err("E_INTEGRITY: normalized complete native joint weights".into());}
+        }
+        let sets=widest.div_ceil(4);bytes=sets.checked_mul(count.checked_mul(24).and_then(|n|n.checked_add(192)).ok_or("E_LIMIT: native influence set extent")?)
+            .filter(|n|*n<=limit).ok_or("E_LIMIT: native complete skin allocation")?;
+        result.influences=Vec::with_capacity(sets);for _ in 0..sets{check(c)?;result.influences.push((vec![[0u16;4];count],vec![[0f32;4];count]));}
+        for(index,(weights,joints))in weights.iter().zip(joints).enumerate(){if index%1024==0{check(c)?;}
+            for(slot,(weight,joint))in weights.as_array().ok_or("E_SHAPE: native influence weights")?.iter().zip(joints.as_array().ok_or("E_SHAPE: native joint indices")?).enumerate(){
+                if slot%4096==0{check(c)?;}let set=&mut result.influences[slot/4];set.0[index][slot%4]=u16::try_from(joint.as_u64().ok_or("E_TYPE: native joint index")?)?;
+                set.1[index][slot%4]=weight.as_f64().ok_or("E_TYPE: native joint weight")?as f32;
+            }
+        }
     }
     if let Some(targets)=value["morphTargets"].as_array().or_else(||value["morph_targets"].as_array()){
         if targets.len()>256{return Err("E_LIMIT: native morph targets".into());}
@@ -178,6 +210,16 @@ fn native_timeline(value:&Value,parts:&[&Value],instances:&[Instance],names:&BTr
     Ok(Animation{name:name.into(),channels,surfaces,start:0.,end,clock:Some(json!({"times":value["times"],"duration":value["duration"],"units":"s","encoding":"rational"}))})
 }
 impl Rig{
+    pub(super) fn resident_bytes(&self)->Result<u64>{let mut retained=RetainedScene(std::mem::size_of::<Self>()as u64);
+        retained.vec(&self.nodes)?;for node in &self.nodes{retained.vec(&node.weights)?;}retained.vec(&self.order)?;
+        retained.vec(&self.skins)?;for skin in &self.skins{retained.vec(&skin.joints)?;retained.vec(&skin.inverse)?;}
+        retained.vec(&self.animations)?;for animation in &self.animations{retained.text(&animation.name)?;retained.vec(&animation.channels)?;
+            for channel in &animation.channels{retained.vec(&channel.times)?;retained.vec(&channel.values)?;}
+            retained.vec(&animation.surfaces)?;for surface in &animation.surfaces{retained.vec(&surface.times)?;retained.vec(&surface.positions)?;
+                for frame in &surface.positions{retained.vec(frame)?;}}
+            if let Some(clock)=&animation.clock{retained.value(clock)?;}}
+        Ok(retained.0)
+    }
     pub fn native(value:&Value,parts:&[&Value],instances:&[Instance],budget:&RenderBudget,limit:usize,c:&AtomicBool)->Result<Option<Self>>{
         let joints=value["joints"].as_array().map(Vec::as_slice).unwrap_or(&[]);
         let deformed=instances.iter().any(|i|!i.geometry.deformation.influences.is_empty()||!i.geometry.deformation.morphs.is_empty());
@@ -364,9 +406,8 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
     let scratch=rig.nodes.len().checked_mul(256).and_then(|n|n.checked_add(rig.nodes.iter().map(|n|n.weights.len()*4).sum::<usize>())).ok_or("E_LIMIT: posed rig scratch")?;
     let metadata=crate::native_program::value_bytes(&asset.description,budget.decoded_bytes as u64,0)?
         .checked_add(crate::native_program::value_bytes(&asset.bindings,budget.decoded_bytes as u64,0)?).ok_or("E_LIMIT: posed metadata")?;
-    let mut bytes=rig.bytes.checked_add(usize::try_from(asset.description["decodedGeometryBytes"].as_u64().unwrap_or(0))?)
-        .and_then(|n|n.checked_add(usize::try_from(asset.description["decodedImageBytes"].as_u64().unwrap_or(0)).ok()?))
-        .and_then(|n|n.checked_add(scratch)).and_then(|n|n.checked_add(usize::try_from(metadata.checked_mul(2)?).ok()?))
+    let mut retained=RetainedScene(0);retained.asset(asset)?;
+    let mut bytes=usize::try_from(retained.0)?.checked_add(scratch).and_then(|n|n.checked_add(usize::try_from(metadata.checked_mul(2)?).ok()?))
         .filter(|n|*n<=budget.decoded_bytes).ok_or("E_LIMIT: posed aggregate memory")?;
     let(nodes,world)=rig.pose(view,c)?;let mut result=asset.clone();result.rig=None;
     let animation=view.animation.map(|index|rig.animations.get(index).ok_or("E_RANGE: native animation index")).transpose()?;

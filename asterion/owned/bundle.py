@@ -9,8 +9,39 @@ import math
 import os
 import shutil
 import tempfile
+import sys
 
 from .contracts import Architecture, OwnedFault, canonical, digest
+
+
+def tensor_blocks(tensor, *, maximum_bytes=1<<20):
+    """Stream exact row-major logical element bits with bounded host copies."""
+    import torch
+    if tensor.layout!=torch.strided or tensor.is_quantized:
+        raise OwnedFault("unsupported_parameter_representation","Exact hashing requires the actual sparse/quantized storage codec")
+    size=tensor.element_size()
+    if maximum_bytes<size:
+        raise OwnedFault("resource_exhausted","Parameter hash scratch cannot hold one actual element")
+    capacity=maximum_bytes//size
+    def pieces(value):
+        if value.numel()<=capacity:
+            if value.numel():yield value
+            return
+        row=value.numel()//value.shape[0]
+        if row>capacity:
+            for index in range(value.shape[0]):yield from pieces(value.select(0,index))
+        else:
+            count=max(1,capacity//row)
+            for start in range(0,value.shape[0],count):yield value.narrow(0,start,min(count,value.shape[0]-start))
+    for selected in pieces(tensor.detach()):
+        cpu=selected.to("cpu").contiguous().reshape(-1)
+        raw=cpu.view(torch.uint8).numpy().tobytes()
+        if sys.byteorder!="little" and size>1:
+            # Complex numbers have two independent real components; endian
+            # conversion never swaps their real/imaginary semantic order.
+            component=size//2 if cpu.is_complex() else size
+            raw=b"".join(raw[index:index+component][::-1] for index in range(0,len(raw),component))
+        yield raw
 
 
 def read_record(path):
@@ -28,7 +59,10 @@ def read_record(path):
 def source_files():
     root = Path(__file__).parent
     result = {path.name: path for path in sorted(root.glob("*.py"))}
-    result["knowledge_providers.py"] = root.parent / "knowledge_providers.py"
+    # Actual imported provider/pose/scene/music source belongs to the acquired
+    # construction closure too; a host installation cannot silently supply an
+    # unpinned domain adapter outside the file-owned source lineage.
+    result.update({path.name:path for path in sorted(root.parent.glob("knowledge*.py"))})
     return result
 
 
@@ -95,12 +129,23 @@ class OwnedBundle:
             parameter.requires_grad_(False)
         return cls(model, manifest, root, revision)
 
-    def parameter_digest(self):
+    def parameter_digest(self, *, maximum_block_bytes=1<<20, budget=None):
         """Detect prohibited receiver adaptation, including normalization buffers."""
         h = sha256()
-        for name, tensor in sorted(self.model.state_dict().items()):
-            h.update(name.encode("utf-8"))
-            h.update(tensor.detach().to("cpu").float().contiguous().numpy().astype("<f4", copy=False).tobytes())
+        h.update(b"asterion-owned-parameter-state/2\x00")
+        if budget is not None:budget.charge(reserve=maximum_block_bytes*3)
+        try:
+            state=self.model.state_dict()
+            h.update(len(state).to_bytes(8,"little"))
+            for name, tensor in sorted(state.items()):
+                description=canonical({"name":name,"dtype":str(tensor.dtype),"shape":list(tensor.shape),
+                    "layout":str(tensor.layout),"bytes":tensor.numel()*tensor.element_size(),"byteOrder":"little"})
+                h.update(len(description).to_bytes(8,"little"));h.update(description)
+                for block in tensor_blocks(tensor,maximum_bytes=maximum_block_bytes):
+                    if budget is not None:budget.charge(work=len(block))
+                    h.update(block)
+        finally:
+            if budget is not None:budget.release(maximum_block_bytes*3)
         return h.hexdigest()
 
 
@@ -128,7 +173,9 @@ def save_candidate(destination, model, architecture, *, steps, evidence_roots, l
         (temporary / "sources").mkdir()
         parameters = {}
         for name, tensor in sorted(model.state_dict().items()):
-            raw = tensor.detach().to("cpu").float().contiguous().numpy().astype("<f4", copy=False).tobytes()
+            if str(tensor.dtype)!="torch.float32":
+                raise OwnedFault("unsupported_parameter_representation","This owned neural checkpoint declares f32 parameters; another actual dtype needs its complete portable codec",parameter=name,dtype=str(tensor.dtype))
+            raw = b"".join(tensor_blocks(tensor))
             key = sha256(raw).hexdigest()
             chunk = temporary / "chunks" / key
             if not chunk.exists():

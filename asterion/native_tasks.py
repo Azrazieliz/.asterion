@@ -121,6 +121,10 @@ class NativeTasks:
     def state(self, task):
         return self._control("state", task=task)
 
+    def storage(self):
+        """Inspect actual database/WAL/temp extents and checkpoint headroom."""
+        return self._control("storage")
+
     def list(self, *, after=None, limit=32):
         return self._control("list", after=after, limit=limit)
 

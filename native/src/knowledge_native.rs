@@ -1194,10 +1194,12 @@ fn role_distance(observed:&Value,canonical:&Value)->Result<Option<f64>>{
     let mut distance=0.;
     if let Some(quantities)=observed["quantities"].as_object(){for(id,quantity)in quantities{
         let expected=&canonical["quantities"][id];if expected.is_null(){continue;}
+        if [quantity,expected].iter().any(|value|matches!(value["status"].as_str(),Some("unknown"|"conflicted"|"unavailable"|"missing-evidence"|"inapplicable"))){continue;}
         if quantity["units"]!=expected["units"]||quantity["frame"]!=expected["frame"]{return Ok(None);}
         let sigma=number(&quantity["uncertainty"])?;
         if sigma<=0.{return Err("E_RANGE: correspondence uncertainty".into());}
-        let delta=number(&quantity["value"])?-number(&expected["value"])?;distance+=(delta/sigma).powi(2).min(1e6);
+        let delta=number(&quantity["value"])?-number(&expected["value"])?;distance+=(delta/sigma).powi(2);
+        if !distance.is_finite(){return Err("E_NUMERIC: native correspondence cost exceeds its finite numeric domain".into());}
     }}Ok(Some(distance))
 }
 /// Minimum-cost role assignment with explicit unmatched observations. This is a

@@ -3,6 +3,10 @@
 //! conversion or external renderer checkpoint is required for inspection.
 use super::*;
 
+fn optional_number(value:&Value,key:&str,default:f64)->Result<f64>{value.get(key).map(|v|v.as_f64().filter(|n|n.is_finite()).ok_or_else(||format!("E_TYPE: finite material {key}").into())).unwrap_or(Ok(default))}
+fn optional_unsigned(value:&Value,key:&str)->Result<Option<u64>>{value.get(key).map(|v|v.as_u64().ok_or_else(||format!("E_TYPE: nonnegative material {key}").into())).transpose()}
+fn optional_boolean(value:&Value,key:&str,default:bool)->Result<bool>{value.get(key).map(|v|v.as_bool().ok_or_else(||format!("E_TYPE: material boolean {key}").into())).unwrap_or(Ok(default))}
+
 pub(super) fn floats<const N:usize>(value:&Value,c:&AtomicBool)->Result<Vec<[f32;N]>>{
     let rows=value.as_array().ok_or("E_TYPE: native attribute array")?;let mut result=Vec::with_capacity(rows.len());
     for(index,row)in rows.iter().enumerate(){if index%4096==0{check(c)?;}let row=row.as_array().filter(|v|v.len()==N).ok_or("E_SHAPE: native attribute row")?;
@@ -16,31 +20,47 @@ pub(super) fn indices<const N:usize>(value:&Value,c:&AtomicBool)->Result<Vec<[u3
     }Ok(result)
 }
 pub(super) struct Textures<'a>{
-    pub images:Vec<TextureImage>,pub bytes:usize,pub sources:Vec<Value>,pixels:usize,cache:BTreeMap<String,usize>,
+    pub images:Vec<TextureImage>,pub bytes:usize,pub sources:Vec<Value>,pub work:u64,pixels:usize,cache:BTreeMap<String,usize>,
     resolve:&'a dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,budget:&'a RenderBudget,
 }
 impl<'a> Textures<'a>{
     pub fn new(resolve:&'a dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,budget:&'a RenderBudget)->Self{
-        Self{images:Vec::new(),bytes:0,sources:Vec::new(),pixels:0,cache:BTreeMap::new(),resolve,budget}
+        Self{images:Vec::new(),bytes:0,sources:Vec::new(),work:0,pixels:0,cache:BTreeMap::new(),resolve,budget}
     }
+    fn charge(&mut self,work:u64)->Result<()>{self.work=self.work.checked_add(work).filter(|n|*n<=self.budget.fragment_work).ok_or("E_RESOURCE_EXHAUSTED: bounded scene image decode work")?;Ok(())}
     fn image(&mut self,source:&Value,geometry_bytes:usize,c:&AtomicBool)->Result<usize>{
         let resource=source.as_str().or_else(||source["resource"].as_str());
-        let key=if let Some(resource)=resource{format!("resource:{resource}")}else{crate::operative::digest("native-material-pixels",source)?};
+        let encoded=source["bytes"]["nativeBytes"].as_array();
+        // This address is a disposable cache key within one immutable source
+        // traversal only. Receipts below retain actual verified byte hashes.
+        let key=if let Some(resource)=resource{format!("resource:{resource}")}else if encoded.is_some(){format!("encoded-source:{:p}",source)}else{
+            let(_,encoded)=crate::native_program::canonical_extent(source,self.budget.decoded_bytes as u64,0)?;
+            if encoded.checked_mul(8).is_none_or(|n|n>self.budget.decoded_bytes.saturating_sub(geometry_bytes+self.bytes)as u64){return Err("E_LIMIT: native texture identity scratch".into());}
+            self.charge(encoded.checked_mul(4).ok_or("E_LIMIT: texture identity work")?)?;crate::operative::digest("native-material-pixels",source)?};
         if let Some(index)=self.cache.get(&key){return Ok(*index);}
         let allowance=self.budget.decoded_bytes.checked_sub(geometry_bytes+self.bytes).ok_or("E_LIMIT: native texture memory")?;
-        let (width,height,rgba,receipt)=if let Some(resource)=resource{
-            let raw=(self.resolve)(resource,self.budget.resource_bytes.min(allowance),c)?;if raw.len()>self.budget.resource_bytes.min(allowance){return Err("E_LIMIT: texture resolver extent".into());}
+        let (width,height,rgba,receipt)=if resource.is_some()||encoded.is_some(){
+            let raw=if let Some(resource)=resource{(self.resolve)(resource,self.budget.resource_bytes.min(allowance),c)?}else{
+                if source["state"]!="materialized"{return Err("E_DEPENDENCY: retained glTF image is not materialized".into());}
+                let values=encoded.ok_or("E_TYPE: owned image bytes")?;if values.len()>self.budget.resource_bytes.min(allowance){return Err("E_LIMIT: retained glTF image bytes".into());}
+                let mut raw=Vec::with_capacity(values.len());for(index,value)in values.iter().enumerate(){if index%65536==0{check(c)?;}raw.push(u8::try_from(value.as_u64().ok_or("E_TYPE: actual glTF image byte")?)?);}raw
+            };
+            if raw.len()>self.budget.resource_bytes.min(allowance){return Err("E_LIMIT: texture resolver extent".into());}
+            let verified=hash(&raw);if encoded.is_some()&&source["sha256"].as_str()!=Some(verified.as_str()){return Err("E_INTEGRITY: retained glTF image digest".into());}
             let format=image::guess_format(&raw)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg){return Err("E_CAPABILITY: native texture codec".into());}
             let(w,h)=image::ImageReader::with_format(Cursor::new(&raw),format).into_dimensions()?;
             let pixels=(w as usize).checked_mul(h as usize).filter(|n|*n>0&&*n<=self.budget.texture_pixels.saturating_sub(self.pixels)).ok_or("E_LIMIT: native texture dimensions")?;
-            if pixels.checked_mul(12).and_then(|n|n.checked_add(raw.len())).is_none_or(|n|n>allowance){return Err("E_LIMIT: native texture decode scratch".into());}
-            let mut reader=image::ImageReader::with_format(Cursor::new(&raw),format);let mut limits=image::Limits::default();limits.max_alloc=Some(allowance as u64);reader.limits(limits);
+            self.charge((pixels as u64).checked_mul(256).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(4)?)).ok_or("E_LIMIT: texture decode work")?)?;
+            let decoder=allowance.checked_sub(raw.capacity()).and_then(|n|n.checked_sub(pixels.checked_mul(4)?)).and_then(|n|n.checked_sub(65536))
+                .filter(|n|*n>=pixels*8).ok_or("E_LIMIT: native texture decode scratch")?;
+            let mut reader=image::ImageReader::with_format(Cursor::new(&raw),format);let mut limits=image::Limits::default();limits.max_alloc=Some(decoder as u64);reader.limits(limits);
             let image=reader.decode()?.into_rgba8();check(c)?;if image.dimensions()!=(w,h){return Err("E_INTEGRITY: native texture decoded extent".into());}
-            (w,h,image.into_raw(),json!({"resource":resource,"sha256":hash(&raw),"width":w,"height":h}))
+            (w,h,image.into_raw(),json!({"resource":resource,"sourceImage":source["index"],"sha256":verified,"width":w,"height":h}))
         }else{
             let rows=source.get("rgba").unwrap_or(source).as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: native texture RGBA rows")?;
             let height=u32::try_from(rows.len())?;let width=u32::try_from(rows[0].as_array().ok_or("E_SHAPE: native texture row")?.len())?;
             let count=(width as usize).checked_mul(height as usize).filter(|n|*n>0&&*n<=self.budget.texture_pixels.saturating_sub(self.pixels)).ok_or("E_LIMIT: native texture pixels")?;
+            self.charge((count as u64).checked_mul(64).ok_or("E_LIMIT: native texture conversion work")?)?;
             if count.checked_mul(8).is_none_or(|n|n>allowance){return Err("E_LIMIT: native texture allocation".into());}
             let byte_values=source["dtype"]=="u8";let mut rgba=Vec::with_capacity(count*4);
             for(index,row)in rows.iter().enumerate(){if index%64==0{check(c)?;}let row=row.as_array().filter(|v|v.len()==width as usize).ok_or("E_SHAPE: native texture rectangular rows")?;
@@ -51,26 +71,85 @@ impl<'a> Textures<'a>{
         };
         let pixels=width as usize*height as usize;let(mut w,mut h)=(width,height);let mut mip_pixels=0usize;
         while w>1||h>1{w=(w/2).max(1);h=(h/2).max(1);mip_pixels=mip_pixels.checked_add(w as usize*h as usize).ok_or("E_LIMIT: native texture mips")?;}
-        let bytes=pixels.checked_mul(4).and_then(|n|n.checked_add(mip_pixels*8)).ok_or("E_LIMIT: native texture memory")?;
+        self.charge((mip_pixels as u64).checked_mul(128).ok_or("E_LIMIT: texture mip construction work")?)?;
+        let bytes=pixels.checked_mul(4).and_then(|n|n.checked_add(mip_pixels*8)).and_then(|n|n.checked_add(4096+key.capacity())).ok_or("E_LIMIT: native texture memory")?;
         if bytes>allowance{return Err("E_LIMIT: native texture mip memory".into());}
         let base=Level{width,height,rgba:Arc::new(rgba)};let image=TextureImage{linear:mipmaps(base.clone(),false,c)?,srgb:mipmaps(base,true,c)?};
         let index=self.images.len();self.images.push(image);self.sources.push(receipt);self.pixels+=pixels;self.bytes+=bytes;self.cache.insert(key,index);Ok(index)
     }
     fn texture(&mut self,value:&Value,geometry_bytes:usize,c:&AtomicBool)->Result<Texture>{
-        let image=self.image(value,geometry_bytes,c)?;let texcoord=u32::try_from(value["texCoord"].as_u64().or_else(||value["uvSet"].as_u64()).unwrap_or(0))?;
-        if texcoord>15{return Err("E_LIMIT: native texture coordinates".into());}
+        let image=self.image(value,geometry_bytes,c)?;Self::parameters(image,value)
+    }
+    fn parameters(image:usize,value:&Value)->Result<Texture>{
+        let texcoord=optional_unsigned(value,"texCoord")?;let uvset=optional_unsigned(value,"uvSet")?;
+        if texcoord.zip(uvset).is_some_and(|(a,b)|a!=b){return Err("E_CONFLICT: texture UV aliases differ".into());}
+        let texcoord=u32::try_from(texcoord.or(uvset).unwrap_or(0))?;
         let sampler=&value["sampler"];
+        if !sampler.is_null()&&!sampler.is_object(){return Err("E_TYPE: native texture sampler".into());}
         let wrapping=|v:&Value|->Result<gltf::texture::WrappingMode>{use gltf::texture::WrappingMode::*;match v.as_str(){Some("repeat")=>Ok(Repeat),Some("clamp"|"clamp-to-edge")=>Ok(ClampToEdge),Some("mirror"|"mirrored-repeat")=>Ok(MirroredRepeat),None if v.is_null()=>Ok(Repeat),None=>match v.as_u64(){Some(10497)=>Ok(Repeat),Some(33071)=>Ok(ClampToEdge),Some(33648)=>Ok(MirroredRepeat),_=>Err("E_TYPE: native texture wrapping".into())},_=>Err("E_TYPE: native texture wrapping".into())}};
-        let min=match sampler["min"].as_str().unwrap_or("linear-mipmap-linear"){
+        let min=match sampler.get("min").map(|v|v.as_str().ok_or("E_TYPE: native minification filter")).transpose()?.unwrap_or("linear-mipmap-linear"){
             "nearest"=>gltf::texture::MinFilter::Nearest,"linear"=>gltf::texture::MinFilter::Linear,"nearest-mipmap-nearest"=>gltf::texture::MinFilter::NearestMipmapNearest,
             "linear-mipmap-nearest"=>gltf::texture::MinFilter::LinearMipmapNearest,"nearest-mipmap-linear"=>gltf::texture::MinFilter::NearestMipmapLinear,
             "linear-mipmap-linear"=>gltf::texture::MinFilter::LinearMipmapLinear,_=>return Err("E_TYPE: native minification filter".into()),};
-        let mag=match sampler["mag"].as_str().unwrap_or("linear"){"linear"=>gltf::texture::MagFilter::Linear,"nearest"=>gltf::texture::MagFilter::Nearest,_=>return Err("E_TYPE: native magnification filter".into())};
+        let mag=match sampler.get("mag").map(|v|v.as_str().ok_or("E_TYPE: native magnification filter")).transpose()?.unwrap_or("linear"){"linear"=>gltf::texture::MagFilter::Linear,"nearest"=>gltf::texture::MagFilter::Nearest,_=>return Err("E_TYPE: native magnification filter".into())};
         let offset=value.get("offset").map(|v|serde_json::from_value::<[f32;2]>(v.clone())).transpose()?.unwrap_or([0.;2]);
+        // A numeric scale belongs to a native normal-map multiplier; a pair
+        // is the retained UV transform. Other types are never defaulted away.
+        if value.get("scale").is_some_and(|v|!v.is_array()&&!v.is_number()){return Err("E_TYPE: native texture scale".into());}
         let scale=value.get("scale").filter(|v|v.is_array()).map(|v|serde_json::from_value::<[f32;2]>(v.clone())).transpose()?.unwrap_or([1.;2]);
-        let angle=value["rotation"].as_f64().unwrap_or(0.)as f32;if offset.iter().chain(scale.iter()).any(|n|!n.is_finite())||!angle.is_finite(){return Err("E_RANGE: native texture transform".into());}
+        let angle=optional_number(value,"rotation",0.)?as f32;if offset.iter().chain(scale.iter()).any(|n|!n.is_finite())||!angle.is_finite(){return Err("E_RANGE: native texture transform".into());}
         let(cos,sin)=(angle.cos(),angle.sin());let transform=[[cos*scale[0],-sin*scale[1],offset[0]],[sin*scale[0],cos*scale[1],offset[1]]];
         Ok(Texture{image,texcoord,wrap_s:wrapping(&sampler["wrapS"])?,wrap_t:wrapping(&sampler["wrapT"])?,mag,min,transform})
+    }
+    fn gltf_texture(&mut self,root:&Value,info:&Value,geometry_bytes:usize,c:&AtomicBool)->Result<Texture>{
+        let document=&root["sourceGltf"]["document"];let index=usize::try_from(info["index"].as_u64().ok_or("E_TYPE: glTF texture index")?)?;
+        let texture=document["textures"].get(index).ok_or("E_SCOPE: original glTF texture")?;
+        for value in [&texture["extensions"],&info["extensions"]]{if !value.is_null()&&!value.is_object(){return Err("E_TYPE: original glTF extension map".into());}}
+        if texture["extensions"].as_object().is_some_and(|v|!v.is_empty()){return Err("E_CAPABILITY: retained glTF texture-source extension".into());}
+        for extension in info["extensions"].as_object().into_iter().flat_map(|v|v.keys()){if extension!="KHR_texture_transform"{return Err(format!("E_CAPABILITY: glTF texture-info extension {extension}").into());}}
+        let source=texture["source"].as_u64().ok_or("E_DEPENDENCY: original texture image index")?;
+        let images=root["sourceGltf"]["images"].as_array().ok_or("E_DEPENDENCY: original material image closure")?;
+        let mut matches=images.iter().filter(|image|image["index"].as_u64()==Some(source));let image=matches.next().ok_or("E_DEPENDENCY: original texture image bytes")?;
+        if matches.next().is_some(){return Err("E_IDENTITY: duplicate retained glTF image index".into());}
+        if image["state"]!="materialized"{return Err("E_DEPENDENCY: external glTF image has not been acquired into the owned closure".into());}
+        let image=self.image(image,geometry_bytes,c)?;let sampler=if let Some(index)=optional_unsigned(texture,"sampler")?{document["samplers"].get(usize::try_from(index)?).ok_or("E_SCOPE: original glTF sampler")?}else{&Value::Null};
+        if !sampler.is_null()&&!sampler.is_object(){return Err("E_TYPE: retained original sampler".into());}
+        let min=match optional_unsigned(sampler,"minFilter")?{None|Some(9987)=>"linear-mipmap-linear",Some(9728)=>"nearest",Some(9729)=>"linear",Some(9984)=>"nearest-mipmap-nearest",Some(9985)=>"linear-mipmap-nearest",Some(9986)=>"nearest-mipmap-linear",_=>return Err("E_TYPE: glTF minification filter".into())};
+        let mag=match optional_unsigned(sampler,"magFilter")?{None|Some(9729)=>"linear",Some(9728)=>"nearest",_=>return Err("E_TYPE: glTF magnification filter".into())};
+        let transform=&info["extensions"]["KHR_texture_transform"];
+        if !transform.is_null()&&!transform.is_object(){return Err("E_TYPE: retained original texture transform".into());}
+        for key in ["offset","scale"]{if transform.get(key).is_some_and(|v|v.as_array().is_none_or(|a|a.len()!=2)){return Err("E_SHAPE: original texture transform pair".into());}}
+        let value=json!({"texCoord":transform.get("texCoord").or_else(||info.get("texCoord")).cloned().unwrap_or(json!(0)),
+            "offset":transform.get("offset").cloned().unwrap_or(json!([0,0])),"scale":transform.get("scale").cloned().unwrap_or(json!([1,1])),"rotation":transform.get("rotation").cloned().unwrap_or(json!(0)),
+            "sampler":{"min":min,"mag":mag,"wrapS":sampler.get("wrapS").cloned().unwrap_or(json!(10497)),"wrapT":sampler.get("wrapT").cloned().unwrap_or(json!(10497))}});
+        Self::parameters(image,&value)
+    }
+    pub fn material_for(&mut self,root:&Value,value:&Value,geometry_bytes:usize,c:&AtomicBool)->Result<Material>{
+        if value.is_null()&&root["sourceGltf"]["document"].is_object(){return self.material_for(root,&json!({"gltf":{}}),geometry_bytes,c);}
+        let Some(original)=value.get("gltf")else{return self.material(value,geometry_bytes,c)};
+        if !original.is_object(){return Err("E_TYPE: retained original glTF material".into());}
+        if original.get("extensions").is_some_and(|v|!v.is_object())||original.get("pbrMetallicRoughness").is_some_and(|v|!v.is_object()){return Err("E_TYPE: original material property object".into());}
+        if let Some(index)=optional_unsigned(&value["source"],"material")?{if root["sourceGltf"]["document"]["materials"].get(usize::try_from(index)?)!=Some(original){return Err("E_INTEGRITY: retained material differs from its owned original document".into());}}
+        for extension in original["extensions"].as_object().into_iter().flat_map(|v|v.keys()){
+            if !matches!(extension.as_str(),"KHR_materials_unlit"|"KHR_materials_emissive_strength"){return Err(format!("E_CAPABILITY: original glTF material extension {extension}").into());}
+            if !original["extensions"][extension].is_object(){return Err("E_TYPE: original material extension object".into());}}
+        let pbr=&original["pbrMetallicRoughness"];let normalized=json!({"baseColor":pbr.get("baseColorFactor").cloned().unwrap_or(json!([1,1,1,1])),
+            "metallic":pbr.get("metallicFactor").cloned().unwrap_or(json!(1)),"roughness":pbr.get("roughnessFactor").cloned().unwrap_or(json!(1)),
+            "emissive":original.get("emissiveFactor").cloned().unwrap_or(json!([0,0,0])),"doubleSided":optional_boolean(original,"doubleSided",false)?,
+            "alphaMode":original.get("alphaMode").cloned().unwrap_or(json!("OPAQUE")),"alphaCutoff":original.get("alphaCutoff").cloned().unwrap_or(json!(0.5)),
+            "unlit":original["extensions"].get("KHR_materials_unlit").is_some()});
+        let mut material=self.material(&normalized,geometry_bytes,c)?;
+        let strength=optional_number(&original["extensions"]["KHR_materials_emissive_strength"],"emissiveStrength",1.)?;
+        if !strength.is_finite()||strength<0.{return Err("E_RANGE: original emissive strength".into());}
+        for channel in &mut material.emissive{let scaled=f64::from(*channel)*strength;if scaled>f32::MAX as f64{return Err("E_RANGE: material radiance representation".into());}*channel=scaled as f32;}
+        material.base_texture=pbr.get("baseColorTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
+        material.metal_texture=pbr.get("metallicRoughnessTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
+        material.emissive_texture=original.get("emissiveTexture").map(|v|self.gltf_texture(root,v,geometry_bytes,c)).transpose()?;
+        material.normal_texture=original.get("normalTexture").map(|v|->Result<_>{let scale=optional_number(v,"scale",1.)?;
+            if scale.abs()>f32::MAX as f64{return Err("E_RANGE: glTF normal strength".into());}Ok((self.gltf_texture(root,v,geometry_bytes,c)?,scale as f32))}).transpose()?;
+        material.occlusion_texture=original.get("occlusionTexture").map(|v|->Result<_>{let strength=optional_number(v,"strength",1.)?;
+            if !strength.is_finite()||!(0.0..=1.0).contains(&strength){return Err("E_RANGE: glTF occlusion strength".into());}Ok((self.gltf_texture(root,v,geometry_bytes,c)?,strength as f32))}).transpose()?;
+        Ok(material)
     }
     pub fn material(&mut self,value:&Value,geometry_bytes:usize,c:&AtomicBool)->Result<Material>{
         let base=value.get("baseColor").or_else(||value.get("base_color")).map(|v|serde_json::from_value::<[f32;4]>(v.clone())).transpose()?.unwrap_or([1.;4]);
@@ -79,12 +158,14 @@ impl<'a> Textures<'a>{
         let emissive=value.get("emissive").map(|v|serde_json::from_value::<V3>(v.clone())).transpose()?.unwrap_or([0.;3]);if emissive.iter().any(|v|!v.is_finite()||*v<0.){return Err("E_RANGE: native emissive material".into());}
         let base_texture=value.get("baseTexture").or_else(||value.get("texture_rgba")).map(|v|self.texture(v,geometry_bytes,c)).transpose()?;
         let metal_texture=value.get("metallicRoughnessTexture").map(|v|self.texture(v,geometry_bytes,c)).transpose()?;
-        let normal_texture=value.get("normalTexture").map(|v|->Result<_>{let scale=v["strength"].as_f64().or_else(||v["scale"].as_f64()).unwrap_or(1.)as f32;if !scale.is_finite()||scale<0.{return Err("E_RANGE: native normal strength".into());}Ok((self.texture(v,geometry_bytes,c)?,scale))}).transpose()?;
-        let occlusion_texture=value.get("occlusionTexture").map(|v|->Result<_>{let strength=v["strength"].as_f64().unwrap_or(1.)as f32;if !strength.is_finite()||!(0.0..=1.0).contains(&strength){return Err("E_RANGE: native occlusion strength".into());}Ok((self.texture(v,geometry_bytes,c)?,strength))}).transpose()?;
+        let normal_texture=value.get("normalTexture").map(|v|->Result<_>{let scale=if v.get("strength").is_some(){optional_number(v,"strength",1.)?}else if v["scale"].is_number(){optional_number(v,"scale",1.)?}else{1.}as f32;
+            if !scale.is_finite(){return Err("E_RANGE: native normal strength".into());}Ok((self.texture(v,geometry_bytes,c)?,scale))}).transpose()?;
+        let occlusion_texture=value.get("occlusionTexture").map(|v|->Result<_>{let strength=optional_number(v,"strength",1.)?as f32;if !(0.0..=1.0).contains(&strength){return Err("E_RANGE: native occlusion strength".into());}Ok((self.texture(v,geometry_bytes,c)?,strength))}).transpose()?;
         let emissive_texture=value.get("emissiveTexture").map(|v|self.texture(v,geometry_bytes,c)).transpose()?;
-        let mask=if value["alphaMode"]=="MASK"{Some(scalar("alphaCutoff",0.5)?)}else{None};
-        let blend=match value["alphaMode"].as_str(){None=>base[3]<1.,Some("OPAQUE"|"MASK")=>false,Some("BLEND")=>true,_=>return Err("E_TYPE: native alpha mode".into())};
-        Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,emissive,double_sided:value["doubleSided"]==true,
-            mask,unlit:value["unlit"]==true,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture})
+        let mask=if value["alphaMode"]=="MASK"{let cutoff=optional_number(value,"alphaCutoff",0.5)?;if cutoff<0.||cutoff>f32::MAX as f64{return Err("E_RANGE: native alpha cutoff".into());}Some(cutoff as f32)}else{None};
+        let mode=value.get("alphaMode").map(|v|v.as_str().ok_or("E_TYPE: native alpha mode")).transpose()?;
+        let blend=match mode{None=>base[3]<1.,Some("OPAQUE"|"MASK")=>false,Some("BLEND")=>true,_=>return Err("E_TYPE: native alpha mode".into())};
+        Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
+            mask,unlit:optional_boolean(value,"unlit",false)?,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture})
     }
 }

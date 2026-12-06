@@ -28,6 +28,15 @@ const ERROR:[u8;3]=[237,179,137];
 #[derive(Default)]
 pub struct NativeMediaCache{images:VecDeque<(String,Arc<image::RgbaImage>)>,bytes:usize}
 impl NativeMediaCache{
+    /// Count actual backing capacities, index slots and Arc/header overhead.
+    /// The eviction byte counter covers pixels only and is not a memory grant.
+    pub fn resident_bytes(&self)->Result<u64>{let mut bytes=(std::mem::size_of::<Self>()as u64)
+        .checked_add((self.images.capacity()as u64).checked_mul(std::mem::size_of::<(String,Arc<image::RgbaImage>)>()as u64).ok_or("E_RESOURCE_EXHAUSTED: media cache index extent")?)
+        .and_then(|n|n.checked_add(64)).ok_or("E_RESOURCE_EXHAUSTED: media cache index memory")?;
+        for(key,image)in &self.images{bytes=bytes.checked_add(key.capacity()as u64).and_then(|n|n.checked_add(image.as_raw().capacity()as u64))
+            .and_then(|n|n.checked_add(std::mem::size_of::<image::RgbaImage>()as u64+192)).ok_or("E_RESOURCE_EXHAUSTED: media cache retained memory")?;}
+        Ok(bytes)
+    }
     pub fn clear(&mut self){self.images.clear();self.bytes=0;}
     fn get(&mut self,key:&str)->Option<Arc<image::RgbaImage>>{
         let at=self.images.iter().position(|(id,_)|id==key)?;let entry=self.images.remove(at)?;let value=Arc::clone(&entry.1);self.images.push_back(entry);Some(value)
@@ -79,10 +88,29 @@ fn is_image(snapshot:&Value,card:&Value)->bool{
         media::resource_id(native).ok().is_some_and(|id|body(&snapshot["resources"][id])["mime"].as_str().is_some_and(|s|s.starts_with("image/")))
 }
 
-fn asset(s:&NativeSession,snapshot:&Value,id:&str,c:&AtomicBool)->Result<(String,Arc<NativeAsset>,RenderBudget)>{
+fn value_memory(values:&[&Value])->Result<u64>{values.iter().try_fold(0u64,|sum,value|sum.checked_add(crate::native_program::value_bytes(value,u64::MAX,0)?).ok_or_else(||"E_RESOURCE_EXHAUSTED: retained view projection".into()))}
+fn frame_memory(f:&Frame)->Result<u64>{let mut bytes=(f.pixels.data().len()as u64).checked_add(std::mem::size_of::<Frame>()as u64+256).ok_or("E_LIMIT: retained viewport")?;
+    let mut add=|value:u64|->Result<()>{bytes=bytes.checked_add(value).ok_or("E_RESOURCE_EXHAUSTED: native frame interaction memory")?;Ok(())};
+    add((f.hits.capacity()as u64).checked_mul(std::mem::size_of::<Hit>()as u64).ok_or("E_LIMIT: native hit capacity")?)?;
+    for hit in &f.hits{add(value_memory(&[&hit.action])?)?;}
+    add((f.semantics.capacity()as u64).checked_mul(std::mem::size_of::<crate::scene::AccessibleNode>()as u64).ok_or("E_LIMIT: native accessibility capacity")?)?;
+    for node in &f.semantics{add(node.label.capacity()as u64+64)?;if let Some(action)=&node.action{add(value_memory(&[action])?)?;}}
+    if let Some(message)=&f.diagnostic{add(message.capacity()as u64+64)?;}Ok(bytes)
+}
+fn available(s:&NativeSession,held:u64)->Result<u64>{s.available_memory()?.checked_sub(held).filter(|n|*n>=65536).ok_or_else(||"E_RESOURCE_EXHAUSTED: native viewer live context and caches".into())}
+fn asset(s:&NativeSession,snapshot:&Value,id:&str,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<(String,Arc<NativeAsset>,RenderBudget)>{
     check(c)?;let native=body(object(snapshot,id)?);let budget=RenderBudget::from_value(s.view_state.get("sceneBudget"))?;
     let resource=media::resource_id(native).ok();let key=format!("{}:{id}:{}",s.source.revision(),resource.unwrap_or("native-explicit-mesh"));
     if let Some(found)=s.scene_cache.borrow().find(&key){return Ok((key,found,budget));}
+    s.scene_cache.borrow_mut().clear();let _cap=grant.cap(available(s,held)?)?;
+    let mut descriptor_bytes=value_memory(&[native])?.checked_add(32768).ok_or("E_LIMIT: native descriptor memory")?;
+    if let Some(values)=native["semanticBindings"].as_array(){for binding in values{let target=binding["target"].as_str().ok_or("E_TYPE: semantic target")?;let record=object(snapshot,target)?;
+        descriptor_bytes=descriptor_bytes.checked_add(value_memory(&[binding,&record["authority"],&record["type"],&snapshot["revision"],&snapshot["namespace"]])?)
+            .and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: native binding expansion")?;}}
+    let _descriptor=grant.hold(descriptor_bytes.checked_mul(2).ok_or("E_LIMIT: native descriptor construction")?)?;
+    let(native_extent,encoded)=crate::native_program::canonical_extent(object(snapshot,id)?,grant.memory(),0)?;
+    if native_extent.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).is_none_or(|n|n>grant.memory()){return Err("E_RESOURCE_EXHAUSTED: native view identity scratch".into());}
+    grant.charge(encoded.checked_mul(4).ok_or("E_LIMIT: native view identity work")?)?;
     let mut descriptor=native.clone();let mut bindings=Vec::new();
     if let Some(values)=native["semanticBindings"].as_array(){
         for binding in values{
@@ -94,10 +122,26 @@ fn asset(s:&NativeSession,snapshot:&Value,id:&str,c:&AtomicBool)->Result<(String
     }
     descriptor["semanticBindings"]=json!(bindings);
     let origin=json!({"address":id,"revision":snapshot["revision"],"namespace":snapshot["namespace"],"objectHash":crate::operative::digest("native-view-object",object(snapshot,id)?)?});
-    let result=if let Some(resource)=resource{let raw=media::all(s,resource,budget.resource_bytes,c)?;
-        s.scene_cache.borrow_mut().load(&key,&raw,&descriptor,origin,&budget,c)?
-    }else{s.scene_cache.borrow_mut().load_mesh_resources(&key,&descriptor,origin,&budget,&|id,limit,c|media::all(s,id,limit,c),c)?};
+    let preparation_work=grant.work_remaining()/2;let read_work=grant.work_remaining()-preparation_work;let reads=grant.work_cap(read_work)?;
+    let result=if let Some(resource)=resource{let raw=grant.all(resource,budget.resource_bytes,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;
+        let mut bounded=budget.clone();bounded.decoded_bytes=bounded.decoded_bytes.min(usize::try_from(grant.memory())?);
+        bounded.fragment_work=bounded.fragment_work.min(preparation_work);
+        Arc::new(NativeAsset::load(&raw,&descriptor,origin,&bounded,c)?)
+    }else{let mut bounded=budget.clone();bounded.decoded_bytes=bounded.decoded_bytes.min(usize::try_from(grant.memory())?);
+        bounded.fragment_work=bounded.fragment_work.min(preparation_work);
+        Arc::new(NativeAsset::from_mesh_resources(&descriptor,origin,&bounded,&|id,limit,c|grant.scoped_all(id,limit,c),c)?)};
+    drop(reads);grant.charge(result.preparation_work())?;
+    if result.resident_bytes()?>grant.memory(){return Err("E_RESOURCE_EXHAUSTED: actual decoded native asset retention".into());}
+    s.scene_cache.borrow_mut().retain(key.clone(),Arc::clone(&result));
     Ok((key,result,budget))
+}
+fn mesh_frame(s:&NativeSession,grant:&media::Grant<'_>,held:u64,key:&str,asset:&NativeAsset,w:u32,h:u32,view:&NativeView,mut budget:RenderBudget,c:&AtomicBool)->Result<Arc<crate::scene_asset::NativeRendered>>{
+    if let Some(frame)=s.scene_cache.borrow().find_frame(key,w,h,view)?{available(s,held)?;grant.charge(1)?;return Ok(frame);}
+    s.scene_cache.borrow_mut().clear_frame();let extra=available(s,held)?;let source=asset.resident_bytes()?;
+    budget.decoded_bytes=budget.decoded_bytes.min(usize::try_from(extra.checked_add(source).ok_or("E_LIMIT: native frame admission")?)?);
+    budget.fragment_work=budget.fragment_work.min(grant.work_remaining());
+    let rendered=s.scene_cache.borrow_mut().frame(key,asset,w,h,view,&budget,c)?;grant.charge(rendered.fragment_work())?;
+    if available(s,held).is_err(){s.scene_cache.borrow_mut().clear_frame();return Err("E_RESOURCE_EXHAUSTED: actual native frame retention".into());}Ok(rendered)
 }
 fn view(s:&NativeSession,q:&Value)->Result<NativeView>{
     let mut state=s.view_state.clone();
@@ -158,12 +202,18 @@ fn blit(f:&mut Frame,rgba:&[u8],w:u32,h:u32,r:[f32;4],clip:[f32;4],c:&AtomicBool
         dst[at+3]=(sample[3]+dst[at+3]as f32*(1.-alpha)).round().clamp(0.,255.)as u8;
     }}Ok(())
 }
-fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,c:&AtomicBool)->Result<()>{
+fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    let live=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: image viewport retention")?;let _cap=grant.cap(available(s,live)?)?;
     let time_ms=s.view_state["timeMs"].as_u64().unwrap_or_else(||s.view_state["tick"].as_u64().unwrap_or(0).saturating_mul(50));
     let animated=matches!(card["medium"].as_str(),Some("animation"|"animation-study"))||card["native"]["frames"].is_array()||s.view_state["media"]==card["id"];
+    let(native_bytes,encoded)=crate::native_program::canonical_extent(&card["native"],grant.memory(),0)?;
+    if native_bytes.checked_mul(2).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).is_none_or(|n|n>grant.memory()){return Err("E_RESOURCE_EXHAUSTED: image source identity scratch".into());}
+    grant.charge(encoded.checked_mul(4).ok_or("E_LIMIT: image source hash work")?)?;
     let key=format!("{}:{}:{}:{}",s.source.revision(),card["id"],crate::operative::digest("native-image-view",&card["native"] )?,if animated{time_ms}else{0});
     let cached=s.media_cache.borrow_mut().get(&key);
-    let image=if let Some(image)=cached{image}else{let image=Arc::new(media::image(s,&card["native"],time_ms,c)?);s.media_cache.borrow_mut().insert(key,Arc::clone(&image));image};
+    let image=if let Some(image)=cached{image}else{let image=Arc::new(media::image_granted(grant,&card["native"],time_ms,c)?);
+        if (image.as_raw().capacity()as u64).checked_add(key.capacity()as u64+4096).is_none_or(|n|n>available(s,live).unwrap_or(0)){return Err("E_RESOURCE_EXHAUSTED: decoded native image retention".into());}
+        s.media_cache.borrow_mut().insert(key,Arc::clone(&image));image};
     let state=if expanded{&s.view_state}else{&Value::Null};let image_bounds=image_rect(&image,r,state);
     blit(f,image.as_raw(),image.width(),image.height(),image_bounds,r,c)?;
     let mut q=action(snapshot,"imagePick");q["object"]=card["id"].clone();q["imageRect"]=json!(image_bounds);q["imageExtent"]=json!([image.width(),image.height()]);
@@ -182,10 +232,11 @@ fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
         }
     }Ok(())
 }
-fn draw_mesh(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],c:&AtomicBool)->Result<()>{
-    let id=card["id"].as_str().ok_or("E_TYPE: mesh object")?;let (key,asset,budget)=asset(s,snapshot,id,c)?;let view=view(s,&json!({"object":id}))?;
+fn draw_mesh(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    let live=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: mesh viewport retention")?;
+    let id=card["id"].as_str().ok_or("E_TYPE: mesh object")?;let (key,asset,budget)=asset(s,snapshot,id,grant,live,c)?;let view=view(s,&json!({"object":id}))?;
     let w=r[2].floor().max(1.) as u32;let h=r[3].floor().max(1.) as u32;
-    let rendered=s.scene_cache.borrow_mut().frame(&key,&asset,w,h,&view,&budget,c)?;
+    let rendered=mesh_frame(s,grant,live,&key,&asset,w,h,&view,budget,c)?;
     blit(f,rendered.rgba(),w,h,[r[0],r[1],w as f32,h as f32],r,c)?;
     let mut q=action(snapshot,"scenePick");q["object"]=json!(id);q["width"]=json!(w);q["height"]=json!(h);q["view"]=view.value();q["orbit"]=json!(true);
     f.hits.push(Hit{rect:r,action:q});f.semantic(r,"image","Interactive native mesh",Some(select_action(snapshot,id)));Ok(())
@@ -226,14 +277,19 @@ fn identity(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4])->Result<()>{
             button(f,[r[0],y,r[2],32.],sample["title"].as_str().unwrap_or("Attributed recording"),q,false);y+=40.;}
     }Ok(())
 }
-fn information(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],c:&AtomicBool)->Result<()>{
+fn information(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     if r[2]<1.||r[3]<1.{return Ok(());}
+    let active=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: contextual panel outer memory")?;let _cap=grant.cap(available(s,active)?)?;
+    let panel_bytes=(r[2].ceil()as u64).checked_mul(r[3].ceil()as u64).and_then(|n|n.checked_mul(4)).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: contextual panel memory")?;
+    let _panel=grant.hold(panel_bytes)?;
     let state=&snapshot["viewState"];let id=&card["id"];
     let scrollable=id==&state["selected"]["object"]||id==&state["selected"]["feature"]||id==&state["graphFocus"];
     let field=if id==&state["graphFocus"]{"graphDetailScroll"}else{"detailScroll"};
     let offset=if scrollable{state[field].as_f64().unwrap_or(0.).max(0.)as f32}else{0.};
     let mut panel=frame(r[2].ceil()as u32,r[3].ceil()as u32)?;panel.pixels.fill(Color::from_rgba8(CARD[0],CARD[1],CARD[2],255));
-    let height=knowledge::draw(snapshot,card,&mut panel,r[2],offset,c)?;
+    let height=knowledge::draw(snapshot,card,&mut panel,r[2],offset,grant,c)?;
+    let interaction=frame_memory(&panel)?.saturating_sub(panel.pixels.data().len()as u64);
+    let _interactions=grant.hold(interaction.checked_mul(2).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: contextual hit transfer memory")?)?;
     if scrollable{let mut q=action(snapshot,"viewPan");q["area"]=json!(field);q["offset"]=json!(offset);q["max"]=json!((height-r[3]).max(0.));panel.hits.insert(0,Hit{rect:[0.,0.,r[2],r[3]],action:q});}
     else if height>r[3]{let mut q=select_action(snapshot,id.as_str().ok_or("E_TYPE: context object")?);q["pane"]=json!("knowledge");button(&mut panel,[0.,(r[3]-36.).max(0.),r[2],34.],"Read complete knowledge",q,false);}
     blit(f,panel.pixels.data(),panel.pixels.width(),panel.pixels.height(),r,r,c)?;
@@ -241,8 +297,9 @@ fn information(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],c:&AtomicBool)
     for mut hit in panel.hits{hit.rect=clip(hit.rect);if hit.rect[2]>0.&&hit.rect[3]>0.{f.hits.push(hit);}}
     for mut node in panel.semantics{node.rect=clip(node.rect);if node.rect[2]>0.&&node.rect[3]>0.{f.semantics.push(node);}}Ok(())
 }
-fn audio_card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],c:&AtomicBool)->Result<()>{
-    let id=card["id"].as_str().ok_or("E_TYPE: audible object")?;let info=media::info(s,snapshot,id,c)?;
+fn audio_card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    let _cap=grant.cap(available(s,held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: audible viewport retention")?)?)?;
+    let id=card["id"].as_str().ok_or("E_TYPE: audible object")?;let info=media::info_granted(grant,snapshot,id,c)?;
     let duration=info["durationMs"].as_u64().ok_or("E_TYPE: audible duration")?;
     let playing=s.view_state["playing"]==true&&s.view_state["media"]==id;
     let mut q=action(snapshot,"mediaSelect");q["object"]=json!(id);q["playing"]=json!(!playing);
@@ -267,36 +324,37 @@ fn audio_card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
     if let Some(attribution)=card["native"]["attribution"].as_str(){paragraph(f,[r[0],r[1]+132.,r[2],r[3]-132.],attribution,13.,MUTED);}
     Ok(())
 }
-fn draw_content(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,c:&AtomicBool)->Result<()>{
-    draw_content_at(s,snapshot,card,f,r,expanded,0,c)
+fn draw_content(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    draw_content_at(s,snapshot,card,f,r,expanded,0,grant,held,c)
 }
-fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,depth:usize,c:&AtomicBool)->Result<()>{
+fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,depth:usize,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     if depth>32{return Err("E_LIMIT: representation reference depth".into());}
     let medium=card["medium"].as_str().unwrap_or("native");let v=&card["native"];
-    if is_mesh(snapshot,card){return draw_mesh(s,snapshot,card,f,r,c);}
-    if matches!(medium,"audio"|"audio-study")||v["audio"].is_object(){return audio_card(s,snapshot,card,f,r,c);}
+    if is_mesh(snapshot,card){return draw_mesh(s,snapshot,card,f,r,grant,held,c);}
+    if matches!(medium,"audio"|"audio-study")||v["audio"].is_object(){return audio_card(s,snapshot,card,f,r,grant,held,c);}
     if medium=="identity"{return identity(snapshot,card,f,r);}
     if medium=="independent-asset"{
         let gap=16.;let half=(r[2]-gap)*0.5;
-        draw_image(s,snapshot,&card["illustration"],f,[r[0],r[1],half,r[3]-84.],expanded,c)?;
+        draw_image(s,snapshot,&card["illustration"],f,[r[0],r[1],half,r[3]-84.],expanded,grant,held,c)?;
         palette(snapshot,&card["illustration"],f,[r[0],r[1]+r[3]-76.,half,76.])?;
-        return draw_mesh(s,snapshot,&card["mesh"],f,[r[0]+half+gap,r[1],half,r[3]],c);
+        return draw_mesh(s,snapshot,&card["mesh"],f,[r[0]+half+gap,r[1],half,r[3]],grant,held,c);
     }
     if is_image(snapshot,card){
         let palette_height=if card["palette"].is_null()&&card["legend"].is_null(){0.}else{84.};
-        draw_image(s,snapshot,card,f,[r[0],r[1],r[2],(r[3]-palette_height).max(1.)],expanded,c)?;
+        draw_image(s,snapshot,card,f,[r[0],r[1],r[2],(r[3]-palette_height).max(1.)],expanded,grant,held,c)?;
         if palette_height>0.{palette(snapshot,card,f,[r[0],r[1]+r[3]-palette_height+8.,r[2],palette_height-8.])?;}
         return Ok(());
     }
-    if matches!(medium,"taxonomy"|"relations")||v["nodes"].is_array()||v["nodes"].is_object(){return graph(s,snapshot,card,f,r,&s.view_state,c);}
+    if matches!(medium,"taxonomy"|"relations")||v["nodes"].is_array()||v["nodes"].is_object(){return graph(s,snapshot,card,f,r,&s.view_state,grant,held,c);}
     if v["representation"].as_str().is_some(){
         let id=v["representation"].as_str().ok_or("E_TYPE: representation")?;
         if id==card["id"].as_str().unwrap_or(""){return Err("E_INTEGRITY: self-referential representation".into());}
-        let child=card_for(snapshot,id)?;return draw_content_at(s,snapshot,&child,f,r,expanded,depth+1,c);
+        let child=card_for(snapshot,id)?;let retained=held.checked_add(value_memory(&[&child])?).ok_or("E_LIMIT: referenced representation retention")?;
+        return draw_content_at(s,snapshot,&child,f,r,expanded,depth+1,grant,retained,c);
     }
-    information(snapshot,card,f,r,c)
+    information(s,snapshot,card,f,r,grant,held,c)
 }
-fn card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],c:&AtomicBool)->Result<()>{
+fn card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     if !visible(f,r){return Ok(());}check(c)?;f.rect(r,CARD);
     let id=card["id"].as_str().ok_or("E_TYPE: native card ID")?;let title=card["title"].as_str().unwrap_or("");
     let q=select_action(snapshot,id);f.hits.push(Hit{rect:r,action:q.clone()});f.semantic(r,"group",title,Some(q));
@@ -307,20 +365,24 @@ fn card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],c:&A
     if card["medium"]=="theme-version"{let version=card["native"]["version"].as_str().or_else(||card["native"]["id"].as_str()).unwrap_or(id);
         let mut q=action(snapshot,"viewVersion");q["version"]=json!(version);button(f,[r[0]+r[2]-130.,r[1]+10.,114.,30.],"Open version",q,false);}
     let inner=[r[0]+16.,r[1]+48.,r[2]-32.,r[3]-64.];
-    if let Err(e)=draw_content(s,snapshot,card,f,inner,false,c){if c.load(Ordering::Acquire){return Err(e);}error(f,inner,&e.to_string());}
+    if let Err(e)=draw_content(s,snapshot,card,f,inner,false,grant,held,c){if c.load(Ordering::Acquire){return Err(e);}error(f,inner,&e.to_string());}
     Ok(())
 }
 
-fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],state:&Value,c:&AtomicBool)->Result<()>{
+fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],state:&Value,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     let value=&card["native"];let raw=&value["nodes"];
-    let mut nodes=BTreeMap::new();if let Some(m)=raw.as_object(){for(id,v)in m{nodes.insert(id.clone(),v.clone());}}
-    else if let Some(a)=raw.as_array(){for v in a{let id=v["id"].as_str().ok_or("E_TYPE: graph node identity")?;if nodes.insert(id.into(),v.clone()).is_some(){return Err("E_IDENTITY: duplicate graph node".into());}}}
+    let remaining=available(s,held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: graph viewport memory")?)?;let mut index_bytes=2048u64;
+    let mut admit=|id:&str|->Result<()>{index_bytes=index_bytes.checked_add(id.len()as u64+512).filter(|n|*n<=remaining/2).ok_or("E_RESOURCE_EXHAUSTED: graph index and visible selection memory")?;grant.charge(1)};
+    // The graph indexes source objects by reference; it does not duplicate
+    // complete native meshes, taxonomies or evidence into a UI authority.
+    let mut nodes=BTreeMap::new();if let Some(m)=raw.as_object(){for(id,v)in m{admit(id)?;nodes.insert(id.clone(),v);}}
+    else if let Some(a)=raw.as_array(){for v in a{let id=v["id"].as_str().ok_or("E_TYPE: graph node identity")?;admit(id)?;if nodes.insert(id.into(),v).is_some(){return Err("E_IDENTITY: duplicate graph node".into());}}}
     // A relation workspace can contain authoritative semantic object handles
     // directly, without copying those objects into a visual graph authority.
-    let edges=value["edges"].as_array().or_else(||value["relations"].as_array()).or_else(||card["relations"].as_array()).cloned().unwrap_or_default();
-    for edge in &edges{
-        for key in ["from","to","subject","target"]{if let Some(id)=edge[key].as_str(){if let Ok(record)=object(snapshot,id){nodes.entry(id.into()).or_insert_with(||body(record).clone());}}}
-        for target in edge["ports"].as_object().into_iter().flat_map(|m|m.values()){if let Some(id)=target.as_str().or_else(||target["object"].as_str()){if let Ok(record)=object(snapshot,id){nodes.entry(id.into()).or_insert_with(||body(record).clone());}}}
+    let edges=value["edges"].as_array().or_else(||value["relations"].as_array()).or_else(||card["relations"].as_array()).map(Vec::as_slice).unwrap_or(&[]);
+    for edge in edges{grant.charge(1)?;
+        for key in ["from","to","subject","target"]{if let Some(id)=edge[key].as_str(){if let Ok(record)=object(snapshot,id){if !nodes.contains_key(id){admit(id)?;nodes.insert(id.into(),body(record));}}}}
+        for target in edge["ports"].as_object().into_iter().flat_map(|m|m.values()){if let Some(id)=target.as_str().or_else(||target["object"].as_str()){if let Ok(record)=object(snapshot,id){if !nodes.contains_key(id){admit(id)?;nodes.insert(id.into(),body(record));}}}}
     }
     if nodes.is_empty(){return Err("E_INCOMPLETE: graph contains no native nodes".into());}
     if nodes.len()>100_000||edges.len()>200_000{return Err("E_LIMIT: graph workspace extent".into());}
@@ -330,7 +392,7 @@ fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],sta
         if !search.is_empty()&&!format!("{} {}",label(node),id).to_lowercase().contains(&search){continue;}
         if focus.is_none()||focus==Some(id.as_str())||node["parent"]==focus.unwrap_or("")||node["parents"].as_array().is_some_and(|a|a.iter().any(|v|v==focus.unwrap_or(""))){display.insert(id.clone());}
     }
-    if let Some(focus)=focus{for edge in &edges{if edge["from"]==focus{if let Some(id)=edge["to"].as_str(){display.insert(id.into());}}if edge["to"]==focus{if let Some(id)=edge["from"].as_str(){display.insert(id.into());}}}}
+    if let Some(focus)=focus{for edge in edges{if edge["from"]==focus{if let Some(id)=edge["to"].as_str(){admit(id)?;display.insert(id.into());}}if edge["to"]==focus{if let Some(id)=edge["from"].as_str(){admit(id)?;display.insert(id.into());}}}}
     let offset=state["graphOffset"].as_u64().unwrap_or(0) as usize;
     let list_width=if focus.is_some()&&r[2]>=620.{r[2]*0.42}else{r[2]};
     let mut search_request=action(snapshot,"viewMenu");search_request["kind"]=json!("search");search_request["object"]=card["id"].clone();
@@ -340,6 +402,7 @@ fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],sta
         if let Some(node)=nodes.get(focus){text(f,r[0],y+16.,15.,label(node),INK,list_width,Face::Serif);y+=26.;}}
     let detail_below=focus.is_some()&&r[2]<620.;let list_height=if detail_below{r[3]*0.44}else{r[3]-42.};
     let rows=((list_height-(y-r[1])-38.)/56.).floor().max(1.) as usize;let shown=display.iter().skip(offset).take(rows).collect::<Vec<_>>();
+    grant.charge((rows as u64).checked_mul((nodes.len()+edges.len())as u64).ok_or("E_LIMIT: graph visible relationship work")?)?;
     for id in shown{let Some(node)=nodes.get(id)else{continue;};let has_children=nodes.values().any(|n|n["parent"]==id.as_str())||edges.iter().any(|e|e["from"]==id.as_str());
         let mut q=action(snapshot,"viewGraph");q["focus"]=json!(id);q["object"]=card["id"].clone();q["node"]=json!(id);
         button(f,[r[0],y,list_width,42.],label(node),q,focus==Some(id.as_str()));
@@ -354,16 +417,18 @@ fn graph(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],sta
             if representation!=card["id"].as_str().unwrap_or("")&&representation!=id{
                 let visual=card_for(snapshot,representation)?;
                 if matches!(visual["medium"].as_str(),Some("illustration"|"mesh"|"audio"|"animation")){
-                    draw_content_at(s,snapshot,&visual,f,[detail[0],detail[1],detail[2],detail[3]*0.55],false,1,c)?;
-                    information(snapshot,&selected,f,[detail[0],detail[1]+detail[3]*0.60,detail[2],detail[3]*0.40],c)?;
-                }else{information(snapshot,&selected,f,detail,c)?;}
-            }else{information(snapshot,&selected,f,detail,c)?;}
-        }else{information(snapshot,&selected,f,detail,c)?;}
+                    let mut retained=held.checked_add(value_memory(&[&selected,&visual])?).ok_or("E_LIMIT: graph selection retention")?;
+                    retained=retained.checked_add(index_bytes).ok_or("E_LIMIT: graph index retention")?;
+                    draw_content_at(s,snapshot,&visual,f,[detail[0],detail[1],detail[2],detail[3]*0.55],false,1,grant,retained,c)?;
+                    information(s,snapshot,&selected,f,[detail[0],detail[1]+detail[3]*0.60,detail[2],detail[3]*0.40],grant,retained,c)?;
+                }else{let retained=held.checked_add(index_bytes).and_then(|n|n.checked_add(value_memory(&[&selected,&visual]).ok()?)).ok_or("E_LIMIT: graph context retention")?;information(s,snapshot,&selected,f,detail,grant,retained,c)?;}
+            }else{let retained=held.checked_add(index_bytes).and_then(|n|n.checked_add(value_memory(&[&selected]).ok()?)).ok_or("E_LIMIT: graph context retention")?;information(s,snapshot,&selected,f,detail,grant,retained,c)?;}
+        }else{let retained=held.checked_add(index_bytes).and_then(|n|n.checked_add(value_memory(&[&selected]).ok()?)).ok_or("E_LIMIT: graph context retention")?;information(s,snapshot,&selected,f,detail,grant,retained,c)?;}
     }}
     Ok(())
 }
 
-fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,c:&AtomicBool)->Result<()>{
+fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     let selected=crate::derivatives::select(snapshot,&json!({"object":id,"feature":s.view_state["selected"]["feature"]}))?;let card=&selected["content"];
     let w=f.pixels.width() as f32;let h=f.pixels.height() as f32;let mut back=action(snapshot,"viewSelect");back["object"]=Value::Null;
     button(f,[24.,100.,84.,32.],"Back",back,false);text(f,124.,124.,22.,card["title"].as_str().unwrap_or(""),INK,w-148.,Face::Serif);
@@ -374,7 +439,8 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,c:&AtomicBool)
     if let Some(feature)=s.view_state["selected"]["feature"].as_str(){if let Ok(record)=object(snapshot,feature){context["native"]=body(record).clone();context["id"]=json!(feature);}}
     let knowledge=s.view_state["detailPane"]=="knowledge";
     context["featureRelations"]=selected["featureRelations"].clone();context["correspondence"]=selected["correspondence"].clone();
-    let result=if knowledge{information(snapshot,&context,f,inner,c)}else{draw_content(s,snapshot,card,f,inner,true,c)};
+    let retained=held.checked_add(value_memory(&[&selected,&context])?).ok_or("E_LIMIT: expanded native selection retention")?;
+    let result=if knowledge{information(s,snapshot,&context,f,inner,grant,retained,c)}else{draw_content(s,snapshot,card,f,inner,true,grant,retained,c)};
     if let Err(e)=result{if c.load(Ordering::Acquire){return Err(e);}error(f,inner,&e.to_string());}
     let has_view=is_mesh(snapshot,card)||is_image(snapshot,card)||matches!(card["medium"].as_str(),Some("audio"|"audio-study"|"independent-asset"));
     let narrow=w<340.;let menu_width=if narrow{(w-58.)*0.5}else{112.};
@@ -384,7 +450,7 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,c:&AtomicBool)
     if side>0.{
         let side_rect=[w-24.-side,150.,side,h-212.];f.rect(side_rect,CARD);
         text(f,side_rect[0]+18.,side_rect[1]+30.,18.,"Selection",INK,side-36.,Face::Serif);
-        information(snapshot,&context,f,[side_rect[0]+18.,side_rect[1]+52.,side-36.,side_rect[3]*0.60],c)?;
+        information(s,snapshot,&context,f,[side_rect[0]+18.,side_rect[1]+52.,side-36.,side_rect[3]*0.60],grant,retained,c)?;
         let mut y=side_rect[1]+side_rect[3]*0.67;
         for related in selected["related"].as_array().into_iter().flatten().take(8){
             let Some(id)=related["id"].as_str()else{continue;};if y+34.>side_rect[1]+side_rect[3]{break;}
@@ -400,7 +466,11 @@ pub fn render(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
     if !scale.is_finite()||!(0.75..=2.).contains(&scale){return Err("E_RANGE: native interface scale".into());}
     if (scale-1.).abs()<f64::EPSILON{return render_layout(s,w,h,c);}
     let logical=[(f64::from(w)/scale).ceil()as u32,(f64::from(h)/scale).ceil()as u32];
-    let mut source=render_layout(s,logical[0],logical[1],c)?;let mut result=frame(w,h)?;
+    let mut source=render_layout(s,logical[0],logical[1],c)?;
+    let source_bytes=frame_memory(&source)?;
+    let output_bytes=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: scaled viewport memory")?;
+    if output_bytes>available(s,source_bytes)?{return Err("E_RESOURCE_EXHAUSTED: simultaneous source and scaled viewport memory".into());}
+    let mut result=frame(w,h)?;
     blit(&mut result,source.pixels.data(),logical[0],logical[1],[0.,0.,w as f32,h as f32],[0.,0.,w as f32,h as f32],c)?;
     let factor=[w as f32/logical[0]as f32,h as f32/logical[1]as f32];
     for mut hit in source.hits.drain(..){hit.rect=[hit.rect[0]*factor[0],hit.rect[1]*factor[1],hit.rect[2]*factor[0],hit.rect[3]*factor[1]];hit.action["inputScale"]=json!(factor);result.hits.push(hit);}
@@ -410,6 +480,8 @@ pub fn render(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
 fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
     let snapshot=view_snapshot(s,c)?;let descriptor=describe(&snapshot)?;
     if descriptor["humanFacing"]==false{return Err("E_MACHINE_ONLY: Identification Taxonomy exposes native queries and operations".into());}
+    let held=value_memory(&[&snapshot,&descriptor])?;let grant=media::Grant::new(s,available(s,held)?,s.host_limits.work,c)?;
+    if u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).and_then(|n|n.checked_add(65536)).is_none_or(|n|n>available(s,held).unwrap_or(0)){return Err("E_RESOURCE_EXHAUSTED: native layout framebuffer".into());}
     let mut f=frame(w,h)?;let width=w as f32;let height=h as f32;
     let sections=descriptor["sections"].as_array().ok_or("E_PROFILE: fixed sections")?;
     let current=if let Some(id)=s.view_state["section"].as_str(){sections.iter().position(|v|v["id"]==id).ok_or("E_SCOPE: derivative section")?}else{s.view_state["section"].as_u64().unwrap_or(0) as usize};
@@ -417,19 +489,19 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
     let title=descriptor["title"].as_str().unwrap_or("Asterion");
     let scroll=s.view_state["scroll"].as_f64().unwrap_or(0.).max(0.) as f32;
     let mut pan=action(&snapshot,"viewPan");pan["offset"]=json!(scroll);f.hits.push(Hit{rect:[0.,94.,width,height-130.],action:pan});
-    if let Some(id)=selected(s){expanded(s,&snapshot,id,&mut f,c)?;}
+    if let Some(id)=selected(s){expanded(s,&snapshot,id,&mut f,&grant,held,c)?;}
     else{
         let cards=section["cards"].as_array().ok_or("E_PROFILE: native cards")?;let mut y=112.-scroll;let gap=20.;let available=width-48.;
         if descriptor["profile"]=="K01"{
             let model=cards.iter().find(|c|c["role"]=="character.model");let identity=cards.iter().find(|c|c["role"]=="character.identity");
             if width>=700.{let left=available*0.60;let row=480.;
-                if let Some(card_value)=model{card(s,&snapshot,card_value,&mut f,[24.,y,left-gap*0.5,row],c)?;}
-                if let Some(card_value)=identity{card(s,&snapshot,card_value,&mut f,[24.+left+gap*0.5,y,available-left-gap*0.5,row],c)?;}y+=row+gap;
-            }else{for card_value in [model,identity].into_iter().flatten(){let row=if card_value["medium"]=="identity"{440.}else{420.};card(s,&snapshot,card_value,&mut f,[24.,y,available,row],c)?;y+=row+gap;}}
+                if let Some(card_value)=model{card(s,&snapshot,card_value,&mut f,[24.,y,left-gap*0.5,row],&grant,held,c)?;}
+                if let Some(card_value)=identity{card(s,&snapshot,card_value,&mut f,[24.+left+gap*0.5,y,available-left-gap*0.5,row],&grant,held,c)?;}y+=row+gap;
+            }else{for card_value in [model,identity].into_iter().flatten(){let row=if card_value["medium"]=="identity"{440.}else{420.};card(s,&snapshot,card_value,&mut f,[24.,y,available,row],&grant,held,c)?;y+=row+gap;}}
             for roles in [["character.canonical","character.clinical"],["character.details",""],["character.clothing","character.weapons"],["character.equipment",""]]{
                 let group=cards.iter().filter(|v|roles.iter().any(|r|!r.is_empty()&&v["role"]==*r)).collect::<Vec<_>>();
                 let columns=if width>=700.{2}else{1};let cw=(available-gap*(columns-1) as f32)/columns as f32;
-                for (i,card_value) in group.iter().enumerate(){card(s,&snapshot,card_value,&mut f,[24.+(i%columns) as f32*(cw+gap),y+(i/columns) as f32*540.,cw,520.],c)?;}
+                for (i,card_value) in group.iter().enumerate(){card(s,&snapshot,card_value,&mut f,[24.+(i%columns) as f32*(cw+gap),y+(i/columns) as f32*540.,cw,520.],&grant,held,c)?;}
                 y+=group.len().div_ceil(columns) as f32*540.;
             }
         }else{
@@ -440,7 +512,7 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
                 let medium=card_value["medium"].as_str().unwrap_or("");let row=match medium{
                     "illustration"|"animation"|"animation-study"|"mesh"|"result"=>520.,"audio"|"audio-study"=>240.,
                     "taxonomy"=>620.,"relations"|"theme-system"=>420.,"production"=>380.,_=>340.};
-                card(s,&snapshot,card_value,&mut f,[24.,y,available,row],c)?;y+=row+gap;
+                card(s,&snapshot,card_value,&mut f,[24.,y,available,row],&grant,held,c)?;y+=row+gap;
             }
         }
         let missing=descriptor["missing"].as_array().ok_or("E_PROFILE: missing role projection")?;
@@ -465,12 +537,15 @@ fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
 /// Object-specific raster used by the same browser/native host frame endpoint.
 pub fn render_object(s:&NativeSession,q:&Value,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
     guard(s,q)?;let snapshot=view_snapshot(s,c)?;let id=q["object"].as_str().ok_or("E_TYPE: frame object")?;
-    let card=card_for(&snapshot,id)?;let mut f=frame(w,h)?;let r=[0.,0.,w as f32,h as f32];
+    let card=card_for(&snapshot,id)?;let held=value_memory(&[&snapshot,&card,q])?;let grant=media::Grant::new(s,available(s,held)?,s.host_limits.work,c)?;
+    if u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).and_then(|n|n.checked_add(65536)).is_none_or(|n|n>available(s,held).unwrap_or(0)){return Err("E_RESOURCE_EXHAUSTED: native object framebuffer".into());}
+    let mut f=frame(w,h)?;let r=[0.,0.,w as f32,h as f32];
     if is_mesh(&snapshot,&card){
-        let(key,asset,budget)=asset(s,&snapshot,id,c)?;let view=view(s,q)?;
-        let rendered=s.scene_cache.borrow_mut().frame(&key,&asset,w,h,&view,&budget,c)?;
+        let live=held.checked_add(frame_memory(&f)?).ok_or("E_LIMIT: object framebuffer retention")?;
+        let(key,asset,budget)=asset(s,&snapshot,id,&grant,live,c)?;let view=view(s,q)?;
+        let rendered=mesh_frame(s,&grant,live,&key,&asset,w,h,&view,budget,c)?;
         blit(&mut f,rendered.rgba(),w,h,r,r,c)?;
-    }else{draw_content(s,&snapshot,&card,&mut f,r,true,c)?;}
+    }else{draw_content(s,&snapshot,&card,&mut f,r,true,&grant,held,c)?;}
     Ok(f)
 }
 
@@ -490,7 +565,8 @@ fn image_bindings(snapshot:&Value,id:&str,native:&Value)->Result<Vec<Value>>{
 fn media_info(s:&NativeSession,snapshot:&Value,id:&str,animation:Option<u64>,c:&AtomicBool)->Result<Value>{
     let card=card_for(snapshot,id)?;
     if is_mesh(snapshot,&card){
-        let(_,asset,_)=asset(s,snapshot,id,c)?;let index=usize::try_from(animation.or_else(||s.view_state["animation"].as_u64()).unwrap_or(0))?;
+        let held=value_memory(&[snapshot])?;let grant=media::Grant::new(s,available(s,held)?,s.host_limits.work,c)?;
+        let(_,asset,_)=asset(s,snapshot,id,&grant,held,c)?;let index=usize::try_from(animation.or_else(||s.view_state["animation"].as_u64()).unwrap_or(0))?;
         let clips=asset.describe()["animation"]["clips"].as_array().ok_or("E_UNAVAILABLE: native animated mesh clips")?;
         let clip=clips.get(index).ok_or("E_RANGE: native animation clip")?;
         let seconds=clip["end"].as_f64().ok_or("E_TYPE: animation end")?-clip["start"].as_f64().ok_or("E_TYPE: animation start")?;
@@ -512,7 +588,7 @@ fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Va
     }
     let mut options=Vec::new();
     if is_mesh(snapshot,&card){
-        let(_,asset,_)=asset(s,snapshot,id,c)?;
+        let held=value_memory(&[snapshot])?;let grant=media::Grant::new(s,available(s,held)?,s.host_limits.work,c)?;let(_,asset,_)=asset(s,snapshot,id,&grant,held,c)?;
         for mode in asset.describe()["viewerModes"].as_array().into_iter().flatten(){let mut request=action(snapshot,"viewMode");request["mode"]=mode.clone();
             options.push(json!({"label":match mode.as_str(){Some("surface")=>"Surface and materials",Some("topology")=>"Triangle topology",Some("uv")=>"Texture coordinates",_=>"Cross-section"},"request":request}));}
         for(factor,label)in [(0.8,"Zoom out"),(1.25,"Zoom in")]{let mut request=action(snapshot,"viewOrbit");request["zoom"]=json!((s.view_state["zoom"].as_f64().unwrap_or(1.)*factor).clamp(0.1,20.));options.push(json!({"label":label,"request":request}));}
@@ -568,13 +644,16 @@ pub fn request(s:&mut NativeSession,q:&Value,c:&AtomicBool)->Result<Value>{
     guard(s,q)?;check(c)?;let method=q["method"].as_str().ok_or("E_TYPE: view operation")?;
     let snapshot=view_snapshot(s,c)?;
     match method{
-        "sceneDescribe"=>{let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: mesh object")?;let(_,asset,_)=asset(s,&snapshot,id,c)?;Ok(asset.describe().clone())},
+        "sceneDescribe"=>{let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: mesh object")?;let held=value_memory(&[&snapshot,q])?;
+            let grant=media::Grant::new(s,available(s,held)?,s.host_limits.work,c)?;let(_,asset,_)=asset(s,&snapshot,id,&grant,held,c)?;
+            if value_memory(&[asset.describe()])?>available(s,held)?{return Err("E_RESOURCE_EXHAUSTED: native scene description projection".into());}Ok(asset.describe().clone())},
         "scenePick"=>{
-            let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: mesh object")?.to_owned();let(key,asset,budget)=asset(s,&snapshot,&id,c)?;
+            let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: mesh object")?.to_owned();
             let width=u32::try_from(q["width"].as_u64().ok_or("E_TYPE: viewport width")?)?;let height=u32::try_from(q["height"].as_u64().ok_or("E_TYPE: viewport height")?)?;
-            let view=view(s,q.get("view").unwrap_or(q))?;let frame=s.scene_cache.borrow_mut().frame(&key,&asset,width,height,&view,&budget,c)?;
             let pixel=|name:&str,extent:u32|->Result<u32>{let value=q[name].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<extent as f64).ok_or("E_RANGE: pixel coordinate")?;Ok(value.floor() as u32)};
-            let mut result=asset.pick(&frame,pixel("x",width)?,pixel("y",height)?,c)?;
+            let mut result={let held=value_memory(&[&snapshot,q])?;let grant=media::Grant::new(s,available(s,held)?,s.host_limits.work,c)?;
+                let(key,asset,budget)=asset(s,&snapshot,&id,&grant,held,c)?;let view=view(s,q.get("view").unwrap_or(q))?;
+                let frame=mesh_frame(s,&grant,held,&key,&asset,width,height,&view,budget,c)?;asset.pick(&frame,pixel("x",width)?,pixel("y",height)?,c)?};
             result["object"]=json!(id);result["revision"]=snapshot["revision"].clone();result["feature"]=Value::Null;
             if !result["selection"].is_null(){let bindings=result["selection"]["semanticBindings"].as_array().ok_or("E_TYPE: selection bindings")?;
                 let feature=if bindings.len()==1{bindings[0]["target"].clone()}else{Value::Null};

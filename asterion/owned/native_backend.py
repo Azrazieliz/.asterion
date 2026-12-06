@@ -6,7 +6,7 @@ session, where exact source revisions and source-issued grants are checked.
 """
 from __future__ import annotations
 
-from dataclasses import asdict, is_dataclass
+from dataclasses import fields, is_dataclass
 from fractions import Fraction
 from hashlib import sha256
 import math
@@ -14,33 +14,60 @@ import math
 from .contracts import NativeHandle, NativeContext, Offer, OwnedFault, canonical
 
 
-def native_value(value):
+def native_value(value, *, budget=None):
+    """Preserve actual scalar types and tensor dtypes at the native boundary.
+
+    A tensor is an explicitly typed record of exact represented scalar values.
+    Float16/bfloat16 values are exactly representable in binary64; promotion
+    for transport never changes the declared source dtype. Domain numerical
+    kernels must validate or explicitly convert this representation themselves.
+    When supplied, the budget retains transport allocations until its caller
+    releases the request/result scope.
+    """
+    nested=lambda item:native_value(item,budget=budget)
     if isinstance(value, NativeHandle):
         return {"namespace": value.namespace, "revision": value.revision, "object": value.object_id,
                 "native_type": value.representation, "lease": value.lease, "lease_epoch": value.lease_epoch,
                 "generation": value.generation, "selector": value.selector}
     if isinstance(value, Fraction):
         return {"numerator": value.numerator, "denominator": value.denominator}
+    if isinstance(value,(bytes,bytearray,memoryview)):
+        extent=value.nbytes if isinstance(value,memoryview) else len(value)
+        if budget is not None:budget.charge(work=extent,reserve=extent*9)
+        return {"nativeBytes":list(bytes(value))}
     if is_dataclass(value):
-        return native_value(asdict(value))
+        return {field.name:nested(getattr(value,field.name)) for field in fields(value) if not field.name.startswith("_")}
     if hasattr(value, "detach"):
-        value = value.detach().to("cpu").float().contiguous().numpy()
+        import torch
+        if value.layout!=torch.strided or value.is_quantized or value.is_complex():
+            raise OwnedFault("invalid_native_value","Sparse, quantized and complex values need their actual explicit native representation")
+        dtype=str(value.dtype).removeprefix("torch.")
+        admitted={"bool","uint8","uint16","uint32","uint64","int8","int16","int32","int64","float16","bfloat16","float32","float64"}
+        if dtype not in admitted:
+            raise OwnedFault("invalid_native_value","Actual tensor dtype has no exact scalar transport",dtype=dtype)
+        if budget is not None:budget.charge(work=value.numel(),reserve=value.numel()*(48+value.element_size()))
+        tensor=value.detach().to("cpu").contiguous()
+        if tensor.is_floating_point() and not torch.isfinite(tensor).all():
+            raise OwnedFault("invalid_native_value","Only finite native numerical fields may enter scalar transport")
+        return {"shape":list(tensor.shape),"values":tensor.reshape(-1).tolist(),"dtype":dtype}
     if hasattr(value, "dtype") and hasattr(value, "shape"):
         import numpy as np
         array = np.asarray(value)
-        if array.dtype.kind not in "biuf" or not np.isfinite(array).all():
+        if budget is not None:budget.charge(work=array.size,reserve=array.size*(48+array.dtype.itemsize))
+        if array.dtype.kind not in "biuf" or array.dtype.fields is not None or array.dtype.itemsize>8 or not np.isfinite(array).all():
             raise OwnedFault("invalid_native_value", "Only actual finite numeric tensors may enter native invocation")
-        if array.dtype.kind in "iu" and array.size and np.max(np.abs(array.astype(object))) > 9_007_199_254_740_992:
-            raise OwnedFault("invalid_native_value", "An exact integer tensor needs a declared native integer codec")
-        return {"shape": list(array.shape), "values": array.reshape(-1).tolist(), "dtype": str(array.dtype)}
+        return {"shape": list(array.shape), "values": array.reshape(-1).tolist(), "dtype": array.dtype.str}
     if isinstance(value, dict):
         if any(not isinstance(key, str) for key in value):
             raise OwnedFault("invalid_native_value", "Native record keys must be strings")
-        return {key: native_value(item) for key, item in value.items()}
+        if budget is not None:budget.charge(work=len(value),reserve=72*len(value))
+        return {key: nested(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [native_value(item) for item in value]
+        if budget is not None:budget.charge(work=len(value),reserve=8*len(value))
+        return [nested(item) for item in value]
     if isinstance(value, (set, frozenset)):
-        return sorted((native_value(item) for item in value), key=canonical)
+        if budget is not None:budget.charge(work=len(value),reserve=16*len(value))
+        return sorted((nested(item) for item in value), key=canonical)
     if value is None or type(value) in (str, bool, int):
         return value
     if type(value) is float and math.isfinite(value):
@@ -48,7 +75,7 @@ def native_value(value):
     raise OwnedFault("invalid_native_value", "Value has no declared native serialization", type=type(value).__name__)
 
 
-def tensor_values(value):
+def tensor_values(value, *, budget=None):
     """Decode only explicit native tensor records, preserving other structures."""
     if isinstance(value, dict):
         if "shape" in value and "values" in value and set(value) <= {"shape", "values", "dtype"}:
@@ -57,16 +84,34 @@ def tensor_values(value):
             if any(type(n) is not int or n < 0 for n in shape) or math.prod(shape) != len(value["values"]):
                 raise OwnedFault("invalid_native_value", "Returned native tensor extent differs")
             dtype = value.get("dtype", "float32")
-            admitted = {"bool", "uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64", "float32", "float64", "<f4", "f32"}
-            if dtype not in admitted:
+            if dtype=="bfloat16":
+                import torch
+                if budget is not None:budget.charge(work=len(value["values"]),reserve=len(value["values"])*10)
+                exact=np.asarray(value["values"],dtype=np.float64)
+                result=torch.tensor(value["values"],dtype=torch.bfloat16).reshape(shape)
+                if not np.array_equal(result.to(torch.float64).numpy().reshape(-1),exact):
+                    raise OwnedFault("invalid_native_value","Declared bfloat16 tensor contains unrepresentable values")
+                return result
+            dtype=np.dtype("float32" if dtype=="f32" else dtype)
+            if dtype.kind not in "biuf" or dtype.fields is not None or dtype.itemsize>8:
                 raise OwnedFault("invalid_native_value", "Returned native tensor dtype is unsupported")
-            result = np.asarray(value["values"], dtype="float32" if dtype == "f32" else dtype).reshape(shape)
+            if budget is not None:budget.charge(work=len(value["values"]),reserve=len(value["values"])*(dtype.itemsize+8))
+            if dtype.kind in "iu":
+                bounds=np.iinfo(dtype)
+                if any(type(item) is not int or not bounds.min<=item<=bounds.max for item in value["values"]):
+                    raise OwnedFault("invalid_native_value","Exact integer values do not fit their declared native dtype")
+            elif dtype.kind=="b":
+                if any(type(item) is not bool for item in value["values"]):
+                    raise OwnedFault("invalid_native_value","Native boolean tensor values are not actual booleans")
+            result = np.asarray(value["values"], dtype=dtype).reshape(shape)
             if not np.isfinite(result).all():
                 raise OwnedFault("invalid_native_value", "Returned native tensor is nonfinite")
+            if dtype.kind=="f" and any(type(item) not in (int,float) or float(actual)!=item for actual,item in zip(result.reshape(-1),value["values"])):
+                raise OwnedFault("invalid_native_value","Native numerical values are not exact in their declared tensor dtype")
             return result
-        return {key: tensor_values(item) for key, item in value.items()}
+        return {key: tensor_values(item,budget=budget) for key, item in value.items()}
     if isinstance(value, list):
-        return [tensor_values(item) for item in value]
+        return [tensor_values(item,budget=budget) for item in value]
     return value
 
 
@@ -87,13 +132,15 @@ class SessionBackend:
                   "memory_bytes": budget.max_bytes - budget.reservations, "depth": 128,
                   "branches": max(1, budget.max_work - budget.work)}
         expected = self.revision if request.get("method") == "clipAttach" else request.get("revision", self.revision)
-        encoded = native_value({**request, "expected": expected, "consumerRevision": self.revision, "hostView": False, "budget": limits})
-        raw_size = len(canonical(encoded))
-        budget.charge(work=raw_size, reserve=raw_size)
+        before=budget.reservations
         try:
-            if limits["work"] <= raw_size:
+            encoded = native_value({**request, "expected": expected, "consumerRevision": self.revision, "hostView": False, "budget": limits},budget=budget)
+            raw_size = len(canonical(encoded))
+            budget.charge(work=raw_size, reserve=raw_size)
+            if budget.max_work <= budget.work:
                 raise OwnedFault("resource_exhausted", "Native request encoding exhausted its work grant")
-            encoded["budget"]["work"] -= raw_size
+            encoded["budget"]["work"] = budget.max_work-budget.work
+            encoded["budget"]["memory_bytes"] = budget.max_bytes-budget.reservations
             if "maximumWork" in encoded:
                 encoded["maximumWork"] = min(encoded["maximumWork"], encoded["budget"]["work"])
             result = self.session.request(encoded)
@@ -103,11 +150,16 @@ class SessionBackend:
             budget.charge(work=work, output=size)
             return result
         finally:
-            budget.release(raw_size)
+            budget.release(budget.reservations-before)
 
-    def attach(self, *, namespace, revision, manifest_chunk, policy, budget):
-        result = self._request({"method": "clipAttach", "namespace": namespace, "revision": revision,
-            "manifestChunk": manifest_chunk, "policy": policy}, budget)
+    def attach(self, *, namespace, revision, manifest_chunk, policy, budget, recipient=None):
+        request = {"method": "clipAttach", "namespace": namespace, "revision": revision,
+                   "manifestChunk": manifest_chunk, "policy": policy}
+        if recipient is not None:
+            if not isinstance(recipient, dict) or set(recipient) != {"namespace", "revision"}:
+                raise OwnedFault("invalid_binding", "A reciprocal callback needs an exact already-pinned recipient")
+            request["recipient"] = dict(recipient)
+        result = self._request(request, budget)
         if result.get("attached") is not True or result.get("receiverUnchanged") is not True:
             raise OwnedFault("invalid_binding", "Native clip attachment did not preserve receiver state")
         return result

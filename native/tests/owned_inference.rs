@@ -111,3 +111,66 @@ fn fractional_waveguide_solves_actual_instantaneous_network_and_retains_state(){
     assert_eq!(output["measurement"]["instantaneousConstraintsSolved"],true);
     assert_eq!(output["state"]["buffers"].as_array().unwrap().len(),4);
 }
+
+#[test]
+fn owned_constraint_tape_differentiates_the_actual_equation(){
+    let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"expression-gradient",
+        "maximumExpressionNodes":128,"maximumExpressionDepth":32});
+    let input=json!({"coordinates":[3.,4.],"expression":{"op":"add","args":[
+        {"op":"mul","args":[{"op":"coordinate","index":0},{"op":"coordinate","index":0}]},
+        {"op":"mul","args":[{"op":"coordinate","index":1},{"op":"coordinate","index":1}]}]}});
+    let original=input.clone();
+    let result=asterion_store::owned_mechanics::execute(&program,&input,&mut Budget::new(1<<20,1<<20),&AtomicBool::new(false)).unwrap();
+    assert_eq!(result["value"],25.);assert_eq!(result["gradient"],json!([6.,8.]));assert_eq!(input,original);
+    assert!(asterion_store::owned_mechanics::execute(&program,&input,&mut Budget::new(32,1<<20),&AtomicBool::new(false)).is_err());
+}
+
+#[test]
+fn nonlinear_cycle_solves_the_actual_forced_compliant_fixed_point(){
+    let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"periodic-cycle",
+        "maximumExpressionNodes":128,"maximumExpressionDepth":32,"maximumIterations":16,"residualTolerance":1e-10,"warmStart":false,
+        "shooting":{"maximumIterations":16,"maximumLineSearch":16,"residualTolerance":1e-8,"differenceStep":1e-5,"pivotTolerance":1e-12}});
+    let step=json!({"dt":0.1,"damping":1.,"inverseMass":{"diagonal":[1.]},"forces":[1.],"coordinateUnits":["m"],
+        "constraints":[{"id":"actual-restoring-law","kind":"equal","compliance":1.,"residualScale":1.,"expression":{"op":"coordinate","index":0}}]});
+    let input=json!({"initial":{"coordinates":[0.],"velocity":[0.]},"stateScale":[1.,1.],"fixed":[],"steps":vec![step;10]});
+    let result=asterion_store::owned_mechanics::execute(&program,&input,&mut Budget::new(1<<26,1<<28),&AtomicBool::new(false)).unwrap();
+    assert_eq!(result["converged"],true);assert_eq!(result["endpointBlending"],false);
+    assert!((result["initial"]["coordinates"][0].as_f64().unwrap()-1.).abs()<1e-5);
+    assert!(result["maximumScaledClosureResidual"].as_f64().unwrap()<=1e-8);
+    assert_eq!(result["frames"].as_array().unwrap().len(),10);
+}
+
+#[test]
+fn periodic_gauge_cannot_hide_actual_position_drift(){
+    let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"periodic-cycle",
+        "maximumExpressionNodes":128,"maximumExpressionDepth":32,"maximumIterations":16,"residualTolerance":1e-10,"warmStart":false,
+        "shooting":{"maximumIterations":16,"maximumLineSearch":16,"residualTolerance":1e-8,"differenceStep":1e-5,"pivotTolerance":1e-12}});
+    let step=json!({"dt":0.1,"damping":1.,"inverseMass":{"diagonal":[1.]},"forces":[1.],"coordinateUnits":["m"],"constraints":[]});
+    let input=json!({"initial":{"coordinates":[0.],"velocity":[0.]},"stateScale":[1.,1.],"fixed":[{"index":0,"value":0.}],"steps":vec![step;10]});
+    let result=asterion_store::owned_mechanics::execute(&program,&input,&mut Budget::new(1<<26,1<<28),&AtomicBool::new(false)).unwrap();
+    assert_eq!(result["converged"],false);
+    assert!(result["maximumScaledClosureResidual"].as_f64().unwrap()>1e-3);
+    assert!(result["maximumScaledShootingResidual"].as_f64().unwrap()<1e-8);
+}
+
+#[test]
+fn spectral_transport_retains_actual_radiance_and_is_seed_reproducible(){
+    let program=json!({"schema":"asterion.transport/1","numericPolicy":"strict-reference-v1","sceneInput":"scene","cameraInput":"camera","extentInput":"extent",
+        "wavelengthsNm":[500.,600.],"quadratureWeightsNm":[0.5,0.5],"sensorResponse":[[1.,1.,1.],[1.,1.,1.]],
+        "maximumExtent":[2,2],"samplesPerPixel":4,"maximumBounces":4,"rouletteStart":2,"leafTriangles":4,"rayEpsilonMeters":1e-7,
+        "maximumTriangles":8,"maximumMaterials":2,"maximumMedia":2,"maximumPointLights":2});
+    let material=json!({"kind":"diffuse","albedo":[0.,0.],"refractiveIndex":[1.,1.],"extinctionCoefficient":[0.,0.],"emissionRadiance":[2.,2.],
+        "roughness":0.,"twoSidedEmission":false,"interiorMedium":null});
+    let scene=json!({"lengthUnit":"m","spectralUnit":"per-nm","environmentRadiance":[0.,0.],"media":[],"materials":[material],"pointLights":[],
+        "triangles":[{"vertices":[[-10.,-10.,-1.],[10.,-10.,-1.],[0.,10.,-1.]],"material":0,"object":0}]});
+    let camera=json!({"lengthUnit":"m","projection":"thin-lens","position":[0.,0.,0.],"target":[0.,0.,-1.],"up":[0.,1.,0.],
+        "focalLength":0.05,"sensorWidth":0.036,"sensorHeight":0.024,"focusDistance":1.,"apertureRadius":0.,"principalPoint":[0.5,0.5],
+        "radialDistortion":[0.,0.,0.],"tangentialDistortion":[0.,0.],"inverseDistortionTolerance":1e-12,"inverseDistortionIterations":16,"containingMedia":[]});
+    let input=json!({"scene":scene,"camera":camera,"extent":[2,2],"seed":vec![17;32]});let original=input.clone();
+    let first=asterion_store::owned_transport::execute(&program,&input,&mut Budget::new(1<<24,1<<26),&AtomicBool::new(false)).unwrap();
+    let again=asterion_store::owned_transport::execute(&program,&input,&mut Budget::new(1<<24,1<<26),&AtomicBool::new(false)).unwrap();
+    assert_eq!(first,again);assert_eq!(input,original);assert_eq!(first["transport"]["complete"],true);
+    for value in first["radiance"]["values"].as_array().unwrap(){assert_eq!(value.as_f64(),Some(2.));}
+    for value in first["varianceOfMean"]["values"].as_array().unwrap(){assert_eq!(value.as_f64(),Some(0.));}
+    assert!(asterion_store::owned_transport::execute(&program,&input,&mut Budget::new(1<<24,1<<26),&AtomicBool::new(true)).is_err());
+}

@@ -234,6 +234,50 @@ class GlobalLocalBlock(nn.Module):
         return x + self.ff(self.norms[3](x) * (1 + modulation[2][:, None]) + modulation[3][:, None])
 
 
+class GroundedEditModel(nn.Module):
+    """Owned dense source correspondence for instruction/native-scoped editing.
+
+    Multiscale source features and exact selected native context cooperate at
+    spatial attention layers; skip features preserve pixel-scale boundaries.
+    Its probabilities require independently acquired calibration before they
+    can select an editable region. It is not a manual mask or prompt exchange.
+    """
+    def __init__(self,spec):
+        super().__init__()
+        self.spec=spec
+        self.factor=2**len(spec.codec_widths)
+        incoming=spec.input_channels
+        self.encoder=nn.ModuleList()
+        for width in spec.codec_widths:
+            self.encoder.append(nn.Sequential(nn.Conv2d(incoming,width,4,stride=2,padding=1),ResidualConv(2,width)))
+            incoming=width
+        self.project=nn.Conv2d(incoming,spec.width,1)
+        self.blocks=nn.ModuleList(SequenceBlock(spec) for _ in range(spec.depth))
+        self.norm=nn.RMSNorm(spec.width,eps=1e-6)
+        self.restore=nn.Conv2d(spec.width,incoming,1)
+        self.decode=nn.ModuleList(ResidualConv(2,width) for width in spec.codec_widths)
+        self.up=nn.ModuleList(nn.ConvTranspose2d(width,spec.codec_widths[index-1] if index else 1,4,stride=2,padding=1)
+            for index,width in enumerate(spec.codec_widths))
+
+    def forward(self,image,native,native_mask=None):
+        height,width=image.shape[-2:]
+        state=F.pad(image,(0,(-width)%self.factor,0,(-height)%self.factor))
+        skips=[]
+        for stage in self.encoder:
+            state=stage(state);skips.append(state)
+        state=self.project(state)
+        shape=state.shape
+        state=state.flatten(2).transpose(1,2)
+        ys=positions(shape[2],shape[1],state.device,state.dtype)
+        xs=positions(shape[3],shape[1],state.device,state.dtype)
+        state=state+((ys[:,None]+xs[None,:])/math.sqrt(2)).reshape(1,-1,shape[1])
+        for block in self.blocks:state=block(state,native,native_mask,False)
+        state=self.restore(self.norm(state).transpose(1,2).reshape(shape))
+        for index in reversed(range(len(skips))):
+            state=self.up[index](self.decode[index](state+skips[index]))
+        return state[:,:,:height,:width]
+
+
 class MediaFlow(nn.Module):
     """Global/fine native media generation; flow matching is trained in latent state."""
     def __init__(self, spec, *, dimensions=None, channels=None):
@@ -248,6 +292,8 @@ class MediaFlow(nn.Module):
         self.blocks = nn.ModuleList(GlobalLocalBlock(spec) for _ in range(spec.depth))
         self.output_norm = nn.RMSNorm(spec.width, eps=1e-6)
         self.output = conv(spec.width, spec.latent_channels, 3, padding=1)
+        if spec.profile in ("E01","E02","E04"):
+            self.edit=GroundedEditModel(spec)
 
     def forward(self, state, time, native, *, source=None, native_mask=None):
         x = self.input(state)
@@ -395,6 +441,7 @@ class WritingModel(NativeSequence):
     def __init__(self, spec):
         super().__init__(spec)
         self.planner = NativeSequence(spec)
+        self.revision = NativeSequence(spec)
         self.entailment = NativeSequence(spec)
         self.statement_truth = nn.Linear(spec.width, 3)
 
@@ -422,10 +469,43 @@ class GeometryModel(nn.Module):
         self.joint = nn.Linear(spec.width, 16)
         self.joint_parent = nn.Linear(spec.width, spec.width, bias=False)
         self.skin_query = nn.Linear(spec.width, spec.width, bias=False)
+        incoming=spec.input_channels
+        self.reference_stages=nn.ModuleList()
+        for width in spec.codec_widths:
+            self.reference_stages.append(nn.Sequential(nn.Conv2d(incoming,width,3,stride=2,padding=1),ResidualConv(2,width)))
+            incoming=width
+        self.reference_projection=nn.Conv2d(incoming,spec.context_width,1)
         self.surface_texture = MediaFlow(spec, dimensions=2, channels=4)
 
-    def forward(self, tokens, native, vertices=None, joints=None):
-        state = self.program.hidden(tokens, native)
+    def reference_context(self, image):
+        """Independent acquired visual reconstruction features over real pixels."""
+        state=image
+        for stage in self.reference_stages:
+            state=stage(state)
+        state=self.reference_projection(state)
+        height,width=state.shape[-2:]
+        y=positions(height,self.spec.context_width,state.device,state.dtype)
+        x=positions(width,self.spec.context_width,state.device,state.dtype)
+        position=(y[:,None]+x[None])/math.sqrt(2.)
+        return state.flatten(2).transpose(1,2)+position.reshape(1,height*width,self.spec.context_width)
+
+    def observation_context(self, images, native, native_mask=None, valid=None):
+        if images.ndim!=5:
+            raise OwnedFault("invalid_observation","Spatial reference images require explicit batch/view/channel/height/width axes")
+        batch,views,channels,height,width=images.shape
+        fields=self.reference_context(images.reshape(batch*views,channels,height,width))
+        length=fields.shape[1]
+        fields=fields.reshape(batch,views,length,self.spec.context_width)
+        fields=fields+positions(views,self.spec.context_width,fields.device,fields.dtype)[None,:,None]
+        if native_mask is None:
+            native_mask=torch.ones((batch,1,1,native.shape[1]),device=native.device,dtype=torch.bool)
+        if valid is None:
+            valid=torch.ones((batch,views),device=native.device,dtype=torch.bool)
+        mask=valid.bool()[:,:,None].expand(batch,views,length).reshape(batch,1,1,views*length)
+        return torch.cat((native,fields.flatten(1,2)),1),torch.cat((native_mask,mask),-1)
+
+    def forward(self, tokens, native, vertices=None, joints=None, native_mask=None):
+        state = self.program.hidden(tokens, native, native_mask=native_mask)
         result = {"logits": self.program.logits(state), "coordinates": self.coordinates(state),
                   "normals": F.normalize(self.normals(state), dim=-1), "uv": self.uv(state),
                   "material": self.material(state), "joint": self.joint(state)}

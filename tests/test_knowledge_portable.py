@@ -20,9 +20,50 @@ from asterion.knowledge_providers import (
     Assembly, Program, C, V, I, G, R, Q, Call,
     ordinary_contract, compile_character_fit, compile_character_deform, compile_character_graph_match,
     compile_motion, motion_program_functions, compile_methodology_population,
-    compile_knowledge_reconciliation,
+    compile_knowledge_reconciliation, compile_artist,
 )
 from asterion.knowledge_scene import scene_math, compile_solver, compile_theme_construction
+from asterion.knowledge_geometry import gltf_pose_functions, articulation_functions
+from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate
+
+
+def authored_musical_factors():
+    """Mathematical native constraints, never a trained Artist or demo asset."""
+    articulation = [{"value": "authored-held", "weight": 1}]
+    velocity = [{"value": 0.5, "weight": 1}]
+    notes = {"bass": (48, "harmonic", 0), "inner": (52, "harmonic", 1), "upper": (55, "harmonic", 2), "lead": (60, "melody", 0)}
+    roles = {role: {"kind": kind, "minimum": pitch, "maximum": pitch, "initialPitch": pitch,
+        "preferredPitch": pitch, "maximumLeap": 0, "movementWeight": 1.0, "centreWeight": 0.0,
+        "slots": [role], "articulations": deepcopy(articulation), "velocities": deepcopy(velocity),
+        "chordToneIndices": [tone], "phraseFunctions": ["authored-phrase"]} for role, (pitch, kind, tone) in notes.items()}
+    slots = {role: {"instrument": "authored-instrument", "channel": index, "minimum": pitch, "maximum": pitch,
+        "roleCosts": {role: 0.0}, "articulations": ["authored-held"]} for index, (role, (pitch, _, _)) in enumerate(notes.items())}
+    family = {"role": "lead", "rhythms": [{"value": 4, "weight": 1}], "intervals": [{"value": 0, "weight": 1}],
+        "initialDegrees": [{"value": 0, "weight": 1}], "articulations": articulation, "velocities": velocity,
+        "minimumEvents": 1, "maximumEvents": 1, "anchors": [{"position": "first", "mode": "hard"}],
+        "factors": {"unresolvedAnchor": 1.0, "movement": 1.0, "contour": 0.0, "syncopation": 0.0},
+        "metricAccent": [0.0, 0.0, 0.0, 0.0], "metricGridPolicy": "exact", "tessitura": [60, 60], "contour": [0.0, 0.0]}
+    era = {"form": {"states": {"return": {"functions": ["return"], "durations": [1], "next": ["return"], "phraseGrammar": "authored"}},
+            "startStates": ["return"], "endStates": ["return"], "requiredFunctions": ["return"], "sampling": "uniform-feasible"},
+        "metre": {"beatsPerBar": 1, "beatUnit": [1, 4]}, "rhythmTicksPerBeat": 4,
+        "pitch": {"scale": [0, 2, 4, 5, 7, 9, 11], "tuning": {"semitonesPerOctave": 12, "referencePitch": 69, "referenceFrequencyHz": 440.0}},
+        "arrangement": {"roles": roles, "slots": slots, "instruments": {"authored-instrument": {"maximumPolyphony": 4,
+            "minimum": 48, "maximum": 60, "articulations": ["authored-held"]}}, "voiceOrder": ["bass", "inner", "upper", "lead"],
+            "separation": [{"lower": "bass", "upper": "inner", "minimum": 4, "maximum": 4},
+                {"lower": "inner", "upper": "upper", "minimum": 3, "maximum": 3}, {"lower": "upper", "upper": "lead", "minimum": 5, "maximum": 5}],
+            "parallelIntervals": [], "coverageIncludesMelody": True, "density": {"minimum": 4, "maximum": 4}},
+        "construction": {"search": {"beamWidth": 4, "temperature": 0.0},
+            "phraseGrammars": {"authored": {"starts": [{"value": "phrase", "weight": 1}], "ends": ["phrase"],
+                "states": {"phrase": {"function": "authored-phrase", "durations": [{"value": 4, "weight": 1}], "next": [],
+                    "harmonyGrammar": "authored", "material": {"family": "authored", "key": "authored-motif", "mode": "develop-or-introduce",
+                        "transformations": [{"weight": 1, "steps": [{"kind": "retain"}]}]}}}}},
+            "harmonyGrammars": {"authored": {"starts": [{"value": "tonic", "weight": 1}], "ends": ["tonic"],
+                "states": {"tonic": {"pitchClasses": [0, 4, 7], "requiredPitchClasses": [0, 4, 7], "durations": [{"value": 4, "weight": 1}], "next": []}}}},
+            "motifFamilies": {"authored": family}},
+        "signalChains": {"schema": "asterion.signal-chains/1", "sampleRate": 48000,
+            "roles": {role: [{"operation": "gain", "gain": 1.0}] for role in roles}}}
+    return {"eras": {"authored": era}, "sourceFingerprints": [],
+        "originality": {"kind": "transposition-tempo-relative", "calibration": "authored-mathematical-policy"}}
 
 
 class PortableKnowledgeTests(unittest.TestCase):
@@ -277,6 +318,166 @@ class PortableKnowledgeTests(unittest.TestCase):
         changed["shared"]["rules"]["unobstructed-attention"]["scope"] = "different-canonical-scope"
         with self.assertRaisesRegex(Exception, "Theme-construction-closure-must-match"):
             self.invoke(program, request, outputs, data={"theme": changed})
+
+    @staticmethod
+    def _gltf_node(index, *, translation=(0.0, 0.0, 0.0), mesh=None, skin=None, children=()):
+        return {"index": index, "name": f"authored-node-{index}", "translation": list(translation), "rotation": [0.0, 0.0, 0.0, 1.0],
+            "scale": [1.0, 1.0, 1.0], "matrix": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [*translation, 1.0]],
+            "matrixLayout": "column-major", "children": list(children), "mesh": mesh, "skin": skin, "weights": None, "camera": None}
+
+    @staticmethod
+    def _gltf_pose():
+        return {"frame": "authored-world", "scene": None, "rootNodes": None, "animation": None, "time": 0.0, "loop": False,
+            "nodes": [], "quaternionLinearThreshold": 1e-10}
+
+    @staticmethod
+    def _gltf_part():
+        return {"mesh": 0, "primitive": 0, "vertices": [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0]],
+            "indices": [0, 1, 2], "normals": [[0.0, 0.0, 1.0]] * 3, "tangents": None,
+            "uv": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], "texcoords": {"0": [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]}, "colors": {},
+            "jointSets": {}, "weightSets": {}, "morphTargets": [], "morphWeights": None, "mode": "Triangles", "material": 0}
+
+    def test_authored_glb_morph_precedes_all_skin_sets_without_double_mesh_transform(self):
+        part = self._gltf_part()
+        part.update(jointSets={"0": [[0, 0, 0, 0]] * 3, "1": [[1, 0, 0, 0]] * 3},
+            weightSets={"0": [[0.25, 0.0, 0.0, 0.0]] * 3, "1": [[0.75, 0.0, 0.0, 0.0]] * 3},
+            morphTargets=[{"positions": [[2.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], "normals": None, "tangents": None}], morphWeights=[0.5])
+        inverse = lambda x: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, x, 0.0, 0.0, 1.0]
+        geometry = {"parts": [part], "nodes": [self._gltf_node(0, translation=(99.0, 0.0, 0.0), mesh=0, skin=0),
+            self._gltf_node(1, translation=(1.0, 2.0, 0.0)), self._gltf_node(2, translation=(3.0, 4.0, 0.0))],
+            "skins": [{"index": 0, "joints": [1, 2], "inverseBindMatrices": [inverse(-1.0), inverse(-3.0)],
+                "inverseBindMatricesImplicitIdentity": False, "matrixLayout": "column-major"}],
+            "animations": [], "images": [], "document": {"scene": 0, "scenes": [{"nodes": [0, 1, 2]}]}, "sourceSha256": None}
+        result = self.invoke(Program(R(pose=Call("gltf.pose", I("/geometry"), I("/pose"))), gltf_pose_functions()),
+            {"geometry": geometry, "pose": self._gltf_pose()}, ["pose"])["pose"]
+        posed = result["parts"][0]
+        self.assertEqual(posed["vertices"][0], [1.0, 3.5, 0.0])
+        self.assertEqual(posed["normals"], [[0.0, 0.0, 1.0]] * 3)
+        self.assertEqual(posed["sourcePrimitive"]["vertices"][0], [0.0, 0.0, 0.0])
+        self.assertEqual(posed["texcoords"], part["texcoords"])
+        self.assertEqual(posed["faces"], [[0, 1, 2]])
+        self.assertFalse(result["canonicalMutation"])
+
+    def test_authored_animation_preserves_spherical_rotation_and_cubic_time_units(self):
+        rotation = {"target": {"node": 0, "path": "rotation"}, "times": [0.0, 2.0], "sampleWidth": 4, "interpolation": "LINEAR",
+            "samples": [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5)]]}
+        cubic = {"target": {"node": 0, "path": "translation"}, "times": [0.0, 2.0], "sampleWidth": 3, "interpolation": "CUBICSPLINE",
+            "samples": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]}
+        result = self.invoke(Program(R(rotation=Call("gltf.sample", C(rotation), C(1.0), C(1e-10)),
+            translation=Call("gltf.sample", C(cubic), C(1.0), C(1e-10))), gltf_pose_functions()), {}, ["rotation", "translation"])
+        self.assertAlmostEqual(result["rotation"][2], math.sin(math.pi / 8.0), places=10)
+        self.assertAlmostEqual(result["rotation"][3], math.cos(math.pi / 8.0), places=10)
+        self.assertEqual(result["translation"], [0.25, 0.0, 0.0])
+
+    def test_explicit_scene_root_does_not_inherit_an_unselected_scene_parent(self):
+        geometry = {"parts": [self._gltf_part()], "nodes": [self._gltf_node(0, translation=(100.0, 0.0, 0.0), children=[1]),
+            self._gltf_node(1, translation=(2.0, 0.0, 0.0), mesh=0)], "skins": [], "animations": [], "images": [],
+            "document": {"scene": 0, "scenes": [{"nodes": [1]}, {"nodes": [0]}]}, "sourceSha256": None}
+        result = self.invoke(Program(R(pose=Call("gltf.pose", I("/geometry"), I("/pose"))), gltf_pose_functions()),
+            {"geometry": geometry, "pose": self._gltf_pose()}, ["pose"])["pose"]
+        self.assertEqual(result["parts"][0]["vertices"][0], [2.0, 0.0, 0.0])
+        self.assertEqual(result["selectedNodes"], [1])
+        self.assertEqual(result["nodes"][1]["original"]["translation"], [2.0, 0.0, 0.0])
+
+    def test_character_hinge_rejects_transverse_half_turn_without_an_invented_angle(self):
+        articulation = {"rules": {"authored-hinge": {"representation": "authored-mesh", "authority": self.namespace, "scope": "authored-rig", "kind": "hinge",
+            "node": 0, "axis": [0.0, 0.0, 1.0], "restQuaternion": [0.0, 0.0, 0.0, 1.0], "minimumRadians": -0.5, "maximumRadians": 0.5,
+            "swingTolerance": 1e-8}}}
+        posed = {"nodes": [{"rotation": [1.0, 0.0, 0.0, 0.0]}]}
+        result = self.invoke(Program(R(verification=Call("character.articulation", C("authored-mesh"), C(posed), C({}), C({}))),
+            articulation_functions(articulation)), {}, ["verification"])["verification"]
+        self.assertFalse(result["valid"])
+        self.assertIsNone(result["rules"][0]["observation"]["angle"])
+        self.assertEqual(result["rules"][0]["observation"]["transverse"], 1.0)
+
+    def test_artist_constructs_actual_polyphony_and_retains_motif_event_correspondence(self):
+        artist = authored_musical_factors()
+        result = self.invoke(compile_artist(artist), {"era": "authored", "bars": 2, "tonic": 60, "ticksPerBeat": 4, "seed": 13},
+            ["era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"])
+        self.assertEqual(len(result["events"]), 8)
+        self.assertEqual([section["ordinal"] for section in result["sections"]], [0, 1])
+        for start in (0, 4):
+            notes = {event["role"]: event["pitch"] for event in result["events"] if event["startTick"] == start}
+            self.assertEqual(notes, {"bass": 48, "inner": 52, "upper": 55, "lead": 60})
+        motifs = result["arrangement"]["motifs"]
+        self.assertEqual(motifs[1]["relation"]["source"], motifs[0]["identity"])
+        self.assertEqual(motifs[1]["eventCorrespondence"][0]["source"], motifs[0]["events"][0]["identity"])
+        published_ids = {event["identity"] for event in result["events"]}
+        self.assertTrue(all(event["identity"] in published_ids for motif in motifs for event in motif["events"]))
+        self.assertFalse(result["arrangement"]["search"]["globalOptimumClaimed"])
+        self.assertFalse(result["arrangement"]["signalChainsRealized"])
+        self.assertEqual(result["arrangement"]["originality"]["perceptualOriginality"], "unverified")
+
+    def test_artist_sparse_form_retains_more_than_twenty_actual_obligations(self):
+        functions = musical_math()
+        obligations = ["authored-function-" + str(index) for index in range(25)]
+        form = {"states": {"all": {"functions": obligations, "durations": [1], "next": ["all"]}},
+            "startStates": ["all"], "endStates": ["all"], "requiredFunctions": obligations, "sampling": "uniform-feasible"}
+        program = Program(R(form=compile_form("authored", form, functions)), functions)
+        result = self.invoke(program, {"bars": 2, "seed": 3}, ["form"])["form"]
+        self.assertEqual(result["requiredFunctions"], sorted(obligations))
+        self.assertEqual([section["startBar"] for section in result["sections"]], [0, 1])
+        self.assertEqual(result["retainedStates"], 3)
+
+    def test_artist_source_veto_detects_transposed_tempo_scaled_salient_material(self):
+        functions = musical_math()
+        # Two common notes are explicitly exempted; the longer observed phrase
+        # remains salient under the actual authored calibration.
+        source = {"kind": "score", "id": "authored-source-phrase", "source": "authored-exact-source", "role": "lead",
+            "events": [{"pitch": pitch, "startTick": index * 2, "durationTicks": 2} for index, pitch in enumerate((60, 64, 67))],
+            "calibration": "authored-mathematical-threshold", "minimumSalientEvents": 3, "relativePitchTolerance": 0.0,
+            "relativeDurationTolerance": 0.0, "relativeOnsetTolerance": 0.0, "maximumMismatches": 0,
+            "commonRanges": [{"start": 0, "end": 2, "evidence": "authored-common-pair"}], "transformations": ["transposition"]}
+        compile_originality("authored", [source], {"kind": "transposition-tempo-relative", "calibration": "authored-mathematical-policy"}, functions)
+        candidate = [{"role": "lead", "pitch": pitch, "startTick": index * 4, "durationTicks": 4} for index, pitch in enumerate((62, 66, 69))]
+        # The same source-native ordering helper is included through a complete
+        # real compiler, rather than a host callback that performs the check.
+        from asterion.knowledge_music import _native_event_order
+        _native_event_order(functions)
+        result = self.invoke(Program(R(comparison=Call("authored.originality", I("/events"))), functions), {"events": candidate}, ["comparison"])["comparison"]
+        self.assertFalse(result["clear"])
+        self.assertEqual(result["matches"][0]["events"], 3)
+        self.assertEqual(result["matches"][0]["source"], "authored-exact-source")
+        self.assertEqual(result["perceptualOriginality"], "unverified")
+
+    def test_artist_motif_development_rechecks_actual_target_harmonic_anchors(self):
+        artist = authored_musical_factors()
+        era = artist["eras"]["authored"]
+        family = deepcopy(era["construction"]["motifFamilies"]["authored"])
+        family["tessitura"] = [60, 72]
+        functions = musical_math()
+        motif_transform_functions(era, functions, "authored")
+        motif = {"identity": "authored-motif", "events": [{"identity": "authored-note", "degree": 0, "pitch": 60, "role": "lead",
+            "startTick": 0, "durationTicks": 4, "anchor": True, "articulation": "authored-held", "velocity": 0.5}]}
+        harmony = [{"state": "tonic", "startTick": 0, "durationTicks": 4, "native": {"pitchClasses": [0, 4, 7]}}]
+        body = R(candidates=Call("authored.develop", C(motif), C([{"weight": 1, "steps": [{"kind": "transpose", "degrees": 1}]}]),
+            C(family), C(4), C(60), C(4), C(harmony), C(9), C(0.0)))
+        result = self.invoke(Program(body, functions), {}, ["candidates"])
+        self.assertEqual(result["candidates"], [])
+
+    def test_artist_owned_source_window_retains_absolute_phase_and_float64_samples(self):
+        artist = authored_musical_factors()
+        artist["identity"] = {"name": "Authored mathematical source"}
+        instrument = artist["eras"]["authored"]["arrangement"]["instruments"]["authored-instrument"]
+        instrument["articulationModels"] = {"authored-held": {"kind": "harmonic", "frequencyPolicy": "absolute-hz",
+            "phasePolicy": "fixed", "partials": [{"frequency": 8.0, "amplitude": 1.0, "phaseRadians": 0.0,
+                "decayPerSecond": 0.0, "risePerSecond": 0.0}], "channels": [{"gain": 1.0, "delaySeconds": 0.0}],
+            "tailSeconds": 0.0, "envelope": {"domain": "seconds", "after": "zero", "knots": [{"time": 0.0, "gain": 1.0}, {"time": 0.25, "gain": 0.0}]},
+            "velocityCurve": [{"time": 0.0, "gain": 0.0}, {"time": 1.0, "gain": 1.0}],
+            "evidence": ["authored-sinusoidal-law"], "uncertainty": {"scope": "mathematical-regression-only"}}}
+        performance = {"score": {"score": {"era": "authored", "arrangement": {"voices": [{"role": "lead", "slot": "lead", "instrument": "authored-instrument"}]}}},
+            "realization": {"events": [{"id": "authored-note", "source": "lead", "start": {"numerator": 0, "denominator": 1},
+                "duration": {"numerator": 1, "denominator": 4}, "nativeArtistEvent": {"pitch": 60, "velocity": 1.0, "articulation": "authored-held"}}]},
+            "source": {"id": "lead"}, "sampleRate": 64, "sampleCount": 16, "seed": 1, "window": {"startFrame": 3, "frameCount": 4}}
+        result = self.invoke(compile_artist_articulate(artist, self.profile_id), {"performance": performance}, ["waveform"], data={"artist": artist})["waveform"]
+        self.assertEqual(result["signal"]["shape"], [1, 1, 4])
+        self.assertEqual(result["signal"]["dtype"], "float64")
+        self.assertEqual(result["clock"], {"sampleRate": 64, "sampleCount": 4, "startFrame": 3, "totalSampleCount": 16})
+        for sample, frame in zip(result["signal"]["values"], range(3, 7)):
+            expected = (1 - frame / 16) * math.sin(math.tau * 8 * frame / 64)
+            self.assertAlmostEqual(sample, expected, places=14)
+        self.assertFalse(result["canonicalMutation"])
 
     def test_staged_candidate_executes_its_changed_program_before_activation(self):
         old_program = Program(R(complete=C(True), valid=C(True), candidate=I("/candidate")))

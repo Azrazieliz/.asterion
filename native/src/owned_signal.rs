@@ -27,10 +27,10 @@ impl Signal{
     fn release(&self,budget:&mut Budget){budget.release((self.values.len()as u64)*8);}
     fn value(&self,channel:usize,sample:usize)->f64{self.values[channel*self.samples+sample]}
     fn output(&self,budget:&mut Budget)->Result<Value>{
-        budget.reserve(amount(self.values.len(),std::mem::size_of::<Value>()+4)?)?;
+        budget.reserve(amount(self.values.len(),std::mem::size_of::<Value>()+8)?)?;
         let values=self.values.iter().map(|value|{
-            if !value.is_finite()||value.abs()>f32::MAX as f64{return Err("E_NUMERIC: finite signal output required".into());}Ok(*value as f32)
-        }).collect::<Result<Vec<_>>>()?;Ok(json!({"shape":[1,self.channels,self.samples],"values":values}))
+            if !value.is_finite(){return Err("E_NUMERIC: finite signal output required".into());}Ok(*value)
+        }).collect::<Result<Vec<_>>>()?;Ok(json!({"shape":[1,self.channels,self.samples],"values":values,"dtype":"float64"}))
     }
 }
 

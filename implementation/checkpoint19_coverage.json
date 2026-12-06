@@ -100,9 +100,10 @@
       "source_line": 707,
       "state": "partial-source",
       "sources": [
+        "asterion/owned/native_backend.py",
+        "native/src/native_callbacks.rs",
         "native/src/native_session.rs",
-        "native/src/operative/contracts.rs",
-        "asterion/owned/native_backend.py"
+        "native/src/operative/contracts.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -133,6 +134,7 @@
       "source_line": 709,
       "state": "partial-source",
       "sources": [
+        "native/src/native_callbacks.rs",
         "native/src/native_session.rs",
         "native/src/operative/leases.rs",
         "native/tests/checkpoint19_leases.rs"
@@ -412,9 +414,13 @@
       "source_line": 724,
       "state": "partial-source",
       "sources": [
-        "native/src/operative/sandbox.rs",
-        "native/src/operative/leases.rs",
+        "asterion/owned/ownership.py",
+        "native/src/native_geometry.rs",
+        "native/src/native_memory.rs",
         "native/src/native_session.rs",
+        "native/src/operative/leases.rs",
+        "native/src/operative/sandbox.rs",
+        "native/src/operative/tasks_vfs.rs",
         "native/src/owned_inference.rs"
       ],
       "future_tests": [],
@@ -517,11 +523,12 @@
       "source_line": 730,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
+        "asterion/web/studio.js",
         "native/src/derivatives.rs",
-        "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -536,11 +543,12 @@
       "source_line": 731,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
+        "asterion/web/studio.js",
         "native/src/derivatives.rs",
-        "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -555,11 +563,12 @@
       "source_line": 732,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
+        "asterion/web/studio.js",
         "native/src/derivatives.rs",
-        "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -574,11 +583,12 @@
       "source_line": 733,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
+        "asterion/web/studio.js",
         "native/src/derivatives.rs",
-        "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -593,11 +603,12 @@
       "source_line": 734,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_geometry.py",
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
+        "asterion/web/studio.js",
         "native/src/derivatives.rs",
-        "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -692,10 +703,11 @@
       "state": "partial-source",
       "sources": [
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
-        "native/src/derivatives.rs",
-        "native/src/neutral_view.rs",
+        "asterion/knowledge_scene.py",
         "asterion/web/studio.js",
+        "native/src/derivatives.rs",
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs",
         "native/src/operative/transactions.rs"
       ],
       "future_tests": [],
@@ -712,10 +724,11 @@
       "state": "partial-source",
       "sources": [
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
+        "asterion/knowledge_scene.py",
+        "asterion/web/studio.js",
         "native/src/derivatives.rs",
-        "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -768,11 +781,12 @@
       "source_line": 743,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_music.py",
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
+        "asterion/web/studio.js",
         "native/src/derivatives.rs",
-        "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -787,11 +801,12 @@
       "source_line": 744,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_music.py",
         "asterion/knowledge_providers.py",
-        "native/src/knowledge_native.rs",
+        "asterion/web/studio.js",
         "native/src/derivatives.rs",
-        "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "native/src/knowledge_native.rs",
+        "native/src/neutral_view.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -945,13 +960,16 @@
       "source_line": 752,
       "state": "partial-source",
       "sources": [
+        "asterion/knowledge_geometry.py",
+        "asterion/owned/geometry_import.py",
+        "asterion/owned/geometry_native.py",
         "asterion/owned/networks.py",
-        "asterion/owned/production.py",
-        "asterion/owned/training.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
-        "native/src/owned_inference.rs",
-        "native/src/derivatives.rs"
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -966,13 +984,15 @@
       "source_line": 753,
       "state": "partial-source",
       "sources": [
+        "asterion/owned/geometry_import.py",
+        "asterion/owned/motion_native.py",
         "asterion/owned/networks.py",
-        "asterion/owned/production.py",
-        "asterion/owned/training.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
-        "native/src/owned_inference.rs",
-        "native/src/derivatives.rs"
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -1029,13 +1049,15 @@
       "source_line": 756,
       "state": "partial-source",
       "sources": [
+        "asterion/owned/document_revision.py",
+        "asterion/owned/document_revision_native.py",
         "asterion/owned/networks.py",
-        "asterion/owned/production.py",
-        "asterion/owned/training.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
-        "native/src/owned_inference.rs",
-        "native/src/derivatives.rs"
+        "asterion/owned/production.py",
+        "asterion/owned/training.py",
+        "native/src/derivatives.rs",
+        "native/src/owned_inference.rs"
       ],
       "future_tests": [],
       "omissions": [
@@ -1323,10 +1345,14 @@
       "requirement": "Unfamiliar Character, direct use",
       "source_line": 543,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D01@543",
       "runtime_verified": false
@@ -1336,10 +1362,14 @@
       "requirement": "Unfamiliar Art Style, direct use",
       "source_line": 547,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D02@547",
       "runtime_verified": false
@@ -1349,10 +1379,14 @@
       "requirement": "Unfamiliar Theme, actual construction",
       "source_line": 551,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D03@551",
       "runtime_verified": false
@@ -1362,10 +1396,14 @@
       "requirement": "Unfamiliar Artist, original composition",
       "source_line": 555,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D04@555",
       "runtime_verified": false
@@ -1375,10 +1413,14 @@
       "requirement": "Two Motion files on a Character",
       "source_line": 559,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D05@559",
       "runtime_verified": false
@@ -1388,10 +1430,14 @@
       "requirement": "Ordinary anime Artwork with Character, Theme and Art Style",
       "source_line": 563,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D06@563",
       "runtime_verified": false
@@ -1401,10 +1447,14 @@
       "requirement": "Higher-order fusion with different structures",
       "source_line": 567,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D07@567",
       "runtime_verified": false
@@ -1414,10 +1464,14 @@
       "requirement": "Edit canonical Character across independent media",
       "source_line": 577,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D08@577",
       "runtime_verified": false
@@ -1427,10 +1481,14 @@
       "requirement": "Editable 3D construction and reconstruction",
       "source_line": 581,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D09@581",
       "runtime_verified": false
@@ -1440,10 +1498,14 @@
       "requirement": "Cyclic animation with structural and appearance continuity",
       "source_line": 585,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D10@585",
       "runtime_verified": false
@@ -1453,10 +1515,14 @@
       "requirement": "Original music and nonmusical sound",
       "source_line": 589,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D11@589",
       "runtime_verified": false
@@ -1466,10 +1532,14 @@
       "requirement": "Speech and singing using Character vocal identity",
       "source_line": 593,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D12@593",
       "runtime_verified": false
@@ -1479,10 +1549,14 @@
       "requirement": "Writing with semantic, temporal and narrative continuity",
       "source_line": 597,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D13@597",
       "runtime_verified": false
@@ -1492,10 +1566,14 @@
       "requirement": "Multi-subject taxonomy-directed identification",
       "source_line": 601,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D14@601",
       "runtime_verified": false
@@ -1505,10 +1583,14 @@
       "requirement": "Reconstruct operational Knowledge from evidence",
       "source_line": 605,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D15@605",
       "runtime_verified": false
@@ -1518,10 +1600,14 @@
       "requirement": "Construct an original operational file",
       "source_line": 613,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D16@613",
       "runtime_verified": false
@@ -1531,10 +1617,14 @@
       "requirement": "Discover and acquire a reusable mechanism",
       "source_line": 619,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D17@619",
       "runtime_verified": false
@@ -1544,10 +1634,14 @@
       "requirement": "Evolve selectively with independent regression gates",
       "source_line": 625,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D18@625",
       "runtime_verified": false
@@ -1557,10 +1651,14 @@
       "requirement": "Replace an Executable mechanism while preserving compatible Knowledge",
       "source_line": 629,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D19@629",
       "runtime_verified": false
@@ -1570,10 +1668,14 @@
       "requirement": "Delete disposable caches, indexes and embeddings",
       "source_line": 633,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D20@633",
       "runtime_verified": false
@@ -1583,10 +1685,14 @@
       "requirement": "Work offline with no accelerator or external intelligence",
       "source_line": 637,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D21@637",
       "runtime_verified": false
@@ -1596,12 +1702,16 @@
       "requirement": "Cross-file change, conflicts, historical reproducibility and unavailable sources",
       "source_line": 641,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [
         "native/tests/checkpoint19_transactions.rs"
       ],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D22@641",
       "runtime_verified": false
@@ -1611,10 +1721,14 @@
       "requirement": "Bootstrap without a completed File Creator",
       "source_line": 647,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D23@647",
       "runtime_verified": false
@@ -1624,10 +1738,14 @@
       "requirement": "Direct 2D image creation, edit and animation (R01/R02)",
       "source_line": 651,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D24@651",
       "runtime_verified": false
@@ -1637,10 +1755,14 @@
       "requirement": "Nonphysical higher-order artistic fusion (R03)",
       "source_line": 657,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D25@657",
       "runtime_verified": false
@@ -1650,10 +1772,14 @@
       "requirement": "Substantial learned operator and unfamiliar compatible knowledge (R01)",
       "source_line": 663,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D26@663",
       "runtime_verified": false
@@ -1663,10 +1789,14 @@
       "requirement": "Shared Theme version change and independent local variation (R04)",
       "source_line": 667,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D27@667",
       "runtime_verified": false
@@ -1676,10 +1806,14 @@
       "requirement": "Deterministic question, clarification and authorized creative variation (R05)",
       "source_line": 671,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D28@671",
       "runtime_verified": false
@@ -1689,10 +1823,14 @@
       "requirement": "Actual populated interface and conventional-output acceptance (R06)",
       "source_line": 677,
       "state": "future-acceptance-incomplete",
-      "sources": [],
+      "sources": [
+        "asterion/owned/conformance.py",
+        "asterion/owned/independent_glb.py",
+        "asterion/owned/native_evaluation.py"
+      ],
       "future_tests": [],
       "omissions": [
-        "Full fixture-specific future execution and independent acceptance code remains pending."
+        "Complete fixture-specific native-file execution and independent instruments for every required observation are still missing; generic actual-artifact readers and exact scope checks are not complete acceptance coverage. No future acceptance source has been executed."
       ],
       "key": "D29@677",
       "runtime_verified": false
@@ -1711,89 +1849,102 @@
   "training_or_acquisition_executed": false,
   "source_review": "Static source review only; new code has not been built, compiled, imported as product code, executed or tested. Complete source-level reconciliation is still pending.",
   "outstanding_source_obligations": [
-    "Complete source reconciliation of durable scheduler, authenticated task continuations, source invalidation, retained native artifacts and narrowly admitted request-free Wasm replay; current paths are implemented but not fully audited or executed.",
-    "Finish aggregate source/cache/codec/worker memory and time reservations; isolated untrusted codec workers are not yet fully integrated across hosts. Physical SQLite journal bounds are under source implementation.",
-    "Reconcile actual staged candidate Program/Mechanism execution and canonical CAS publication against all edit cases; local coherence must not substitute for independent competence acceptance. Sink verification and append metadata read accounting remain to audit.",
+    "Finish source reconciliation of durable scheduler, authenticated task continuation, invalidation and replay; physical aggregate SQLite main/WAL/temp/shm quotas now have source in operative/tasks_vfs.rs, not execution evidence.",
+    "Finish aggregate operation-memory/work/read accounting and isolated untrusted codec workers. NativeSession live host buffer scopes, bounded C/JNI serialization and actual view-cache capacities now have source; staged all-output retention, remaining parser/codec peaks and sink verification reads remain open.",
+    "Reconcile actual staged candidate Program/Mechanism execution and canonical CAS publication against all edit cases; local coherence must not substitute for independent competence acceptance.",
     "Finish Evolution experience, candidate/promotion/rollback and complete viewer bindings with actual independent evidence.",
-    "Finish generic scoped foreign view/refinement beyond retained computed output views; exact multi-revision native query/invoke registry is present.",
-    "Finish K01 raw GLB pose/skin/morph deformation adapter; file-owned exact graph matching and authenticated graph-task continuation now have source.",
-    "Complete K02 adopted methodology coverage and robust infeasible-branch behavior; reconcile all-subset intervention and full-population production against actual clauses.",
-    "Finish K03 full guarded search/continuous construction and contextual UI source reconciliation; new knowledge_scene.py is source work, not validated scene competence.",
-    "Finish K04 general learned raster/brush extraction and constrained style reconstruction, K05 harmony/polyphony/motif/arrangement construction, and K06 general nonlinear retargeting/interaction with E04.",
+    "Finish generic scoped foreign view/refinement beyond retained computed output views. Reciprocal callbacks now discover only actual signed and independently bound offers; all grants are keyed to exact consumer and source revisions. Automatic grant acquisition/source enrollment and full cross-file cases still need source reconciliation.",
+    "K01 now has file-owned raw GLB pose/skin/morph with all influence sets and exact graph matching; complete intrinsic-buffer validation and general evidence reconstruction remain open.",
+    "Complete K02 adopted methodology coverage, infeasible-branch behavior, all-subset intervention and full-population production against actual clauses.",
+    "K03 now has guarded role search, exact hard gates and continuous geometry/light construction; finish full solver/UI and whole-file behavioral reconciliation.",
+    "K04 general learned raster/brush extraction and constrained style reconstruction remain open; generic exact BVH ray-query source is being connected. K05 now owns harmonic/form/motif/arrangement construction, acoustic articulation acquisition and real reciprocal Sound callbacks; wider production buses and full learned timbre coverage still need implementation. K06 general nonlinear retargeting/interaction with E04 remains open.",
     "Finish every K01-K06 derivative-specific whole-file behavioral reconstruction provider and verify native actions bind actual objects/programs.",
-    "Complete every Annex A content/layout/action source audit. Current source mechanisms do not establish acquired operational content.",
-    "Finish E04 portable spatial controller/realization and two-way deformable/rigid coupling; generic file-owned mechanics and scoped native renderer now have source routes.",
-    "Finish E02 heterogeneous media, texture BSDF fields, moving-shutter geometry and independent radiometric calibration machinery; actual spectral transport and owned radiance scene paths now have source.",
-    "Finish E03 inverse reconstruction, retopology and UV recovery; finish remaining E05/E06/E07/E08 correction and continuation obligations.",
+    "Complete every Annex A content/layout/action source audit. Written mechanisms do not establish acquired operational content.",
+    "E04 portable spatial controller and direct 2D/APNG/Ugoira/video source paths now exist; finish all-case two-way deformable/rigid coupling and automatic material/rig/contact construction.",
+    "E02 spectral transport and owned radiance scene paths now exist; finish heterogeneous media, texture BSDF fields, moving-shutter geometry and independent radiometric calibration machinery.",
+    "Finish E03 inverse reconstruction, retopology and UV recovery; finish remaining E05/E06/E07/E08 semantic correction and continuation obligations. E07 acquired exact-span source-text revision now has source, while general fact/event graph mutation and comprehensive semantic repair remain open.",
     "Finish native owned E09 all-sixteen synthesis/construction beyond the host effect adapter, independent successor and collection maintenance integration.",
-    "Finish complete raw-evidence preprocessing, acquisition/training stage reconciliation and independent acceptance instruments for every domain.",
-    "Complete actual D01-D29/G01-G17 full-product acceptance execution and independent instruments, including every Annex A role/action/effect/output. conformance.py now has concrete actual-artifact readers and exact scope reconciliation, not all instruments.",
+    "Raw-evidence preparation, acquired edit-localization curricula and alias-aware Python tensor ownership now have source. Finish acquisition/training stage reconciliation, all internal tensor activation/analytic memory lifetimes, portable dtype contracts and independent acceptance instruments for every domain.",
+    "Complete actual D01-D29/G01-G17 full-product acceptance runner and independently owned instruments, including every Annex A role/action/effect/output. Actual PNG/APNG/Ugoira/audio/video/text/GLB readers, independent GLB pose/material checks, frozen obligations and resumable paired production measurements now have source, not a complete acceptance implementation.",
     "Complete clause-by-clause source audit, including all 85 ARC/INT/NCA and 8 selected-alternative rows. Source presence is not discharge."
   ],
   "assets_state": "No owned trained models/corpora acquired. Actual acquisition/training code is written but unexecuted; no fake weights or operational demonstration media constructed.",
   "changed_source_locations": [
-    "native/src/neutral",
-    "native/src/operative",
-    "native/src/native_session.rs",
-    "native/src/native_construct.rs",
-    "native/src/native_program.rs",
-    "native/src/native_kernels.rs",
-    "native/src/owned_inference.rs",
-    "native/src/owned_decode.rs",
-    "native/src/owned_codec.rs",
-    "native/src/derivatives.rs",
-    "native/src/knowledge_native.rs",
-    "native/src/neutral_view.rs",
-    "native/src/neutral_view",
-    "native/src/scene_asset.rs",
-    "native/src/scene_dynamic.rs",
-    "native/src/host.rs",
-    "native/android",
-    "asterion/owned",
+    ".github/workflows",
+    "asterion/knowledge_geometry.py",
+    "asterion/knowledge_music.py",
     "asterion/knowledge_providers.py",
+    "asterion/knowledge_scene.py",
     "asterion/native_host.py",
+    "asterion/native_tasks.py",
+    "asterion/owned",
+    "asterion/owned/document_revision.py",
+    "asterion/owned/document_revision_native.py",
+    "asterion/owned/independent_glb.py",
+    "asterion/owned/ownership.py",
+    "asterion/owned/preparation.py",
     "asterion/studio.py",
     "asterion/web",
-    "native/tests",
-    "tests",
     "native/Cargo.toml",
-    "pyproject.toml",
-    ".github/workflows",
+    "native/android",
+    "native/src/derivatives.rs",
+    "native/src/host.rs",
+    "native/src/knowledge_native.rs",
+    "native/src/native_callbacks.rs",
+    "native/src/native_construct.rs",
     "native/src/native_edit.rs",
-    "native/src/native_task_stage.rs",
+    "native/src/native_geometry.rs",
+    "native/src/native_kernels.rs",
+    "native/src/native_memory.rs",
+    "native/src/native_program.rs",
+    "native/src/native_session.rs",
     "native/src/native_task_cache.rs",
+    "native/src/native_task_stage.rs",
     "native/src/native_tasks.rs",
+    "native/src/neutral",
+    "native/src/neutral_view",
+    "native/src/neutral_view.rs",
+    "native/src/operative",
+    "native/src/operative/tasks_vfs.rs",
+    "native/src/owned_codec.rs",
+    "native/src/owned_decode.rs",
+    "native/src/owned_inference.rs",
     "native/src/owned_mechanics.rs",
     "native/src/owned_transport.rs",
-    "asterion/native_tasks.py",
-    "asterion/knowledge_scene.py"
+    "native/src/scene_asset.rs",
+    "native/src/scene_dynamic.rs",
+    "native/tests",
+    "native/tests/checkpoint19_budget.rs",
+    "pyproject.toml",
+    "tests",
+    "tests/test_owned_conformance.py"
   ],
   "source_status": "active implementation; source has not been built, compiled, executed or accepted",
   "current_resumption": {
     "native_shared": [
-      "Complete source reconciliation of durable scheduler, authenticated task continuations, source invalidation, retained native artifacts and narrowly admitted request-free Wasm replay; current paths are implemented but not fully audited or executed.",
-      "Finish aggregate source/cache/codec/worker memory and time reservations; isolated untrusted codec workers are not yet fully integrated across hosts. Physical SQLite journal bounds are under source implementation.",
-      "Reconcile actual staged candidate Program/Mechanism execution and canonical CAS publication against all edit cases; local coherence must not substitute for independent competence acceptance. Sink verification and append metadata read accounting remain to audit.",
+      "Finish source reconciliation of durable scheduler, authenticated task continuation, invalidation and replay; physical aggregate SQLite main/WAL/temp/shm quotas now have source in operative/tasks_vfs.rs, not execution evidence.",
+      "Finish aggregate operation-memory/work/read accounting and isolated untrusted codec workers. NativeSession live host buffer scopes, bounded C/JNI serialization and actual view-cache capacities now have source; staged all-output retention, remaining parser/codec peaks and sink verification reads remain open.",
+      "Reconcile actual staged candidate Program/Mechanism execution and canonical CAS publication against all edit cases; local coherence must not substitute for independent competence acceptance.",
       "Finish Evolution experience, candidate/promotion/rollback and complete viewer bindings with actual independent evidence.",
-      "Finish generic scoped foreign view/refinement beyond retained computed output views; exact multi-revision native query/invoke registry is present."
+      "Finish generic scoped foreign view/refinement beyond retained computed output views. Reciprocal callbacks now discover only actual signed and independently bound offers; all grants are keyed to exact consumer and source revisions. Automatic grant acquisition/source enrollment and full cross-file cases still need source reconciliation."
     ],
     "knowledge": [
-      "Finish K01 raw GLB pose/skin/morph deformation adapter; file-owned exact graph matching and authenticated graph-task continuation now have source.",
-      "Complete K02 adopted methodology coverage and robust infeasible-branch behavior; reconcile all-subset intervention and full-population production against actual clauses.",
-      "Finish K03 full guarded search/continuous construction and contextual UI source reconciliation; new knowledge_scene.py is source work, not validated scene competence.",
-      "Finish K04 general learned raster/brush extraction and constrained style reconstruction, K05 harmony/polyphony/motif/arrangement construction, and K06 general nonlinear retargeting/interaction with E04.",
+      "K01 now has file-owned raw GLB pose/skin/morph with all influence sets and exact graph matching; complete intrinsic-buffer validation and general evidence reconstruction remain open.",
+      "Complete K02 adopted methodology coverage, infeasible-branch behavior, all-subset intervention and full-population production against actual clauses.",
+      "K03 now has guarded role search, exact hard gates and continuous geometry/light construction; finish full solver/UI and whole-file behavioral reconciliation.",
+      "K04 general learned raster/brush extraction and constrained style reconstruction remain open; generic exact BVH ray-query source is being connected. K05 now owns harmonic/form/motif/arrangement construction, acoustic articulation acquisition and real reciprocal Sound callbacks; wider production buses and full learned timbre coverage still need implementation. K06 general nonlinear retargeting/interaction with E04 remains open.",
       "Finish every K01-K06 derivative-specific whole-file behavioral reconstruction provider and verify native actions bind actual objects/programs.",
-      "Complete every Annex A content/layout/action source audit. Current source mechanisms do not establish acquired operational content."
+      "Complete every Annex A content/layout/action source audit. Written mechanisms do not establish acquired operational content."
     ],
     "executables": [
-      "Finish E04 portable spatial controller/realization and two-way deformable/rigid coupling; generic file-owned mechanics and scoped native renderer now have source routes.",
-      "Finish E02 heterogeneous media, texture BSDF fields, moving-shutter geometry and independent radiometric calibration machinery; actual spectral transport and owned radiance scene paths now have source.",
-      "Finish E03 inverse reconstruction, retopology and UV recovery; finish remaining E05/E06/E07/E08 correction and continuation obligations.",
+      "E04 portable spatial controller and direct 2D/APNG/Ugoira/video source paths now exist; finish all-case two-way deformable/rigid coupling and automatic material/rig/contact construction.",
+      "E02 spectral transport and owned radiance scene paths now exist; finish heterogeneous media, texture BSDF fields, moving-shutter geometry and independent radiometric calibration machinery.",
+      "Finish E03 inverse reconstruction, retopology and UV recovery; finish remaining E05/E06/E07/E08 semantic correction and continuation obligations. E07 acquired exact-span source-text revision now has source, while general fact/event graph mutation and comprehensive semantic repair remain open.",
       "Finish native owned E09 all-sixteen synthesis/construction beyond the host effect adapter, independent successor and collection maintenance integration.",
-      "Finish complete raw-evidence preprocessing, acquisition/training stage reconciliation and independent acceptance instruments for every domain."
+      "Raw-evidence preparation, acquired edit-localization curricula and alias-aware Python tensor ownership now have source. Finish acquisition/training stage reconciliation, all internal tensor activation/analytic memory lifetimes, portable dtype contracts and independent acceptance instruments for every domain."
     ],
     "acceptance": [
-      "Complete actual D01-D29/G01-G17 full-product acceptance execution and independent instruments, including every Annex A role/action/effect/output. conformance.py now has concrete actual-artifact readers and exact scope reconciliation, not all instruments.",
+      "Complete actual D01-D29/G01-G17 full-product acceptance runner and independently owned instruments, including every Annex A role/action/effect/output. Actual PNG/APNG/Ugoira/audio/video/text/GLB readers, independent GLB pose/material checks, frozen obligations and resumable paired production measurements now have source, not a complete acceptance implementation.",
       "Complete clause-by-clause source audit, including all 85 ARC/INT/NCA and 8 selected-alternative rows. Source presence is not discharge."
     ],
     "later_phases": [

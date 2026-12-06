@@ -22,16 +22,28 @@ class ProductionResult:
     receipts: list[dict] = field(default_factory=list)
     status: str = "unaccepted_candidate"
     quality: str = "requires_independent_evaluation"
+    _memory: object = field(default=None,repr=False,compare=False)
+
+    def close(self):
+        """Release the retained result after its consumers/exporters finish."""
+        self.native_state.clear();self.outputs.clear();self.receipts.clear()
+        if self._memory is not None:self._memory.close();self._memory=None
+
+    def __enter__(self):return self
+    def __exit__(self,*failure):self.close()
 
 
 def integrate_field(field, shape, context, *, steps, seed, device, budget, source=None,
-                    initial=None, constraint=None, checkpoint=None):
+                    initial=None, constraint=None, checkpoint=None, retention=None):
     """Heun integration of an acquired flow, with checkpointable native state."""
     if type(steps) is not int or steps <= 0 or any(type(n) is not int or n <= 0 for n in shape):
         raise OwnedFault("invalid_input", "Invalid flow schedule or extent")
+    if retention is None:
+        raise OwnedFault("invalid_residency","Native flow output requires an explicit retained-result owner")
     generator = torch.Generator(device=device).manual_seed(seed)
     size = math.prod(shape) * 4
     budget.charge(reserve=size * 5)
+    transferred=False
     try:
         if initial is None:
             state = torch.randn(shape, device=device, generator=generator)
@@ -48,16 +60,27 @@ def integrate_field(field, shape, context, *, steps, seed, device, budget, sourc
                 proposal = state + velocity / steps
                 next_time = torch.full((shape[0],), (step + 1) / steps, device=device)
                 corrected = field(proposal, next_time, context, source=source)
-                state = state + (velocity + corrected) / (2 * steps)
+                # Bound explicit integration storage: no chained expression
+                # leaves two unadmitted arithmetic temporaries beside all
+                # five live field/state arrays. Existing checkpoint states
+                # stay immutable because the replacement is a new tensor.
+                del proposal
+                correction=velocity+corrected
+                del velocity,corrected
+                correction.mul_(1/(2*steps))
+                state=state+correction
+                del correction
                 if constraint is not None:
                     state = constraint(state, (step + 1) / steps)
                 if not torch.isfinite(state).all():
                     raise OwnedFault("nonfinite_inference", "Owned vector field left its numerical domain")
                 if checkpoint is not None:
                     checkpoint({"step": step + 1, "steps": steps, "seed": seed, "state": state})
+        retention.claim(state,credit=size)
+        transferred=True
         return state
     finally:
-        budget.release(size * 5)
+        budget.release(size * (4 if transferred else 5))
 
 
 class ProductionSession:
@@ -69,6 +92,18 @@ class ProductionSession:
         self.tokenizer = tokenizer or ByteTokenizer(self.assets.get("tokenizer", {}).get("merges", ()))
         if self.tokenizer.vocabulary > self.spec.vocabulary:
             raise OwnedFault("incompatible_tokenizer", "Tokenizer exceeds owned token embedding")
+        from .ownership import MemoryOwner
+        self._residency=MemoryOwner(self.context.budget)
+        self._residency.claim(tuple(self.model.parameters())+tuple(self.model.buffers()))
+        self._scratch=None
+
+    def close(self):
+        if self._scratch is not None:
+            raise OwnedFault("invalid_residency","An active production must finish/cancel before its model residency closes")
+        self._residency.close()
+
+    def __enter__(self):return self
+    def __exit__(self,*failure):self.close()
 
     def _context(self, request):
         tokens = self.tokenizer.encode(request.get("brief", ""), bos=True, eos=True)
@@ -109,6 +144,23 @@ class ProductionSession:
         return context
 
     def produce(self, request):
+        from .ownership import MemoryOwner
+        if self._residency.closed or self._scratch is not None:
+            raise OwnedFault("invalid_residency","Production session is closed or already executing under this memory grant")
+        self._scratch=MemoryOwner(self.context.budget)
+        try:
+            result=self._produce(request)
+            result._memory=MemoryOwner(self.context.budget)
+            try:result._memory.claim((result.native_state,result.outputs,result.receipts))
+            except BaseException:
+                result.close()
+                raise
+            return result
+        finally:
+            self._scratch.close();self._scratch=None
+            self._context_mask=None;self._retained_construction=None
+
+    def _produce(self, request):
         from .training import REQUIRED_ACQUISITION_COMPONENTS
         missing = REQUIRED_ACQUISITION_COMPONENTS[self.spec.profile] - set(self.assets.get("acquisition_components", ()))
         if missing:
@@ -122,8 +174,9 @@ class ProductionSession:
         if request.get("resources"):
             from .resources import selected_inputs
             request = selected_inputs(self.context, request)
-        before = self.bundle.parameter_digest()
+        before = self.bundle.parameter_digest(budget=self.context.budget)
         context = self._context(request)
+        self._scratch.claim((context,self._context_mask))
         with torch.inference_mode():
             dispatch = {"E01": self._image, "E02": self._image, "E03": self._geometry,
                         "E04": self._animation, "E05": self._sound, "E06": self._voice,
@@ -138,7 +191,7 @@ class ProductionSession:
                     returned = self.context.invoke(binding["contract"], inputs)
                     result.native_state = returned[binding["result_role"]]
             witnesses = self.context.accept(request.get("predicates", ()), result.native_state)
-        if before != self.bundle.parameter_digest():
+        if before != self.bundle.parameter_digest(budget=self.context.budget):
             raise OwnedFault("receiver_adaptation", "Native consumption changed receiving parameters")
         result.receipts.extend(self.context.receipts)
         result.receipts.append({"model": self.bundle.revision, "parameter_digest": before, "seed": request["seed"], "exact_witnesses": witnesses})
@@ -158,8 +211,16 @@ class ProductionSession:
             field = lambda state, time, native, source=None: flow(state, time, native, source=source, native_mask=mask)
         latent = integrate_field(field or flow, shape, context, steps=request["steps"], seed=request["seed"],
                                  device=self.device, budget=self.context.budget, source=encoded_source,
-                                 initial=request.get("resume"), checkpoint=request.get("checkpoint"))
-        return flow.codec.decode(latent, extent), latent
+                                 initial=request.get("resume"), checkpoint=request.get("checkpoint"),retention=self._scratch)
+        amount=math.prod(extent)*self.spec.input_channels*4
+        self.context.budget.charge(reserve=amount)
+        transferred=False
+        try:
+            decoded=flow.codec.decode(latent,extent)
+            self._scratch.claim(decoded,credit=amount);transferred=True
+            return decoded,latent
+        finally:
+            if not transferred:self.context.budget.release(amount)
 
     def _image(self, request, context):
         import numpy as np
@@ -175,13 +236,14 @@ class ProductionSession:
         decoded, latent = self._flow(self.model, request, context, (height, width), source=source)
         pixels = ((decoded[0].permute(1, 2, 0).clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).cpu().numpy()
         if source is not None:
-            mask = np.asarray(request["editable_mask"], dtype=bool)
-            if mask.shape != (height, width):
-                raise OwnedFault("invalid_input", "Editable region mask mismatch")
+            from .editing import editable_region
+            mask,locality=editable_region(self.model,source,context,self._context_mask,policy=self.assets["edit_calibration"],
+                budget=self.context.budget,retention=self._scratch,protected=request.get("protected_mask"))
             pixels[~mask] = source_pixels[~mask]
         state = {"pixels": pixels, "latent": latent, "regions": request.get("regions", {}),
                  "source_revision": request.get("source_revision"), "native_2d": True,
-                 "generated_content": True, "protected_mask": None if source is None else ~mask}
+                 "generated_content": True, "protected_mask": None if source is None else ~mask,
+                 "locality":None if source is None else locality}
         return ProductionResult(self.spec.profile, state)
 
     def _animation(self, request, context):
@@ -211,13 +273,14 @@ class ProductionSession:
         decoded, latent = self._flow(self.model, request, context, (count, height, width), source=source)
         frames = ((decoded[0].permute(1, 2, 3, 0).clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).cpu().numpy()
         if source_pixels is not None:
-            mask = np.asarray(request["editable_mask"], dtype=bool)
-            if mask.shape != (height, width):
-                raise OwnedFault("invalid_input", "Protected 2D animation mask mismatch")
+            from .editing import editable_region
+            mask,locality=editable_region(self.model,source[:,:,0],context,self._context_mask,policy=self.assets["edit_calibration"],
+                budget=self.context.budget,retention=self._scratch,protected=request.get("protected_mask"))
             frames[:, ~mask] = source_pixels[~mask]
         return ProductionResult("E04", {"frames": frames, "durations": durations, "latent": latent,
                                          "regions": request.get("regions", {}), "native_2d": True,
                                          "source_revision": request.get("source_revision"),
+                                         "locality":None if source_pixels is None else locality,
                                          "completion_status": "generated_not_observed"})
 
     def _sample_token(self, logits, request, generator, *, allowed=None):
@@ -268,16 +331,30 @@ class ProductionSession:
                 raise OwnedFault("unavailable_source", "Pinned narrative memory could not be selected")
             memory_record = selected["records"][0]["value"]
         memory = NarrativeMemory.from_record(memory_record)
+        if "original_text" in request:
+            from .document_revision import source_context
+            context = source_context(self.model, self.tokenizer, request["original_text"], context, memory,
+                assets=self.assets, request=request, budget=self.context.budget, retention=self._scratch)
         planning = construct_plan(self.model, self.tokenizer, context, memory,
                                   assets=self.assets, request=request, budget=self.context.budget)
         context = planning["native_context"]
-        prefix = self.tokenizer.encode(request.get("prefix", ""), bos=True)
-        generated = self._sequence(self.model, prefix, context, request)
-        text = self.tokenizer.decode(generated)
+        self._scratch.claim(planning)
+        revision = None
+        if "original_text" in request:
+            from .document_revision import revise_document
+            revision = revise_document(self.model, self.tokenizer, request["original_text"], context, memory, planning,
+                assets=self.assets, request=request, budget=self.context.budget, retention=self._scratch)
+            text, generated = revision["text"], revision["tokens"]
+            context = revision.pop("nativeContext")
+        else:
+            prefix = self.tokenizer.encode(request.get("prefix", ""), bos=True)
+            generated = self._sequence(self.model, prefix, context, request)
+            text = self.tokenizer.decode(generated)
         state = {"text": text, "tokens": generated, "document": request.get("document"),
                  "proposed_events": planning["plan"]["events"], "discourse": planning["plan"]["structure"],
                  "narrative_memory": planning["memory"], "causal_trace": planning["causal_trace"],
-                 "plan_tokens": planning["plan_tokens"], "source_spans": request.get("source_spans", {})}
+                 "plan_tokens": planning["plan_tokens"], "source_spans": request.get("source_spans", {}),
+                 "revision": revision}
         state["semantic_witnesses"] = parse_back(self.model, self.tokenizer, text, planning["plan"], context,
             policy=self.assets.get("semantic_calibration"), budget=self.context.budget)
         contradictions = [w for w in state["semantic_witnesses"] if w["status"] == "contradicted"]
@@ -288,14 +365,6 @@ class ProductionSession:
         if request.get("semantic_contract"):
             verified = self.context.invoke(request["semantic_contract"], {**request["semantic_inputs"], request["text_role"]: text})
             state.update(verified[request["semantic_result_role"]])
-        if request.get("edit_span"):
-            original = request["original_text"]
-            start, end = request["edit_span"]
-            if not 0 <= start <= end <= len(original):
-                raise OwnedFault("invalid_input", "Requested document edit span")
-            state["replacement"] = text
-            state["text"] = original[:start] + text + original[end:]
-            state["protected_prefix"], state["protected_suffix"] = original[:start], original[end:]
         return ProductionResult("E07", state)
 
     def _sound(self, request, context):
@@ -321,21 +390,56 @@ class ProductionSession:
             if samples.shape != (request["samples"], self.spec.input_channels):
                 raise OwnedFault("semantic_incompatibility", "Source audio needs an explicit native duration/channel transformation")
             source = torch.as_tensor(samples.T[None], device=self.device, dtype=context.dtype)
-        state = {"sample_rate": self.spec.sample_rate, "score": arrangement["score"], "score_tokens": arrangement["tokens"],
+        state = {"sample_rate": self.spec.sample_rate, "score": arrangement["score"], "nativeScore":request.get("nativeScore"),"score_tokens": arrangement["tokens"],
                  "causal_trace": arrangement["causal_trace"], "components": {}, "latents": {}, "processing": {}}
+        processing=sound.processing_chains(request.get("nativeScore"),arrangement["score"],request.get("source_processing",request.get("processing",{})),sample_rate=self.spec.sample_rate)
+        native_score=request.get("nativeScore")
+        source_bindings={} if native_score is None else native_score["score"].get("arrangement",{}).get("sourceOperators",{})
+        if not set(source_bindings)<={source["id"] for source in arrangement["score"]["sources"]}:
+            raise OwnedFault("invalid_native_scope","Artist source operator does not bind an actual realized source role")
+        state["native_sources"]={}
         for component in arrangement["score"]["sources"]:
             identity = component["id"]
-            selected = {"score": arrangement["score"], "source": identity}
-            tokens = self.tokenizer.encode(canonical(selected).decode(), bos=True, eos=True)
-            score_tensor = torch.tensor([tokens], device=self.device, dtype=torch.long)
-            def field(latent, time, native, *, source=None):
-                return self.model(latent, time, native, score_tensor, source=source, native_mask=self._context_mask)
-            component_request = {**request, "seed": int(digest({"seed": request["seed"], "source": identity})[:16], 16)}
-            decoded, latent = self._flow(self.model.audio, component_request, context, (request["samples"],), source=source, field=field)
-            samples = decoded[0].transpose(0, 1).cpu().numpy()
+            if identity in source_bindings:
+                import numpy as np
+                binding=source_bindings[identity]
+                offers=[offer for offer in self.context.offers if offer.owner==binding["namespace"] and offer.revision==binding["revision"]
+                    and offer.mechanism==binding["operation"] and binding["performanceRole"] in offer.input_roles and binding["signalRole"] in offer.output_roles]
+                if len(offers)!=1:
+                    raise OwnedFault("unavailable_binding","Artist source realization needs its actual pinned scoped native offer")
+                performance={"score":native_score,"realization":arrangement["score"],"source":component,"sampleRate":self.spec.sample_rate,
+                    "sampleCount":request["samples"],"seed":request["seed"]}
+                waveform=self.context.invoke_offer(offers[0],{binding["performanceRole"]:performance})[binding["signalRole"]]
+                signal=waveform["signal"]
+                if isinstance(signal,dict):
+                    from .native_backend import tensor_values
+                    signal=tensor_values(signal)
+                signal=np.asarray(signal)
+                if waveform["sampleRate"]!=self.spec.sample_rate or waveform["clock"]["sampleRate"]!=self.spec.sample_rate or waveform["clock"]["sampleCount"]!=request["samples"] or signal.ndim!=3 or signal.shape[0]!=1 or signal.shape[1] not in (1,2) or signal.shape[2]!=request["samples"] or not np.isfinite(signal).all():
+                    raise OwnedFault("semantic_incompatibility","Actual Artist waveform is not on the bound complete sample clock")
+                samples,latent=signal[0].T,None
+                state["native_sources"][identity]={"binding":binding,"waveform":waveform}
+                self._scratch.claim(state["native_sources"][identity])
+            else:
+                selected = {"score": arrangement["score"], "source": identity}
+                tokens = self.tokenizer.encode(canonical(selected).decode(), bos=True, eos=True)
+                score_tensor = torch.tensor([tokens], device=self.device, dtype=torch.long)
+                def field(latent, time, native, *, source=None):
+                    return self.model(latent, time, native, score_tensor, source=source, native_mask=self._context_mask)
+                component_request = {**request, "seed": int(digest({"seed": request["seed"], "source": identity})[:16], 16)}
+                decoded, latent = self._flow(self.model.audio, component_request, context, (request["samples"],), source=source, field=field)
+                samples = decoded[0].transpose(0, 1).cpu().numpy()
             effects = []
-            for effect in request.get("source_processing", {}).get(identity, ()):
-                if effect["operation"] == "filter":
+            for effect in processing.get(identity, ()):
+                if effect["operation"] == "gain":
+                    gain=effect["gain"]
+                    envelope=dsp.gain_curve(gain,len(samples),self.spec.sample_rate) if isinstance(gain,list) else float(gain)
+                    samples=samples*(envelope[:,None] if hasattr(envelope,"shape") else envelope)
+                    effects.append(effect)
+                elif effect["operation"] == "biquad":
+                    samples,memory=dsp.filter_coefficients(samples,effect["coefficients"],budget=self.context.budget,retention=self._scratch,state=effect.get("state"))
+                    effects.append({**effect,"continuation":memory})
+                elif effect["operation"] == "filter":
                     samples, memory = dsp.filter_biquad(samples, self.spec.sample_rate, effect["kind"], effect["frequency"],
                         quality=effect["quality"], gain_db=effect.get("gain_db", 0), state=effect.get("state"))
                     effects.append({**effect, "continuation": memory})
@@ -480,15 +584,50 @@ class ProductionSession:
                                          "attributed_identity": request.get("identity_revision")})
 
     def _geometry(self, request, context):
+        import numpy as np
         from .geometry import construct_mesh
         from . import spatial
+        references=request.get("reference_images")
+        if references is None and request.get("source_pixels") is not None:
+            references=[request["source_pixels"]]
+        reference_state=None
+        if request.get("source_mesh") is not None:
+            from .native_backend import native_value
+            from .construction import direct_context
+            source=request["source_mesh"]
+            actual={key:source[key] for key in ("document","primitives","materials","nodes","skins","animations")}
+            native=native_value(actual,budget=self.context.budget)
+            fields,mask,retained=direct_context(self.model,self.tokenizer,native,request.get("construction_profile",self.assets["construction_profile"]),
+                device=self.device,budget=self.context.budget)
+            context=torch.cat((context,fields),1);self._context_mask=torch.cat((self._context_mask,mask),-1)
+            reference_state={"source_geometry":source,"conditioning":retained,"original_source_preserved":True}
+        if references is not None:
+            extent=request["reference_extent"]
+            views=[]
+            for image in references:
+                original=np.asarray(image)
+                exports.rgba_bytes(original)
+                pixels=torch.as_tensor(original.copy(),device=self.device,dtype=context.dtype).permute(2,0,1)[None]/127.5-1
+                if pixels.shape[1]!=self.spec.input_channels:
+                    if pixels.shape[1]==4 and self.spec.input_channels==3:
+                        pixels=pixels[:,:3]
+                    else:
+                        raise OwnedFault("incompatible_observation","Reference channels differ from the actual learned image encoder")
+                pixels=F.interpolate(pixels,size=tuple(extent),mode="bilinear",align_corners=False,antialias=True)
+                views.append(pixels[0])
+            if not views:
+                raise OwnedFault("unavailable_observation","Reference reconstruction has no actual images")
+            context,self._context_mask=self.model.observation_context(torch.stack(views)[None],context,self._context_mask)
+            reference_state={**(reference_state or {}),"images":references,"conditioning_extent":extent,"calibration":request.get("reference_cameras"),
+                "interpretation":"image-derived-reconstruction","unobserved_geometry":"requires-owned-inference-and-uncertainty"}
         if request.get("depth_views"):
             volume = spatial.fuse_depth(request["depth_views"], **request["volume"], budget=self.context.budget)
             component = spatial.extract_surface(volume, budget=self.context.budget)
             state = {"components": [component], "materials": [], "joints": [], "reconstruction": volume,
                      "epistemic": "derived-reconstruction", "source_revision": request.get("source_revision")}
         else:
-            state = construct_mesh(self.model, context, request, self.context.budget)
+            state = construct_mesh(self.model, context, request, self.context.budget,native_mask=self._context_mask)
+        state["reference_observations"]=reference_state
         for index, component in enumerate(state["components"]):
             actual = spatial.topology(component, area_tolerance=request.get("area_tolerance", 1e-12), require_manifold=request.get("require_manifold", False))
             component["geometric_normals"] = actual["normals"].tolist()

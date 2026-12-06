@@ -315,6 +315,14 @@ impl Reader {
     pub fn inspect(path: impl AsRef<Path>, limits: ReadLimits) -> Result<Self> {
         Self::from_file(File::open(path)?, limits, &SignedManifest::verify_origin, AuthorityState::VerifiedOriginOnly, None,None)
     }
+    /// Origin verification under one caller-owned metadata read grant. This
+    /// grants no authority trust; trusted open still requires an authorizer.
+    pub fn inspect_bounded(path:impl AsRef<Path>,limits:ReadLimits,maximum_read:u64,cancel:&AtomicBool)->Result<Self>{
+        Self::from_file(File::open(path)?,limits,&SignedManifest::verify_origin,AuthorityState::VerifiedOriginOnly,None,Some((maximum_read,cancel)))
+    }
+    pub fn inspect_revision_bounded(path:impl AsRef<Path>,limits:ReadLimits,revision:Digest,maximum_read:u64,cancel:&AtomicBool)->Result<Self>{
+        Self::from_file(File::open(path)?,limits,&SignedManifest::verify_origin,AuthorityState::VerifiedOriginOnly,Some(revision),Some((maximum_read,cancel)))
+    }
     fn from_file(mut file: File, limits: ReadLimits, authorize: &dyn Fn(&SignedManifest) -> Result<()>,
         authority: AuthorityState, required: Option<Digest>,grant:Option<(u64,&AtomicBool)>) -> Result<Self> {
         limits.validate()?;
@@ -699,7 +707,7 @@ impl Writer {
         drop(sink);
         if cancel.load(Ordering::Acquire) { return Err("E_CANCELLED: native export promotion revoked".into()); }
         staging.persist_noclobber(path)?;
-        File::open(parent)?.sync_all()?;
+        crate::operative::durable::sync_directory(parent)?;
         Ok(commit)
     }
 }

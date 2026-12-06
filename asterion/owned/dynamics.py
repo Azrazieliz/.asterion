@@ -94,13 +94,19 @@ def skin(components,joints,local_rotations,root_translation,inverse_bind,budget)
     result=[]
     for component in components:
         vertices=finite_array(component["vertices"])
-        indices=np.asarray(component["joint_indices"],dtype=np.int64)
-        weights=finite_array(component["weights"],indices.shape)
-        if vertices.ndim!=2 or vertices.shape[1]!=3 or indices.shape!=(len(vertices),4) or (indices<0).any() or (indices>=len(joints)).any() or (weights<0).any() or not np.allclose(weights.sum(1),1,rtol=0,atol=1e-8):
+        source_indices=component["joint_indices"]
+        source_weights=component["weights"]
+        if vertices.ndim!=2 or vertices.shape[1]!=3 or len(source_indices)!=len(vertices) or len(source_weights)!=len(vertices):
             raise OwnedFault("invalid_rig","Actual skin weights/joint indices are not a normalized declared skin")
-        budget.charge(work=len(vertices)*4*16)
-        homogeneous=np.c_[vertices,np.ones(len(vertices))]
-        deformed=np.einsum("nijk,nk,ni->nj",transforms[indices],homogeneous,weights)
+        deformed=np.zeros((len(vertices),4))
+        for index,(palette,values) in enumerate(zip(source_indices,source_weights)):
+            if len(palette)==0 or len(palette)!=len(values) or any(not isinstance(value,(int,np.integer)) or isinstance(value,(bool,np.bool_)) for value in palette):
+                raise OwnedFault("invalid_rig","Actual native joint influence rows are not paired")
+            palette=np.asarray(palette,dtype=np.int64);weights=finite_array(values,(len(palette),))
+            if (palette<0).any() or (palette>=len(joints)).any() or (weights<0).any() or not math.isclose(math.fsum(weights),1,rel_tol=0,abs_tol=1e-8):
+                raise OwnedFault("invalid_rig","Complete actual skin influences must be normalized against existing joints")
+            budget.charge(work=len(palette)*16)
+            deformed[index]=np.einsum("ijk,k,i->j",transforms[palette],np.r_[vertices[index],1.],weights)
         if not np.allclose(deformed[:,3],1,rtol=0,atol=1e-7):
             raise OwnedFault("invalid_transform","Actual skin transform changed homogeneous position weight")
         result.append({**component,"vertices":deformed[:,:3],"source_vertices":vertices,"skin_transforms":transforms})

@@ -202,11 +202,31 @@ function nativeWaveform(canvas, rows, total, position) {
     c.moveTo(x, height / 2 - maximum * height * .42); c.lineTo(x, height / 2 - minimum * height * .42); }
   c.stroke(); if (position != null) { c.strokeStyle = "#d9c79b"; c.beginPath(); c.moveTo(position * width, 0); c.lineTo(position * width, height); c.stroke(); }
 }
+function nativeQuantity(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (Array.isArray(value) && value.length === 2 && value.every(Number.isSafeInteger) && value[1] > 0) return value[0] / value[1];
+  if (value && Number.isSafeInteger(value.numerator) && Number.isSafeInteger(value.denominator) && value.denominator > 0) return value.numerator / value.denominator;
+  throw new Error("This selection has no finite explicit native clock coordinate.");
+}
+function musicalClock(score, declared) {
+  const events = score.events || score.notes || [], ticks = events.length && events.every(event => event.startTick !== undefined && event.durationTicks !== undefined);
+  if (!ticks) return { toSeconds: nativeQuantity, fromSeconds: nativeQuantity };
+  const resolution = declared?.ticksPerBeat ?? score.ticksPerBeat;
+  if (!Number.isSafeInteger(resolution) || resolution <= 0) return null;
+  if (declared?.tempoBeatsPerMinute !== undefined) { const tempo = nativeQuantity(declared.tempoBeatsPerMinute); if (tempo <= 0) throw new Error("The native tempo must be positive.");
+    return { toSeconds: value => nativeQuantity(value) * 60 / (tempo * resolution), fromSeconds: value => value * tempo * resolution / 60 }; }
+  if (declared?.tempoSegments?.length) { const segments = []; let elapsed = 0, expectedTick = 0;
+    for (const segment of declared.tempoSegments) { const start = nativeQuantity(segment.startTick), end = nativeQuantity(segment.endTick), tempo = nativeQuantity(segment.tempoBeatsPerMinute);
+      if (start !== expectedTick || end <= start || tempo <= 0) throw new Error("The authored tempo map has a gap, overlap or invalid native interval.");
+      const duration = (end - start) * 60 / (tempo * resolution); segments.push({ start, end, tempo, seconds: elapsed, endSeconds: elapsed + duration }); elapsed += duration; expectedTick = end; }
+    return { toSeconds: value => { const tick = nativeQuantity(value), segment = segments.find(row => tick >= row.start && tick <= row.end); if (!segment) throw new Error("This event is outside the actual score/audio clock correspondence."); return segment.seconds + (tick - segment.start) * 60 / (segment.tempo * resolution); },
+      fromSeconds: value => { const segment = segments.find(row => value >= row.seconds && value <= row.endSeconds); return segment ? segment.start + (value - segment.seconds) * segment.tempo * resolution / 60 : null; } };
+  }
+  return null;
+}
 function scoreView(score, selected) {
   const canvas = el("canvas", null, "score"), events = score.events || score.notes || []; if (!events.length) return el("p", "No aligned score is present.", "copy");
-  const quantity = value => { if (typeof value === "number" && Number.isFinite(value)) return value;
-    if (value && Number.isSafeInteger(value.numerator) && Number.isSafeInteger(value.denominator) && value.denominator > 0) return value.numerator / value.denominator;
-    throw new Error("This score has no finite explicit native clock coordinate."); };
+  const quantity = nativeQuantity;
   const ticks = events.every(event => event.startTick !== undefined && event.durationTicks !== undefined),
     timed = events.map((event, index) => ({ event, index, start: quantity(ticks ? event.startTick : event.start ?? event.onset), duration: quantity(ticks ? event.durationTicks : event.duration) }));
   if (timed.some(row => row.start < 0 || row.duration <= 0)) throw new Error("This native score contains an invalid event interval.");
@@ -217,7 +237,8 @@ function scoreView(score, selected) {
     end = timed.reduce((end, row) => Math.max(end, row.start + row.duration), 0), rectangles = [], c = canvas.getContext("2d");
   canvas.width = 1200; canvas.height = 280 + 18 * unpitched.length; canvas.tabIndex = 0;
   canvas.setAttribute("role", "img"); canvas.setAttribute("aria-label", `Actual native score, ${events.length} events, ${ticks ? "ticks" : "seconds"}. Use arrow keys to select events.`);
-  let active = -1;
+  let active = -1, playhead = null;
+  const roles = [...new Set(events.map(event => event.role || event.source || event.kind))], colors = ["#d9c79b", "#8ab2b8", "#a4bca1", "#c2a8c9", "#d2a893", "#a8b8d5"];
   for (const row of timed) { const pitch = pitchOf(row.event), x = row.start / end * 1110 + 70, w = row.duration / end * 1110,
       y = pitch === null ? 244 + unpitched.indexOf(row.event.role || row.event.source || row.event.kind) * 18 : 210 - (pitch - low) / Math.max(Number.EPSILON, high - low) * 170;
     rectangles.push({ ...row, x, y, width: Math.max(2, w - 1), height: 7 }); }
@@ -225,12 +246,14 @@ function scoreView(score, selected) {
     c.fillText(ticks ? "Native ticks" : "Seconds", 70, 18); c.fillText(end.toPrecision(6), 1110, 18);
     if (pitched.length) { c.fillText(frequencyPitch ? `${(2 ** high).toPrecision(4)} Hz` : high.toPrecision(4), 4, 45); c.fillText(frequencyPitch ? `${(2 ** low).toPrecision(4)} Hz` : low.toPrecision(4), 4, 214); }
     for (const [index, role] of unpitched.entries()) c.fillText(String(role || "Unpitched"), 4, 251 + index * 18);
-    for (const row of rectangles) { c.fillStyle = row.index === active ? "#f4e3b2" : row.event.role === "melody" ? "#d9c79b" : "#8ab2b8"; c.fillRect(row.x, row.y, row.width, row.height); } };
+    for (const row of rectangles) { c.fillStyle = row.index === active ? "#fff0c8" : colors[roles.indexOf(row.event.role || row.event.source || row.event.kind) % colors.length]; c.fillRect(row.x, row.y, row.width, row.height); }
+    if (playhead !== null && playhead >= 0 && playhead <= end) { const x = 70 + playhead / end * 1110; c.strokeStyle = "#f6ead0"; c.lineWidth = 2; c.beginPath(); c.moveTo(x, 26); c.lineTo(x, canvas.height - 12); c.stroke(); } };
   const choose = row => { active = row.index; paint(); selected(row.event, row.index); };
   canvas.onclick = event => { const bounds = canvas.getBoundingClientRect(), x = (event.clientX - bounds.left) / bounds.width * canvas.width, y = (event.clientY - bounds.top) / bounds.height * canvas.height,
       hit = rectangles.find(row => x >= row.x && x <= row.x + row.width && y >= row.y - 5 && y <= row.y + row.height + 5); if (hit) choose(hit); };
   canvas.onkeydown = event => { if (!["ArrowLeft", "ArrowRight", "Home", "End", "Enter"].includes(event.key)) return; event.preventDefault();
     const index = event.key === "Home" ? 0 : event.key === "End" ? rectangles.length - 1 : event.key === "ArrowLeft" ? Math.max(0, active - 1) : event.key === "ArrowRight" ? Math.min(rectangles.length - 1, active + 1) : Math.max(0, active); choose(rectangles[index]); };
+  canvas.setPlayhead = value => { playhead = Number.isFinite(value) ? value : null; paint(); };
   paint(); return canvas;
 }
 async function audioView(card, expanded) {
@@ -282,8 +305,25 @@ async function audioView(card, expanded) {
     retain(() => { disposed = true; controller.abort(); waveRequest?.controller.abort(); cancelAnimationFrame(raf); node.pause(); source?.disconnect(); analyser?.disconnect(); samples = null; wavePage = null; }, expanded, card.viewScope);
   }
   if (!media.length) unavailable(box, "No playable audio is available in this revision.");
-  const alignment = card.native.score || card.native.alignment;
-  if (alignment?.events || alignment?.notes) box.append(scoreView(alignment, (event, index) => selectFeature(card, event.id || { nativePath: `/${card.native.score ? "score" : "alignment"}/${alignment.events ? "events" : "notes"}/${index}` }).catch(error)));
+  const artistSource = card.native.nativeScore || card.native.nativeArtistAuthority || card.native.score?.nativeArtistAuthority,
+    artistPath = card.native.nativeScore ? "/nativeScore" : card.native.nativeArtistAuthority ? "/nativeArtistAuthority" : "/score/nativeArtistAuthority",
+    alignment = artistSource?.score || card.native.score || card.native.alignment,
+    scorePath = artistSource?.score ? `${artistPath}/score` : card.native.score ? "/score" : "/alignment";
+  let musicalView, scoreTime, selectedPhrase = null, phraseLoop = false;
+  if ((alignment?.events || alignment?.notes)?.length) {
+    scoreTime = musicalClock(alignment, artistSource?.clock || card.native.clock || alignment.clock);
+    musicalView = scoreView(alignment, (event, index) => { if (scoreTime) { const seconds = scoreTime.toSeconds(event.startTick ?? event.start ?? event.onset); for (const node of media) node.currentTime = seconds; }
+      selectFeature(card, { nativePath: `${scorePath}/${alignment.events ? "events" : "notes"}/${index}` }).catch(error); }); box.append(musicalView);
+    if (!scoreTime) box.append(el("p", "The native score/audio clock correspondence is unavailable in this revision.", "caption"));
+    const phrases = el("div", null, "phrase-navigation");
+    for (const [sectionIndex, section] of (alignment.sections || []).entries()) for (const [phraseIndex, phrase] of (section.phrases || []).entries()) {
+      const label = phrase.title || phrase.native?.function || phrase.state || `Phrase ${phraseIndex + 1}`;
+      phrases.append(button(label, async node => { for (const sibling of phrases.children) sibling.setAttribute("aria-pressed", "false"); node.setAttribute("aria-pressed", "true");
+        if (scoreTime) { const start = scoreTime.toSeconds(phrase.startTick), end = scoreTime.toSeconds(nativeQuantity(phrase.startTick) + nativeQuantity(phrase.durationTicks)); if (end <= start) throw new Error("This phrase has no positive native playback interval."); selectedPhrase = { start, end }; for (const mediaNode of media) mediaNode.currentTime = start; }
+        await selectFeature(card, { nativePath: `${scorePath}/sections/${sectionIndex}/phrases/${phraseIndex}` }); }));
+    }
+    if (phrases.children.length) { box.append(phrases); if (scoreTime) box.append(button("Loop selected phrase", node => { if (!selectedPhrase) throw new Error("Select an actual phrase in the score first."); phraseLoop = !phraseLoop; node.setAttribute("aria-pressed", String(phraseLoop)); }, "quiet")); }
+  }
   if (alignment?.words || alignment?.phones) { const row = el("div", null, "legend"); for (const segment of alignment.words || alignment.phones) row.append(button(segment.text || segment.phone, () => { for (const node of media) node.currentTime = segment.start; return selectFeature(card, segment.id); })); box.append(row); }
   if (card.native.stems?.length) { const stems = el("div", null, "stems"); for (const reference of card.native.stems) {
     const stemCard = reference.object ? await resolveCard(reference, card) : card, item = reference.object ? items(stemCard).find(item => item.mime?.startsWith("audio/")) : reference;
@@ -293,6 +333,14 @@ async function audioView(card, expanded) {
   const simultaneous = stemMedia.length ? stemMedia : media;
   if (simultaneous.length > 1) { const controls = el("div", null, "view-controls"); controls.append(button(stemMedia.length ? "Play stems" : "Play together", async () => { const time = simultaneous[0].currentTime; for (const node of media) if (!simultaneous.includes(node)) node.pause(); for (const node of simultaneous) node.currentTime = time; await Promise.all(simultaneous.map(node => node.play())); }), button("Pause together", () => simultaneous.forEach(node => node.pause()))); box.append(controls);
     simultaneous[0].addEventListener("timeupdate", () => { for (const node of simultaneous.slice(1)) if (!simultaneous[0].paused && Math.abs(node.currentTime - simultaneous[0].currentTime) > .08) node.currentTime = simultaneous[0].currentTime; }); }
+  if (musicalView && scoreTime) { let frame = 0, disposed = false;
+    const paint = node => { if (disposed) return; if (phraseLoop && selectedPhrase && node.currentTime >= selectedPhrase.end) {
+        const overshoot = (node.currentTime - selectedPhrase.start) % (selectedPhrase.end - selectedPhrase.start); for (const source of media) if (!source.paused || source === node) source.currentTime = selectedPhrase.start + overshoot; }
+      musicalView.setPlayhead(scoreTime.fromSeconds(node.currentTime)); };
+    const follow = node => { cancelAnimationFrame(frame); const next = () => { paint(node); if (!node.paused && !disposed) frame = requestAnimationFrame(next); }; next(); };
+    for (const node of media) { node.addEventListener("play", () => follow(node)); node.addEventListener("seeked", () => paint(node)); node.addEventListener("timeupdate", () => paint(node)); }
+    retain(() => { disposed = true; cancelAnimationFrame(frame); }, expanded, card.viewScope);
+  }
   if (card.viewGroup && media[0]) { card.viewGroup.audio ||= new Set(); card.viewGroup.audio.add(media[0]); retain(() => card.viewGroup.audio.delete(media[0]), expanded, card.viewScope); }
   return box;
 }
@@ -435,16 +483,60 @@ async function styleGrammar(card, expanded) {
   box.append(output); await select(); return box;
 }
 async function musicGrammar(card, expanded) {
-  const box = el("div", null, "card-body"), era = card.native, form = el("div", null, "musical-form"), states = el("div", null, "musical-form-states"), detail = el("section", null, "detail-section");
+  const box = el("div", null, "card-body"), era = card.native, form = el("section", null, "musical-form"), detail = el("section", null, "detail-section");
   if (era.description) box.append(el("p", era.description, "copy"));
-  for (const [id, phase] of entries(era.form?.states)) states.append(button(phase.title || phase.name || id, async () => {
-    detail.replaceChildren(el("h3", phase.title || phase.name || id), valueView(phase));
-    for (const next of phase.next || []) detail.append(button(`Continue to ${next}`, () => selectFeature(card, next)));
-    for (const example of phase.examples || []) detail.append(await renderNative(await resolveCard(example, card), expanded));
-    await selectFeature(card, id);
-  }, "native-role"));
-  form.append(states, detail); box.append(form);
-  for (const key of ["metre", "pitch", "rhythms", "arrangement", "signalChains"]) if (era[key]) { const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(era[key])); box.append(section); }
+  const segment = value => String(value).replace(/~/g, "~0").replace(/\//g, "~1"),
+    entryPath = (collection, id, value, base) => `${base}/${Array.isArray(collection) ? collection.indexOf(value) : segment(id)}`;
+  let detailScope, detailTicket = 0;
+  const showRecord = async (label, record, path, additional) => { const ticket = ++detailTicket; detailScope?.dispose(); detailScope = viewScope(expanded, card.viewScope);
+    detail.replaceChildren(el("h3", label), valueView(record)); if (additional) await additional(detail);
+    for (const example of record.examples || []) { const child = await resolveCard(example, { ...card, viewScope: detailScope });
+      if (ticket !== detailTicket || detailScope.disposed) return; detail.append(await renderNative(child, expanded)); }
+    if (ticket === detailTicket && !detailScope.disposed) await selectFeature(card, { nativePath: path }); };
+  const graph = (grammar, base, onChoose) => {
+    const rows = entries(grammar?.states); if (!rows.length) { const missing = el("div"); unavailable(missing, "This native musical grammar is unavailable in the selected revision."); return missing; }
+    const canvas = svg("svg", { viewBox: `0 0 960 ${Math.max(200, Math.ceil(rows.length / 3) * 112 + 40)}`, class: "music-graph", role: "group", "aria-label": "Actual musical states and permitted transitions" }), locations = new Map();
+    rows.forEach(([id], index) => locations.set(id, { x: 30 + index % 3 * 315, y: 30 + Math.floor(index / 3) * 112 }));
+    for (const [id, record] of rows) for (const target of record.next || []) { const next = typeof target === "string" ? target : target.value, a = locations.get(id), b = locations.get(next);
+      if (!b) throw new Error("This native musical transition points outside its retained grammar.");
+      const path = id === next ? `M ${a.x + 220} ${a.y + 16} C ${a.x + 290} ${a.y - 28}, ${a.x + 290} ${a.y + 94}, ${a.x + 220} ${a.y + 56}`
+        : `M ${a.x + 240} ${a.y + 36} C ${a.x + 290} ${a.y + 36}, ${b.x - 50} ${b.y + 36}, ${b.x} ${b.y + 36}`;
+      canvas.append(svg("path", { d: path, fill: "none", stroke: "#53616d", "stroke-width": "2", "data-from": id, "data-to": next }));
+    }
+    for (const [id, record] of rows) { const point = locations.get(id), group = svg("g", { role: "button", tabindex: "0", "aria-label": record.title || record.name || id, transform: `translate(${point.x} ${point.y})` }),
+        rectangle = svg("rect", { width: "240", height: "72", rx: "13" }), title = svg("text", { x: "16", y: "29" }), subtitle = svg("text", { x: "16", y: "51", class: "music-state-caption" });
+      title.textContent = record.title || record.name || id; subtitle.textContent = (record.functions || [record.function]).filter(Boolean).join(" · "); group.append(rectangle, title, subtitle);
+      const choose = () => { for (const node of canvas.querySelectorAll("g")) node.setAttribute("aria-pressed", String(node === group)); return onChoose(id, record, entryPath(grammar.states, id, record, base + "/states")); };
+      group.onclick = () => choose().catch(error); group.onkeydown = event => { if (["Enter", " "].includes(event.key)) { event.preventDefault(); choose().catch(error); } }; canvas.append(group); }
+    return canvas;
+  };
+  const showPhrase = async (id, phase, path) => showRecord(phase.title || phase.function || id, phase, path, async target => {
+    const harmonyId = phase.harmonyGrammar, harmony = era.construction?.harmonyGrammars?.[harmonyId];
+    if (harmony) { target.append(el("h3", "Harmonic continuation"), graph(harmony, `/construction/harmonyGrammars/${segment(harmonyId)}`,
+      async (chordId, chord, chordPath) => showRecord(chord.title || chord.function || chordId, chord, chordPath, async panel => {
+        const tones = el("div", null, "musical-tones"); for (const [index, tone] of (chord.pitchClasses || []).entries()) tones.append(button(String(tone),
+          () => selectFeature(card, { nativePath: `${chordPath}/pitchClasses/${index}` }), chord.requiredPitchClasses?.includes(tone) ? "required-tone" : "quiet"));
+        panel.append(el("p", `Pitch classes in this era's ${era.pitch?.tuning?.semitonesPerOctave ?? "declared"}-unit period`, "caption"), tones); })));
+    }
+    const familyId = phase.material?.family, family = era.construction?.motifFamilies?.[familyId];
+    if (family) target.append(button(`Explore ${family.title || familyId} development`, () => showRecord(family.title || familyId, family, `/construction/motifFamilies/${segment(familyId)}`,
+      async panel => { for (const [index, relation] of (family.observedRelations || []).entries()) panel.append(button(`${relation.from} → ${relation.to}`,
+        () => selectFeature(card, { nativePath: `/construction/motifFamilies/${segment(familyId)}/observedRelations/${index}` }))); })));
+  });
+  form.append(el("h3", "Form and return"), graph(era.form, "/form", async (id, phase, path) => showRecord(phase.title || phase.name || id, phase, path, async target => {
+    const grammarId = phase.phraseGrammar, grammar = era.construction?.phraseGrammars?.[grammarId];
+    if (grammar) target.append(el("h3", "Phrase construction"), graph(grammar, `/construction/phraseGrammars/${segment(grammarId)}`, showPhrase));
+  })), detail); box.append(form);
+  const clock = el("section", null, "musical-clock"); if (era.metre) clock.append(el("p", `${display(era.metre)} · ${era.rhythmTicksPerBeat} ticks per tempo beat`, "caption"));
+  if (era.pitch?.scale) { const pitches = el("div", null, "musical-tones"); for (const [index, degree] of era.pitch.scale.entries()) pitches.append(button(String(degree), () => selectFeature(card, { nativePath: `/pitch/scale/${index}` }))); clock.append(pitches); } box.append(clock);
+  if (era.arrangement?.roles) { const voices = el("section", null, "musical-voices"), rows = entries(era.arrangement.roles), minimum = Math.min(...rows.map(([, role]) => role.minimum)), maximum = Math.max(...rows.map(([, role]) => role.maximum));
+    voices.append(el("h3", "Arrangement and playable roles")); for (const [id, role] of rows) { const path = entryPath(era.arrangement.roles, id, role, "/arrangement/roles"), row = button("", () => showRecord(role.title || id, role, path), "musical-voice"), extent = el("span", null, "voice-range"), range = el("i"), label = el("span", role.title || id);
+      range.style.left = `${100 * (role.minimum - minimum) / Math.max(1, maximum - minimum)}%`; range.style.width = `${Math.max(.7, 100 * (role.maximum - role.minimum) / Math.max(1, maximum - minimum))}%`;
+      extent.append(range); row.append(label, extent, el("span", `${role.minimum}–${role.maximum}`, "native-unit")); voices.append(row); } box.append(voices); }
+  if (era.signalChains?.roles) { const chains = el("section", null, "signal-chains"); chains.append(el("h3", "Native production chains"));
+    for (const [role, effects] of Object.entries(era.signalChains.roles)) { const row = el("div", null, "signal-chain"); row.append(el("span", role));
+      for (const [index, effect] of effects.entries()) row.append(button(effect.title || words(effect.operation), () => showRecord(words(effect.operation), effect, `/signalChains/roles/${segment(role)}/${index}`)));
+      chains.append(row); } box.append(chains); }
   const action = card.actions?.["Audition composition"];
   if (action?.state === "bound") { const parameters = {}, output = el("div", null, "operation-result"); box.append(nativeProducer(card), taskParameters(era.parameterControls, parameters));
     box.append(button("Construct and hear an original passage", async node => { node.disabled = true;

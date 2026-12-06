@@ -119,10 +119,11 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
             "numeric_policy":contract.numeric_policy,"effects":contract.effects,"continuation_protocol":payload["continuationProtocol"],
             "acquisition_state":payload["acquisitionState"],"source":"actual authorized native export"});b.output(&result)?;return Ok(result);
     }
-    let readonly=matches!(operation,"state"|"list"|"specification"|"checkpoint"|"readArtifact"|"artifactInfo"|"receipt"|"events");
+    let readonly=matches!(operation,"state"|"list"|"specification"|"checkpoint"|"readArtifact"|"artifactInfo"|"receipt"|"events"|"storage");
     if !readonly{mutation(q)?;}let mut b=Budget::new(limits(q)?,cancel);
     let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,!readonly,&mut b)?;
     let result=match operation{
+        "storage"=>journal.storage(&mut b)?,
         "state"=>journal.state(operative::field(q,"task")?,&mut b)?,
         "list"=>journal.list(q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(32))?,&mut b)?,
         "specification"=>serde_json::to_value(journal.specification(operative::field(q,"task")?,&mut b)?)?,

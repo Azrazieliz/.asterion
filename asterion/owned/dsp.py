@@ -127,6 +127,37 @@ def gain_curve(points, count, sample_rate):
     return np.interp(np.arange(count), [int(p) for p in positions], values)
 
 
+def filter_coefficients(samples,coefficients,*,budget,retention,state=None):
+    """Execute the actual stable normalized transfer function, retaining z state."""
+    samples=waveform(samples)
+    b,a=np.asarray(coefficients["b"],dtype=np.float64),np.asarray(coefficients["a"],dtype=np.float64)
+    if b.shape!=(3,) or a.shape!=(3,) or not np.isfinite(b).all() or not np.isfinite(a).all() or a[0]==0:
+        raise OwnedFault("invalid_audio_control","Actual finite biquad numerator/denominator required")
+    b,a=b/a[0],a/a[0]
+    if abs(a[2])>=1 or 1+a[1]+a[2]<=0 or 1-a[1]+a[2]<=0:
+        raise OwnedFault("invalid_audio_control","Actual biquad coefficients do not satisfy strict stability")
+    memory=np.zeros((2,samples.shape[1])) if state is None else np.asarray(state,dtype=np.float64).copy()
+    if memory.shape!=(2,samples.shape[1]) or not np.isfinite(memory).all():
+        raise OwnedFault("invalid_audio_control","Actual biquad continuation has the wrong channel state")
+    amount=samples.nbytes+memory.nbytes
+    budget.charge(work=samples.size*5,reserve=amount)
+    transferred=False
+    try:
+        output=np.empty_like(samples)
+        for index,value in enumerate(samples):
+            if index%4096==0:budget.charge()
+            result=b[0]*value+memory[0]
+            memory[0]=b[1]*value-a[1]*result+memory[1]
+            memory[1]=b[2]*value-a[2]*result
+            output[index]=result
+        if not np.isfinite(output).all():
+            raise OwnedFault("nonfinite_audio","Actual stable filter trajectory is nonfinite")
+        retention.claim((output,memory),credit=amount);transferred=True
+        return output,memory
+    finally:
+        if not transferred:budget.release(amount)
+
+
 def mix_stems(stems, arrangement, sample_rate, total_samples, budget):
     """Exact shared-clock render with original stems and automation preserved."""
     if total_samples <= 0:

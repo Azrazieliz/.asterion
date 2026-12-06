@@ -120,7 +120,7 @@ fn bsdf(m:&Material,wo:V,wi:V,w:usize,eta_i:f64,eta_t:f64)->Result<(f64,f64)>{
     let alpha=m.roughness*m.roughness;let d=ggx_d(h,alpha);let g=ggx_g1(wo,alpha)*ggx_g1(wi,alpha);
     let f=if m.kind=="conductor"{conductor_fresnel(vh,m.eta[w]/eta_i,m.k[w]/eta_i)}else{fresnel(vh,eta_i,eta_t)};
     let visible=d*ggx_g1(wo,alpha)*vh/wo.0[2];
-    if reflection{Ok((m.reflectance[w]*f*d*g/(4.*wo.0[2]*wi.0[2]),visible*if m.kind=="conductor"{1.}else{f}/(4.*lh.abs())))}
+    if reflection{Ok((m.reflectance[w]*f*d*g/(4.*wo.0[2]*wi.0[2]),visible*(if m.kind=="conductor"{1.}else{f})/(4.*lh.abs())))}
     else{let denominator=(lh+vh/eta).powi(2);if denominator==0.{return Ok((0.,0.));}
         Ok((m.reflectance[w]*(1.-f)*d*g*(lh*vh/(wi.0[2]*wo.0[2]*denominator)).abs()/(eta*eta),visible*(1.-f)*lh.abs()/denominator))}
 }

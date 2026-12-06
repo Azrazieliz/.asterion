@@ -17,6 +17,7 @@ pub mod owned_codec;
 pub mod owned_signal;
 pub mod owned_mechanics;
 pub mod owned_transport;
+pub mod native_geometry;
 pub mod neutral_view;
 pub mod component;
 pub mod component_binary;

@@ -112,8 +112,11 @@ def plan_schema(memory, *, maximum_entities, maximum_events, maximum_claims, max
         "participants": bounded(label, maximum_entities, 1), "causes": bounded(label, maximum_events),
         "preconditions": bounded(assertion, maximum_claims), "effects": bounded(assertion, maximum_claims),
         "purpose": label, "discourse": label})
-    return object_schema({"entities": bounded(entity, maximum_entities), "events": bounded(event, maximum_events, 1),
-                          "structure": bounded(label, maximum_events, 1)})
+    # A factual passage, a local linguistic correction or a viewpoint edit
+    # need not invent a new world event. Empty additions preserve the actual
+    # source graph while still allowing nonempty authored/revised prose.
+    return object_schema({"entities": bounded(entity, maximum_entities), "events": bounded(event, maximum_events),
+                          "structure": bounded(label, maximum_events)})
 
 
 def construct_plan(model, tokenizer, native, memory, *, assets, request, budget):

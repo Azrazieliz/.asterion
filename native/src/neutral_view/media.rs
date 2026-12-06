@@ -2,8 +2,46 @@
 //! Decoders read owned resource bytes; no URI, subprocess or ambient file access.
 use super::{body,check,object,NativeSession,Result};
 use serde_json::{json,Value};
-use std::{io::{self,BufReader,Cursor,Read,Seek,SeekFrom},sync::atomic::AtomicBool};
+use std::{cell::RefCell,io::{self,BufReader,Cursor,Read,Seek,SeekFrom},rc::Rc,sync::atomic::AtomicBool};
 use image::AnimationDecoder;
+
+/// One media operation shares native verification/read/work counters across
+/// every seek, packet and texture read. Memory scopes subtract actual retained
+/// input/decoder buffers before a nested verified resource can allocate.
+#[derive(Clone)]
+pub(super) struct Grant<'a>{session:&'a NativeSession,budget:Rc<RefCell<crate::operative::Budget<'a>>>,cancel:&'a AtomicBool}
+pub(super) struct MemoryScope<'a>{budget:Rc<RefCell<crate::operative::Budget<'a>>>,reserved:u64}
+impl Drop for MemoryScope<'_>{fn drop(&mut self){let mut b=self.budget.borrow_mut();b.limits.memory_bytes=b.limits.memory_bytes.saturating_add(self.reserved);}}
+pub(super) struct WorkScope<'a>{budget:Rc<RefCell<crate::operative::Budget<'a>>>,previous:u64}
+impl Drop for WorkScope<'_>{fn drop(&mut self){self.budget.borrow_mut().limits.work=self.previous;}}
+impl<'a> Grant<'a>{
+    pub fn new(session:&'a NativeSession,maximum_memory:u64,maximum_work:u64,cancel:&'a AtomicBool)->Result<Self>{let mut limits=session.host_limits.clone();
+        limits.memory_bytes=limits.memory_bytes.min(maximum_memory);limits.work=limits.work.min(maximum_work);
+        if limits.memory_bytes<65536{return Err("E_RESOURCE_EXHAUSTED: media verification workspace".into());}
+        Ok(Self{session,budget:Rc::new(RefCell::new(crate::operative::Budget::new(limits,cancel))),cancel})
+    }
+    pub fn memory(&self)->u64{self.budget.borrow().limits.memory_bytes}
+    pub fn work_remaining(&self)->u64{let b=self.budget.borrow();b.limits.work.saturating_sub(b.work)}
+    pub fn charge(&self,work:u64)->Result<()>{self.budget.borrow_mut().charge(work,0)}
+    pub fn work_cap(&self,maximum:u64)->Result<WorkScope<'a>>{let mut b=self.budget.borrow_mut();let previous=b.limits.work;
+        b.limits.work=b.work.checked_add(maximum).ok_or("E_LIMIT: media work grant")?.min(previous);Ok(WorkScope{budget:Rc::clone(&self.budget),previous})}
+    pub fn cap(&self,maximum:u64)->Result<MemoryScope<'a>>{let mut b=self.budget.borrow_mut();let previous=b.limits.memory_bytes;
+        b.limits.memory_bytes=previous.min(maximum);Ok(MemoryScope{budget:Rc::clone(&self.budget),reserved:previous-b.limits.memory_bytes})}
+    pub fn hold(&self,bytes:u64)->Result<MemoryScope<'a>>{let remaining=self.memory().checked_sub(bytes).ok_or("E_RESOURCE_EXHAUSTED: media retained buffers")?;self.cap(remaining)}
+    pub fn info(&self,id:&str)->Result<Value>{self.session.resource_info_bounded(id,&mut self.budget.borrow_mut())}
+    pub fn read(&self,id:&str,start:u64,end:u64)->Result<Vec<u8>>{self.session.resource_bounded(id,start,end,&mut self.budget.borrow_mut())}
+    pub fn all(&self,id:&str,limit:usize,c:&AtomicBool)->Result<Vec<u8>>{check(c)?;let info=self.info(id)?;
+        let length=usize::try_from(info["size"].as_u64().ok_or("E_TYPE: resource extent")?)?;
+        if length==0||length>limit{return Err("E_LIMIT: representation source extent".into());}
+        let retained=crate::native_program::value_bytes(&info,self.memory(),0)?.checked_add(length as u64).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: media read reservation")?;
+        let _held=self.hold(retained)?;let block=usize::try_from((self.memory()/8).min(4<<20))?;
+        if block==0{return Err("E_RESOURCE_EXHAUSTED: verified media read scratch".into());}
+        let mut result=Vec::new();result.try_reserve_exact(length)?;let mut offset=0usize;
+        while offset<length{check(c)?;let end=offset.saturating_add(block).min(length);result.extend(self.read(id,offset as u64,end as u64)?);offset=end;}
+        if result.len()!=length{return Err("E_INTEGRITY: representation resource coverage".into());}Ok(result)
+    }
+    pub fn scoped_all(&self,id:&str,limit:usize,c:&AtomicBool)->Result<Vec<u8>>{let _cap=self.cap(limit as u64)?;self.all(id,limit,c)}
+}
 
 pub(super) fn resource_id(value:&Value)->Result<&str>{
     value["resource"].as_str().or_else(||value["media"]["resource"].as_str())
@@ -11,21 +49,14 @@ pub(super) fn resource_id(value:&Value)->Result<&str>{
         .ok_or_else(||"E_UNAVAILABLE: native representation resource".into())
 }
 pub(super) fn all(s:&NativeSession,id:&str,limit:usize,c:&AtomicBool)->Result<Vec<u8>>{
-    check(c)?;let info=s.resource_info(id)?;
-    let length=usize::try_from(info["size"].as_u64().ok_or("E_TYPE: resource extent")?)?;
-    if length==0||length>limit{return Err("E_LIMIT: representation source extent".into());}
-    let mut result=Vec::with_capacity(length);let mut offset=0usize;
-    while offset<length{
-        check(c)?;let end=(offset+(4<<20)).min(length);
-        result.extend(s.resource(id,offset as u64,end as u64)?);offset=end;
-    }
-    if result.len()!=length{return Err("E_INTEGRITY: representation resource coverage".into());}Ok(result)
+    Grant::new(s,s.available_memory()?,s.host_limits.work,c)?.all(id,limit,c)
 }
-pub(super) struct Resource<'a>{session:&'a NativeSession,id:&'a str,cancel:&'a AtomicBool,pos:u64,size:u64}
+pub(super) struct Resource<'a>{grant:Grant<'a>,id:String,cancel:&'a AtomicBool,pos:u64,size:u64}
 impl<'a> Resource<'a>{
-    pub fn new(session:&'a NativeSession,id:&'a str,cancel:&'a AtomicBool)->Result<Self>{
-        let size=session.resource_info(id)?["size"].as_u64().ok_or("E_TYPE: media resource extent")?;
-        Ok(Self{session,id,cancel,pos:0,size})
+    pub fn new(session:&'a NativeSession,id:&str,cancel:&'a AtomicBool)->Result<Self>{Self::with_grant(&Grant::new(session,session.available_memory()?,session.host_limits.work,cancel)?,id)}
+    fn with_grant(grant:&Grant<'a>,id:&str)->Result<Self>{
+        let size=grant.info(id)?["size"].as_u64().ok_or("E_TYPE: media resource extent")?;
+        if id.len()>4096{return Err("E_LIMIT: native media identity".into());}Ok(Self{grant:grant.clone(),id:id.into(),cancel:grant.cancel,pos:0,size})
     }
 }
 impl Read for Resource<'_>{
@@ -33,7 +64,7 @@ impl Read for Resource<'_>{
         check(self.cancel).map_err(|e|io::Error::other(e.to_string()))?;
         let n=self.size.saturating_sub(self.pos).min(out.len() as u64).min(4<<20) as usize;
         if n>0{
-            let bytes=self.session.resource(self.id,self.pos,self.pos+n as u64).map_err(|e|io::Error::other(e.to_string()))?;
+            let bytes=self.grant.read(&self.id,self.pos,self.pos+n as u64).map_err(|e|io::Error::other(e.to_string()))?;
             if bytes.len()!=n{return Err(io::Error::other("E_INTEGRITY: short verified media range"));}
             out[..n].copy_from_slice(&bytes);self.pos+=n as u64;
         }Ok(n)
@@ -47,53 +78,74 @@ impl Seek for Resource<'_>{
 }
 
 pub(super) fn image(s:&NativeSession,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
+    image_bounded(s,value,time_ms,c,s.available_memory()?,s.host_limits.work)
+}
+pub(super) fn image_bounded(s:&NativeSession,value:&Value,time_ms:u64,c:&AtomicBool,maximum_memory:u64,maximum_work:u64)->Result<image::RgbaImage>{
+    let grant=Grant::new(s,maximum_memory,maximum_work,c)?;image_in(&grant,value,time_ms,c)
+}
+pub(super) fn image_granted(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{image_in(grant,value,time_ms,c)}
+fn native_illustration(grant:&Grant<'_>,value:&Value,c:&AtomicBool)->Result<image::RgbaImage>{
+    let work=grant.work_remaining()/2;let read_work=grant.work_remaining()-work;let io=grant.work_cap(read_work)?;
+    let(image,used,_)=rasterize_illustration_bounded(value,None,&|id,limit,c|grant.scoped_all(id,limit,c),c,grant.memory(),work)?;
+    drop(io);grant.charge(used)?;Ok(image)
+}
+fn image_in(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
     check(c)?;
     if resource_id(value).is_err()&&(value["paths"].is_array()||value["regions"].is_array()||value["layers"].is_array()){
-        return rasterize_illustration(value,None,&|id,limit,c|all(s,id,limit,c),c);
+        return native_illustration(grant,value,c);
     }
-    if is_ugoira(value){return ugoira(s,value,time_ms,c);}
+    if is_ugoira(value){return ugoira(grant,value,time_ms,c);}
     // A native temporal sequence keeps each independently authored frame and
     // its actual rational duration. No mesh reconstruction is introduced.
     if let Some(frames)=value["frames"].as_array(){
         if frames.is_empty()||frames.len()>100_000{return Err("E_LIMIT: native animation frame count".into());}
-        let mut total=0u64;let mut durations=Vec::with_capacity(frames.len());
+        grant.charge(frames.len()as u64*2)?;let mut total=0u64;
         for frame in frames{
             let duration=frame["durationMs"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: native animation duration")?;
-            total=total.checked_add(duration).ok_or("E_LIMIT: animation duration")?;durations.push(duration);
+            total=total.checked_add(duration).ok_or("E_LIMIT: animation duration")?;
         }
         let time=time_ms;
         let mut remaining=if value["loop"]==false{time.min(total-1)}else{time%total};
-        for (frame,duration) in frames.iter().zip(durations){
-            if remaining<duration{return still(s,frame,c);}
+        for frame in frames{let duration=frame["durationMs"].as_u64().ok_or("E_TYPE: native animation duration")?;
+            if remaining<duration{return still(grant,frame,c);}
             remaining-=duration;
         }
         return Err("E_INTEGRITY: native animation timeline".into());
     }
     if value["codec"]=="vp8"||value["media"]["codec"]=="vp8"{
-        return video(s,if value["codec"]=="vp8"{value}else{&value["media"]},time_ms,c);
+        return video(grant,if value["codec"]=="vp8"{value}else{&value["media"]},time_ms,c);
     }
-    let id=resource_id(value)?;let raw=all(s,id,64<<20,c)?;
-    if let Some(timeline)=png_timeline(&raw)?{
-        return apng(&raw,&timeline,time_ms,c);
+    let id=resource_id(value)?;let raw=grant.all(id,64<<20,c)?;let _held=grant.hold(raw.capacity()as u64+64)?;
+    grant.charge((raw.len()as u64).checked_mul(16).ok_or("E_LIMIT: PNG inspection work")?)?;
+    if let Some(timeline)=png_timeline_bounded(&raw,grant.memory(),c)?{
+        let _timeline=grant.hold((timeline.durations.capacity()as u64).checked_mul(8).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: APNG clock memory")?)?;
+        return apng_bounded(&raw,&timeline,time_ms,c,grant.memory(),&|work|grant.charge(work));
     }
-    decode_still(&raw,c)
+    let(image,work)=decode_still_bounded(&raw,c,grant.memory(),grant.work_remaining())?;grant.charge(work)?;Ok(image)
 }
-fn still(s:&NativeSession,value:&Value,c:&AtomicBool)->Result<image::RgbaImage>{
+fn still(grant:&Grant<'_>,value:&Value,c:&AtomicBool)->Result<image::RgbaImage>{
     if resource_id(value).is_err()&&(value["paths"].is_array()||value["regions"].is_array()||value["layers"].is_array()){
-        return rasterize_illustration(value,None,&|id,limit,c|all(s,id,limit,c),c);
+        return native_illustration(grant,value,c);
     }
-    let id=resource_id(value)?;let raw=all(s,id,64<<20,c)?;
-    decode_still(&raw,c)
+    let id=resource_id(value)?;let raw=grant.all(id,64<<20,c)?;let _held=grant.hold(raw.capacity()as u64+64)?;
+    let(image,work)=decode_still_bounded(&raw,c,grant.memory(),grant.work_remaining())?;grant.charge(work)?;Ok(image)
 }
 fn decode_still(raw:&[u8],c:&AtomicBool)->Result<image::RgbaImage>{
+    Ok(decode_still_bounded(raw,c,256<<20,1_000_000_000)?.0)
+}
+fn decode_still_bounded(raw:&[u8],c:&AtomicBool,maximum_memory:u64,maximum_work:u64)->Result<(image::RgbaImage,u64)>{
+    check(c)?;
     let format=image::guess_format(&raw)?;
     if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg){return Err("E_CAPABILITY: native image decoder format".into());}
     let (width,height)=image::ImageReader::with_format(Cursor::new(&raw),format).into_dimensions()?;
     let count=u64::from(width).checked_mul(u64::from(height)).filter(|n|*n>0&&*n<=67_108_864).ok_or("E_LIMIT: native image dimensions")?;
+    let reserved=count.checked_mul(4).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: image conversion memory")?;
+    let decode=maximum_memory.checked_sub(reserved).filter(|n|*n>=count*8).ok_or("E_RESOURCE_EXHAUSTED: image decoder and straight RGBA memory")?;
+    let work=count.checked_mul(256).and_then(|n|n.checked_add((raw.len()as u64).checked_mul(4)?)).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: bounded image decode work")?;
     let mut decoder=image::ImageReader::with_format(Cursor::new(&raw),format);
-    let mut limits=image::Limits::default();limits.max_alloc=Some(count*8+32*1024*1024);decoder.limits(limits);
+    let mut limits=image::Limits::default();limits.max_alloc=Some(decode);decoder.limits(limits);
     let result=decoder.decode()?.into_rgba8();check(c)?;
-    if result.width()!=width||result.height()!=height{return Err("E_INTEGRITY: decoded image extent".into());}Ok(result)
+    if result.width()!=width||result.height()!=height{return Err("E_INTEGRITY: decoded image extent".into());}Ok((result,work))
 }
 fn color(value:&Value)->Result<tiny_skia::Color>{
     if let Some(hex)=value.as_str(){let hex=hex.trim_start_matches('#');if !matches!(hex.len(),6|8){return Err("E_TYPE: native paint hex".into());}
@@ -183,7 +235,8 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
         let scratch=(raw.len()as u64).checked_add(u64::from(w)*u64::from(h)*12).and_then(|n|n.checked_add(32<<20)).ok_or("E_LIMIT: native layer decode scratch")?;
         *live_bytes=live_bytes.checked_add(scratch).filter(|n|*n<=maximum_memory).ok_or("E_LIMIT: native layer decode memory")?;*peak=(*peak).max(*live_bytes);
         *work=work.checked_add(u64::from(w)*u64::from(h)*16).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster source work")?;
-        let image=decode_still(&raw,c)?;let mut rgba=image.into_raw();
+        let(image,decode_work)=decode_still_bounded(&raw,c,scratch.checked_sub(raw.capacity()as u64).ok_or("E_LIMIT: raster source memory")?,maximum_work.saturating_sub(*work))?;
+        *work=work.checked_add(decode_work).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: raster decoder work")?;let mut rgba=image.into_raw();
         for p in rgba.chunks_exact_mut(4){let alpha=u16::from(p[3]);for k in 0..3{p[k]=(u16::from(p[k])*alpha/255)as u8;}}
         let width=value["sourceWidth"].as_u64().map(u32::try_from).transpose()?;
         // The image header remains the authority for source extent.
@@ -231,22 +284,35 @@ fn paint_layer(resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,value:&V
 }
 struct PngTimeline{durations:Vec<u64>,duration:u64,plays:u32}
 fn png_timeline(raw:&[u8])->Result<Option<PngTimeline>>{
+    png_timeline_bounded(raw,16<<20,&AtomicBool::new(false))
+}
+fn png_timeline_bounded(raw:&[u8],maximum_memory:u64,c:&AtomicBool)->Result<Option<PngTimeline>>{
     if !raw.starts_with(b"\x89PNG\r\n\x1a\n"){return Ok(None);}
     let mut at=8usize;let mut control=None;let mut durations=Vec::new();let mut duration=0u64;let mut terminated=false;
     while at<raw.len(){
+        check(c)?;
         if at.checked_add(12).is_none_or(|end|end>raw.len()){return Err("E_ENCODING: PNG chunk header".into());}
         let length=u32::from_be_bytes(raw[at..at+4].try_into()?) as usize;
         let end=at.checked_add(12).and_then(|n|n.checked_add(length)).filter(|n|*n<=raw.len()).ok_or("E_ENCODING: PNG chunk extent")?;
         let kind=&raw[at+4..at+8];let data=&raw[at+8..at+8+length];
+        // Even a timing-only projection is derived from the exact authored
+        // chunk. Do not mark a corrupt APNG clock playable before decoding.
+        let mut crc=!0u32;
+        for(index,byte)in raw[at+4..end-4].iter().enumerate(){if index%16384==0{check(c)?;}crc^=u32::from(*byte);
+            for _ in 0..8{crc=(crc>>1)^(0xedb8_8320u32.wrapping_mul(crc&1));}}
+        if !crc!=u32::from_be_bytes(raw[end-4..end].try_into()?){return Err("E_INTEGRITY: PNG chunk checksum".into());}
         if kind==b"acTL"{
             if length!=8||control.is_some(){return Err("E_ENCODING: APNG animation control".into());}
             let frames=u32::from_be_bytes(data[..4].try_into()?);let plays=u32::from_be_bytes(data[4..].try_into()?);
-            if frames==0||frames>100_000{return Err("E_LIMIT: APNG frame count".into());}control=Some((frames,plays));
+            if frames==0||frames>100_000{return Err("E_LIMIT: APNG frame count".into());}
+            if u64::from(frames).checked_mul(8).and_then(|n|n.checked_add(256)).is_none_or(|n|n>maximum_memory){return Err("E_RESOURCE_EXHAUSTED: retained APNG clock".into());}
+            durations=Vec::with_capacity(frames as usize);control=Some((frames,plays));
         }else if kind==b"fcTL"{
             if length!=26||control.is_none(){return Err("E_ENCODING: APNG frame control".into());}
             let numerator=u64::from(u16::from_be_bytes(data[20..22].try_into()?));
             let denominator=u64::from(u16::from_be_bytes(data[22..24].try_into()?));let denominator=if denominator==0{100}else{denominator};
             let ns=numerator*1_000_000_000/denominator;
+            if control.is_none_or(|(frames,_)|durations.len()>=frames as usize){return Err("E_INTEGRITY: APNG frames exceed the declared extent".into());}
             duration=duration.checked_add(ns).ok_or("E_LIMIT: APNG duration")?;durations.push(ns);
             if durations.len()>100_000{return Err("E_LIMIT: APNG frames".into());}
         }else if kind==b"IEND"{if length!=0||end!=raw.len(){return Err("E_ENCODING: PNG terminator".into());}terminated=true;break;}
@@ -257,27 +323,42 @@ fn png_timeline(raw:&[u8])->Result<Option<PngTimeline>>{
     Ok(Some(PngTimeline{durations,duration,plays}))
 }
 fn apng(raw:&[u8],timeline:&PngTimeline,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
+    let remaining=std::cell::Cell::new(1_000_000_000u64);apng_bounded(raw,timeline,time_ms,c,256<<20,&|work|{
+        remaining.set(remaining.get().checked_sub(work).ok_or("E_RESOURCE_EXHAUSTED: APNG work")?);Ok(())})
+}
+fn apng_bounded(raw:&[u8],timeline:&PngTimeline,time_ms:u64,c:&AtomicBool,maximum_memory:u64,charge:&dyn Fn(u64)->Result<()>)->Result<image::RgbaImage>{
+    check(c)?;
     let elapsed=time_ms.checked_mul(1_000_000).ok_or("E_RANGE: APNG time")?;
     let finite_end=u64::from(timeline.plays).checked_mul(timeline.duration);
     let mut time=if timeline.plays>0&&finite_end.is_some_and(|end|elapsed>=end){timeline.duration-1}else{elapsed%timeline.duration};
     let mut target=timeline.durations.len()-1;
     for (index,duration)in timeline.durations.iter().enumerate(){if time<*duration{target=index;break;}time=time.saturating_sub(*duration);}
-    let mut limits=image::Limits::default();limits.max_alloc=Some(256<<20);
+    let(width,height)=image::ImageReader::with_format(Cursor::new(raw),image::ImageFormat::Png).into_dimensions()?;
+    let pixels=u64::from(width).checked_mul(u64::from(height)).filter(|n|*n>0).ok_or("E_LIMIT: APNG canvas")?;
+    let held=pixels.checked_mul(16).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: APNG compositing memory")?;
+    let decode=maximum_memory.checked_sub(held).filter(|n|*n>=pixels*8).ok_or("E_RESOURCE_EXHAUSTED: APNG decoder, disposal and output buffers")?;
+    let mut limits=image::Limits::default();limits.max_alloc=Some(decode);
     let decoder=image::codecs::png::PngDecoder::with_limits(Cursor::new(raw),limits)?;
     if !decoder.is_apng()?{return Err("E_INTEGRITY: APNG decoder control disagreement".into());}
-    let mut work=0u64;
-    for (i,frame)in decoder.apng()?.into_frames().enumerate(){
-        check(c)?;let frame=frame?;work=work.checked_add(u64::from(frame.buffer().width())*u64::from(frame.buffer().height())).filter(|n|*n<=134_217_728).ok_or("E_LIMIT: APNG compositing work")?;
+    let mut frames=decoder.apng()?.into_frames();
+    for i in 0..=target{
+        check(c)?;charge(pixels.checked_mul(320).ok_or("E_LIMIT: APNG frame work")?)?;
+        let frame=frames.next().ok_or("E_INTEGRITY: APNG missing selected frame")??;
+        if frame.buffer().dimensions()!=(width,height){return Err("E_INTEGRITY: APNG composite canvas extent".into());}
         if i==target{return Ok(frame.into_buffer());}
     }
     Err("E_INTEGRITY: APNG missing selected frame".into())
 }
 fn is_ugoira(value:&Value)->bool{value["format"]=="ugoira"||value["mime"]=="application/ugoira"||
     value["frames"].as_array().is_some_and(|a|a.first().is_some_and(|f|f["file"].is_string()))}
-fn archive<'a>(s:&'a NativeSession,id:&'a str,c:&'a AtomicBool)->Result<zip::ZipArchive<BufReader<Resource<'a>>>>{
-    check(c)?;let resource=Resource::new(s,id,c)?;let size=resource.size;
+struct Archive<'a>{inner:zip::ZipArchive<BufReader<Resource<'a>>>,_held:MemoryScope<'a>}
+fn archive<'a>(s:&'a NativeSession,id:&str,c:&'a AtomicBool)->Result<Archive<'a>>{
+    archive_in(&Grant::new(s,s.available_memory()?,s.host_limits.work,c)?,id)
+}
+fn archive_in<'a>(grant:&Grant<'a>,id:&str)->Result<Archive<'a>>{
+    check(grant.cancel)?;let resource=Resource::with_grant(grant,id)?;let size=resource.size;
     if size<22{return Err("E_ENCODING: ZIP extent".into());}
-    let start=size.saturating_sub(65_557);let tail=s.resource(id,start,size)?;
+    let start=size.saturating_sub(65_557);let tail=grant.read(id,start,size)?;let tail_hold=grant.hold(tail.capacity()as u64+256)?;
     let at=(0..=tail.len()-22).rev().find(|at|tail[*at..].starts_with(b"PK\x05\x06")&&
         usize::from(u16::from_le_bytes([tail[*at+20],tail[*at+21]]))+*at+22==tail.len()).ok_or("E_ENCODING: ZIP end directory")?;
     let eocd=&tail[at..];let eocd_offset=start+at as u64;
@@ -286,48 +367,60 @@ fn archive<'a>(s:&'a NativeSession,id:&'a str,c:&'a AtomicBool)->Result<zip::Zip
     let mut directory_bytes=u64::from(u32::from_le_bytes(eocd[12..16].try_into()?));let mut offset=u64::from(u32::from_le_bytes(eocd[16..20].try_into()?));
     let mut end=eocd_offset;
     if entries==65535||directory_bytes==u32::MAX as u64||offset==u32::MAX as u64{
-        let location=eocd_offset.checked_sub(20).ok_or("E_ENCODING: ZIP64 locator")?;let locator=s.resource(id,location,eocd_offset)?;
+        let location=eocd_offset.checked_sub(20).ok_or("E_ENCODING: ZIP64 locator")?;let locator=grant.read(id,location,eocd_offset)?;
         if locator[..8]!=[b'P',b'K',6,7,0,0,0,0]||u32::from_le_bytes(locator[16..20].try_into()?)!=1{return Err("E_CAPABILITY: ZIP64 disk layout".into());}
-        let record=u64::from_le_bytes(locator[8..16].try_into()?);let bytes=s.resource(id,record,record.checked_add(56).filter(|n|*n<=location).ok_or("E_ENCODING: ZIP64 record extent")?)?;
+        let record=u64::from_le_bytes(locator[8..16].try_into()?);let bytes=grant.read(id,record,record.checked_add(56).filter(|n|*n<=location).ok_or("E_ENCODING: ZIP64 record extent")?)?;
         if &bytes[..4]!=b"PK\x06\x06"||u64::from_le_bytes(bytes[4..12].try_into()?)<44||bytes[16..24]!=[0;8]||bytes[24..32]!=bytes[32..40]{return Err("E_ENCODING: ZIP64 directory record".into());}
         entries=u64::from_le_bytes(bytes[32..40].try_into()?);directory_bytes=u64::from_le_bytes(bytes[40..48].try_into()?);offset=u64::from_le_bytes(bytes[48..56].try_into()?);end=record;
     }
     if entries==0||entries>100_002||directory_bytes>16<<20||offset.checked_add(directory_bytes).is_none_or(|n|n>end){return Err("E_LIMIT: bounded ZIP directory".into());}
+    grant.charge(directory_bytes.checked_add(entries.checked_mul(256).ok_or("E_LIMIT: archive index work")?).ok_or("E_LIMIT: archive directory work")?)?;
+    drop(tail);drop(tail_hold);
+    let retained=directory_bytes.checked_mul(4).and_then(|n|n.checked_add(entries.checked_mul(2048)?)).and_then(|n|n.checked_add(1<<20)).ok_or("E_LIMIT: ZIP directory retained memory")?;
+    let held=grant.hold(retained)?;
     let archive=zip::ZipArchive::new(BufReader::with_capacity(65_536,resource))?;
-    if archive.len()as u64!=entries{return Err("E_INTEGRITY: ZIP directory count".into());}Ok(archive)
+    if archive.len()as u64!=entries{return Err("E_INTEGRITY: ZIP directory count".into());}Ok(Archive{inner:archive,_held:held})
 }
-fn archive_timing<R:Read+Seek>(archive:&mut zip::ZipArchive<R>,value:&Value,c:&AtomicBool)->Result<Value>{
+fn archive_timing<R:Read+Seek>(archive:&mut zip::ZipArchive<R>,value:&Value,c:&AtomicBool,grant:&Grant<'_>)->Result<Value>{
     let timing=archive.file_names().any(|name|name=="timing.json");let animation=archive.file_names().any(|name|name=="animation.json");
     if timing&&animation{return Err("E_CONFLICT: multiple authoritative Ugoira timing members".into());}
     let embedded=if timing||animation{
         let mut entry=archive.by_name(if timing{"timing.json"}else{"animation.json"})?;
         if entry.size()>4<<20{return Err("E_LIMIT: Ugoira timeline".into());}
-        let mut bytes=Vec::new();let mut buffer=[0;65_536];loop{check(c)?;let n=entry.read(&mut buffer)?;if n==0{break;}if bytes.len()+n>4<<20{return Err("E_LIMIT: Ugoira timing expansion".into());}bytes.extend_from_slice(&buffer[..n]);}
-        Some(serde_json::from_slice::<Value>(&bytes)?)
+        let length=usize::try_from(entry.size())?;let held=grant.hold(length as u64+65536)?;let mut bytes=Vec::with_capacity(length);let mut buffer=[0;65_536];
+        loop{check(c)?;let n=entry.read(&mut buffer)?;if n==0{break;}if bytes.len().checked_add(n).is_none_or(|end|end>length){return Err("E_LIMIT: Ugoira timing expansion".into());}grant.charge(n as u64*16)?;bytes.extend_from_slice(&buffer[..n]);}
+        if bytes.len()!=length{return Err("E_INTEGRITY: Ugoira timing extent".into());}
+        let parsed=crate::operative::transactions::decode_json_bounded(&bytes,&mut grant.budget.borrow_mut())?;drop(bytes);drop(held);Some(parsed)
     }else{None};
     if value["frames"].is_array(){
         if embedded.as_ref().is_some_and(|v|v["frames"]!=value["frames"]){return Err("E_CONFLICT: native and archive timing disagree".into());}
+        let source=crate::native_program::value_bytes(value,grant.memory(),0)?;let prior=embedded.as_ref().map(|value|crate::native_program::value_bytes(value,grant.memory(),0)).transpose()?.unwrap_or(0);
+        if source.checked_add(prior).is_none_or(|n|n>grant.memory()){return Err("E_RESOURCE_EXHAUSTED: Ugoira native timing projection".into());}
         Ok(value.clone())
     }else{embedded.ok_or_else(||"E_INCOMPLETE: owned Ugoira frame timing".into())}
 }
-fn ugoira(s:&NativeSession,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
-    let id=resource_id(value)?;let mut archive=archive(s,id,c)?;let manifest=archive_timing(&mut archive,value,c)?;
+fn ugoira(grant:&Grant<'_>,value:&Value,time_ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
+    let id=resource_id(value)?;let mut archive=archive_in(grant,id)?;let manifest=archive_timing(&mut archive.inner,value,c,grant)?;
+    let _manifest=grant.hold(crate::native_program::value_bytes(&manifest,grant.memory(),0)?)?;
     let frames=manifest["frames"].as_array().filter(|a|!a.is_empty()&&a.len()<=100_000).ok_or("E_TYPE: Ugoira frames")?;
-    let mut total=0u64;for frame in frames{total=total.checked_add(frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).filter(|n|*n>0).ok_or("E_TYPE: Ugoira frame delay")?).ok_or("E_LIMIT: Ugoira duration")?;}
+    grant.charge(frames.len()as u64*2)?;let mut total=0u64;for frame in frames{total=total.checked_add(frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).filter(|n|*n>0).ok_or("E_TYPE: Ugoira frame delay")?).ok_or("E_LIMIT: Ugoira duration")?;}
     let mut time=time_ms%total;
     for frame in frames{
         let duration=frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).ok_or("E_TYPE: Ugoira duration")?;
         if time>=duration{time-=duration;continue;}
         let name=frame["file"].as_str().ok_or("E_TYPE: Ugoira frame member")?;
         if name.starts_with('/')||name.split('/').any(|p|p=="..")||name.contains('\\'){return Err("E_SCOPE: Ugoira member name".into());}
-        let mut entry=archive.by_name(name)?;if entry.is_dir()||entry.size()==0||entry.size()>64<<20{return Err("E_LIMIT: Ugoira image extent".into());}
-        let mut bytes=Vec::with_capacity(entry.size() as usize);let mut buffer=[0;65_536];loop{check(c)?;let count=entry.read(&mut buffer)?;if count==0{break;}if bytes.len()+count>64<<20{return Err("E_LIMIT: Ugoira expanded bytes".into());}bytes.extend_from_slice(&buffer[..count]);}
-        return decode_still(&bytes,c);
+        let mut entry=archive.inner.by_name(name)?;if entry.is_dir()||entry.size()==0||entry.size()>64<<20{return Err("E_LIMIT: Ugoira image extent".into());}
+        let length=usize::try_from(entry.size())?;let _raw=grant.hold(length as u64+65536)?;
+        let mut bytes=Vec::with_capacity(length);let mut buffer=[0;65_536];loop{check(c)?;let count=entry.read(&mut buffer)?;if count==0{break;}
+            if bytes.len().checked_add(count).is_none_or(|n|n>length){return Err("E_LIMIT: Ugoira expanded bytes".into());}grant.charge(count as u64*16)?;bytes.extend_from_slice(&buffer[..count]);}
+        if bytes.len()!=length{return Err("E_INTEGRITY: Ugoira expanded frame extent".into());}
+        let(image,work)=decode_still_bounded(&bytes,c,grant.memory(),grant.work_remaining())?;grant.charge(work)?;return Ok(image);
     }Err("E_INTEGRITY: Ugoira timing".into())
 }
-fn video(s:&NativeSession,value:&Value,ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
+fn video(grant:&Grant<'_>,value:&Value,ms:u64,c:&AtomicBool)->Result<image::RgbaImage>{
     let packets=value["packets"].as_array().filter(|a|!a.is_empty()&&a.len()<=100_000).ok_or("E_LIMIT: native video index")?;
-    let mut previous=None;let mut first=None;let mut last=0;
+    grant.charge(packets.len()as u64)?;let mut previous=None;let mut first=None;let mut last=0;
     for (i,packet) in packets.iter().enumerate(){
         let time=packet["ms"].as_u64().ok_or("E_TYPE: video timestamp")?;
         if previous.is_some_and(|p|time<=p)||(i==0&&time!=0){return Err("E_INTEGRITY: native video timestamp order".into());}
@@ -335,15 +428,31 @@ fn video(s:&NativeSession,value:&Value,ms:u64,c:&AtomicBool)->Result<image::Rgba
     }
     let first=first.ok_or("E_INTEGRITY: native video keyframe")?;
     if last-first>120{return Err("E_LIMIT: native video decode horizon".into());}
-    let id=resource_id(value)?;let mut decoder=vp8_decoder::Decoder::new();decoder.set_max_pixels(2_073_600);
+    let id=resource_id(value)?;let maximum_pixels=grant.memory().saturating_sub(4<<20)/32;
+    if maximum_pixels==0{return Err("E_RESOURCE_EXHAUSTED: VP8 reference and output buffers".into());}
+    let maximum_pixels=maximum_pixels.min(2_073_600);let mut decoder_hold=None;let mut actual_pixels=0u64;
+    let mut decoder=vp8_decoder::Decoder::new();decoder.set_max_pixels(maximum_pixels.try_into()?);
     let mut total=0u64;let mut decoded_pixels=0u64;
     for (index,packet) in packets[first..=last].iter().enumerate(){
         check(c)?;let offset=packet["offset"].as_u64().ok_or("E_TYPE: video packet offset")?;
         let size=packet["size"].as_u64().filter(|n|*n>0&&*n<=4<<20).ok_or("E_LIMIT: native video packet")?;
         total=total.checked_add(size).filter(|n|*n<=16<<20).ok_or("E_LIMIT: video decode window")?;
-        let raw=s.resource(id,offset,offset.checked_add(size).ok_or("E_RANGE: video packet")?)?;
+        let raw=grant.read(id,offset,offset.checked_add(size).ok_or("E_RANGE: video packet")?)?;
+        let _raw=grant.hold(raw.capacity()as u64+64)?;
         if index==0&&raw.first().is_none_or(|b|b&1!=0){return Err("E_INTEGRITY: native VP8 keyframe".into());}
-        if let Some(pic)=decoder.decode(&raw).map_err(|e|format!("E_MEDIA: VP8 {e:?}"))?{
+        let mut replacement=None;
+        if raw.first().is_some_and(|b|b&1==0){if raw.len()<10||raw[3..6]!=[0x9d,1,0x2a]{return Err("E_ENCODING: VP8 keyframe dimensions".into());}
+            let width=u16::from_le_bytes(raw[6..8].try_into()?)&0x3fff;let height=u16::from_le_bytes(raw[8..10].try_into()?)&0x3fff;
+            let pixels=u64::from(width)*u64::from(height);if pixels==0||pixels>maximum_pixels{return Err("E_RESOURCE_EXHAUSTED: VP8 native frame extent".into());}
+            if pixels!=actual_pixels{replacement=Some(grant.hold(pixels.checked_mul(32).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: VP8 retained buffers")?)?);actual_pixels=pixels;}
+        }
+        grant.charge(size.checked_mul(16).and_then(|n|n.checked_add(actual_pixels.checked_mul(512)?)).ok_or("E_LIMIT: video packet decode work")?)?;
+        let decoded=decoder.decode(&raw).map_err(|e|format!("E_MEDIA: VP8 {e:?}"))?;
+        // A non-displayed keyframe still replaces the decoder's reference buffers.
+        // Its reservation must survive even when no presentation frame is returned.
+        if replacement.is_some(){decoder_hold=replacement.take();}
+        if let Some(pic)=decoded{
+            if u64::from(pic.width)*u64::from(pic.height)!=actual_pixels{return Err("E_INTEGRITY: VP8 retained extent differs from its owned header".into());}
             decoded_pixels=decoded_pixels.checked_add(u64::from(pic.width)*u64::from(pic.height)).filter(|n|*n<=32_000_000).ok_or("E_LIMIT: decoded video pixels")?;
             if first+index==last{
                 let mut rgba=vec![0u8;usize::try_from(u64::from(pic.width)*u64::from(pic.height)*4)?];
@@ -366,17 +475,21 @@ fn audio_body<'a>(snapshot:&'a Value,id:&str)->Result<&'a Value>{
     Ok(if native["audio"].is_object(){&native["audio"]}else{native})
 }
 pub(super) fn audio(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
-    let id=q["object"].as_str().or_else(||s.view_state["media"].as_str());
+    let remaining=s.available_memory()?.checked_sub(crate::native_program::value_bytes(snapshot,s.host_limits.memory_bytes,0)?).ok_or("E_RESOURCE_EXHAUSTED: retained audio context")?;
+    audio_in(&Grant::new(s,remaining,s.host_limits.work,c)?,snapshot,q,c)
+}
+fn audio_in(grant:&Grant<'_>,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
+    let id=q["object"].as_str().or_else(||grant.session.view_state["media"].as_str());
     let Some(id)=id else{return Ok(Value::Null)};
     let native=audio_body(snapshot,id)?;
     let resource=match resource_id(native){Ok(id)=>id,Err(_)if native["frames"].is_array()||native["paths"].is_array()||native["layers"].is_array()=>return Ok(Value::Null),Err(error)=>return Err(error)};
-    let info=s.resource_info(resource)?;let size=info["size"].as_u64().ok_or("E_TYPE: audio extent")?;
-    let header=s.resource(resource,0,size.min(12))?;
+    let info=grant.info(resource)?;let _info=grant.hold(crate::native_program::value_bytes(&info,grant.memory(),0)?)?;let size=info["size"].as_u64().ok_or("E_TYPE: audio extent")?;
+    let header=grant.read(resource,0,size.min(12))?;
     if header.len()!=12||&header[..4]!=b"RIFF"||&header[8..]!=b"WAVE"{
         if info["mime"].as_str().is_some_and(|m|m.starts_with("audio/")){return Err("E_CAPABILITY: native PCM transport requires an owned decoded WAV resource".into());}
         return Ok(Value::Null);
     }
-    let mut wav=hound::WavReader::new(BufReader::with_capacity(65_536,Resource::new(s,resource,c)?))?;
+    let _reader=grant.hold(131072)?;let mut wav=hound::WavReader::new(BufReader::with_capacity(65_536,Resource::with_grant(grant,resource)?))?;
     let spec=wav.spec();
     if !(1..=8).contains(&spec.channels)||!(8000..=384000).contains(&spec.sample_rate)||
         !matches!(spec.bits_per_sample,8|16|24|32){return Err("E_CAPABILITY: native WAV format".into());}
@@ -384,6 +497,7 @@ pub(super) fn audio(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Re
     let start=u32::try_from(q["start"].as_u64().unwrap_or(0))?;let frames=u32::try_from(q["frames"].as_u64().unwrap_or(0))?;
     if frames>32768||start>wav.duration(){return Err("E_RANGE: native PCM window".into());}
     let duration=wav.duration();wav.seek(start)?;let count=(frames.min(duration-start) as usize)*spec.channels as usize;
+    grant.charge(count as u64*32)?;let _samples=grant.hold((count as u64).checked_mul(96).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: PCM JSON transport memory")?)?;
     let samples=if spec.sample_format==hound::SampleFormat::Float{
         wav.samples::<f32>().take(count).map(|s|{
             let n=s?;if !n.is_finite(){return Err("E_INTEGRITY: nonfinite audio sample".into());}
@@ -403,7 +517,9 @@ pub(super) fn audio(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Re
 }
 pub(super) fn waveform(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
     check(c)?;let id=q["object"].as_str().ok_or("E_TYPE: waveform object")?;let native=audio_body(snapshot,id)?;
-    let resource=resource_id(native)?;let mut wav=hound::WavReader::new(BufReader::with_capacity(65_536,Resource::new(s,resource,c)?))?;
+    let remaining=s.available_memory()?.checked_sub(crate::native_program::value_bytes(snapshot,s.host_limits.memory_bytes,0)?).ok_or("E_RESOURCE_EXHAUSTED: retained waveform context")?;
+    let grant=Grant::new(s,remaining,s.host_limits.work,c)?;let _reader=grant.hold(131072)?;
+    let resource=resource_id(native)?;let mut wav=hound::WavReader::new(BufReader::with_capacity(65_536,Resource::with_grant(&grant,resource)?))?;
     let spec=wav.spec();if !(1..=8).contains(&spec.channels)||!(8000..=384000).contains(&spec.sample_rate)||!matches!(spec.bits_per_sample,8|16|24|32)||
         (spec.sample_format==hound::SampleFormat::Float&&spec.bits_per_sample!=32){return Err("E_CAPABILITY: waveform PCM format".into());}
     let total=u64::from(wav.duration());let duration=total as f64/f64::from(spec.sample_rate);
@@ -419,6 +535,8 @@ pub(super) fn waveform(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)-
         if scalar_count+next>2_000_000{break;}scalar_count+=next;stop+=1;
     }
     if stop==begin{return Err("E_RESOURCE_EXHAUSTED: one waveform bin exceeds the scalar-sample grant; request finer bins or a shorter window".into());}
+    let output=(stop-begin).checked_mul(u64::from(spec.channels).checked_mul(2304).and_then(|n|n.checked_add(2048)).ok_or("E_LIMIT: waveform channels")?).ok_or("E_LIMIT: waveform JSON memory")?;
+    let _output=grant.hold(output.checked_add(32768).ok_or("E_LIMIT: waveform scratch")?)?;grant.charge(scalar_count.checked_mul(32).ok_or("E_LIMIT: waveform work")?)?;
     wav.seek(u32::try_from(boundary(begin))?)?;
     let mut samples:Box<dyn Iterator<Item=Result<f64>>+'_>=if spec.sample_format==hound::SampleFormat::Float{
         Box::new(wav.samples::<f32>().map(|v|{let v=f64::from(v?);if !v.is_finite(){return Err("E_INTEGRITY: nonfinite waveform sample".into());}Ok(v)}))
@@ -442,11 +560,20 @@ pub(super) fn waveform(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)-
         "method":"complete source PCM extrema and root mean square within each exact bin"}))
 }
 pub(super) fn info(s:&NativeSession,snapshot:&Value,id:&str,c:&AtomicBool)->Result<Value>{
-    let value=body(object(snapshot,id)?);let mut out=json!({"object":id,"revision":snapshot["revision"],"native":value,
+    let remaining=s.available_memory()?.checked_sub(crate::native_program::value_bytes(snapshot,s.host_limits.memory_bytes,0)?).ok_or("E_RESOURCE_EXHAUSTED: retained media context")?;
+    info_bounded(s,snapshot,id,c,remaining)
+}
+pub(super) fn info_bounded(s:&NativeSession,snapshot:&Value,id:&str,c:&AtomicBool,maximum_memory:u64)->Result<Value>{
+    info_granted(&Grant::new(s,maximum_memory,s.host_limits.work,c)?,snapshot,id,c)
+}
+pub(super) fn info_granted(grant:&Grant<'_>,snapshot:&Value,id:&str,c:&AtomicBool)->Result<Value>{
+    let value=body(object(snapshot,id)?);
+    let _projection=grant.hold(crate::native_program::value_bytes(value,grant.memory(),0)?.checked_add(32768).ok_or("E_LIMIT: media info projection")?)?;
+    let mut out=json!({"object":id,"revision":snapshot["revision"],"native":value,
         "playable":false,"timeUnit":"milliseconds","frames":null});
     if is_ugoira(value){
-        let resource=resource_id(value)?;let mut archive=archive(s,resource,c)?;
-        let manifest=archive_timing(&mut archive,value,c)?;
+        let resource=resource_id(value)?;let mut archive=archive_in(&grant,resource)?;
+        let manifest=archive_timing(&mut archive.inner,value,c,&grant)?;
         let frames=manifest["frames"].as_array().filter(|a|!a.is_empty()&&a.len()<=100_000).ok_or("E_TYPE: Ugoira timeline")?;
         let duration=frames.iter().try_fold(0u64,|sum,frame|->Result<u64>{Ok(sum.checked_add(frame["delay"].as_u64().or_else(||frame["durationMs"].as_u64()).filter(|n|*n>0).ok_or("E_TYPE: Ugoira duration")?).ok_or("E_LIMIT: Ugoira duration")?)})?;
         out["playable"]=json!(true);out["durationMs"]=json!(duration);out["frames"]=json!(frames.len());out["medium"]=json!("animation");
@@ -459,13 +586,14 @@ pub(super) fn info(s:&NativeSession,snapshot:&Value,id:&str,c:&AtomicBool)->Resu
         let duration=video["durationMs"].as_u64().ok_or("E_TYPE: actual video duration")?;
         out["playable"]=json!(true);out["durationMs"]=json!(duration);out["medium"]=json!("video");
     }else{
-        let resource=resource_id(value).or_else(|_|resource_id(&value["audio"]))?;let info=s.resource_info(resource)?;
+        let resource=resource_id(value).or_else(|_|resource_id(&value["audio"]))?;let info=grant.info(resource)?;
+        let _info=grant.hold(crate::native_program::value_bytes(&info,grant.memory(),0)?)?;
         let mime=info["mime"].as_str().or_else(||value["mime"].as_str()).unwrap_or("");
         if matches!(mime,"image/png"|"image/apng"){
-            let raw=all(s,resource,64<<20,c)?;
-            if let Some(timeline)=png_timeline(&raw)?{out["playable"]=json!(true);out["durationMs"]=json!((timeline.duration+999_999)/1_000_000);out["frames"]=json!(timeline.durations.len());out["medium"]=json!("animation");}
+            let raw=grant.all(resource,64<<20,c)?;let _raw=grant.hold(raw.capacity()as u64+64)?;grant.charge(raw.len()as u64*16)?;
+            if let Some(timeline)=png_timeline_bounded(&raw,grant.memory(),c)?{out["playable"]=json!(true);out["durationMs"]=json!((timeline.duration+999_999)/1_000_000);out["frames"]=json!(timeline.durations.len());out["medium"]=json!("animation");}
         }else if matches!(mime,"audio/wav"|"audio/x-wav"|"audio/wave")||value["codec"]=="pcm"||value["audio"].is_object(){
-            let audio=audio(s,snapshot,&json!({"object":id,"frames":0}),c)?;
+            let audio=audio_in(&grant,snapshot,&json!({"object":id,"frames":0}),c)?;
             out["playable"]=json!(true);out["medium"]=json!("audio");
             out["durationMs"]=json!(audio["lengthFrames"].as_u64().ok_or("E_TYPE")?*1000/audio["sampleRate"].as_u64().ok_or("E_TYPE")?);
             out["audio"]=audio;
@@ -502,6 +630,8 @@ mod deferred_media_contracts{
     #[test]
     fn malformed_native_timing_and_cancellation_are_not_success()->Result<()>{
         let mut png=two_frame_apng()?;png.pop();assert!(png_timeline(&png).is_err());
+        let mut png=two_frame_apng()?;png[29]^=1;assert!(png_timeline(&png).is_err());
+        let png=two_frame_apng()?;assert!(png_timeline_bounded(&png,16<<20,&AtomicBool::new(true)).is_err());
         let png=two_frame_apng()?;let timeline=png_timeline(&png)?.ok_or("APNG")?;
         assert!(apng(&png,&timeline,17,&AtomicBool::new(true)).is_err());Ok(())
     }

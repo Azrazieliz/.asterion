@@ -368,8 +368,10 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
             }normalized["skeleton"]=json!(skeleton);
         }
         normalized["materials"]=json!(mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter().map(|material|{
-            let mut result=json!({"name":material["id"],"pbrMetallicRoughness":{"baseColorFactor":material["base_color"],
-                "metallicFactor":material["metallic"],"roughnessFactor":material["roughness"]}});
+            let mut result=if material["gltf"].is_object(){material["gltf"].clone()}else{json!({"name":material["id"],"pbrMetallicRoughness":{}})};
+            if let Some(value)=material.get("base_color"){result["pbrMetallicRoughness"]["baseColorFactor"]=value.clone();}
+            if let Some(value)=material.get("metallic"){result["pbrMetallicRoughness"]["metallicFactor"]=value.clone();}
+            if let Some(value)=material.get("roughness"){result["pbrMetallicRoughness"]["roughnessFactor"]=value.clone();}
             if let Some(texture)=material.get("texture_rgba"){result["nativeTexture"]=texture.clone();}result
         }).collect::<Vec<_>>());
     }
@@ -412,25 +414,59 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
         let bytes=vertices.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>();
         let position=append(&bytes,5126,"VEC3",count,Some(json!(minimum)),Some(json!(maximum)))?;
         let mut attributes=json!({"POSITION":position});
-        for(key,name,columns,kind)in [("normals","NORMAL",3,"VEC3"),("uv","TEXCOORD_0",2,"VEC2"),("weights","WEIGHTS_0",4,"VEC4"),("tangents","TANGENT",4,"VEC4")]{
+        if part.get("normals").is_none_or(|value|value.is_null()){
+            let normals=mesh_normals(&vertices,&part["faces"])?;
+            attributes["NORMAL"]=json!(append(&normals.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"VEC3",count,None,None)?);
+        }
+        for(key,name,columns,kind)in [("normals","NORMAL",3,"VEC3"),("uv","TEXCOORD_0",2,"VEC2"),("tangents","TANGENT",4,"VEC4")]{
             if part.get(key).is_some_and(|value|value.as_array().is_some_and(|rows|!rows.is_empty())){let data=native_array(&part[key],columns)?;if data.len()!=count*columns{return Err("E_TYPE: mesh attribute vertex count".into());}
                 if key=="normals"&&data.chunks_exact(3).any(|row|(row.iter().map(|x|f64::from(*x).powi(2)).sum::<f64>()-1.).abs()>1e-4){return Err("E_TYPE: actual GLB normals must be normalized".into());}
-                if key=="weights"&&data.chunks_exact(4).any(|row|row.iter().any(|x|*x<0.)||(row.iter().sum::<f32>()-1.).abs()>1e-5){return Err("E_TYPE: actual GLB skin weight normalization".into());}
                 let raw=data.iter().flat_map(|v|v.to_le_bytes()).collect::<Vec<_>>();attributes[name]=json!(append(&raw,5126,kind,count,None,None)?);
             }
         }
+        for (field,prefix,columns,kind) in [("texcoords","TEXCOORD",2usize,"VEC2"),("colors","COLOR",4usize,"VEC4")]{
+            if let Some(sets)=part[field].as_object(){for(set,values)in sets{
+                let index=set.parse::<usize>().map_err(|_|"E_TYPE: explicit glTF attribute set")?;
+                if index.to_string()!=*set{return Err("E_TYPE: canonical glTF attribute set".into());}
+                let data=native_array(values,columns)?;
+                if data.len()!=count.checked_mul(columns).ok_or("E_LIMIT: actual attribute extent")?{return Err("E_TYPE: complete native color/UV vertex rows".into());}
+                if field=="colors"&&data.iter().any(|value|*value<0.||*value>1.){return Err("E_TYPE: glTF color domain".into());}
+                let key=format!("{prefix}_{index}");
+                if attributes.get(&key).is_some(){
+                    // The direct UV alias is a view of the same original set.
+                    // Inconsistent duplicate authorities cannot be exported.
+                    if field!="texcoords"||index!=0||native_array(&part["uv"],2)?!=data{return Err("E_TYPE: native attribute aliases disagree".into());}
+                    continue;
+                }
+                attributes[key]=json!(append(&data.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,kind,count,None,None)?);
+            }}
+        }
         if let Some(joints)=part["joints"].as_array().filter(|rows|!rows.is_empty()){
             let skeleton=mesh["skeleton"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: skin requires actual joints and bind transforms")?;
-            if joints.len()!=count||attributes.get("WEIGHTS_0").is_none(){return Err("E_TYPE: skin joint/weight vertex count".into());}let mut raw=Vec::new();
-            for row in joints{for value in row.as_array().filter(|r|r.len()==4).ok_or("E_TYPE: four skin joint slots")?{
-                let index=usize::try_from(value.as_u64().ok_or("E_TYPE: skin joint index")?)?;if index>=skeleton.len(){return Err("E_TYPE: actual skin joint is absent".into());}
-                raw.extend_from_slice(&u16::try_from(index)?.to_le_bytes());}}attributes["JOINTS_0"]=json!(append(&raw,5123,"VEC4",count,None,None)?);
-        }else if attributes.get("WEIGHTS_0").is_some(){return Err("E_TYPE: actual skin weights have no joint identities".into());}
+            let weights=part["weights"].as_array().filter(|rows|rows.len()==count).ok_or("E_TYPE: actual skin weight vertex count")?;
+            if joints.len()!=count{return Err("E_TYPE: actual skin joint vertex count".into());}
+            let mut maximum=0usize;
+            for(row,weight)in joints.iter().zip(weights){let row=row.as_array().filter(|r|!r.is_empty()).ok_or("E_TYPE: actual native skin influences")?;
+                let weight=weight.as_array().filter(|r|r.len()==row.len()).ok_or("E_TYPE: paired skin influence weights")?;maximum=maximum.max(row.len());let mut sum=0.;
+                for(index,value)in row.iter().zip(weight){let index=usize::try_from(index.as_u64().ok_or("E_TYPE: skin joint index")?)?;if index>=skeleton.len()||index>u16::MAX as usize{return Err("E_RANGE: actual joint palette exceeds this conventional GLB representation".into());}
+                    let value=number(value)?;if value<0.{return Err("E_TYPE: nonnegative actual skin weights".into());}sum+=value;}
+                if (sum-1.).abs()>1e-5{return Err("E_TYPE: complete native skin weights must sum to one".into());}
+            }
+            let sets=maximum.checked_add(3).ok_or("E_LIMIT: skin influence sets")?/4;
+            for set in 0..sets{let size=count.checked_mul(4).ok_or("E_LIMIT: skin export extent")?;b.reserve(u64::try_from(size.checked_mul(6).ok_or("E_LIMIT: skin export bytes")?)?)?;b.charge(u64::try_from(size)?,c)?;
+                let mut joint_bytes=Vec::with_capacity(size*2);let mut weight_bytes=Vec::with_capacity(size*4);
+                for(row,weight)in joints.iter().zip(weights){let row=row.as_array().ok_or("E_TYPE: skin joint row")?;let weight=weight.as_array().ok_or("E_TYPE: skin weight row")?;
+                    for column in 0..4{let index=set*4+column;let joint=if index<row.len(){u16::try_from(row[index].as_u64().ok_or("E_TYPE: actual joint index")?)?}else{0};
+                        let value=if index<weight.len(){number(&weight[index])? as f32}else{0.};joint_bytes.extend_from_slice(&joint.to_le_bytes());weight_bytes.extend_from_slice(&value.to_le_bytes());}}
+                attributes[format!("JOINTS_{set}")]=json!(append(&joint_bytes,5123,"VEC4",count,None,None)?);
+                attributes[format!("WEIGHTS_{set}")]=json!(append(&weight_bytes,5126,"VEC4",count,None,None)?);
+            }
+        }else if part["weights"].as_array().is_some_and(|rows|!rows.is_empty()){return Err("E_TYPE: actual skin weights have no joint identities".into());}
         let faces=part["faces"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: nonempty editable triangle indices")?;let mut raw=Vec::new();
         for face in faces{let triangle=face.as_array().filter(|r|r.len()==3).ok_or("E_TYPE: triangle topology")?;let mut unique=std::collections::BTreeSet::new();
             for value in triangle{let index=usize::try_from(value.as_u64().ok_or("E_TYPE: triangle index")?)?;if index>=count||!unique.insert(index){return Err("E_TYPE: invalid triangle vertices".into());}raw.extend_from_slice(&u32::try_from(index)?.to_le_bytes());}}
         let indices=append(&raw,5125,"SCALAR",faces.len()*3,None,None)?;
-        let mut primitive=json!({"attributes":attributes,"indices":indices,"mode":4});if let Some(material)=part.get("material"){
+        let mut primitive=json!({"attributes":attributes,"indices":indices,"mode":4});if let Some(material)=part.get("material").filter(|value|!value.is_null()){
             let index=if let Some(name)=material.as_str(){mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter().position(|row|row["name"].as_str()==Some(name)).ok_or("E_NOT_FOUND: native component material")?}
                 else{usize::try_from(material.as_u64().ok_or("E_TYPE: native material index")?)?};
             if index>=mesh["materials"].as_array().ok_or("E_TYPE: actual materials")?.len(){return Err("E_TYPE: native material index range".into());}primitive["material"]=json!(index);
@@ -500,7 +536,21 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
             "extras":{"nativeClock":timeline["times"],"duration":timeline["duration"],"sourcePins":timeline["sourcePins"]}}));}
     }
     drop(append);
-    let mut materials=mesh.get("materials").cloned().unwrap_or(json!([]));let mut images=Vec::new();let mut textures=Vec::new();
+    let mut materials=mesh.get("materials").cloned().unwrap_or(json!([]));let mut images=Vec::new();
+    let mut textures=mesh.pointer("/sourceGltf/document/textures").and_then(Value::as_array).cloned().unwrap_or_default();
+    if let Some(source_images)=mesh.pointer("/sourceGltf/images").and_then(Value::as_array){
+        for(index,image)in source_images.iter().enumerate(){
+            if image["index"].as_u64()!=Some(index as u64)||image["state"]!="materialized"{return Err("E_UNAVAILABLE: original material image is not independently materialized".into());}
+            let values=image.pointer("/bytes/nativeBytes").and_then(Value::as_array).ok_or("E_TYPE: true original embedded image bytes")?;
+            b.reserve(u64::try_from(values.len())?)?;b.charge(u64::try_from(values.len())?,c)?;
+            let encoded=values.iter().map(|value|u8::try_from(value.as_u64().ok_or("E_TYPE: original image octet")?).map_err(Into::into)).collect::<Result<Vec<_>>>()?;
+            if image["sha256"].as_str()!=Some(format!("{:x}",Sha256::digest(&encoded)).as_str()){return Err("E_HASH: actual original embedded material image".into());}
+            let mime=image["mime"].as_str().ok_or("E_TYPE: actual material image MIME")?;
+            if !matches!(mime,"image/png"|"image/jpeg"|"image/webp"|"image/ktx2"){return Err("E_TYPE: material image requires its actual conventional extension declaration".into());}
+            padded(&mut binary,0);let view=views.len();views.push(json!({"buffer":0,"byteOffset":binary.len(),"byteLength":encoded.len()}));binary.extend(encoded);
+            images.push(json!({"bufferView":view,"mimeType":mime}));
+        }
+    }
     for material in materials.as_array_mut().ok_or("E_TYPE: actual material array")?{
         if let Some(texture)=material.as_object_mut().ok_or("E_TYPE: material record")?.remove("nativeTexture"){
             let(frames,width,height)=pixels(&json!({"layout":"HWC","sampleDomain":"byte"}),&texture,b,c)?;
@@ -515,6 +565,9 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let mut document=json!({"asset":{"version":"2.0","generator":"Asterion native owned output"},"scene":0,"scenes":[{"nodes":scene}],
         "nodes":nodes,"meshes":meshes,"skins":skins,"materials":materials,"images":images,"textures":textures,"animations":animations,
         "buffers":[{"byteLength":binary.len()}],"bufferViews":views,"accessors":accessors});
+    for key in ["samplers","extensionsUsed","extensionsRequired"]{
+        if let Some(value)=mesh.pointer(&format!("/sourceGltf/document/{key}")){document[key]=value.clone();}
+    }
     // Original extension/native data is retained as explicit editable extras;
     // normative glTF material/rig arrays remain ordinary independent data.
     if let Some(extras)=mesh.get("extras"){document["extras"]=extras.clone();}
@@ -564,12 +617,27 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             let format=image::guess_format(&bytes)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
             let(width,height)=image::ImageReader::with_format(Cursor::new(&bytes),format).into_dimensions()?;
             let extent=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: decoded image extent")?;
-            b.reserve(extent)?;let mut reader=image::ImageReader::with_format(Cursor::new(&bytes),format);let mut limits=image::Limits::default();limits.max_alloc=Some(b.max_bytes);reader.limits(limits);
-            let image=reader.decode()?.into_rgba8();let mut values=Vec::with_capacity(image.as_raw().len());
-            for channel in 0..4{for pixel in image.pixels(){values.push(f32::from(pixel[channel])/127.5-1.0);}}
+            b.reserve(extent)?;let mut reader=image::ImageReader::with_format(Cursor::new(&bytes),format);let mut limits=image::Limits::default();limits.max_alloc=Some(extent);reader.limits(limits);
+            let image=reader.decode()?.into_rgba8();
+            let conditioning=if let Some(value)=program.get("conditioningExtent"){
+                let values=value.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: explicit inference image extent")?;
+                let w=u32::try_from(values[0].as_u64().filter(|v|*v>0).ok_or("E_TYPE: inference image width")?)?;
+                let h=u32::try_from(values[1].as_u64().filter(|v|*v>0).ok_or("E_TYPE: inference image height")?)?;Some((w,h))
+            }else{None};
+            let(out_width,out_height)=conditioning.unwrap_or((width,height));
+            let channels=program["conditioningChannels"].as_u64().unwrap_or(4);
+            if !matches!(channels,3|4){return Err("E_TYPE: explicit image-conditioning color channels".into());}
+            let output_extent=u64::from(out_width).checked_mul(u64::from(out_height)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: image-conditioning extent")?;
+            b.reserve(output_extent.checked_mul(64).ok_or("E_LIMIT: native image value tree")?)?;
+            let image=if let Some((w,h))=conditioning{b.charge(u64::from(width)*u64::from(height)+output_extent.checked_mul(64).ok_or("E_LIMIT: image-filter work")?,c)?;
+                image::imageops::resize(&image,w,h,image::imageops::FilterType::Lanczos3)}else{image};
+            let mut values=Vec::with_capacity(usize::try_from(output_extent)?);
+            for channel in 0..channels as usize{for pixel in image.pixels(){values.push(f32::from(pixel[channel])/127.5-1.0);}}
             b.charge(u64::try_from(values.len())?,c)?;b.release(extent);
             let mime=match format{image::ImageFormat::Png=>"image/png",image::ImageFormat::Jpeg=>"image/jpeg",image::ImageFormat::WebP=>"image/webp",_=>unreachable!()};
-            Ok(json!({"pixels":{"shape":[1,4,height,width],"values":values},"sourceSha256":format!("{:x}",Sha256::digest(&bytes)),"native":{"mime":mime,"width":width,"height":height}}))
+            Ok(json!({"pixels":{"shape":[1,channels,out_height,out_width],"values":values},"sourceSha256":format!("{:x}",Sha256::digest(&bytes)),
+                "native":{"mime":mime,"width":width,"height":height,"originalResourcePreserved":true,
+                    "conditioning":{"width":out_width,"height":out_height,"channels":channels,"filter":if conditioning.is_some(){"lanczos3"}else{"identity"},"canonicalRepresentationReplaced":false}}}))
         },
         "audio"=>audio_decode(program,inputs,bytes,b,c),
         "wav"=>{
@@ -648,7 +716,14 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             }
             let length=bytes.len();let mut document=Value::Null;let mut cursor=12usize;
             while cursor.checked_add(8).is_some_and(|end|end<=length){let n=u32::from_le_bytes(bytes[cursor..cursor+4].try_into()?)as usize;let kind=&bytes[cursor+4..cursor+8];cursor+=8;let end=cursor.checked_add(n).filter(|end|*end<=length).ok_or("E_TYPE: GLB chunk extent")?;if kind==b"JSON"{document=serde_json::from_slice(&bytes[cursor..end])?;}cursor=end;}
-            Ok(json!({"parts":parts,"nodes":nodes,"skins":skins,"animations":animations,"document":document,"nativeBytes":{"nativeBytes":bytes},"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
+            let mut images=Vec::new();for image in parsed.images(){b.charge(1,c)?;match image.source(){
+                gltf::image::Source::View{view,mime_type}=>{if view.buffer().index()!=0{return Err("E_UNAVAILABLE: embedded image depends on an external buffer".into());}
+                    let start=view.offset();let end=start.checked_add(view.length()).filter(|end|*end<=binary.len()).ok_or("E_TYPE: actual embedded image byte range")?;
+                    b.reserve(u64::try_from(view.length())?)?;let encoded=binary[start..end].to_vec();b.charge(u64::try_from(encoded.len())?,c)?;
+                    images.push(json!({"index":image.index(),"mime":mime_type,"bytes":{"nativeBytes":encoded},"sha256":format!("{:x}",Sha256::digest(&encoded)),"state":"materialized"}));},
+                gltf::image::Source::Uri{uri,mime_type}=>{images.push(json!({"index":image.index(),"mime":mime_type,"uri":uri,"state":"external-dependency-not-acquired"}));},
+            }}
+            Ok(json!({"parts":parts,"nodes":nodes,"skins":skins,"animations":animations,"images":images,"document":document,"nativeBytes":{"nativeBytes":bytes},"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
         },
         _=>Err("E_UNSUPPORTED: portable media decoder format".into()),
     }

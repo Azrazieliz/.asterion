@@ -3,6 +3,7 @@
 //! relations, evidence and bound operations. It does not create a second
 //! knowledge authority or flatten scientific/structural values into a prompt.
 use super::{action,body,button,check,label,object,select_action,text,Frame,Face,Result,ACCENT,INK,MUTED};
+use super::media::{Grant,MemoryScope};
 use serde_json::{json,Value};
 use std::{collections::BTreeSet,sync::atomic::AtomicBool};
 
@@ -17,28 +18,41 @@ fn title(key:&str)->String{
 fn construction(key:&str)->bool{
     matches!(key,"chunks"|"resource"|"media"|"source"|"format"|"mime"|"vertices"|"positions"|"triangles"|"faces"|"normals"|"tangents"|"uvs"|"uvSets"|"paths"|"regions"|"layers"|"packets"|"samples"|"frames"|"parameters"|"semanticBindings"|"representation"|"width"|"height"|"extent")
 }
-struct Layout<'a>{snapshot:&'a Value,frame:&'a mut Frame,cancel:&'a AtomicBool,y:f32,width:f32,items:usize,characters:usize}
-impl Layout<'_>{
+struct Layout<'a,'b>{snapshot:&'a Value,frame:&'a mut Frame,cancel:&'a AtomicBool,y:f32,width:f32,items:usize,characters:usize,grant:Grant<'b>,retained:Vec<MemoryScope<'b>>}
+impl Layout<'_,'_>{
     fn charge(&mut self,characters:usize)->Result<()>{
         self.items=self.items.checked_add(1).filter(|n|*n<=200_000).ok_or("E_LIMIT: contextual knowledge entries")?;
-        self.characters=self.characters.checked_add(characters).filter(|n|*n<=8<<20).ok_or("E_LIMIT: contextual knowledge text")?;check(self.cancel)
+        self.characters=self.characters.checked_add(characters).filter(|n|*n<=8<<20).ok_or("E_LIMIT: contextual knowledge text")?;self.grant.charge((characters as u64).div_ceil(4)+1)?;check(self.cancel)
+    }
+    fn button(&mut self,rect:[f32;4],caption:&str,request:Value)->Result<()>{
+        let retention=crate::native_program::value_bytes(&request,self.grant.memory(),0)?.checked_mul(3).and_then(|n|n.checked_add(caption.len()as u64*2)).and_then(|n|n.checked_add(2048)).ok_or("E_LIMIT: contextual action memory")?;
+        self.retained.push(self.grant.hold(retention)?);let _shape=self.grant.hold((caption.len()as u64).checked_mul(256).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: button shaping memory")?)?;
+        self.grant.charge((caption.len()as u64).checked_mul(128).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: button shaping work")?)?;
+        button(self.frame,rect,caption,request,false);Ok(())
     }
     fn heading(&mut self,value:&str,depth:usize)->Result<()>{
         self.charge(value.len())?;self.y+=if depth==0{18.}else{12.};let size=if depth==0{16.}else{13.};
+        let _shape=self.grant.hold((value.len()as u64).checked_mul(256).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: heading shaping memory")?)?;
+        self.grant.charge((value.len()as u64).checked_mul(128).ok_or("E_LIMIT: heading shaping work")?)?;
         text(self.frame,depth as f32*10.,self.y+size,size,value,ACCENT,self.width-depth as f32*10.,if depth==0{Face::Serif}else{Face::Sans});self.y+=size+9.;Ok(())
     }
+    fn heading_key(&mut self,key:&str,depth:usize)->Result<()>{let _text=self.grant.hold((key.len()as u64).checked_mul(4).and_then(|n|n.checked_add(128)).ok_or("E_LIMIT: native field label memory")?)?;self.heading(&title(key),depth)}
     fn prose(&mut self,value:&str,depth:usize,color:[u8;3])->Result<()>{
         self.charge(value.len())?;let inset=depth as f32*10.;let width=(self.width-inset).max(16.);let size=14.;
-        for(index,line)in super::typography::native_lines(value,size,width,Face::Sans,self.cancel)?.into_iter().enumerate(){
-            if index%128==0{check(self.cancel)?;}self.y+=size*1.48;text(self.frame,inset,self.y,size,&line,color,width,Face::Sans);
-        }self.y+=8.;Ok(())
+        let grant=self.grant.clone();let _shape=grant.hold(2<<20)?;let cancel=self.cancel;
+        super::typography::visit_native_lines(value,size,width,Face::Sans,cancel,&|work|grant.charge(work),&mut|line|{
+            self.y+=size*1.48;if self.y>=-size&&self.y<self.frame.pixels.height()as f32+size{
+                grant.charge((line.len()as u64).checked_mul(256).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: visible prose raster work")?)?;
+                text(self.frame,inset,self.y,size,line,color,width,Face::Sans);
+            }Ok(())
+        })?;self.y+=8.;Ok(())
     }
     fn link(&mut self,id:&str,caption:Option<&str>,depth:usize)->Result<bool>{
         let Ok(record)=object(self.snapshot,id)else{return Ok(false)};
         let label=caption.filter(|v|!v.is_empty()).unwrap_or_else(||label(body(record)));
         let label=if label.is_empty(){record["type"].as_str().unwrap_or(id)}else{label}.to_owned();self.charge(label.len())?;
         let inset=depth as f32*10.;let r=[inset,self.y,(self.width-inset).max(16.),34.];
-        if self.y+34.>=0.&&self.y<self.frame.pixels.height()as f32{button(self.frame,r,&label,select_action(self.snapshot,id),false);}self.y+=42.;Ok(true)
+        if self.y+34.>=0.&&self.y<self.frame.pixels.height()as f32{self.button(r,&label,select_action(self.snapshot,id))?;}self.y+=42.;Ok(true)
     }
     fn value(&mut self,value:&Value,depth:usize)->Result<()>{
         self.charge(0)?;if depth>20{return Err("E_LIMIT: contextual knowledge nesting".into());}
@@ -63,17 +77,19 @@ impl Layout<'_>{
                     if map.keys().all(|k|matches!(k.as_str(),"object"|"target"|"label"|"title"|"namespace"|"revision"|"type"))&&self.link(id,Some(label(value)),depth)?{return Ok(());}
                 }
                 if value.get("value").is_some()&&value["unit"].is_string(){
+                    let(_,encoded)=crate::native_program::canonical_extent(&value["value"],self.grant.memory(),0)?;
+                    let _text=self.grant.hold(encoded.checked_mul(4).and_then(|n|n.checked_add(value["unit"].as_str().map_or(0,|s|s.len())as u64*2)).and_then(|n|n.checked_add(1024)).ok_or("E_LIMIT: native unit-value text memory")?)?;
                     let scalar=if let Some(s)=value["value"].as_str(){s.to_owned()}else{value["value"].to_string()};
                     self.prose(&format!("{} {}",scalar,value["unit"].as_str().unwrap_or("")),depth,INK)?;
-                    for(key,v)in map{if key!="value"&&key!="unit"{self.heading(&title(key),depth+1)?;self.value(v,depth+1)?;}}return Ok(());
+                    for(key,v)in map{if key!="value"&&key!="unit"{self.heading_key(key,depth+1)?;self.value(v,depth+1)?;}}return Ok(());
                 }
                 let mut consumed=BTreeSet::new();
                 for key in ["text","description","summary"]{if let Some(text)=value[key].as_str(){self.prose(text,depth,INK)?;consumed.insert(key);}}
                 for key in ["name","identity","species","transformation","series","personality","lore","powers","measurements","anatomy","function","construction","rules","requirements","dependencies","variation","interaction","relations","featureRelations","correspondence","constraints","verification","evidence","provenance","status"]{
-                    if let Some(v)=map.get(key){if consumed.insert(key){self.heading(&title(key),depth)?;self.value(v,depth+1)?;}}
+                    if let Some(v)=map.get(key){if consumed.insert(key){self.heading_key(key,depth)?;self.value(v,depth+1)?;}}
                 }
                 for(key,v)in map{if consumed.contains(key.as_str())||construction(key)||matches!(key.as_str(),"id"|"title"|"label"|"actions"){continue;}
-                    self.heading(&title(key),depth)?;self.value(v,depth+1)?;
+                    self.heading_key(key,depth)?;self.value(v,depth+1)?;
                 }Ok(())
             }
         }
@@ -83,13 +99,13 @@ impl Layout<'_>{
 /// Paint a clipped, scrollable panel and return its complete measured height.
 /// Every height is computed from the actual record; no fixed text truncation
 /// or invented summary substitutes for the selected operational knowledge.
-pub(super) fn draw(snapshot:&Value,card:&Value,f:&mut Frame,width:f32,offset:f32,c:&AtomicBool)->Result<f32>{
-    let mut layout=Layout{snapshot,frame:f,cancel:c,y:-offset,width,items:0,characters:0};
+pub(super) fn draw(snapshot:&Value,card:&Value,f:&mut Frame,width:f32,offset:f32,grant:&Grant<'_>,c:&AtomicBool)->Result<f32>{
+    let mut layout=Layout{snapshot,frame:f,cancel:c,y:-offset,width,items:0,characters:0,grant:grant.clone(),retained:Vec::new()};
     let native=&card["native"];
     if native["native"].is_object(){
         layout.value(&native["native"],0)?;
         for(key,value)in native.as_object().ok_or("E_TYPE: contextual native object")?{
-            if key!="native"&&!value.is_null(){layout.heading(&title(key),0)?;layout.value(value,1)?;}
+            if key!="native"&&!value.is_null(){layout.heading_key(key,0)?;layout.value(value,1)?;}
         }
     }else{layout.value(native,0)?;}
     for(key,title)in [("featureRelations","Related knowledge"),("correspondence","Corresponding representations"),("relations","Relationships")]{
@@ -98,11 +114,11 @@ pub(super) fn draw(snapshot:&Value,card:&Value,f:&mut Frame,width:f32,offset:f32
     for(key,title)in [("palette","Native palette"),("legend","Representation legend")]{if !card[key].is_null(){layout.heading(title,0)?;layout.value(body(&card[key]),1)?;}}
     for sample in card["voiceSamples"].as_array().into_iter().flatten(){
         let id=sample["id"].as_str().ok_or("E_TYPE: attributed recording object")?;let mut q=action(snapshot,"mediaSelect");q["object"]=json!(id);q["playing"]=json!(true);
-        let r=[0.,layout.y,width,34.];if r[1]+r[3]>=0.&&r[1]<layout.frame.pixels.height()as f32{button(layout.frame,r,sample["title"].as_str().unwrap_or("Play attributed voice"),q,false);}layout.y+=42.;
+        let r=[0.,layout.y,width,34.];if r[1]+r[3]>=0.&&r[1]<layout.frame.pixels.height()as f32{layout.button(r,sample["title"].as_str().unwrap_or("Play attributed voice"),q)?;}layout.y+=42.;
     }
     if let Some(actions)=card["actions"].as_object(){for(name,binding)in actions{if binding["state"]!="bound"{continue;}
         let mut q=action(snapshot,"viewOperation");q["object"]=card["id"].clone();q["action"]=json!(name);let r=[0.,layout.y,width,34.];
-        if r[1]+r[3]>=0.&&r[1]<layout.frame.pixels.height()as f32{button(layout.frame,r,name,q,false);}layout.y+=42.;
+        if r[1]+r[3]>=0.&&r[1]<layout.frame.pixels.height()as f32{layout.button(r,name,q)?;}layout.y+=42.;
     }}
     if !card["authority"].is_null(){layout.heading("Authority",0)?;layout.value(&card["authority"],1)?;}
     if !card["provenance"].is_null(){layout.heading("Evidence and provenance",0)?;layout.value(&card["provenance"],1)?;}

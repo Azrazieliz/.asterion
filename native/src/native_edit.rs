@@ -25,8 +25,8 @@ impl ChunkWrite for MeteredWriter<'_,'_,'_>{
     }
 }
 
-fn read_limits(memory:u64)->Result<ReadLimits>{
-    if memory<1<<20{return Err("E_RESOURCE_EXHAUSTED: private native staging memory".into());}
+pub(super) fn read_limits(memory:u64)->Result<ReadLimits>{
+    if memory<1<<20{return Err("E_RESOURCE_EXHAUSTED: bounded native source memory".into());}
     let mut limits=ReadLimits::default();
     limits.live_decode_bytes=limits.live_decode_bytes.min(memory/2);
     limits.raw_record_bytes=limits.raw_record_bytes.min(memory/8);

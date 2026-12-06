@@ -8,7 +8,7 @@ for perceptual competence, complete native content or owner UX acceptance.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
@@ -77,6 +77,75 @@ def reserved(budget, size):
         budget.release(size)
 
 
+class DecodedFrames(list):
+    """Decoded pixels keep their actual reservation until the observer closes.
+
+    Observations escaping this scope must contain hashes/measurements, not
+    detached unaccounted pixel arrays. Independent instruments use this as a
+    context manager so failure, cancellation and successful observation all
+    release the same allocation.
+    """
+    def __init__(self, budget):
+        super().__init__()
+        self.budget, self.retained, self.closed = budget, 0, False
+
+    def retain(self, frame):
+        if self.closed:
+            fail("closed_observation", "Independent decoded frame scope is closed")
+        size = len(frame["rgba"]) + 1024
+        self.budget.charge(reserve=size)
+        self.retained += size
+        self.append(frame)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def close(self):
+        if not self.closed:
+            self.clear()
+            self.budget.release(self.retained)
+            self.retained, self.closed = 0, True
+
+
+class DecodedAudio(dict):
+    def __init__(self, budget, **fields):
+        self.retained = fields["audio"].nbytes + 4096
+        budget.charge(reserve=self.retained)
+        self.budget = budget
+        super().__init__(fields)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.clear()
+        self.budget.release(self.retained)
+        self.retained = 0
+
+
+def strict_json(raw, budget):
+    """No duplicate keys, nonfinite constants or unbounded projection tree."""
+    def pairs(rows):
+        result = {}
+        for key, value in rows:
+            if key in result:
+                fail("corrupt_artifact", "Independent JSON has duplicate keys")
+            result[key] = value
+        return result
+    def constant(_):
+        fail("corrupt_artifact", "Independent JSON contains a nonfinite constant")
+    budget.charge(work=len(raw))
+    with reserved(budget, len(raw) * 32 + 8192):
+        try:
+            result = json.loads(raw, object_pairs_hook=pairs, parse_constant=constant)
+        except (ValueError, RecursionError, UnicodeError) as error:
+            raise OwnedFault("corrupt_artifact", "Independent JSON cannot be decoded") from error
+        return result
+
+
 @dataclass(frozen=True)
 class Artifact:
     identity: str
@@ -103,7 +172,7 @@ class ActualArtifacts:
 
     @contextmanager
     def read(self, artifact: Artifact, budget):
-        if type(artifact.size) is not int or artifact.size < 0 or len(artifact.sha256) != 64:
+        if type(artifact.size) is not int or artifact.size < 0 or len(artifact.sha256) != 64 or any(c not in "0123456789abcdef" for c in artifact.sha256):
             fail("invalid_artifact", "Actual artifact hash and bounded byte extent are required")
         with reserved(budget, artifact.size * 2 + 65536):
             data = bytearray()
@@ -211,22 +280,26 @@ def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
         from PIL import Image
     except ImportError as error:
         raise OwnedFault("unavailable_independent_reader", "Pillow is required for independent conventional image decoding") from error
-    with Image.open(io.BytesIO(raw)) as image:
-        frames = getattr(image, "n_frames", 1)
-        if not 0 < frames <= maximum_frames or image.width * image.height * frames > maximum_pixels:
-            fail("resource_exhausted", "Independent image/frame admission exceeds the frozen profile")
-        with reserved(budget, image.width * image.height * frames * 8):
-            observed = []
+    observed = DecodedFrames(budget)
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            frames = getattr(image, "n_frames", 1)
+            if not 0 < frames <= maximum_frames or image.width * image.height * frames > maximum_pixels:
+                fail("resource_exhausted", "Independent image/frame admission exceeds the frozen profile")
             for index in range(frames):
                 budget.charge(work=image.width * image.height * 16)
-                image.seek(index)
-                decoded = image.convert("RGBA")
-                decoded.load()
-                actual = decoded.tobytes()
-                if len(actual) != image.width * image.height * 4:
-                    fail("corrupt_image", "Independent image decoder returned a different canvas")
-                observed.append({"width": image.width, "height": image.height, "rgbaSha256": sha256(actual).hexdigest(), "rgba": actual})
-            return observed
+                with reserved(budget, image.width * image.height * 12):
+                    image.seek(index)
+                    with image.convert("RGBA") as decoded:
+                        decoded.load()
+                        actual = decoded.tobytes()
+                    if len(actual) != image.width * image.height * 4:
+                        fail("corrupt_image", "Independent image decoder returned a different canvas")
+                    observed.retain({"width": image.width, "height": image.height, "rgbaSha256": sha256(actual).hexdigest(), "rgba": actual})
+        return observed
+    except BaseException:
+        observed.close()
+        raise
 
 
 def safe_archive(raw, budget, *, maximum_members, maximum_expanded):
@@ -239,34 +312,117 @@ def safe_archive(raw, budget, *, maximum_members, maximum_expanded):
     for row in rows:
         budget.charge(work=1)
         path = PurePosixPath(row.filename)
-        if row.filename in names or path.is_absolute() or ".." in path.parts or "\\" in row.filename or row.flag_bits & 1:
+        if row.filename in names or not path.parts or path.is_absolute() or ".." in path.parts or "\\" in row.filename or row.flag_bits & 1 or "\0" in row.filename:
             archive.close()
             fail("corrupt_archive", "Independent archive has ambiguous, external or encrypted members")
         names.add(row.filename)
     return archive
 
 
+@contextmanager
+def archive_member(archive, name, budget):
+    info = archive.getinfo(name)
+    if info.is_dir():
+        fail("corrupt_archive", "An actual media member cannot be a directory")
+    budget.charge(work=info.file_size)
+    with reserved(budget, info.file_size * 2 + 65536):
+        raw = archive.read(name)
+        if len(raw) != info.file_size:
+            fail("corrupt_archive", "Member did not decode to its declared actual length")
+        yield raw
+
+
 def decode_ugoira(raw, budget, *, maximum_frames, maximum_pixels):
-    with safe_archive(raw, budget, maximum_members=maximum_frames + 1, maximum_expanded=budget.max_bytes - budget.reservations) as archive:
-        if "animation.json" not in archive.namelist():
-            fail("incomplete_animation", "Ugoira has no actual timing manifest")
-        schedule = json.loads(archive.read("animation.json"))["frames"]
-        if not isinstance(schedule, list) or not 0 < len(schedule) <= maximum_frames:
-            fail("incomplete_animation", "Ugoira frame schedule is empty or outside its bound")
-        names, output, total_pixels = set(), [], 0
-        for row in schedule:
-            name, delay = row["file"], row["delay"]
-            if name in names or type(delay) is not int or delay <= 0 or name == "animation.json":
-                fail("invalid_clock", "Ugoira requires unique actual frames and exact positive milliseconds")
-            names.add(name)
-            data = archive.read(name)
-            decoded = decode_images(data, budget, maximum_frames=1, maximum_pixels=maximum_pixels - total_pixels)[0]
-            total_pixels += decoded["width"] * decoded["height"]
-            decoded["duration"] = [delay, 1000]
-            output.append(decoded)
-        if set(archive.namelist()) != names | {"animation.json"}:
-            fail("incomplete_animation", "Ugoira carries unaccounted frame members")
+    output = DecodedFrames(budget)
+    try:
+        with safe_archive(raw, budget, maximum_members=maximum_frames + 1, maximum_expanded=budget.max_bytes - budget.reservations) as archive:
+            if "animation.json" not in archive.namelist():
+                fail("incomplete_animation", "Ugoira has no actual timing manifest")
+            with archive_member(archive, "animation.json", budget) as manifest:
+                schedule = strict_json(manifest, budget)["frames"]
+            if not isinstance(schedule, list) or not 0 < len(schedule) <= maximum_frames:
+                fail("incomplete_animation", "Ugoira frame schedule is empty or outside its bound")
+            names, total_pixels = set(), 0
+            for row in schedule:
+                name, delay = row["file"], row["delay"]
+                if name in names or type(delay) is not int or delay <= 0 or name == "animation.json":
+                    fail("invalid_clock", "Ugoira requires unique actual frames and exact positive milliseconds")
+                names.add(name)
+                with archive_member(archive, name, budget) as data, decode_images(data, budget, maximum_frames=1, maximum_pixels=maximum_pixels - total_pixels) as decoded:
+                    frame = decoded[0]
+                    total_pixels += frame["width"] * frame["height"]
+                    frame["duration"] = [delay, 1000]
+                    output.retain(frame)
+            if set(archive.namelist()) != names | {"animation.json"}:
+                fail("incomplete_animation", "Ugoira carries unaccounted frame members")
         return output
+    except BaseException:
+        output.close()
+        raise
+
+
+def decode_video(raw, budget, *, maximum_frames, maximum_pixels):
+    """Independently decode actual video frames and retain the container clock.
+
+    Timestamps come from the decoder/container. Missing duration metadata is
+    never replaced by a guessed frame rate; the unobserved timing fails its
+    exact acceptance condition until a suitable independent reader is used.
+    """
+    try:
+        import av
+    except ImportError as error:
+        raise OwnedFault("unavailable_independent_reader", "PyAV/libav is required for independent conventional video decoding") from error
+    output = DecodedFrames(budget)
+    try:
+        with av.open(io.BytesIO(raw), mode="r") as container:
+            video = list(container.streams.video)
+            if len(video) != 1:
+                fail("incomplete_video", "This video observation needs exactly one actual selected video stream")
+            stream = video[0]
+            if stream.codec_context.width * stream.codec_context.height > maximum_pixels:
+                fail("resource_exhausted", "Independent video canvas exceeds its frozen profile")
+            total_pixels = 0
+            for frame in container.decode(stream):
+                pixels = frame.width * frame.height
+                if pixels <= 0 or len(output) >= maximum_frames or total_pixels + pixels > maximum_pixels:
+                    fail("resource_exhausted", "Actual decoded video extent exceeds its frozen frame/pixel grant")
+                if frame.pts is None or frame.time_base is None:
+                    fail("unobserved_clock", "Independent video frame has no actual presentation clock")
+                timestamp = Fraction(frame.pts) * Fraction(frame.time_base)
+                if output and timestamp <= rational(output[-1]["timestamp"]):
+                    fail("invalid_clock", "Actual decoded presentation times are not strictly increasing")
+                budget.charge(work=pixels * 32)
+                with reserved(budget, pixels * 16):
+                    actual = frame.to_ndarray(format="rgba").tobytes()
+                    if len(actual) != pixels * 4:
+                        fail("corrupt_video", "Independent video decode changed its actual canvas")
+                    row = {"width": frame.width, "height": frame.height, "rgba": actual, "rgbaSha256": sha256(actual).hexdigest(),
+                           "timestamp": [timestamp.numerator, timestamp.denominator]}
+                    duration = getattr(frame, "duration", None)
+                    if duration is not None and duration > 0:
+                        duration = Fraction(duration) * Fraction(frame.time_base)
+                        row["duration"] = [duration.numerator, duration.denominator]
+                    output.retain(row)
+                total_pixels += pixels
+            if not output:
+                fail("incomplete_video", "Independent reader found no actual decoded frames")
+            for left, right in zip(output, output[1:]):
+                duration = rational(right["timestamp"]) - rational(left["timestamp"])
+                if "duration" in left and rational(left["duration"]) != duration:
+                    fail("invalid_clock", "Actual frame duration disagrees with the next presentation time")
+                left["duration"] = [duration.numerator, duration.denominator]
+            if "duration" not in output[-1]:
+                if stream.duration is None or stream.time_base is None:
+                    fail("unobserved_clock", "Independent video reader cannot establish the last frame duration")
+                end = Fraction((stream.start_time or 0) + stream.duration) * Fraction(stream.time_base)
+                duration = end - rational(output[-1]["timestamp"])
+                if duration <= 0:
+                    fail("invalid_clock", "Actual stream endpoint does not follow its last frame")
+                output[-1]["duration"] = [duration.numerator, duration.denominator]
+        return output
+    except BaseException:
+        output.close()
+        raise
 
 
 def protected_pixels(before, after, editable_mask, budget):
@@ -298,8 +454,8 @@ def decode_audio(raw, budget, *, maximum_frames, maximum_channels):
             budget.charge(work=frames * channels * 8)
             if audio.shape != (frames, channels) or not np.isfinite(audio).all() or source.read(1).size:
                 fail("corrupt_audio", "Independent reader found nonfinite, truncated or excess audio")
-            return {"frames": frames, "sampleRate": rate, "channels": channels, "duration": [frames, rate],
-                    "samplePeak": float(np.max(np.abs(audio), initial=0)), "audio": audio}
+            return DecodedAudio(budget, frames=frames, sampleRate=rate, channels=channels, duration=[frames, rate],
+                    samplePeak=float(np.max(np.abs(audio), initial=0)), audio=audio)
 
 
 def frozen_true_peak(audio, phases, budget):
@@ -354,17 +510,37 @@ class NativeIndependentInstrument:
             fail("incompatible_instrument", "Independent instrument input/output roles or effects do not match its actual contract")
         self.context, self.contract, self.owner, self.revision = context, contract, owner, revision
         self.request_role, self.result_role, self.metric = request_role, result_role, metric
+        self.offer = matches[0]
+        if set(self.offer.input_roles) != {request_role}:
+            fail("incompatible_instrument", "This independent measurement contract must declare its complete observation request role")
 
     def measure(self, task, baseline, candidate, budget):
         if "independent_evaluation" not in self.context.grants:
             fail("permission_denied", "Independent native observation requires the separately authorized evaluation phase")
         if task.get("independent_group") is None or task.get("evidence") is None:
             fail("evidence_leakage", "A frozen observation requires its actual source group and evidence identity")
-        payload = {"task": task["identity"], "evidence": task["evidence"], "independent_group": task["independent_group"],
-                   "metric": self.metric, "request": task["request"], "truth": task["truth"], "baseline": baseline, "candidate": candidate}
-        extent = len(canonical(payload))
-        with reserved(budget, extent * 8):
-            result = self.context.invoke(self.contract, {self.request_role: payload})[self.result_role]
+        from .native_backend import native_value
+        prior_reservation = budget.reservations
+        try:
+            payload = native_value({"task": task["identity"], "evidence": task["evidence"], "independent_group": task["independent_group"],
+                       "metric": self.metric, "request": task["request"], "truth": task["truth"], "baseline": baseline, "candidate": candidate}, budget=budget)
+            extent = len(canonical(payload))
+            scoped = replace(self.context, budget=budget)
+            with reserved(budget, extent * 8):
+                result = scoped.invoke_offer(self.offer, {self.request_role: payload})[self.result_role]
+                input_digest = digest(payload)
+            if not isinstance(result, dict) or not scoped.receipts or not scoped.receipts[-1].get("receipt"):
+                fail("invalid_verifier", "Independent measurement has no actual native invocation receipt")
+            if result.get("instrumentRevision", self.revision) != self.revision:
+                fail("invalid_verifier", "Measurement claims a different instrument from its actual pinned invocation")
+            # The observer supplies these fields from the actual mediated call;
+            # a candidate/result body cannot invent its own execution evidence.
+            result = {**result, "receipt": scoped.receipts[-1]["receipt"], "inputDigest": input_digest,
+                      "instrumentOwner": self.owner, "instrumentRevision": self.revision}
+            if len(canonical(result)) > task.get("maximumObservationBytes", 1 << 20):
+                fail("resource_exhausted", "Independent measurement record exceeds its frozen observation bound")
+        finally:
+            budget.release(budget.reservations - prior_reservation)
         if result.get("evidence") != task["evidence"] or result.get("independent_group") != task["independent_group"] or result.get("instrumentRevision") != self.revision:
             fail("invalid_verifier", "Independent observation is not bound to its actual evidence, grouping and frozen instrument")
         if result.get("source_role") == "candidate_generated_truth":

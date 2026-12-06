@@ -7,13 +7,34 @@ execution/evaluation envelope; importing this module performs no action.
 from __future__ import annotations
 
 from copy import deepcopy
+from contextlib import ExitStack
+from hashlib import sha256
 from pathlib import Path
 import json
 import math
 import os
 import tempfile
 
-from .contracts import OwnedFault, canonical
+from .contracts import OwnedFault, canonical, digest
+
+
+def observed_fingerprint(value, budget):
+    """Hash the actual typed retained result, never a promised output label."""
+    from .native_backend import native_value
+    before = budget.reservations
+    actual = None
+    try:
+        actual = native_value(value, budget=budget)
+        result = sha256()
+        encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        for text in encoder.iterencode(actual):
+            data = text.encode("utf-8")
+            budget.charge(work=len(data))
+            result.update(data)
+        return result.hexdigest()
+    finally:
+        actual = None
+        budget.release(budget.reservations - before)
 
 
 class NativeEvolutionAuthority:
@@ -95,76 +116,145 @@ class PairedProductEvaluation:
             if instrument.revision != self.body["policy"]["evaluator_revision"] or instrument.owner != allocation["issuer"]:
                 raise OwnedFault("circular_evaluation", "A metric instrument is not the independently frozen evaluator", metric=name)
 
-    def _save(self, record):
-        self.journal.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(prefix=".evaluation-", dir=self.journal.parent)
+    def _save(self, record, budget):
+        extent = 0
+        encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+        for text in encoder.iterencode(record):
+            length = len(text.encode("utf-8"))
+            budget.charge(work=length)
+            extent += length
+            if extent * 3 > budget.max_bytes - budget.reservations:
+                raise OwnedFault("resource_exhausted", "Evaluation journal encoding exceeds its declared memory grant")
+        budget.charge(reserve=extent * 3)
+        temporary = None
         try:
+            encoded = canonical(record)
+            if len(encoded) != extent:
+                raise OwnedFault("concurrent_modification", "Evaluation state changed during bounded journal encoding")
+            self.journal.parent.mkdir(parents=True, exist_ok=True)
+            descriptor, temporary = tempfile.mkstemp(prefix=".evaluation-", dir=self.journal.parent)
             with os.fdopen(descriptor, "wb") as stream:
-                stream.write(canonical(record))
+                stream.write(encoded)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.journal)
+            if hasattr(os, "O_DIRECTORY"):
+                directory = os.open(self.journal.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
         finally:
-            if os.path.exists(temporary):
+            if temporary is not None and os.path.exists(temporary):
                 os.unlink(temporary)
+            budget.release(extent * 3)
 
     def run(self, *, budget, grants):
         if not {"independent_evaluation", "product_execution"} <= set(grants):
             raise OwnedFault("permission_denied", "Full-product paired evaluation needs separate later-phase grants")
-        state = {"allocation": self.body["id"], "candidate": self.body["candidate"], "baseline": self.body["baseline"], "tasks": {}}
-        if self.journal.exists():
-            recovered = json.loads(self.journal.read_text())
-            if any(recovered.get(key) != state[key] for key in ("allocation", "candidate", "baseline")):
-                raise OwnedFault("stale_receipt", "Evaluation continuation belongs to another frozen allocation")
-            state = recovered
-        sessions = {name: self.session_factory(self.body[name], self.body["namespace"]) for name in ("baseline", "candidate")}
-        evidence_ids = set(self.body["evidence_ids"])
-        seen, observations = set(), []
-        exact = {key: True for key in self.body["policy"]["exact_checks"]}
-        attempted = completed = 0
-        for task in self.task_reader(self.allocation):
-            budget.charge(work=1)
-            identity = task["identity"]
-            if identity in seen or task["evidence"] not in evidence_ids or task["independent_group"] not in self.body["independent_groups"]:
-                raise OwnedFault("evidence_leakage", "Release task repeats or escapes its sealed native allocation")
-            seen.add(identity)
-            attempted += 1
-            row = state["tasks"].get(identity)
-            if row is None:
-                row = {"evidence": task["evidence"], "group": task["independent_group"], "measurements": {}, "complete": False}
-                outputs = {}
-                try:
-                    for name, session in sessions.items():
-                        outputs[name] = session.produce({**task["request"], "model_revision": session.bundle.revision})
-                    for name, instrument in self.instruments.items():
-                        measurement = instrument.measure(task, outputs["baseline"], outputs["candidate"], budget)
-                        if measurement.get("evidence") != task["evidence"] or measurement.get("independent_group") != task["independent_group"]:
-                            raise OwnedFault("invalid_verifier", "Instrument observation is not bound to its actual evidence")
-                        row["measurements"][name] = measurement
-                    row["complete"] = True
-                    row["artifacts"] = {name: value.outputs for name, value in outputs.items()}
-                    row["native_receipts"] = {name: value.receipts for name, value in outputs.items()}
-                except OwnedFault as failure:
-                    row["failure"] = {"code": failure.code, "details": failure.details}
-                    if failure.code in ("cancelled", "resumable_pause", "resource_exhausted"):
-                        # Do not consume a sealed trial with a new, adaptively
-                        # changed candidate. Resume this exact task/allocation.
-                        self._save(state)
-                        raise
-                state["tasks"][identity] = row
-                self._save(state)
-            if row["evidence"] != task["evidence"] or row["group"] != task["independent_group"]:
-                raise OwnedFault("stale_receipt", "Resumed evaluation task changed its source or grouping")
-            completed += int(row["complete"])
-            for name in exact:
-                exact[name] &= row["measurements"].get(name, {}).get("verdict") == "true"
-            for metric in self.body["policy"]["metrics"]:
-                measurement = row["measurements"].get(metric["id"])
-                if measurement is not None:
-                    observations.append({"metric": metric["id"], "stratum": measurement["stratum"],
-                        "independent_group": task["independent_group"], "baseline_loss": measurement["baseline_loss"], "candidate_loss": measurement["candidate_loss"]})
-        if set(state["tasks"]) != seen or not attempted:
-            raise OwnedFault("incomplete_evaluation", "Frozen task set changed or was empty")
-        review = self.authority.submit(self.allocation, observations, exact, attempted=attempted, completed=completed)
-        self._save({**state, "review": review, "published": False})
-        return review
+        from .ownership import MemoryOwner
+        from .conformance import reserved, strict_json
+        with ExitStack() as lifetime:
+            retained = lifetime.enter_context(MemoryOwner(budget))
+            state = {"allocation": self.body["id"], "candidate": self.body["candidate"], "baseline": self.body["baseline"], "tasks": {}}
+            if self.journal.exists():
+                size = self.journal.stat().st_size
+                with reserved(budget, size * 48 + 8192):
+                    recovered = strict_json(self.journal.read_bytes(), budget)
+                    if any(recovered.get(key) != state[key] for key in ("allocation", "candidate", "baseline")):
+                        raise OwnedFault("stale_receipt", "Evaluation continuation belongs to another frozen allocation")
+                    state = recovered
+                    retained.claim(state)
+            else:
+                retained.claim(state)
+            sessions = {}
+            for name in ("baseline", "candidate"):
+                session = self.session_factory(self.body[name], self.body["namespace"])
+                if not hasattr(session, "close"):
+                    raise OwnedFault("incompatible_host", "Owned evaluation session needs an explicit retained-memory lifetime")
+                lifetime.callback(session.close)
+                if session.bundle.revision != self.body[name] or session.context.budget is not budget:
+                    raise OwnedFault("stale_receipt", "Paired sessions must use their exact revisions and the shared evaluation resource grant")
+                sessions[name] = session
+            evidence_ids, seen, observations = set(self.body["evidence_ids"]), set(), []
+            exact = {key: True for key in self.body["policy"]["exact_checks"]}
+            attempted = completed = 0
+            for task in self.task_reader(self.allocation):
+                budget.charge(work=1)
+                identity = task["identity"]
+                if identity in seen or task["evidence"] not in evidence_ids or task["independent_group"] not in self.body["independent_groups"]:
+                    raise OwnedFault("evidence_leakage", "Release task repeats or escapes its sealed native allocation")
+                seen.add(identity)
+                attempted += 1
+                task_digest = observed_fingerprint(task, budget)
+                row = state["tasks"].get(identity)
+                if row is None:
+                    row = {"evidence": task["evidence"], "group": task["independent_group"], "taskDigest": task_digest,
+                           "measurements": {}, "complete": False, "finalFailure": False, "outputs": {}}
+                    state["tasks"][identity] = row
+                    retained.claim(state)
+                    self._save(state, budget)
+                if row.get("taskDigest") != task_digest or row["evidence"] != task["evidence"] or row["group"] != task["independent_group"]:
+                    raise OwnedFault("stale_receipt", "Resumed evaluation changed its full frozen task, source, truth or grouping")
+                if not row["complete"] and not row.get("finalFailure", False):
+                    outputs = {}
+                    try:
+                        for name, session in sessions.items():
+                            parameters = session.bundle.parameter_digest(budget=budget)
+                            result = session.produce({**task["request"], "model_revision": session.bundle.revision})
+                            outputs[name] = result
+                            if session.bundle.parameter_digest(budget=budget) != parameters:
+                                raise OwnedFault("receiver_adaptation", "Paired native invocation changed its receiver's actual parameters or buffers")
+                            observed = {"parameters": parameters, "state": observed_fingerprint({"profile": result.profile, "native": result.native_state}, budget)}
+                            previous = row["outputs"].get(name)
+                            if previous is not None and previous != observed:
+                                raise OwnedFault("replay_changed", "Resumed sealed trial produced different actual native state; it cannot replace the original observation")
+                            row["outputs"][name] = observed
+                            retained.claim(state)
+                            self._save(state, budget)
+                        for name, instrument in self.instruments.items():
+                            # Completed observations are immutable. Repeating
+                            # a paused producer is admitted only after the
+                            # exact actual result fingerprint above agrees.
+                            if name in row["measurements"]:
+                                continue
+                            measurement = instrument.measure(task, outputs["baseline"], outputs["candidate"], budget)
+                            if measurement.get("evidence") != task["evidence"] or measurement.get("independent_group") != task["independent_group"]:
+                                raise OwnedFault("invalid_verifier", "Instrument observation is not bound to its actual evidence")
+                            row["measurements"][name] = measurement
+                            retained.claim(state)
+                            self._save(state, budget)
+                        row["artifacts"] = {name: list(value.outputs) for name, value in outputs.items()}
+                        row["native_receipts"] = {name: list(value.receipts) for name, value in outputs.items()}
+                        row["complete"] = True
+                        row.pop("failure", None)
+                    except OwnedFault as failure:
+                        row["failure"] = {"code": failure.code, "details": failure.details}
+                        row["finalFailure"] = failure.code not in ("cancelled", "resumable_pause", "resource_exhausted")
+                        # The row and every completed observation already
+                        # exist durably before a pause. A later resume cannot
+                        # select a different task/candidate or rescore feedback.
+                        if not row["finalFailure"]:
+                            # Do not bypass cancellation or an exhausted grant
+                            # to encode an unbounded emergency snapshot. The
+                            # previous fsynced row/observation remains the
+                            # authoritative resume point for this exact task.
+                            raise
+                    finally:
+                        for output in outputs.values():
+                            output.close()
+                    retained.claim(state)
+                    self._save(state, budget)
+                completed += int(row["complete"])
+                for name in exact:
+                    exact[name] &= row["measurements"].get(name, {}).get("verdict") == "true"
+                for metric in self.body["policy"]["metrics"]:
+                    measurement = row["measurements"].get(metric["id"])
+                    if measurement is not None:
+                        observations.append({"metric": metric["id"], "stratum": measurement["stratum"], "independent_group": task["independent_group"],
+                            "baseline_loss": measurement["baseline_loss"], "candidate_loss": measurement["candidate_loss"]})
+            if set(state["tasks"]) != seen or not attempted:
+                raise OwnedFault("incomplete_evaluation", "Frozen task set changed or was empty")
+            review = self.authority.submit(self.allocation, observations, exact, attempted=attempted, completed=completed)
+            self._save({**state, "review": review, "published": False}, budget)
+            return review
