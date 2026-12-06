@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from hashlib import sha256
+from copy import deepcopy
 import json
 import math
 import uuid
@@ -122,10 +123,14 @@ class OwnedNeutralMaterializer:
     signing-key mechanism, trust roots, destination and capability boundaries.
     It is not inferred from a model path or granted by a clipped file.
     """
-    def __init__(self, native_library, publication, association_committer):
+    def __init__(self, native_library, publication, association_committer, *, session=None, registration=None):
         self.library = native_library
         self.publication = dict(publication)
         self.association_committer = association_committer
+        self.session = session
+        self.registration = None if registration is None else dict(registration)
+        if self.registration is not None and (session is None or self.registration.get("registrationGrant") is not True):
+            raise OwnedFault("permission_denied", "Constructed-file inspection requires the authorized host registration scope")
         if self.publication.get("construct") is not True or self.publication.get("edit") is not True:
             raise OwnedFault("permission_denied", "Native file construction needs explicit host authorization")
         self.namespace = str(uuid.UUID(self.publication["namespace"]))
@@ -136,7 +141,7 @@ class OwnedNeutralMaterializer:
         return self.namespace + ":" + str(uuid.uuid4())
 
     def stage(self, item, candidate, witnesses, budget):
-        native = candidate.get("native")
+        native = deepcopy(candidate.get("native"))
         if not native or not all(key in native for key in ("content", "data", "operations", "records")):
             raise OwnedFault("incomplete_candidate", "Native derivative representations/operations are missing")
         if native.get("namespace") != self.namespace:
@@ -145,6 +150,7 @@ class OwnedNeutralMaterializer:
         chunks = list(native.get("chunks", ()))
         owned_roots = list(native.get("ownedRoots", ()))
         operations = dict(native["operations"])
+        operation_exports = {}
         def inline(data, kind=6):
             budget.charge(work=len(data), output=len(data))
             identity = construct_digest(kind, data)
@@ -226,12 +232,12 @@ class OwnedNeutralMaterializer:
                                                "payload": payload}
             return identity
 
-        if candidate.get("owned_model"):
-            specialized = materialize_model(candidate["owned_model"], candidate.get("owned_model_revision"), item.derivative)
-            entries = candidate.get("native_entries", item.objective.get("native_entries", ()))
+        def materialize_entries(specialized, entries):
             if not entries:
                 raise OwnedFault("incomplete_candidate", "No actual native inference entries were materialized")
             for entry in entries:
+                if entry["operation"] in operations:
+                    raise OwnedFault("identity_collision", "Two acquired closures claim the same native operation", operation=entry["operation"])
                 if entry["entry"] in ("sequence.decode", "sequence.encode"):
                     from .tokenization import ByteTokenizer
                     tokenizer = entry["tokenizer"]
@@ -240,7 +246,7 @@ class OwnedNeutralMaterializer:
                     if entry["entry"] == "sequence.decode":
                         program = lower_decoder(specialized, entry["schema"], entry["policy"], tokenizer,
                             token_capacity=entry["token_capacity"], context_capacity=entry["context_capacity"],
-                            sequence_root=entry.get("root", ""), schema_input=entry.get("schema_input"))
+                            sequence_root=entry.get("root", ""), schema_input=entry.get("schema_input"), encode_context=entry.get("encode_context", True))
                     else:
                         program = lower_context(specialized, tokenizer, context_capacity=entry["context_capacity"],
                             input_name=entry.get("input_name", "text"), text_only=entry.get("text_only", True))
@@ -253,8 +259,21 @@ class OwnedNeutralMaterializer:
                     program = lower(specialized, entry["entry"], entry["input_shapes"], root=entry.get("root", ""), output_extent=entry.get("output_extent"))
                     kernel = "tensor.program"
                 operations[entry["operation"]] = mechanism(program, kernel, entry["contract"], entry["max_input_bytes"], acquired=specialized)
+                if entry.get("public"):
+                    operation_exports[entry["operation"]] = {"object": operations[entry["operation"]], "contract": entry["contract"],
+                        "policy": entry["export_policy"], "closureRoots": [{"table": "mechanisms", "id": operations[entry["operation"]]}]}
+
+        if candidate.get("owned_model"):
+            specialized = materialize_model(candidate["owned_model"], candidate.get("owned_model_revision"), item.derivative)
+            materialize_entries(specialized, candidate.get("native_entries", native.get("native_entries", item.objective.get("native_entries", ()))))
             native = {**native, "data": {**native["data"], "ownedArchitecture": specialized["architecture"],
                                           "ownedModelState": specialized["state"], "acquisitionSteps": specialized["steps"]}}
+        for descriptor in native.get("owned_models", ()):
+            # Knowledge files may own domain-specific acquired operators without
+            # becoming an Executable derivative. These are copied actual model
+            # closures, never references to an ambient producer or fake weights.
+            specialized = materialize_model(descriptor["owned_model"], descriptor["revision"], descriptor["profile"])
+            materialize_entries(specialized, descriptor["entries"])
         for descriptor in native.get("native_codecs", ()):
             operations[descriptor["operation"]] = mechanism(descriptor["program"], descriptor["kernel"],
                 descriptor["contract"], descriptor["max_input_bytes"])
@@ -263,10 +282,21 @@ class OwnedNeutralMaterializer:
             for descriptor in native["production_plans"]:
                 program = compile_production(item.derivative, self.namespace, descriptor, operations)
                 operations[descriptor["operation"]] = mechanism(program, "native.program", descriptor["contract"], descriptor["max_input_bytes"])
+                operation_exports[descriptor["operation"]] = {"object": operations[descriptor["operation"]], "contract": descriptor["contract"],
+                    "policy": descriptor["export_policy"], "closureRoots": [{"table": "mechanisms", "id": operations[descriptor["operation"]]}]}
+                records["mechanisms"][operations[descriptor["operation"]]]["payload"]["mode"] = descriptor.get("mode", "creative")
+        for descriptor in native.get("studies", ()):
+            from ..knowledge_providers import native_study
+            names = descriptor["operations"]
+            if any(name not in operations for name in names):
+                raise OwnedFault("unavailable_study_mechanism", "A study references an absent actual owned mechanism")
+            payload = native_study(descriptor["payload"], records, mechanisms=[operations[name] for name in names])
+            identity = resource("owned:mechanism-study", payload, identity=descriptor["id"])
+            native["content"].setdefault("executable.mechanisms", []).append(identity)
         profile_id = native.get("profile_id") or self._identity()
         records["objects"][profile_id] = {"id": profile_id, "kind": "Object", "type": "asterion:profile",
             "payload": {"content": native["content"], "data": native["data"], "operations": operations}}
-        exports = dict(native.get("exports", {}))
+        exports = {**native.get("exports", {}), **operation_exports}
         resolver = native.get("resolver")
         if item.derivative != "K07" and not resolver:
             raise OwnedFault("unacquired", "Human-facing derivative requires its actual owned request resolver closure")
@@ -319,7 +349,27 @@ class OwnedNeutralMaterializer:
             raise OwnedFault("permission_denied", "Construction promotion differs from admitted owner scope")
         # Native host validates closure, profile, expected head and signing scope
         # again before the actual appendable neutral container is published.
-        return self.library.construct(staged["request"])
+        published = self.library.construct(staged["request"])
+        required = ("namespace", "revision", "object", "manifestChunk")
+        if any(not published.get(key) for key in required):
+            raise OwnedFault("invalid_publication", "Native writer omitted the actual constructed-file identity")
+        result = {key: value for key, value in published.items() if key not in ("signingKeyFile", "trustedKeys", "revokedKeys", "minimumEpochs")}
+        result["targetFile"] = {key: published[key] for key in required}
+        if self.registration is not None:
+            # Registration is a host-authorized step after actual publication.
+            # No path, signing-key mechanism or owner capability comes from an
+            # owned executable or is returned in a file's display state.
+            envelope = {**self.publication, **self.registration, **{key: published[key] for key in required},
+                        "method": "nativeRegisterConstructed", "path": staged["request"]["path"]}
+            registered = self.session.request(envelope)
+            handle = registered.get("targetFile", registered)
+            if any(handle.get(key) != published[key] for key in required):
+                raise OwnedFault("stale_receipt", "Constructed-file registration returned a different pinned target")
+            result["targetFile"] = {key: handle[key] for key in (*required, "lease", "lease_epoch", "generation", "selector", "native_type") if key in handle}
+            result["inspection"] = "registered"
+        else:
+            result["inspection"] = "unregistered"
+        return result
 
     def associate(self, taxonomy, expected_revision, entry, character_revision, receipt):
         return self.association_committer(taxonomy=taxonomy, expected_revision=expected_revision,

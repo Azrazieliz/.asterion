@@ -225,11 +225,32 @@ class ProductionSession:
         raise OwnedFault("resumable_pause", "Sequence token budget ended before a complete result", tokens=working)
 
     def _writing(self, request, context):
+        from .discourse import NarrativeMemory, construct_plan, parse_back
+        memory_record = request.get("native_memory", {"entities": {}, "assertions": {}, "events": {}})
+        if request.get("memory_handle"):
+            from .resources import handle_from_record
+            handle = handle_from_record(request["memory_handle"], role="narrative-memory")
+            selected = self.context.query(handle, {"operation": "get", "kind": "objects", "pointer": request["memory_pointer"]})
+            if not selected.get("complete") or len(selected.get("records", ())) != 1:
+                raise OwnedFault("unavailable_source", "Pinned narrative memory could not be selected")
+            memory_record = selected["records"][0]["value"]
+        memory = NarrativeMemory.from_record(memory_record)
+        planning = construct_plan(self.model, self.tokenizer, context, memory,
+                                  assets=self.assets, request=request, budget=self.context.budget)
+        context = planning["native_context"]
         prefix = self.tokenizer.encode(request.get("prefix", ""), bos=True)
         generated = self._sequence(self.model, prefix, context, request)
         text = self.tokenizer.decode(generated)
         state = {"text": text, "tokens": generated, "document": request.get("document"),
-                 "proposed_events": [], "source_spans": request.get("source_spans", {})}
+                 "proposed_events": planning["plan"]["events"], "discourse": planning["plan"]["structure"],
+                 "narrative_memory": planning["memory"], "causal_trace": planning["causal_trace"],
+                 "plan_tokens": planning["plan_tokens"], "source_spans": request.get("source_spans", {})}
+        state["semantic_witnesses"] = parse_back(self.model, self.tokenizer, text, planning["plan"], context,
+            policy=self.assets.get("semantic_calibration"), budget=self.context.budget)
+        contradictions = [w for w in state["semantic_witnesses"] if w["status"] == "contradicted"]
+        if contradictions:
+            raise OwnedFault("unaccepted_candidate", "Realized text contradicts its owned native causal plan",
+                             native_state=state, counterexamples=contradictions)
         # Factual/canonical entailment is checked by actual pinned native operators.
         if request.get("semantic_contract"):
             verified = self.context.invoke(request["semantic_contract"], {**request["semantic_inputs"], request["text_role"]: text})
@@ -245,22 +266,70 @@ class ProductionSession:
         return ProductionResult("E07", state)
 
     def _sound(self, request, context):
-        score = request.get("score_tokens")
-        if score is None:
-            score = self._sequence(self.model.structure, [self.tokenizer.BOS], context, request)
-        score_tensor = torch.tensor([score], device=self.device, dtype=torch.long)
-        def field(state, time, native, *, source=None):
-            return self.model(state, time, native, score_tensor, source=source)
-        decoded, latent = self._flow(self.model.audio, request, context, (request["samples"],), field=field)
-        samples = decoded[0].transpose(0, 1).cpu().numpy()
-        if abs(samples).max(initial=0) > request.get("ceiling", 1.0):
-            raise OwnedFault("unaccepted_candidate", "Generated audio violates the requested sample ceiling")
-        state = {"audio": samples, "sample_rate": self.spec.sample_rate, "score_tokens": score, "latent": latent,
-                 "musical": request.get("musical", False), "components": {}}
-        for component in request.get("components", ()):
-            component_request = {**request, **component, "components": [], "seed": component["seed"]}
-            child = self._sound(component_request, self._context(component_request))
-            state["components"][component["id"]] = child.native_state["audio"]
+        from . import dsp, sound
+        from .contracts import canonical
+        request = dict(request)
+        if "samples" not in request:
+            samples = sound.clock(request["duration"]) * self.spec.sample_rate
+            if samples.denominator != 1 or samples <= 0:
+                raise OwnedFault("invalid_clock", "Sound duration is not on its exact native sample clock")
+            request["samples"] = int(samples)
+        if request.get("artist_contract"):
+            result = self.context.invoke(request["artist_contract"], request["artist_inputs"])
+            request["score"] = result[request["score_role"]]
+        arrangement = sound.plan(self.model, self.tokenizer, context, assets=self.assets, request=request, budget=self.context.budget)
+        source = None
+        if request.get("source_audio"):
+            actual = request["source_audio"]
+            samples = dsp.resample(actual["samples"], actual["sample_rate"], self.spec.sample_rate, self.context.budget)
+            if samples.shape != (request["samples"], self.spec.input_channels):
+                raise OwnedFault("semantic_incompatibility", "Source audio needs an explicit native duration/channel transformation")
+            source = torch.as_tensor(samples.T[None], device=self.device, dtype=context.dtype)
+        state = {"sample_rate": self.spec.sample_rate, "score": arrangement["score"], "score_tokens": arrangement["tokens"],
+                 "causal_trace": arrangement["causal_trace"], "components": {}, "latents": {}, "processing": {}}
+        for component in arrangement["score"]["sources"]:
+            identity = component["id"]
+            selected = {"score": arrangement["score"], "source": identity}
+            tokens = self.tokenizer.encode(canonical(selected).decode(), bos=True, eos=True)
+            score_tensor = torch.tensor([tokens], device=self.device, dtype=torch.long)
+            def field(latent, time, native, *, source=None):
+                return self.model(latent, time, native, score_tensor, source=source)
+            component_request = {**request, "seed": int(digest({"seed": request["seed"], "source": identity})[:16], 16)}
+            decoded, latent = self._flow(self.model.audio, component_request, context, (request["samples"],), source=source, field=field)
+            samples = decoded[0].transpose(0, 1).cpu().numpy()
+            effects = []
+            for effect in request.get("source_processing", {}).get(identity, ()):
+                if effect["operation"] == "filter":
+                    samples, memory = dsp.filter_biquad(samples, self.spec.sample_rate, effect["kind"], effect["frequency"],
+                        quality=effect["quality"], gain_db=effect.get("gain_db", 0), state=effect.get("state"))
+                    effects.append({**effect, "continuation": memory})
+                elif effect["operation"] == "convolution":
+                    from .resources import handle_from_record, audio_samples
+                    handle = handle_from_record(effect["impulse"], role="acoustic-response")
+                    admitted = next((h for h in self.context.handles if h.namespace == handle.namespace and h.revision == handle.revision and h.object_id == handle.object_id and h.lease == handle.lease and h.lease_epoch == handle.lease_epoch and h.generation == handle.generation), None)
+                    if admitted is None:
+                        raise OwnedFault("permission_denied", "Acoustic response is outside the actual pinned native context")
+                    loaded = self.context.backend.resource(admitted, self.context.budget, maximum_bytes=request["resource_limits"]["bytes"])
+                    actual = audio_samples(loaded["bytes"], maximum_samples=request["resource_limits"]["audio_samples"])
+                    impulse = dsp.resample(actual["samples"], actual["sample_rate"], self.spec.sample_rate, self.context.budget)
+                    samples = dsp.convolve(samples, impulse, self.context.budget)
+                    if len(samples) > request["samples"]:
+                        raise OwnedFault("extended_tail", "Actual acoustic response exceeds the admitted duration; preserve or extend it", tail_samples=len(samples)-request["samples"])
+                    effects.append({**effect, "impulse_revision": handle.revision, "sha256": loaded["sha256"]})
+                else:
+                    raise OwnedFault("unsupported_audio_control", "Unknown native DSP operation")
+            state["components"][identity], state["latents"][identity], state["processing"][identity] = samples, latent, effects
+        mix = [{"stem": source["id"], "start": 0, "gain": source["gain"], "pan": source["pan"]} for source in arrangement["score"]["sources"]]
+        state["audio"] = dsp.mix_stems(state["components"], mix, self.spec.sample_rate, request["samples"], self.context.budget)
+        state["arrangement"] = mix
+        peak, measurement = dsp.true_peak(state["audio"], self.spec.sample_rate, self.context.budget)
+        ceiling = request.get("ceiling", 1.0)
+        if not 0 < ceiling <= 1:
+            raise OwnedFault("invalid_audio_control", "Requested audio ceiling lies outside its native domain")
+        gain = min(1.0, ceiling / max(peak, 1e-30))
+        state["audio"] *= gain
+        state["master_gain"] = gain
+        state["true_peak"] = {**measurement, "before": peak, "after": peak * gain}
         if request.get("mix_contract"):
             mixed = self.context.invoke(request["mix_contract"], {**request["mix_inputs"], request["stems_role"]: state["components"]})
             state["audio"] = mixed[request["audio_role"]]
@@ -324,15 +393,37 @@ class ProductionSession:
 
     def _geometry(self, request, context):
         from .geometry import construct_mesh
-        return ProductionResult("E03", construct_mesh(self.model, context, request, self.context.budget))
+        from . import spatial
+        if request.get("depth_views"):
+            volume = spatial.fuse_depth(request["depth_views"], **request["volume"], budget=self.context.budget)
+            component = spatial.extract_surface(volume, budget=self.context.budget)
+            state = {"components": [component], "materials": [], "joints": [], "reconstruction": volume,
+                     "epistemic": "derived-reconstruction", "source_revision": request.get("source_revision")}
+        else:
+            state = construct_mesh(self.model, context, request, self.context.budget)
+        for index, component in enumerate(state["components"]):
+            actual = spatial.topology(component, area_tolerance=request.get("area_tolerance", 1e-12), require_manifold=request.get("require_manifold", False))
+            component["geometric_normals"] = actual["normals"].tolist()
+            if request.get("uv_atlas"):
+                state["components"][index] = spatial.atlas(component, **request["uv_atlas"], budget=self.context.budget)
+        if request.get("texture"):
+            texture = request["texture"]
+            for index, material in enumerate(state["materials"]):
+                parameters = [*material["base_color"], material["metallic"], material["roughness"], *material["native_controls"]]
+                material_context = self.model.material_context(torch.tensor([[parameters]], device=self.device, dtype=context.dtype))
+                appearance = torch.cat((context, material_context), 1)
+                options = {**request, **texture, "seed": int(digest({"seed": request["seed"], "material": material["id"]})[:16], 16)}
+                decoded, latent = self._flow(self.model.surface_texture, options, appearance, (texture["height"], texture["width"]))
+                material["texture_rgba"] = ((decoded[0].permute(1,2,0).clamp(-1,1)+1)*127.5).round().to(torch.uint8).cpu().numpy()
+                material["texture_construction"] = {"latent": latent, "seed": options["seed"], "material": index}
+        return ProductionResult("E03", state)
 
     def _identification(self, request, context):
-        pixels = torch.as_tensor(request["pixels"], device=self.device).permute(2, 0, 1)[None].float() / 255
+        from .identification import identify
+        pixels = torch.as_tensor(request["pixels"], device=self.device).permute(2, 0, 1)[None].float() / 127.5 - 1
         observed = self.model(pixels, context)
-        state = {"source": request["source_revision"], "observations": observed, "identities": [], "status": "observed_unresolved"}
-        if request.get("taxonomy_contract"):
-            result = self.context.invoke(request["taxonomy_contract"], {**request["taxonomy_inputs"], request["observations_role"]: observed})
-            state.update(result[request["identification_role"]])
+        state = identify(self.model, self.tokenizer, observed, context, context=self.context,
+                         request=request, assets=self.assets)
         return ProductionResult("E08", state)
 
     def _creator(self, request, context):
@@ -347,8 +438,11 @@ class ProductionSession:
         elif result.profile == "E03":
             receipt = exports.glb(destination, state)
         elif result.profile == "E04":
-            encoder = {"apng": exports.apng, "ugoira": exports.ugoira, "mp4": exports.video}[format]
-            receipt = encoder(destination, state["frames"], state["durations"])
+            if format in ("mp4", "webm", "mov"):
+                codec, pixels = {"mp4": ("libx264", "yuv420p"), "webm": ("libvpx", "yuv420p"), "mov": ("png", "rgba")}[format]
+                receipt = exports.video(destination, state["frames"], state["durations"], codec=codec, pixel_format=pixels, container_format=format)
+            else:
+                receipt = {"apng": exports.apng, "ugoira": exports.ugoira}[format](destination, state["frames"], state["durations"])
         elif result.profile in ("E05", "E06"):
             receipt = exports.audio(destination, state["audio"], state["sample_rate"], format=format)
         elif result.profile == "E07":

@@ -45,9 +45,10 @@ def serve(session,port=0,*,ready=None):
                     width,height=int(q.pop("width","960")),int(q.pop("height","720"))
                     for key in ("yaw","pitch","zoom","time","sectionPosition"):
                         if key in q: q[key]=float(q[key])
-                    for key in ("uvSet","sectionAxis","animation"):
+                    for key in ("uvSet","sectionAxis","animation","lease_epoch","generation"):
                         if key in q: q[key]=int(q[key])
                     if "loopAnimation" in q: q["loopAnimation"]=q["loopAnimation"]=="true"
+                    if "hostView" in q: q["hostView"]=q["hostView"]=="true"
                     if "isolation" in q: q["isolation"]=json.loads(q["isolation"]) if q["isolation"] else None
                     q["expected"]=q["revision"]
                     return self.body(200,"image/png",session.frame(width,height,q))
@@ -64,7 +65,10 @@ def serve(session,port=0,*,ready=None):
                     require(q.get("package",owner)==owner,"E_SCOPE","Media owner differs")
                     rev=q.get("revision",capabilities["revision"] if owner==capabilities["namespace"] else None)
                     require(rev,"E_STALE","Clipped media requires its source revision")
-                    info=session.resource_info(name,rev)
+                    grant={key:int(q[key]) for key in ("lease_epoch","generation") if key in q}
+                    if "lease" in q: grant["lease"]=q["lease"]
+                    if "hostView" in q: grant["hostView"]=q["hostView"]=="true"
+                    info=session.resource_info(name,rev,handle=grant)
                     size,mime=info["size"],info["mime"]
                 else:
                     snap=session.env.active[q["package"]]
@@ -75,7 +79,7 @@ def serve(session,port=0,*,ready=None):
                     require(q.get("revision",rev)==rev,"E_STALE","Media revision changed")
                     size=m["resources"][name]["size"]
                     mime=q["mime"]
-                require(mime in ("audio/wav","audio/ogg","audio/flac","audio/mpeg","audio/aac","video/mp4","video/webm","video/x-matroska",
+                require(mime in ("audio/wav","audio/ogg","audio/flac","audio/mpeg","audio/aac","video/mp4","video/webm","video/quicktime","video/x-matroska",
                     "image/png","image/apng","image/jpeg","image/webp","image/gif","image/tiff","image/bmp","model/gltf-binary",
                     "application/zip","application/octet-stream","application/x-asterion","application/pdf","text/plain",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),"E_TYPE","Unsupported media")
@@ -87,7 +91,7 @@ def serve(session,port=0,*,ready=None):
                     first=int(match[1])
                     last=min(size,int(match[2])+1) if match[2] else size
                     require(0<=first<last<=size,"E_RANGE","Range outside resource")
-                pieces=session.stream(name,rev,first,last) if getattr(session,"native",False) else snap.package.stream(name,rev,first,last)
+                pieces=session.stream(name,rev,first,last,handle=grant) if getattr(session,"native",False) else snap.package.stream(name,rev,first,last)
                 chunk=next(pieces,b"")
             except (KeyError,ValueError,TypeError,Fault,OSError):
                 return self.send_error(416)

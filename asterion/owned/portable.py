@@ -152,7 +152,8 @@ def sequence_hidden(builder, tokens, native, spec, root="", causal=True, native_
     for i in range(spec.depth):
         block = prefix(root, f"blocks.{i}")
         normalized = builder.rms(x, block + ".norms.0")
-        x = builder.binary("add", x, builder.attention(normalized, normalized, block + ".self_attention", spec.heads, causal=causal))
+        self_mask = None if causal else builder.reshape(builder.binary("not_equal", tokens, scalar=0), (builder.shapes[tokens][0], 1, 1, builder.shapes[tokens][1]))
+        x = builder.binary("add", x, builder.attention(normalized, normalized, block + ".self_attention", spec.heads, causal=causal, mask=self_mask))
         x = builder.binary("add", x, builder.attention(builder.rms(x, block + ".norms.1"), native, block + ".native_attention", spec.heads, mask=native_mask))
         x = builder.binary("add", x, builder.feed_forward(builder.rms(x, block + ".norms.2"), block + ".ff"))
     return builder.rms(x, prefix(root, "norm"))
@@ -298,6 +299,30 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
             state = builder.unary("silu", builder.convolution(state, f"alignment_features.{i*2}", stride=4, padding=4))
         state = builder.transpose(state, (0, 2, 1))
         result = {"logits": builder.linear(state, "alignment_logits")}
+    elif entry in ("sound.context", "sequence.context"):
+        member = "structure" if entry == "sound.context" else root
+        hidden = sequence_hidden(builder, "tokens", "native", spec, member,
+                                 native_mask="native_mask" if "native_mask" in input_shapes else None)
+        projected = builder.linear(hidden, "score_context" if entry == "sound.context" else prefix(member, "state_projection"), bias=entry == "sound.context")
+        context = builder.concatenate(("native", projected), 1)
+        token_valid = builder.binary("not_equal", "tokens", scalar=0)
+        token_mask = builder.reshape(token_valid, (input_shapes["tokens"][0], 1, 1, input_shapes["tokens"][1]))
+        mask = "native_mask" if "native_mask" in input_shapes else builder.constant((input_shapes["native"][0], 1, 1, input_shapes["native"][1]), [1] * (input_shapes["native"][0] * input_shapes["native"][1]))
+        result = {"context": context, "mask": builder.concatenate((mask, token_mask), 3)}
+    elif entry == "voice.context":
+        batch, length, _ = input_shapes["acoustic"]
+        duration = builder.reshape(builder.unary("log", "duration"), (batch, length, 1))
+        hz = builder.reshape(builder.unary("log", builder.unary("clamp", "hz", min=1, max=3.402823466e38)), (batch, length, 1))
+        voiced = builder.reshape("voiced", (batch, length, 1))
+        controls = builder.concatenate((duration, hz, voiced), 2)
+        acoustic = builder.binary("add", builder.binary("add", "acoustic", builder.linear("identity", "identity_controls")),
+                                  builder.linear(controls, "performance_controls"))
+        context = builder.concatenate(("native", acoustic), 1)
+        result = {"context": context, "mask": builder.concatenate(("native_mask", "phone_mask"), 3)}
+    elif entry == "perception.context":
+        result = {"context": builder.concatenate(("native", builder.linear("features", "evidence_context")), 1)}
+    elif entry == "geometry.material-context":
+        result = {"context": builder.concatenate(("native", builder.linear("material", "material_context")), 1)}
     elif entry in ("sequence", "geometry", "creator", "voice.performance"):
         default = {"geometry": "program", "creator": "program", "voice.performance": "linguistic"}.get(entry, root)
         state = sequence_hidden(builder, "tokens", "native", spec, default, entry != "voice.performance", "native_mask" if "native_mask" in input_shapes else None)
@@ -319,6 +344,8 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
                 encoded = builder.linear(builder.unary("silu", builder.linear("joints", "vertex_encoding.0")), "vertex_encoding.2")
                 weights = builder.batch_matmul(builder.linear(state, "skin_query", False), builder.transpose(encoded, (0, 2, 1)))
                 result["skin_weights"] = builder.node("softmax", (weights,), builder.shapes[weights], axis=2)
+                parents = builder.batch_matmul(builder.linear(state, "joint_parent", False), builder.transpose(encoded, (0, 2, 1)))
+                result["joint_parent_pointer"] = builder.binary("div", parents, scalar=math.sqrt(spec.width))
         elif entry == "creator":
             result = {"logits": builder.linear(state, "program.logits", False), "obligations": builder.linear(state, "obligation"),
                       "family": builder.linear(state, "family"), "resource_prediction": builder.unary("softplus", builder.linear(state, "cost")),
@@ -342,7 +369,7 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
     return program
 
 
-def lower_decoder(manifest, schema, policy, tokenizer, *, token_capacity, context_capacity, sequence_root="", schema_input=None):
+def lower_decoder(manifest, schema, policy, tokenizer, *, token_capacity, context_capacity, sequence_root="", schema_input=None, encode_context=True):
     """Materialized native encoder + constrained language/structure decoder.
 
     Capacities are explicit admitted resource profiles. The native kernel returns
@@ -367,6 +394,9 @@ def lower_decoder(manifest, schema, policy, tokenizer, *, token_capacity, contex
                           "pieces": {str(k): list(v) for k, v in tokenizer.pieces.items()}}}
     if schema_input is not None:
         result["schema_input"] = schema_input
+    if not encode_context:
+        result.pop("encoder")
+        result.pop("context_encode")
     return result
 
 

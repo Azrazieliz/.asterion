@@ -60,8 +60,8 @@ class SequenceBlock(nn.Module):
         self.native_attention = Attention(spec.width, spec.heads, spec.context_width)
         self.ff = GatedFeedForward(spec.width)
 
-    def forward(self, x, native, native_mask=None, causal=True):
-        x = x + self.self_attention(self.norms[0](x), causal=causal)
+    def forward(self, x, native, native_mask=None, causal=True, self_mask=None):
+        x = x + self.self_attention(self.norms[0](x), causal=causal, mask=self_mask)
         x = x + self.native_attention(self.norms[1](x), native, mask=native_mask)
         return x + self.ff(self.norms[2](x))
 
@@ -85,7 +85,7 @@ class NativeSequence(nn.Module):
         x = self.tokens(tokens)
         x = x + positions(x.shape[1], x.shape[-1], x.device, x.dtype, offset)[None]
         for block in self.blocks:
-            x = block(x, native, native_mask, causal)
+            x = block(x, native, native_mask, causal, None if causal else (tokens != 0)[:, None, None, :])
         return self.norm(x)
 
     def forward(self, tokens, native, *, offset=0, native_mask=None):
@@ -306,13 +306,16 @@ class GeometryModel(nn.Module):
         super().__init__()
         self.spec = spec
         self.program = NativeSequence(spec)
+        self.native_structure = NativeSequence(spec)
         self.coordinates = nn.Linear(spec.width, 3)
         self.normals = nn.Linear(spec.width, 3)
         self.uv = nn.Linear(spec.width, 2)
         self.material = nn.Linear(spec.width, 12)
+        self.material_context = nn.Linear(12, spec.context_width)
         self.pointer_query = nn.Linear(spec.width, spec.width * 3, bias=False)
         self.vertex_encoding = nn.Sequential(nn.Linear(3, spec.width), nn.SiLU(), nn.Linear(spec.width, spec.width))
-        self.joint = nn.Linear(spec.width, 7)
+        self.joint = nn.Linear(spec.width, 16)
+        self.joint_parent = nn.Linear(spec.width, spec.width, bias=False)
         self.skin_query = nn.Linear(spec.width, spec.width, bias=False)
         self.surface_texture = MediaFlow(spec, dimensions=2, channels=4)
 
@@ -325,7 +328,9 @@ class GeometryModel(nn.Module):
             query = self.pointer_query(state).reshape(*state.shape[:-1], 3, self.spec.width)
             result["vertex_pointer"] = torch.einsum("blqd,bvd->blqv", query, self.vertex_encoding(vertices)) / math.sqrt(self.spec.width)
         if joints is not None:
-            result["skin_weights"] = torch.softmax(self.skin_query(state) @ self.vertex_encoding(joints).transpose(-1, -2), -1)
+            encoded_joints = self.vertex_encoding(joints)
+            result["skin_weights"] = torch.softmax(self.skin_query(state) @ encoded_joints.transpose(-1, -2), -1)
+            result["joint_parent_pointer"] = self.joint_parent(state) @ encoded_joints.transpose(-1, -2) / math.sqrt(self.spec.width)
         return result
 
 
@@ -350,6 +355,11 @@ class PerceptionModel(nn.Module):
         self.landmarks = nn.Linear(spec.width, spec.landmarks * 3)
         self.knownness = nn.Linear(spec.width, 1)
         self.variance = nn.Linear(spec.width, 4)
+        self.knowledge = NativeSequence(spec)
+        self.evidence_context = nn.Linear(spec.width, spec.context_width)
+
+    def native_evidence_context(self, observations, native):
+        return torch.cat((native, self.evidence_context(observations["features"])), 1)
 
     def forward(self, image, native):
         levels, state = [], image

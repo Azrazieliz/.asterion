@@ -272,7 +272,8 @@ class Creator:
                             "missing": ["materialized_closure_or_native_profile"]}
                 published = self.materializer.commit(staged, item.expected_revision, item.authority, item.grant)
                 return {"status": "operationally_complete_with_uncertainty" if candidate.get("uncertainty") else "operationally_complete",
-                        "file": published, "verification": verification, "work_item": asdict(item)}
+                        "file": published, "targetFile": published["targetFile"],
+                        "verification": verification, "work_item": asdict(item)}
             if attempts >= item.objective.get("repair_budget", 0) or not verification.get("counterexamples"):
                 return {"status": "incomplete_candidate", "candidate": candidate, "verification": verification,
                         "missing": missing, "failed": failed, "work_item": asdict(item)}
@@ -296,20 +297,16 @@ class OwnedModelProvider:
     def construct(self, item, context, budget):
         import torch
         from .networks import create_model
-        from .training import Trainer, TrainingPlan
+        from .training import acquire_curriculum
         specification = Architecture(profile=self.derivative, **item.objective["architecture"])
         # Initialization is itself part of the recorded acquisition seed. The
         # isolated RNG scope does not mutate another file's random stream.
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(item.seed)
             model = create_model(specification)
-        corpus, corpus_pin, grants = self.corpus_resolver(item.evidence_roots, item.grant)
-        plan = TrainingPlan(**item.objective["training"])
-        if plan.seed != item.seed:
-            raise OwnedFault("invalid_work_item", "Acquisition seed differs from pinned objective")
-        trainer = Trainer(model, specification, plan, corpus, budget, grants=grants, expected_corpus=corpus_pin)
         directory = self.candidate_root / digest(asdict(item))
-        outcome = trainer.run(directory)
+        outcome = acquire_curriculum(model, specification, item.objective["acquisition_stages"], self.corpus_resolver, budget,
+            directory=directory, grant=item.grant, evidence_roots=item.evidence_roots, assets=item.objective["owned_assets"])
         native = self.native_constructor(item, model, context, budget)
         return {"derivative": self.derivative, "owned_model": outcome["checkpoint"]["path"],
                 "owned_model_revision": outcome["checkpoint"]["revision"],

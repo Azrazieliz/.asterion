@@ -86,7 +86,8 @@ class SessionBackend:
                   "output_bytes": budget.max_outputs - budget.output_bytes,
                   "memory_bytes": budget.max_bytes - budget.reservations, "depth": 128,
                   "branches": max(1, budget.max_work - budget.work)}
-        encoded = native_value({**request, "expected": self.revision, "budget": limits})
+        expected = self.revision if request.get("method") == "clipAttach" else request.get("revision", self.revision)
+        encoded = native_value({**request, "expected": expected, "consumerRevision": self.revision, "hostView": False, "budget": limits})
         raw_size = len(canonical(encoded))
         budget.charge(work=raw_size, reserve=raw_size)
         try:
@@ -117,7 +118,8 @@ class SessionBackend:
             raise OwnedFault("permission_denied", "Native query attempts to widen the supplied handle")
         request = {"operation": "get", "kind": "objects", "pointer": handle.selector,
                    **selector, "method": "nativeQuery", "namespace": handle.namespace,
-                   "revision": handle.revision, "id": handle.object_id}
+                   "revision": handle.revision, "id": handle.object_id, "lease": handle.lease,
+                   "lease_epoch": handle.lease_epoch, "generation": handle.generation, "selector": handle.selector}
         result = self._request(request, budget)
         return {**result, "status": "ok" if result.get("complete") else "incomplete",
                 "receipt": result.get("budget"), "records": tensor_values(result.get("records", []))}
@@ -163,7 +165,8 @@ class SessionBackend:
                 for start in range(0, size, 1 << 20):
                     result = self._request({"method": "nativeResourceRead", "namespace": handle.namespace,
                         "revision": handle.revision, "id": handle.object_id, "start": start,
-                        "end": min(size, start + (1 << 20))}, budget)
+                        "end": min(size, start + (1 << 20)), "lease": handle.lease, "lease_epoch": handle.lease_epoch,
+                        "generation": handle.generation, "selector": handle.selector}, budget)
                     if result.get("revision") != handle.revision:
                         raise OwnedFault("stale_receipt", "Clipped resource range pin changed")
                     raw.extend(bytes(result["bytes"]))

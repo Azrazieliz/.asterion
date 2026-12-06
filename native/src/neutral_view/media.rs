@@ -390,6 +390,46 @@ pub(super) fn audio(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Re
         "channels":spec.channels,"lengthFrames":duration,"sourceBits":spec.bits_per_sample,
         "transportFormat":"pcm-s16","frames":samples.len()/spec.channels as usize,"start":start,"samples":samples}))
 }
+pub(super) fn waveform(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
+    check(c)?;let id=q["object"].as_str().ok_or("E_TYPE: waveform object")?;let native=audio_body(snapshot,id)?;
+    let resource=resource_id(native)?;let mut wav=hound::WavReader::new(BufReader::with_capacity(65_536,Resource::new(s,resource,c)?))?;
+    let spec=wav.spec();if !(1..=8).contains(&spec.channels)||!(8000..=384000).contains(&spec.sample_rate)||!matches!(spec.bits_per_sample,8|16|24|32)||
+        (spec.sample_format==hound::SampleFormat::Float&&spec.bits_per_sample!=32){return Err("E_CAPABILITY: waveform PCM format".into());}
+    let total=u64::from(wav.duration());let duration=total as f64/f64::from(spec.sample_rate);
+    let start=q["startSeconds"].as_f64().unwrap_or(0.);let end=q["endSeconds"].as_f64().unwrap_or(duration);
+    if !start.is_finite()||!end.is_finite()||start<0.||start>=end||end>duration{return Err("E_RANGE: waveform window".into());}
+    let first=(start*f64::from(spec.sample_rate)).floor()as u64;let last=((end*f64::from(spec.sample_rate)).ceil()as u64).min(total);
+    let extent=last.checked_sub(first).filter(|n|*n>0).ok_or("E_RANGE: waveform frame window")?;
+    let requested=q["bins"].as_u64().unwrap_or(512);if requested==0||requested>4096{return Err("E_LIMIT: waveform bin count".into());}
+    let bins=requested.min(extent);let begin=q["startBin"].as_u64().unwrap_or(0);if begin>=bins{return Err("E_RANGE: waveform bin cursor".into());}
+    let boundary=|bin:u64|->u64{first+((u128::from(extent)*u128::from(bin))/u128::from(bins))as u64};
+    let mut stop=begin;let mut scalar_count=0u64;while stop<bins{
+        let next=(boundary(stop+1)-boundary(stop))*u64::from(spec.channels);
+        if scalar_count+next>2_000_000{break;}scalar_count+=next;stop+=1;
+    }
+    if stop==begin{return Err("E_RESOURCE_EXHAUSTED: one waveform bin exceeds the scalar-sample grant; request finer bins or a shorter window".into());}
+    wav.seek(u32::try_from(boundary(begin))?)?;
+    let mut samples:Box<dyn Iterator<Item=Result<f64>>+'_>=if spec.sample_format==hound::SampleFormat::Float{
+        Box::new(wav.samples::<f32>().map(|v|{let v=f64::from(v?);if !v.is_finite(){return Err("E_INTEGRITY: nonfinite waveform sample".into());}Ok(v)}))
+    }else{
+        let denominator=2f64.powi(i32::from(spec.bits_per_sample)-1);
+        Box::new(wav.samples::<i32>().map(move|v|Ok(f64::from(v?)/denominator)))
+    };
+    let mut result=Vec::with_capacity(usize::try_from(stop-begin)?);let channels=usize::from(spec.channels);
+    for bin in begin..stop{
+        check(c)?;let(a,b)=(boundary(bin),boundary(bin+1));let count=b-a;let mut minimum=vec![f64::INFINITY;channels];let mut maximum=vec![f64::NEG_INFINITY;channels];let mut square=vec![0.;channels];
+        for frame in 0..count{if frame%4096==0{check(c)?;}for channel in 0..channels{
+            let value=samples.next().ok_or("E_INTEGRITY: waveform samples ended before the declared extent")??;
+            minimum[channel]=minimum[channel].min(value);maximum[channel]=maximum[channel].max(value);square[channel]+=value*value;
+        }}
+        let levels=(0..channels).map(|channel|json!({"min":minimum[channel],"max":maximum[channel],"rms":(square[channel]/count as f64).sqrt()})).collect::<Vec<_>>();
+        result.push(json!({"index":bin,"startFrame":a,"endFrame":b,"channels":levels}));
+    }
+    Ok(json!({"object":id,"resource":resource,"revision":snapshot["revision"],"sampleRate":spec.sample_rate,"channels":spec.channels,
+        "sourceBits":spec.bits_per_sample,"totalBins":bins,"bins":result,"nextBin":if stop<bins{Some(stop)}else{None},
+        "range":{"startFrame":first,"endFrame":last},"durationMs":total*1000/u64::from(spec.sample_rate),"decodedScalarSamples":scalar_count,
+        "method":"complete source PCM extrema and root mean square within each exact bin"}))
+}
 pub(super) fn info(s:&NativeSession,snapshot:&Value,id:&str,c:&AtomicBool)->Result<Value>{
     let value=body(object(snapshot,id)?);let mut out=json!({"object":id,"revision":snapshot["revision"],"native":value,
         "playable":false,"timeUnit":"milliseconds","frames":null});

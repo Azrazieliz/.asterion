@@ -18,7 +18,7 @@ fn roots(value:&Value)->Result<BTreeSet<Digest>>{
     value.as_array().ok_or("E_TYPE: native root list")?.iter()
         .map(|x|Digest::from_str(x.as_str().ok_or("E_TYPE: root digest")?)).collect()
 }
-fn trust(q:&Value)->Result<TrustedKeys>{
+pub(crate) fn trust(q:&Value)->Result<TrustedKeys>{
     let mut trust=TrustedKeys::default();
     for (namespace,keys) in q["trustedKeys"].as_object().ok_or("E_AUTHORITY: publication trust roots")?{
         trust.keys.insert(NamespaceId::from_str(namespace)?,keys.as_array().ok_or("E_TYPE: owner keys")?.iter()
@@ -228,8 +228,12 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
         let epoch=q["authorityEpoch"].as_u64().unwrap_or_else(||existing.as_ref().and_then(|r|r.manifest().signatures.iter().map(|s|s.scope.epoch).max()).unwrap_or(0));
         let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,epoch),&key)?;trust.authorize(&signed)?;
         neutral::closure::plan(&writer,&signed.manifest.required_roots(true),Default::default(),cancel)?;
-        let revision=signed.manifest.digest()?;writer.commit(signed,|m|trust.authorize(m),cancel)?;
+        let revision=signed.manifest.digest()?;
+        let object=signed.manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: native profile export")?.object.to_string();
+        let manifest_chunk=signed.chunk_digest()?.to_string();
+        writer.commit(signed,|m|trust.authorize(m),cancel)?;
         Ok(json!({"path":path,"namespace":namespace.to_string(),"revision":revision.to_string(),"profile":profile.to_string(),
+            "object":object,"manifestChunk":manifest_chunk,
             "nativeProfileValid":true,"closureVerified":true,"profileAdmission":admission,
             "empiricalReleaseVerified":false,"implementationComplete":false}))
     })();

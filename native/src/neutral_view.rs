@@ -66,7 +66,7 @@ fn card_for(snapshot:&Value,id:&str)->Result<Value>{
 }
 fn is_mesh(snapshot:&Value,card:&Value)->bool{
     let native=&card["native"];
-    card["medium"]=="mesh"||native["format"]=="glb"||native["mime"]=="model/gltf-binary"||native["vertices"].is_array()||native["positions"].is_array()||native["parts"].as_array().is_some_and(|p|p.iter().any(|v|v["vertices"].is_array()||v["positions"].is_array()))||
+    card["medium"]=="mesh"||native["format"]=="glb"||native["mime"]=="model/gltf-binary"||native["vertices"].is_array()||native["positions"].is_array()||native["parts"].as_array().or_else(||native["components"].as_array()).is_some_and(|p|p.iter().any(|v|v["vertices"].is_array()||v["positions"].is_array()))||
         media::resource_id(native).ok().is_some_and(|id|body(&snapshot["resources"][id])["mime"]=="model/gltf-binary")
 }
 fn is_image(snapshot:&Value,card:&Value)->bool{
@@ -92,7 +92,7 @@ fn asset(s:&NativeSession,snapshot:&Value,id:&str,c:&AtomicBool)->Result<(String
     let origin=json!({"address":id,"revision":snapshot["revision"],"namespace":snapshot["namespace"],"objectHash":crate::operative::digest("native-view-object",object(snapshot,id)?)?});
     let result=if let Some(resource)=resource{let raw=media::all(s,resource,budget.resource_bytes,c)?;
         s.scene_cache.borrow_mut().load(&key,&raw,&descriptor,origin,&budget,c)?
-    }else{s.scene_cache.borrow_mut().load_mesh(&key,&descriptor,origin,&budget,c)?};
+    }else{s.scene_cache.borrow_mut().load_mesh_resources(&key,&descriptor,origin,&budget,&|id,limit,c|media::all(s,id,limit,c),c)?};
     Ok((key,result,budget))
 }
 fn view(s:&NativeSession,q:&Value)->Result<NativeView>{
@@ -159,7 +159,7 @@ fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
     blit(f,image.as_raw(),image.width(),image.height(),image_bounds,r,c)?;
     let mut q=action(snapshot,"imagePick");q["object"]=card["id"].clone();q["imageRect"]=json!(image_bounds);q["imageExtent"]=json!([image.width(),image.height()]);
     q["pan"]=json!(expanded);q["imagePanX"]=state["imagePanX"].as_f64().unwrap_or(0.).into();q["imagePanY"]=state["imagePanY"].as_f64().unwrap_or(0.).into();
-    f.hits.push(Hit{rect:r,action:q.clone()});f.semantic(r,"image",card["title"].as_str().unwrap_or("Native illustration"),Some(q));
+    f.hits.push(Hit{rect:r,action:q});f.semantic(r,"image",card["title"].as_str().unwrap_or("Native illustration"),Some(select_action(snapshot,card["id"].as_str().ok_or("E_TYPE: illustration object")?)));
     if let Some(feature)=s.view_state["selected"]["feature"].as_str(){
         for binding in image_bindings(snapshot,card["id"].as_str().ok_or("E_TYPE: image ID")?,&card["native"])?{
             if binding["feature"]!=feature{continue;}
@@ -179,7 +179,7 @@ fn draw_mesh(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4]
     let rendered=s.scene_cache.borrow_mut().frame(&key,&asset,w,h,&view,&budget,c)?;
     blit(f,rendered.rgba(),w,h,[r[0],r[1],w as f32,h as f32],r,c)?;
     let mut q=action(snapshot,"scenePick");q["object"]=json!(id);q["width"]=json!(w);q["height"]=json!(h);q["view"]=view.value();q["orbit"]=json!(true);
-    f.hits.push(Hit{rect:r,action:q.clone()});f.semantic(r,"image","Interactive native mesh",Some(q));Ok(())
+    f.hits.push(Hit{rect:r,action:q});f.semantic(r,"image","Interactive native mesh",Some(select_action(snapshot,id)));Ok(())
 }
 fn palette(snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4])->Result<f32>{
     let mut y=r[1];let value=body(&card["palette"]);let swatches=value.as_array().or_else(||value["swatches"].as_array()).or_else(||value["colors"].as_array());
@@ -368,9 +368,10 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,c:&AtomicBool)
     let result=if knowledge{information(snapshot,&context,f,inner,c)}else{draw_content(s,snapshot,card,f,inner,true,c)};
     if let Err(e)=result{if c.load(Ordering::Acquire){return Err(e);}error(f,inner,&e.to_string());}
     let has_view=is_mesh(snapshot,card)||is_image(snapshot,card)||matches!(card["medium"].as_str(),Some("audio"|"audio-study"|"independent-asset"));
-    if has_view{let mut menu=action(snapshot,"viewMenu");menu["object"]=json!(id);button(f,[24.,h-62.,112.,28.],"View options",menu,false);}
+    let narrow=w<340.;let menu_width=if narrow{(w-58.)*0.5}else{112.};
+    if has_view{let mut menu=action(snapshot,"viewMenu");menu["object"]=json!(id);button(f,[24.,h-62.,menu_width,28.],if narrow{"View"}else{"View options"},menu,false);}
     let mut details=select_action(snapshot,id);details["feature"]=s.view_state["selected"]["feature"].clone();details["pane"]=json!(if knowledge{"representation"}else{"knowledge"});
-    let details_x=if has_view{146.}else{24.};button(f,[details_x,h-62.,(w-details_x-24.).min(150.),28.],if knowledge{"Representation"}else{"Knowledge"},details,knowledge);
+    let details_x=if has_view{34.+menu_width}else{24.};button(f,[details_x,h-62.,(w-details_x-24.).min(150.),28.],if narrow{if knowledge{"Content"}else{"Details"}}else if knowledge{"Representation"}else{"Knowledge"},details,knowledge);
     if side>0.{
         let side_rect=[w-24.-side,150.,side,h-212.];f.rect(side_rect,CARD);
         text(f,side_rect[0]+18.,side_rect[1]+30.,18.,"Selection",INK,side-36.,Face::Serif);
@@ -386,6 +387,18 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,c:&AtomicBool)
 
 pub fn render(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
     if w<260||h<200{return Err("E_LIMIT: native interface viewport".into());}
+    let scale=s.view_state["textScale"].as_u64().unwrap_or(100)as f64/100.;
+    if !scale.is_finite()||!(0.75..=2.).contains(&scale){return Err("E_RANGE: native interface scale".into());}
+    if (scale-1.).abs()<f64::EPSILON{return render_layout(s,w,h,c);}
+    let logical=[(f64::from(w)/scale).ceil()as u32,(f64::from(h)/scale).ceil()as u32];
+    let mut source=render_layout(s,logical[0],logical[1],c)?;let mut result=frame(w,h)?;
+    blit(&mut result,source.pixels.data(),logical[0],logical[1],[0.,0.,w as f32,h as f32],[0.,0.,w as f32,h as f32],c)?;
+    let factor=[w as f32/logical[0]as f32,h as f32/logical[1]as f32];
+    for mut hit in source.hits.drain(..){hit.rect=[hit.rect[0]*factor[0],hit.rect[1]*factor[1],hit.rect[2]*factor[0],hit.rect[3]*factor[1]];hit.action["inputScale"]=json!(factor);result.hits.push(hit);}
+    for mut node in source.semantics.drain(..){node.rect=[node.rect[0]*factor[0],node.rect[1]*factor[1],node.rect[2]*factor[0],node.rect[3]*factor[1]];result.semantics.push(node);}
+    result.diagnostic=source.diagnostic;Ok(result)
+}
+fn render_layout(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
     let snapshot=view_snapshot(s,c)?;let descriptor=describe(&snapshot)?;
     if descriptor["humanFacing"]==false{return Err("E_MACHINE_ONLY: Identification Taxonomy exposes native queries and operations".into());}
     let mut f=frame(w,h)?;let width=w as f32;let height=h as f32;
@@ -430,8 +443,10 @@ pub fn render(s:&NativeSession,w:u32,h:u32,c:&AtomicBool)->Result<Frame>{
     f.rect([0.,0.,width,94.],BG);f.rect([24.,93.,width-48.,1.],LINE);
     f.hits.push(Hit{rect:[0.,0.,width,94.],action:json!({"method":"viewState"})});
     text(&mut f,24.,35.,24.,title,INK,width-48.,Face::Serif);let mut x=24.;
-    for (i,section) in sections.iter().enumerate(){let label=section["title"].as_str().unwrap_or("");let bw=(typography::measured(label,14.,Face::Sans)+26.).max(80.);
-        let mut q=action(&snapshot,"viewSection");q["section"]=section["id"].clone();button(&mut f,[x,52.,bw,30.],label,q,i==current);x+=bw+8.;}
+    let navigation_width=sections.iter().map(|section|(typography::measured(section["title"].as_str().unwrap_or(""),14.,Face::Sans)+26.).max(80.)+8.).sum::<f32>();
+    if navigation_width>width-48.{let mut q=action(&snapshot,"viewMenu");q["kind"]=json!("sections");button(&mut f,[24.,52.,width-48.,30.],section["title"].as_str().unwrap_or("Sections"),q,true);}
+    else{for (i,section) in sections.iter().enumerate(){let label=section["title"].as_str().unwrap_or("");let bw=(typography::measured(label,14.,Face::Sans)+26.).max(80.);
+        let mut q=action(&snapshot,"viewSection");q["section"]=section["id"].clone();button(&mut f,[x,52.,bw,30.],label,q,i==current);x+=bw+8.;}}
     f.rect([0.,height-34.,width,34.],BG);f.hits.push(Hit{rect:[0.,height-34.,width,34.],action:json!({"method":"viewState"})});
     let mut q=action(&snapshot,"conversationPrompt");q["selection"]=s.view_state["selected"].clone();q["version"]=s.view_state["version"].clone();
     button(&mut f,[24.,height-30.,(width-48.).min(280.),26.],"Ask about or change this file",q,false);
@@ -477,8 +492,11 @@ fn media_info(s:&NativeSession,snapshot:&Value,id:&str,animation:Option<u64>,c:&
     media::info(s,snapshot,id,c)
 }
 fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
+    let kind=q["kind"].as_str().unwrap_or("representation");
+    if kind=="sections"{let descriptor=describe(snapshot)?;let options=descriptor["sections"].as_array().ok_or("E_PROFILE: sections")?.iter().map(|section|{let mut request=action(snapshot,"viewSection");request["section"]=section["id"].clone();json!({"label":section["title"],"request":request})}).collect::<Vec<_>>();
+        return Ok(json!({"nativeMenu":{"title":"Sections","revision":snapshot["revision"],"options":options}}));}
     let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: menu object")?;
-    let card=card_for(snapshot,id)?;let kind=q["kind"].as_str().unwrap_or("representation");
+    let card=card_for(snapshot,id)?;
     if kind=="search"{
         return Ok(json!({"nativeSearchPrompt":{"title":"Find native knowledge","revision":snapshot["revision"],"object":id,
             "value":s.view_state["graphSearch"],"selection":s.view_state["selected"]}}));
@@ -580,6 +598,7 @@ pub fn request(s:&mut NativeSession,q:&Value,c:&AtomicBool)->Result<Value>{
             if result["state"]!="resolved"{return Err("E_CONFLICT: Theme version resolution".into());}s.view_state["version"]=json!(id);s.view_state["selected"]=Value::Null;s.view_state["section"]=json!("overview");Ok(result)},
         "viewMenu"=>view_menu(s,&snapshot,q,c),
         "mediaInfo"=>media_info(s,&snapshot,q["object"].as_str().ok_or("E_TYPE: media object")?,None,c),
+        "mediaWaveform"=>media::waveform(s,&snapshot,q,c),
         "mediaSelect"=>{let id=q["object"].as_str().ok_or("E_TYPE: media object")?;
             let animation=q.get("animation").map(|v|v.as_u64().ok_or("E_TYPE: animation clip index")).transpose()?;
             let info=media_info(s,&snapshot,id,animation,c)?;

@@ -44,6 +44,32 @@ pub(super) fn deformation(p:&gltf::Primitive,blob:&[u8],count:usize,limit:usize,
     }Ok(result)
 }
 
+pub(super) fn native_deformation(value:&Value,count:usize,limit:usize,c:&AtomicBool)->Result<Deformation>{
+    let mut result=Deformation::default();let mut bytes=0usize;
+    if value.get("weights").is_some()||value.get("joint_indices").is_some(){
+        for key in ["weights","joint_indices"]{if value[key].as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: native skin attribute extent".into());}}
+        bytes=count.checked_mul(24).filter(|n|*n<=limit).ok_or("E_LIMIT: native skin allocation")?;
+        let weights=native::floats::<4>(&value["weights"],c)?;let mut joints=Vec::with_capacity(count);
+        for row in native::indices::<4>(&value["joint_indices"],c)?{joints.push([u16::try_from(row[0])?,u16::try_from(row[1])?,u16::try_from(row[2])?,u16::try_from(row[3])?]);}
+        for(index,row)in weights.iter().enumerate(){if index%4096==0{check(c)?;}if row.iter().any(|v|*v<0.)||(row.iter().sum::<f32>()-1.).abs()>1e-5{return Err("E_INTEGRITY: normalized native joint weights".into());}}
+        result.influences.push((joints,weights));
+    }
+    if let Some(targets)=value["morphTargets"].as_array().or_else(||value["morph_targets"].as_array()){
+        if targets.len()>256{return Err("E_LIMIT: native morph targets".into());}
+        for target in targets{
+            let mut arrays=Vec::with_capacity(3);
+            for key in ["positions","normals","tangents"]{
+                if let Some(v)=target.get(key){if v.as_array().is_none_or(|v|v.len()!=count){return Err("E_SHAPE: native morph target extent".into());}
+                    if key!="positions"&&value.get(key).is_none(){return Err("E_INTEGRITY: native morph target lacks its base attribute".into());}
+                    bytes=bytes.checked_add(count.checked_mul(12).ok_or("E_LIMIT: native morph bytes")?).filter(|n|*n<=limit).ok_or("E_LIMIT: native morph bytes")?;
+                    arrays.push(Some(native::floats::<3>(v,c)?));
+                }else{arrays.push(None);}
+            }
+            result.morphs.push((arrays.remove(0),arrays.remove(0),arrays.remove(0)));
+        }
+    }Ok(result)
+}
+
 #[derive(Clone)]
 struct Node{
     matrix:Option<M4>,translation:V3,rotation:[f32;4],scale:V3,weights:Vec<f32>,skin:Option<usize>,parent:Option<usize>,
@@ -60,6 +86,55 @@ struct Channel{node:usize,property:Property,interpolation:Interpolation,times:Ve
 struct Animation{name:String,channels:Vec<Channel>,start:f32,end:f32}
 pub(super) struct Rig{nodes:Vec<Node>,order:Vec<usize>,skins:Vec<Skin>,animations:Vec<Animation>,bytes:usize}
 impl Rig{
+    pub fn native(value:&Value,parts:&[&Value],instances:&[Instance],budget:&RenderBudget,limit:usize,c:&AtomicBool)->Result<Option<Self>>{
+        let joints=value["joints"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let deformed=instances.iter().any(|i|!i.geometry.deformation.influences.is_empty()||!i.geometry.deformation.morphs.is_empty());
+        if joints.is_empty()&&!deformed{return Ok(None);}
+        let start=instances.iter().map(|i|i.node).max().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: native rig node extent")?;
+        let count=start.checked_add(joints.len()).filter(|n|*n<=budget.nodes).ok_or("E_LIMIT: native rig nodes")?;
+        let mut bytes=count.checked_mul(192).and_then(|n|n.checked_add(joints.len().checked_mul(72)?)).filter(|n|*n<=limit).ok_or("E_LIMIT: native rig allocation")?;
+        let empty=Node{matrix:None,translation:[0.;3],rotation:[0.,0.,0.,1.],scale:[1.;3],weights:Vec::new(),skin:None,parent:None};
+        let mut nodes=vec![empty;count];let mut names=BTreeMap::new();
+        for(index,joint)in joints.iter().enumerate(){if let Some(id)=joint["id"].as_str(){if names.insert(id,index).is_some(){return Err("E_IDENTITY: duplicate native joint".into());}}}
+        for(index,joint)in joints.iter().enumerate(){
+            check(c)?;let translation=joint.get("translation").map(|v|serde_json::from_value::<V3>(v.clone())).transpose()?.unwrap_or([0.;3]);
+            let scale=joint.get("scale").map(|v|serde_json::from_value::<V3>(v.clone())).transpose()?.unwrap_or([1.;3]);
+            let rotation=if let Some(q)=joint.get("rotation"){quaternion(serde_json::from_value::<[f32;4]>(q.clone())?)?}
+            else if let Some(angle)=joint["angle"].as_f64(){
+                let axis=serde_json::from_value::<V3>(joint["axis"].clone())?;let length=dot(axis,axis).sqrt();
+                if !angle.is_finite()||angle.abs()>f32::MAX as f64||!length.is_finite()||length<1e-12{return Err("E_RANGE: native joint angle/axis".into());}
+                if let Some(limits)=joint["limits"].as_array(){if limits.len()!=2||limits[0].as_f64().is_none_or(|v|angle<v)||limits[1].as_f64().is_none_or(|v|angle>v){return Err("E_CONSTRAINT: native joint limit".into());}}
+                let half=angle as f32*0.5;let axis=mul(axis,half.sin()/length);[axis[0],axis[1],axis[2],half.cos()]
+            }else{[0.,0.,0.,1.]};
+            if translation.iter().chain(scale.iter()).any(|n|!n.is_finite()){return Err("E_TYPE: finite native joint transform".into());}
+            let parent=if joint["parent"].is_null(){None}else{Some(start+if let Some(index)=joint["parent"].as_u64(){let index=usize::try_from(index)?;if index>=joints.len(){return Err("E_SCOPE: native parent joint".into());}index}else{*names.get(joint["parent"].as_str().ok_or("E_TYPE: native parent joint")?).ok_or("E_SCOPE: native parent joint")?})};
+            nodes[start+index]=Node{matrix:None,translation,rotation,scale,weights:Vec::new(),skin:None,parent};
+        }
+        for(part,instance)in parts.iter().zip(instances){
+            let targets=instance.geometry.deformation.morphs.len();
+            let weights=if let Some(v)=part.get("morphWeights").or_else(||part.get("morph_weights")){let values=v.as_array().filter(|v|v.len()==targets).ok_or("E_SHAPE: native morph weights")?;
+                values.iter().map(|v|v.as_f64().filter(|v|v.is_finite()&&v.abs()<=f32::MAX as f64).map(|v|v as f32).ok_or_else(||"E_TYPE: native morph weight".into())).collect::<Result<Vec<_>>>()?
+            }else{vec![0.;targets]};
+            bytes=bytes.checked_add(targets*4).filter(|n|*n<=limit).ok_or("E_LIMIT: native morph weight memory")?;
+            let skin=if instance.geometry.deformation.influences.is_empty(){None}else{if joints.is_empty(){return Err("E_INCOMPLETE: native skin has no owned joints".into());}Some(0)};
+            for(indices,_)in &instance.geometry.deformation.influences{if indices.iter().flatten().any(|i|usize::from(*i)>=joints.len()){return Err("E_SCOPE: native joint palette index".into());}}
+            let node=Node{matrix:Some(instance.world),translation:[0.;3],rotation:[0.,0.,0.,1.],scale:[1.;3],weights,skin,parent:None};
+            if nodes[instance.node].matrix.is_some(){let previous=&nodes[instance.node];if previous.matrix!=node.matrix||previous.weights!=node.weights||previous.skin!=node.skin{return Err("E_CONFLICT: component primitives disagree about their node state".into());}}
+            nodes[instance.node]=node;
+        }
+        let mut order=Vec::with_capacity(count);let mut pending=BTreeSet::new();let mut children=vec![Vec::new();count];
+        for(index,node)in nodes.iter().enumerate(){if let Some(parent)=node.parent{children[parent].push(index);}else{pending.insert(index);}}
+        while let Some(node)=pending.pop_first(){order.push(node);for child in &children[node]{pending.insert(*child);}}
+        if order.len()!=count{return Err("E_INTEGRITY: cyclic native rig".into());}
+        let skins=if joints.is_empty(){Vec::new()}else{
+            let matrices=value["inverse_bind_matrices"].as_array().filter(|v|v.len()==joints.len()).ok_or("E_INCOMPLETE: actual native inverse bind matrices")?;
+            let mut inverse=Vec::with_capacity(joints.len());for matrix in matrices{
+                let matrix=serde_json::from_value::<M4>(matrix.clone())?;if matrix.iter().flatten().any(|n|!n.is_finite()){return Err("E_TYPE: finite inverse bind matrix".into());}
+                inverse.push(if value["matrixConvention"]=="column-major"{matrix}else{std::array::from_fn(|column|std::array::from_fn(|row|matrix[row][column]))});
+            }vec![Skin{joints:(start..start+joints.len()).collect(),inverse}]
+        };
+        Ok(Some(Self{nodes,order,skins,animations:Vec::new(),bytes}))
+    }
     pub fn load(doc:&gltf::Document,blob:&[u8],budget:&RenderBudget,limit:usize,c:&AtomicBool)->Result<Self>{
         if doc.nodes().count()>budget.nodes{return Err("E_LIMIT: rig nodes".into());}
         let mut nodes=Vec::new();let mut bytes=0usize;
@@ -232,5 +307,5 @@ pub(super) fn evaluate(asset:&Asset,view:&NativeView,budget:&RenderBudget,c:&Ato
     }
     // Keep the inspection camera in the original coordinate frame. Recentring
     // on every evaluated bound would make a translated subject appear still.
-    result.description["evaluatedBounds"]=json!(bounds);result.description["evaluatedTime"]=json!(view.time);result.description["evaluatedAnimation"]=json!(view.animation);Ok(result)
+    result.description["decodedLiveBytes"]=json!(bytes);result.description["evaluatedBounds"]=json!(bounds);result.description["evaluatedTime"]=json!(view.time);result.description["evaluatedAnimation"]=json!(view.animation);Ok(result)
 }

@@ -229,9 +229,12 @@ fn card(snapshot: &Value, id: &str, role: &str, medium: &str) -> Result<Value> {
     let mut out = json!({"id":id,"role":role,"medium":medium,
         "title":value.get("title").or_else(||value.get("name")).cloned().unwrap_or(json!(id)),
         "handle":{"namespace":snapshot["namespace"],"revision":snapshot["revision"],"object":id,
-            "type":object["type"]},"native":value,"authority":object["authority"],
+            "type":object["type"],"version":snapshot["selectedVersion"]},"native":value,"authority":object["authority"],
         "provenance":object.get("provenance").or_else(||value.get("provenance")),
         "relations":relationships(snapshot,id),"actions":native_actions(snapshot,object)?});
+    if let Some(grant)=snapshot["readLease"].as_object(){for key in ["lease","lease_epoch","generation","hostView"]{
+        if let Some(value)=grant.get(key){out["handle"][key]=value.clone();}
+    }}
     for key in ["palette", "legend"] {
         if let Some(value) = value.get(key) { out[key] = resolve_embedded(snapshot, value)?; }
     }
@@ -281,7 +284,7 @@ pub fn describe(snapshot: &Value, request: &Value) -> Result<Value> {
     let (name, definition) = schema(id)?;
     if id == "K07" {
         return Ok(json!({"profile":"K07","humanFacing":false,"revision":selected["revision"],
-            "nativeOperations":["taxonomyTraverse","taxonomyNarrow","taxonomyUpdate"],
+            "nativeOperations":selected["operations"],
             "state":"machine-only"}));
     }
     let mut sections = Vec::new();
@@ -348,7 +351,9 @@ pub fn select(snapshot: &Value, request: &Value) -> Result<Value> {
         }
     }
     let feature_relations=request["feature"].as_str().map(|f|relationships(&selected,f)).unwrap_or_default();
-    Ok(json!({"selection":content["handle"],"content":content,"related":related,"featureRecord":feature_record,
+    let mut selection=content["handle"].clone();
+    if let Some(feature)=request.get("feature").filter(|value|!value.is_null()){selection["feature"]=feature.clone();}
+    Ok(json!({"selection":selection,"content":content,"related":related,"featureRecord":feature_record,
         "correspondence":correspondence,"featureRelations":feature_relations,
         "feature":request["feature"],"version":selected["selectedVersion"],
         "context":{"native":body(object),"relations":relationships(&selected,id),

@@ -13,6 +13,12 @@ import numpy as np
 from .contracts import OwnedFault
 
 
+def exact_time(value):
+    if isinstance(value, dict):
+        return Fraction(value["numerator"], value["denominator"])
+    return Fraction(str(value)) if isinstance(value, float) else Fraction(value)
+
+
 def waveform(value):
     value = np.asarray(value, dtype=np.float64)
     if value.ndim == 1:
@@ -112,7 +118,7 @@ def filter_biquad(samples, sample_rate, kind, frequency, *, quality, gain_db=0.0
 def gain_curve(points, count, sample_rate):
     if not points:
         raise OwnedFault("invalid_audio_control", "Gain envelope requires an actual declared control")
-    positions = [Fraction(p["time"]) * sample_rate for p in points]
+    positions = [exact_time(p["time"]) * sample_rate for p in points]
     if any(p.denominator != 1 for p in positions) or any(b <= a for a, b in zip(positions, positions[1:])):
         raise OwnedFault("invalid_clock", "Gain controls must use increasing exact sample positions")
     values = np.asarray([float(p["gain"]) for p in points])
@@ -134,7 +140,7 @@ def mix_stems(stems, arrangement, sample_rate, total_samples, budget):
             source = waveform(stems[item["stem"]])
             if source.shape[1] not in (1, 2):
                 raise OwnedFault("semantic_incompatibility", "Multichannel stem requires an explicit channel matrix")
-            start = Fraction(item["start"]) * sample_rate
+            start = exact_time(item["start"]) * sample_rate
             if start.denominator != 1 or start < 0:
                 raise OwnedFault("invalid_clock", "Mix event is not aligned to the native sample clock")
             start = int(start)
@@ -199,10 +205,10 @@ def limit_true_peak(samples, sample_rate, budget, *, ceiling, lookahead_seconds,
 
 def score_timeline(score, *, sample_rate, maximum_samples):
     """Compile music/nonmusic events from owned reasoning into an exact clock."""
-    tempo = Fraction(score["tempo"])
+    tempo = exact_time(score["tempo"])
     if tempo <= 0:
         raise OwnedFault("invalid_structure", "Native musical tempo is nonpositive")
-    duration = Fraction(score["duration"])
+    duration = exact_time(score["duration"])
     samples = duration * sample_rate
     if samples.denominator != 1 or not 0 < samples <= maximum_samples:
         raise OwnedFault("invalid_clock", "Sound duration is outside declared exact sample extent")
@@ -211,7 +217,7 @@ def score_timeline(score, *, sample_rate, maximum_samples):
         if event["id"] in identities:
             raise OwnedFault("conflicting_structure", "Sound event identity is duplicated")
         identities.add(event["id"])
-        start, extent = Fraction(event["start"]), Fraction(event["duration"])
+        start, extent = exact_time(event["start"]), exact_time(event["duration"])
         if event.get("clock", "seconds") == "beats":
             start, extent = start * 60 / tempo, extent * 60 / tempo
         if start < 0 or extent <= 0 or start + extent > duration:

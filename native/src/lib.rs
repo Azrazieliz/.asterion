@@ -6,6 +6,8 @@ pub mod derivatives;
 pub mod knowledge_native;
 pub mod native_session;
 pub mod native_construct;
+pub mod native_transactions;
+pub mod native_evolution;
 pub mod native_kernels;
 pub mod native_program;
 pub mod owned_inference;

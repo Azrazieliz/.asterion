@@ -142,7 +142,8 @@ fn graph_correspondence_uses_joint_relations_beyond_the_unary_assignment(){
         "unmatchedCost":10.,"relationMismatchCost":5.,"maximumSearchWork":1000})).unwrap();
     assert_eq!(result["bestCost"],0.);assert_eq!(result["relations"][0]["state"],"corresponds");
     assert_eq!(result["identityEstablished"],false);
-    assert_eq!(result["completeness"],"global-optimum-under-declared-cost-and-unknown-policy");
+    assert_eq!(result["completeness"],"complete-under-declared-cost-unknown-policy-and-numeric-tolerance");
+    assert_eq!(result["globalOptimumWithinTolerance"],true);
 }
 
 #[test]
@@ -158,7 +159,7 @@ fn mutation_of_receiver_state_is_not_needed_for_periodic_native_2d_motion(){
 
 #[test]
 fn coupled_periodic_force_solves_actual_native_response_without_duplicate_endpoint(){
-    let source=snapshot("K06","motion",json!({"systems":{"hair":{"rest":[0.],"mass":[[1.]],"damping":[[.4]],"stiffness":[[20.]],"residualTolerance":1e-7}}}));
+    let source=snapshot("K06","motion",json!({"systems":{"hair":{"rest":[0.],"mass":[[1.]],"damping":[[0.4]],"stiffness":[[20.]],"residualTolerance":1e-7}}}));
     let result=knowledge_native::motion_compose(&source,&json!({"motions":[{"source":{"namespace":"motion-a","revision":"pinned-a"},
         "drivers":{"force":{"target":"hair","effect":"force","basis":"harmonic","period":[2,1],"offset":[0.],
             "harmonics":[{"order":1,"sin":[1.],"cos":[0.]}],"units":"m","frame":"art"}}}],
@@ -167,6 +168,29 @@ fn coupled_periodic_force_solves_actual_native_response_without_duplicate_endpoi
     assert_eq!(result["state"],"coupled-periodic-loop-constructed");
     assert_eq!(result["coupledBoundarySolves"][0]["state"],"periodic-boundary-solved");
     assert_eq!(result["trajectory"][0]["channels"][0]["effect"],"physical-state");
+}
+
+#[test]
+fn arbitrary_graph_frontier_cannot_assert_unsearched_global_coverage(){
+    let source=snapshot("K01","character",json!({"graph":{
+        "nodes":{"a":{"type":"feature"},"b":{"type":"feature"}},
+        "relations":{"edge":{"type":"link","ports":{"from":"a","to":"b"}}},
+        "closedRelationTypes":["link"]}}));
+    let mut request=json!({"method":"characterGraphMatch","observed":{
+        "nodes":{"x":{"type":"feature"}},
+        "relations":{"self":{"type":"link","ports":{"from":"x","to":"x"}}}},
+        "unmatchedCost":10.0,"relationMismatchCost":1.0,"maximumSearchWork":0});
+    let pending=knowledge_native::request(&source,&request).unwrap();
+    let mut forged=pending["resume"].clone();
+    assert!(forged.is_object());
+    forged["frontier"]=json!([]);
+    request["resume"]=forged;
+    request["maximumSearchWork"]=json!(100);
+    let result=knowledge_native::request(&source,&request).unwrap();
+    assert_eq!(result["globalOptimumWithinTolerance"],false);
+    assert_eq!(result["continuationCoverageAuthenticated"],false);
+    assert_eq!(result["completeness"],"caller-frontier-coverage-unverified");
+    assert_eq!(result["identityEstablished"],false);
 }
 
 #[test]

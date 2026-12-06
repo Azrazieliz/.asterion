@@ -7,6 +7,7 @@ rusqlite = { version = "0.37", features = ["bundled", "limits"] }
 sha2 = "0.10"
 zstd = "0.13"
 unicode-normalization = "0.1"
+unicode-segmentation = "1.12"
 fs2 = "0.4"
 zip = { version = "2.4", default-features = false, features = ["deflate"] }
 serde = { version = "1", features = ["derive"] }

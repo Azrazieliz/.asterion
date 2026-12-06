@@ -118,10 +118,11 @@ pub fn character_fit(snapshot:&Value,q:&Value)->Result<Value>{
                 residuals.push(json!({"evidence":view["evidence"],"pixels":residual,"normalized":distance/sigma,"robustWeight":robust}));
                 work+=36;if work>MAX_WORK{return Err("E_RESOURCE: multiview fitting bound".into());}
             }
-            information=h.clone();if iteration==maximum{break;}
+            information=h.clone();if iteration==maximum||converged{break;}
             let delta=solve_linear(h,g,&mut work)?;let step=delta.iter().map(|v|v*v).sum::<f64>().sqrt();
-            for d in 0..3{point[d]+=delta[d];}if step<=tolerance{converged=true;}
-            if converged{break;}
+            for d in 0..3{point[d]+=delta[d];}
+            if point.iter().any(|value|!value.is_finite()){return Err("E_NUMERIC: landmark fit overflow".into());}
+            if step<=tolerance{converged=true;}
         }
         results.push(json!({"feature":feature,"position":point,"frame":frame,"information":information,
             "residuals":residuals,"state":if converged{"fitted"}else{"iteration-bound"},"observations":views}));
@@ -472,6 +473,9 @@ fn applicability(rule:&Value,version:&Value)->Result<Option<bool>>{
         let path=text(condition,"path")?;
         if !path.starts_with('/')||path.len()>1024{return Err("E_SCOPE: Theme applicability path".into());}
         let Some(actual)=version.pointer(path) else{unknown=true;continue;};
+        if actual.is_null()||actual["status"].as_str().is_some_and(|status|matches!(status,"unknown"|"conflicted"|"missing-evidence"|"unavailable")){
+            unknown=true;continue;
+        }
         let pass=match condition["operator"].as_str(){
             Some("equals")=>actual==&condition["value"],
             Some("contains")=>actual.as_array().is_some_and(|a|a.contains(&condition["value"])),
@@ -1197,6 +1201,14 @@ fn assignment(cost:&[Vec<f64>])->Result<(Vec<usize>,f64)>{
     let sum=map.iter().enumerate().map(|(i,j)|cost[i][*j]).sum();Ok((map,sum))
 }
 pub fn character_graph_match(snapshot:&Value,q:&Value)->Result<Value>{
+    character_graph_match_internal(snapshot,q,false)
+}
+/// Only a host-held continuation token verified against its exact source pin
+/// may enter this route. No caller-provided JSON flag confers this authority.
+pub(crate) fn character_graph_match_authenticated(snapshot:&Value,q:&Value)->Result<Value>{
+    character_graph_match_internal(snapshot,q,true)
+}
+fn character_graph_match_internal(snapshot:&Value,q:&Value,authenticated_continuation:bool)->Result<Value>{
     let observed=keyed(&q["observed"]["nodes"])?;
     let character=knowledge(snapshot,"character");let graph=q.get("canonical").unwrap_or(&character["graph"]);
     let canonical=keyed(&graph["nodes"])?;
@@ -1247,6 +1259,7 @@ pub fn character_graph_match(snapshot:&Value,q:&Value)->Result<Value>{
     let mut frontier=vec![(0usize,vec![None;observations.len()],BTreeSet::<usize>::new(),0f64)];
     let context=crate::operative::digest("character-graph-search",&json!({"pin":pin(snapshot),"observed":q["observed"],
         "canonical":graph,"unmatched":unmatched,"relationCost":relation_cost,"unknownCost":unknown_cost}))?;
+    let has_continuation=q.get("resume").is_some_and(|value|!value.is_null());
     if let Some(resume)=q.get("resume").filter(|value|!value.is_null()){
         if resume["context"]!=context{return Err("E_STALE: Character graph search context changed".into());}
         let decode=|value:&Value,position:usize|->Result<(Vec<Option<usize>>,BTreeSet<usize>,f64)>{
@@ -1270,7 +1283,8 @@ pub fn character_graph_match(snapshot:&Value,q:&Value)->Result<Value>{
         }
     }
     let mut explored=0usize;let mut bounded=false;
-    if (best_cost-lower_bound).abs()<=1e-12{frontier.clear();}
+    let independent_lower_bound_reached=(best_cost-lower_bound).abs()<=1e-12;
+    if independent_lower_bound_reached{frontier.clear();}
     while let Some((position,chosen,used,unary))=frontier.pop(){
         explored+=1;if explored>maximum{frontier.push((position,chosen,used,unary));bounded=true;break;}
         let settled=permutation[..position].iter().copied().collect::<BTreeSet<_>>();
@@ -1296,11 +1310,14 @@ pub fn character_graph_match(snapshot:&Value,q:&Value)->Result<Value>{
         else{pairs.push(json!({"observed":observed_id,"canonical":Value::Null,"cost":unmatched,"state":"unmatched-observation"}));}
     }
     let relations=evaluate(&best,&all_settled)?.1;
+    let covered=!has_continuation||authenticated_continuation||independent_lower_bound_reached;
     Ok(json!({"pin":pin(snapshot),"assignments":pairs,"relations":relations,"unaryLowerBound":lower_bound,
         "bestCost":best_cost,"searchWork":explored,"unexpandedStates":frontier.len(),
-        "state":if bounded{"bounded-partial-correspondence"}else{"minimum-cost-native-graph-correspondence"},
+        "state":if bounded{"bounded-partial-correspondence"}else if !covered{"continuation-frontier-exhausted"}else{"minimum-cost-native-graph-correspondence"},
         "identityEstablished":false,"equivalentMappingsEnumerated":false,
-        "completeness":if bounded{"resource-bound-frontier-retained"}else{"global-optimum-under-declared-cost-and-unknown-policy"},
+        "globalOptimumWithinTolerance":!bounded&&covered,"numericTolerance":1e-12,
+        "continuationCoverageAuthenticated":!has_continuation||authenticated_continuation,
+        "completeness":if bounded{"resource-bound-frontier-retained"}else if !covered{"caller-frontier-coverage-unverified"}else{"complete-under-declared-cost-unknown-policy-and-numeric-tolerance"},
         "resume":if bounded{json!({"context":context,"best":best,"frontier":frontier.into_iter().map(|(position,chosen,_,_)|
             json!({"position":position,"chosen":chosen})).collect::<Vec<_>>()})}else{Value::Null}}))
 }

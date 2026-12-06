@@ -5,6 +5,7 @@ pub mod contracts;
 pub mod conversation;
 pub mod leases;
 pub mod transactions;
+pub mod durable;
 pub mod sandbox;
 pub mod evolution;
 

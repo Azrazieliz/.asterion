@@ -15,12 +15,14 @@ pub struct Policy {
     pub module_bytes:usize,pub wasm_memory:usize,pub handle_bytes:usize,
     pub handles:usize,pub output_bytes:usize,pub fuel:u64,pub host_work:u64,
     pub request_work:u64,pub allowed_imports:BTreeSet<String>,pub seed:[u8;32],
+    pub total_memory:usize,pub runtime_reservation:usize,
 }
 pub trait NativeCalls:Send {
     /// kind 0=query, 1=invoke, 2=generic numeric/geometry/DSP/codec operation.
     /// The caller validates typed contracts, lease scope and native postconditions.
     /// The implementation must interrupt before exceeding `maximum_work`.
     fn call(&mut self,kind:u32,input:&[u8],maximum_work:u64,cancel:&AtomicBool)->Result<(Vec<u8>,u64)>;
+    fn call_bounded(&mut self,kind:u32,input:&[u8],maximum_work:u64,maximum_memory:u64,cancel:&AtomicBool)->Result<(Vec<u8>,u64)>;
 }
 struct Buffer {bytes:Vec<u8>,writable:bool}
 struct State {
@@ -38,16 +40,23 @@ impl State {
         self.work=self.work.checked_add(cost).filter(|x|*x<=self.policy.host_work).ok_or("E_RESOURCE_EXHAUSTED: host work")?;
         Ok(())
     }
-    fn reserve(&mut self,length:usize,writable:bool)->Result<i32> {
+    fn scratch(&self,length:usize)->Result<()> {
+        self.bytes.checked_add(self.policy.wasm_memory).and_then(|n|n.checked_add(self.policy.runtime_reservation))
+            .and_then(|n|n.checked_add(length)).filter(|n|*n<=self.policy.total_memory).ok_or("E_RESOURCE_EXHAUSTED: aggregate native invocation memory")?;Ok(())
+    }
+    fn admit_buffer(&mut self,length:usize)->Result<i32> {
         self.valid()?;
         if self.buffers.len()>=self.policy.handles {return Err("E_RESOURCE_EXHAUSTED: handle count".into());}
+        self.scratch(length)?;
         let total=self.bytes.checked_add(length).filter(|n|*n<=self.policy.handle_bytes).ok_or("E_RESOURCE_EXHAUSTED: handle bytes")?;
         let id=self.next;self.next=self.next.checked_add(1).ok_or("E_RESOURCE_EXHAUSTED: handle IDs")?;
-        self.bytes=total;self.buffers.insert(id,Buffer{bytes:vec![0;length],writable});Ok(id)
+        self.bytes=total;Ok(id)
+    }
+    fn reserve(&mut self,length:usize,writable:bool)->Result<i32> {
+        let id=self.admit_buffer(length)?;self.buffers.insert(id,Buffer{bytes:vec![0;length],writable});Ok(id)
     }
     fn insert(&mut self,bytes:Vec<u8>,writable:bool)->Result<i32> {
-        let id=self.reserve(bytes.len(),writable)?;
-        self.buffers.get_mut(&id).ok_or("E_INTERNAL: buffer allocation")?.bytes=bytes;Ok(id)
+        let id=self.admit_buffer(bytes.len())?;self.buffers.insert(id,Buffer{bytes,writable});Ok(id)
     }
     fn fail(&mut self,error:impl ToString)->i32 {if self.fault.is_none(){self.fault=Some(error.to_string());}-1}
 }
@@ -67,6 +76,7 @@ fn read(mut caller:Caller<'_,State>,id:i32,offset:i64,destination:i32,length:i32
     let result=(||{
         let (start,end)=bounds(offset,length)?;let destination=usize::try_from(destination)?;
         caller.data_mut().charge((end-start) as u64+1)?;
+        caller.data().scratch(end-start)?;
         let bytes=caller.data().buffers.get(&id).ok_or("E_HANDLE: unknown read")?.bytes.get(start..end)
             .ok_or("E_RANGE: buffer read")?.to_vec();
         let memory=memory(&caller)?;memory.write(&mut caller,destination,&bytes)?;
@@ -82,6 +92,7 @@ fn write(mut caller:Caller<'_,State>,id:i32,offset:i64,source:i32,length:i32)->i
     let result=(||{
         let (start,end)=bounds(offset,length)?;let source=usize::try_from(source)?;
         caller.data_mut().charge((end-start) as u64+1)?;
+        caller.data().scratch(end-start)?;
         let buffer=caller.data().buffers.get(&id).ok_or("E_HANDLE: unknown write")?;
         if !buffer.writable||end>buffer.bytes.len(){return Err("E_PERMISSION: immutable or out-of-range buffer".into());}
         let mut bytes=vec![0;end-start];memory(&caller)?.read(&caller,source,&mut bytes)?;
@@ -93,15 +104,20 @@ fn request(mut caller:Caller<'_,State>,kind:i32,input:i32)->i32 {
     let result=(||{
         if !(0..=2).contains(&kind){return Err("E_PERMISSION: unknown native effect".into());}
         let state=caller.data_mut();state.valid()?;
+        let input_length=state.buffers.get(&input).ok_or("E_HANDLE: request")?.bytes.len();state.scratch(input_length)?;
         let input=state.buffers.get(&input).ok_or("E_HANDLE: request")?.bytes.clone();
         let cap=state.policy.request_work.min(state.policy.host_work.saturating_sub(state.work));
         if cap==0{return Err("E_RESOURCE_EXHAUSTED: foreign call".into());}
         // Reserve the entire admitted slice before invoking foreign work.
         state.charge(cap)?;
-        let (output,spent)=state.calls.call(kind as u32,&input,cap,&state.cancel)?;
+        let held=state.bytes.checked_add(state.policy.wasm_memory).and_then(|n|n.checked_add(state.policy.runtime_reservation))
+            .and_then(|n|n.checked_add(input.len())).ok_or("E_RESOURCE_EXHAUSTED: native call reservation")?;
+        let available=state.policy.total_memory.checked_sub(held).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: nested native memory grant")?;
+        let (output,spent)=state.calls.call_bounded(kind as u32,&input,cap,available as u64,&state.cancel)?;
         if spent>cap{return Err("E_RESOURCE_EXHAUSTED: foreign work exceeded reservation".into());}
         state.valid()?;state.work-=cap-spent;
         if output.len()>state.policy.output_bytes{return Err("E_RESOURCE_EXHAUSTED: native return bytes".into());}
+        state.scratch(input.len().checked_add(output.len()).ok_or("E_RESOURCE_EXHAUSTED: call result extent")?)?;
         state.receipts.push(serde_json::json!({"kind":kind,"inputSha256":format!("{:x}",Sha256::digest(&input)),
             "outputSha256":format!("{:x}",Sha256::digest(&output)),"work":spent}));
         state.insert(output,false)
@@ -112,6 +128,7 @@ fn random(mut caller:Caller<'_,State>,stream:i32,destination:i32,length:i32)->i3
         let length=usize::try_from(length)?;let destination=usize::try_from(destination)?;
         if length>caller.data().policy.output_bytes{return Err("E_RESOURCE_EXHAUSTED: random output".into());}
         caller.data_mut().charge(length as u64+1)?;
+        caller.data().scratch(length)?;
         let mut bytes=Vec::with_capacity(length);
         while bytes.len()<length {
             let state=caller.data_mut();let counter=state.random.entry(stream as u32).or_default();
@@ -132,6 +149,8 @@ pub fn invoke(body:&[u8],body_sha256:&str,entry:&str,inputs:Vec<Vec<u8>>,policy:
     if body.len()>policy.module_bytes || policy.fuel==0 || policy.handles==0 ||
         format!("{:x}",Sha256::digest(body))!=body_sha256 {return Err("E_INTEGRITY: portable body or budget".into());}
     if inputs.len()>policy.handles {return Err("E_RESOURCE_EXHAUSTED: native inputs".into());}
+    if policy.wasm_memory.checked_add(policy.runtime_reservation).and_then(|n|n.checked_add(policy.handle_bytes)).is_none_or(|n|n>policy.total_memory)||
+        body.len()>policy.runtime_reservation{return Err("E_RESOURCE_EXHAUSTED: invalid aggregate sandbox reservation".into());}
     if policy.allowed_imports.iter().any(|x|!IMPORTS.contains(&x.as_str())) {return Err("E_PERMISSION: undeclared ABI import".into());}
     let mut config=Config::default();config.consume_fuel(true).enforced_limits(EnforcedLimits::strict());
     let engine=Engine::new(&config);let module=Module::new(&engine,body)?;
@@ -173,6 +192,7 @@ pub fn invoke(body:&[u8],body_sha256:&str,entry:&str,inputs:Vec<Vec<u8>>,policy:
         }
     }
     let result=result[0].i32().ok_or("E_COMPONENT: native result handle")?;
+    let length=store.data().buffers.get(&result).ok_or("E_HANDLE: returned native object")?.bytes.len();store.data().scratch(length)?;
     let bytes=store.data().buffers.get(&result).ok_or("E_HANDLE: returned native object")?.bytes.clone();
     if bytes.len()>store.data().policy.output_bytes{return Err("E_RESOURCE_EXHAUSTED: result bytes".into());}
     store.data().valid()?;

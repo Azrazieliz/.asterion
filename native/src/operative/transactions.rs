@@ -9,7 +9,7 @@ use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use std::collections::{BTreeMap,BTreeSet};
 use std::fs::{File,OpenOptions};
-use std::io::{Read,Write};
+use std::io::Read;
 use std::path::{Path,PathBuf};
 
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
@@ -56,25 +56,9 @@ fn read_json(path:&Path,cap:u64)->Result<Value> {
     let v:Value=serde_json::from_slice(&data)?;
     if canonical(&v)?!=data {return Err("E_INTEGRITY: journal canonical bytes".into());}Ok(v)
 }
-fn sync_directory(path:&Path)->Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        OpenOptions::new().read(true).custom_flags(0x02000000).open(path)?.sync_all()?;
-    }
-    #[cfg(not(windows))]
-    File::open(path)?.sync_all()?;
-    Ok(())
-}
 fn durable_new(path:&Path,value:&Value)->Result<()> {
     let data=canonical(value)?;
-    match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(mut f)=>{f.write_all(&data)?;f.sync_all()?;sync_directory(path.parent().ok_or("E_PATH: journal parent")?)?;},
-        Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{
-            if canonical(&read_json(path,64<<20)?)?!=data {return Err("E_CONFLICT: idempotence key reused".into());}
-        }
-        Err(e)=>return Err(e.into()),
-    }Ok(())
+    super::durable::create_immutable(path,&data)
 }
 pub struct Journal {root:PathBuf,lock:File}
 impl Journal {
@@ -100,7 +84,7 @@ impl Journal {
         durable_new(&self.root.join(format!("vector-{hash}.json")),&value)?;
         let pending=self.root.join(format!("pointer-{id}.pending"));
         durable_new(&pending,&json!({"vector":hash}))?;
-        std::fs::rename(pending,self.root.join("CURRENT"))?;sync_directory(&self.root)
+        super::durable::replace(&pending,&self.root.join("CURRENT"))
     }
     pub fn initialize(&self,heads:BTreeMap<String,String>,authorize:impl FnOnce(&HeadVector)->Result<()>)->Result<()> {
         let vector=HeadVector{epoch:0,heads,transaction:None};authorize(&vector)?;
@@ -147,9 +131,16 @@ impl Journal {
     }
     pub fn prepare(&self,p:&Proposal,a:&dyn Admission,b:&mut Budget<'_>)->Result<String> {
         self.exclusive(||{
-            self.validate(p,a,b)?;
             let value=serde_json::to_value(p)?;
-            durable_new(&self.root.join(format!("prepare-{}.json",p.id)),&value)?;
+            identifier(&p.id)?;
+            let path=self.root.join(format!("prepare-{}.json",p.id));
+            if path.exists(){
+                if canonical(&read_json(&path,64<<20)?)?!=canonical(&value)?{return Err("E_CONFLICT: prepared transaction identity reused".into());}
+                a.authorize(p)?;
+                return digest("prepared-proposal",&value);
+            }
+            self.validate(p,a,b)?;
+            durable_new(&path,&value)?;
             // Staged closure retention is a durable participant reservation.
             durable_new(&self.root.join(format!("retain-{}.json",p.id)),&json!({"roots":p.retention_roots}))?;
             digest("prepared-proposal",&value)
@@ -207,6 +198,33 @@ impl Journal {
                 if r.proposal_digest!=digest("prepared-proposal",&serde_json::to_value(&p)?)? {return Err("E_INTEGRITY: recovery decision".into());}
                 let vector=self.finish_unlocked(&p,&r)?;result.push(json!({"transaction":id,"decision":r.decision,"vector":vector}));
             }Ok(result)
+        })
+    }
+    /// The coordinator's signed common decision precedes every delivery. A
+    /// retry may replay these exact bytes but cannot change a COMMIT to ABORT.
+    pub fn record_coordinator(&self,id:&str,decision:&Value)->Result<()> {
+        identifier(id)?;
+        self.exclusive(||durable_new(&self.root.join(format!("coordinator-{id}.json")),decision))
+    }
+    pub fn coordinator_decision(&self,id:&str)->Result<Value> {
+        identifier(id)?;
+        self.exclusive(||read_json(&self.root.join(format!("coordinator-{id}.json")),64<<20))
+    }
+    pub fn prepared(&self,id:&str)->Result<Option<Value>>{
+        identifier(id)?;
+        self.exclusive(||{
+            let path=self.root.join(format!("prepare-{id}.json"));
+            match std::fs::metadata(&path){
+                Ok(_)=>Ok(Some(read_json(&path,64<<20)?)),
+                Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+                Err(error)=>Err(error.into()),
+            }
+        })
+    }
+    pub fn has_coordinator_decision(&self,id:&str)->Result<bool>{
+        identifier(id)?;
+        self.exclusive(||match std::fs::metadata(self.root.join(format!("coordinator-{id}.json"))){
+            Ok(_)=>Ok(true),Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(error)=>Err(error.into()),
         })
     }
 }

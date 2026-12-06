@@ -92,6 +92,9 @@ def grammar(schema, *, max_depth=32):
         value = [Choice(((), (Literal(b"-"),))), integer]
         if type_ == "number":
             value += [Choice(((), (Literal(b"."), Repeat((digit,), 1, max_digits))))]
+            exponent = (Bytes(frozenset(b"eE")), Choice(((), (Literal(b"+"),), (Literal(b"-"),))),
+                        Repeat((digit,), 1, max_digits))
+            value += [Choice(((), exponent))]
         return tuple(value)
     if type_ == "boolean":
         return (Choice(((Literal(b"true"),), (Literal(b"false"),))),)

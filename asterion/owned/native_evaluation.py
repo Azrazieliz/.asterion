@@ -1,0 +1,170 @@
+"""Concrete bridge from real independent observations to native Evolution.
+
+The host evaluator's sealed data, signing key and publication scope never enter
+candidate-controlled files. Every method requires the separately authorized
+execution/evaluation envelope; importing this module performs no action.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from pathlib import Path
+import json
+import math
+import os
+import tempfile
+
+from .contracts import OwnedFault, canonical
+
+
+class NativeEvolutionAuthority:
+    def __init__(self, library, envelope):
+        self.library = library
+        self.envelope = dict(envelope)
+        if self.envelope.get("evaluationGrant") is not True or self.envelope.get("executionAuthorized") is not True:
+            raise OwnedFault("permission_denied", "Evolution requires the separately authorized full-product evaluation phase")
+        for key in ("ledger", "evaluatorNamespace", "trustedKeys", "signingKeyFile"):
+            if not self.envelope.get(key):
+                raise OwnedFault("unavailable_authority", "Independent evaluator host envelope is incomplete", field=key)
+
+    def call(self, operation, **fields):
+        if set(fields) & set(self.envelope):
+            raise OwnedFault("permission_denied", "Evaluation data cannot replace its host authority envelope")
+        return self.library.evolution({**self.envelope, "operation": operation, **fields})
+
+    def allocate(self, *, policy, partition, target, evaluator_file, truth_file, scope, allocation, evidence_files, independent_groups):
+        if target["namespace"] == self.envelope["evaluatorNamespace"]:
+            raise OwnedFault("circular_evaluation", "Candidate cannot own its independent evaluator")
+        frozen = self.call("signPolicy", policy=policy)
+        policy_digest = frozen.get("digest")
+        if not policy_digest:
+            raise OwnedFault("incompatible_host", "Native evaluator must return its actual policy digest with the signature")
+        partition = deepcopy(partition)
+        if partition.get("policy_revision") not in (None, policy_digest):
+            raise OwnedFault("stale_receipt", "Independent partition belongs to another frozen policy")
+        partition["policy_revision"] = policy_digest
+        signed_partition = self.call("signPartition", partition=partition)
+        return self.call("allocate", policy=frozen["body"], policyProof=frozen["proof"], partition=signed_partition["body"],
+            partitionProof=signed_partition["proof"], target=target, evaluatorFile=evaluator_file, truthFile=truth_file,
+            scope=list(scope), allocation=allocation, evidenceIds=sorted(evidence_files),
+            independentGroups=independent_groups, evidenceFiles={identity: str(path) for identity, path in evidence_files.items()})
+
+    def submit(self, allocation, observations, exact_results, *, attempted, completed):
+        body = allocation["body"]
+        if allocation["issuer"] != self.envelope["evaluatorNamespace"] or allocation["domain"] != "sealed-allocation":
+            raise OwnedFault("stale_receipt", "Evaluation allocation belongs to another authority/domain")
+        policy = body["policy"]
+        if type(attempted) is not int or type(completed) is not int or not 0 <= completed <= attempted:
+            raise OwnedFault("invalid_evaluation", "Actual completed/attempted coverage counts differ")
+        for row in observations:
+            if set(row) != {"metric", "stratum", "independent_group", "baseline_loss", "candidate_loss"}:
+                raise OwnedFault("invalid_evaluation", "Paired observation is not the native authority's actual record")
+            if row["independent_group"] not in body["independent_groups"] or not all(math.isfinite(row[name]) for name in ("baseline_loss", "candidate_loss")):
+                raise OwnedFault("evidence_leakage", "Independent observation escapes its allocated group or numeric domain")
+        if any(type(value) is not bool for value in exact_results.values()):
+            raise OwnedFault("invalid_evaluation", "Unknown exact outcomes cannot be presented as true")
+        batch = {"candidate": body["candidate"], "baseline": body["baseline"], "evaluator_revision": policy["evaluator_revision"],
+            "truth_revision": policy["truth_revision"], "allocation": body["id"], "observations": list(observations),
+            "exact_results": exact_results, "attempted": attempted, "completed": completed,
+            "signed_by": self.envelope["evaluatorNamespace"], "signature": None}
+        signed = self.call("signBatch", batch=batch)
+        batch["signature"] = signed["proof"]
+        return self.call("evaluate", batch=batch)
+
+    def promotion_witness(self, allocation, owner_grant, transaction, heads):
+        # This only obtains the actual authority witness. The existing native
+        # coordinator still owns authorized atomic revision publication.
+        return self.call("promotionWitness", allocation=allocation, ownerGrant=owner_grant, transaction=transaction, heads=heads)
+
+
+class PairedProductEvaluation:
+    """Execute a frozen full-product task set against both actual revisions.
+
+    Metric instruments are independently owned, pinned callable mechanisms.
+    Their outputs must be actual per-task observations, not promises or candidate
+    self-scores. Every required task/group stays recorded after failure/resume.
+    """
+    def __init__(self, authority, allocation, task_reader, session_factory, instruments, journal):
+        self.authority, self.allocation = authority, allocation
+        self.task_reader, self.session_factory = task_reader, session_factory
+        self.instruments = dict(instruments)
+        self.journal = Path(journal)
+        self.body = allocation["body"]
+        if set(instruments) != {metric["id"] for metric in self.body["policy"]["metrics"]} | set(self.body["policy"]["exact_checks"]):
+            raise OwnedFault("unavailable_verifier", "Frozen release requires all actual independent metric and exact-check instruments")
+        for name, instrument in self.instruments.items():
+            if instrument.revision != self.body["policy"]["evaluator_revision"] or instrument.owner != allocation["issuer"]:
+                raise OwnedFault("circular_evaluation", "A metric instrument is not the independently frozen evaluator", metric=name)
+
+    def _save(self, record):
+        self.journal.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=".evaluation-", dir=self.journal.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(canonical(record))
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.journal)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+
+    def run(self, *, budget, grants):
+        if not {"independent_evaluation", "product_execution"} <= set(grants):
+            raise OwnedFault("permission_denied", "Full-product paired evaluation needs separate later-phase grants")
+        state = {"allocation": self.body["id"], "candidate": self.body["candidate"], "baseline": self.body["baseline"], "tasks": {}}
+        if self.journal.exists():
+            recovered = json.loads(self.journal.read_text())
+            if any(recovered.get(key) != state[key] for key in ("allocation", "candidate", "baseline")):
+                raise OwnedFault("stale_receipt", "Evaluation continuation belongs to another frozen allocation")
+            state = recovered
+        sessions = {name: self.session_factory(self.body[name], self.body["namespace"]) for name in ("baseline", "candidate")}
+        evidence_ids = set(self.body["evidence_ids"])
+        seen, observations = set(), []
+        exact = {key: True for key in self.body["policy"]["exact_checks"]}
+        attempted = completed = 0
+        for task in self.task_reader(self.allocation):
+            budget.charge(work=1)
+            identity = task["identity"]
+            if identity in seen or task["evidence"] not in evidence_ids or task["independent_group"] not in self.body["independent_groups"]:
+                raise OwnedFault("evidence_leakage", "Release task repeats or escapes its sealed native allocation")
+            seen.add(identity)
+            attempted += 1
+            row = state["tasks"].get(identity)
+            if row is None:
+                row = {"evidence": task["evidence"], "group": task["independent_group"], "measurements": {}, "complete": False}
+                outputs = {}
+                try:
+                    for name, session in sessions.items():
+                        outputs[name] = session.produce({**task["request"], "model_revision": session.bundle.revision})
+                    for name, instrument in self.instruments.items():
+                        measurement = instrument.measure(task, outputs["baseline"], outputs["candidate"], budget)
+                        if measurement.get("evidence") != task["evidence"] or measurement.get("independent_group") != task["independent_group"]:
+                            raise OwnedFault("invalid_verifier", "Instrument observation is not bound to its actual evidence")
+                        row["measurements"][name] = measurement
+                    row["complete"] = True
+                    row["artifacts"] = {name: value.outputs for name, value in outputs.items()}
+                    row["native_receipts"] = {name: value.receipts for name, value in outputs.items()}
+                except OwnedFault as failure:
+                    row["failure"] = {"code": failure.code, "details": failure.details}
+                    if failure.code in ("cancelled", "resumable_pause", "resource_exhausted"):
+                        # Do not consume a sealed trial with a new, adaptively
+                        # changed candidate. Resume this exact task/allocation.
+                        self._save(state)
+                        raise
+                state["tasks"][identity] = row
+                self._save(state)
+            if row["evidence"] != task["evidence"] or row["group"] != task["independent_group"]:
+                raise OwnedFault("stale_receipt", "Resumed evaluation task changed its source or grouping")
+            completed += int(row["complete"])
+            for name in exact:
+                exact[name] &= row["measurements"].get(name, {}).get("verdict") == "true"
+            for metric in self.body["policy"]["metrics"]:
+                measurement = row["measurements"].get(metric["id"])
+                if measurement is not None:
+                    observations.append({"metric": metric["id"], "stratum": measurement["stratum"],
+                        "independent_group": task["independent_group"], "baseline_loss": measurement["baseline_loss"], "candidate_loss": measurement["candidate_loss"]})
+        if set(state["tasks"]) != seen or not attempted:
+            raise OwnedFault("incomplete_evaluation", "Frozen task set changed or was empty")
+        review = self.authority.submit(self.allocation, observations, exact, attempted=attempted, completed=completed)
+        self._save({**state, "review": review, "published": False})
+        return review

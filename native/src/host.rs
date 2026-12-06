@@ -148,7 +148,7 @@ pub fn object_frame(id:u64,q:&Value,w:u32,h:u32)->Result<Vec<u8>>{
     let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;
     host.cancel.store(false,Ordering::Relaxed);
     match &state.session{
-        HostSession::Native(session)=>Ok(crate::neutral_view::render_object(session,q,w,h,&host.cancel)?.pixels.take()),
+        HostSession::Native(session)=>Ok(session.render_object(q,w,h,&host.cancel)?.pixels.take()),
         HostSession::Legacy(_)=>Err("E_UNSUPPORTED: native object viewport requires a neutral file".into()),
     }
 }
@@ -225,10 +225,25 @@ pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
         Ok(serde_json::to_vec(&crate::native_construct::construct(&q,&AtomicBool::new(false))?)?)
     })
 }
+/// A host-authorized publication journal is separate from all file mechanisms.
+#[no_mangle]
+pub unsafe extern "C" fn ast_transaction(data:*const u8,len:usize)->AstBuffer{
+    guard(||{
+        if data.is_null()||len>64<<20{return Err("E_LIMIT: transaction envelope".into());}
+        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        Ok(serde_json::to_vec(&crate::native_transactions::request(&q,&AtomicBool::new(false))?)?)
+    })
 #[no_mangle]
 pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,h:u32)->AstBuffer{
     guard(||object_frame(id,&serde_json::from_str(input(data,len)?)?,w,h))
 }
+#[no_mangle]
+pub unsafe extern "C" fn ast_evolution(data:*const u8,len:usize)->AstBuffer{
+    guard(||{
+        if data.is_null()||len>64<<20{return Err("E_LIMIT: independent evaluation envelope".into());}
+        let q:Value=serde_json::from_slice(std::slice::from_raw_parts(data,len))?;
+        Ok(serde_json::to_vec(&crate::native_evolution::request(&q,&AtomicBool::new(false))?)?)
+    })
 #[no_mangle]
 pub extern "C" fn ast_frame(id: u64, w: u32, h: u32) -> AstBuffer {
     guard(|| frame(id, w, h))

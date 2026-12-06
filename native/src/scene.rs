@@ -64,6 +64,13 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
         let [x, y, w, v] = h.rect;
         start[0] >= x && start[0] < x + w && start[1] >= y && start[1] < y + v
     })?;
+    if let Some(scale)=hit.action["inputScale"].as_array(){
+        let x=scale.first()?.as_f64()?as f32;let y=scale.get(1)?.as_f64()?as f32;
+        if !x.is_finite()||!y.is_finite()||x<=0.||y<=0.{return None;}
+        let logical=hits.iter().map(|h|{let mut action=h.action.clone();action.as_object_mut()?.remove("inputScale");
+            Some(Hit{rect:[h.rect[0]/x,h.rect[1]/y,h.rect[2]/x,h.rect[3]/y],action})}).collect::<Option<Vec<_>>>()?;
+        return gesture(&logical,[start[0]/x,start[1]/y],[end[0]/x,end[1]/y]);
+    }
     if hit.action["method"]=="workspaceScrub"{
         let fraction=((end[0]-hit.rect[0])/hit.rect[2]).clamp(0.,1.);
         let tick=(fraction as f64*hit.action["duration"].as_u64()? as f64).round()as u64;

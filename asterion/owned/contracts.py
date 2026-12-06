@@ -43,7 +43,7 @@ class Architecture:
     vocabulary: int = 32768
     window: int = 256
     memory_slots: int = 32
-    input_channels: int = 4
+    input_channels: int | None = None
     sample_rate: int = 48000
     region_classes: int = 256
     instances: int = 128
@@ -51,6 +51,8 @@ class Architecture:
     version: int = 1
 
     def __post_init__(self):
+        if self.input_channels is None:
+            object.__setattr__(self, "input_channels", 2 if self.profile in ("E05", "E06") else 4)
         if self.profile not in PROFILES or self.version != 1:
             raise OwnedFault("unsupported_profile", "Unknown owned architecture")
         fields = (self.width, self.depth, self.heads, self.latent_channels,

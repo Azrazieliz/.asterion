@@ -29,7 +29,7 @@ impl Layout<'_>{
     }
     fn prose(&mut self,value:&str,depth:usize,color:[u8;3])->Result<()>{
         self.charge(value.len())?;let inset=depth as f32*10.;let width=(self.width-inset).max(16.);let size=14.;
-        for(index,line)in super::typography::lines(value,size,width,Face::Sans).into_iter().enumerate(){
+        for(index,line)in super::typography::native_lines(value,size,width,Face::Sans,self.cancel)?.into_iter().enumerate(){
             if index%128==0{check(self.cancel)?;}self.y+=size*1.48;text(self.frame,inset,self.y,size,&line,color,width,Face::Sans);
         }self.y+=8.;Ok(())
     }

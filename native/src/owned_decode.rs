@@ -53,7 +53,11 @@ impl Grammar {
                 let digits=s["maxDigits"].as_u64().unwrap_or(20)as usize;if digits==0||digits>128{return Err("E_SCHEMA: numeric digit bounds".into());}
                 let digit=self.bytes(b"0123456789");let nonzero=self.bytes(b"123456789");let rest=self.atom(Atom::Repeat{value:vec![digit],minimum:0,maximum:digits-1});let zero=self.literal(b"0");
                 let integer=self.atom(Atom::Choice(vec![vec![zero],vec![nonzero,rest]]));let minus=self.literal(b"-");let sign=self.atom(Atom::Choice(vec![Vec::new(),vec![minus]]));let mut sequence=vec![sign,integer];
-                if s["type"]=="number"{let point=self.literal(b".");let fraction=self.atom(Atom::Repeat{value:vec![digit],minimum:1,maximum:digits});sequence.push(self.atom(Atom::Choice(vec![Vec::new(),vec![point,fraction]])));}Ok(sequence)
+                if s["type"]=="number"{
+                    let point=self.literal(b".");let fraction=self.atom(Atom::Repeat{value:vec![digit],minimum:1,maximum:digits});sequence.push(self.atom(Atom::Choice(vec![Vec::new(),vec![point,fraction]])));
+                    let marker=self.bytes(b"eE");let plus=self.literal(b"+");let minus=self.literal(b"-");let sign=self.atom(Atom::Choice(vec![Vec::new(),vec![plus],vec![minus]]));
+                    let exponent=self.atom(Atom::Repeat{value:vec![digit],minimum:1,maximum:digits});sequence.push(self.atom(Atom::Choice(vec![Vec::new(),vec![marker,sign,exponent]])));
+                }Ok(sequence)
             },
             "boolean"=>{let yes=self.literal(b"true");let no=self.literal(b"false");Ok(vec![self.atom(Atom::Choice(vec![vec![yes],vec![no]]))])},
             "null"=>Ok(vec![self.literal(b"null")]),

@@ -79,11 +79,12 @@ def image(path, pixels, *, format="png"):
 
 
 def apng(path, frames, durations, *, loops=0):
-    if not frames or len(frames) != len(durations):
+    if len(frames) == 0 or len(frames) != len(durations):
         raise OwnedFault("invalid_animation", "Every actual frame needs an exact duration")
     height, width, channels = frames[0].shape
     output = bytearray(b"\x89PNG\r\n\x1a\n")
     output += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6 if channels == 4 else 2, 0, 0, 0))
+    output += chunk(b"sRGB", b"\x00")
     output += chunk(b"acTL", struct.pack(">II", len(frames), loops))
     sequence = 0
     total = Fraction(0)
@@ -108,7 +109,7 @@ def apng(path, frames, durations, *, loops=0):
 
 
 def ugoira(path, frames, durations):
-    if not frames or len(frames) != len(durations):
+    if len(frames) == 0 or len(frames) != len(durations):
         raise OwnedFault("invalid_animation", "Frame archive needs ordered durations")
     data = io.BytesIO()
     timing = []
@@ -118,38 +119,52 @@ def ugoira(path, frames, durations):
             if milliseconds.denominator != 1 or milliseconds <= 0:
                 raise OwnedFault("unsupported_timing", "Ugoira duration requires exact integer milliseconds")
             filename = f"{i:08d}.png"
-            archive.writestr(filename, png_bytes(frame))
+            archive.writestr(zipfile.ZipInfo(filename, (1980, 1, 1, 0, 0, 0)), png_bytes(frame))
             timing.append({"file": filename, "delay": milliseconds.numerator})
-        archive.writestr("timing.json", canonical({"frames": timing, "mime_type": "image/png"}))
+        archive.writestr(zipfile.ZipInfo("animation.json", (1980, 1, 1, 0, 0, 0)), canonical({"frames": timing, "mime_type": "image/png"}))
     return publish_bytes(path, data.getvalue(), "application/zip", frames=timing)
 
 
-def video(path, frames, durations, *, codec="libx264", pixel_format="yuv420p"):
+def video(path, frames, durations, *, codec="libx264", pixel_format="yuv420p", container_format="mp4"):
     try:
         import av
     except ImportError as error:
         raise OwnedFault("unavailable_codec", "Video encoding requires the generic PyAV codec runtime") from error
-    if not frames or len(frames) != len(durations):
+    if len(frames) == 0 or len(frames) != len(durations):
         raise OwnedFault("invalid_animation", "Video frames/timing differ")
     rational = [Fraction(d) for d in durations]
     ticks = math.lcm(*(d.denominator for d in rational))
     if ticks > 2**31 - 1 or any(d <= 0 for d in rational):
         raise OwnedFault("unsupported_timing", "Exact video clock cannot represent requested schedule")
     data = io.BytesIO()
-    with av.open(data, mode="w", format="mp4") as container:
+    if container_format not in ("mp4", "webm", "mov"):
+        raise OwnedFault("unsupported_codec", "Video container was not explicitly admitted")
+    with av.open(data, mode="w", format=container_format) as container:
         stream = container.add_stream(codec)
         stream.width, stream.height = frames[0].shape[1], frames[0].shape[0]
         stream.pix_fmt, stream.time_base = pixel_format, Fraction(1, ticks)
         timestamp = 0
+        sample_durations = {}
+        def mux(packet):
+            if packet.pts is None or packet.time_base is None:
+                raise OwnedFault("invalid_codec_output", "Video encoder omitted exact sample timing")
+            time = Fraction(packet.pts) * packet.time_base
+            duration = sample_durations.get(time)
+            if duration is None or (duration / packet.time_base).denominator != 1:
+                raise OwnedFault("invalid_codec_output", "Encoder changed the admitted presentation schedule")
+            packet.duration = int(duration / packet.time_base)
+            container.mux(packet)
         for pixels, duration in zip(frames, rational):
             frame = av.VideoFrame.from_ndarray(pixels, format="rgba" if pixels.shape[2] == 4 else "rgb24")
             frame.pts, frame.time_base = timestamp, Fraction(1, ticks)
+            sample_durations[Fraction(timestamp, ticks)] = duration
+            frame.duration = int(duration * ticks)
             timestamp += int(duration * ticks)
             for packet in stream.encode(frame):
-                container.mux(packet)
+                mux(packet)
         for packet in stream.encode():
-            container.mux(packet)
-    return publish_bytes(path, data.getvalue(), "video/mp4", duration=[timestamp, ticks])
+            mux(packet)
+    return publish_bytes(path, data.getvalue(), {"mp4": "video/mp4", "webm": "video/webm", "mov": "video/quicktime"}[container_format], duration=[timestamp, ticks], codec=codec)
 
 
 def audio(path, samples, sample_rate, *, format="wav", bits=24):
@@ -305,7 +320,7 @@ def text_document(path, paragraphs, *, format="txt", title=""):
     document = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + body + '<w:sectPr/></w:body></w:document>'
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
-        archive.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
-        archive.writestr("word/document.xml", document)
+        archive.writestr(zipfile.ZipInfo("[Content_Types].xml", (1980, 1, 1, 0, 0, 0)), '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>')
+        archive.writestr(zipfile.ZipInfo("_rels/.rels", (1980, 1, 1, 0, 0, 0)), '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
+        archive.writestr(zipfile.ZipInfo("word/document.xml", (1980, 1, 1, 0, 0, 0)), document)
     return publish_bytes(path, output.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")

@@ -240,6 +240,8 @@ def selected_inputs(context, request):
                 result.setdefault("height", decoded["size"][1])
                 result.setdefault("width", decoded["size"][0])
                 result["source_revision"] = handle.revision
+                if request["profile"] == "E08":
+                    result["source_evidence"] = {"handle": value, "sha256": loaded["sha256"], "size": decoded["size"], "scope": "actual-selected-pixels"}
             result.setdefault("source_representations", {})[role] = decoded
         elif mime.startswith("audio/"):
             decoded = audio_samples(raw, maximum_samples=limits["audio_samples"])

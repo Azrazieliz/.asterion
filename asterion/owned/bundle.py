@@ -25,9 +25,15 @@ def read_record(path):
                       parse_constant=lambda value: (_ for _ in ()).throw(OwnedFault("invalid_bundle", "Nonfinite JSON")))
 
 
-def source_closure():
+def source_files():
     root = Path(__file__).parent
-    return {path.name: sha256(path.read_bytes()).hexdigest() for path in sorted(root.glob("*.py"))}
+    result = {path.name: path for path in sorted(root.glob("*.py"))}
+    result["knowledge_providers.py"] = root.parent / "knowledge_providers.py"
+    return result
+
+
+def source_closure():
+    return {name: sha256(path.read_bytes()).hexdigest() for name, path in source_files().items()}
 
 
 @dataclass
@@ -132,8 +138,8 @@ def save_candidate(destination, model, architecture, *, steps, evidence_roots, l
                     os.fsync(stream.fileno())
             parameters[name] = {"sha256": key, "shape": list(tensor.shape), "dtype": "f32le", "bytes": len(raw)}
         sources = source_closure()
-        for name in sources:
-            shutil.copyfile(Path(__file__).parent / name, temporary / "sources" / name)
+        for name, path in source_files().items():
+            shutil.copyfile(path, temporary / "sources" / name)
         optimizer_record = None
         if optimizer is not None:
             names = {id(parameter): name for name, parameter in model.named_parameters()}

@@ -9,8 +9,8 @@ const NS = "http://www.w3.org/2000/svg";
 const svg = (tag, attrs = {}) => { const node = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v); return node; };
 const state = { file: null, section: null, version: null, selection: null, card: null, generation: 0,
   task: { selections: [], controls: {}, inputs: {}, parameters: {} }, disposers: [], expandedDisposers: [], lastResolution: null };
-async function rpc(method, params = {}) {
-  const response = await fetch("/session", { method: "POST", headers: { "Content-Type": "application/json", "X-Asterion": token }, body: JSON.stringify({ method, params }) });
+async function rpc(method, params = {}, signal) {
+  const response = await fetch("/session", { method: "POST", headers: { "Content-Type": "application/json", "X-Asterion": token }, body: JSON.stringify({ method, params }), signal });
   const body = await response.json();
   if (!response.ok || !body.ok) throw new Error([body.code, body.message || response.statusText].filter(Boolean).join(" · "));
   return body.result;
@@ -19,8 +19,23 @@ function status(message = "", failed = false) { by("status").textContent = messa
 function error(reason) { status(reason?.message || String(reason), true); }
 function button(label, fn, className) { const node = el("button", label, className); node.type = "button"; node.onclick = async () => { try { await fn(node); } catch (reason) { error(reason); } }; return node; }
 function dispose(expanded = false) { for (const fn of (expanded ? state.expandedDisposers : state.disposers).splice(0)) fn(); }
-function retain(fn, expanded) { (expanded ? state.expandedDisposers : state.disposers).push(fn); }
+function retain(fn, expanded, scope) { if (scope) { if (scope.disposed) fn(); else scope.disposers.push(fn); } else (expanded ? state.expandedDisposers : state.disposers).push(fn); }
+function viewScope(expanded, parent) {
+  const scope = { disposed: false, disposers: [], dispose() { if (this.disposed) return; this.disposed = true; for (const fn of this.disposers.splice(0)) fn(); } };
+  retain(() => scope.dispose(), expanded, parent); return scope;
+}
 function native(value) { return value?.native ?? value?.value ?? value?.payload ?? value; }
+function nativePin(value, fallback = state.file) {
+  const handle = value?.handle || value || {}, inherited = fallback?.handle || fallback || {};
+  const namespace = handle.namespace || inherited.namespace, revision = handle.revision || inherited.revision;
+  if (!namespace || !revision) throw new Error("This selection has no independently pinned native authority.");
+  const same = namespace === inherited.namespace && revision === inherited.revision,
+    lease = handle.lease ?? (same ? inherited.lease : undefined), epoch = handle.lease_epoch ?? (same ? inherited.lease_epoch : undefined),
+    generation = handle.generation ?? (same ? inherited.generation : undefined), hostView = handle.hostView === true || same && inherited.hostView === true;
+  return { namespace, revision, expected: revision, ...(lease ? { lease } : {}),
+    ...(epoch == null ? {} : { lease_epoch: epoch }), ...(generation == null ? {} : { generation }),
+    ...(hostView ? { hostView: true } : {}), ...(handle.version || same && inherited.version ? { version: handle.version || inherited.version } : {}) };
+}
 function words(value) { return String(value).replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[._-]/g, " ").replace(/^./, c => c.toUpperCase()); }
 function display(value) {
   if (value == null) return "Unavailable";
@@ -31,7 +46,7 @@ function display(value) {
   return Object.entries(value).filter(([k]) => !["id", "sha256", "digest"].includes(k)).map(([k, v]) => `${words(k)}: ${display(v)}`).join("; ");
 }
 function entries(value) { return Array.isArray(value) ? value.map(v => [v.id, v]) : Object.entries(value || {}); }
-function sourceButton(id, label) { return button(label || id, () => selectNative(id), "source-link"); }
+function sourceButton(id, label, owner) { return button(label || id?.label || id?.object || id, () => selectNative(id, owner), "source-link"); }
 function valueView(value) {
   const box = el("div");
   if (value == null || typeof value !== "object") { box.append(el("p", display(value), "copy")); return box; }
@@ -48,8 +63,9 @@ function valueView(value) {
 function items(card) { const v = native(card) || {}; return Array.isArray(v.media) ? v.media : v.media?.resource ? [v.media] : v.resource ? [{ ...v, mime: v.mime || v.mimeType }] : []; }
 function mediaURL(item, card) {
   if (!item.resource || !item.mime) throw new Error("This representation has no bound media resource.");
-  return "/media?" + new URLSearchParams({ package: item.package || card.handle?.namespace || state.file.namespace,
-    resource: item.resource, mime: item.mime, revision: item.revision || card.handle?.revision || state.file.revision, token });
+  const pin = nativePin({ ...card.handle, ...item, namespace: item.namespace || item.package || card.handle?.namespace });
+  return "/media?" + new URLSearchParams({ package: pin.namespace, resource: item.resource, mime: item.mime, revision: pin.revision, token,
+    ...(pin.hostView ? { hostView: true } : {}), ...(pin.lease ? { lease: pin.lease, lease_epoch: pin.lease_epoch, generation: pin.generation } : {}) });
 }
 function unavailable(box, message = "The required native content is unavailable in this revision.") { box.append(el("p", message, "unavailable")); }
 function palette(card) {
@@ -67,11 +83,11 @@ function palette(card) {
   if (!colorList.length && !legend) box.append(el("p", "Palette and legend are unavailable in this revision."));
   return box;
 }
-function imageExploration(node, expanded, companion, group) {
+function imageExploration(node, expanded, companion, group, scope) {
   let scale = 1, x = 0, y = 0, anchor = null;
   const paint = () => { const transform = `translate(${x}px,${y}px) scale(${scale})`; node.style.transform = transform; if (companion) companion.style.transform = transform; };
   const receive = view => { scale = view.scale; x = view.x; y = view.y; paint(); };
-  if (group) { group.listeners ||= new Set(); group.listeners.add(receive); retain(() => group.listeners.delete(receive), expanded); }
+  if (group) { group.listeners ||= new Set(); group.listeners.add(receive); retain(() => group.listeners.delete(receive), expanded, scope); }
   const update = () => { paint(); if (group) for (const listener of group.listeners) if (listener !== receive) listener({ scale, x, y }); };
   node.onwheel = e => { if (!expanded) return; e.preventDefault(); scale = Math.min(20, Math.max(.25, scale * Math.exp(-e.deltaY * .001))); update(); };
   node.onpointerdown = e => { if (!expanded || e.target.closest?.("[data-feature]")) return; anchor = [e.clientX, e.clientY]; node.setPointerCapture(e.pointerId); };
@@ -96,7 +112,7 @@ function drawing(card, expanded) {
     } else node.append(line);
     if (path.feature) { node.dataset.feature = path.feature; node.setAttribute("tabindex", "0"); node.setAttribute("role", "button"); node.onclick = e => { e.stopPropagation(); selectFeature(card, path.feature).catch(error); }; node.onkeydown = e => { if (e.key === "Enter") node.onclick(e); }; }
     scene.append(node);
-  } imageExploration(scene, expanded, null, card.viewGroup); return scene;
+  } imageExploration(scene, expanded, null, card.viewGroup, card.viewScope); return scene;
 }
 function regions(card, parent) {
   const v = card.native, extent = v.extent || [v.width, v.height];
@@ -113,27 +129,33 @@ async function illustration(card, expanded) {
   const box = el("div"), media = el("div", null, "media image-viewport"), item = items(card).find(m => m.mime?.startsWith("image/"));
   if (item) { const image = el("img"); image.src = mediaURL(item, card); image.alt = card.title; image.loading = "lazy";
     image.onerror = () => { image.remove(); unavailable(media, "The image resource could not be read from this revision."); };
-    media.append(image); const overlay = regions(card, media); imageExploration(image, expanded, overlay, card.viewGroup); if (!expanded) image.onclick = () => expand(card).catch(error);
-  } else { const scene = drawing(card, expanded); if (scene) media.append(scene); else unavailable(media); }
+    media.append(image); const overlay = regions(card, media); imageExploration(image, expanded, overlay, card.viewGroup, card.viewScope); if (!expanded) image.onclick = () => expand(card).catch(error);
+  } else { const scene = drawing(card, expanded); if (scene) media.append(scene);
+    else if (card.native.layers?.length) { const image = el("img"), extent = card.native.extent || [card.native.width, card.native.height], width = Math.min(2048, Math.max(1, extent[0])), height = Math.min(2048, Math.max(1, extent[1]));
+      if (![width, height].every(Number.isFinite)) throw new Error("Native layered illustration dimensions are absent.");
+      image.src = "/frame?" + new URLSearchParams({ ...nativePin(card), object: card.id, width, height, token }); image.alt = card.title;
+      image.onerror = () => { image.remove(); unavailable(media, "The retained native layers could not be rendered."); }; media.append(image);
+      imageExploration(image, expanded, regions(card, media), card.viewGroup, card.viewScope); if (!expanded) image.onclick = () => expand(card).catch(error);
+    } else unavailable(media); }
   box.append(media, palette(card)); return box;
 }
 async function mesh(card, expanded) {
   const box = el("div"), viewport = el("div", null, "mesh-viewport"), canvas = el("canvas"), controls = el("div", null, "view-controls");
   canvas.setAttribute("aria-label", `${card.title}, rotate, zoom and select native features`); canvas.tabIndex = 0; viewport.append(canvas);
-  const description = await rpc("sceneDescribe", { object: card.id, address: card.id, expected: card.handle.revision });
+  const description = await rpc("sceneDescribe", { ...nativePin(card), object: card.id, address: card.id });
   const ctx = canvas.getContext("2d"); let yaw = .25, pitch = .1, zoom = 1, mode = "surface", isolation = [], uvSet = 0, sectionAxis = "y", sectionPosition = .5, animationIndex, time = 0, loopAnimation = true, playing = false, playback = 0, lastTick = 0, request;
   let ticket = 0, pointer = null, moved = false, disposed = false, pending = false;
   const camera = () => ({ yaw, pitch, zoom, mode, isolation, uvSet, sectionAxis, sectionPosition, time, loopAnimation, ...(animationIndex == null ? {} : { animation: animationIndex }) });
   const render = async () => { const sequence = ++ticket, width = Math.min(2048, Math.max(320, Math.round(viewport.clientWidth * devicePixelRatio))), height = Math.min(2048, expanded ? Math.round(innerHeight * .7 * devicePixelRatio) : Math.round(width * .86));
     request?.abort(); request = new AbortController();
-    const response = await fetch("/frame?" + new URLSearchParams({ object: card.id, revision: card.handle.revision, namespace: card.handle.namespace, width, height, ...camera(), isolation: JSON.stringify(isolation), token }), { signal: request.signal });
+    const response = await fetch("/frame?" + new URLSearchParams({ ...nativePin(card), object: card.id, width, height, ...camera(), isolation: JSON.stringify(isolation), token }), { signal: request.signal });
     if (!response.ok) throw new Error("The native asset viewport is unavailable for this representation.");
     const image = await createImageBitmap(await response.blob()); if (!disposed && sequence === ticket) { canvas.width = image.width; canvas.height = image.height; ctx.drawImage(image, 0, 0); } image.close(); };
   const schedule = () => { if (pending || disposed) return; pending = true; requestAnimationFrame(() => { pending = false; if (!disposed) render().catch(reason => { if (reason.name !== "AbortError") error(reason); }); }); };
   canvas.onpointerdown = e => { pointer = [e.clientX, e.clientY]; moved = false; canvas.setPointerCapture(e.pointerId); };
   canvas.onpointermove = e => { if (!pointer) return; const dx = e.clientX - pointer[0], dy = e.clientY - pointer[1]; moved ||= Math.abs(dx) + Math.abs(dy) > 2; yaw += dx * .009; pitch = Math.max(-1.5, Math.min(1.5, pitch + dy * .009)); pointer = [e.clientX, e.clientY]; schedule(); };
   canvas.onpointerup = async e => { pointer = null; if (moved) return; const r = canvas.getBoundingClientRect(); try {
-    const hit = await rpc("scenePick", { object: card.id, address: card.id, expected: card.handle.revision, x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height, width: canvas.width, height: canvas.height, ...camera() });
+    const hit = await rpc("scenePick", { ...nativePin(card), object: card.id, address: card.id, x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height, width: canvas.width, height: canvas.height, ...camera() });
     if (hit.feature) await selectFeature(card, hit.feature); else if (hit.selection) { state.selection = { ...card.handle, nativeSelection: hit.selection }; selectionCaption(); await showContext(card, { native: hit.selection, evidence: hit.evidence }); } } catch (reason) { error(reason); } };
   canvas.onpointercancel = () => pointer = null;
   canvas.onwheel = e => { e.preventDefault(); zoom = Math.min(30, Math.max(.1, zoom * Math.exp(-e.deltaY * .001))); schedule(); };
@@ -161,7 +183,7 @@ async function mesh(card, expanded) {
     looping.onchange = () => { loopAnimation = looping.checked; schedule(); }; clipPicker.onchange = setClip; seek.oninput = () => { time = Number(seek.value); clock.textContent = timeLabel(time); state.selection = { ...card.handle, animation: animationIndex, time }; selectionCaption(); schedule(); };
     timeline.append(clipPicker, play, seek, clock, label); box.append(timeline); setClip(); }
   const observer = new ResizeObserver(schedule); observer.observe(viewport);
-  retain(() => { disposed = true; ticket++; request?.abort(); cancelAnimationFrame(playback); observer.disconnect(); }, expanded); requestAnimationFrame(schedule); return box;
+  retain(() => { disposed = true; ticket++; request?.abort(); cancelAnimationFrame(playback); observer.disconnect(); }, expanded, card.viewScope); requestAnimationFrame(schedule); return box;
 }
 function timeLabel(value) { return `${Math.floor(value / 60)}:${(value % 60).toFixed(2).padStart(5, "0")}`; }
 let audioContext;
@@ -171,6 +193,13 @@ function waveform(canvas, samples, position) {
     for (let i = start; i < Math.min(end, samples.length); i++) { lo = Math.min(lo, samples[i]); hi = Math.max(hi, samples[i]); } c.moveTo(x, h / 2 - hi * h * .42); c.lineTo(x, h / 2 - lo * h * .42); } c.stroke();
   if (position != null) { c.strokeStyle = "#d9c79b"; c.beginPath(); c.moveTo(position * w, 0); c.lineTo(position * w, h); c.stroke(); }
 }
+function nativeWaveform(canvas, rows, total, position) {
+  const width = canvas.width = Math.max(300, canvas.clientWidth * devicePixelRatio), height = canvas.height = 110 * devicePixelRatio, c = canvas.getContext("2d");
+  c.clearRect(0, 0, width, height); c.strokeStyle = "#b7c8c0"; c.lineWidth = devicePixelRatio; c.beginPath();
+  for (const row of rows) { const minimum = row.channels.reduce((value, channel) => Math.min(value, channel.min), 1), maximum = row.channels.reduce((value, channel) => Math.max(value, channel.max), -1), x = (row.index + .5) / total * width;
+    c.moveTo(x, height / 2 - maximum * height * .42); c.lineTo(x, height / 2 - minimum * height * .42); }
+  c.stroke(); if (position != null) { c.strokeStyle = "#d9c79b"; c.beginPath(); c.moveTo(position * width, 0); c.lineTo(position * width, height); c.stroke(); }
+}
 function scoreView(score, selected) {
   const canvas = el("canvas", null, "score"), events = score.events || score.notes || []; if (!events.length) return el("p", "No aligned score is present.", "copy");
   canvas.width = 1200; canvas.height = 260; const end = events.reduce((end, e) => Math.max(end, (e.startTick ?? e.onset ?? 0) + (e.durationTicks ?? e.duration ?? 0)), 1), pitches = events.map(e => e.pitch).filter(Number.isFinite), low = pitches.reduce((a, b) => Math.min(a, b), 48), high = pitches.reduce((a, b) => Math.max(a, b), 72), c = canvas.getContext("2d");
@@ -178,38 +207,73 @@ function scoreView(score, selected) {
   canvas.onclick = e => { const r = canvas.getBoundingClientRect(), time = ((e.clientX - r.left) / r.width * canvas.width - 20) / 1160 * end; const event = events.find(e => time >= (e.startTick ?? e.onset) && time < (e.startTick ?? e.onset) + (e.durationTicks ?? e.duration)); if (event) selected(event); }; return canvas;
 }
 async function audioView(card, expanded) {
-  const box = el("div"), media = [];
-  for (const item of items(card).filter(m => m.mime?.startsWith("audio/"))) {
+  const box = el("div"), media = [], stemMedia = [];
+  let audible = items(card).filter(m => m.mime?.startsWith("audio/"));
+  if (!audible.length && card.native.samples?.length && card.native.exports?.some(item => item.format === "wav")) {
+    const projection = await rpc("nativeExport", { ...nativePin(card), object: card.id, format: "wav" });
+    if (projection.resource && projection.mime) audible = [projection];
+  }
+  for (const item of audible) {
     const node = el("audio"); node.controls = true; node.preload = "metadata"; node.src = mediaURL(item, card); media.push(node);
     const wrap = el("div", null, "media"); wrap.append(node); if (item.attribution || item.label) wrap.append(el("p", item.attribution || item.label, "caption")); box.append(wrap);
     const analysis = el("div", null, "audio-analysis"), wave = el("canvas"), spectrum = el("canvas"); wave.setAttribute("aria-label", "Actual waveform"); spectrum.setAttribute("aria-label", "Playing spectrum"); analysis.append(wave, spectrum); box.append(analysis);
-    let samples, analyser, source, raf = 0, disposed = false;
+    let samples, analyser, source, raf = 0, disposed = false, decodedBytes = 0, wavePage = null, waveRequest = null, waveTicket = 0;
+    const controller = new AbortController(), windowLabel = el("p", null, "caption"); analysis.append(windowLabel);
+    const loadNativeWaveform = async () => {
+      if (disposed || !Number.isFinite(node.duration) || node.duration <= 0) return;
+      const position = Math.min(node.currentTime, Math.max(0, node.duration - 1e-6)), startSeconds = Math.floor(position / 30) * 30, endSeconds = Math.min(node.duration, startSeconds + 30);
+      if (wavePage?.start === startSeconds && wavePage.complete || waveRequest?.start === startSeconds) return;
+      waveRequest?.controller.abort(); const own = { start: startSeconds, controller: new AbortController() }, ticket = ++waveTicket; waveRequest = own;
+      const bins = Math.min(4096, Math.max(128, Math.round(wave.clientWidth * devicePixelRatio))), rows = []; let startBin = 0, totalBins = bins;
+      try { do { const page = await rpc("mediaWaveform", { ...nativePin(card), object: item.previewObject || card.id, startSeconds, endSeconds, bins, startBin }, own.controller.signal);
+          if (disposed || ticket !== waveTicket) return; rows.push(...page.bins); totalBins = page.totalBins;
+          wavePage = { start: startSeconds, end: endSeconds, rows: rows.slice(), total: totalBins, complete: page.nextBin == null }; wave.hidden = false;
+          nativeWaveform(wave, rows, totalBins, (node.currentTime - startSeconds) / (endSeconds - startSeconds));
+          startBin = page.nextBin;
+        } while (startBin != null);
+        windowLabel.textContent = `${timeLabel(startSeconds)}–${timeLabel(endSeconds)} · Source waveform`;
+      } finally { if (waveRequest === own) waveRequest = null; }
+    };
     const draw = () => { if (disposed || !analyser) return; const bins = new Uint8Array(analyser.frequencyBinCount); analyser.getByteFrequencyData(bins);
-      const w = spectrum.width = Math.max(300, spectrum.clientWidth * devicePixelRatio), h = spectrum.height = 110 * devicePixelRatio, c = spectrum.getContext("2d"); c.fillStyle = "#8ab2b8";
+      const w = spectrum.width = Math.max(300, spectrum.clientWidth * devicePixelRatio), h = spectrum.height = 110 * devicePixelRatio, c = spectrum.getContext("2d"); c.clearRect(0, 0, w, h); c.fillStyle = "#8ab2b8";
       for (let x = 0; x < w; x += 3) { const bin = Math.min(bins.length - 1, Math.floor(Math.exp(x / w * Math.log(bins.length)) - 1)), a = bins[bin] / 255; c.fillRect(x, h * (1 - a), 2, h * a); } if (!node.paused) raf = requestAnimationFrame(draw); };
-    node.addEventListener("play", async () => { try { audioContext ||= new (window.AudioContext || window.webkitAudioContext)(); await audioContext.resume();
+    node.addEventListener("play", async () => { try { audioContext ||= new (window.AudioContext || window.webkitAudioContext)(); await audioContext.resume(); if (disposed) return;
       if (!analyser) { analyser = audioContext.createAnalyser(); analyser.fftSize = 2048; source = audioContext.createMediaElementSource(node); source.connect(analyser); analyser.connect(audioContext.destination); }
-      if (!samples) { const response = await fetch(node.src); if (!response.ok) throw new Error("Audio samples are unavailable."); const buffer = await audioContext.decodeAudioData(await response.arrayBuffer()); samples = buffer.getChannelData(0); waveform(wave, samples); } draw(); } catch (reason) { error(reason); } });
-    node.addEventListener("timeupdate", () => { if (samples && node.duration) waveform(wave, samples, node.currentTime / node.duration); });
-    wave.onclick = e => { if (!node.duration) return; const r = wave.getBoundingClientRect(); node.currentTime = (e.clientX - r.left) / r.width * node.duration; state.selection = { ...card.handle, time: node.currentTime }; selectionCaption(); };
-    retain(() => { disposed = true; cancelAnimationFrame(raf); node.pause(); source?.disconnect(); analyser?.disconnect(); }, expanded);
+      if (["audio/wav", "audio/x-wav", "audio/wave"].includes(item.mime)) { await loadNativeWaveform(); }
+      else if (!samples && !decodedBytes) { const maximum = card.native.analysisByteBudget || 32 * 1024 * 1024, size = item.bytes || item.size;
+        if (Number.isFinite(size) && size <= maximum) { const response = await fetch(node.src, { signal: controller.signal }); if (!response.ok) throw new Error("Audio samples are unavailable.");
+          const declared = Number(response.headers.get("Content-Length")); if (!Number.isFinite(declared) || declared <= 0 || declared > maximum) throw new Error("The waveform projection exceeds this view's declared memory allowance.");
+          const chunks = [], reader = response.body.getReader(); let total = 0;
+          for (;;) { const { value, done } = await reader.read(); if (done) break; total += value.byteLength; if (total > maximum) { await reader.cancel(); throw new Error("The waveform resource exceeds its declared extent."); } chunks.push(value); }
+          const bytes = new Uint8Array(total); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+          decodedBytes = total; const buffer = await audioContext.decodeAudioData(bytes.buffer); if (!disposed) { samples = buffer.getChannelData(0); waveform(wave, samples); }
+        } else { decodedBytes = -1; wave.hidden = true; }
+      } draw(); } catch (reason) { if (reason.name !== "AbortError") error(reason); } });
+    node.addEventListener("timeupdate", () => { if (wavePage) { nativeWaveform(wave, wavePage.rows, wavePage.total, (node.currentTime - wavePage.start) / (wavePage.end - wavePage.start)); if (node.currentTime < wavePage.start || node.currentTime >= wavePage.end) loadNativeWaveform().catch(reason => { if (reason.name !== "AbortError") error(reason); }); }
+      else if (samples && node.duration) waveform(wave, samples, node.currentTime / node.duration); });
+    wave.onclick = e => { if (!node.duration) return; const r = wave.getBoundingClientRect(), fraction = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); node.currentTime = wavePage ? wavePage.start + fraction * (wavePage.end - wavePage.start) : fraction * node.duration; state.selection = { ...card.handle, time: node.currentTime }; selectionCaption(); };
+    retain(() => { disposed = true; controller.abort(); waveRequest?.controller.abort(); cancelAnimationFrame(raf); node.pause(); source?.disconnect(); analyser?.disconnect(); samples = null; wavePage = null; }, expanded, card.viewScope);
   }
   if (!media.length) unavailable(box, "No playable audio is available in this revision.");
   const alignment = card.native.score || card.native.alignment;
   if (alignment?.events || alignment?.notes) box.append(scoreView(alignment, event => selectFeature(card, event.id).catch(error)));
   if (alignment?.words || alignment?.phones) { const row = el("div", null, "legend"); for (const segment of alignment.words || alignment.phones) row.append(button(segment.text || segment.phone, () => { for (const node of media) node.currentTime = segment.start; return selectFeature(card, segment.id); })); box.append(row); }
-  if (card.native.stems?.length) { const stems = el("div", null, "stems"); for (const item of card.native.stems) {
-    const row = el("div", null, "stem"), label = el("label", item.label || item.role || "Stem"), mute = el("input"), node = el("audio"); mute.type = "checkbox"; mute.checked = true; node.controls = true; node.preload = "metadata"; node.src = mediaURL(item, card); mute.onchange = () => node.muted = !mute.checked;
-    media.push(node); label.prepend(mute); row.append(label, node); stems.append(row); retain(() => node.pause(), expanded); } box.append(stems); }
-  if (media.length > 1) { const controls = el("div", null, "view-controls"); controls.append(button("Play together", async () => { const time = media[0].currentTime; for (const node of media) node.currentTime = time; await Promise.all(media.map(node => node.play())); }), button("Pause together", () => media.forEach(node => node.pause()))); box.append(controls);
-    media[0].addEventListener("timeupdate", () => { for (const node of media.slice(1)) if (!media[0].paused && Math.abs(node.currentTime - media[0].currentTime) > .08) node.currentTime = media[0].currentTime; }); }
+  if (card.native.stems?.length) { const stems = el("div", null, "stems"); for (const reference of card.native.stems) {
+    const stemCard = reference.object ? await resolveCard(reference, card) : card, item = reference.object ? items(stemCard).find(item => item.mime?.startsWith("audio/")) : reference;
+    if (!item) throw new Error("A retained Artist stem has no actual playable native resource.");
+    const row = el("div", null, "stem"), label = el("label", reference.label || reference.name || item.label || item.role || stemCard.title || "Stem"), mute = el("input"), node = el("audio"); mute.type = "checkbox"; mute.checked = true; node.controls = true; node.preload = "metadata"; node.src = mediaURL(item, stemCard); mute.onchange = () => node.muted = !mute.checked;
+    media.push(node); stemMedia.push(node); label.prepend(mute); row.append(label, node); stems.append(row); retain(() => node.pause(), expanded, card.viewScope); } box.append(stems); }
+  const simultaneous = stemMedia.length ? stemMedia : media;
+  if (simultaneous.length > 1) { const controls = el("div", null, "view-controls"); controls.append(button(stemMedia.length ? "Play stems" : "Play together", async () => { const time = simultaneous[0].currentTime; for (const node of media) if (!simultaneous.includes(node)) node.pause(); for (const node of simultaneous) node.currentTime = time; await Promise.all(simultaneous.map(node => node.play())); }), button("Pause together", () => simultaneous.forEach(node => node.pause()))); box.append(controls);
+    simultaneous[0].addEventListener("timeupdate", () => { for (const node of simultaneous.slice(1)) if (!simultaneous[0].paused && Math.abs(node.currentTime - simultaneous[0].currentTime) > .08) node.currentTime = simultaneous[0].currentTime; }); }
+  if (card.viewGroup && media[0]) { card.viewGroup.audio ||= new Set(); card.viewGroup.audio.add(media[0]); retain(() => card.viewGroup.audio.delete(media[0]), expanded, card.viewScope); }
   return box;
 }
 async function animation(card, expanded) {
   const box = el("div"), wrap = el("div", null, "media"), v = card.native, video = items(card).find(m => m.mime?.startsWith("video/")), apng = items(card).find(m => ["image/apng", "image/png"].includes(m.mime));
   if (video) { const node = el("video"); node.src = mediaURL(video, card); node.controls = true; node.loop = v.cyclic === true; node.preload = "metadata"; wrap.append(node); box.append(wrap);
     node.addEventListener("timeupdate", () => { state.selection = { ...card.handle, time: node.currentTime }; selectionCaption(); });
-    if (v.framesPerSecond) { const fps = Array.isArray(v.framesPerSecond) ? v.framesPerSecond[0] / v.framesPerSecond[1] : v.framesPerSecond, controls = el("div", null, "view-controls"); controls.append(button("Previous frame", () => { node.pause(); node.currentTime = Math.max(0, node.currentTime - 1 / fps); }), button("Next frame", () => { node.pause(); node.currentTime = Math.min(node.duration, node.currentTime + 1 / fps); })); box.append(controls); } retain(() => node.pause(), expanded);
+    if (v.framesPerSecond) { const fps = Array.isArray(v.framesPerSecond) ? v.framesPerSecond[0] / v.framesPerSecond[1] : v.framesPerSecond, controls = el("div", null, "view-controls"); controls.append(button("Previous frame", () => { node.pause(); node.currentTime = Math.max(0, node.currentTime - 1 / fps); }), button("Next frame", () => { node.pause(); node.currentTime = Math.min(node.duration, node.currentTime + 1 / fps); })); box.append(controls); } retain(() => node.pause(), expanded, card.viewScope);
   } else if (v.frames?.length) {
     const node = el("img"), frames = v.frames, durations = frames.map(f => f.durationMs); if (durations.some(d => !Number.isFinite(d) || d <= 0)) throw new Error("Frame timing is unavailable or invalid.");
     const duration = durations.reduce((a, b) => a + b, 0), timeline = el("div", null, "timeline"), slider = el("input"), clock = el("output"); slider.type = "range"; slider.min = 0; slider.max = frames.length - 1; slider.value = 0; node.alt = card.title; wrap.append(node);
@@ -218,15 +282,15 @@ async function animation(card, expanded) {
     const schedule = () => { if (!playing) return; targetTime += durations[frame]; timer = setTimeout(() => { paint((frame + 1) % frames.length); schedule(); }, Math.max(0, targetTime - performance.now())); };
     const toggle = button("Play", b => { playing = !playing; b.textContent = playing ? "Pause" : "Play"; clearTimeout(timer); if (playing) { targetTime = performance.now(); schedule(); } });
     const seek = index => { clearTimeout(timer); paint(index); if (playing) { targetTime = performance.now(); schedule(); } };
-    slider.oninput = () => seek(Number(slider.value)); timeline.append(toggle, button("Previous", () => seek((frame + frames.length - 1) % frames.length)), slider, button("Next", () => seek((frame + 1) % frames.length)), clock); box.append(wrap, timeline); paint(0); retain(() => { playing = false; clearTimeout(timer); }, expanded);
+    slider.oninput = () => seek(Number(slider.value)); timeline.append(toggle, button("Previous", () => seek((frame + frames.length - 1) % frames.length)), slider, button("Next", () => seek((frame + 1) % frames.length)), clock); box.append(wrap, timeline); paint(0); retain(() => { playing = false; clearTimeout(timer); }, expanded, card.viewScope);
   } else if (apng) { const node = el("img"); node.alt = card.title; node.src = mediaURL(apng, card); wrap.append(node); box.append(wrap); }
   else { unavailable(wrap, "The native loop or sequence is unavailable in this revision."); box.append(wrap); }
-  if (v.phases) box.append(valueView(v.phases)); if (v.contacts) box.append(relationships(v.contacts)); return box;
+  if (v.phases) box.append(valueView(v.phases)); if (v.contacts) box.append(relationships(v.contacts, card)); return box;
 }
-function relationships(relations) {
+function relationships(relations, owner) {
   const box = el("div"); for (const [id, r] of entries(relations)) {
     const row = el("article", null, "relationship"), head = el("div", null, "relationship-heading"), ports = r.ports || { from: r.from || r.subject, to: r.to || r.target };
-    for (const [role, target] of Object.entries(ports)) if (target) head.append(el("span", words(role)), sourceButton(target.object || target, target.label || target.object || target));
+    for (const [role, target] of Object.entries(ports)) if (target) head.append(el("span", words(role)), sourceButton(target, target.label || target.object || target, owner));
     row.append(head); for (const value of [r.label || r.type, r.mechanism || r.consequence, r.scope || r.validity].filter(Boolean)) row.append(el("p", display(value))); if (id) row.dataset.relation = id; box.append(row);
   } return box;
 }
@@ -257,28 +321,35 @@ function textView(card) {
 }
 async function identity(card, expanded) {
   const box = el("div", null, "card-body"), list = el("dl", null, "identity-data"); for (const key of ["name", "species", "transformation", "series", "personality", "lore", "powers", "status", "taxonomy"]) if (card.native[key] !== undefined) list.append(el("dt", words(key)), el("dd", display(card.native[key]))); box.append(list);
-  const voice = el("section", null, "voice"); voice.append(el("h3", "Voice")); for (const sample of card.voiceSamples || []) { for (const item of items(sample)) { const audio = el("audio"); audio.controls = true; audio.preload = "metadata"; audio.src = mediaURL(item, sample); voice.append(audio); retain(() => audio.pause(), expanded); } voice.append(el("p", display(sample.native.attribution || sample.native.source || sample.title))); }
+  const voice = el("section", null, "voice"); voice.append(el("h3", "Voice")); for (const sample of card.voiceSamples || []) { for (const item of items(sample)) { const audio = el("audio"); audio.controls = true; audio.preload = "metadata"; audio.src = mediaURL(item, sample); voice.append(audio); retain(() => audio.pause(), expanded, card.viewScope); } voice.append(el("p", display(sample.native.attribution || sample.native.source || sample.title))); }
   if (!card.voiceSamples?.length) voice.append(el("p", card.native.voiceStatus || "Attributed voice samples are unavailable.", "copy")); box.append(voice); return box;
 }
-async function resolveCard(value) {
+async function resolveCard(value, owner) {
   const object = typeof value === "string" ? value : value?.object;
   if (!object) return value;
-  const result = await rpc("derivativeSelect", { object, expected: value?.revision || state.file.revision, version: state.version || undefined });
-  return value?.label ? { ...result.content, title: value.label } : result.content;
+  const result = await rpc("derivativeSelect", { ...nativePin(typeof value === "object" ? value : {}, owner || state.file), object });
+  return { ...result.content, ...(value?.label ? { title: value.label } : {}), ...(owner?.viewScope ? { viewScope: owner.viewScope } : {}), viewPath: owner?.viewPath || [], fileView: owner?.fileView };
 }
 async function studies(card, expanded) {
   const box = el("div", null, "card-body"), v = card.native; if (v.role || v.status) box.append(el("div", words(v.role || v.status), "study-label")); if (v.brief) box.append(el("p", display(v.brief), "copy"));
-  for (const pair of v.comparisons || []) { const row = el("div", null, "comparison"); for (const value of [pair.before || pair.reference, pair.after || pair.generated].filter(Boolean)) { const item = await resolveCard(value), figure = el("figure"); figure.append(await renderNative(item, expanded), el("figcaption", item.title)); row.append(figure); } box.append(row); }
-  for (const value of v.demonstrations || v.examples || []) box.append(await renderNative(await resolveCard(value), expanded));
+  for (const pair of v.comparisons || []) { const row = el("div", null, "comparison"), group = {};
+    for (const value of [pair.before || pair.reference, pair.after || pair.generated].filter(Boolean)) { const item = { ...await resolveCard(value, card), viewGroup: group }, figure = el("figure"); figure.append(await renderNative(item, expanded), el("figcaption", item.title)); row.append(figure); }
+    box.append(row); if (group.audio?.size === 2) { const tracks = [...group.audio], controls = el("div", null, "view-controls");
+      controls.append(button("Hear reference", async () => { tracks[1].pause(); await tracks[0].play(); }), button("Hear construction", async () => { tracks[0].pause(); await tracks[1].play(); }), button("Pause comparison", () => tracks.forEach(track => track.pause())));
+      if (pair.alignment?.offsetSeconds != null) { const seek = button("Compare at the same passage", () => { tracks[1].currentTime = Math.max(0, tracks[0].currentTime + pair.alignment.offsetSeconds); }); controls.append(seek); }
+      box.append(controls); }
+  }
+  for (const value of v.demonstrations || v.examples || []) box.append(await renderNative(await resolveCard(value, card), expanded));
   for (const key of ["mechanism", "conclusions", "boundaries", "counterexamples", "evidence", "improvements", "regressions"]) if (v[key] !== undefined) { const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(v[key])); box.append(section); }
   if (!box.children.length) box.append(el("p", "This revision contains no accepted study evidence for this selection.", "copy")); return box;
 }
 async function invoke(card, action, inputs = {}) {
   if (action.state !== "bound") throw new Error("The selected operation is not available in this file.");
   const declaration = native(action.declaration) || {}, creative = (action.mode || declaration.mode) === "creative";
-  const boundInputs = { ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs, nativeInputs: state.task.inputs, task: state.task };
-  const result = await rpc("derivativeInvoke", { object: card.id, operation: action.operation, creative, expected: state.file.revision, version: state.version || undefined, inputs: boundInputs, selection: state.selection, task: state.task });
-  if (result.revision && result.revision !== state.file.revision) await load(); return result;
+  const boundInputs = { ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs,
+    selections: state.task.selections, controls: state.task.controls, nativeInputs: state.task.inputs, task: state.task };
+  const result = await rpc("derivativeInvoke", { ...nativePin(card), object: card.id, operation: action.operation, creative, inputs: boundInputs, selection: state.selection, task: state.task });
+  if (card.handle.namespace === state.file.namespace && result.revision && result.revision !== state.file.revision) await load(); return result;
 }
 function acceptsInput(slot, file) {
   const types = slot.acceptedMimeTypes || slot.mimeTypes || [], extensions = slot.extensions || [];
@@ -330,65 +401,83 @@ function production(card, expanded) {
   const output = el("div", null, "operation-result"), actions = el("div", null, "actions"), bound = Object.entries(card.actions || {}).filter(([, a]) => a.state === "bound");
   if (bound.length) { for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card)); box.append(taskParameters(v.parameterControls), instructions); for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
     try { for (const slot of v.inputSlots || []) if (slot.required && !state.task.inputs[slot.id]?.length) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
-      const result = await invoke(card, action, { instruction: instructions.value }); output.replaceChildren(); for (const value of result.outputs || []) output.append(await renderNative(await resolveCard(value), expanded)); if (!result.outputs?.length) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason })); } finally { node.disabled = false; }
+      const result = await invoke(card, action, { instruction: instructions.value }); output.replaceChildren(); for (const value of result.outputs || []) output.append(await renderNative(await resolveCard(value, card), expanded)); if (!result.outputs?.length) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason })); } finally { node.disabled = false; }
   }, "primary")); box.append(actions, output); } else box.append(el("p", v.unavailabilityReason || "The file has no available production operation in this revision.", "copy"));
   if (state.file.profile.startsWith("E") && state.file.clips?.length) { const clips = el("details", null, "native-details"); clips.append(el("summary", "Knowledge in this task")); for (const clip of state.file.clips) { const row = el("div", null, "clipped-knowledge"); row.append(button(clip.title || clip.namespace, () => selectNative(clip.object || clip.namespace)), button("Detach", async () => { await rpc("clipDetach", { namespace: clip.namespace, revision: clip.revision }); await load(); })); clips.append(row); } box.append(clips); } return box;
 }
 async function renderNative(card, expanded = false) {
   if (!card?.native) return el("p", "The referenced native content is unavailable.", "unavailable");
+  const key = `${card.handle?.namespace}:${card.handle?.revision}:${card.id}`;
+  if (card.viewPath?.includes(key)) return sourceButton(card.handle, `Open ${card.title}`, card);
+  card = { ...card, viewScope: card.viewScope || viewScope(expanded), viewPath: [...(card.viewPath || []), key] };
+  if (card.viewScope.disposed) return el("div");
   switch (card.medium) {
     case "illustration": return illustration(card, expanded);
     case "mesh": return mesh(card, expanded);
     case "identity": return identity(card, expanded);
-    case "independent-asset": { const row = el("div", null, "comparison"); row.append(await renderNative(card.illustration, expanded), await renderNative(card.mesh, expanded)); return row; }
+    case "independent-asset": { const row = el("div", null, "comparison"); row.append(await renderNative({ ...card.illustration, viewScope: card.viewScope, viewPath: card.viewPath }, expanded), await renderNative({ ...card.mesh, viewScope: card.viewScope, viewPath: card.viewPath }, expanded)); return row; }
     case "audio": return audioView(card, expanded);
     case "animation": return animation(card, expanded);
     case "taxonomy": return taxonomy(card);
     case "controls": return controls(card);
-    case "relations": return relationships(card.native.relations || card.native);
+    case "relations": return relationships(card.native.relations || card.native, card);
     case "production": return production(card, expanded);
-    case "theme-version": { const box = el("div", null, "card-body"); if (card.native.description) box.append(el("p", card.native.description, "copy")); box.append(button("Explore this version", async () => { state.version = card.native.version || card.native.id || card.id; await load(); }, "primary")); return box; }
-    case "theme-system": { const box = el("div", null, "card-body"); for (const value of card.native.representations || []) box.append(await renderNative(await resolveCard(value), expanded)); for (const key of ["requirements", "dependencies", "variation", "interaction", "verification"]) { const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(card.native[key])); box.append(section); } return box; }
-    case "motion": { const box = el("div", null, "card-body"); for (const value of card.native.demonstrations || []) box.append(await renderNative(await resolveCard(value), expanded)); box.append(valueView({ phases: card.native.phases, targets: card.native.targets, fixed: card.native.fixed, variation: card.native.variation })); return box; }
+    case "theme-version": { const box = el("div", null, "card-body"); if (card.native.description) box.append(el("p", card.native.description, "copy")); box.append(button("Explore this version", async () => { const version = card.native.version || card.native.id || card.id;
+        if (card.fileView?.selectVersion) return card.fileView.selectVersion(version);
+        if (card.handle.namespace === state.file.namespace) { state.version = version; await load(); }
+        else { dispose(true); const scope = viewScope(true), content = await embeddedFile(card.handle, true, scope, version); if (!scope.disposed) { by("expanded-title").textContent = card.title; by("expanded-role").textContent = "Complete Theme version"; by("expanded-content").replaceChildren(content); if (!by("expanded").open) by("expanded").showModal(); } }
+      }, "primary")); return box; }
+    case "theme-system": { const box = el("div", null, "card-body"); for (const value of card.native.representations || []) box.append(await renderNative(await resolveCard(value, card), expanded)); for (const key of ["requirements", "dependencies", "variation", "interaction", "verification"]) { const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(card.native[key])); box.append(section); } return box; }
+    case "motion": { const box = el("div", null, "card-body"); for (const value of card.native.demonstrations || []) box.append(await renderNative(await resolveCard(value, card), expanded)); box.append(valueView({ phases: card.native.phases, targets: card.native.targets, fixed: card.native.fixed, variation: card.native.variation })); return box; }
     case "study": case "audio-study": case "animation-study": case "mechanism-study": case "evolution": return studies(card, expanded);
-    case "style-grammar": case "music-grammar": case "mechanism": { const box = el("div", null, "card-body"); if (card.native.description) box.append(el("p", card.native.description, "copy")); for (const value of card.native.examples || []) box.append(await renderNative(await resolveCard(value), expanded)); box.append(valueView(card.native.rules || card.native.observables || card.native.grammar));
+    case "style-grammar": case "music-grammar": case "mechanism": { const box = el("div", null, "card-body"); if (card.native.description) box.append(el("p", card.native.description, "copy")); for (const value of card.native.examples || []) box.append(await renderNative(await resolveCard(value, card), expanded)); box.append(valueView(card.native.rules || card.native.observables || card.native.grammar));
       const actions = el("div", null, "actions"); for (const [name, action] of Object.entries(card.actions || {})) if (action.state === "bound") actions.append(button(words(name), async () => { const result = await invoke(card, action); await showContext(card, result.observation || result); })); box.append(actions); return box; }
-    case "result": case "native": { const v = card.native, media = items(card); if (v.blocks || v.text) return textView(card); if (v.vertices || v.assetType === "gltf" || media.some(i => i.mime?.startsWith("model/"))) return mesh(card, expanded); if (media.some(i => i.mime?.startsWith("audio/"))) return audioView(card, expanded); if (v.frames || media.some(i => i.mime?.startsWith("video/"))) return animation(card, expanded); if (v.paths || media.some(i => i.mime?.startsWith("image/"))) return illustration(card, expanded);
-      if (v.targetFile) { const target = await rpc("derivativeDescribe", { object: v.targetFile, expected: state.file.revision }), box = el("div"), navigation = el("nav", null, "nested-sections"), content = el("div");
-        if (!target.humanFacing) { box.append(el("p", "This native Identification Taxonomy is available to machine queries.", "copy")); return box; }
-        const open = async id => { for (const node of navigation.children) node.setAttribute("aria-current", node.dataset.section === id ? "page" : "false"); content.replaceChildren(await renderSections(target, id, expanded)); };
-        for (const section of target.sections || []) { const node = button(section.title, () => open(section.id)); node.dataset.section = section.id; navigation.append(node); }
-        box.append(navigation, content); if (target.sections?.length) await open(target.sections[0].id); return box; } return valueView(v.observations || v); }
+    case "result": case "native": { const v = card.native, media = items(card); if (v.blocks || v.text) return textView(card); if (v.vertices || v.assetType === "gltf" || media.some(i => i.mime?.startsWith("model/"))) return mesh(card, expanded); if (media.some(i => i.mime?.startsWith("audio/"))) return audioView(card, expanded); if (v.frames || media.some(i => i.mime?.startsWith("video/"))) return animation(card, expanded); if (v.paths || v.layers || media.some(i => i.mime?.startsWith("image/"))) return illustration(card, expanded);
+      if (v.targetFile) { const handle = typeof v.targetFile === "object" ? v.targetFile : { object: v.targetFile };
+        if (!handle.namespace || !handle.revision || !handle.object) throw new Error("The constructed file has no independent pinned inspection handle.");
+        return embeddedFile(handle, expanded, card.viewScope); } return valueView(v.observations || v); }
     default: { const box = el("div", null, "card-body"); box.append(valueView(card.native)); return box; }
   }
+}
+async function embeddedFile(handle, expanded, parentScope, version) {
+  let target = await rpc("derivativeDescribe", { ...nativePin(handle), object: handle.object, ...(version ? { version } : {}) });
+  const box = el("div"), navigation = el("nav", null, "nested-sections"), content = el("div");
+  if (!target.humanFacing) { box.append(el("p", "This native Identification Taxonomy is available to machine queries.", "copy")); return box; }
+  let nestedScope = null, generation = 0;
+  const controller = { async selectVersion(selected) { target = await rpc("derivativeDescribe", { ...nativePin(handle), object: handle.object, version: selected }); await open("overview"); } };
+  const open = async id => { const current = ++generation; nestedScope?.dispose(); nestedScope = viewScope(expanded, parentScope);
+    for (const node of navigation.children) node.setAttribute("aria-current", node.dataset.section === id ? "page" : "false");
+    const rendered = await renderSections(target, id, expanded, nestedScope, controller); if (current === generation && !parentScope.disposed) content.replaceChildren(rendered); };
+  for (const section of target.sections || []) { const node = button(section.title, () => open(section.id)); node.dataset.section = section.id; navigation.append(node); }
+  box.append(navigation, content); if (target.sections?.length) await open(target.sections[0].id); return box;
 }
 async function renderCard(card, expanded) {
   const outer = el("article", null, `card ${card.medium === "identity" ? "identity" : ""} ${card.medium === "illustration" ? "illustration" : ""}`);
   if (card.role === "character.model") outer.classList.add("hero"); if (["production", "taxonomy", "theme-system", "theme-version", "evolution", "result", "relations"].includes(card.medium)) outer.classList.add("wide");
   const head = el("header", null, "card-header"); head.append(el("h2", card.title), button("Explore", () => expand(card))); outer.append(head, await renderNative(card, expanded));
   outer.onfocusin = () => { state.card = card; state.selection = card.handle; selectionCaption(); };
-  outer.onclick = event => { if (!event.target.closest("button,audio,video,input,select,textarea,canvas,svg")) selectNative(card.id).catch(error); }; return outer;
+  outer.onclick = event => { if (!event.target.closest("button,audio,video,input,select,textarea,canvas,svg")) selectNative(card.handle).catch(error); }; return outer;
 }
-async function renderSections(file, id, expanded = false) { const atlas = el("div", null, "atlas"), section = file.sections?.find(s => s.id === id); if (section) for (const card of section.cards) atlas.append(await renderCard(card, expanded)); return atlas; }
+async function renderSections(file, id, expanded = false, scope = viewScope(expanded), fileView) { const atlas = el("div", null, "atlas"), section = file.sections?.find(s => s.id === id); if (section) for (const card of section.cards) { if (scope.disposed) break; atlas.append(await renderCard({ ...card, viewScope: scope, fileView }, expanded)); } return atlas; }
 async function showSection(id) {
   state.section = id; const generation = ++state.generation; dispose(); for (const node of by("sections").children) node.setAttribute("aria-current", node.dataset.section === id ? "page" : "false");
   const content = await renderSections(state.file, id); if (generation !== state.generation) return; by("content").replaceChildren();
   if (state.file.missing?.length) by("content").append(el("p", "This file is incomplete. Some required native content or operations are unavailable in this revision.", "incomplete-note"));
   if (state.file.selectedVersion) by("content").append(el("p", `Version: ${state.file.selectedVersion}`, "copy")); by("content").append(content);
 }
-async function expand(card) { dispose(true); state.card = card; state.selection = card.handle; selectionCaption(); by("expanded-title").textContent = card.title; by("expanded-role").textContent = words(card.role || card.medium); by("expanded-content").replaceChildren(await renderNative(card, true)); if (!by("expanded").open) by("expanded").showModal(); await selectNative(card.id); }
+async function expand(card) { dispose(true); const scope = viewScope(true); card = { ...card, viewScope: scope, viewPath: [] }; state.card = card; state.selection = card.handle; selectionCaption(); by("expanded-title").textContent = card.title; by("expanded-role").textContent = words(card.role || card.medium); const content = await renderNative(card, true); if (scope.disposed) return; by("expanded-content").replaceChildren(content); if (!by("expanded").open) by("expanded").showModal(); await selectNative(card.handle); }
 function selectionCaption() { const selected = state.selection, parts = [state.card?.title || state.file?.title || "This file"]; if (selected?.feature) parts.push(selected.feature); if (selected?.time !== undefined) parts.push(timeLabel(selected.time)); if (selected?.text) parts.push(`“${selected.text.slice(0, 100)}”`); by("selection-caption").textContent = parts.join(" · "); }
 async function showContext(card, context, related = []) {
   by("context-title").textContent = card.title; by("context-content").replaceChildren();
   for (const key of ["requirements", "dependencies", "variation", "interaction", "verification", "evidence", "provenance"]) { const value = context[key] ?? card.native[key]; if (value == null) continue; const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(value)); by("context-content").append(section); }
-  if (context.correspondences?.length) { const section = el("section", null, "detail-section"); section.append(el("h3", "Corresponding representations")); for (const relation of context.correspondences) section.append(sourceButton(relation.representation, relation.native?.title)); by("context-content").append(section); }
-  if (card.relations?.length || context.relations?.length) by("context-content").append(relationships(context.relations || card.relations));
-  if (related.length) { const section = el("section", null, "detail-section"); section.append(el("h3", "Related knowledge")); for (const object of related) section.append(sourceButton(object.id, native(object)?.title || object.id)); by("context-content").append(section); }
+  if (context.correspondences?.length) { const section = el("section", null, "detail-section"); section.append(el("h3", "Corresponding representations")); for (const relation of context.correspondences) section.append(sourceButton(relation.representation, relation.native?.title, card)); by("context-content").append(section); }
+  if (card.relations?.length || context.relations?.length) by("context-content").append(relationships(context.relations || card.relations, card));
+  if (related.length) { const section = el("section", null, "detail-section"); section.append(el("h3", "Related knowledge")); for (const object of related) section.append(sourceButton(object.id, native(object)?.title || object.id, card)); by("context-content").append(section); }
   if (!by("context-content").children.length) by("context-content").append(valueView(context.native || card.native)); by("context").hidden = false;
 }
-async function selectNative(object) { const result = await rpc("derivativeSelect", { object, expected: state.file.revision, version: state.version || undefined }); state.selection = result.selection; state.card = result.content; selectionCaption(); await showContext(result.content, result.context || {}, result.related || []); }
-async function selectFeature(card, feature) { if (!feature) return selectNative(card.id); state.card = card; state.selection = { ...card.handle, feature }; selectionCaption(); const result = await rpc("derivativeSelect", { object: card.id, feature, expected: card.handle.revision, version: state.version || undefined });
-  const selected = result.featureRecord ? { ...card, native: native(result.featureRecord), title: display(native(result.featureRecord)) } : card;
+async function selectNative(reference, owner) { const handle = typeof reference === "object" ? reference : { object: reference }, source = owner || state.card || state.file, result = await rpc("derivativeSelect", { ...nativePin(handle, source), object: handle.object }); state.selection = result.selection; state.card = { ...result.content, fileView: source.fileView }; selectionCaption(); await showContext(state.card, result.context || {}, result.related || []); }
+async function selectFeature(card, feature) { if (!feature) return selectNative(card.handle); state.card = card; state.selection = { ...card.handle, feature }; selectionCaption(); const result = await rpc("derivativeSelect", { ...nativePin(card), object: card.id, feature });
+  const featureNative = native(result.featureRecord), selected = result.featureRecord ? { ...card, native: featureNative, title: featureNative.title || featureNative.name || featureNative.canonicalLabel || feature } : card;
   await showContext(selected, { ...(result.context || {}), native: native(result.featureRecord) || result.context?.native, correspondences: result.correspondence?.correspondences, relations: result.featureRelations || result.context?.relations }, result.related || []); }
 async function load() {
   const file = await rpc("derivativeDescribe", { version: state.version || undefined }); state.file = file; state.selection = null; state.card = null;
@@ -402,12 +491,12 @@ function openSelection(mode) {
     if (mode === "/open") { state.version = null; state.section = null; state.task = { selections: [], controls: {}, inputs: {}, parameters: {} }; by("conversation-log").replaceChildren(); } await load(); } catch (reason) { error(reason); } }; picker.click();
 }
 async function ask(utterance, clarification) {
-  const context = { namespace: state.file.namespace, revision: state.file.revision, version: state.version, section: state.section, selection: state.selection, locale: navigator.language, units: "file-native" };
-  const response = await rpc("conversationResolve", { utterance, expected: state.file.revision, context, selection: state.selection, clarification, previous: state.lastResolution }); state.lastResolution = response.resolution || response.id || null;
+  const pin = nativePin(state.selection || state.file), context = { namespace: pin.namespace, revision: pin.revision, version: state.selection?.version || state.version, section: state.section, selection: state.selection, locale: navigator.language, units: "file-native" };
+  const response = await rpc("conversationResolve", { ...pin, utterance, context, selection: state.selection, clarification, previous: state.lastResolution }); state.lastResolution = response.resolution || response.id || null;
   const entry = el("article", null, "conversation-entry"); entry.append(el("p", utterance, "question"));
   if (response.state === "ambiguous" || response.alternatives?.length) { entry.append(el("p", response.question || "Which interpretation do you mean?")); for (const alternative of response.alternatives || []) entry.append(button(alternative.label || display(alternative.intent), () => ask(utterance, { resolution: state.lastResolution, choice: alternative.id }))); }
   else { entry.append(el("p", display(response.answer?.text || response.text || response.answer || response.reason || response.result))); for (const reference of response.references || []) entry.append(sourceButton(reference.object, reference.label));
-    if (response.patch && response.state === "awaiting-authorization") entry.append(button("Apply this change", async () => { const committed = await rpc("conversationCommit", { resolution: state.lastResolution, expected: state.file.revision, patch: response.patch }); entry.append(el("p", display(committed.answer || committed.reason || "The recorded change was applied."))); await load(); }));
+    if (response.patch && response.state === "awaiting-authorization") { const resolution = state.lastResolution; entry.append(button("Apply this change", async () => { const committed = await rpc("conversationCommit", { ...pin, resolution, patch: response.patch }); entry.append(el("p", display(committed.answer || committed.reason || "The recorded change was applied."))); await load(); })); }
     if (response.revision && response.revision !== state.file.revision) await load(); }
   by("conversation-log").append(entry); entry.scrollIntoView({ block: "nearest" });
 }
@@ -419,10 +508,10 @@ by("home").onclick = event => { event.preventDefault(); if (state.file?.sections
 by("file-menu").onclick = () => { const open = by("file-options").hidden; by("file-options").hidden = !open; by("file-menu").setAttribute("aria-expanded", String(open)); };
 by("context-dismiss").onclick = () => by("context").hidden = true; by("expanded-close").onclick = () => by("expanded").close(); by("expanded").onclose = () => { dispose(true); by("expanded-content").replaceChildren(); };
 by("export").onclick = async () => { by("file-options").hidden = true; if (!state.card) { status("Select the content you want to export."); return; } try {
-  by("expanded-title").textContent = `Export ${state.card.title}`; by("expanded-role").textContent = "Conventional files"; const box = el("div", null, "actions"), card = state.card;
-  for (const format of card.native.exports || []) box.append(button(format.label || format.format, async () => { const result = await rpc("nativeExport", { object: card.id, expected: state.file.revision, format: format.format }); if (!result.resource || !result.mime) throw new Error(result.reason || "The export has no materialized file."); const anchor = el("a"); anchor.href = mediaURL(result, card); anchor.download = result.filename; anchor.click(); }));
+  dispose(true); by("expanded-title").textContent = `Export ${state.card.title}`; by("expanded-role").textContent = "Conventional files"; const box = el("div", null, "actions"), card = state.card;
+  for (const format of card.native.exports || []) box.append(button(format.label || format.format, async () => { const result = await rpc("nativeExport", { ...nativePin(card), object: card.id, format: format.format }); if (!result.resource || !result.mime) throw new Error(result.reason || "The export has no materialized file."); const anchor = el("a"); anchor.href = mediaURL(result, card); anchor.download = result.filename; anchor.click(); }));
   if (!box.children.length) unavailable(box, "No conventional export is available for this selection in this revision."); by("expanded-content").replaceChildren(box); if (!by("expanded").open) by("expanded").showModal(); } catch (reason) { error(reason); } };
-by("revisions").onclick = async () => { by("file-options").hidden = true; try { const history = await rpc("history"), box = el("div"); for (const revision of history.revisions || history) { const id = typeof revision === "string" ? revision : revision.id || revision.revision, row = el("article", null, "revision-entry"); row.append(el("h3", revision.title || id.slice(0, 16))); if (revision.reason) row.append(el("p", revision.reason)); row.append(button("Compare with current revision", async () => row.append(valueView(await rpc("compare", { before: id, after: state.file.revision }))))); box.append(row); }
+by("revisions").onclick = async () => { by("file-options").hidden = true; try { dispose(true); const history = await rpc("history"), box = el("div"); for (const revision of history.revisions || history) { const id = typeof revision === "string" ? revision : revision.id || revision.revision, row = el("article", null, "revision-entry"); row.append(el("h3", revision.title || id.slice(0, 16))); if (revision.reason) row.append(el("p", revision.reason)); row.append(button("Compare with current revision", async () => row.append(valueView(await rpc("compare", { before: id, after: state.file.revision }))))); box.append(row); }
   by("expanded-role").textContent = "Retained history"; by("expanded-title").textContent = state.file.title; by("expanded-content").replaceChildren(box); if (!by("expanded").open) by("expanded").showModal(); } catch (reason) { error(reason); } };
 document.addEventListener("click", event => { if (!event.target.closest("#file-menu,#file-options")) by("file-options").hidden = true; });
 load().catch(reason => { if (!reason.message.includes("E_NO_FILE")) error(reason); });

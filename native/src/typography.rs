@@ -71,6 +71,38 @@ pub(crate) fn lines(text:&str,size:f32,width:f32,face:Face)->Vec<String>{
     if result.is_empty(){result.push(String::new());}
     result
 }
+/// Complete bounded native prose layout. Paragraph breaks and extended
+/// grapheme clusters survive wrapping; reaching a resource bound is an error,
+/// never an apparently complete prefix of the selected knowledge.
+pub(crate) fn native_lines(text:&str,size:f32,width:f32,face:Face,cancel:&std::sync::atomic::AtomicBool)->crate::Result<Vec<String>>{
+    use unicode_linebreak::linebreaks;
+    use unicode_segmentation::UnicodeSegmentation;
+    if !size.is_finite()||!width.is_finite()||size<=0.||width<=0.||text.len()>8<<20{return Err("E_LIMIT: native text layout extent".into());}
+    let mut result=Vec::new();let mut shaping_work=0usize;
+    for paragraph in text.split('\n'){
+        let mut rest=paragraph.trim_end_matches('\r');if rest.is_empty(){result.push(String::new());continue;}
+        while !rest.is_empty(){
+            if cancel.load(std::sync::atomic::Ordering::Acquire){return Err("E_CANCELLED: native text layout".into());}
+            if result.len()>=1_000_000{return Err("E_LIMIT: native text lines".into());}
+            let mut cut=0;
+            for(index,_)in linebreaks(rest){
+                let part=rest[..index].trim_end();if part.len()>4096{break;}
+                shaping_work=shaping_work.checked_add(part.len()).filter(|n|*n<=256<<20).ok_or("E_LIMIT: native text shaping work")?;
+                if measured(part,size,face)>width{break;}cut=index;
+            }
+            if cut==0{
+                for(index,cluster)in rest.grapheme_indices(true){
+                    let end=index+cluster.len();if cluster.len()>4096{return Err("E_LIMIT: native grapheme extent".into());}
+                    if end>4096&&cut>0{break;}
+                    shaping_work=shaping_work.checked_add(end).filter(|n|*n<=256<<20).ok_or("E_LIMIT: native text shaping work")?;
+                    if measured(&rest[..end],size,face)>width&&cut>0{break;}cut=end;
+                }
+            }
+            if cut==0{return Err("E_INTEGRITY: native text wrapping made no progress".into());}
+            result.push(rest[..cut].trim_end().to_owned());rest=rest[cut..].trim_start_matches(' ');
+        }
+    }Ok(result)
+}
 pub(crate) fn draw(f:&mut Frame,x:f32,baseline:f32,size:f32,text:&str,color:Rgb,max:f32,face:Face){
     let (face,glyphs,_)=shape(text,size,face);
     let font=raster(face);

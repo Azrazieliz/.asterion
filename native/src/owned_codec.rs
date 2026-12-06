@@ -19,7 +19,7 @@ fn compressed_rows(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{
     for pixels in rgba.chunks_exact(row){z.write_all(&[0])?;z.write_all(pixels)?;}Ok(z.finish()?)
 }
 fn png_header(width:usize,height:usize)->Result<Vec<u8>>{if width==0||height==0{return Err("E_TYPE: positive image extent".into());}let mut h=Vec::new();h.extend_from_slice(&u32::try_from(width)?.to_be_bytes());h.extend_from_slice(&u32::try_from(height)?.to_be_bytes());h.extend_from_slice(&[8,6,0,0,0]);Ok(h)}
-fn png(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"IDAT",&compressed_rows(rgba,width,height)?)?;png_chunk(&mut out,b"IEND",&[])?;Ok(out)}
+fn png(rgba:&[u8],width:usize,height:usize)->Result<Vec<u8>>{let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;png_chunk(&mut out,b"IDAT",&compressed_rows(rgba,width,height)?)?;png_chunk(&mut out,b"IEND",&[])?;Ok(out)}
 
 fn pixels(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<u8>>,usize,usize)>{
     let dimensions=shape(value)?;let values=value["values"].as_array().ok_or("E_TYPE: actual pixel values")?;
@@ -53,7 +53,7 @@ fn rational(value:&Value)->Result<(u64,u64)>{
 }
 fn animation(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,plays:u32)->Result<Vec<u8>>{
     let durations=durations.as_array().filter(|d|d.len()==frames.len()).ok_or("E_TYPE: exact frame schedule")?;
-    let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;
+    let mut out=b"\x89PNG\r\n\x1a\n".to_vec();png_chunk(&mut out,b"IHDR",&png_header(width,height)?)?;png_chunk(&mut out,b"sRGB",&[0])?;
     let mut control=Vec::new();control.extend_from_slice(&u32::try_from(frames.len())?.to_be_bytes());control.extend_from_slice(&plays.to_be_bytes());png_chunk(&mut out,b"acTL",&control)?;
     let mut sequence=0u32;
     for(index,frame)in frames.iter().enumerate(){let(n,d)=rational(&durations[index])?;let(n,d)=(u16::try_from(n).map_err(|_|"E_RANGE: exact APNG numerator")?,u16::try_from(d).map_err(|_|"E_RANGE: exact APNG denominator")?);
@@ -72,6 +72,63 @@ fn ugoira(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value)->Result<V
         archive.start_file(&filename,options)?;archive.write_all(&png(frame,width,height)?)?;schedule.push(json!({"file":filename,"delay":u64::try_from(millis/u128::from(d))?}));
     }archive.start_file("animation.json",options)?;archive.write_all(&serde_json::to_vec(&json!({"frames":schedule}))?)?;Ok(archive.finish()?.into_inner())
 }
+
+fn atom(kind:&[u8;4],body:&[u8])->Result<Vec<u8>>{
+    let length=body.len().checked_add(8).ok_or("E_LIMIT: movie atom extent")?;
+    let mut output=Vec::new();
+    if let Ok(length)=u32::try_from(length){output.extend_from_slice(&length.to_be_bytes());output.extend_from_slice(kind);}
+    else{output.extend_from_slice(&1u32.to_be_bytes());output.extend_from_slice(kind);output.extend_from_slice(&u64::try_from(body.len().checked_add(16).ok_or("E_LIMIT: large movie atom")?)?.to_be_bytes());}
+    output.extend_from_slice(body);Ok(output)
+}
+fn full_atom(kind:&[u8;4],version:u8,flags:u32,body:&[u8])->Result<Vec<u8>>{
+    if flags>0x00ff_ffff{return Err("E_TYPE: movie atom flags".into());}
+    let mut value=vec![version];value.extend_from_slice(&flags.to_be_bytes()[1..]);value.extend_from_slice(body);atom(kind,&value)
+}
+fn movie_matrix()->Vec<u8>{[0x0001_0000u32,0,0,0,0x0001_0000,0,0,0,0x4000_0000].iter().flat_map(|x|x.to_be_bytes()).collect()}
+fn gcd(mut a:u64,mut b:u64)->u64{while b!=0{let r=a%b;a=b;b=r;}a}
+
+/// A conventional QuickTime movie with lossless, independently decodable PNG
+/// samples. The native frame schedule is preserved as exact stts durations;
+/// there is no duplicated terminal frame, hidden frame-rate rounding, lossy
+/// chroma conversion, or dependency on an acquired video model.
+/// Atom and sample definitions: developer.apple.com/documentation/quicktime-file-format.
+fn movie(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    let schedule=durations.as_array().filter(|v|!v.is_empty()&&v.len()==frames.len()).ok_or("E_TYPE: exact video frame schedule")?;
+    let times=schedule.iter().map(rational).collect::<Result<Vec<_>>>()?;
+    let scale=times.iter().try_fold(1u64,|scale,(_,den)|scale.checked_div(gcd(scale,*den)).and_then(|n|n.checked_mul(*den)).filter(|n|*n<=u64::from(u32::MAX)).ok_or("E_RANGE: exact video time scale"))?;
+    let ticks=times.iter().map(|(n,d)|n.checked_mul(scale/d).and_then(|n|u32::try_from(n).ok()).ok_or_else(||"E_RANGE: exact video sample duration".into())).collect::<Result<Vec<_>>>()?;
+    let duration=ticks.iter().try_fold(0u64,|a,n|a.checked_add(u64::from(*n)).ok_or("E_LIMIT: movie duration"))?;
+    let sample_count=u32::try_from(frames.len())?;let w=u16::try_from(width).map_err(|_|"E_RANGE: QuickTime video width")?;let h=u16::try_from(height).map_err(|_|"E_RANGE: QuickTime video height")?;
+    let mut ftyp=b"qt  ".to_vec();ftyp.extend_from_slice(&0u32.to_be_bytes());ftyp.extend_from_slice(b"qt  ");let ftyp=atom(b"ftyp",&ftyp)?;
+    // The media data atom uses its 64-bit size form, so large outputs retain
+    // their correct offsets without a second encoding or a 4-GiB wraparound.
+    let mut mdat=Vec::new();let mut offsets=Vec::new();let mut sizes=Vec::new();
+    for frame in frames{b.charge(u64::try_from(frame.len())?,c)?;let sample=png(frame,width,height)?;b.reserve(u64::try_from(sample.len())?)?;
+        offsets.push(u64::try_from(ftyp.len())?.checked_add(16).and_then(|n|n.checked_add(mdat.len()as u64)).ok_or("E_LIMIT: movie sample offset")?);
+        sizes.push(u32::try_from(sample.len()).map_err(|_|"E_RANGE: video sample byte count")?);mdat.extend_from_slice(&sample);
+    }
+    let mut mvhd=Vec::new();mvhd.extend_from_slice(&[0;16]);mvhd.extend_from_slice(&(scale as u32).to_be_bytes());mvhd.extend_from_slice(&duration.to_be_bytes());
+    mvhd.extend_from_slice(&0x0001_0000u32.to_be_bytes());mvhd.extend_from_slice(&0x0100u16.to_be_bytes());mvhd.extend_from_slice(&[0;10]);mvhd.extend(movie_matrix());mvhd.extend_from_slice(&[0;24]);mvhd.extend_from_slice(&2u32.to_be_bytes());
+    let mut tkhd=Vec::new();tkhd.extend_from_slice(&[0;16]);tkhd.extend_from_slice(&1u32.to_be_bytes());tkhd.extend_from_slice(&[0;4]);tkhd.extend_from_slice(&duration.to_be_bytes());tkhd.extend_from_slice(&[0;16]);tkhd.extend(movie_matrix());tkhd.extend_from_slice(&(u32::from(w)<<16).to_be_bytes());tkhd.extend_from_slice(&(u32::from(h)<<16).to_be_bytes());
+    let mut mdhd=Vec::new();mdhd.extend_from_slice(&[0;16]);mdhd.extend_from_slice(&(scale as u32).to_be_bytes());mdhd.extend_from_slice(&duration.to_be_bytes());mdhd.extend_from_slice(&[0;4]);
+    let mut handler=b"mhlrvide".to_vec();handler.extend_from_slice(&[0;12]);let name=b"Asterion video";handler.push(u8::try_from(name.len())?);handler.extend_from_slice(name);
+    let mut sample=vec![0;6];sample.extend_from_slice(&1u16.to_be_bytes());sample.extend_from_slice(&[0;16]);sample.extend_from_slice(&w.to_be_bytes());sample.extend_from_slice(&h.to_be_bytes());
+    sample.extend_from_slice(&0x0048_0000u32.to_be_bytes());sample.extend_from_slice(&0x0048_0000u32.to_be_bytes());sample.extend_from_slice(&[0;4]);sample.extend_from_slice(&1u16.to_be_bytes());
+    let mut compressor=[0u8;32];compressor[0]=3;compressor[1..4].copy_from_slice(b"PNG");sample.extend_from_slice(&compressor);sample.extend_from_slice(&32u16.to_be_bytes());sample.extend_from_slice(&(-1i16).to_be_bytes());
+    let mut stsd=1u32.to_be_bytes().to_vec();stsd.extend(atom(b"png ",&sample)?);
+    let mut runs=Vec::<(u32,u32)>::new();for delta in ticks{if let Some((count,last))=runs.last_mut(){if *last==delta&&*count<u32::MAX{*count+=1;continue;}}runs.push((1,delta));}
+    let mut stts=u32::try_from(runs.len())?.to_be_bytes().to_vec();for(count,delta)in runs{stts.extend_from_slice(&count.to_be_bytes());stts.extend_from_slice(&delta.to_be_bytes());}
+    let stsc=[1u32,1,1,1].iter().flat_map(|v|v.to_be_bytes()).collect::<Vec<_>>();
+    let mut stsz=0u32.to_be_bytes().to_vec();stsz.extend_from_slice(&sample_count.to_be_bytes());for size in sizes{stsz.extend_from_slice(&size.to_be_bytes());}
+    let mut co64=sample_count.to_be_bytes().to_vec();for offset in offsets{co64.extend_from_slice(&offset.to_be_bytes());}
+    let mut table=full_atom(b"stsd",0,0,&stsd)?;table.extend(full_atom(b"stts",0,0,&stts)?);table.extend(full_atom(b"stsc",0,0,&stsc)?);table.extend(full_atom(b"stsz",0,0,&stsz)?);table.extend(full_atom(b"co64",0,0,&co64)?);
+    let mut dref=1u32.to_be_bytes().to_vec();dref.extend(full_atom(b"url ",0,1,&[])?);
+    let mut minf=full_atom(b"vmhd",0,1,&[0;8])?;minf.extend(atom(b"dinf",&full_atom(b"dref",0,0,&dref)?)?);minf.extend(atom(b"stbl",&table)?);
+    let mut mdia=full_atom(b"mdhd",1,0,&mdhd)?;mdia.extend(full_atom(b"hdlr",0,0,&handler)?);mdia.extend(atom(b"minf",&minf)?);
+    let mut track=full_atom(b"tkhd",1,7,&tkhd)?;track.extend(atom(b"mdia",&mdia)?);let mut moov=full_atom(b"mvhd",1,0,&mvhd)?;moov.extend(atom(b"trak",&track)?);
+    let mut output=ftyp;output.extend_from_slice(&1u32.to_be_bytes());output.extend_from_slice(b"mdat");output.extend_from_slice(&u64::try_from(mdat.len().checked_add(16).ok_or("E_LIMIT: video data extent")?)?.to_be_bytes());output.extend_from_slice(&mdat);output.extend(atom(b"moov",&moov)?);
+    b.release(u64::try_from(mdat.len())?);Ok(output)
+}
 fn wav(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let dimensions=shape(value)?;let values=value["values"].as_array().ok_or("E_TYPE: waveform samples")?;
     if byte_extent(&dimensions)?!=values.len(){return Err("E_TYPE: waveform extent".into());}
@@ -82,10 +139,12 @@ fn wav(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>
     if rate==0||channels==0||!matches!(depth,16|24|32){return Err("E_TYPE: PCM sample profile".into());}
     b.charge(u64::try_from(values.len())?,c)?;let mut output=Cursor::new(Vec::new());
     let spec=hound::WavSpec{channels:u16::try_from(channels)?,sample_rate:rate,bits_per_sample:depth,sample_format:hound::SampleFormat::Int};
-    {let mut writer=hound::WavWriter::new(&mut output,spec)?;let maximum=((1u64<<(depth-1))-1)as f64;
+    {let mut writer=hound::WavWriter::new(&mut output,spec)?;let scale=(1u64<<(depth-1))as f64;
         for frame in 0..frames{for channel in 0..channels{let index=if planar{channel*frames+frame}else{frame*channels+channel};let value=number(&values[index])?;
             if !(-1.0..=1.0).contains(&value){return Err("E_PREDICATE: waveform sample ceiling".into());}
-            writer.write_sample(libm::round(value*maximum)as i32)?;
+            let scaled=value*scale;let lower=libm::floor(scaled);let delta=scaled-lower;
+            let rounded=if delta>0.5||(delta==0.5&&(lower as i64)&1!=0){lower+1.0}else{lower};
+            writer.write_sample(rounded.clamp(-scale,scale-1.0)as i32)?;
         }}writer.finalize()?;}
     Ok(output.into_inner())
 }
@@ -95,6 +154,28 @@ fn native_array(v:&Value,columns:usize)->Result<Vec<f32>>{
     for row in rows{let row=row.as_array().filter(|r|r.len()==columns).ok_or("E_TYPE: native mesh row")?;for value in row{let value=number(value)?;if value.abs()>f32::MAX as f64{return Err("E_RANGE: native mesh f32".into());}result.push(value as f32);}}Ok(result)
 }
 fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    let mut normalized=mesh.clone();
+    if let Some(components)=mesh["components"].as_array(){
+        normalized["parts"]=json!(components.iter().map(|component|{
+            let mut part=component.clone();part["name"]=component["id"].clone();part["faces"]=component["triangles"].clone();
+            if let Some(joints)=component.get("joint_indices"){part["joints"]=joints.clone();}part
+        }).collect::<Vec<_>>());
+        if let Some(joints)=mesh["joints"].as_array(){
+            let mut skeleton=Vec::new();for(index,joint)in joints.iter().enumerate(){
+                let mut native=joint.clone();native["name"]=joint["id"].clone();
+                if native.get("rotation").is_none(){native["rotation"]=json!([0,0,0,1]);}if native.get("scale").is_none(){native["scale"]=json!([1,1,1]);}
+                let matrix=mesh["inverse_bind_matrices"][index].as_array().filter(|v|v.len()==4).ok_or("E_TYPE: actual inverse bind matrix")?;
+                let mut column_major=Vec::new();for column in 0..4{for row in matrix{column_major.push(number(row.as_array().filter(|v|v.len()==4).ok_or("E_TYPE: inverse bind matrix row")?.get(column).ok_or("E_TYPE: inverse bind matrix column")?)?);}}
+                native["inverse_bind"]=json!(column_major);skeleton.push(native);
+            }normalized["skeleton"]=json!(skeleton);
+        }
+        normalized["materials"]=json!(mesh["materials"].as_array().ok_or("E_TYPE: actual material array")?.iter().map(|material|{
+            let mut result=json!({"name":material["id"],"pbrMetallicRoughness":{"baseColorFactor":material["base_color"],
+                "metallicFactor":material["metallic"],"roughnessFactor":material["roughness"]}});
+            if let Some(texture)=material.get("texture_rgba"){result["nativeTexture"]=texture.clone();}result
+        }).collect::<Vec<_>>());
+    }
+    let mesh=&normalized;
     let parts=mesh["parts"].as_array().ok_or("E_TYPE: editable native parts")?;
     let(mut binary,mut views,mut accessors,mut meshes,mut nodes)=(Vec::<u8>::new(),Vec::new(),Vec::new(),Vec::new(),Vec::new());
     let mut append=|data:&[u8],component:u32,kind:&str,count:usize,min:Option<Value>,max:Option<Value>|->Result<usize>{
@@ -131,10 +212,21 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
             let children=skeleton.iter().enumerate().filter(|(_,candidate)|candidate["parent"].as_u64()==Some(index as u64)).map(|(i,_)|mesh_nodes+i).collect::<Vec<_>>();if !children.is_empty(){node["children"]=json!(children);}nodes.push(node);}
         skins.push(json!({"joints":(mesh_nodes..mesh_nodes+skeleton.len()).collect::<Vec<_>>(),"inverseBindMatrices":inverse_id}));
     }
-    drop(append);padded(&mut binary,0);
+    drop(append);
+    let mut materials=mesh.get("materials").cloned().unwrap_or(json!([]));let mut images=Vec::new();let mut textures=Vec::new();
+    for material in materials.as_array_mut().ok_or("E_TYPE: actual material array")?{
+        if let Some(texture)=material.as_object_mut().ok_or("E_TYPE: material record")?.remove("nativeTexture"){
+            let(frames,width,height)=pixels(&json!({"layout":"HWC","sampleDomain":"byte"}),&texture,b,c)?;
+            if frames.len()!=1{return Err("E_TYPE: static material texture frame count".into());}let encoded=png(&frames[0],width,height)?;
+            b.release(u64::try_from(width.checked_mul(height).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: texture extent")?)?);
+            padded(&mut binary,0);let view=views.len();views.push(json!({"buffer":0,"byteOffset":binary.len(),"byteLength":encoded.len()}));binary.extend(encoded);
+            let image=images.len();images.push(json!({"bufferView":view,"mimeType":"image/png"}));let index=textures.len();textures.push(json!({"source":image}));
+            material["pbrMetallicRoughness"]["baseColorTexture"]=json!({"index":index});
+        }
+    }padded(&mut binary,0);
     let mut scene=(0..mesh_nodes).collect::<Vec<_>>();if let Some(skeleton)=mesh["skeleton"].as_array(){scene.extend(skeleton.iter().enumerate().filter(|(_,joint)|joint["parent"].is_null()).map(|(i,_)|mesh_nodes+i));}
     let mut document=json!({"asset":{"version":"2.0","generator":"Asterion native owned output"},"scene":0,"scenes":[{"nodes":scene}],
-        "nodes":nodes,"meshes":meshes,"skins":skins,"materials":mesh.get("materials").cloned().unwrap_or(json!([])),
+        "nodes":nodes,"meshes":meshes,"skins":skins,"materials":materials,"images":images,"textures":textures,
         "buffers":[{"byteLength":binary.len()}],"bufferViews":views,"accessors":accessors});
     // Original extension/native data is retained as explicit editable extras;
     // normative glTF material/rig arrays remain ordinary independent data.
@@ -153,12 +245,13 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     let format=program["format"].as_str().ok_or("E_TYPE: codec format")?;let port=program["input"].as_str().ok_or("E_TYPE: codec input port")?;
     let input=inputs.get(port).ok_or("E_TYPE: codec actual input")?;
     let(bytes,mime)=match format{
-        "png"|"apng"|"ugoira"=>{let(frames,w,h)=pixels(program,input,b,c)?;let bytes=match format{
+        "png"|"apng"|"ugoira"|"mov"=>{let(frames,w,h)=pixels(program,input,b,c)?;let bytes=match format{
             "png"=>{if frames.len()!=1{return Err("E_TYPE: still image frame count".into());}png(&frames[0],w,h)?},
             "apng"=>animation(&frames,w,h,&inputs["durations"],u32::try_from(program["plays"].as_u64().unwrap_or(0))?)?,
-            _=>ugoira(&frames,w,h,&inputs["durations"])?};
+            "ugoira"=>ugoira(&frames,w,h,&inputs["durations"])?,
+            _=>movie(&frames,w,h,&inputs["durations"],b,c)?};
             b.release(u64::try_from(byte_extent(&[frames.len(),w,h,4])?)?);
-            (bytes,if format=="png"{"image/png"}else if format=="apng"{"image/apng"}else{"application/zip"})},
+            (bytes,if format=="png"{"image/png"}else if format=="apng"{"image/apng"}else if format=="mov"{"video/quicktime"}else{"application/zip"})},
         "wav"=>(wav(program,input,b,c)?,"audio/wav"),
         "glb"=>(glb(input,b,c)?,"model/gltf-binary"),
         "txt"|"markdown"=>(input.as_str().ok_or("E_TYPE: authored native text")?.as_bytes().to_vec(),if format=="txt"{"text/plain"}else{"text/markdown"}),

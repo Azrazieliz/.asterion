@@ -9,6 +9,23 @@ from .contracts import OwnedFault
 END, PART, VERTEX, FACE, MATERIAL, JOINT, SKIN, CLOSE = 2, 8, 9, 10, 11, 12, 13, 14
 
 
+def joint_transform(joint, *, device=None, dtype=torch.float64):
+    q = torch.as_tensor(joint["rotation"], device=device, dtype=dtype)
+    if q.shape != (4,) or torch.linalg.vector_norm(q) <= 1e-12:
+        raise OwnedFault("invalid_rig", "Native joint has no valid quaternion")
+    x, y, z, w = q / torch.linalg.vector_norm(q)
+    rows = (torch.stack((1 - 2 * (y*y + z*z), 2 * (x*y - z*w), 2 * (x*z + y*w))),
+            torch.stack((2 * (x*y + z*w), 1 - 2 * (x*x + z*z), 2 * (y*z - x*w))),
+            torch.stack((2 * (x*z - y*w), 2 * (y*z + x*w), 1 - 2 * (x*x + y*y))))
+    matrix = torch.eye(4, device=device, dtype=dtype)
+    scale = torch.as_tensor(joint["scale"], device=device, dtype=dtype)
+    if scale.shape != (3,) or not torch.isfinite(scale).all() or (scale <= 0).any():
+        raise OwnedFault("invalid_rig", "Native joint scale is not invertible")
+    matrix[:3, :3] = torch.stack(rows) * scale[None]
+    matrix[:3, 3] = torch.as_tensor(joint["translation"], device=device, dtype=dtype)
+    return matrix
+
+
 def construct_mesh(model, context, request, budget):
     """Interpret learned native geometry programs with exact incidence guards.
 
@@ -44,8 +61,7 @@ def construct_mesh(model, context, request, budget):
             if joints:
                 transforms = []
                 for joint in joints:
-                    matrix = torch.eye(4, device=device)
-                    matrix[:3, 3] = torch.tensor(joint["translation"], device=device)
+                    matrix = joint_transform(joint, device=device)
                     if joint["parent"] is not None:
                         matrix = transforms[joint["parent"]] @ matrix
                     transforms.append(matrix)
@@ -82,10 +98,19 @@ def construct_mesh(model, context, request, budget):
                               "native_controls": material[6:].cpu().tolist()})
         elif event == JOINT:
             joint = output["joint"][0, -1]
-            parent = None if not joints else int(torch.sigmoid(joint[6]).item() * len(joints))
+            parent = None
+            if joints and float(joint[15]) < 0:
+                logits = output["joint_parent_pointer"][0, -1]
+                parent = int(logits.argmax()) if temperature == 0 else int(torch.multinomial(torch.softmax(logits / temperature, -1), 1, generator=generator))
+            quaternion = joint[3:7]
+            axis = joint[10:13]
+            if torch.linalg.vector_norm(quaternion) <= 1e-12 or torch.linalg.vector_norm(axis) <= 1e-12:
+                raise OwnedFault("unaccepted_candidate", "Generated joint orientation/axis is unidentifiable")
             joints.append({"id": f"joint-{len(joints)}", "parent": parent, "translation": joint[:3].cpu().tolist(),
-                           "limits": [float(-torch.nn.functional.softplus(joint[3])), float(torch.nn.functional.softplus(joint[4]))],
-                           "axis": [0, 0, 1]})
+                           "rotation": torch.nn.functional.normalize(quaternion, dim=0).cpu().tolist(),
+                           "scale": torch.exp(joint[7:10].clamp(-8, 8)).cpu().tolist(),
+                           "limits": [float(-torch.nn.functional.softplus(joint[13])), float(torch.nn.functional.softplus(joint[14]))],
+                           "axis": torch.nn.functional.normalize(axis, dim=0).cpu().tolist()})
         elif event == SKIN:
             weights = output["skin_weights"][0, -1]
             count = min(4, len(joints))

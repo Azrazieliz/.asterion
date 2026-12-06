@@ -55,6 +55,227 @@ def resource_functions():
     ], record(bytes=var("bytes"), metadata=var("info"), handle=handle)))}
 
 
+def length(value):
+    return {"op": "length", "value": value}
+
+
+def arithmetic(operator, *values):
+    return {"op": "arithmetic", "operator": operator, "args": list(values)}
+
+
+def value_functions():
+    """Representation-only operations; learned choices stay in owned models."""
+    return {
+        "padded_tokens": function(["tokens", "capacity"], require(compare("le", length(var("tokens")), var("capacity")),
+            record(shape=array(const(1), var("capacity")), values=map_({"op": "range", "start": const(0), "end": var("capacity")}, "i",
+                branch(compare("lt", var("i"), length(var("tokens"))), at(var("tokens"), var("i")), const(0)))), "token-capacity-requires-resume")),
+        "choose": function(["decoded", "seed", "deterministic"], bind([
+            ("values", require(get(var("decoded"), "/complete"), get(var("decoded"), "/values"), "decode-frontier-incomplete")),
+            ("values", require(compare("gt", length(var("values")), const(0)), var("values"), "no-valid-owned-construction")),
+            ("values", require(branch(var("deterministic"), compare("eq", length(var("values")), const(1)), const(True)), var("values"), "ambiguous-owned-construction")),
+            ("random", get({"op": "random", "seed": var("seed"), "stream": "owned-structural-choice", "shape": const([1]), "distribution": "uniform"}, "/values")),
+            ("index", {"op": "fold", "value": {"op": "range", "start": const(0), "end": length(var("values"))}, "itemName": "i", "initial": const(0),
+                       "body": branch(compare("ge", at(var("random"), const(0)), arithmetic("div", var("i"), length(var("values")))), var("i"), var("acc"))}),
+        ], at(var("values"), var("index")))),
+    }
+
+
+def native_result(profile, namespace, plan, *, payload, construction, encoded=None, format_=None, medium=None):
+    inputs = {"op": "input", "path": ""}
+    values = [
+        ("identity_scope", record(operation=const(plan["operation"]), revision=get(inputs, "/revision"), input=inputs)),
+        ("output_id", call("identity", const(namespace), get(inputs, "/seed"), record(scope=var("identity_scope"), role=const("output")))),
+        ("construction_id", call("identity", const(namespace), get(inputs, "/seed"), record(scope=var("identity_scope"), role=const("construction")))),
+    ]
+    payload = merge(payload, record(role=const("executable.results"), construction=var("construction_id"),
+        title=get(inputs, "/instruction"), acquisitionState=const("trained_candidate")))
+    artifacts = const([])
+    if encoded is not None:
+        values.append(("artifact_id", call("identity", const(namespace), get(inputs, "/seed"), record(scope=var("identity_scope"), role=const("artifact")))))
+        filename = const(plan.get("filename", "Asterion-output." + format_))
+        payload = merge(payload, record(resource=var("artifact_id"), mime=get(encoded, "/mime"),
+            exports=array(record(format=const(format_), resource=var("artifact_id"), filename=filename))))
+        artifacts = array(record(id=var("artifact_id"), bytes=get(encoded, "/bytes"), mime=get(encoded, "/mime"),
+                                 sha256=get(encoded, "/sha256"), filename=filename, construction=var("construction_id")))
+    return bind(values, record(artifacts=artifacts, objects=array(
+        record(id=var("output_id"), kind=const("Object"), type=const(medium or "owned:" + profile + "-result"), payload=payload),
+        record(id=var("construction_id"), kind=const("Object"), type=const("owned:" + profile + "-construction"), payload=construction)),
+        outputs=array(var("output_id")), construction=var("construction_id"), state=const("unaccepted-candidate")))
+
+
+def audio_program(profile, namespace, plan, operations):
+    if profile != "E05":
+        raise OwnedFault("incompatible_plan", "Owned score/waveform controller requires Sound")
+    entries = {name: operations[operation] for name, operation in plan["entries"].items()}
+    required = {"context", "structure", "structure_context", "flow", "codec", "export"}
+    if not required <= entries.keys():
+        raise OwnedFault("incomplete_plan", "Sound lacks actual owned structural/field/codec mechanisms")
+    inputs = {"op": "input", "path": ""}
+    selected = var("selected")
+    values = [
+        ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
+        ("decoded", get(native_invocation(namespace, entries["structure"], record(context_tensor=get(var("encoded"), "/context"), context_mask=get(var("encoded"), "/mask"))), "/result")),
+        ("selected", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", False))),
+        ("score", get(selected, "/value")),
+        ("tokens", call("padded_tokens", get(selected, "/tokens"), const(plan["structure_capacity"]))),
+        ("condition", get(native_invocation(namespace, entries["structure_context"], record(tokens=var("tokens"), native=get(var("encoded"), "/context"), native_mask=get(var("encoded"), "/mask"))), "/result/outputs")),
+        ("initial", {"op": "random", "seed": get(inputs, "/seed"), "stream": "owned-sound-flow", "shape": const(plan["latent_shape"]), "distribution": "normal"}),
+        ("latent", get(native_invocation(namespace, entries["flow"], record(state=var("initial"), native=get(var("condition"), "/context"),
+             native_mask=get(var("condition"), "/mask"), time=const({"shape": [1], "values": [0]}))), "/result/outputs/state")),
+        ("audio", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
+        ("encoded_output", get(native_invocation(namespace, entries["export"], record(media=var("audio"))), "/result")),
+    ]
+    construction = record(score=var("score"), tokens=get(selected, "/tokens"), latent=var("latent"), audio=var("audio"),
+        seed=get(inputs, "/seed"), source_revision=get(inputs, "/revision"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
+    body = bind(values, native_result(profile, namespace, plan, payload=record(sampleRate=const(plan["sample_rate"]), samples=const(plan["samples"]), score=var("score")),
+        construction=construction, encoded=var("encoded_output"), format_="wav", medium="media:audio"))
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": {**uuid_functions(), **value_functions()}, "body": body}
+
+
+def text_program(profile, namespace, plan, operations):
+    if profile != "E07":
+        raise OwnedFault("incompatible_plan", "Owned document controller requires Writing")
+    entries = {name: operations[operation] for name, operation in plan["entries"].items()}
+    if not {"context", "plan", "plan_context", "document", "export"} <= entries.keys():
+        raise OwnedFault("incomplete_plan", "Writing lacks actual owned plan/realization/codec mechanisms")
+    inputs = {"op": "input", "path": ""}
+    values = [
+        ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
+        ("planned", get(native_invocation(namespace, entries["plan"], record(context_tensor=get(var("encoded"), "/context"), context_mask=get(var("encoded"), "/mask"))), "/result")),
+        ("plan", call("choose", var("planned"), get(inputs, "/seed"), get(inputs, "/deterministic", False))),
+        ("plan_tokens", call("padded_tokens", get(var("plan"), "/tokens"), const(plan["plan_capacity"]))),
+        ("condition", get(native_invocation(namespace, entries["plan_context"], record(tokens=var("plan_tokens"), native=get(var("encoded"), "/context"), native_mask=get(var("encoded"), "/mask"))), "/result/outputs")),
+        ("documents", get(native_invocation(namespace, entries["document"], record(context_tensor=get(var("condition"), "/context"), context_mask=get(var("condition"), "/mask"))), "/result")),
+        ("document", call("choose", var("documents"), record(seed=get(inputs, "/seed"), plan=get(var("plan"), "/value")), get(inputs, "/deterministic", False))),
+        ("text", get(var("document"), "/value/text")),
+        ("encoded_output", get(native_invocation(namespace, entries["export"], record(text=var("text"))), "/result")),
+    ]
+    body = bind(values, native_result(profile, namespace, plan, payload=record(text=var("text"), discourse=get(var("plan"), "/value")),
+        construction=record(text=var("text"), tokens=get(var("document"), "/tokens"), plan=get(var("plan"), "/value"),
+                            planTokens=get(var("plan"), "/tokens"), seed=get(inputs, "/seed"), ownedOperations=const(entries), empiricalAcceptance=const("pending")),
+        encoded=var("encoded_output"), format_="txt", medium="media:text"))
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": {**uuid_functions(), **value_functions()}, "body": body}
+
+
+def voice_program(profile, namespace, plan, operations):
+    if profile != "E06":
+        raise OwnedFault("incompatible_plan", "Owned phonology/performance controller requires Voice")
+    entries = {name: operations[operation] for name, operation in plan["entries"].items()}
+    if not {"context", "phonology", "performance", "performance_context", "flow", "codec", "export"} <= entries.keys():
+        raise OwnedFault("incomplete_plan", "Voice lacks actual owned pronunciation/performance/waveform closures")
+    inputs = {"op": "input", "path": ""}
+    capacity = plan["phone_capacity"]
+    values = [
+        ("text", {"op": "get", "value": inputs, "path": "/transcript", "default": get(inputs, "/instruction")}),
+        ("encoded", get(native_invocation(namespace, entries["context"], record(text=var("text"))), "/result")),
+        ("decoded", get(native_invocation(namespace, entries["phonology"], record(context_tensor=get(var("encoded"), "/context"), context_mask=get(var("encoded"), "/mask"))), "/result")),
+        ("pronunciation", get(call("choose", var("decoded"), get(inputs, "/seed"), const(True)), "/value")),
+        ("units", map_(get(var("pronunciation"), "/units"), "unit", require({"op": "and", "items": [
+            compare("le", get(var("unit"), "/start"), get(var("unit"), "/end")), compare("le", get(var("unit"), "/end"), length(var("text")))]}, var("unit"), "phonology-text-span"))),
+        ("phones", call("padded_tokens", map_(var("units"), "unit", get(var("unit"), "/phone")), const(capacity))),
+        ("phone_mask", record(shape=const([1,1,1,capacity]), values=map_({"op": "range", "start": const(0), "end": const(capacity)}, "i", branch(compare("lt", var("i"), length(var("units"))), const(1), const(0))))),
+        ("performance", get(native_invocation(namespace, entries["performance"], record(tokens=var("phones"), native=get(var("encoded"), "/context"), native_mask=get(var("encoded"), "/mask"))), "/result/outputs")),
+        ("identity_binding", get(inputs, "/voiceIdentity", None)),
+        ("identity", branch(compare("eq", var("identity_binding"), const(None)), get(var("performance"), "/acoustic"),
+            at(get({"op": "native.invoke", "request": record(namespace=get(var("identity_binding"), "/namespace"), revision=get(var("identity_binding"), "/revision"),
+                operation=get(var("identity_binding"), "/operation"), inputs={"op": "object", "entries": array(array(get(var("identity_binding"), "/performanceRole"), var("performance")))})}, "/result"),
+                get(var("identity_binding"), "/identityRole")))),
+        ("condition", get(native_invocation(namespace, entries["performance_context"], merge(var("performance"),
+            record(native=get(var("encoded"), "/context"), native_mask=get(var("encoded"), "/mask"), identity=var("identity"), phone_mask=var("phone_mask")))), "/result/outputs")),
+        ("initial", {"op": "random", "seed": get(inputs, "/seed"), "stream": "owned-voice-waveform", "shape": const(plan["latent_shape"]), "distribution": "normal"}),
+        ("latent", get(native_invocation(namespace, entries["flow"], record(state=var("initial"), native=get(var("condition"), "/context"), native_mask=get(var("condition"), "/mask"), time=const({"shape": [1], "values": [0]}))), "/result/outputs/state")),
+        ("audio", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
+        ("encoded_output", get(native_invocation(namespace, entries["export"], record(media=var("audio"))), "/result")),
+    ]
+    body = bind(values, native_result(profile, namespace, plan, payload=record(sampleRate=const(plan["sample_rate"]), samples=const(plan["samples"]),
+        transcript=var("text"), pronunciation=var("pronunciation"), performance=var("performance"), identity=var("identity_binding")),
+        construction=record(audio=var("audio"), latent=var("latent"), phones=var("phones"), performance=var("performance"), identity=var("identity"),
+                            seed=get(inputs, "/seed"), ownedOperations=const(entries), empiricalAcceptance=const("pending")),
+        encoded=var("encoded_output"), format_="wav", medium="media:audio"))
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": {**uuid_functions(), **value_functions()}, "body": body}
+
+
+def perception_program(profile, namespace, plan, operations):
+    if profile != "E08":
+        raise OwnedFault("incompatible_plan", "Owned evidence controller requires Identification")
+    entries = {name: operations[operation] for name, operation in plan["entries"].items()}
+    if not {"context", "source_decode", "perception"} <= entries.keys():
+        raise OwnedFault("incomplete_plan", "Identification lacks owned observation mechanisms")
+    inputs = {"op": "input", "path": ""}
+    values = [
+        ("sources", get(inputs, "/nativeInputs/source")),
+        ("source", require(compare("eq", length(var("sources")), const(1)), at(var("sources"), const(0)), "select-exact-source-evidence")),
+        ("raw", call("read_resource", var("source"))),
+        ("pixels", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("raw"), "/bytes"))), "/result/pixels")),
+        ("context", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result/context")),
+        ("observations", get(native_invocation(namespace, entries["perception"], record(image=var("pixels"), native=var("context"))), "/result/outputs")),
+    ]
+    if "interpret" in entries:
+        values.append(("identification", get(native_invocation(namespace, entries["interpret"], record(observations=var("observations"), source=var("source"),
+            taxonomy=get(inputs, "/taxonomy"), characters=get(inputs, "/characters", []))), "/result")))
+    else:
+        # This is explicitly retained observation state, never a successful
+        # identity claim. Construction admission requires the interpretation
+        # closure separately; the raw perception route remains independently useful.
+        values.append(("identification", record(status=const("unresolved"), observations=var("observations"), evidence=var("source"))))
+    body = bind(values, native_result(profile, namespace, plan, payload=record(observations=var("observations"), identification=var("identification"), source=var("source")),
+        construction=record(pixels=var("pixels"), observations=var("observations"), source=var("source"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))))
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": {**uuid_functions(), **resource_functions()}, "body": body}
+
+
+def spatial_program(profile, namespace, plan, operations):
+    if profile != "E03":
+        raise OwnedFault("incompatible_plan", "Owned native surface construction requires 3D Generation")
+    entries = {name: operations[operation] for name, operation in plan["entries"].items()}
+    if not {"context", "structure", "export"} <= entries.keys():
+        raise OwnedFault("incomplete_plan", "Editable 3D construction lacks its owned structural inference/codec")
+    inputs = {"op": "input", "path": ""}
+    values = [
+        ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
+        ("decoded", get(native_invocation(namespace, entries["structure"], record(context_tensor=get(var("encoded"), "/context"), context_mask=get(var("encoded"), "/mask"))), "/result")),
+        ("selected", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", False))),
+        ("asset", get(var("selected"), "/value")),
+        ("encoded_output", get(native_invocation(namespace, entries["export"], record(media=var("asset"))), "/result")),
+    ]
+    body = bind(values, native_result(profile, namespace, plan, payload=merge(var("asset"), record(nativeStateRetained=const(True))),
+        construction=record(asset=var("asset"), tokens=get(var("selected"), "/tokens"), seed=get(inputs, "/seed"), ownedOperations=const(entries), empiricalAcceptance=const("pending")),
+        encoded=var("encoded_output"), format_="glb", medium="media:mesh"))
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": {**uuid_functions(), **value_functions()}, "body": body}
+
+
+def creator_program(profile, namespace, plan, operations):
+    if profile != "E09":
+        raise OwnedFault("incompatible_plan", "Owned native construction reasoning requires File Creator")
+    decoder = operations[plan["entries"]["construction"]]
+    functions = value_functions()
+    child = require({"op": "and", "items": [compare("gt", var("child"), var("current")), compare("lt", var("child"), var("count"))]},
+        at(var("completed"), integer("sub", integer("sub", var("child"), var("current")), const(1))), "ordered-native-value-reference")
+    functions["native_child"] = function(["child", "current", "count", "completed"], child)
+    row, kind = var("row"), get(var("row"), "/kind")
+    value = branch(compare("eq", kind, const("null")), const(None),
+        branch(compare("in", kind, const(["boolean", "integer", "number", "string"])), get(row, "/value"),
+        branch(compare("eq", kind, const("array")), map_(get(row, "/items"), "child", call("native_child", var("child"), var("current"), var("count"), var("completed"))),
+            require(compare("eq", kind, const("object")), {"op": "object", "entries": map_(get(row, "/entries"), "entry", array(get(var("entry"), "/key"),
+                call("native_child", get(var("entry"), "/value"), var("current"), var("count"), var("completed"))))}, "native-value-kind"))))
+    functions["native_node"] = function(["row", "current", "count", "completed"],
+        require(compare("eq", get(row, "/id"), var("current")), value, "native-value-preorder-identity"))
+    inputs = {"op": "input", "path": ""}
+    values = [
+        ("decoded", get(native_invocation(namespace, decoder, record(captured_context=inputs)), "/result")),
+        ("proposal", get(call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True)), "/value")),
+        ("nodes", get(var("proposal"), "/nodes")),
+        ("count", length(var("nodes"))),
+        ("native_values", {"op": "fold", "value": {"op": "range", "start": const(0), "end": var("count")}, "initial": const([]), "itemName": "offset",
+            "body": bind([("current", integer("sub", integer("sub", var("count"), const(1)), var("offset")))],
+                concat(array(call("native_node", at(var("nodes"), var("current")), var("current"), var("count"), var("acc"))), var("acc")))}),
+        ("candidate", require(compare("eq", get(var("proposal"), "/root"), const(0)), at(var("native_values"), const(0)), "native-candidate-root")),
+    ]
+    body = bind(values, record(nativeCandidate=var("candidate"), derivative=const(plan["derivative"]),
+        evidence=get(inputs, "/evidence"), state=const("requires-independent-construction-admission"),
+        sourceRevision=get(inputs, "/revision", "self"), canonicalWrite=const(False), acquisitionPerformed=const(False)))
+    return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": functions, "body": body}
+
+
 def visual_program(profile, namespace, plan, operations):
     if profile not in ("E01", "E02", "E04"):
         raise OwnedFault("incompatible_plan", "Visual flow program target")
@@ -99,9 +320,11 @@ def visual_program(profile, namespace, plan, operations):
         export_inputs = record(media=var("media"))
     values.extend([
         ("encoded_output", get(native_invocation(namespace, entries["export"], export_inputs), "/result")),
-        ("artifact_id", call("identity", const(namespace), var("seed"), const(plan["operation"] + "/artifact"))),
-        ("object_id", call("identity", const(namespace), var("seed"), const(plan["operation"] + "/output"))),
-        ("construction_id", call("identity", const(namespace), var("seed"), const(plan["operation"] + "/construction"))),
+        ("identity_scope", record(operation=const(plan["operation"]), revision=get(inputs, "/revision"),
+                                  input=inputs, extent=const(plan["extent"]))),
+        ("artifact_id", call("identity", const(namespace), var("seed"), record(scope=var("identity_scope"), role=const("artifact")))),
+        ("object_id", call("identity", const(namespace), var("seed"), record(scope=var("identity_scope"), role=const("output")))),
+        ("construction_id", call("identity", const(namespace), var("seed"), record(scope=var("identity_scope"), role=const("construction")))),
     ])
     metadata = record(profile=const(profile), revision=get(inputs, "/revision"), seed=var("seed"), latent=var("latent"),
         instruction=get(inputs, "/instruction"), source=var("source_state"), context=var("context"), contextMask=var("mask"),
@@ -127,6 +350,18 @@ def visual_program(profile, namespace, plan, operations):
 def compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-visual-flow":
         return visual_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-score-audio":
+        return audio_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-discourse-document":
+        return text_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-phonology-voice":
+        return voice_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-editable-surface":
+        return spatial_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-file-construction":
+        return creator_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-perception":
+        return perception_program(profile, namespace, plan, operations)
     if plan.get("kind") == "owned-program":
         # Domain providers may supply acquired/composed typed programs directly;
         # the complete AST and dependencies are retained in the owned closure.

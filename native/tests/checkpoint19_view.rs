@@ -61,6 +61,37 @@ fn native_exploration_gestures_never_become_manual_geometry_edits(){
     let pick=gesture(&hits,[50.,60.],[50.,60.]).expect("pick");assert_eq!(pick["method"],"scenePick");assert_eq!(pick["x"],40);assert_eq!(pick["y"],40);
     let timeline=vec![Hit{rect:[10.,20.,100.,20.],action:json!({"method":"mediaScrub","object":"clip","expected":"pin","durationMs":1250})}];
     let seek=gesture(&timeline,[10.,25.],[60.,25.]).expect("seek");assert_eq!(seek["method"],"mediaSeek");assert_eq!(seek["milliseconds"],625);
+    let image=vec![Hit{rect:[20.,40.,200.,200.],action:json!({"method":"imagePick","object":"illustration","expected":"pin","inputScale":[2.0,2.0],
+        "pan":true,"imagePanX":5.0,"imagePanY":-3.0})}];
+    let pan=gesture(&image,[40.,60.],[80.,100.]).expect("image pan");assert_eq!(pan["method"],"viewImage");assert_eq!(pan["imagePanX"],25.0);assert_eq!(pan["imagePanY"],17.0);
+}
+#[test]
+fn native_layer_projection_keeps_actual_geometry_and_alpha()->Result<()>{
+    let source=json!({"width":8,"height":8,"layers":[{"regions":[{"points":[[0,0],[4,0],[4,8],[0,8]],"fill":"#ff000080"}]}]});
+    let cancel=AtomicBool::new(false);
+    let unavailable=|_:&str,_:usize,_:&AtomicBool|->Result<Vec<u8>>{Err("undeclared resource".into())};
+    let image=asterion_store::neutral_view::rasterize_illustration(&source,None,&unavailable,&cancel)?;
+    assert_eq!(image.dimensions(),(8,8));assert_eq!(image.get_pixel(1,4).0,[255,0,0,128]);assert_eq!(image.get_pixel(6,4).0,[0,0,0,0]);
+    assert!(asterion_store::neutral_view::rasterize_illustration(&source,None,&unavailable,&AtomicBool::new(true)).is_err());
+    let projected=asterion_store::neutral_view::rasterize_illustration(&source,Some([16,16]),&unavailable,&cancel)?;assert_eq!(projected.dimensions(),(16,16));
+    assert_eq!(source["width"],8);assert_eq!(source["layers"][0]["regions"][0]["points"][1],json!([4,0]));Ok(())
+}
+#[test]
+fn owned_components_materials_and_joint_state_are_consumed_without_interchange_conversion()->Result<()>{
+    let cancel=AtomicBool::new(false);let budget=RenderBudget::default();let mut component=square();
+    component["id"]=json!("surface");component["uv"]=component["uvs"].clone();component["material"]=json!(0);
+    component["weights"]=json!(vec![[1.0,0.0,0.0,0.0];4]);component["joint_indices"]=json!(vec![[0,0,0,0];4]);
+    let source=json!({"components":[component],"materials":[{"id":"paint","base_color":[1.0,1.0,1.0,1.0],"unlit":true,"texture_rgba":[[[0.0,1.0,0.0,1.0]]]}],
+        "joints":[{"id":"joint","parent":null,"translation":[0.25,0.0,0.0]}],
+        "inverse_bind_matrices":[[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]]],
+        "semanticBindings":[{"component":"surface","target":"feature:surface"}]});
+    let asset=NativeAsset::from_mesh(&source,json!({}),&budget,&cancel)?;assert_eq!(asset.describe()["animation"]["skins"],1);
+    let frame=asset.render(256,256,&camera(),&budget,&cancel)?;let pixel=&frame.rgba()[(128*256+128)*4..(128*256+128)*4+4];
+    assert_eq!(pixel,[0,255,0,255]);let picked=asset.pick(&frame,128,128,&cancel)?;
+    let positions=&picked["selection"]["positions"];let indices=&picked["selection"]["indices"];
+    for(index,position)in positions.as_array().ok_or("native positions")?.iter().enumerate(){let vertex=indices[index].as_u64().ok_or("native index")?as usize;
+        assert!((position[0].as_f64().ok_or("x")?-source["components"][0]["vertices"][vertex][0].as_f64().ok_or("source x")?-0.25).abs()<1e-6);}
+    assert_eq!(source["components"][0]["vertices"][0][0],-1.0);assert_eq!(source["materials"][0]["texture_rgba"][0][0],json!([0.0,1.0,0.0,1.0]));Ok(())
 }
 
 fn floats(values:&[f32])->Vec<u8>{values.iter().flat_map(|v|v.to_le_bytes()).collect()}

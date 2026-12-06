@@ -44,6 +44,8 @@ class NativeLibrary:
             "ast_open": [ctypes.c_char_p, ctypes.c_size_t],
             "ast_request": [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t],
             "ast_construct": [ctypes.c_char_p, ctypes.c_size_t],
+            "ast_transaction": [ctypes.c_char_p, ctypes.c_size_t],
+            "ast_evolution": [ctypes.c_char_p, ctypes.c_size_t],
             "ast_frame": [ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint32],
             "ast_object_frame": [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32, ctypes.c_uint32],
             "ast_range": [ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint64, ctypes.c_uint64],
@@ -78,6 +80,17 @@ class NativeLibrary:
         require(request.get("construct") is True and request.get("edit") is True,
                 "E_PERMISSION", "Construction requires the host's granted publication capability")
         return self._json("ast_construct", request)
+
+    def transaction(self, request):
+        require(request.get("operation") in ("state", "inspect", "proposalDigest", "prepared", "coordinatorDecision") or request.get("transactionGrant") is True,
+                "E_PERMISSION", "Publication changes require the host transaction capability")
+        return self._json("ast_transaction", request)
+
+    def evolution(self, request):
+        require(request.get("operation") in ("inspect", "review") or
+                (request.get("evaluationGrant") is True and request.get("executionAuthorized") is True),
+                "E_PERMISSION", "Independent evaluation needs its separately authorized execution phase")
+        return self._json("ast_evolution", request)
 
     def open(self, path, **options):
         return NativeSession(self, path, options)
@@ -116,22 +129,26 @@ class NativeSession:
             require(self._handle, "E_HANDLE", "Native session is closed")
             return self.library._json("ast_request", request, self._handle)
 
-    def resource_info(self, resource, revision=None):
+    def resource_info(self, resource, revision=None, *, handle=None):
         capabilities = self.request({"method": "capabilities"})
         namespace = resource.split(":", 1)[0]
+        grant = {key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView")
+                 if handle is not None and key in handle}
         if namespace != capabilities["namespace"]:
             require(revision, "E_STALE", "A clipped resource requires its actual source revision")
             result = self.request({"method": "nativeQuery", "params": {"namespace": namespace, "revision": revision,
-                                    "operation": "resourceInfo", "id": resource}})
+                                    "operation": "resourceInfo", "id": resource, **grant}})
             return result["info"]
         return self.request({"method": "resourceInfo", "params": {"id": resource}})
 
-    def stream(self, resource, revision, start=0, end=None):
+    def stream(self, resource, revision, start=0, end=None, *, handle=None):
         capabilities = self.request({"method": "capabilities"})
         namespace = resource.split(":", 1)[0]
         if namespace == capabilities["namespace"]:
             require(revision == capabilities["revision"], "E_STALE", "Media belongs to another pinned revision")
-        info = self.resource_info(resource, revision)
+        info = self.resource_info(resource, revision, handle=handle)
+        grant = {key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView")
+                 if handle is not None and key in handle}
         size = info["size"]
         end = size if end is None else end
         require(0 <= start <= end <= size, "E_RANGE", "Media range outside native resource")
@@ -144,7 +161,7 @@ class NativeSession:
                     raw = self.library._bytes("ast_range", self._handle, encoded, len(encoded), start, stop)
             else:
                 result = self.request({"method": "nativeResourceRead", "params": {"namespace": namespace,
-                    "revision": revision, "id": resource, "start": start, "end": stop}})
+                    "revision": revision, "id": resource, "start": start, "end": stop, **grant}})
                 require(result["revision"] == revision, "E_STALE", "Clipped source revision changed")
                 raw = bytes(result["bytes"])
             require(len(raw) == stop - start, "E_INTEGRITY", "Native range length changed")

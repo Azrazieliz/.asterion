@@ -13,7 +13,9 @@ final class AudioTransport implements AutoCloseable {
     private final NativePackage file;
     private AudioTrack output;
     private int rate, channels;
-    private long length, origin, submitted;
+    private long length, origin, submitted, playbackEpoch, previousHead;
+    private short[] pendingSamples;
+    private int pendingOffset;
     private boolean checked;
     private boolean finished;
     AudioTransport(NativePackage file) { this.file=file; }
@@ -44,20 +46,29 @@ final class AudioTransport implements AutoCloseable {
             }
         }
         if(output==null)return tick;
-        long played=origin+Integer.toUnsignedLong(output.getPlaybackHeadPosition());
+        long head=Integer.toUnsignedLong(output.getPlaybackHeadPosition());
+        if(head<previousHead)playbackEpoch+=1L<<32;
+        previousHead=head;
+        long played=origin+playbackEpoch+head;
         if(!loop&&played>=length){finished=true;output.pause();return (int)(length*20/rate);}
-        if(submitted-played<rate/6){
+        if(pendingSamples==null&&submitted-played<rate/6){
             long start=loop?submitted%length:submitted;
             if(start>=length)return (int)(played*20/rate);
             int n=(int)Math.min(Math.min(32768,Math.max(1,rate/5)),length-start);
             JSONArray values=new JSONObject(window(start,n)).getJSONArray("samples");
-            short[] samples=new short[values.length()];
-            for(int i=0;i<samples.length;i++)samples[i]=(short)values.getInt(i);
-            int accepted=output.write(samples,0,samples.length,AudioTrack.WRITE_NON_BLOCKING);
+            if(values.length()!=n*channels)throw new IOException("E_INTEGRITY: native audio window extent");
+            pendingSamples=new short[values.length()];pendingOffset=0;
+            for(int i=0;i<pendingSamples.length;i++)pendingSamples[i]=(short)values.getInt(i);
+        }
+        if(pendingSamples!=null){
+            int accepted=output.write(pendingSamples,pendingOffset,pendingSamples.length-pendingOffset,AudioTrack.WRITE_NON_BLOCKING);
             if(accepted<0)throw new IOException("E_MEDIA: AudioTrack write "+accepted);
-            submitted+=accepted/channels;
+            int completeBefore=pendingOffset/channels;
+            pendingOffset+=accepted;
+            submitted+=pendingOffset/channels-completeBefore;
+            if(pendingOffset==pendingSamples.length){pendingSamples=null;pendingOffset=0;}
         }
         return (int)((loop?played%length:played)*20/rate);
     }
-    @Override public void close(){checked=false;finished=false;if(output!=null){output.release();output=null;}}
+    @Override public void close(){checked=false;finished=false;pendingSamples=null;pendingOffset=0;playbackEpoch=0;previousHead=0;if(output!=null){output.release();output=null;}}
 }

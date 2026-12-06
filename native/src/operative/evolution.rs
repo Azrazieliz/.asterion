@@ -24,22 +24,29 @@ pub struct Partition {
 }
 impl Partition {
     pub fn validate(&self)->Result<()> {
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        self.validate_bounded(&mut Budget::new(super::Limits::default(),&cancel))
+    }
+    pub fn validate_bounded(&self,budget:&mut Budget<'_>)->Result<()> {
         if !self.construction.is_disjoint(&self.development)||!self.construction.is_disjoint(&self.sealed)||
             !self.development.is_disjoint(&self.sealed){return Err("E_EVIDENCE: overlapping partition IDs".into());}
         let mut lineage:BTreeMap<String,u8>=BTreeMap::new();
         let mut subjects:BTreeMap<String,u8>=BTreeMap::new();
         for (split,ids) in [(0,&self.construction),(1,&self.development),(2,&self.sealed)] {
             for id in ids {
+                budget.charge(1,0)?;
                 let e=self.evidence.get(id).ok_or("E_EVIDENCE: absent partition source")?;
                 if e.provenance_group.is_empty()||e.source_digest.is_empty(){return Err("E_EVIDENCE: missing group/digest".into());}
                 for key in [&e.provenance_group,&e.source_digest] {
                     if lineage.insert(key.clone(),split).is_some_and(|x|x!=split){return Err("E_EVIDENCE: derived/source leakage".into());}
                 }
                 for group in &e.subject_groups {
+                    budget.charge(1,0)?;
                     if subjects.insert(group.clone(),split).is_some_and(|x|x!=split){return Err("E_EVIDENCE: subject-family split leakage".into());}
                 }
                 let mut frontier=e.derived_from.clone();let mut visited=BTreeSet::new();
                 while let Some(parent)=frontier.pop_first() {
+                    budget.charge(1,0)?;
                     if !visited.insert(parent.clone()){continue;}
                     if visited.len()>100_000{return Err("E_LIMIT: evidence ancestry".into());}
                     let p=self.evidence.get(&parent).ok_or("E_EVIDENCE: unknown lineage parent")?;
@@ -113,6 +120,12 @@ impl SealedLedger {
 }
 pub fn admit(policy:&ReleasePolicy,batch:&EvaluationBatch,allocation_weight:f64,
              scope:&BTreeSet<String>,verify:impl FnOnce(&EvaluationBatch)->Result<()>)->Result<Value> {
+    let cancel=std::sync::atomic::AtomicBool::new(false);
+    admit_bounded(policy,batch,allocation_weight,scope,&mut Budget::new(super::Limits::default(),&cancel),verify)
+}
+pub fn admit_bounded(policy:&ReleasePolicy,batch:&EvaluationBatch,allocation_weight:f64,
+             scope:&BTreeSet<String>,budget:&mut Budget<'_>,verify:impl FnOnce(&EvaluationBatch)->Result<()>)->Result<Value> {
+    budget.check()?;
     if batch.evaluator_revision!=policy.evaluator_revision||batch.truth_revision!=policy.truth_revision||
        !scope.is_subset(&policy.authorized_scope)||batch.candidate==batch.baseline {
         return Err("E_EVALUATION: evaluator, truth, scope or candidate mismatch".into());
@@ -126,6 +139,7 @@ pub fn admit(policy:&ReleasePolicy,batch:&EvaluationBatch,allocation_weight:f64,
     if !shares.is_finite()||shares>1.0||shares<=0.0{return Err("E_EVALUATION: metric error shares".into());}
     let mut failures=Vec::new();let mut summaries=Vec::new();
     for check in &policy.exact_checks {
+        budget.charge(1,0)?;
         if batch.exact_results.get(check)!=Some(&true){failures.push(json!({"exact":check,"reason":"failed_or_unverified"}));}
     }
     let coverage=if batch.attempted==0{0.0}else{batch.completed as f64/batch.attempted as f64};
@@ -134,22 +148,33 @@ pub fn admit(policy:&ReleasePolicy,batch:&EvaluationBatch,allocation_weight:f64,
         failures.push(json!({"coverage":coverage,"required":policy.minimum_coverage}));
     }
     for m in &policy.metrics {
+        budget.charge(1,0)?;
         if m.minimum_groups==0||m.strata.is_empty()||!m.loss_min.is_finite()||!m.loss_max.is_finite()||
             m.loss_min>=m.loss_max||!m.allowed_degradation.is_finite()||m.allowed_degradation<0.0||
+            !(2.0*(m.loss_max-m.loss_min)).is_finite()||
             !m.alpha_share.is_finite()||m.alpha_share<=0.0||m.required_gain.is_some_and(|x|!x.is_finite()||x<=0.0) {
             return Err("E_EVALUATION: malformed frozen metric policy".into());
         }
         let alpha=policy.alpha*allocation_weight*m.alpha_share/(m.strata.len() as f64);
+        if !alpha.is_finite()||alpha<=0.0{return Err("E_EVALUATION: prespecified numerical error allocation exhausted".into());}
         for stratum in &m.strata {
-            let mut groups:BTreeMap<&str,Vec<f64>>=BTreeMap::new();
-            for o in batch.observations.iter().filter(|o|o.metric==m.id&&o.stratum==*stratum) {
+            budget.charge(1,0)?;
+            let mut groups:BTreeMap<&str,(f64,u64)>=BTreeMap::new();
+            for o in &batch.observations {
+                budget.charge(1,0)?;
+                if o.metric!=m.id||o.stratum!=*stratum{continue;}
                 if o.independent_group.is_empty()||!o.baseline_loss.is_finite()||!o.candidate_loss.is_finite()||
                     o.baseline_loss<m.loss_min||o.baseline_loss>m.loss_max||o.candidate_loss<m.loss_min||o.candidate_loss>m.loss_max {
                     return Err("E_EVALUATION: out-of-range or ungrouped observation".into());
                 }
-                groups.entry(&o.independent_group).or_default().push(o.candidate_loss-o.baseline_loss);
+                if !groups.contains_key(o.independent_group.as_str())&&groups.len().checked_add(1).and_then(|n|n.checked_mul(200)).is_none_or(|n|n as u64>budget.limits.memory_bytes){
+                    return Err("E_RESOURCE_EXHAUSTED: grouped evaluation memory".into());
+                }
+                let(mean,count)=groups.entry(&o.independent_group).or_insert((0.0,0));
+                *count=count.checked_add(1).ok_or("E_LIMIT: within-group observations")?;
+                let n=*count as f64;*mean=*mean*((n-1.0)/n)+(o.candidate_loss-o.baseline_loss)/n;
             }
-            let means:Vec<f64>=groups.values().map(|g|g.iter().sum::<f64>()/g.len() as f64).collect();
+            let means:Vec<f64>=groups.values().map(|(mean,_)|*mean).collect();
             if means.len()<m.minimum_groups {
                 failures.push(json!({"metric":m.id,"stratum":stratum,"reason":"insufficient_independent_groups","groups":means.len()}));continue;
             }
@@ -157,7 +182,7 @@ pub fn admit(policy:&ReleasePolicy,batch:&EvaluationBatch,allocation_weight:f64,
             // Distribution-free one-sided Hoeffding bound on independent group
             // means. Within-group variants never inflate the sample count.
             let range=2.0*(m.loss_max-m.loss_min);
-            let upper=mean+range*((1.0/alpha).ln()/(2.0*means.len() as f64)).sqrt();
+            let upper=mean+range*((-alpha.ln())/(2.0*means.len() as f64)).sqrt();
             let passes=upper<=m.allowed_degradation&&m.required_gain.is_none_or(|gain|upper<=-gain);
             summaries.push(json!({"metric":m.id,"stratum":stratum,"groups":means.len(),"pairedMean":mean,
                 "upperBound":upper,"alpha":alpha,"pass":passes}));

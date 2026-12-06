@@ -145,6 +145,37 @@ fn torn_append_and_corrupt_new_manifest_recover_exact_prior_commit() -> Result<(
 }
 
 #[test]
+fn staged_branch_extends_the_published_parent_and_retains_physical_candidate_history()->Result<()>{
+    let directory=tempfile::tempdir()?;let path=directory.path().join("branch.asterion");
+    let(trust,published,payload,_)=file(&path)?;let key=SigningKey::from_bytes(&[7;32]);let cancel=AtomicBool::new(false);
+    let baseline=Reader::open_revision(&path,ReadLimits::default(),published,|m|trust.authorize(m))?;
+    let original=baseline.manifest().manifest.clone();let original_footer=baseline.commit().trailer_offset;drop(baseline);
+    let mut candidate=original.clone();candidate.parents=vec![published];candidate.discovery=Value::text("candidate excluded by the published vector");
+    let mut writer=Writer::append(&path,ReadLimits::default(),published,|m|trust.authorize(m))?;
+    // Future fixture places the old footer beyond the raw recovery scan grant.
+    // Its exact pin remains reachable through the retained footer chain.
+    let gap=writer.put_chunk(ChunkKind::NATIVE,&vec![29;9<<20],Codec::Raw)?;candidate.owned_roots.insert(gap.digest);
+    let candidate=sign(candidate,&key)?;let storage=candidate.manifest.digest()?;
+    let staged=writer.commit(candidate,|m|trust.authorize(m),&cancel)?;drop(writer);
+    assert!(staged.trailer_offset-original_footer>ReadLimits::default().recovery_scan_bytes);
+    assert_eq!(Reader::open_revision(&path,ReadLimits::default(),published,|m|trust.authorize(m))?.revision(),published);
+    assert!(Writer::append(&path,ReadLimits::default(),published,|m|trust.authorize(m)).is_err());
+    assert!(Writer::append_branch(&path,ReadLimits::default(),published,published,|m|trust.authorize(m)).is_err());
+    let mut branch=Writer::append_branch(&path,ReadLimits::default(),storage,published,|m|trust.authorize(m))?;
+    assert_eq!(branch.head().ok_or("storage head")?.manifest.digest()?,storage);
+    let mut wrong=original.clone();wrong.parents=vec![storage];wrong.discovery=Value::text("wrong logical parent");
+    assert!(branch.commit(sign(wrong,&key)?,|m|trust.authorize(m),&cancel).is_err());
+    let mut corrected=original;corrected.parents=vec![published];corrected.discovery=Value::text("corrected candidate from the still-published revision");
+    let corrected=sign(corrected,&key)?;let corrected_revision=corrected.manifest.digest()?;
+    let committed=branch.commit(corrected,|m|trust.authorize(m),&cancel)?;assert_eq!(committed.previous_trailer,Some(staged.trailer_offset));drop(branch);
+    let latest=Reader::open(&path,ReadLimits::default(),|m|trust.authorize(m))?;assert_eq!(latest.revision(),corrected_revision);
+    assert_eq!(latest.manifest().manifest.parents,vec![published]);assert!(latest.inventory().contains_key(&gap.digest));
+    assert_eq!(latest.get(payload.digest)?.bytes,b"retained native payload");
+    assert_eq!(Reader::open_revision(&path,ReadLimits::default(),storage,|m|trust.authorize(m))?.revision(),storage);
+    assert!(Writer::append_branch(&path,ReadLimits::default(),corrected_revision,Digest([99;32]),|m|trust.authorize(m)).is_err());Ok(())
+}
+
+#[test]
 fn portable_export_preserves_signatures_and_reachable_bytes_only() -> Result<()> {
     let directory = tempfile::tempdir()?; let path = directory.path().join("source.asterion");
     let (trust, _, payload, unused) = file(&path)?;

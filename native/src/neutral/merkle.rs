@@ -190,37 +190,38 @@ impl MerkleMap {
         Ok(map)
     }
     pub fn verify(&self, store: &impl ChunkRead, max_nodes: usize, cancel: &AtomicBool) -> Result<Verification> {
-        let Some(root) = self.root else { return Ok(Verification { root: None, entries: 0, height: 0, nodes_read: 0 }); };
-        let mut frontier = vec![(root, false, 0usize)];
-        let mut active = BTreeSet::new(); let mut completed: BTreeMap<Digest, Node> = BTreeMap::new();
-        let mut reads = 0usize;
-        while let Some((digest, returning, depth)) = frontier.pop() {
-            if cancel.load(AtomicOrdering::Acquire) { return Err("E_CANCELLED: Merkle admission".into()); }
-            if depth > MAX_HEIGHT { return Err("E_LIMIT: Merkle admission depth".into()); }
-            if returning {
-                let node = load(store, digest)?; reads += 1;
-                let l = node.left.map(|d| completed.get(&d).cloned().ok_or("E_MERKLE: absent checked child")).transpose()?;
-                let r = node.right.map(|d| completed.get(&d).cloned().ok_or("E_MERKLE: absent checked child")).transpose()?;
-                let actual_count = count(&l).checked_add(count(&r)).and_then(|n| n.checked_add(1)).ok_or("E_LIMIT: Merkle count")?;
-                if (i64::from(height(&l)) - i64::from(height(&r))).abs() > 1 ||
-                    node.height != 1 + height(&l).max(height(&r)) || node.count != actual_count ||
-                    l.as_ref().is_some_and(|left| left.max >= node.key) || r.as_ref().is_some_and(|right| right.min <= node.key) ||
-                    node.min.as_slice() != l.as_ref().map_or(node.key.as_slice(), |left| left.min.as_slice()) ||
-                    node.max.as_slice() != r.as_ref().map_or(node.key.as_slice(), |right| right.max.as_slice()) {
-                    return Err("E_MERKLE: invalid ordered balanced subtree".into());
-                }
-                active.remove(&digest); completed.insert(digest, node);
-            } else {
-                if completed.contains_key(&digest) { continue; }
-                if completed.len() + active.len() >= max_nodes || !active.insert(digest) { return Err("E_LIMIT: Merkle node budget or cycle".into()); }
-                let node = load(store, digest)?; reads += 1;
-                frontier.push((digest, true, depth));
-                if let Some(right) = node.right { frontier.push((right, false, depth + 1)); }
-                if let Some(left) = node.left { frontier.push((left, false, depth + 1)); }
+        self.verify_bounded(store,max_nodes,16<<20,cancel)
+    }
+    /// Full imported-index admission retains only the current path and its
+    /// checked child summaries. A collection-sized map does not allocate a
+    /// second in-memory map merely to establish exact absence/range semantics.
+    pub fn verify_bounded(&self,store:&impl ChunkRead,max_nodes:usize,max_memory:usize,cancel:&AtomicBool)->Result<Verification>{
+        fn size(node:&Node)->usize{std::mem::size_of::<Node>()+node.key.capacity()+node.min.capacity()+node.max.capacity()}
+        fn walk(store:&impl ChunkRead,digest:Digest,depth:usize,active:&mut BTreeSet<Digest>,reads:&mut usize,
+            live:&mut usize,max_nodes:usize,max_memory:usize,cancel:&AtomicBool)->Result<Node>{
+            if cancel.load(AtomicOrdering::Acquire){return Err("E_CANCELLED: Merkle admission".into());}
+            if depth>MAX_HEIGHT{return Err("E_LIMIT: Merkle admission depth".into());}
+            *reads=reads.checked_add(1).filter(|n|*n<=max_nodes).ok_or("E_LIMIT: Merkle admission node budget")?;
+            // A node body is capped at 16 KiB. This reservation also covers its
+            // temporary CBOR value and node-key copies during decoding.
+            if live.checked_add(64<<10).is_none_or(|n|n>max_memory){return Err("E_LIMIT: Merkle admission live memory".into());}
+            if !active.insert(digest){return Err("E_MERKLE: cyclic index".into());}
+            let node=load(store,digest)?;*live=live.checked_add(size(&node)+128).ok_or("E_LIMIT: Merkle retained path")?;
+            let l=node.left.map(|child|walk(store,child,depth+1,active,reads,live,max_nodes,max_memory,cancel)).transpose()?;
+            let r=node.right.map(|child|walk(store,child,depth+1,active,reads,live,max_nodes,max_memory,cancel)).transpose()?;
+            let actual=count(&l).checked_add(count(&r)).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: Merkle count")?;
+            if (i64::from(height(&l))-i64::from(height(&r))).abs()>1||node.height!=1+height(&l).max(height(&r))||node.count!=actual||
+                l.as_ref().is_some_and(|left|left.max>=node.key)||r.as_ref().is_some_and(|right|right.min<=node.key)||
+                node.min.as_slice()!=l.as_ref().map_or(node.key.as_slice(),|left|left.min.as_slice())||
+                node.max.as_slice()!=r.as_ref().map_or(node.key.as_slice(),|right|right.max.as_slice()){
+                return Err("E_MERKLE: invalid ordered balanced subtree".into());
             }
+            *live=live.checked_sub(l.as_ref().map_or(0,size)+r.as_ref().map_or(0,size)+128).ok_or("E_INTERNAL: Merkle path liveness")?;
+            active.remove(&digest);Ok(node)
         }
-        let node = completed.get(&root).ok_or("E_MERKLE: missing admitted root")?;
-        Ok(Verification { root: self.root, entries: node.count, height: node.height, nodes_read: reads })
+        let Some(root)=self.root else{return Ok(Verification{root:None,entries:0,height:0,nodes_read:0});};
+        let mut reads=0;let node=walk(store,root,0,&mut BTreeSet::new(),&mut reads,&mut 0,max_nodes,max_memory,cancel)?;
+        Ok(Verification{root:self.root,entries:node.count,height:node.height,nodes_read:reads})
     }
     /// A bounded in-order read. A continuation pins the exact immutable root,
     /// so pagination cannot silently switch to a newer table revision.

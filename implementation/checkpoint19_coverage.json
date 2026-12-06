@@ -106,7 +106,7 @@
       ],
       "future_tests": [],
       "omissions": [
-        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+        "Complete every derivative native controller and cross-file role binding; independent conformance cases remain unexecuted."
       ],
       "key": "F06@707",
       "runtime_verified": false
@@ -138,7 +138,7 @@
       ],
       "future_tests": [],
       "omissions": [
-        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+        "Finish actual-cost settlement, concurrent revocation propagation, and durable task/lease continuation integration."
       ],
       "key": "F08@709",
       "runtime_verified": false
@@ -220,11 +220,16 @@
       "sources": [
         "native/src/operative/transactions.rs",
         "native/src/native_construct.rs",
-        "native/src/native_session.rs"
+        "native/src/native_session.rs",
+        "native/src/native_transactions.rs",
+        "asterion/native_transactions.py",
+        "native/src/operative/durable.rs"
       ],
-      "future_tests": [],
+      "future_tests": [
+        "native/tests/checkpoint19_transactions.rs"
+      ],
       "omissions": [
-        "Durable two-phase journal exists; concrete package/host admission and multi-store commit entry points are not yet fully integrated."
+        "Cross-store reader resolution of a common coordinator decision remains to be connected; crash, skew, recovery and rollback execution remain unauthorized."
       ],
       "key": "F13@714",
       "runtime_verified": false
@@ -237,11 +242,14 @@
       "sources": [
         "native/src/native_session.rs",
         "native/src/neutral/container.rs",
-        "native/src/operative/transactions.rs"
+        "native/src/operative/transactions.rs",
+        "native/src/native_transactions.rs"
       ],
-      "future_tests": [],
+      "future_tests": [
+        "native/tests/checkpoint19_transactions.rs"
+      ],
       "omissions": [
-        "Historical reads are implemented; full currentness/reconciliation state propagation remains incomplete."
+        "Complete currentness and independent multi-store decision resolution; retained historical and source-unavailable behavior needs the later execution suite."
       ],
       "key": "F14@715",
       "runtime_verified": false
@@ -277,7 +285,7 @@
       ],
       "future_tests": [],
       "omissions": [
-        "Complete clause-by-clause source reconciliation is still pending; runtime and empirical acceptance are unverified."
+        "K01-K06 edits must reconcile actual owned programs and independently authoritative representations, in addition to the implemented guarded patch path. General language assets are untrained and deterministic replay is unexecuted."
       ],
       "key": "F16@717",
       "runtime_verified": false
@@ -359,11 +367,14 @@
       "state": "partial-source",
       "sources": [
         "native/src/operative/evolution.rs",
-        "asterion/owned/evaluation.py"
+        "asterion/owned/evaluation.py",
+        "native/src/native_evolution.rs",
+        "asterion/owned/native_evaluation.py",
+        "native/src/operative/durable.rs"
       ],
       "future_tests": [],
       "omissions": [
-        "Persistent sealed evaluation ledger and actual Evolution promotion integration remain incomplete."
+        "Complete experience/promotion/interface integration and full protected-competence suites; actual independent evaluator, truth and corpus assets are absent in this phase."
       ],
       "key": "F21@722",
       "runtime_verified": false
@@ -379,11 +390,14 @@
         "native/src/operative/sandbox.rs",
         "native/src/owned_inference.rs",
         "asterion/owned/creator.py",
-        "asterion/owned/training.py"
+        "asterion/owned/training.py",
+        "native/src/native_program.rs",
+        "native/src/native_session.rs",
+        "native/src/native_kernels.rs"
       ],
       "future_tests": [],
       "omissions": [
-        "Full portable inference pause/resume/checkpoint scheduling and all concurrency paths remain incomplete."
+        "Complete serialized portable task continuation, transitive resource accounting, retention/pin reclamation and scheduling/cache integration. Session-authenticated graph continuation is implemented; broad persistent native task resume is not yet complete."
       ],
       "key": "F22@723",
       "runtime_verified": false
@@ -636,11 +650,12 @@
         "native/src/knowledge_native.rs",
         "native/src/derivatives.rs",
         "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "asterion/web/studio.js",
+        "asterion/owned/creator.py"
       ],
       "future_tests": [],
       "omissions": [
-        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+        "Complete native owned instruction-to-joint-construction and higher-order producer bindings and independent population repair; generic symbolic fallback is not the final required competence."
       ],
       "key": "K02.3@737",
       "runtime_verified": false
@@ -674,11 +689,12 @@
         "native/src/knowledge_native.rs",
         "native/src/derivatives.rs",
         "native/src/neutral_view.rs",
-        "asterion/web/studio.js"
+        "asterion/web/studio.js",
+        "native/src/operative/transactions.rs"
       ],
       "future_tests": [],
       "omissions": [
-        "Final native provider/API/portable-closure reconciliation and full derivative acceptance tests remain pending."
+        "Complete actual owned reconciliation between edited Theme rules, resolved versions and compiled programs; preserve atomic conflict handling and independent version content."
       ],
       "key": "K03.1@739",
       "runtime_verified": false
@@ -1575,7 +1591,9 @@
       "source_line": 641,
       "state": "future-acceptance-incomplete",
       "sources": [],
-      "future_tests": [],
+      "future_tests": [
+        "native/tests/checkpoint19_transactions.rs"
+      ],
       "omissions": [
         "Full fixture-specific future execution and independent acceptance code remains pending."
       ],
@@ -1729,5 +1747,35 @@
     "native/Cargo.toml",
     "pyproject.toml",
     ".github/workflows"
-  ]
+  ],
+  "source_status": "active implementation; source has not been built, compiled, executed or accepted",
+  "current_resumption": {
+    "native_shared": [
+      "Connect common signed cross-store decision resolution to readers.",
+      "Finish transitive execution/codec/resource budgets, actual lease settlement and revocation.",
+      "Implement durable portable execution continuations, task scheduling and retention-root lifecycle.",
+      "Complete Evolution experience/candidate/promotion/view bindings with actual independent evidence."
+    ],
+    "knowledge": [
+      "Emit remaining Character fit/articulation/graph and Motion coupling operations as actual file-owned portable programs.",
+      "Complete Methodology literal instructions, higher-order artistic construction and independent structural population repair.",
+      "Reconcile K01-K06 source edits with actual owned operations and independent representations.",
+      "Materialize complete authorized local taxonomy/operational assets in the later acquisition phase; missing historical calibration remains explicitly unrecovered."
+    ],
+    "executables": [
+      "Complete native E03/E05-E09 production controllers and acquired executable provider integration.",
+      "Complete E03 inverse surface/retopology/UV recovery, E04 spatial physics and E02 calibrated physical-optics correction.",
+      "Complete native E05 signal/stem, E06 singing, E07 consistency and E08 full decision composition paths.",
+      "Complete E09 native owned end-to-end construction beyond host effect plumbing, all provider combinations, independent successor and 50000-entry maintenance."
+    ],
+    "acceptance": [
+      "Write and reconcile the remaining D01-D29/G01-G17 full-product acceptance code and Annex A action/effect/output checks.",
+      "Perform complete clause-by-clause source audit against actual implementations; source presence alone is not discharge."
+    ],
+    "later_phases": [
+      "No trained weights, acquired corpora, completed operational example files or empirical quality evidence were produced.",
+      "No product build, compilation, tests, inference, training, acquisition, benchmark or deployment was performed.",
+      "Dependency lock regeneration and all runtime/UX/performance checks remain for subsequent authorized phases."
+    ]
+  }
 }
