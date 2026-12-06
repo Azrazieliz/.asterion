@@ -1,8 +1,9 @@
 """Owned portable E08 interpretation over actual masks and source authorities.
 
 This compiles inference and evidence calculus into the file's own term body.
-Only the selected K07 supplies canonical families/order/candidates, and only
-each independently pinned K01 supplies its canonical comparison graph.
+An acquired owned default supplies generic characterization when unclipped.
+Only a selected K07 supplies a corpus candidate catalog, and only each
+independently pinned K01 supplies its canonical comparison graph.
 """
 from __future__ import annotations
 
@@ -66,24 +67,28 @@ def observation_functions(plan):
         evidenceGroup={"op":"digest","domain":"owned-observation-evidence","value":record(source=var("source"),subject=var("subject"),group=get(row,"/evidenceGroup"))}))))
     # Quantities remain their actual units/frames/uncertainty. No implicit
     # conversion, cross-subject merging or invented canonical fact occurs.
-    functions["quantities"]=function(["rows"],require(compare("eq",length(var("rows")),length({"op":"unique","value":map_(var("rows"),"q",get(var("q"),"/id"))})),
-        object_(var("rows"),"q",get(var("q"),"/id"),var("q")),"unique-observed-quantity-identities"))
-    functions["subject_graph"]=function(["subject","source","masks","taxonomy"],bind([
+    functions["quantities"]=function(["rows","catalog","region"],require(compare("eq",length(var("rows")),length({"op":"unique","value":map_(var("rows"),"q",get(var("q"),"/id"))})),
+        object_(var("rows"),"q",get(var("q"),"/id"),bind([
+            ("measured",require(compare("in",get(var("q"),"/measurement"),keys(var("catalog"))),
+                at(var("catalog"),get(var("q"),"/measurement")),"actual-owned-measurement-reference")),
+        ],require({"op":"or","items":[compare("eq",var("region"),const(None)),compare("eq",get(var("measured"),"/region"),var("region"))]},var("measured"),"same-subject-numeric-source"))),"unique-observed-quantity-identities"))
+    functions["subject_graph"]=function(["subject","source","masks","taxonomy","catalog"],bind([
         ("region",get(var("subject"),"/region")),
         ("mask",at(var("masks"),var("region"))),
         ("supported",require(compare("gt",length(filter_(var("mask"),"sample",var("sample"))),const(0)),const(True),"actual-subject-mask-support")),
         ("identity",{"op":"digest","domain":"owned-perceived-subject","value":record(source=var("source"),region=var("region"))}),
         ("nodes",object_(get(var("subject"),"/nodes"),"node",get(var("node"),"/id"),
             require(compare("eq",get(var("node"),"/support_region"),var("region")),merge(var("node"),record(
-                quantities=call("quantities",get(var("node"),"/quantities")),source=var("source"),subject=var("identity"),status=const("inferred"))),"no-cross-subject-node"))),
+                quantities=call("quantities",get(var("node"),"/quantities"),var("catalog"),var("region")),source=var("source"),subject=var("identity"),status=const("inferred"))),"no-cross-subject-node"))),
         ("relations",object_(get(var("subject"),"/relations"),"edge",get(var("edge"),"/id"),bind([
             ("ports",object_(get(var("edge"),"/ports"),"port",get(var("port"),"/role"),get(var("port"),"/node"))),
         ],require({"op":"and","items":[compare("eq",length(keys(var("ports"))),length(get(var("edge"),"/ports"))),
             all_(get(var("edge"),"/ports"),"port",compare("in",get(var("port"),"/node"),keys(var("nodes"))))]},
-            merge(var("edge"),record(ports=var("ports"),quantities=call("quantities",get(var("edge"),"/quantities")),
+            merge(var("edge"),record(ports=var("ports"),quantities=call("quantities",get(var("edge"),"/quantities"),var("catalog"),var("region")),
                 source=var("source"),subject=var("identity"),status=const("inferred"))),"actual-observed-relation-ports")))),
         ("observations",object_(get(var("subject"),"/attributes"),"attribute",get(var("attribute"),"/family"),
-            call("observation",var("attribute"),var("identity"),var("source"),var("mask"),var("taxonomy")))),
+            require(compare("eq",get(at(get(var("taxonomy"),"/families"),get(var("attribute"),"/family")),"/scope"),const("subject")),
+                call("observation",var("attribute"),var("identity"),var("source"),var("mask"),var("taxonomy")),"actual-subject-family-scope"))),
     ],require({"op":"and","items":[compare("eq",length(keys(var("nodes"))),length(get(var("subject"),"/nodes"))),
         compare("eq",length(keys(var("relations"))),length(get(var("subject"),"/relations"))),
         compare("eq",length(keys(var("observations"))),length(get(var("subject"),"/attributes")))]},
@@ -107,11 +112,24 @@ def schema_functions(plan):
             ("terms",filter_(keys(get(var("taxonomy"),"/terms")),"term",compare("eq",get(at(get(var("taxonomy"),"/terms"),var("term")),"/family"),family))),
         ],attribute))),
     ],bounded_array(branch(compare("eq",length(var("alternatives")),const(0)),const({"type":"null"}),record(oneOf=var("alternatives"))),length(var("families")))))
-    subject_properties={key:const(value) for key,value in base["properties"]["subjects"]["items"]["properties"].items() if key!="attributes"}
+    from .construction_native import and_
+    quantity=schema_object({"id":const(label),"measurement":record(enum=keys(var("catalog")))})
+    quantity_array=bounded_array(branch(compare("eq",length(keys(var("catalog"))),const(0)),const({"type":"null"}),quantity),
+        branch(compare("eq",length(keys(var("catalog"))),const(0)),const(0),const(plan["observation_limits"]["maximum_quantities"])))
+    original=base["properties"]["subjects"]["items"]["properties"]
+    node_properties={key:const(value) for key,value in original["nodes"]["items"]["properties"].items() if key!="quantities"}
+    node_properties["quantities"]=quantity_array
+    relation_properties={key:const(value) for key,value in original["relations"]["items"]["properties"].items() if key!="quantities"}
+    relation_properties["quantities"]=quantity_array
+    subject_properties={key:const(value) for key,value in original.items() if key not in ("attributes","nodes","relations")}
+    subject_properties["nodes"]=bounded_array(schema_object(node_properties),const(plan["observation_limits"]["maximum_nodes"]),1)
+    subject_properties["relations"]=bounded_array(schema_object(relation_properties),const(plan["observation_limits"]["maximum_relations"]))
     subject_properties["attributes"]=call("attributes_schema",var("taxonomy"),const("subject"))
+    scene_properties=dict(relation_properties)
+    scene_properties["ports"]=const(base["properties"]["scene_relations"]["items"]["properties"]["ports"])
     schema=schema_object({"subjects":bounded_array(schema_object(subject_properties),const(plan["instances"])),
-        "scene_relations":const(base["properties"]["scene_relations"]),"image_attributes":call("attributes_schema",var("taxonomy"),const("image"))})
-    return {"attributes_schema":function_,"observation_schema":function(["taxonomy"],schema)}
+        "scene_relations":bounded_array(schema_object(scene_properties),const(plan["observation_limits"]["maximum_relations"])),"image_attributes":call("attributes_schema",var("taxonomy"),const("image"))})
+    return {"attributes_schema":function_,"observation_schema":function(["taxonomy","catalog"],schema)}
 
 
 def comparison_functions(plan):
@@ -172,13 +190,14 @@ def comparison_functions(plan):
             branch(compare("gt",probability_,get(var("acc"),"/probability")),var("item"),var("acc")))}),
         ("runner",{"op":"fold","value":var("known"),"initial":const(0),"body":branch(compare("eq",get(var("item"),"/identity"),get(var("best"),"/identity")),var("acc"),arithmetic("max",var("acc"),probability_))}),
         ("fully_compared",{"op":"and","items":[get(var("state"),"/complete"),compare("eq",length(var("known")),length(var("candidates"))),compare("gt",length(var("known")),const(0))]}),
-        ("accepted",branch(var("fully_compared"),{"op":"and","items":[compare("ge",get(var("best"),"/probability"),const(policy["minimum_identity_probability"])),
+        ("accepted",branch(var("fully_compared"),{"op":"and","items":[get(var("subject"),"/knownness/permitsIdentity"),compare("ge",get(var("best"),"/probability"),const(policy["minimum_identity_probability"])),
             compare("ge",arithmetic("sub",get(var("best"),"/probability"),var("runner")),const(policy["minimum_margin"]))]},const(False))),
         ("unknown",branch(var("fully_compared"),all_(var("known"),"item",compare("le",probability_,const(policy["maximum_unknown_probability"]))),const(False))),
     ],record(subject=get(var("subject"),"/identity"),identity=branch(var("accepted"),get(var("best"),"/identity"),const(None)),
-        status=branch(var("accepted"),const("identified-inferred"),branch(var("unknown"),const("unknown-under-calibrated-scope"),branch(var("fully_compared"),const("ambiguous"),const("unresolved")))),
+        status=branch(var("accepted"),const("identified-inferred"),branch(var("unknown"),const("unknown-under-calibrated-scope"),
+            branch(get(var("subject"),"/knownness/openSetUnknown"),const("unknown-perceptual-domain"),branch(var("fully_compared"),const("ambiguous"),const("unresolved"))))),
         candidates=var("candidates"),trace=get(var("state"),"/trace"),complete=get(var("state"),"/complete"),
-        continuation=get(var("state"),"/cursor"),taxonomy=var("taxonomy"),calibration=const(policy["revision"]),
+        continuation=get(var("state"),"/cursor"),taxonomy=var("taxonomy"),calibration=const(policy["revision"]),knownness=get(var("subject"),"/knownness"),
         missing_comparison_knowledge=map_(filter_(var("candidates"),"item",compare("eq",probability_,const(None))),"item",get(var("item"),"/identity")),canonical_write=const(False))))
     functions["compare_subject"]=function(["subject","taxonomy","operations","characters","page_limit","maximum_pages","work"],bind([
         ("state",{"op":"fold","value":{"op":"range","start":const(0),"end":var("maximum_pages")},
@@ -190,50 +209,62 @@ def comparison_functions(plan):
 
 def identification_program(namespace, plan, operations):
     entries={name:operations[value] for name,value in plan["entries"].items()}
-    if not {"context","source_decode","perception","evidence_context","interpret"}<=entries.keys():
+    if not {"context","source_decode","perception_decode","perception","evidence_context","interpret","default_taxonomy","measurements","construction_labels","construction_fields"}<=entries.keys():
         raise OwnedFault("incomplete_plan","Native E08 needs its actual image, native-evidence and decision paths")
     mask_policy=require_calibration(plan["mask_calibration"],"subject-mask")
     threshold=mask_policy["probability_threshold"]
-    if not 0<threshold<1:
+    temperature,offset=mask_policy["temperature"],mask_policy["offset"]
+    if not 0<threshold<1 or not 0<temperature or not math.isfinite(temperature) or not math.isfinite(offset):
         raise OwnedFault("invalid_calibration","Subject support threshold has no valid acquired domain")
     inputs={"op":"input","path":""}
-    empty_taxonomy={"families":{},"terms":{}}
+    from .identification_default import acquired_default_taxonomy
+    default_taxonomy=acquired_default_taxonomy(plan["default_taxonomy"])
     values=[
         ("sources",get(inputs,"/nativeInputs/source")),
         ("source",require(compare("eq",length(var("sources")),const(1)),at(var("sources"),const(0)),"one-selected-source-evidence")),
         ("raw",call("read_resource",var("source"))),
         ("pixels",get(native_invocation(namespace,entries["source_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result/pixels")),
+        ("perception_pixels",get(native_invocation(namespace,entries["perception_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result/pixels")),
         ("taxonomy_handle",get(inputs,"/taxonomy",None)),
-        ("taxonomy_profile",branch(compare("eq",var("taxonomy_handle"),const(None)),const({"data":{"taxonomy":empty_taxonomy},"operations":{}}),bind([
+        ("taxonomy_profile",branch(compare("eq",var("taxonomy_handle"),const(None)),const({"data":{"taxonomy":default_taxonomy["taxonomy"]},"operations":{}}),bind([
             ("queried",{"op":"native.query","request":scoped_request(var("taxonomy_handle"),operation=const("get"),kind=const("objects"),id=get(var("taxonomy_handle"),"/object"),pointer=const(""))}),
         ],get(require({"op":"and","items":[get(var("queried"),"/complete"),compare("eq",length(get(var("queried"),"/records")),const(1))]},
             at(get(var("queried"),"/records"),const(0)),"actual-canonical-taxonomy-profile"),"/payload")))),
         ("taxonomy",get(var("taxonomy_profile"),"/data/taxonomy")),
         ("encoded",get(native_invocation(namespace,entries["context"],record(captured_context=record(instruction=get(inputs,"/instruction"),canonicalFamilies=get(var("taxonomy"),"/families"),canonicalTerms=get(var("taxonomy"),"/terms")))),"/result")),
-        ("perception",get(native_invocation(namespace,entries["perception"],record(image=var("pixels"),native=get(var("encoded"),"/context"))),"/result/outputs")),
-        ("evidence_context",get(native_invocation(namespace,entries["evidence_context"],record(features=get(var("perception"),"/features"),native=get(var("encoded"),"/context"))),"/result/outputs/context")),
-        ("evidence_mask",record(shape=const([1,1,1,plan["context_capacity"]+plan["instances"]]),values=concat(get(var("encoded"),"/mask/values"),const([1]*plan["instances"])))),
-        ("decoded",get(native_invocation(namespace,entries["interpret"],record(context_tensor=var("evidence_context"),context_mask=var("evidence_mask"),value_schema=call("observation_schema",var("taxonomy")))),"/result")),
-        ("interpreted",get(call("choose",var("decoded"),get(inputs,"/seed"),const(True)),"/value")),
+        ("perception",get(native_invocation(namespace,entries["perception"],record(image=var("perception_pixels"),native=get(var("encoded"),"/context"))),"/result/outputs")),
         ("mask_logits",get(var("perception"),"/mask_logits")),
         ("mask_size",integer("mul",at(get(var("mask_logits"),"/shape"),const(2)),at(get(var("mask_logits"),"/shape"),const(3)))),
         ("masks",map_({"op":"range","start":const(0),"end":const(plan["instances"])},"region",map_({"op":"range","start":const(0),"end":var("mask_size")},"pixel",
-            compare("ge",at(get(var("mask_logits"),"/values"),integer("add",integer("mul",var("region"),var("mask_size")),var("pixel"))),const(math.log(threshold/(1-threshold))))))),
-        ("subjects",map_(get(var("interpreted"),"/subjects"),"subject",call("subject_graph",var("subject"),var("source"),var("masks"),var("taxonomy")))),
-        ("unique_subjects",require(compare("eq",length(var("subjects")),length({"op":"unique","value":map_(var("subjects"),"subject",get(var("subject"),"/region"))})),const(True),"one-observed-graph-per-subject-region")),
-        ("image_observations",object_(get(var("interpreted"),"/image_attributes"),"attribute",get(var("attribute"),"/family"),
-            call("observation",var("attribute"),const(None),var("source"),const(None),var("taxonomy")))),
-        ("identifications",map_(var("subjects"),"subject",branch(compare("eq",var("taxonomy_handle"),const(None)),
-            record(subject=get(var("subject"),"/identity"),identity=const(None),status=const("no-canonical-taxonomy-selected"),canonical_write=const(False)),
+            compare("ge",at(get(var("mask_logits"),"/values"),integer("add",integer("mul",var("region"),var("mask_size")),var("pixel"))),const(temperature*math.log(threshold/(1-threshold))-offset))))),
+        ("measurement",get(native_invocation(namespace,entries["measurements"],record(pixels=var("pixels"),masks=var("masks"),
+            maskShape=array(at(get(var("mask_logits"),"/shape"),const(2)),at(get(var("mask_logits"),"/shape"),const(3))),
+            landmarks=get(var("perception"),"/landmarks"),source=var("source"))),"/result")),
+        ("interpretation",call("identify.interpret",var("encoded"),var("perception"),var("measurement"),var("taxonomy"),var("source"),var("masks"))),
+        ("interpretations",map_(get(var("interpretation"),"/readings"),"reading",bind([
+            ("observed",get(var("reading"),"/checked/value")),
+            ("identifications",map_(get(var("observed"),"/subjects"),"subject",branch(compare("eq",var("taxonomy_handle"),const(None)),
+            record(subject=get(var("subject"),"/identity"),identity=const(None),status=const("characterized-with-owned-default"),canonical_write=const(False),
+                characterization=get(native_invocation(namespace,entries["default_taxonomy"],record(subject=get(var("subject"),"/identity"),observations=get(var("subject"),"/observations"),sceneryOnly=const(False))),"/result"),
+                taxonomyRevision=const(default_taxonomy["revision"]),corpusIdentityAuthority=const(False)),
             call("compare_subject",var("subject"),var("taxonomy_handle"),get(var("taxonomy_profile"),"/operations"),get(inputs,"/characters",[]),
                 const(plan["candidate_page_size"]),const(plan["maximum_candidate_pages"]),const(plan["graph_work_per_candidate"]))))),
-        ("scene",branch(compare("eq",var("taxonomy_handle"),const(None)),const(None),get({"op":"native.invoke","request":scoped_request(var("taxonomy_handle"),
-            operation=at(get(var("taxonomy_profile"),"/operations"),const("taxonomy.traverse")),inputs=record(subject=const(None),observations=var("image_observations"),sceneryOnly=const(True)))},"/result"))),
+            ("scene",branch(compare("eq",var("taxonomy_handle"),const(None)),get(native_invocation(namespace,entries["default_taxonomy"],record(subject=const(None),observations=get(var("observed"),"/imageObservations"),sceneryOnly=const(True))),"/result"),get({"op":"native.invoke","request":scoped_request(var("taxonomy_handle"),
+                operation=at(get(var("taxonomy_profile"),"/operations"),const("taxonomy.traverse")),inputs=record(subject=const(None),observations=get(var("observed"),"/imageObservations"),sceneryOnly=const(True)))},"/result"))),
+        ],merge(var("observed"),record(identifications=var("identifications"),scene=var("scene"),proposal=get(var("reading"),"/proposal")))))),
+        ("unique",{"op":"and","items":[get(var("interpretation"),"/decoderComplete"),compare("eq",length(var("interpretations")),const(1))]}),
     ]
-    retained=record(source=var("source"),pixels=var("pixels"),observations=var("perception"),masks=var("masks"),subjects=var("subjects"),
-        identifications=var("identifications"),scene=var("scene"),scene_relations=get(var("interpreted"),"/scene_relations"),
-        taxonomy=var("taxonomy_handle"),canonical_write=const(False),calibrations=const({k:plan[k] for k in ("mask_calibration","observation_calibration","identity_calibration")}),
+    only=at(var("interpretations"),const(0))
+    retained=record(source=var("source"),pixels=var("pixels"),observations=var("perception"),masks=var("masks"),measurements=var("measurement"),
+        interpretations=var("interpretations"),correction=var("interpretation"),
+        subjects=branch(var("unique"),get(only,"/subjects"),const([])),identifications=branch(var("unique"),get(only,"/identifications"),const([])),
+        scene=branch(var("unique"),get(only,"/scene"),const(None)),scene_relations=branch(var("unique"),get(only,"/sceneRelations"),const([])),
+        interpretationState=branch(var("unique"),const("grounded-interpretation"),branch(compare("gt",length(var("interpretations")),const(1)),const("ambiguous-interpretation"),const("unresolved-interpretation"))),
+        taxonomy=var("taxonomy_handle"),ownedDefault=branch(compare("eq",var("taxonomy_handle"),const(None)),const(default_taxonomy),const(None)),canonical_write=const(False),calibrations=const({k:plan[k] for k in ("mask_calibration","observation_calibration","identity_calibration")}),
         ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     body=bind(values,native_result("E08",namespace,plan,payload=retained,construction=retained))
+    from .construction_native import native_functions
+    from .identification_correction_native import correction_functions
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{
-        **uuid_functions(),**value_functions(),**resource_functions(),**schema_functions(plan),**observation_functions(plan),**comparison_functions(plan)},"body":body}
+        **uuid_functions(),**value_functions(),**resource_functions(),**schema_functions(plan),**observation_functions(plan),**comparison_functions(plan),
+        **native_functions(namespace,plan,entries),**correction_functions(namespace,plan,entries)},"body":body}

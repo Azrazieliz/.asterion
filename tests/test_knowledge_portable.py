@@ -18,7 +18,7 @@ from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import Budget
 from asterion.owned.creator import WorkItem
 from asterion.knowledge_providers import (
-    Assembly, Program, C, V, I, G, R, Q, Call,
+    Assembly, Program, C, V, I, G, R, Q, A, At, List, Require, Call, L, Map,
     ordinary_contract, compile_character_fit, compile_character_deform, compile_character_graph_match,
     compile_motion, motion_program_functions, compile_methodology_population,
     compile_knowledge_reconciliation, compile_artist, compile_style,
@@ -26,6 +26,8 @@ from asterion.knowledge_providers import (
 from asterion.knowledge_scene import scene_math, compile_solver, compile_theme_construction
 from asterion.knowledge_geometry import gltf_pose_functions, articulation_functions
 from asterion.knowledge_character import compile_shape_reconstruction, compile_shape_verification
+from asterion.knowledge_motion import period_functions, continuous_driver_functions
+from asterion.knowledge_methodology import compile_role_fitting
 from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate, compile_whole_form_search
 from asterion.knowledge_style import style_math, contour_functions
 from asterion.knowledge_style_acquisition import robust_regression, induce_rule_tree, acquire_style_rules
@@ -95,20 +97,30 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.profile_id = self.assembly.identity("asterion.profile")
 
     def invoke(self, program, inputs, outputs, *, data=None, setup=None):
+        # Each independent future call starts from the actual authored source
+        # fixture, not a mutable previously published package with a reused
+        # "regression" operation. Stable IDs are retained where tests pin them.
+        assembly = Assembly(self.assembly.item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
+        for field in ("identities", "records", "content", "data", "operations", "pending_operations", "owned_models", "native_bindings",
+                "chunks", "owned_roots", "exports", "uncertainty", "dependencies"):
+            setattr(assembly, field, deepcopy(getattr(self.assembly, field)))
         if setup:
-            setup(self.assembly)
-        self.assembly.program("regression", program, ordinary_contract("regression", "law", inputs.keys(), outputs))
-        path, trust = self.write_fixture(data)
+            setup(assembly)
+        dependencies = [{"table": kind, "id": identity} for kind, records in assembly.records.items() for identity in records]
+        dependencies.append({"table": "objects", "id": self.profile_id})
+        assembly.program("regression", program, ordinary_contract("regression", "law", inputs.keys(), outputs), dependencies=dependencies)
+        path, trust = self.write_fixture(data, assembly=assembly)
         with self.library.open(path, trustedKeys=trust, compute=True) as session:
             return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": inputs})["result"]
 
-    def write_fixture(self, data=None):
-        self.assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": data or {}, "operations": self.assembly.operations})
-        native = self.assembly.finish()
+    def write_fixture(self, data=None, *, assembly=None):
+        assembly = assembly or self.assembly
+        assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": data or {}, "operations": assembly.operations})
+        native = assembly.finish()
         exports = {**native["exports"], "asterion.profile": {"object": self.profile_id,
             "contract": ordinary_contract("regression", "profile", [], ["native"]), "policy": {},
             "closureRoots": [{"table": "objects", "id": self.profile_id}]}}
-        path = self.root / "mathematical-regression.asterion"
+        path = self.root / ("mathematical-regression-" + str(uuid.uuid4()) + ".asterion")
         trust = {self.namespace: [self._public]}
         self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace,
             "profile": "K07", "signingKeyFile": str(self.key), "trustedKeys": trust,
@@ -298,6 +310,78 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertAlmostEqual(result["drivers"][0]["value"][0], 6.0, places=9)
         self.assertAlmostEqual(result["drivers"][0]["derivative"][0], 0.0, places=9)
 
+    def _authored_role_fitting(self, maximum_assignments=8):
+        """An explicit incompatible cheapest binding, not artistic knowledge."""
+        return {"roleFitting": {
+            "sourceRoles": C([{"id": "support", "index": 0}, {"id": "function", "index": 1}]),
+            "targetRoles": C([{"id": "left", "index": 0}, {"id": "right", "index": 1}]),
+            "compatible": C(True), "cost": At(At(C([[0, 1], [1, 0]]), G(V("sourceRole"), "/index")), G(V("targetRole"), "/index")),
+            "jointPredicate": C(True), "scope": "authored-role-regression", "authority": self.namespace,
+            "evidence": ["authored-mathematical-constraint"],
+            "search": {"maximumAssignments": maximum_assignments, "maximumPartitionNodes": 64, "maximumFrontierStates": 16},
+            "continuous": {"variables": {}, "constraints": {"actual-support-side": {
+                "kind": "predicate", "condition": {"expression": Q("eq", G(V("state"), "/roleBindings/0/target/id"), C("right"))},
+                "obligation": "mandatory", "scope": "authored-role-regression", "authority": self.namespace,
+                "units": "boolean", "frame": "native-role-incidence", "scale": 1.0, "weight": 1.0, "tolerance": 0.0}},
+                "solver": {"iterations": 2, "lineSearchSteps": 2, "damping": 0.01, "stepTolerance": 0.0},
+                "materialize": R(roleBindings=G(V("state"), "/roleBindings"), original=G(V("state"), "/native"))}}}
+
+    def _fit_roles(self, specification):
+        return self.invoke(compile_role_fitting(specification), {"state": {}, "native": {"retained": "independent-source"}, "context": {}},
+            ["native", "roleBindings", "fit", "state", "source", "canonicalMutation", "artisticAcceptance"])
+
+    def test_methodology_fits_an_alternate_role_assignment_after_a_real_joint_failure(self):
+        result = self._fit_roles(self._authored_role_fitting())
+        self.assertEqual(result["state"], "native-joint-role-obligations-satisfied")
+        self.assertEqual([row["target"]["id"] for row in result["roleBindings"]], ["right", "left"])
+        self.assertEqual(result["native"]["original"], {"retained": "independent-source"})
+        trace = result["fit"]["search"]
+        self.assertEqual(trace["examinedAssignments"], 2)
+        self.assertFalse(trace["attempts"][0]["fit"]["verification"]["hardValid"])
+        self.assertTrue(trace["attempts"][1]["fit"]["verification"]["hardValid"])
+        self.assertEqual(trace["attempts"][0]["assignment"]["columns"], [0, 1])
+        self.assertFalse(trace["globalInfeasibilityProved"])
+        self.assertFalse(trace["globalOptimalityProved"])
+        self.assertFalse(result["canonicalMutation"])
+
+    def test_methodology_assignment_work_limit_retains_the_actual_unaccepted_frontier(self):
+        result = self._fit_roles(self._authored_role_fitting(maximum_assignments=1))
+        self.assertEqual(result["state"], "unresolved-native-role-construction")
+        self.assertIsNone(result["native"])
+        trace = result["fit"]["search"]
+        self.assertEqual(trace["blocked"], "joint-assignment-work-limit")
+        self.assertEqual(trace["examinedAssignments"], 1)
+        self.assertEqual(trace["frontier"][0]["assignment"]["columns"], [1, 0])
+        self.assertFalse(trace["assignmentEnumerationComplete"])
+        self.assertFalse(trace["globalInfeasibilityProved"])
+
+    def test_methodology_incompatible_roles_return_an_actual_hall_witness(self):
+        specification = self._authored_role_fitting()
+        specification["roleFitting"]["compatible"] = Q("eq", G(V("targetRole"), "/id"), C("left"))
+        result = self._fit_roles(specification)
+        self.assertEqual(result["state"], "incompatible-native-role-incidence")
+        self.assertFalse(result["fit"]["continuousSolvePerformed"])
+        witness = result["fit"]["feasibility"]["deficiency"]
+        self.assertEqual(set(witness["roles"]), {0, 1})
+        self.assertEqual(witness["targets"], [0])
+        self.assertGreater(len(witness["roles"]), len(witness["targets"]))
+
+    def test_methodology_rectangular_partition_enumerates_all_bindings_without_claiming_global_infeasibility(self):
+        specification = self._authored_role_fitting(maximum_assignments=16)
+        fitting = specification["roleFitting"]
+        fitting["targetRoles"] = C([{"id": name, "index": index} for index, name in enumerate(("left", "right", "centre"))])
+        fitting["cost"] = At(At(C([[0, 1, 2], [1, 0, 2]]), G(V("sourceRole"), "/index")), G(V("targetRole"), "/index"))
+        fitting["continuous"]["constraints"] = {}
+        fitting["jointPredicate"] = C(False)
+        result = self._fit_roles(specification)
+        trace = result["fit"]["search"]
+        self.assertEqual(trace["examinedAssignments"], 6)
+        self.assertEqual(len({tuple(row["assignment"]["columns"]) for row in trace["attempts"]}), 6)
+        self.assertTrue(trace["assignmentEnumerationComplete"])
+        self.assertFalse(trace["globalInfeasibilityProved"])
+        self.assertEqual(trace["frontier"], [])
+        self.assertIsNone(trace["expansion"])
+
     def test_periodic_force_and_contact_keep_distinct_units_in_one_solve(self):
         system = {"rest": [0.0], "mass": [[1.0]], "damping": [[0.4]], "stiffness": [[20.0]],
             "stateUnits": "m", "forceUnits": "N", "frame": "world", "authority": self.namespace, "residualTolerance": 1e-7}
@@ -311,6 +395,53 @@ class PortableKnowledgeTests(unittest.TestCase):
         for index, sample in enumerate(result["trajectory"]):
             self.assertAlmostEqual(sample["value"][0], 0.1 * math.sin(math.tau * index / 15), places=8)
         self.assertGreater(max(abs(row["contactReaction"][0]) for row in result["trajectory"]), 0.01)
+
+    def test_motion_period_intervals_choose_an_exact_compatible_cycle_without_changing_canon(self):
+        functions = motion_program_functions(); period_functions(functions)
+        program = Program(R(schedule=Call("motion.schedule", I("/drivers"), I("/rate"), I("/maximum"), I("/policy"))), functions)
+        drivers = [{"id": "fixed", "period": [2, 1]}, {"id": "variable", "period": [4, 1], "periodInterval": [[3, 1], [5, 1]]}]
+        result = self.invoke(program, {"drivers": drivers, "rate": [30, 1], "maximum": 10,
+            "policy": {"maximumCycles": 8, "maximumCandidates": 64}}, ["schedule"])["schedule"]
+        self.assertTrue(result["found"])
+        self.assertEqual(result["period"], [4, 1]); self.assertEqual(result["frames"], 120)
+        self.assertEqual([driver["periodSelection"]["cycles"] for driver in result["drivers"]], [2, 1])
+        self.assertEqual(result["originalDrivers"], drivers)
+        self.assertTrue(result["sourceAuthorityUnchanged"])
+        self.assertFalse(result["empiricalSeamAccepted"])
+
+    def test_motion_period_work_exhaustion_remains_incomplete_instead_of_incompatible(self):
+        functions = motion_program_functions(); period_functions(functions)
+        program = Program(R(unfinished=Call("motion.schedule", I("/drivers"), I("/rate"), I("/maximum"), C({"maximumCycles": 8, "maximumCandidates": 7})),
+            found=Call("motion.schedule", I("/drivers"), I("/rate"), I("/maximum"), C({"maximumCycles": 8, "maximumCandidates": 8}))), functions)
+        request = {"drivers": [{"id": "native-field", "period": [1, 1], "periodInterval": [[4, 5], [6, 5]]}],
+            "rate": [10, 1], "maximum": 2}
+        result = self.invoke(program, request, ["unfinished", "found"])
+        unfinished = result["unfinished"]
+        self.assertFalse(unfinished["found"]); self.assertFalse(unfinished["searchComplete"])
+        self.assertEqual(unfinished["reason"], "period-search-work-limit")
+        found = result["found"]
+        self.assertTrue(found["found"]); self.assertTrue(found["searchComplete"])
+        self.assertEqual(found["period"], [4, 5]); self.assertEqual(found["frames"], 8)
+        self.assertEqual(found["drivers"][0]["periodSelection"]["originalPeriod"], [1, 1])
+
+    def test_motion_continuous_cubic_law_preserves_value_and_velocity_across_wraps(self):
+        mechanism = self.assembly.identity("mechanism/continuous-law-calculus")
+        def setup(assembly):
+            assembly.program("continuous-law-calculus", {"schema": "asterion.mechanics/1", "numericPolicy": "strict-reference-v1",
+                "operation": "expression-gradient", "maximumExpressionNodes": 65536, "maximumExpressionDepth": 96},
+                ordinary_contract("regression", "calculus", ["coordinates", "velocity", "time", "expression"], ["value", "gradient"]))
+        functions = motion_program_functions(); continuous_driver_functions(functions)
+        driver = {"id": "authored-cyclic-field", "source": {"namespace": self.namespace, "revision": "2" * 64},
+            "basis": "periodic-cubic", "period": [2, 1], "phase": 0.125, "controls": [[0.0], [1.0], [-0.5], [0.25], [0.75]]}
+        evaluate = lambda field: G({"op": "native.invoke", "request": R(operation=C(mechanism), revision=C("self"), inputs=R(
+            coordinates=C([0.0]), velocity=C([0.0]), time=V("time"), expression=G(V("law"), "/" + field)))}, "/result")
+        rows = Map(I("/times"), L([("law", Call("motion.continuous-driver", C(driver), C(0), A("sub", V("time"), C(0.05)), A("add", V("time"), C(0.05)))),
+            ("field", Call("motion.field", C(driver), V("time")))], R(time=V("time"), value=evaluate("value"), derivative=evaluate("derivative"), expected=V("field"))), "time")
+        result = self.invoke(Program(R(rows=rows), functions), {"times": [-0.25, 0.0, 0.125, 0.6, 1.9, 2.0, 2.1, 6.0]}, ["rows"], setup=setup)
+        for row in result["rows"]:
+            self.assertAlmostEqual(row["value"]["value"], row["expected"]["value"][0], places=9)
+            self.assertAlmostEqual(row["derivative"]["value"], row["expected"]["derivative"][0], places=8)
+            self.assertEqual(row["value"]["gradient"], [0.0])
 
     def test_population_pairwise_difference_does_not_replace_whole_population_coverage(self):
         method = {"differentiation": {"minimumDistance": 0.1, "descriptors": {
@@ -369,6 +500,25 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertGreater(result["verification"]["softCost"], 8.9)
         self.assertFalse(result["globalInfeasibilityProved"])
 
+    def test_theme_uses_an_actual_admissible_one_sided_derivative_at_a_native_domain(self):
+        value = At(V("values"), C(0))
+        construction = {"variables": {"x": {"units": "m", "frame": "authored-world", "minimum": -2.0, "maximum": 3.0,
+            "step": 0.5, "initial": C(0.25)}}, "constraints": {"positive-domain": {
+                "kind": "owned-residual", "obligation": "mandatory", "authority": self.namespace, "scope": "authored-log-domain",
+                "units": "log-ratio", "frame": "authored-world", "scale": 1.0, "tolerance": 1e-8, "weight": 1.0,
+                "residual": {"expression": Require(Q("gt", value, C(0.0)),
+                    List(A("sub", A("log", value), C(math.log(1.5)))), "actual-positive-logarithm-domain")}}},
+            "solver": {"iterations": 96, "lineSearchSteps": 24, "damping": 1e-6, "stepTolerance": 1e-12},
+            "materialize": R(position=V("values"))}
+        functions = scene_math(); compile_solver("bounded-domain", construction, functions)
+        result = self.invoke(Program(R(solution=Call("bounded-domain/solve", C({"native": {}}), C({}))), functions), {}, ["solution"])["solution"]
+        self.assertTrue(result["verification"]["hardValid"])
+        self.assertAlmostEqual(result["parameters"]["x"], 1.5, places=7)
+        witnesses = [witness for iteration in result["numericalTrace"] for witness in iteration.get("differenceWitnesses", [])]
+        self.assertTrue(any(witness.get("highAccepted") and not witness.get("lowAccepted") for witness in witnesses))
+        self.assertTrue(any(witness.get("lowFailure", {}).get("code") == "E_PREDICATE" for witness in witnesses if witness.get("lowFailure")))
+        self.assertFalse(result["globalInfeasibilityProved"])
+
     def _theme_branch_fixture(self):
         metadata = {"obligation": "mandatory", "authority": self.namespace, "scope": "authored-attention"}
         construction = {
@@ -402,6 +552,19 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertTrue(result["completeDiscreteSearch"])
         self.assertFalse(result["globalContinuousInfeasibilityProved"])
         self.assertFalse(result["receiverModified"])
+
+    def test_theme_owned_geometric_domain_failure_keeps_other_structural_branches_reachable(self):
+        theme, request, outputs = self._theme_branch_fixture()
+        candidates = theme["versions"]["authored"]["construction"]["slots"]["partition"]["candidates"]["value"]
+        candidates[0]["triangles"] = [[[0.0, 0.0, 1.0], [0.0, 0.0, 1.0], [0.0, 0.0, 1.0]]]
+        result = self.invoke(compile_theme_construction(theme, self.profile_id), request, outputs, data={"theme": theme})
+        self.assertEqual(len(result["solutions"]), 1)
+        self.assertEqual(result["solutions"][0]["bindings"]["partition"][0]["candidate"]["id"], "clear")
+        self.assertEqual(len(result["unresolved"]), 1)
+        self.assertIsNone(result["unresolved"][0]["verification"])
+        self.assertEqual(result["unresolved"][0]["failure"]["code"], "E_PREDICATE")
+        self.assertEqual(result["unresolved"][0]["originalState"]["bindings"]["partition"][0]["candidate"]["id"], "blocked")
+        self.assertFalse(result["globalContinuousInfeasibilityProved"])
 
     def test_theme_stale_compiled_rule_cannot_be_relabelled_as_current_knowledge(self):
         theme, request, outputs = self._theme_branch_fixture()
@@ -704,6 +867,54 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertAlmostEqual(paths[1]["sourceCorrespondence"]["samples"][0]["coordinate"], 0.6)
         self.assertTrue(any(point[1] != 0 for path in paths for point in path["points"][1:-1]))
         self.assertTrue(all(len(path["points"]) == len(path["widths"]) for path in paths))
+
+    def test_native_bezier_stroke_retains_controls_and_emits_one_unambiguous_width_path(self):
+        controls = [{"op": "move", "point": [0, 0]},
+            {"op": "cubic", "control1": [0, 2], "control2": [2, 2], "point": [2, 0]}]
+        rule = {"kind": "stroke", "widthKnots": [[0, 0.25], [1, 0.75]], "color": "#22334480",
+            "curveSampling": {"positionTolerance": 1e-4, "arcLengthTolerancePerCurve": 1e-4,
+                "maximumSubdivisions": 4096, "maximumDepth": 24}}
+        native = {"width": 4, "height": 4, "paths": [{"id": "actual-cubic", "commands": controls,
+            "role": "outline", "protectedEndpoints": [0, 1]}]}
+        result = self.invoke(compile_style({"rules": {"curve-width": rule}}),
+            {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+        paths = result["native"]["paths"]
+        self.assertEqual(len(paths), 1)
+        path = paths[0]
+        self.assertNotIn("commands", path)
+        self.assertNotIn("d", path)
+        self.assertEqual(len(path["points"]), len(path["widths"]))
+        self.assertEqual(path["points"][0], [0, 0]); self.assertEqual(path["points"][-1], [2, 0])
+        self.assertAlmostEqual(max(point[1] for point in path["points"]), 1.5, places=4)
+        self.assertEqual(path["curveSource"]["projection"][0]["source"]["controls"], [[0, 0], [0, 2], [2, 2], [2, 0]])
+        self.assertEqual(result["native"]["styleConstruction"][0]["sourcePaths"][0]["commands"], controls)
+        self.assertTrue(path["curveSource"]["projection"][0]["originalCurveAuthority"])
+        self.assertFalse(path["curveSource"]["projection"][0]["intervalCertified"])
+
+    def test_native_affine_morphology_moves_actual_bezier_controls_without_flattening(self):
+        rule = {"kind": "morphology-affine", "matrix": [[2, 0, 0, 3], [0, 0.5, 0, -1], [0, 0, 1, 0], [0, 0, 0, 1]]}
+        commands = [{"op": "move", "point": [0, 0]},
+            {"op": "quadratic", "control": [1, 4], "point": [2, 0]}, {"op": "close"}]
+        native = {"width": 16, "height": 8, "paths": [{"id": "curve", "commands": commands}],
+            "regions": [{"id": "region", "commands": commands, "fill": "#224466"}]}
+        result = self.invoke(compile_style({"rules": {"authored-affine": rule}}),
+            {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
+        expected = [{"op": "move", "point": [3, -1]},
+            {"op": "quadratic", "control": [5, 1], "point": [7, -1]}, {"op": "close"}]
+        self.assertEqual(result["native"]["paths"][0]["commands"], expected)
+        self.assertEqual(result["native"]["regions"][0]["commands"], expected)
+        self.assertNotIn("points", result["native"]["paths"][0])
+        self.assertEqual(result["native"]["styleConstruction"][0]["sourcePaths"][0]["commands"], commands)
+
+    def test_native_bezier_projection_exhaustion_does_not_return_a_coarse_success(self):
+        rule = {"kind": "stroke", "widthKnots": [[0, 1], [1, 1]], "color": "#112233",
+            "curveSampling": {"positionTolerance": 1e-12, "arcLengthTolerancePerCurve": 1e-12,
+                "maximumSubdivisions": 1, "maximumDepth": 24}}
+        native = {"width": 4, "height": 4, "paths": [{"id": "curve", "commands": [
+            {"op": "move", "point": [0, 0]}, {"op": "quadratic", "control": [1, 2], "point": [2, 0]}]}]}
+        with self.assertRaises(Exception):
+            self.invoke(compile_style({"rules": {"authored-curve": rule}}),
+                {"native": native, "protectedFeatures": [], "seed": None}, ["native", "protectedFeatures", "receiverModified"])
 
     def test_acquired_rule_tree_controls_the_same_native_role_predicate(self):
         fit = [{"sourceWork": f"fit-{index}", "applicable": bool(index % 2), "features": {"salience": float(index % 2)}} for index in range(8)]

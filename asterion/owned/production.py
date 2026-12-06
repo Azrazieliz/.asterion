@@ -654,10 +654,44 @@ class ProductionSession:
 
     def _identification(self, request, context):
         from .identification import identify
-        pixels = torch.as_tensor(request["pixels"], device=self.device).permute(2, 0, 1)[None].float() / 127.5 - 1
-        observed = self.model(pixels, context)
+        import numpy as np
+        from PIL import Image
+        if self.device.type!="cpu" or next(self.model.parameters()).dtype!=torch.float32:
+            raise OwnedFault("unsupported_numeric_policy","Deterministic owned Identification requires its declared CPU float32 reference profile")
+        raw=np.asarray(request["pixels"])
+        extent=request.get("perception_extent",self.assets.get("perception_extent"))
+        if raw.dtype!=np.uint8 or raw.ndim!=3 or raw.shape[2]!=4 or extent is None or len(extent)!=2 or any(type(n) is not int or n<=0 for n in extent):
+            raise OwnedFault("invalid_native_value","Identification needs actual RGBA8 source pixels and an explicit acquired conditioning extent")
+        if raw.shape[0]*raw.shape[1]>self.assets["measurement_policy"]["maximum_pixels"]:
+            raise OwnedFault("resource_exhausted","Full source pixels exceed the actual admitted measurement profile")
+        budget=self.context.budget
+        h,w=extent;incoming=self.spec.input_channels;activation=0;work=0;levels=[]
+        for width in self.spec.codec_widths:
+            h,w=(h+1)//2,(w+1)//2
+            activation+=h*w*(width*16+self.spec.width*4)
+            work+=h*w*(incoming*width*9+width*width*18+width*self.spec.width)
+            levels.append(h*w);incoming=width
+        q=self.spec.instances;d=self.spec.width
+        for index in range(self.spec.depth):
+            count=levels[index%len(levels)]+context.shape[1]
+            activation+=q*d*16+self.spec.heads*q*(q+count)*4+count*d*8
+            work+=q*d*d*24+q*(q+count)*d*4+levels[0]*q*d
+        reservation=(raw.size*4+math.prod(extent)*(self.spec.input_channels*32)+activation)*4
+        budget.charge(work=work,reserve=reservation)
+        transferred=False
+        try:
+            pixels=torch.from_numpy(raw).permute(2,0,1)[None].float().div(127.5).sub(1)
+            selected=Image.fromarray(raw,"RGBA").resize((extent[1],extent[0]),Image.Resampling.LANCZOS)
+            conditioned=torch.from_numpy(np.asarray(selected).copy()).permute(2,0,1)[None,:self.spec.input_channels].float().div(127.5).sub(1)
+            observed=self.model(conditioned,context)
+            self._scratch.claim((pixels,conditioned,observed),credit=reservation)
+            transferred=True
+        finally:
+            if not transferred:budget.release(reservation)
         state = identify(self.model, self.tokenizer, observed, context, context=self.context,
-                         request=request, assets=self.assets)
+                         request=request, assets=self.assets,source_pixels=pixels,retention=self._scratch,native_mask=self._context_mask)
+        state["conditioning"]={"extent":list(extent),"channels":self.spec.input_channels,"filter":"lanczos3",
+            "pixelAuthority":"original decoded source retained independently","canonicalRepresentationReplaced":False}
         return ProductionResult("E08", state)
 
     def _creator(self, request, context):

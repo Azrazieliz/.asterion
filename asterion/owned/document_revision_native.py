@@ -20,7 +20,12 @@ def revision_functions(namespace, entries, bounds):
         map_(get(var("plan"), "/events"), "event", get(var("event"), "/id")))})
     source, references, protected, edit = var("source"), var("references"), var("protected"), var("edit")
     index_schema = record(type=const("integer"), minimum=const(0), maximum=length(source), maxDigits=const(20))
-    functions["revision.schema"] = function(["source", "references"], schema_object({
+    functions["revision.schema"] = function(["source", "references"], require({"op":"and", "items":[
+        compare("le",length(source),const(limits["maximum_source_scalars"])),
+        compare("le",{"op":"text.byte-length","value":source},const(limits["maximum_source_bytes"])),
+        compare("le",length(references),const(limits["maximum_references"])),
+        all_(references,"reference",compare("le",{"op":"text.byte-length","value":var("reference")},const(limits["maximum_reference_bytes"]))),
+    ]},schema_object({
         "edits": record(type=const("array"), maxItems=const(limits["maximum_edits"]), items=schema_object({
             "start": index_schema, "end": index_schema,
             "source": const({"type": "string", "maxLength": limits["maximum_source_bytes"]}),
@@ -28,7 +33,13 @@ def revision_functions(namespace, entries, bounds):
             "references": record(type=const("array"), maxItems=branch(compare("eq", length(references), const(0)), const(0), const(limits["maximum_references"])),
                 items=branch(compare("eq", length(references), const(0)), const({"type": "null"}), record(enum=references))),
         })),
-    }))
+    }),"complete-revision-source-and-reference-extent"))
+    functions["revision.guards"] = function(["source","protected"],map_(protected,"guard",bind([
+        ("span",require({"op":"and","items":[compare("ge",get(var("guard"),"/start"),const(0)),compare("le",get(var("guard"),"/start"),get(var("guard"),"/end")),
+            compare("le",get(var("guard"),"/end"),length(source))]},const(True),"actual-protected-source-span")),
+        ("actual",text_slice(source,get(var("guard"),"/start"),get(var("guard"),"/end"))),
+    ],require(branch(compare("in",const("source"),keys(var("guard"))),compare("eq",get(var("guard"),"/source"),var("actual")),const(True)),
+        merge(var("guard"),record(source=var("actual"))),"pinned-protected-source-text"))))
     valid_span = {"op": "and", "items": [compare("ge", get(edit, "/start"), const(0)), compare("le", get(edit, "/start"), get(edit, "/end")), compare("le", get(edit, "/end"), length(source))]}
     overlaps = {"op": "or", "items": [
         {"op": "and", "items": [compare("lt", get(edit, "/start"), get(var("guard"), "/end")), compare("gt", get(edit, "/end"), get(var("guard"), "/start"))]},
@@ -40,6 +51,7 @@ def revision_functions(namespace, entries, bounds):
         "body": record(cursor=get(edit, "/end"), previousStart=get(edit, "/start"), valid=branch(
             {"op": "and", "items": [get(var("acc"), "/valid"), valid_span, compare("ge", get(edit, "/start"), get(var("acc"), "/cursor")), compare("ne", get(edit, "/start"), get(var("acc"), "/previousStart"))]},
             {"op": "and", "items": [compare("eq", get(edit, "/source"), text_slice(source, get(edit, "/start"), get(edit, "/end"))),
+                compare("le",{"op":"text.byte-length","value":get(edit,"/replacement")},const(limits["maximum_replacement_bytes"])),
                 all_(get(edit, "/references"), "reference", compare("in", var("reference"), references)),
                 all_(protected, "guard", {"op": "not", "value": overlaps})]}, const(False))),
     }, "/valid"))
@@ -59,7 +71,9 @@ def revision_functions(namespace, entries, bounds):
                     array(record(source=array(var("old_cursor"), get(edit, "/start")), target=array(var("old_target"), var("beginning")), kind=const("unchanged")))),
                     array(record(source=array(get(edit, "/start"), get(edit, "/end")), target=var("target_span"), kind=const("replaced"), references=get(edit, "/references"))))))}),
         ("suffix", text_slice(source, get(var("state"), "/cursor"), length(source))),
-    ], record(text=concat(get(var("state"), "/text"), var("suffix")), originalText=source,
+        ("text",concat(get(var("state"),"/text"),var("suffix"))),
+        ("extent",require(compare("le",{"op":"text.byte-length","value":var("text")},const(limits["maximum_result_bytes"])),const(True),"complete-revised-text-byte-extent")),
+    ], record(text=var("text"), originalText=source,
         edits=get(var("state"), "/edits"), correspondence=concat(get(var("state"), "/correspondence"), branch(compare("eq", length(var("suffix")), const(0)), const([]),
             array(record(source=array(get(var("state"), "/cursor"), length(source)), target=array(get(var("state"), "/target"), integer("add", get(var("state"), "/target"), length(var("suffix")))), kind=const("unchanged"))))),
         coordinateSystem=const("unicode-scalar"), protected=protected, nativeReferences=references, semanticAcceptance=const("requires-actual-parse-back"))))
@@ -80,12 +94,7 @@ def revision_functions(namespace, entries, bounds):
             compare("le", {"op":"bytes.length", "bytes":get(var("source_encoded"), "/bytes")}, const(limits["maximum_source_bytes"])),
             compare("le", length(references), const(limits["maximum_references"])),
             all_(references, "reference", compare("le", {"op":"bytes.length", "bytes":get(native_invocation(namespace, entries["export"], record(text=var("reference"))), "/result/bytes")}, const(limits["maximum_reference_bytes"])))]}, const(True), "revision-complete-source-resource-profile")),
-        ("protected", map_(protected, "guard", bind([
-            ("span", require({"op": "and", "items": [compare("ge", get(var("guard"), "/start"), const(0)), compare("le", get(var("guard"), "/start"), get(var("guard"), "/end")),
-                compare("le", get(var("guard"), "/end"), length(source))]}, const(True), "actual-protected-source-span")),
-            ("actual", text_slice(source, get(var("guard"), "/start"), get(var("guard"), "/end"))),
-        ], require(branch(compare("in", const("source"), keys(var("guard"))), compare("eq", get(var("guard"), "/source"), var("actual")), const(True)),
-            merge(var("guard"), record(source=var("actual"))), "pinned-protected-source-text")))),
+        ("protected",call("revision.guards",source,protected)),
         ("decoded", get(native_invocation(namespace, entries["revision"], record(captured_context=record(instruction=var("instruction"), source=source,
             nativeMemory=var("memory"), plan=var("plan"), protected=protected, nativeReferences=references), value_schema=call("revision.schema", source, references))), "/result")),
         ("values", filter_(get(var("decoded"), "/values"), "proposal", call("revision.valid", source, get(var("proposal"), "/value"), references, protected))),

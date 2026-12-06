@@ -177,7 +177,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.ray-query"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|
+                    "linear.assign"|"geometry.ray-query"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -671,6 +671,14 @@ impl Machine<'_,'_,'_>{
                 self.memory.reserve(requirements.memory)?;self.account_memory_work()?;self.budget.charge(requirements.work,0)?;
                 json!(assignment::compare_sums(&left,&right,&requirements,self.budget)?)
             }
+            "text.byte-length"=>{
+                let value=self.eval(&e["value"],scope,depth+1)?;
+                let text=value.as_str().ok_or("E_TYPE: native Unicode text")?;
+                // Rust strings already retain their exact UTF-8 byte extent.
+                // Do not normalize, scan scalars, encode, or allocate a copy
+                // merely to determine the caller's actual storage boundary.
+                self.budget.charge(1,0)?;json!(u64::try_from(text.len())?)
+            }
             "text.chars"|"text.slice"=>{
                 let value=self.eval(&e["value"],scope,depth+1)?;let text=value.as_str().ok_or("E_TYPE: native Unicode text")?;
                 self.budget.charge((text.len()as u64).saturating_mul(3),0)?;
@@ -888,6 +896,15 @@ mod tests{
         execute(source,input,&mut budget,&mut native)
     }
     fn limits()->operative::Limits{operative::Limits{work:50_000_000,memory_bytes:8<<20,..Default::default()}}
+    #[test]
+    fn text_byte_extent_is_exact_utf8_without_canonical_equivalence_and_remains_pure()->Result<()>{
+        let source=program(json!({"op":"attempt","value":{"op":"text.byte-length","value":{"op":"input"}}}));
+        for(text,bytes)in [("",0),("é",2),("e\u{301}",3),("𐐷\r\n\0",7),("👩\u{200d}🔬",11)]{
+            assert_eq!(run(&source,&json!(text),limits(),&AtomicBool::new(false))?,json!({"accepted":true,"value":bytes,"error":null}));
+        }
+        assert!(run(&source,&json!([65]),limits(),&AtomicBool::new(false)).unwrap_err().to_string().starts_with("E_TYPE:"));
+        Ok(())
+    }
     #[test]
     fn pure_attempt_catches_only_owned_predicates_and_preserves_exact_failure_identity()->Result<()>{
         let body=json!({"op":"attempt","value":{"op":"call","name":"check","args":[{"op":"input"}]}});

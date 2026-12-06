@@ -539,6 +539,7 @@ class PerceptionModel(nn.Module):
         self.mask_embedding = nn.Linear(spec.width, spec.width)
         self.box = nn.Linear(spec.width, 4)
         self.landmarks = nn.Linear(spec.width, spec.landmarks * 3)
+        self.depth = nn.Conv2d(spec.width, 2, 1)
         self.knownness = nn.Linear(spec.width, 1)
         self.variance = nn.Linear(spec.width, 4)
         self.knowledge = NativeSequence(spec)
@@ -570,9 +571,13 @@ class PerceptionModel(nn.Module):
                 mask = torch.cat((prefix, allowed), -1)[:, None]
             queries = block(queries, torch.cat((native, context), 1), mask, causal=False)
             masks = torch.einsum("bqd,bdhw->bqhw", self.mask_embedding(queries), pixels)
+        landmarks=self.landmarks(queries).reshape(image.shape[0],-1,self.spec.landmarks,3)
+        landmarks=torch.cat((landmarks[...,:2].sigmoid(),landmarks[...,2:]),-1)
+        depth=self.depth(pixels)
         return {"class_logits": self.classification(queries), "mask_logits": masks,
                 "boxes": torch.sigmoid(self.box(queries)),
-                "landmarks": self.landmarks(queries).reshape(image.shape[0], -1, self.spec.landmarks, 3),
+                "landmarks": landmarks,
+                "relative_inverse_depth":F.softplus(depth[:,:1]),"depth_variance":F.softplus(depth[:,1:]),
                 "knownness": self.knownness(queries).squeeze(-1),
                 "variance": F.softplus(self.variance(queries)), "features": queries}
 
@@ -655,6 +660,6 @@ def create_model(spec: Architecture):
                    "E07": WritingModel, "E08": PerceptionModel, "E09": CreatorModel}
         model = classes[spec.profile](spec)
     model.intent = IntentEncoder(spec)
-    if spec.profile in ("E01", "E02", "E03", "E04", "E05", "E09"):
+    if spec.profile in ("E01", "E02", "E03", "E04", "E05", "E08", "E09"):
         model.construction = NativeConstructionEncoder(spec)
     return model

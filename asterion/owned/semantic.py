@@ -120,8 +120,8 @@ def check_reading(text, reading, memory, *, permitted_ambiguities=(), budget):
                 # The absence of a causal edge is not a proof of its negation.
                 if event is not None and claim["cause"] in memory["events"] and claim["polarity"] == "positive" and claim["cause"] in event["causes"]:
                     status, support = "supported", [claim["cause"], claim["effect"]]
-                elif event is not None and claim["polarity"] == "negative" and claim["cause"] in event.get("excludedCauses", ()):
-                    status, support = "supported", [claim["effect"]]
+                elif event is not None and claim["cause"] in memory["events"] and claim["polarity"] == "negative" and claim["cause"] in event.get("excludedCauses", ()):
+                    status, support = "supported", [claim["cause"], claim["effect"]]
                 else:
                     status = "unearned-native-causal-link"
             else:
@@ -282,14 +282,14 @@ def correct_document(model, tokenizer, text, memory, native, *, assets, request,
                     limits=revision_bounds, budget=budget, retention=retention)
                 candidates.append((proposal, revised))
             except OwnedFault as failure:
-                if failure.code in ("cancelled", "resource_exhausted", "resumable_pause"):
+                if failure.code not in {"scope_mismatch", "conflicting_revision", "unresolved_correspondence", "protected_continuity"}:
                     raise
                 rejected.append({"code": failure.code, "details": failure.details})
         if not candidates:
             raise OwnedFault("unresolved_semantics", "No proposed repair preserves the exact unaffected source", semantic=parsed, rejected=rejected)
         # A repair is deterministic under the actual captured state. Creative
         # novelty belongs to the original authoring stage, not to truth repair.
-        proposal, revised = min(candidates, key=lambda row: (-row[0]["log_probability"], canonical(row[0]["value"])))
+        proposal, revised = min(candidates, key=lambda row: (-row[0]["log_probability"], canonical(row[0]["tokens"])))
         steps.append({"source": text, "counterexamples": counterexamples, "revision": revised, "tokens": proposal["tokens"], "rejected": rejected})
         permissions = rebase_spans(permissions, revised["correspondence"])
         protected, text = rebase_spans(protected, revised["correspondence"]), revised["text"]

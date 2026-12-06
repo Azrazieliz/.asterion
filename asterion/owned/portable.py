@@ -300,9 +300,16 @@ def perception(builder, image, native, spec):
         queries = builder.binary("add", queries, builder.feed_forward(builder.rms(queries, block + ".norms.2"), block + ".ff"))
         masks = builder.batch_matmul(builder.linear(queries, "mask_embedding"), builder.reshape(pixels, (b, d, h*w)))
         masks = builder.reshape(masks, (b, spec.instances, h, w))
+    landmarks=builder.reshape(builder.linear(queries,"landmarks"),(b,spec.instances,spec.landmarks,3))
+    positions_=builder.slice(landmarks,[0,0,0,0],[b,spec.instances,spec.landmarks,2])
+    visibility=builder.slice(landmarks,[0,0,0,2],[b,spec.instances,spec.landmarks,1])
+    landmarks=builder.concatenate((builder.unary("sigmoid",positions_),visibility),3)
+    depth=builder.convolution(pixels,"depth")
     return {"class_logits": builder.linear(queries, "classification"), "mask_logits": masks,
             "boxes": builder.unary("sigmoid", builder.linear(queries, "box")),
-            "landmarks": builder.reshape(builder.linear(queries, "landmarks"), (b, spec.instances, spec.landmarks, 3)),
+            "landmarks":landmarks,
+            "relative_inverse_depth":builder.unary("softplus",builder.slice(depth,[0,0,0,0],[b,1,h,w])),
+            "depth_variance":builder.unary("softplus",builder.slice(depth,[0,1,0,0],[b,1,h,w])),
             "knownness": builder.reshape(builder.linear(queries, "knownness"), (b, spec.instances)),
             "variance": builder.unary("softplus", builder.linear(queries, "variance")), "features": queries}
 

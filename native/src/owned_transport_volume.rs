@@ -48,14 +48,15 @@ pub(super) fn parse(medium:&Value,program:&Value,n:usize,total:&mut usize,b:&mut
     Ok(Some(Grid{bounds,dimensions,wavelengths:n,absorption,scattering,anisotropy,emission,majorant}))
 }
 impl Grid{
-    fn interval(&self,ray:Ray,maximum:f64)->Option<[f64;2]>{
+    fn interval(&self,ray:Ray,maximum:f64)->Result<Option<[f64;2]>>{
         let mut low=0f64;let mut high=maximum;
         for axis in 0..3{let d=ray.direction.0[axis];let origin=ray.origin.0[axis];
-            if d==0.{if origin<self.bounds[0].0[axis]||origin>self.bounds[1].0[axis]{return None;}continue;}
+            if d==0.{if origin<self.bounds[0].0[axis]||origin>self.bounds[1].0[axis]{return Ok(None);}continue;}
             let a=self.bounds[0].0[axis]-origin;let z=self.bounds[1].0[axis]-origin;
             let a=ordered_divide([down(a),up(a)],d);let z=ordered_divide([down(z),up(z)],d);
-            low=low.max(a[0].min(z[0]));high=high.min(a[1].max(z[1]));if low>=high{return None;}
-        }Some([low,high])
+            low=low.max(a[0].min(z[0]));high=high.min(a[1].max(z[1]));if low>=high{
+                if low==f64::INFINITY&&high==f64::INFINITY{return Err("E_NUMERIC: volume support lies outside finite ray parameters".into());}return Ok(None);}
+        }if !low.is_finite()||!high.is_finite(){return Err("E_NUMERIC: finite physical volume interval cannot be represented".into());}Ok(Some([low,high]))
     }
     fn coefficients(&self,point:V,w:usize,b:&mut Budget,c:&AtomicBool)->Result<[f64;4]>{
         b.charge(128,c)?;if point.0.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: volume sample position overflow".into());}
@@ -79,10 +80,10 @@ impl Medium{
         let empty=||Segment{collision:None,emission:0.};
         let Some(grid)=&self.grid else{let extinction=self.absorption[w]+self.scattering[w];if extinction==0.{let emission=if self.emission[w]==0.{0.}else{self.emission[w]*maximum};if !emission.is_finite(){return Err("E_NUMERIC: divergent or unrepresentable unabsorbed volume emission".into());}return Ok(Segment{collision:None,emission});}
             let distance=-libm::log(rng.next(b,c)?)/extinction;
-            if !distance.is_finite()||distance<=0.{if distance==f64::INFINITY{return Ok(empty());}return Err("E_NUMERIC: homogeneous free-flight resolution".into());}
+            if !distance.is_finite()||distance<=0.{if distance==f64::INFINITY&&maximum.is_finite(){return Ok(empty());}return Err("E_NUMERIC: homogeneous free-flight resolution".into());}
             if distance>=maximum{return Ok(empty());}let emission=self.emission[w]/extinction;if !emission.is_finite(){return Err("E_NUMERIC: volumetric emission event weight".into());}
             return Ok(Segment{collision:Some(Collision{distance,albedo:self.scattering[w]/extinction,anisotropy:self.g[w]}),emission});};
-        let rate=grid.majorant[w];if rate==0.{return Ok(empty());}let Some([mut position,end])=grid.interval(ray,maximum)else{return Ok(empty());};let mut emission=0.;
+        let rate=grid.majorant[w];if rate==0.{return Ok(empty());}let Some([mut position,end])=grid.interval(ray,maximum)?else{return Ok(empty());};let mut emission=0.;
         for _ in 0..steps{b.charge(1,c)?;let next=position-libm::log(rng.next(b,c)?)/rate;if next>=end{return Ok(Segment{collision:None,emission});}if !next.is_finite()||next<=position{return Err("E_NUMERIC: heterogeneous free-flight position cannot advance".into());}position=next;
             let [a,s,g,e]=grid.coefficients(ray.origin.add(ray.direction.scale(position)),w,b,c)?;let extinction=a+s;
             emission+=e/rate;if !emission.is_finite(){return Err("E_NUMERIC: actual null-event volume emission overflow".into());}
@@ -93,7 +94,7 @@ impl Medium{
     /// not labeled an exact optical-depth integral or a measured certainty.
     pub(super) fn transmittance(&self,ray:Ray,maximum:f64,w:usize,steps:usize,rng:&mut Rng,b:&mut Budget,c:&AtomicBool)->Result<f64>{
         let Some(grid)=&self.grid else{let extinction=self.absorption[w]+self.scattering[w];return Ok(if extinction==0.{1.}else{libm::exp(-extinction*maximum)});};
-        let rate=grid.majorant[w];if rate==0.{return Ok(1.);}let Some([mut position,end])=grid.interval(ray,maximum)else{return Ok(1.);};let mut value=1.;
+        let rate=grid.majorant[w];if rate==0.{return Ok(1.);}let Some([mut position,end])=grid.interval(ray,maximum)?else{return Ok(1.);};let mut value=1.;
         for _ in 0..steps{b.charge(1,c)?;let next=position-libm::log(rng.next(b,c)?)/rate;if next>=end{return Ok(value);}if !next.is_finite()||next<=position{return Err("E_NUMERIC: ratio tracking position cannot advance".into());}position=next;
             let[a,s,_,_]=grid.coefficients(ray.origin.add(ray.direction.scale(position)),w,b,c)?;value*=1.-(a+s)/rate;
             if !value.is_finite()||value<0.{return Err("E_NUMERIC: actual volume transmittance estimate".into());}if value==0.{return Ok(0.);}
@@ -130,5 +131,19 @@ mod deferred_radiometric_tests{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<20);let medium=medium(&mut b,&c);let ray=Ray{origin:V([0.,0.,0.]),direction:V([0.,0.,1.])};
         assert!(medium.transmittance(ray,1.,0,0,&mut Rng{seed:[4;32],counter:0},&mut b,&c).is_err());
         assert!(medium.segment(ray,1.,0,1024,&mut Rng{seed:[4;32],counter:0},&mut b,&AtomicBool::new(true)).is_err());
+    }
+    #[test]
+    fn later_pure_volume_emission_matches_independent_line_integral_without_absorption(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);let source=json!({"grid":{"bounds":[[-1.,-1.,0.],[1.,1.,1.]],"dimensions":[2,2,2],"interpolation":"trilinear","outside":"vacuum",
+            "absorptionPerMeter":vec![0.;16],"scatteringPerMeter":vec![0.;16],"anisotropy":vec![0.;16],"emissionRadiancePerMeter":vec![3.;16]}});
+        let mut total=0;let medium=Medium{absorption:vec![],scattering:vec![],g:vec![],eta:vec![1.;2],emission:vec![],
+            grid:parse(&source,&json!({"maximumVolumeValues":64,"emissionSamplingRatePerMeter":[2.,2.]}),2,&mut total,&mut b,&c).unwrap()};
+        let ray=Ray{origin:V([0.,0.,0.]),direction:V([0.,0.,1.])};let mut mean=0.;let mut m2=0.;let count=16384usize;
+        for sample in 0..count{let mut seed=[0u8;32];seed[..8].copy_from_slice(&(sample as u64).to_le_bytes());let segment=medium.segment(ray,1.,0,1024,&mut Rng{seed,counter:0},&mut b,&c).unwrap();
+            assert!(segment.collision.is_none());let delta=segment.emission-mean;mean+=delta/(sample+1)as f64;m2+=delta*(segment.emission-mean);}
+        assert!((mean-3.).abs()<8.*libm::sqrt(m2/((count-1)*count)as f64)+1e-4);
+        let homogeneous=Medium{absorption:vec![0.],scattering:vec![0.],g:vec![0.],eta:vec![1.],emission:vec![3.],grid:None};
+        assert_eq!(homogeneous.segment(ray,2.,0,1,&mut Rng{seed:[5;32],counter:0},&mut b,&c).unwrap().emission,6.);
+        assert!(homogeneous.segment(ray,f64::INFINITY,0,1,&mut Rng{seed:[5;32],counter:0},&mut b,&c).is_err());
     }
 }

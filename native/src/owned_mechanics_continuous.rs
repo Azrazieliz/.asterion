@@ -1,0 +1,93 @@
+//! Complete interval partitions for actual retained coordinate trajectories.
+//! This proves only the supplied zero-compliance predicates. Collision-set
+//! coverage and the native surface-to-coordinate map remain separate evidence.
+use super::{bytes,copy,interval,real,size,Budget,Result};
+use interval::Range;
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::sync::atomic::AtomicBool;
+
+fn digest(value:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    let available=b.max_bytes.saturating_sub(b.live_bytes);let(native,encoded)=crate::native_program::canonical_extent(value,available,0)?;
+    let scratch=native.checked_mul(2).and_then(|v|v.checked_add(encoded.checked_mul(2)?)).and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: mechanical predicate digest scratch")?;
+    b.reserve(scratch)?;let result=(||->Result<_>{b.charge(native.checked_add(encoded).ok_or("E_LIMIT: predicate digest work")?,c)?;let source=crate::operative::canonical(value)?;
+        let mut hash=Sha256::new();hash.update(b"asterion-mechanical-expression-v1\0");hash.update(source);Ok(format!("{:x}",hash.finalize()))})();b.release(scratch);result
+}
+pub(super) struct Path<'a>{pub previous:&'a[f64],pub previous_velocity:&'a[f64],pub current:&'a[f64],pub current_velocity:&'a[f64],pub dt:f64,pub cubic:bool}
+impl Path<'_>{
+    pub fn value(&self,index:usize,u:Range,velocity:bool)->Result<Range>{
+        let q0=Range::exact(*self.previous.get(index).ok_or("E_TYPE: actual trajectory coordinate")?);let q1=Range::exact(*self.current.get(index).ok_or("E_TYPE: actual trajectory coordinate")?);
+        let one=Range::exact(1.);let two=Range::exact(2.);let three=Range::exact(3.);let six=Range::exact(6.);let dt=Range::exact(self.dt);
+        if !self.cubic{return Ok(if velocity{q1.sub(q0).div(dt)}else{one.sub(u).mul(q0).add(u.mul(q1))});}
+        let v0=Range::exact(*self.previous_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);let v1=Range::exact(*self.current_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);
+        let u2=u.mul(u);let u3=u2.mul(u);
+        Ok(if velocity{
+            six.mul(u2).sub(six.mul(u)).mul(q0).div(dt)
+                .add(three.mul(u2).sub(Range::exact(4.).mul(u)).add(one).mul(v0))
+                .add(six.mul(u).sub(six.mul(u2)).mul(q1).div(dt))
+                .add(three.mul(u2).sub(two.mul(u)).mul(v1))
+        }else{
+            two.mul(u3).sub(three.mul(u2)).add(one).mul(q0)
+                .add(u3.sub(two.mul(u2)).add(u).mul(dt).mul(v0))
+                .add(three.mul(u2).sub(two.mul(u3)).mul(q1))
+                .add(u3.sub(u2).mul(dt).mul(v1))
+        })
+    }
+}
+#[derive(Clone,Copy)]struct Segment{low:f64,high:f64,depth:usize}
+#[derive(Clone,Copy)]struct Enclosed{segment:Segment,bound:Range,class:&'static str}
+pub(super) fn verify(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let Some(policy)=program.get("continuous")else{b.reserve(2048)?;return Ok(json!({"schema":"asterion.mechanical-continuous-verification/1","state":"not-requested","scope":"no-between-sample-proof-claimed"}));};
+    let maximum=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;let tolerance=real(&policy["scaledTolerance"])?;
+    if maximum==0||depth==0||depth>53||width<=0.||width>1.||tolerance<0.{return Err("E_TYPE: actual continuous verification admission and tolerance".into());}
+    let cubic=match inputs["trajectory"]["interpolation"].as_str(){Some("linear")=>false,Some("cubic-hermite")=>true,_=>return Err("E_TYPE: continuous verification needs the actual retained coordinate interpolation".into())};
+    let dt=real(&inputs["dt"])?;let start=real(&inputs["time"])?;if dt<=0.||!start.is_finite()||!(start+dt).is_finite(){return Err("E_CLOCK: actual continuous trajectory time".into());}
+    if previous.len()!=current.len()||previous_velocity.len()!=previous.len()||current_velocity.len()!=current.len(){return Err("E_TYPE: actual retained trajectory extent".into());}
+    let path=Path{previous,previous_velocity,current,current_velocity,dt,cubic};let source=inputs["constraints"].as_array().ok_or("E_TYPE: actual continuous predicate set")?;
+    b.reserve(bytes(source.len(),std::mem::size_of::<Value>())?.checked_add(bytes(previous.len(),512)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual continuous proof output")?)?;
+    let mut constraints=Vec::new();constraints.try_reserve_exact(source.len())?;let mut all_proved=true;let mut any_violating=false;
+    for(index,constraint)in source.iter().enumerate(){b.charge(1,c)?;if real(&constraint["compliance"])?!=0.{continue;}
+        let id=constraint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: continuous predicate identity")?;let unilateral=match constraint["kind"].as_str(){Some("equal")=>false,Some("nonnegative")=>true,_=>return Err("E_TYPE: continuous predicate relation".into())};
+        let scale=real(&constraint["residualScale"])?;let allowed=constraint.get("continuousTolerance").map(real).transpose()?.unwrap_or(tolerance*scale);
+        if scale<=0.||allowed<0.||!allowed.is_finite(){return Err("E_TYPE: explicit continuous residual tolerance".into());}
+        let digest=digest(&constraint["expression"],b,c)?;let baseline=b.live_bytes;
+        let intervals=(||->Result<Vec<Enclosed>>{
+            // A depth-first partition needs only depth+1 pending intervals.
+            // Maximum evaluated nodes plus pending leaves bounds the retained
+            // certificate even when a budget policy stops subdivision.
+            let extent=maximum.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: continuous partition extent")?;
+            b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,std::mem::size_of::<Enclosed>())?).ok_or("E_LIMIT: interval partition admission")?)?;
+            let mut queue=Vec::new();queue.try_reserve_exact(depth+2)?;queue.push(Segment{low:0.,high:1.,depth:0});let mut output=Vec::new();output.try_reserve_exact(extent)?;let mut visited=0usize;
+            while let Some(segment)=queue.pop(){b.charge(1,c)?;let u=Range::interval(segment.low,segment.high);
+                let coordinate=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
+                let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(dt))))};
+                let bound=if visited<maximum{visited+=1;interval::evaluate(&constraint["expression"],&state,program,b,c)?}else{Range{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}};
+                let class=if bound.defined&&bound.low>=-allowed&&(unilateral||bound.high<=allowed){"proved"}
+                    else if bound.defined&&(bound.high< -allowed||!unilateral&&bound.low>allowed){"violating"}else{"unresolved"};
+                if class=="unresolved"&&visited<maximum&&segment.depth<depth&&segment.high-segment.low>width{
+                    let middle=segment.low+(segment.high-segment.low)*0.5;
+                    if middle>segment.low&&middle<segment.high{queue.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});queue.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}
+                }
+                if output.len()>=extent{return Err("E_INVARIANT: actual interval partition exceeded its admitted leaf bound".into());}output.push(Enclosed{segment,bound,class});
+            }Ok(output)
+        })()?;
+        let mut cursor=0.;for value in &intervals{b.charge(1,c)?;if value.segment.low!=cursor||value.segment.high<=value.segment.low{return Err("E_INVARIANT: actual continuous partition has a gap or overlap".into());}cursor=value.segment.high;}
+        if cursor!=1.{return Err("E_INVARIANT: actual continuous partition does not cover the whole substep".into());}
+        let proved=intervals.iter().all(|v|v.class=="proved");let violating=intervals.iter().any(|v|v.class=="violating");all_proved&=proved;any_violating|=violating;
+        b.reserve(bytes(intervals.len(),2048)?.checked_add(u64::try_from(id.len())?.checked_mul(2).ok_or("E_LIMIT: predicate identity retention")?).and_then(|v|v.checked_add(8192)).ok_or("E_LIMIT: actual interval certificate output")?)?;
+        let expression=copy(&constraint["expression"],b,c)?;
+        let result=json!({"id":id,"index":index,"expressionDigest":digest,"expression":expression,"kind":constraint["kind"],"allowedResidual":{"minimum":-allowed,"maximum":if unilateral{None}else{Some(allowed)}},
+            "intervals":intervals.iter().map(|value|json!({"parameter":[value.segment.low,value.segment.high],"depth":value.segment.depth,"bound":if value.bound.defined{Some([value.bound.low,value.bound.high])}else{None},"classification":value.class})).collect::<Vec<_>>(),
+            "coverageComplete":true,"state":if proved{"proved"}else if violating{"violating"}else{"unresolved"}});
+        drop(intervals);b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;constraints.push(result);
+    }
+    let geometry=super::collision::verify(program,inputs,&path,start,b,c)?;
+    let geometry_proved=geometry.as_ref().is_none_or(|value|value["state"]=="proved");all_proved&=geometry_proved;
+    let units=copy(&inputs["coordinateUnits"],b,c)?;
+    Ok(json!({"schema":"asterion.mechanical-continuous-verification/1","numericPolicy":"outward-interval-binary64-series-v1",
+        "expressionSemantics":"real-functions-over-exact-binary64-literals","scope":"all-zero-compliance-input-constraints","geometryCoverage":if geometry.is_some(){"complete-bound-triangle-pairs; source-enumeration-check-required"}else{"requires-independent-complete-surface-and-contact-set-binding"},"geometry":geometry,
+        "path":{"kind":if cubic{"cubic-hermite-coordinate"}else{"linear-coordinate"},"parameter":[0.,1.],"startTime":start,"dt":dt,
+            "startCoordinates":previous,"endCoordinates":current,"startVelocity":previous_velocity,"endVelocity":current_velocity,"coordinateUnits":units,
+            "velocitySemantics":"derivative-of-the-same-retained-coordinate-path"},
+        "constraints":constraints,"coverageComplete":true,"state":if all_proved{"proved"}else if any_violating{"violating"}else{"unresolved"},"empiricalAcceptance":"pending"}))
+}

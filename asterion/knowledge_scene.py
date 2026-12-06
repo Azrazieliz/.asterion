@@ -250,13 +250,25 @@ def compile_solver(prefix, construction, functions):
     steps = C([variables[name]["step"] for name in names])
     shifted = lambda sign: Map(Range(C(0), C(len(names))), A("min", At(maximum, V("j")), A("max", At(minimum, V("j")),
         A("add", At(V("values"), V("j")), T(Q("eq", V("j"), V("column")), A("mul", C(sign), At(steps, V("j"))), C(0.0))))), "j")
+    # A geometric domain rejection is not a malformed program or exhausted
+    # resource grant. Pure owned predicates can reject a finite-difference side
+    # or line-search candidate while the real remaining search continues.
+    difference = L([
+        ("a", {"op": "attempt", "value": Call(prefix + "/residual", V("plus"), V("state"), V("context"), V("softPhase"))}),
+        ("b", {"op": "attempt", "value": Call(prefix + "/residual", V("minus"), V("state"), V("context"), V("softPhase"))})],
+        Require(Either(G(V("a"), "/accepted"), G(V("b"), "/accepted")), L([
+            ("high", T(G(V("a"), "/accepted"), G(V("a"), "/value"), V("residual"))),
+            ("low", T(G(V("b"), "/accepted"), G(V("b"), "/value"), V("residual"))),
+            ("extent", A("sub", T(G(V("a"), "/accepted"), At(V("plus"), V("column")), At(V("values"), V("column"))),
+                T(G(V("b"), "/accepted"), At(V("minus"), V("column")), At(V("values"), V("column")))))],
+            Require(Both(Q("ne", V("extent"), C(0.0)), Q("eq", Len(V("high")), Len(V("residual"))), Q("eq", Len(V("low")), Len(V("residual")))),
+                R(values=Map(Range(C(0), Len(V("residual"))), A("div", A("sub", At(V("high"), V("row")), At(V("low"), V("row"))), V("extent")), "row"),
+                    coordinate=V("column"), high=V("plus"), low=V("minus"), highAccepted=G(V("a"), "/accepted"), lowAccepted=G(V("b"), "/accepted"),
+                    highFailure=G(V("a"), "/error"), lowFailure=G(V("b"), "/error")), "fixed-native-residual-incidence")),
+            "both-local-difference-sides-violate-the-owned-native-domain"))
     column = L([("plus", shifted(1.0)), ("minus", shifted(-1.0)),
         ("extent", A("sub", At(V("plus"), V("column")), At(V("minus"), V("column"))))],
-        T(Q("eq", V("extent"), C(0.0)), Map(V("residual"), C(0.0)), L([
-            ("a", Call(prefix + "/residual", V("plus"), V("state"), V("context"), V("softPhase"))),
-            ("b", Call(prefix + "/residual", V("minus"), V("state"), V("context"), V("softPhase")))],
-            Require(Both(Q("eq", Len(V("a")), Len(V("residual"))), Q("eq", Len(V("b")), Len(V("residual")))),
-                Map(Range(C(0), Len(V("residual"))), A("div", A("sub", At(V("a"), V("row")), At(V("b"), V("row"))), V("extent")), "row"), "fixed-native-residual-incidence"))))
+        T(Q("eq", V("extent"), C(0.0)), R(values=Map(V("residual"), C(0.0)), coordinate=V("column"), fixed=C(True)), difference))
     hessian = Map(Range(C(0), C(len(names))), Map(Range(C(0), C(len(names))), A("add", Call("scene.dot", At(V("jacobian"), V("row")), At(V("jacobian"), V("column"))),
         T(Q("eq", V("row"), V("column")), C(policy["damping"]), C(0.0))), "column"), "row")
     right = Map(V("jacobian"), A("neg", Call("scene.dot", V("item"), V("residual"))))
@@ -265,32 +277,50 @@ def compile_solver(prefix, construction, functions):
     improves = lambda factors: Q("lt", {"op": "numeric.compare-sums", "left": G(V("candidateEvaluation"), "/" + factors), "right": G(V("previous"), "/" + factors)}, C(0))
     acceptable = T(G(V("previous"), "/hardValid"), Both(G(V("candidateEvaluation"), "/hardValid"), improves("softFactors")),
         Either(G(V("candidateEvaluation"), "/hardValid"), improves("hardFactors")))
-    line_search = Fold(Range(C(0), C(policy["lineSearchSteps"])), C(None), T(Q("ne", V("chosen"), C(None)), V("chosen"),
-        L([("candidateValues", trial_values), ("candidateEvaluation", Call(prefix + "/evaluate", V("candidateValues"), V("state"), V("context")))],
-            T(acceptable, R(values=V("candidateValues"), evaluation=V("candidateEvaluation")), C(None)))), "line", "chosen")
+    line_candidate = L([("candidateValues", trial_values), ("candidate", {"op": "attempt",
+        "value": Call(prefix + "/evaluate", V("candidateValues"), V("state"), V("context"))})],
+        T(G(V("candidate"), "/accepted"), L([("candidateEvaluation", G(V("candidate"), "/value"))],
+            T(acceptable, Merge(V("lineSearch"), R(choice=R(values=V("candidateValues"), evaluation=V("candidateEvaluation")))),
+                Merge(V("lineSearch"), R(rejected=Concat(G(V("lineSearch"), "/rejected"), List(R(level=V("line"), values=V("candidateValues"),
+                    reason=C("no-feasibility-preserving-objective-improvement"), evaluation=V("candidateEvaluation")))))))),
+            Merge(V("lineSearch"), R(rejected=Concat(G(V("lineSearch"), "/rejected"), List(R(level=V("line"), values=V("candidateValues"),
+                reason=C("owned-native-domain-predicate"), failure=G(V("candidate"), "/error"))))))))
+    line_search = G({"op": "iterate", "initial": R(choice=C(None), rejected=C([])),
+        "condition": Q("eq", G(V("lineSearch"), "/choice"), C(None)), "body": line_candidate,
+        "maximum": C(policy["lineSearchSteps"]), "stateName": "lineSearch", "indexName": "line"}, "/state")
     step = L([("values", G(V("iterate"), "/values")), ("previous", G(V("iterate"), "/evaluation")),
         ("softPhase", G(V("previous"), "/hardValid")), ("residual", Call(prefix + "/residual", V("values"), V("state"), V("context"), V("softPhase"))),
-        ("jacobian", Map(Range(C(0), C(len(names))), column, "column")), ("delta", {"op": "linear.solve", "matrix": hessian, "right": right}),
-        ("chosen", line_search)],
-        T(Q("eq", V("chosen"), C(None)), Merge(V("iterate"), R(stopped=C(True), reason=C("no-admitted-local-step"))),
+        ("differences", Map(Range(C(0), C(len(names))), column, "column")), ("jacobian", Map(V("differences"), G(V("item"), "/values"))),
+        ("delta", {"op": "linear.solve", "matrix": hessian, "right": right}),
+        ("lineSearch", line_search), ("chosen", G(V("lineSearch"), "/choice")),
+        ("trace", Concat(G(V("iterate"), "/trace"), List(R(iteration=G(V("iterate"), "/iterations"), differenceWitnesses=V("differences"),
+            rejectedCandidates=G(V("lineSearch"), "/rejected"), proposedDelta=V("delta"), accepted=Q("ne", V("chosen"), C(None))))))],
+        T(Q("eq", V("chosen"), C(None)), Merge(V("iterate"), R(stopped=C(True), reason=C("no-admitted-local-step"), trace=V("trace"))),
             Merge(V("chosen"), R(stopped=Q("le", A("sqrt", Call("scene.dot", V("delta"), V("delta"))), C(policy["stepTolerance"])),
-                reason=C("numerical-step-limit"), iterations=Z("add", G(V("iterate"), "/iterations"), C(1))))))
+                reason=C("numerical-step-limit"), trace=V("trace"), iterations=Z("add", G(V("iterate"), "/iterations"), C(1))))))
+    guarded_step = L([("attempt", {"op": "attempt", "value": step})], T(G(V("attempt"), "/accepted"), G(V("attempt"), "/value"),
+        Merge(V("iterate"), R(stopped=C(True), reason=C("local-owned-domain-boundary"),
+            trace=Concat(G(V("iterate"), "/trace"), List(R(iteration=G(V("iterate"), "/iterations"), failure=G(V("attempt"), "/error"))))))))
     initial = List(*(Require(Both(Q("ge", variables[name]["initial"], C(variables[name]["minimum"])), Q("le", variables[name]["initial"], C(variables[name]["maximum"]))),
         variables[name]["initial"], "initial-native-variable-within-declared-scope") for name in names))
     solve = L([("initial", initial), ("evaluation", Call(prefix + "/evaluate", V("initial"), V("state"), V("context")))],
-        Fold(Range(C(0), C(policy["iterations"])), R(values=V("initial"), evaluation=V("evaluation"), iterations=C(0), stopped=C(False), reason=C("iteration-budget")),
-            T(G(V("iterate"), "/stopped"), V("iterate"), step) if names else V("iterate"), "iteration", "iterate"))
+        G({"op": "iterate", "initial": R(values=V("initial"), evaluation=V("evaluation"), iterations=C(0), trace=C([]), stopped=C(not names), reason=C("iteration-budget")),
+            "condition": {"op": "not", "value": G(V("iterate"), "/stopped")}, "body": guarded_step,
+            "maximum": C(policy["iterations"]), "stateName": "iterate", "indexName": "iteration"}, "/state"))
     materialize = construction["materialize"]
     if not isinstance(materialize, dict) or not materialize.get("op"):
         fail("unmaterialized_scene", "A Theme construction must own its actual native state materialization program")
     functions[prefix + "/materialize"] = {"parameters": ["values", "state", "context"], "body": deepcopy(materialize)}
-    functions[prefix + "/solve"] = {"parameters": ["state", "context"], "body": L([("solution", solve)],
+    result = L([("solution", G(V("attempt"), "/value"))],
         R(native=Call(prefix + "/materialize", G(V("solution"), "/values"), V("state"), V("context")),
           parameters=Obj(Map(C(list(enumerate(names))), List(At(V("item"), C(1)), At(G(V("solution"), "/values"), At(V("item"), C(0)))))),
           units=C({name: {"units": value["units"], "frame": value["frame"]} for name, value in variables.items()}),
-          verification=G(V("solution"), "/evaluation"), iterations=G(V("solution"), "/iterations"),
+          verification=G(V("solution"), "/evaluation"), iterations=G(V("solution"), "/iterations"), numericalTrace=G(V("solution"), "/trace"), stoppingReason=G(V("solution"), "/reason"),
           state=T(G(G(V("solution"), "/evaluation"), "/hardValid"), C("native-hard-obligations-satisfied"), C("unresolved-continuous-construction")),
-          globalInfeasibilityProved=C(False), numericalMethod=C("bounded-feasibility-first-Gauss-Newton-with-guarded-soft-steps")))}
+          globalInfeasibilityProved=C(False), numericalMethod=C("bounded-feasibility-first-Gauss-Newton-with-guarded-soft-steps")))
+    functions[prefix + "/solve"] = {"parameters": ["state", "context"], "body": L([("attempt", {"op": "attempt", "value": solve})],
+        T(G(V("attempt"), "/accepted"), result, R(native=C(None), verification=C(None), state=C("unresolved-continuous-construction"),
+            failure=G(V("attempt"), "/error"), originalState=V("state"), globalInfeasibilityProved=C(False), numericalMethod=C("rejected-owned-initial-domain"))))}
 
 
 def compile_support(prefix, construction, slots, functions):
@@ -437,7 +467,7 @@ def compile_theme_construction(theme, profile_id, *, task_operation=None):
             reason=C("independent-canonical-subject-obligation"), solution=V("solution"), evidence=V("authorityResult"))))))
         completed = L([("support", Call(prefix + "/support", V("current"), I("/context")))],
             T(G(V("support"), "/valid"), L([("solution", Call(prefix + "/solve", V("current"), I("/context")))],
-                T(G(G(V("solution"), "/verification"), "/hardValid"), L([
+                T(G(V("solution"), "/verification/hardValid", C(False)), L([
                     ("authorityResult", Call(prefix + "/authority", V("solution"), V("current"), I("/context"), G(V("theme"), "/authority")))],
                     T(G(V("authorityResult"), "/accepted"), accepted, foreign_conflict)), unresolved)), unsupported))
         expand = L([("first", first)], Require(Q("ne", V("first"), C(None)),

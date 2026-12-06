@@ -473,18 +473,18 @@ class Assembly:
     def program(self, name, program, contract, *, dependencies=(), effects=(), role=None, creative=False, kernel=None):
         if self.has_operation(name):
             fail("identity_collision", "Two Knowledge closures claim the same operation", operation=name)
-        if program.get("schema") not in ("asterion.program/1", "asterion.codec/1") and program.get("version") != 1:
+        if program.get("schema") not in ("asterion.program/1", "asterion.codec/1", "asterion.mechanics/1") and program.get("version") != 1:
             fail("invalid_owned_program", "A Knowledge operation requires an actual portable program", operation=name)
         contract = deepcopy(contract)
         if effects and contract.get("effects") and set(effects) != set(contract["effects"]):
             fail("effect_contract_mismatch", "Owned operation effects differ from its actual native contract", operation=name)
         effects = tuple(effects or contract.get("effects", ()))
         contract["effects"] = list(effects)
-        inferred = "native.program" if program.get("schema") == "asterion.program/1" else "media.encode" if program.get("schema") == "asterion.codec/1" else "tensor.program"
+        inferred = {"asterion.program/1": "native.program", "asterion.codec/1": "media.encode", "asterion.mechanics/1": "mechanics.program"}.get(program.get("schema"), "tensor.program")
         kernel = kernel or inferred
         if kernel != inferred and not (inferred == "media.encode" and kernel == "media.decode"):
             fail("invalid_owned_kernel", "Owned program kind does not match the declared generic kernel", operation=name)
-        program_id = self.object("program/" + name, {"native.program": "owned:native-program", "media.encode": "native:codec-program", "media.decode": "native:codec-program", "tensor.program": "owned:tensor-program"}[kernel], program)
+        program_id = self.object("program/" + name, {"native.program": "owned:native-program", "media.encode": "native:codec-program", "media.decode": "native:codec-program", "tensor.program": "owned:tensor-program", "mechanics.program": "owned:mechanical-program"}[kernel], program)
         body = native_dispatch_body(program_id, max_input_bytes=self.item.objective.get("maximum_input_bytes", 8 << 20), kernel=kernel)
         contract_id = self.object("contract/" + name, "native:contract", contract)
         dependencies = list(dependencies)
@@ -1228,6 +1228,7 @@ def compile_methodology_population(methodology):
     total_weight = sum(weights.values())
     if total_weight <= 0:
         fail("invalid_differentiation", "At least one actual native measurement must contribute")
+    values = {name: T(Q("eq", G(V("candidate"), "/native", C(None)), C(None)), C(None), value) for name, value in values.items()}
     measured = Map(I("/candidates"), R(index=V("index"), values=R(**values),
         invariantValidation=G(V("candidate"), "/validation", C(None)), integrationEvidence=G(V("candidate"), "/integrationEvidence", C(None))), "candidate")
     pairs = Fold(Range(C(0), Len(V("measured"))), C([]), Concat(V("acc"), Map(Range(Z("add", V("i"), C(1)), Len(V("measured"))),
@@ -1333,18 +1334,21 @@ def compile_methodology_production(methodology, operation_ids):
     counterfactuals = Map(Range(C(0), Z("shl", C(1), Len(V("bindings")))), L([("active", active), ("call", construct),
         ("native", G(V("call"), "/result/native", C(None)))],
         R(mask=V("mask"), active=Map(V("active"), G(V("item"), "/identity")), native=V("native"), receipt=G(V("call"), "/receipt"),
-          state=T(Q("eq", V("native"), C(None)), C("infeasible"), C("constructed")))), "mask")
+          state=T(Q("eq", V("native"), C(None)), C("unresolved-construction"), C("constructed")))), "mask")
     functions["methodology.candidate"] = {"parameters": ["bindings", "candidateIndex", "controls", "repairIndex", "previous", "counterexamples"], "body": L([
         ("constructionSeed", R(seed=I("/seed"), candidate=V("candidateIndex"), repair=V("repairIndex"))),
         ("counterfactuals", counterfactuals), ("full", At(V("counterfactuals"), Z("sub", Len(V("counterfactuals")), C(1)))),
         ("native", G(V("full"), "/native")), ("concepts", Map(V("bindings"), G(V("item"), "/identity")))],
-        Require(Q("ne", V("native"), C(None)), L([
+        T(Q("ne", V("native"), C(None)), L([
             ("validation", invoke("methodology.validate", R(native=V("native"), context=Merge(I("/context"), R(bindings=V("bindings"), controls=V("controls")))))),
             ("integration", invoke("methodology.integration", R(native=V("native"), counterfactuals=V("counterfactuals"), requiredConcepts=V("concepts"))))],
             R(index=V("candidateIndex"), native=V("native"), bindings=V("bindings"), controls=V("controls"), seed=V("constructionSeed"),
               validation=G(V("validation"), "/result"), integrationEvidence=G(V("integration"), "/result"),
               receipts=List(G(V("validation"), "/receipt"), G(V("integration"), "/receipt"), G(V("full"), "/receipt")))),
-            "complete-selected-native-design-infeasible"))}
+            R(index=V("candidateIndex"), native=C(None), bindings=V("bindings"), controls=V("controls"), seed=V("constructionSeed"),
+                validation=R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False), source=V("full")),
+                integrationEvidence=R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False), counterfactuals=V("counterfactuals")),
+                receipts=List(G(V("full"), "/receipt")))))}
     initial = Map(G(V("selection"), "/candidates"), L([("bindings", Call("methodology.bind-literals", G(V("candidate"), "/bindings"), V("index")))],
         Call("methodology.candidate", V("bindings"), V("index"), V("controls"), C(0), C(None), C([]))), "candidate")
     population_call = lambda candidates: invoke("methodology.population", R(candidates=candidates, requested=I("/count")))
@@ -1373,7 +1377,9 @@ def compile_methodology_production(methodology, operation_ids):
             R(state=C("clarification-required"), population=C([]), validation=V("selection"), outputs=C([]), journal=List(V("selectionCall")), receiverModified=C(False), empiricalAcceptance=C("pending")),
             L([("controls", control_values), ("population", initial), ("validationCall", population_call(V("population"))),
                 ("initial", R(population=V("population"), validation=G(V("validationCall"), "/result"), journal=List(V("selectionCall"), V("validationCall")))),
-                ("final", Fold(Range(C(0), I("/maximumRepairs")), V("initial"), T(Q("eq", G(V("acc"), "/validation/state"), C("native-predicates-satisfied")), V("acc"), repair), "repair")),
+                ("final", G({"op": "iterate", "initial": V("initial"),
+                    "condition": Q("ne", G(V("acc"), "/validation/state"), C("native-predicates-satisfied")), "body": repair,
+                    "maximum": I("/maximumRepairs"), "stateName": "acc", "indexName": "repair"}, "/state")),
                 ("ready", Q("eq", G(V("final"), "/validation/state"), C("native-predicates-satisfied")))],
                 R(state=T(V("ready"), C("constructed-native-population"), C("native-population-repair-bound")), population=G(V("final"), "/population"),
                   validation=G(V("final"), "/validation"), outputs=T(V("ready"), outputs, C([])), journal=G(V("final"), "/journal"),
@@ -1715,9 +1721,13 @@ def motion_program_functions():
     return functions
 
 
-def compile_motion_compose(motion, profile_id):
+def compile_motion_compose(motion, profile_id, mechanical_operation=None):
     """Bind actual clipped Motion revisions and solve overlapping response fields."""
+    from .knowledge_motion import period_functions, nonlinear_functions
     functions = motion_program_functions()
+    period_functions(functions)
+    if mechanical_operation is not None:
+        nonlinear_functions(functions, mechanical_operation)
     source = V("source")
     queried = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), namespace=G(source, "/namespace"),
         revision=G(source, "/revision"), id=G(source, "/object"), limit=C(1))}
@@ -1728,9 +1738,13 @@ def compile_motion_compose(motion, profile_id):
         Merge(At(V("entry"), C(1)), R(id=At(V("entry"), C(0)), source=G(V("owned"), "/source"))), "entry")), "owned")
     physical = Filter(V("drivers"), Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory", "hard-contact"])))
     targets = {"op": "unique", "value": Map(V("physical"), G(V("item"), "/target"))}
+    response = T(Q("eq", G(At(I("/systems"), V("target")), "/nativeDynamics", C(None)), C(None)),
+        Call("motion.periodic-response", At(I("/systems"), V("target")), V("members"), V("frames"), V("duration")),
+        Call("motion.nonlinear-response", At(I("/systems"), V("target")), V("members"), V("frames"), V("period"))
+        if mechanical_operation is not None else Require(C(False), C(None), "nonlinear-response-needs-the-file-owned-mechanical-policy-and-closure"))
     coupled = Map(V("targets"), L([("members", Filter(V("physical"), Q("eq", G(V("item"), "/target"), V("target"))))],
         R(target=V("target"), sources={"op": "unique", "value": Map(V("members"), G(V("item"), "/source"))},
-          solution=Call("motion.periodic-response", At(I("/systems"), V("target")), V("members"), V("frames"), V("duration")))), "target")
+          solution=response)), "target")
     kinematic = Map(Filter(V("drivers"), {"op": "not", "value": Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory", "hard-contact"]))}),
         R(source=G(V("driver"), "/source"), id=G(V("driver"), "/id"), target=G(V("driver"), "/target"), effect=G(V("driver"), "/effect"),
           frame=G(V("driver"), "/frame"), units=G(V("driver"), "/units"),
@@ -1740,27 +1754,28 @@ def compile_motion_compose(motion, profile_id):
             positionError=Fold(Range(C(0), Len(G(V("a"), "/value"))), C(0.0), A("max", V("acc"), A("abs", A("sub", At(G(V("a"), "/value"), V("item")), At(G(V("b"), "/value"), V("item")))))),
             derivativeError=Fold(Range(C(0), Len(G(V("a"), "/derivative"))), C(0.0), A("max", V("acc"), A("abs", A("sub", At(G(V("a"), "/derivative"), V("item")), At(G(V("b"), "/derivative"), V("item")))))))), "driver")
     self_query = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}
+    verification = C(["appearance-seam", "occlusion-and-contact", "protected-unaffected-content", "declared-discrete-event-closure"])
+    conflicts = Concat(Map(Filter(V("coupled"), Q("ne", G(V("item"), "/solution/state"), C("periodic-boundary-solved"))),
+        R(code=C("periodic-response-residual"), target=G(V("item"), "/target"), witness=G(V("item"), "/solution"))),
+        Map(Filter(V("seams"), Either(Q("gt", G(V("item"), "/positionError"), G(V("item"), "/tolerance")),
+            Q("gt", G(V("item"), "/derivativeError"), G(V("item"), "/tolerance")))), R(code=C("native-motion-seam"), witness=V("item"))))
+    composed = L([("drivers", G(V("schedule"), "/drivers")), ("period", G(V("schedule"), "/period")),
+        ("duration", A("div", At(V("period"), C(0)), At(V("period"), C(1)))), ("frames", G(V("schedule"), "/frames")),
+        ("physical", physical), ("targets", targets), ("coupled", coupled), ("kinematic", kinematic), ("seams", seams), ("conflicts", conflicts)],
+        Require(Q("gt", V("frames"), C(0)), R(period=V("period"), frameCount=V("frames"), framesPerSecond=I("/framesPerSecond"),
+            periodSchedule=V("schedule"), physical=V("coupled"), kinematic=V("kinematic"), seams=V("seams"), conflicts=V("conflicts"),
+            state=T(Q("eq", Len(V("conflicts")), C(0)), C("native-periodic-candidate"), C("unclosed-candidate")),
+            duplicateEndpointFrame=C(False), requiredVerification=verification), "positive-native-frame-count"))
+    unclosed = R(period=C(None), frameCount=C(0), framesPerSecond=I("/framesPerSecond"), periodSchedule=V("schedule"),
+        physical=C([]), kinematic=C([]), seams=C([]), conflicts=List(R(code=C("no-admitted-period-schedule"), witness=V("schedule"))),
+        state=C("unclosed-candidate"), duplicateEndpointFrame=C(False), requiredVerification=verification)
     return Program(L([("selfPage", self_query), ("own", G(At(G(V("selfPage"), "/records"), C(0)), "/payload/data/motion")),
         ("motions", Concat(List(R(source=R(namespace=G(V("selfPage"), "/namespace"), revision=G(V("selfPage"), "/revision"), object=C(profile_id)), motion=V("own"))), Map(I("/sources"), peer, "source"))),
         ("drivers", all_drivers)], Require(Both(Q("gt", Len(V("drivers")), C(0)),
+            Q("eq", G(V("own"), "/compositionPolicy/mechanics", C(None)), C(motion.get("compositionPolicy", {}).get("mechanics"))),
             Q("eq", Len({"op": "unique", "value": Map(V("motions"), G(V("item"), "/source"))}), Len(V("motions")))), L([
-        ("period", Fold(V("drivers"), G(At(V("drivers"), C(0)), "/period"), Call("motion.common", V("acc"), G(V("item"), "/period")))),
-        ("duration", A("div", At(V("period"), C(0)), At(V("period"), C(1)))),
-        ("rate", Call("motion.period", I("/framesPerSecond"))),
-        ("numerator", Z("mul", At(V("period"), C(0)), At(V("rate"), C(0)))),
-        ("denominator", Z("mul", At(V("period"), C(1)), At(V("rate"), C(1))))],
-        Require(Both(Q("le", V("duration"), I("/maximumDuration")), Q("eq", Z("rem", V("numerator"), V("denominator")), C(0))), L([
-            ("frames", Z("div", V("numerator"), V("denominator"))), ("physical", physical), ("targets", targets),
-            ("coupled", coupled), ("kinematic", kinematic), ("seams", seams),
-            ("conflicts", Concat(Map(Filter(V("coupled"), Q("ne", G(V("item"), "/solution/state"), C("periodic-boundary-solved"))),
-                 R(code=C("periodic-response-residual"), target=G(V("item"), "/target"), witness=G(V("item"), "/solution"))),
-                 Map(Filter(V("seams"), Either(Q("gt", G(V("item"), "/positionError"), G(V("item"), "/tolerance")),
-                     Q("gt", G(V("item"), "/derivativeError"), G(V("item"), "/tolerance")))), R(code=C("native-motion-seam"), witness=V("item")))))],
-            Require(Q("gt", V("frames"), C(0)), R(period=V("period"), frameCount=V("frames"), framesPerSecond=V("rate"),
-                physical=V("coupled"), kinematic=V("kinematic"), seams=V("seams"), conflicts=V("conflicts"),
-                state=T(Q("eq", Len(V("conflicts")), C(0)), C("native-periodic-candidate"), C("unclosed-candidate")), duplicateEndpointFrame=C(False),
-                requiredVerification=C(["appearance-seam", "occlusion-and-contact", "protected-unaffected-content", "declared-discrete-event-closure"])), "positive-native-frame-count")),
-            "exact-native-period-and-frame-schedule")), "nonempty-native-motion-composition")), functions)
+        ("schedule", Call("motion.schedule", V("drivers"), I("/framesPerSecond"), I("/maximumDuration"), G(V("own"), "/compositionPolicy/periodSearch", C(None))))],
+        T(G(V("schedule"), "/found"), composed, unclosed)), "nonempty-native-motion-composition")), functions)
 
 
 def compile_motion_trace(profile_id):
@@ -2434,6 +2449,18 @@ def _validate_program(program, allowed_references):
                     stack.append(child)
                 elif isinstance(child, list):
                     stack.extend(item for item in child if isinstance(item, dict))
+    elif program.get("schema") == "asterion.mechanics/1":
+        if program.get("numericPolicy") != "strict-reference-v1" or program.get("operation") not in ("constrained-step", "periodic-cycle", "expression-gradient"):
+            fail("invalid_owned_program", "Native mechanics has no supported actual numerical operation")
+        for field in ("maximumExpressionNodes", "maximumExpressionDepth"):
+            if type(program.get(field)) is not int or program[field] <= 0:
+                fail("invalid_owned_program", "Native mechanical expression evaluation needs its actual bounded policy", field=field)
+        if program["operation"] != "expression-gradient":
+            if type(program.get("maximumIterations")) is not int or program["maximumIterations"] <= 0 or finite(program["residualTolerance"]) <= 0:
+                fail("invalid_owned_program", "Native constrained mechanics needs explicit residual/iteration bounds")
+        if program["operation"] == "periodic-cycle":
+            from .knowledge_motion import mechanics_program
+            mechanics_program(program)
     elif program.get("version") == 1 and program.get("origin") == "asterion-developed":
         if not program.get("nodes") or not program.get("outputs"):
             fail("invalid_owned_program", "Learned native program has no actual topology")
@@ -3130,6 +3157,28 @@ class KnowledgeProvider:
                 entry["source"] = source_pin(source)
             method["taxonomy"] = {**source_taxonomy, "entries": actual_entries}
         validate_taxonomy(method["taxonomy"])
+        if method.get("roleFitting") is not None:
+            from .knowledge_methodology import compile_role_fitting, compile_fitted_constructor
+            if assembly.has_operation("methodology.construct"):
+                fail("ambiguous_methodology_constructor", "A Methodology with separate joint fitting must expose its actual raw proposal as a distinct owned operation before the complete constructor is bound")
+            profile_id = assembly.identity("asterion.profile")
+            assembly.program("methodology.fit-roles", compile_role_fitting(method, profile_id),
+                ordinary_contract("methodology", "fit-roles", ["state", "native", "context"],
+                    ["native", "roleBindings", "fit", "state", "source", "canonicalMutation", "artisticAcceptance"]), dependencies=[profile_id])
+            proposal = method["roleFitting"].get("proposalOperation")
+            if proposal is None and method.get("symbolicProductions"):
+                proposal = "methodology.propose-native"
+                assembly.program(proposal, Program(R(native={"op": "rewrite", "value": I("/state"), "rules": C(method["symbolicProductions"]),
+                    "maxPasses": method["maximumRewritePasses"]}, receiverModified=C(False))),
+                    ordinary_contract("methodology", "propose-native", ["state"], ["native", "receiverModified"]), creative=True)
+            if proposal is None or not assembly.has_operation(proposal):
+                fail("unacquired_methodology_proposal", "Joint native fitting requires the Methodology's actual owned design proposal intelligence")
+            contract = assembly.operation_contract(proposal)
+            if set(contract["inputs"]) != {"state"} or set(contract["outputs"]) != {"native", "receiverModified"}:
+                fail("incompatible_methodology_proposal", "The owned design proposal must retain its exact native construction boundary")
+            assembly.program("methodology.construct", compile_fitted_constructor(assembly.operation(proposal), assembly.operation("methodology.fit-roles")),
+                ordinary_contract("methodology", "construct", ["state"], ["native", "receiverModified"]), creative=True,
+                dependencies=[profile_id, assembly.operation(proposal), assembly.operation("methodology.fit-roles")])
         if not assembly.has_operation("methodology.construct"):
             if not method.get("symbolicProductions"):
                 fail("unacquired_methodology", "Methodology lacks actual higher-order construction productions")
@@ -3585,12 +3634,18 @@ class KnowledgeProvider:
             assembly.native_bindings.append({"table": "relations", "id": relation_id, "source": "/interactions/" + pointer_segment(identity), "target": "/payload", "preserve": []})
         self._studies(assembly, motion, descriptors, item, context, budget, "motion", "variation")
         profile_id = assembly.identity("asterion.profile")
+        mechanical_operation = None
+        mechanical_policy = motion.get("compositionPolicy", {}).get("mechanics")
+        if mechanical_policy is not None:
+            from .knowledge_motion import mechanics_program, MECHANICAL_CYCLE_OUTPUTS
+            mechanical_operation = assembly.program("motion.mechanical-cycle", mechanics_program(mechanical_policy),
+                ordinary_contract("motion", "mechanical-cycle", ["initial", "stateScale", "fixed", "steps"], MECHANICAL_CYCLE_OUTPUTS))
         assembly.program("motion.evaluate", compile_motion(motion, profile_id), ordinary_contract("motion", "evaluate", ["time"], ["time", "drivers", "scope", "receiverModified"]),
             dependencies=[profile_id])
-        assembly.program("motion.compose", compile_motion_compose(motion, profile_id), ordinary_contract("motion", "compose",
+        assembly.program("motion.compose", compile_motion_compose(motion, profile_id, mechanical_operation), ordinary_contract("motion", "compose",
             ["sources", "systems", "framesPerSecond", "maximumDuration"],
-            ["period", "frameCount", "framesPerSecond", "physical", "kinematic", "seams", "conflicts", "state", "duplicateEndpointFrame", "requiredVerification"]),
-            dependencies=[profile_id])
+            ["period", "frameCount", "framesPerSecond", "periodSchedule", "physical", "kinematic", "seams", "conflicts", "state", "duplicateEndpointFrame", "requiredVerification"]),
+            dependencies=[profile_id, *([mechanical_operation] if mechanical_operation is not None else [])])
         assembly.program("motion.trace", compile_motion_trace(profile_id), ordinary_contract("motion", "trace", ["driver", "samples", "start", "end"],
             ["driver", "period", "points", "frame", "units", "scope", "includesInspectionEndpoint"]), dependencies=[profile_id])
 

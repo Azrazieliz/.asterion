@@ -117,11 +117,77 @@ function nativePathData(path) {
       case "close": case "Z": return "Z";
       default: throw new Error("The retained native path declares an unsupported command.");
     }
-  }).join(" ");
+  }).join(" ") + (path.closed === true ? " Z" : "");
   const points = path.points || path.polygon;
   if (Array.isArray(points) && points.length) return points.map((p, index) => `${index ? "L" : "M"}${point(p)}`).join(" ") + (path.closed === true ? " Z" : "");
   if (typeof path.d === "string") return path.d;
   return null;
+}
+function variableStrokeOutline(path) {
+  const points = [], radii = [], closed = path.closed === true;
+  path.points.forEach((point, index) => {
+    const previous = points[points.length - 1], radius = path.widths[index] / 2;
+    if (previous && previous[0] === point[0] && previous[1] === point[1]) {
+      if (radii[radii.length - 1] !== radius) throw new Error("A zero-length native width jump needs its actual explicit contour.");
+      return;
+    }
+    points.push(point); radii.push(radius);
+  });
+  if (closed && points.length > 1 && points[0][0] === points[points.length - 1][0] && points[0][1] === points[points.length - 1][1]) {
+    if (radii[0] !== radii[radii.length - 1]) throw new Error("A closed native stroke endpoint must retain matching widths.");
+    points.pop(); radii.pop();
+  }
+  const cap = path.linecap || "round", join = path.linejoin || "round", limit = path.miterlimit ?? 4, contours = [], segments = [];
+  const polygon = points => {
+    if (points.length < 3) return;
+    const area = points.reduce((sum, p, index) => { const q = points[(index + 1) % points.length]; return sum + p[0] * q[1] - p[1] * q[0]; }, 0);
+    if (!Number.isFinite(area)) throw new Error("Native variable stroke geometry exceeded its finite coordinate domain.");
+    if (area === 0) return;
+    const ordered = area < 0 ? points.slice().reverse() : points;
+    contours.push(ordered.map((p, index) => `${index ? "L" : "M"}${p.join(" ")}`).join(" ") + " Z");
+  };
+  const circle = (p, r) => { if (r > 0) contours.push(`M${p[0] + r} ${p[1]} A${r} ${r} 0 1 1 ${p[0] - r} ${p[1]} A${r} ${r} 0 1 1 ${p[0] + r} ${p[1]} Z`); };
+  const add = (p, v, scale) => [p[0] + v[0] * scale, p[1] + v[1] * scale];
+  const cross = (a, b) => a[0] * b[1] - a[1] * b[0];
+  for (let index = 0; index < points.length - 1 + Number(closed && points.length > 1); index++) {
+    const next = (index + 1) % points.length, a = points[index], b = points[next], dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
+    if (!length) continue;
+    const tangent = [dx / length, dy / length], normal = [-tangent[1], tangent[0]], wa = radii[index], wb = radii[next];
+    const segment = { index, next, tangent, normal, leftA: add(a, normal, wa), leftB: add(b, normal, wb), rightA: add(a, normal, -wa), rightB: add(b, normal, -wb) };
+    segments.push(segment); polygon([segment.leftA, segment.rightA, segment.rightB, segment.leftB]);
+  }
+  if (!segments.length) {
+    if (points.length) {
+      const [x, y] = points[0], radius = radii[0];
+      if (cap === "round") circle(points[0], radius);
+      if (cap === "square") polygon([[x - radius, y - radius], [x + radius, y - radius], [x + radius, y + radius], [x - radius, y + radius]]);
+    }
+    return contours.join(" ");
+  }
+  const count = segments.length - Number(!closed);
+  for (let index = 0; index < count; index++) {
+    const before = segments[index], after = segments[(index + 1) % segments.length], centre = points[before.next];
+    if (centre[0] !== points[after.index][0] || centre[1] !== points[after.index][1]) throw new Error("Native stroke joins must share their actual centreline point.");
+    const radius = Math.max(radii[before.next], radii[after.index]);
+    if (join === "round") { circle(centre, radius); continue; }
+    for (const side of ["left", "right"]) {
+      const a = before[side + "B"], b = after[side + "A"], u = [a[0] - before[side + "A"][0], a[1] - before[side + "A"][1]], v = [after[side + "B"][0] - b[0], after[side + "B"][1] - b[1]], denominator = cross(u, v);
+      if (join === "miter" && denominator !== 0 && radius > 0) {
+        const parameter = cross([b[0] - a[0], b[1] - a[1]], v) / denominator, tip = add(a, u, parameter);
+        if (tip.every(Number.isFinite) && Math.hypot(tip[0] - centre[0], tip[1] - centre[1]) <= radius * limit) { polygon([centre, a, tip, b]); continue; }
+      }
+      polygon([centre, a, b]);
+    }
+  }
+  if (!closed) {
+    const first = segments[0], last = segments[segments.length - 1], a = points[first.index], b = points[last.next], wa = radii[first.index], wb = radii[last.next];
+    if (cap === "round") { circle(a, wa); circle(b, wb); }
+    if (cap === "square") {
+      polygon([first.leftA, first.rightA, add(first.rightA, first.tangent, -wa), add(first.leftA, first.tangent, -wa)]);
+      polygon([last.leftB, add(last.leftB, last.tangent, wb), add(last.rightB, last.tangent, wb), last.rightB]);
+    }
+  }
+  return contours.join(" ");
 }
 function drawing(card, expanded) {
   const v = card.native, extent = v.extent || [v.width, v.height];
@@ -134,29 +200,30 @@ function drawing(card, expanded) {
     node.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); node.onclick(e); } };
   };
   for (const region of v.regions || []) {
-    if (region.included === false) continue;
+    if (region.included === false || region.visible === false) continue;
     if (region.opacity != null && (!Number.isFinite(region.opacity) || region.opacity < 0 || region.opacity > 1)) throw new Error("Native region opacity is outside its actual alpha domain.");
     const d = nativePathData(region);
     if (!d) throw new Error("The retained native region has no actual boundary construction.");
+    if (region.fillRule != null && !["nonzero", "winding", "evenodd"].includes(region.fillRule)) throw new Error("This native region declares an unsupported fill rule.");
     const node = svg("path", { d, fill: nativePaint(region.fill ?? region.color), "fill-rule": region.fillRule === "evenodd" ? "evenodd" : "nonzero", opacity: region.opacity ?? 1 });
     bindFeature(node, region); scene.append(node);
   }
   for (const path of v.paths || []) {
-    if (path.included === false) continue;
+    if (path.included === false || path.visible === false) continue;
     if (path.opacity != null && (!Number.isFinite(path.opacity) || path.opacity < 0 || path.opacity > 1)) throw new Error("Native path opacity is outside its actual alpha domain.");
     if (path.width != null && (!Number.isFinite(path.width) || path.width < 0)) throw new Error("Native stroke width must be a nonnegative finite value.");
     const d = nativePathData(path);
     if (!d) throw new Error("The retained native stroke has no actual path construction.");
-    const node = svg("g", { opacity: path.opacity ?? 1 }), line = svg("path", { d, fill: nativePaint(path.fill), stroke: nativePaint(path.strokeColor ?? path.stroke), "stroke-width": path.width ?? 1, "stroke-linecap": path.linecap || "round", "stroke-linejoin": path.linejoin || "round" });
+    if (path.linecap != null && !["butt", "square", "round"].includes(path.linecap)) throw new Error("This native path declares an unsupported line cap.");
+    if (path.linejoin != null && !["bevel", "miter", "round"].includes(path.linejoin)) throw new Error("This native path declares an unsupported line join.");
+    if (path.miterlimit != null && (!Number.isFinite(path.miterlimit) || path.miterlimit < 1)) throw new Error("The native miter limit must be finite and at least one.");
+    if (path.fillRule != null && !["nonzero", "winding", "evenodd"].includes(path.fillRule)) throw new Error("This native path declares an unsupported fill rule.");
+    const node = svg("g", { opacity: path.opacity ?? 1 }), line = svg("path", { d, fill: nativePaint(path.fill), "fill-rule": path.fillRule === "evenodd" ? "evenodd" : "nonzero", stroke: nativePaint(path.strokeColor ?? path.stroke), "stroke-width": path.width ?? 1, "stroke-linecap": path.linecap || "round", "stroke-linejoin": path.linejoin || "round", "stroke-miterlimit": path.miterlimit ?? 4 });
     if (path.widths != null && (!Array.isArray(path.widths) || !Array.isArray(path.points) || path.widths.length !== path.points.length || path.commands != null)) throw new Error("Variable native stroke widths must correspond to one explicit centreline point construction.");
-    if (Array.isArray(path.widths) && path.points.length > 1) {
+    if (Array.isArray(path.widths)) {
       if (!path.widths.every(width => Number.isFinite(width) && width >= 0)) throw new Error("Native stroke widths must retain their actual nonnegative values.");
-      line.setAttribute("stroke", "none"); node.append(line); const color = nativePaint(path.strokeColor ?? path.stroke), contours = [];
-      for (let i = 1; i < path.points.length + (path.closed ? 1 : 0); i++) { const a = path.points[i - 1], b = path.points[i % path.points.length], wa = path.widths[i - 1] / 2, wb = path.widths[i % path.points.length] / 2, dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy); if (!length) continue;
-        const nx = -dy / length, ny = dx / length, points = [[a[0] + nx * wa, a[1] + ny * wa], [b[0] + nx * wb, b[1] + ny * wb], [b[0] - nx * wb, b[1] - ny * wb], [a[0] - nx * wa, a[1] - ny * wa]];
-        contours.push(points.map((p, index) => `${index ? "L" : "M"}${p.join(" ")}`).join(" ") + " Z"); }
-      if ((path.linecap || "round") === "round") path.points.forEach(([x, y], index) => { const r = path.widths[index] / 2; if (r > 0) contours.push(`M${x + r} ${y} A${r} ${r} 0 1 0 ${x - r} ${y} A${r} ${r} 0 1 0 ${x + r} ${y} Z`); });
-      node.append(svg("path", { d: contours.join(" "), fill: color, "fill-rule": "nonzero" }));
+      line.setAttribute("stroke", "none"); node.append(line);
+      node.append(svg("path", { d: variableStrokeOutline(path), fill: nativePaint(path.strokeColor ?? path.stroke), "fill-rule": "nonzero" }));
     } else node.append(line);
     bindFeature(node, path);
     scene.append(node);

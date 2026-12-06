@@ -81,6 +81,17 @@ class ExecutableNativeConstructor:
             raise OwnedFault("incompatible_tokenizer", "Constructed file's acquired vocabulary differs")
         evidence = self.evidence_resolver(item.evidence_roots, item.grant, budget)
         actual = {record["root"]: record for record in evidence}
+        default_taxonomy = None
+        if item.derivative == "E08":
+            from .identification_default import acquired_default_taxonomy
+            from ..knowledge_providers import compile_taxonomy
+            default_taxonomy = acquired_default_taxonomy(assets.get("default_taxonomy"), available_evidence=actual)
+            default_object = assembly.object("owned/default-taxonomy", "identification:owned-default-taxonomy", default_taxonomy)
+            default_operation = "identification.default-taxonomy.traverse"
+            assembly.program(default_operation, compile_taxonomy(default_taxonomy["taxonomy"]),
+                ordinary_contract("identification", "default-characterization", ["subject", "observations", "sceneryOnly"],
+                    ["rows", "canonicalFactsAssertedVisible", "subject", "state"], nullable=["subject"]), dependencies=[default_object])
+            assembly.data["ownedDefaultTaxonomy"] = {"object": default_object, "revision": default_taxonomy["revision"], "operation": assembly.operation(default_operation)}
         entries, codecs, plans, studies = [], [], [], []
         policy = item.objective["export_policy"]
         maximum_input = item.objective["maximum_input_bytes"]
@@ -177,7 +188,7 @@ class ExecutableNativeConstructor:
             native_capacity=context_capacity
             if item.derivative in ("E03","E04"):
                 native_entries["geometry_decode"]=codec(prefix+"source-geometry","glb",kernel="media.decode")
-            if item.derivative in ("E01","E02","E03","E04","E05"):
+            if item.derivative in ("E01","E02","E03","E04","E05","E08"):
                 construction_profile=profile["construction"]
                 nodes,labels=construction_profile["nodes"],construction_profile["label_tokens"]
                 plan["construction_profile"]=construction_profile
@@ -224,9 +235,9 @@ class ExecutableNativeConstructor:
                             {**profile,"decode_policy":spatial["decode_policy"]},native_capacity)
                         for operation_kind,key,inputs_,outputs_ in (
                             ("constrained-step","mechanical_step",["state","coordinateUnits","dt","damping","forces","inverseMass","constraints","controlReceipts"],
-                                ["state","coordinateUnits","converged","residuals","trace","constraintVelocityChange","integration"]),
+                                ["state","coordinateUnits","converged","residuals","trace","constraintVelocityChange","constraintGeneralizedImpulse","forceVerification","continuousVerification","integration"]),
                             ("periodic-cycle","mechanical_cycle",["initial","stateScale","fixed","steps"],
-                                ["initial","final","converged","maximumScaledClosureResidual","scaledClosureResidual","maximumScaledShootingResidual","scaledShootingResidual","trace","frames","method","endpointBlending","empiricalAcceptance"])):
+                                ["initial","final","converged","maximumScaledClosureResidual","scaledClosureResidual","maximumScaledShootingResidual","scaledShootingResidual","trace","frames","forceVerification","continuousVerification","method","endpointBlending","empiricalAcceptance"])):
                             native_entries[key]=prefix+key
                             codecs.append({"operation":native_entries[key],"program":{**spatial["mechanics"],"schema":"asterion.mechanics/1",
                                 "numericPolicy":"strict-reference-v1","operation":operation_kind,"warmStart":False},"kernel":"mechanics.program","max_input_bytes":maximum_input,
@@ -240,7 +251,7 @@ class ExecutableNativeConstructor:
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0)
                         spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
                         spatial_operation="produce/spatial/"+label
-                        plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,
+                        plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
                             "contract":contract(spatial_operation,["instruction","seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
                         assembly.object("production/spatial/"+label,"owned:production-interface",{
                             "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",
@@ -371,20 +382,32 @@ class ExecutableNativeConstructor:
                     "native_mask":[1,1,1,context_capacity+profile["token_capacity"]]},outputs=["logits"])
                 native_entries["export"]=codec(prefix+"text","txt",input_="text")
             elif item.derivative=="E08":
+                from .perceptual_native import measurement_program
+                measurement_operation=prefix+"source-measurements"
+                assembly.program(measurement_operation,measurement_program(assets["measurement_policy"]),
+                    contract(measurement_operation,["pixels","masks","maskShape","landmarks","source"],
+                        ["measurements","catalog","summary","calibration","canonicalWrite"]))
+                native_entries["measurements"]=measurement_operation
                 plan.update(kind="native-perception",instances=spec.instances,context_capacity=context_capacity,
+                    default_taxonomy=default_taxonomy,
                     observation_limits=assets["observation_limits"],mask_calibration=assets["mask_calibration"],
+                    measurement_policy=assets["measurement_policy"],knownness_calibration=assets["knownness_calibration"],
+                    observation_repair_limits=assets["observation_repair_limits"],
                     observation_calibration=assets["observation_calibration"],identity_calibration=assets["identity_calibration"],
                     candidate_page_size=profile["candidate_page_size"],maximum_candidate_pages=profile["maximum_candidate_pages"],
                     graph_work_per_candidate=profile["graph_work_per_candidate"],graph_frontier_states=profile["graph_frontier_states"])
                 context_descriptor.update(input_name="captured_context",text_only=False,
                     contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
+                native_entries["default_taxonomy"] = default_operation
                 native_entries["source_decode"]=codec(prefix+"source-image","image",kernel="media.decode")
+                native_entries["perception_decode"]=codec(prefix+"perception-image","image",kernel="media.decode",
+                    conditioningExtent=list(reversed(profile["extent"])), conditioningChannels=spec.input_channels)
                 native_entries["perception"]=tensor(prefix+"perception","perception",{"image":[1,spec.input_channels,*profile["extent"]],"native":context_shape},
-                    outputs=["class_logits","mask_logits","boxes","landmarks","knownness","variance","features"])
+                    outputs=["class_logits","mask_logits","boxes","landmarks","knownness","variance","features","relative_inverse_depth","depth_variance"])
                 native_entries["evidence_context"]=tensor(prefix+"evidence-context","perception.context",
-                    {"features":[1,spec.instances,spec.width],"native":context_shape},outputs=["context"])
+                    {"features":[1,spec.instances,spec.width],"native":[1,native_capacity,spec.context_width]},outputs=["context"])
                 native_entries["interpret"]=decoder(prefix+"native-evidence",{"type":"null"},"knowledge",profile,
-                    context_capacity+spec.instances,dynamic_schema="value_schema")
+                    native_capacity+spec.instances,dynamic_schema="value_schema")
             else:
                 # The native inference code is part of the E09 file itself;
                 # authorized host construction/acquisition supplies filesystem

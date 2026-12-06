@@ -37,6 +37,46 @@ def observed_fingerprint(value, budget):
         budget.release(budget.reservations - before)
 
 
+def save_evaluation_record(path, record, budget):
+    """The shared durable host journal for actual independent evaluations."""
+    path = Path(path)
+    extent = 0
+    encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    for text in encoder.iterencode(record):
+        length = len(text.encode("utf-8"))
+        budget.charge(work=length)
+        extent += length
+        if extent * 3 > budget.max_bytes - budget.reservations:
+            raise OwnedFault("resource_exhausted", "Evaluation journal encoding exceeds its declared memory grant")
+    budget.charge(reserve=extent * 3)
+    temporary = None
+    try:
+        encoded = canonical(record)
+        if len(encoded) != extent:
+            raise OwnedFault("concurrent_modification", "Evaluation state changed during bounded journal encoding")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=".evaluation-", dir=path.parent)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        temporary = None
+        if hasattr(os, "O_DIRECTORY"):
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+        budget.release(extent * 3)
+
+
 class NativeEvolutionAuthority:
     def __init__(self, library, envelope):
         self.library = library
@@ -117,37 +157,7 @@ class PairedProductEvaluation:
                 raise OwnedFault("circular_evaluation", "A metric instrument is not the independently frozen evaluator", metric=name)
 
     def _save(self, record, budget):
-        extent = 0
-        encoder = json.JSONEncoder(sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-        for text in encoder.iterencode(record):
-            length = len(text.encode("utf-8"))
-            budget.charge(work=length)
-            extent += length
-            if extent * 3 > budget.max_bytes - budget.reservations:
-                raise OwnedFault("resource_exhausted", "Evaluation journal encoding exceeds its declared memory grant")
-        budget.charge(reserve=extent * 3)
-        temporary = None
-        try:
-            encoded = canonical(record)
-            if len(encoded) != extent:
-                raise OwnedFault("concurrent_modification", "Evaluation state changed during bounded journal encoding")
-            self.journal.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(prefix=".evaluation-", dir=self.journal.parent)
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(encoded)
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, self.journal)
-            if hasattr(os, "O_DIRECTORY"):
-                directory = os.open(self.journal.parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
-        finally:
-            if temporary is not None and os.path.exists(temporary):
-                os.unlink(temporary)
-            budget.release(extent * 3)
+        save_evaluation_record(self.journal, record, budget)
 
     def run(self, *, budget, grants):
         if not {"independent_evaluation", "product_execution"} <= set(grants):

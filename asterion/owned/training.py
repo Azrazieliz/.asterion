@@ -138,12 +138,38 @@ def perception_loss(result, sample):
                 truth = sample["boxes"][batch][visible][observed]
                 variance = result["variance"][batch, query].clamp_min(1e-6)
                 total = total + (((result["boxes"][batch, query] - truth).square() / variance) + variance.log()).mean()
+            coordinates=sample["landmarks"][batch][visible][observed]
+            visibility=sample["landmark_visibility"][batch][visible][observed]
+            predicted_landmarks=result["landmarks"][batch,query]
+            if coordinates.shape!=predicted_landmarks[:,:2].shape or visibility.shape!=predicted_landmarks[:,2].shape or ((visibility<-1)|(visibility>1)).any():
+                raise OwnedFault("invalid_target","Actual landmark/visibility supervision differs from the owned head")
+            known_visibility=visibility>=0
+            measured=visibility>0
+            if known_visibility.any():
+                total=total+F.binary_cross_entropy_with_logits(predicted_landmarks[:,2][known_visibility],visibility[known_visibility].to(predicted_landmarks.dtype))
+            if measured.any():
+                actual=coordinates[measured]
+                if not torch.isfinite(actual).all() or ((actual<0)|(actual>1)).any():
+                    raise OwnedFault("invalid_target","Observed landmark targets must retain actual normalized source coordinates")
+                total=total+F.smooth_l1_loss(predicted_landmarks[:,:2][measured],actual)
+            if sample["knownness_valid"][batch][visible][observed]:
+                truth=sample["knownness"][batch][visible][observed]
+                if not 0<=truth<=1:
+                    raise OwnedFault("invalid_target","Known/unknown labels must be independently acquired probabilities")
+                total=total+F.binary_cross_entropy_with_logits(result["knownness"][batch,query],truth.to(logits.dtype))
         total = total + F.cross_entropy(result["class_logits"][batch], labels)
-        if "knownness" in sample:
-            known_targets = torch.zeros_like(result["knownness"][batch])
-            for observed, query in assignments:
-                known_targets[query] = sample["knownness"][batch][visible][observed]
-            total = total + F.binary_cross_entropy_with_logits(result["knownness"][batch], known_targets)
+        # Relative depth retains its gauge: no metric scale is inferred from a
+        # rendered image. Only independently supported depth samples train it.
+        depth=F.interpolate(sample["inverse_depth"].float(),size=logits.shape[-2:],mode="nearest")[batch]
+        depth_valid=F.interpolate(sample["depth_valid"].float(),size=logits.shape[-2:],mode="nearest")[batch]>0
+        predicted_depth=result["relative_inverse_depth"][batch]
+        if depth.shape!=predicted_depth.shape or depth_valid.shape!=depth.shape or not torch.isfinite(depth[depth_valid]).all() or (depth[depth_valid]<=0).any():
+            raise OwnedFault("invalid_target","Actual supported relative-depth targets differ")
+        if depth_valid.any():
+            error=predicted_depth[depth_valid].clamp_min(1e-12).log()-depth[depth_valid].log()
+            error=error-error.mean()
+            variance=result["depth_variance"][batch][depth_valid].clamp_min(1e-6)
+            total=total+(error.square()/variance+variance.log()).mean()
     return total / logits.shape[0]
 
 
@@ -167,6 +193,7 @@ def loss_for(model, sample, plan, generator):
         native = encoded if native is None else torch.cat((encoded, native), 1)
     if native is None:
         raise OwnedFault("invalid_target", "Training requires owned intent or native context")
+    perception_native=native
     construction_names = ("construction_labels", "construction_fields", "construction_adjacency", "construction_valid")
     supplied = [name in sample for name in construction_names]
     if any(supplied) or plan.requires_native_construction:
@@ -203,7 +230,7 @@ def loss_for(model, sample, plan, generator):
         dice=1-(2*(probability*truth).sum()+1)/(probability.sum()+(truth*validity).sum()+1)
         return loss+dice
     if model.spec.profile == "E08" and plan.objective == "sequence" and "media" in sample:
-        observations = model(sample["media"], native)
+        observations = model(sample["media"], perception_native)
         native = model.native_evidence_context(observations, native)
         if native_mask is not None:
             native_mask = torch.cat((native_mask, torch.ones((native.shape[0], 1, 1, model.spec.instances), device=native.device, dtype=torch.bool)), -1)
@@ -440,7 +467,7 @@ REQUIRED_ACQUISITION_COMPONENTS = {
     "E05": frozenset({"sound-structure", "audio-codec", "audio-flow", "native-conditioning"}),
     "E06": frozenset({"phonology", "singing-score", "singing-alignment", "vocal-identity-construction", "speech-transcription", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
     "E07": frozenset({"discourse-plan", "discourse-revision", "language-realization", "document-revision", "semantic-repair", "duplex-semantic-parser", "semantic-entailment"}),
-    "E08": frozenset({"perception", "native-observation"}),
+    "E08": frozenset({"perception", "native-observation", "native-conditioning", "observation-correction"}),
     "E09": frozenset({"native-construction", "operator-induction", "source-image", "source-audio", "source-video", "source-geometry", "source-text", "architecture-synthesis"}),
 }
 
@@ -494,13 +521,13 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             "language-realization": ("sequence", "", ""), "document-revision": ("sequence", "revision", ""),
             "discourse-revision": ("sequence", "planner", ""), "semantic-repair": ("sequence", "revision", ""),
             "duplex-semantic-parser": ("sequence", "semantic_parser", ""), "semantic-entailment": ("writing-entailment", "", ""),
-            "perception": ("perception", "", ""), "native-observation": ("sequence", "knowledge", ""), "native-construction": ("sequence", "program", ""),
+            "perception": ("perception", "", ""), "native-observation": ("sequence", "knowledge", ""), "observation-correction": ("sequence", "knowledge", ""), "native-construction": ("sequence", "program", ""),
             "operator-induction": ("creator", "", ""),
             "architecture-synthesis": ("sequence", "program", ""),
             "source-image": ("sequence", "observation", ""), "source-audio": ("sequence", "observation", ""),
             "source-video": ("sequence", "observation", ""), "source-geometry": ("sequence", "observation", ""),
             "source-text": ("sequence", "observation", ""),
-            "native-conditioning": ("sequence", "native_structure", "") if architecture.profile == "E03" else ("flow", "", "audio" if architecture.profile == "E05" else ""),
+            "native-conditioning": ("sequence", "native_structure", "") if architecture.profile == "E03" else ("sequence", "knowledge", "") if architecture.profile == "E08" else ("flow", "", "audio" if architecture.profile == "E05" else ""),
         }
         expected = objectives[component]
         if (plan.objective, plan.sequence_root, plan.media_root) != expected:
@@ -508,7 +535,7 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
         if component.startswith("source-") and plan.observation_modality != component.removeprefix("source-"):
             raise OwnedFault("invalid_acquisition", "Raw evidence acquisition stage selects a different actual owned perceptual path")
         component_assets = {**assets, "acquisition_components": [*completed, component], "quality_state": "unvalidated"}
-        plan = replace(plan, owned_assets=component_assets, requires_native_construction=component == "native-conditioning" or plan.requires_native_construction)
+        plan = replace(plan, owned_assets=component_assets, requires_native_construction=component == "native-conditioning" or architecture.profile=="E08" and component in ("native-observation","observation-correction") or plan.requires_native_construction)
         trainer = Trainer(model, architecture, plan, corpus, budget, grants=grants, expected_corpus=pin,
                           prior_lineage=lineage, prior_evidence=prior_evidence, prior_parameter_acquisition=parameter_acquisition)
         if stage.get("resume"):

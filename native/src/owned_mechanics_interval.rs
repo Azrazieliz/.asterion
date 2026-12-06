@@ -1,0 +1,129 @@
+//! Outward interval evaluation of real expressions over exact binary64
+//! literals. Transcendentals use enclosing series, not an assumed libm ULP
+//! guarantee. A nonfinite bound or unresolved domain stays explicitly unknown.
+use super::{bytes,real,size,Budget,Result};
+use serde_json::Value;
+use std::sync::atomic::AtomicBool;
+
+#[derive(Clone,Copy,Debug)]pub(super) struct Range{pub low:f64,pub high:f64,pub defined:bool}
+fn down(v:f64)->f64{if v.is_nan(){return f64::NEG_INFINITY;}if v==f64::NEG_INFINITY{return v;}if v==0.{return -f64::from_bits(1);}f64::from_bits(if v>0.{v.to_bits()-1}else{v.to_bits()+1})}
+fn up(v:f64)->f64{if v.is_nan(){return f64::INFINITY;}if v==f64::INFINITY{return v;}if v==0.{return f64::from_bits(1);}f64::from_bits(if v>0.{v.to_bits()+1}else{v.to_bits()-1})}
+impl Range{
+    pub fn exact(v:f64)->Self{Self{low:v,high:v,defined:v.is_finite()}}
+    pub fn interval(low:f64,high:f64)->Self{Self{low,high,defined:low.is_finite()&&high.is_finite()&&low<=high}}
+    fn unknown()->Self{Self{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}}
+    pub fn add(self,z:Self)->Self{if !self.defined||!z.defined{return Self::unknown();}if z.low==0.&&z.high==0.{return self;}if self.low==0.&&self.high==0.{return z;}Self::interval(down(self.low+z.low),up(self.high+z.high))}
+    pub fn neg(self)->Self{Self{low:-self.high,high:-self.low,defined:self.defined}}
+    pub fn sub(self,z:Self)->Self{self.add(z.neg())}
+    pub fn mul(self,z:Self)->Self{if !self.defined||!z.defined{return Self::unknown();}if (self.low==0.&&self.high==0.)||(z.low==0.&&z.high==0.){return Self::exact(0.);}if z.low==1.&&z.high==1.{return self;}if self.low==1.&&self.high==1.{return z;}
+        let products=[self.low*z.low,self.low*z.high,self.high*z.low,self.high*z.high];if products.iter().any(|v|!v.is_finite()){return Self::unknown();}
+        Self::interval(down(products.iter().copied().fold(f64::INFINITY,f64::min)),up(products.iter().copied().fold(f64::NEG_INFINITY,f64::max)))}
+    pub fn div(self,z:Self)->Self{if !self.defined||!z.defined||z.low<=0.&&z.high>=0.{return Self::unknown();}self.mul(Self::interval(down(1./z.high),up(1./z.low)))}
+    fn square(self)->Self{if !self.defined{return Self::unknown();}if self.low==0.&&self.high==0.{return self;}let minimum=if self.low<=0.&&self.high>=0.{0.}else{self.low.abs().min(self.high.abs())};let maximum=self.low.abs().max(self.high.abs());Self::interval(if minimum==0.{0.}else{down(minimum*minimum).max(0.)},up(maximum*maximum))}
+    fn power(self,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{let mut result=Self::exact(1.);for _ in 0..n{b.charge(1,c)?;result=result.mul(self);}Ok(result)}
+    fn min(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.min(z.low),self.high.min(z.high))}}
+    fn max(self,z:Self)->Self{if !self.defined||!z.defined{Self::unknown()}else{Self::interval(self.low.max(z.low),self.high.max(z.high))}}
+}
+fn pi()->Range{Range::interval(f64::from_bits(0x4009_21fb_5444_2d18),f64::from_bits(0x4009_21fb_5444_2d19))}
+fn reciprocal_factorial(n:usize,b:&mut Budget,c:&AtomicBool)->Result<Range>{let mut result=Range::exact(1.);for k in 2..=n{b.charge(1,c)?;result=result.div(Range::exact(k as f64));}Ok(result)}
+fn sine_cosine(value:Range,cosine:bool,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if !value.defined{return Ok(Range::unknown());}
+    let half_pi=pi().mul(Range::exact(0.5));let middle=value.low*0.5+value.high*0.5;
+    let quotient=libm::round(middle/f64::from_bits(0x3ff9_21fb_5444_2d18));
+    // The integer selects a valid identity only; it is not itself a claimed
+    // accurate range reduction. All multiplication by pi remains enclosed.
+    if !quotient.is_finite()||quotient.abs()>4_503_599_627_370_496.{return Ok(Range::interval(-1.,1.));}
+    let reduced=value.sub(half_pi.mul(Range::exact(quotient)));let radius=reduced.low.abs().max(reduced.high.abs());
+    if !reduced.defined||radius>1.6{return Ok(Range::interval(-1.,1.));}
+    let quadrant=(quotient as i64).rem_euclid(4);let use_cos=if cosine{quadrant%2==0}else{quadrant%2!=0};
+    let sign=if cosine{if quadrant==1||quadrant==2{-1.}else{1.}}else if quadrant==2||quadrant==3{-1.}else{1.};
+    let square=reduced.square();let mut term=if use_cos{Range::exact(1.)}else{reduced};let mut sum=term;
+    for k in 1..=24{b.charge(5,c)?;let n=if use_cos{2*k}else{2*k+1};term=term.mul(square).neg().div(Range::exact((n*(n-1))as f64));sum=sum.add(term);}
+    let degree=if use_cos{48}else{49};let error=Range::exact(radius).power(degree+1,b,c)?.mul(reciprocal_factorial(degree+1,b,c)?).high;
+    let result=sum.add(Range::interval(-error,error)).mul(Range::exact(sign));
+    Ok(if result.defined{Range::interval(result.low.max(-1.),result.high.min(1.))}else{Range::interval(-1.,1.)})
+}
+fn logarithm_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if x<=0.||!x.is_finite(){return Ok(Range::unknown());}
+    let (normalized,offset)=if x<f64::MIN_POSITIVE{(x*4_503_599_627_370_496.,-52i32)}else{(x,0)};
+    let bits=normalized.to_bits();let exponent=((bits>>52)&0x7ff)as i32-1023+offset;let mantissa=f64::from_bits((bits&0x000f_ffff_ffff_ffff)|0x3ff0_0000_0000_0000);
+    let series=|v:Range,b:&mut Budget|->Result<Range>{let y=v.sub(Range::exact(1.)).div(v.add(Range::exact(1.)));let square=y.square();let mut term=y;let mut sum=term;
+        for k in 1..64{b.charge(4,c)?;term=term.mul(square);sum=sum.add(term.div(Range::exact((2*k+1)as f64)));}
+        let tail=term.mul(square).div(Range::exact(129.)).div(Range::exact(1.).sub(square));Ok(sum.add(Range::interval(0.,tail.high)).mul(Range::exact(2.)))};
+    Ok(series(Range::exact(mantissa),b)?.add(series(Range::exact(2.),b)?.mul(Range::exact(exponent as f64))))
+}
+fn exponential_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if !x.is_finite(){return Ok(Range::unknown());}
+    let log_two=logarithm_point(2.,b)?;
+    if x<=Range::exact(-1074.).mul(log_two).low{return Ok(Range::interval(0.,f64::from_bits(1)));}
+    let k=libm::floor(x/0.6931471805599453);if k>1023.||k< -1075.{return Ok(Range::unknown());}
+    let reduced=Range::exact(x).sub(log_two.mul(Range::exact(k)));let radius=reduced.low.abs().max(reduced.high.abs());if !reduced.defined||radius>1.{return Ok(Range::unknown());}
+    let mut term=Range::exact(1.);let mut sum=term;for n in 1..=32{b.charge(4,c)?;term=term.mul(reduced).div(Range::exact(n as f64));sum=sum.add(term);}
+    // For |r|<=1, e^|r|<3, giving a real Taylor remainder bound.
+    let error=Range::exact(radius).power(33,b,c)?.mul(reciprocal_factorial(33,b,c)?).mul(Range::exact(3.)).high;
+    let factor=if k>=-1022.{Range::exact(f64::from_bits(((k as i64+1023)as u64)<<52))}else if k>=-1074.{Range::exact(f64::from_bits(1u64<<((k as i64+1074)as u32)))}else{Range::interval(0.,f64::from_bits(1))};
+    let result=sum.add(Range::interval(-error,error)).mul(factor);Ok(if result.defined{Range::interval(result.low.max(0.),result.high)}else{result})
+}
+fn square_root_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if x<0.||!x.is_finite(){return Ok(Range::unknown());}if x==0.{return Ok(Range::exact(0.));}
+    // Every comparison is made through an enclosing product. A candidate
+    // whose product overlaps x is retained as a boundary, never rounded into
+    // a false one-sided proof. Positive binary64 bit order is numeric order.
+    let mut low=0u64;let mut high=if x>=1.{x.to_bits()}else{1f64.to_bits()};
+    for _ in 0..64{b.charge(4,c)?;if high-low<=1{break;}let middle=low+(high-low)/2;let value=f64::from_bits(middle);let square=Range::exact(value).square();
+        if square.defined&&square.high<x{low=middle;}else{high=middle;}}
+    let lower=f64::from_bits(low);let mut upper=f64::from_bits(high);
+    // The conservative comparison above can put its boundary just below the
+    // true root. Grow until a *lower* square bound proves it is above.
+    for _ in 0..8{b.charge(3,c)?;let square=Range::exact(upper).square();if square.defined&&square.low>=x{return Ok(Range::interval(lower,upper));}upper=up(upper);}
+    Ok(Range::unknown())
+}
+fn arctangent_point(x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if !x.is_finite(){return Ok(Range::unknown());}let negative=x<0.;let mut value=Range::exact(x.abs());let reciprocal=value.low>1.;if reciprocal{value=Range::exact(1.).div(value);}
+    let shifted=value.high>0.5;if shifted{value=value.sub(Range::exact(1.)).div(value.add(Range::exact(1.)));}
+    let square=value.square();let mut term=value;let mut sum=term;for k in 1..48{b.charge(4,c)?;term=term.mul(square).neg();sum=sum.add(term.div(Range::exact((2*k+1)as f64)));}
+    let error=Range::exact(value.low.abs().max(value.high.abs())).power(97,b,c)?.div(Range::exact(97.)).high;let mut result=sum.add(Range::interval(-error,error));
+    if shifted{result=result.add(pi().mul(Range::exact(0.25)));}if reciprocal{result=pi().mul(Range::exact(0.5)).sub(result);}if negative{result=result.neg();}Ok(result)
+}
+fn angle_point(y:f64,x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if x==0.{return Ok(if y>0.{pi().mul(Range::exact(0.5))}else if y<0.{pi().mul(Range::exact(-0.5))}else{Range::unknown()});}
+    let ratio=Range::exact(y).div(Range::exact(x));if !ratio.defined{return Ok(Range::unknown());}
+    let low=arctangent_point(ratio.low,b,c)?;let high=arctangent_point(ratio.high,b,c)?;let angle=Range::interval(low.low,high.high);
+    Ok(if x>0.{angle}else if y>=0.{angle.add(pi())}else{angle.sub(pi())})
+}
+fn unary(op:&str,value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if !value.defined{return Ok(Range::unknown());}Ok(match op{
+        "sin"=>sine_cosine(value,false,b,c)?,"cos"=>sine_cosine(value,true,b,c)?,
+        "sqrt"=>{let low=square_root_point(value.low,b,c)?;let high=square_root_point(value.high,b,c)?;if low.defined&&high.defined{Range::interval(low.low,high.high)}else{Range::unknown()}},
+        "log"=>{let low=logarithm_point(value.low,b,c)?;let high=logarithm_point(value.high,b,c)?;if low.defined&&high.defined{Range::interval(low.low,high.high)}else{Range::unknown()}},
+        "exp"=>{let low=exponential_point(value.low,b,c)?;let high=exponential_point(value.high,b,c)?;if low.defined&&high.defined{Range::interval(low.low,high.high)}else{Range::unknown()}},
+        "neg"=>value.neg(),_=>return Err("E_UNSUPPORTED: actual interval unary expression".into()),
+    })
+}
+
+pub(super) struct State<'a>{pub coordinate:&'a dyn Fn(usize)->Result<Range>,pub velocity:&'a dyn Fn(usize)->Result<Range>,pub time:Option<Range>}
+pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    fn walk(e:&Value,state:&State<'_>,depth:usize,nodes:&mut usize,max_depth:usize,max_nodes:usize,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        b.charge(1,c)?;*nodes=nodes.checked_add(1).ok_or("E_LIMIT: interval expression extent")?;if depth>max_depth||*nodes>max_nodes{return Err("E_BUDGET: actual interval expression extent".into());}
+        if e.is_number(){return Ok(Range::exact(real(e)?));}let op=e["op"].as_str().ok_or("E_TYPE: actual interval expression opcode")?;
+        match op{"constant"=>return Ok(Range::exact(real(&e["value"])?)),"coordinate"=>{b.charge(64,c)?;return (state.coordinate)(size(&e["index"])?);},
+            "velocity"=>{b.charge(64,c)?;return (state.velocity)(size(&e["index"])?);},"time"=>return state.time.ok_or_else(||"E_TYPE: continuous expression requires its actual source time".into()),_=>{}}
+        let source=e["args"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual interval operands")?;
+        b.reserve(bytes(source.len(),std::mem::size_of::<Range>())?)?;let mut values=Vec::new();values.try_reserve_exact(source.len())?;for child in source{values.push(walk(child,state,depth+1,nodes,max_depth,max_nodes,b,c)?);}
+        let one=||->Result<Range>{if values.len()!=1{Err("E_TYPE: interval unary arity".into())}else{Ok(values[0])}};
+        let two=||->Result<(Range,Range)>{if values.len()!=2{Err("E_TYPE: interval binary arity".into())}else{Ok((values[0],values[1]))}};
+        let result=match op{
+            "add"=>{let mut result=Range::exact(0.);for value in &values{b.charge(1,c)?;result=result.add(*value);}result},
+            "mul"=>{let mut result=Range::exact(1.);for value in &values{b.charge(1,c)?;result=result.mul(*value);}result},
+            "sub"=>{let(a,z)=two()?;b.charge(*nodes as u64,c)?;if source[0]==source[1]&&a.defined&&z.defined{Range::exact(0.)}else{a.sub(z)}},
+            "div"=>{let(a,z)=two()?;a.div(z)},"min"=>{let(a,z)=two()?;a.min(z)},"max"=>{let(a,z)=two()?;a.max(z)},
+            "atan2"=>{let(y,x)=two()?;if !x.defined||!y.defined||x.low<=0.&&x.high>=0.&&y.low<=0.&&y.high>=0.{Range::unknown()}
+                else if x.low<0.&&y.low<=0.&&y.high>=0.{Range::interval(-pi().high,pi().high)}else{let mut low=f64::INFINITY;let mut high=f64::NEG_INFINITY;let mut valid=true;
+                    for yy in[y.low,y.high]{for xx in[x.low,x.high]{let value=angle_point(yy,xx,b,c)?;valid&=value.defined;low=low.min(value.low);high=high.max(value.high);}}
+                    if valid{Range::interval(low,high)}else{Range::unknown()}}},
+            "neg"|"sqrt"|"sin"|"cos"|"exp"|"log"=>unary(op,one()?,b,c)?,
+            _=>return Err("E_UNSUPPORTED: actual interval expression opcode".into()),
+        };let amount=bytes(values.capacity(),std::mem::size_of::<Range>())?;drop(values);b.release(amount);Ok(result)
+    }
+    let mut nodes=0;walk(e,state,0,&mut nodes,size(&program["maximumExpressionDepth"])?,size(&program["maximumExpressionNodes"])?,b,c)
+}

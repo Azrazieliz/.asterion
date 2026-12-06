@@ -214,9 +214,84 @@ fn native_opacity(value:&Value)->Result<f32>{
             .map(|n|n as f32).ok_or_else(||"E_RANGE: native element opacity".into()),
     }
 }
+fn native_stroke_style(value:&Value)->Result<tiny_skia::Stroke>{
+    let mut style=tiny_skia::Stroke::default();
+    let choice=|name:&str|->Result<Option<&str>>{value.get(name).map(|value|value.as_str().ok_or_else(||"E_TYPE: native stroke style selector".into())).transpose()};
+    style.line_cap=match choice("linecap")?.unwrap_or("round"){"butt"=>tiny_skia::LineCap::Butt,"square"=>tiny_skia::LineCap::Square,"round"=>tiny_skia::LineCap::Round,_=>return Err("E_CAPABILITY: native stroke cap".into())};
+    style.line_join=match choice("linejoin")?.unwrap_or("round"){"miter"=>tiny_skia::LineJoin::Miter,"bevel"=>tiny_skia::LineJoin::Bevel,"round"=>tiny_skia::LineJoin::Round,_=>return Err("E_CAPABILITY: native stroke join".into())};
+    style.miter_limit=match value.get("miterlimit"){None=>4.,Some(limit)=>limit.as_f64().filter(|n|n.is_finite()&&*n>=1.&&*n<=1e6).ok_or("E_RANGE: native stroke miter limit")? as f32};
+    Ok(style)
+}
+fn outline_polygon(path:&mut tiny_skia::PathBuilder,points:&[[f64;2]])->Result<()>{
+    if points.iter().flatten().any(|n|!n.is_finite()||n.abs()>f32::MAX as f64){return Err("E_NUMERIC: native stroke outline".into());}
+    let area=points.iter().zip(points.iter().cycle().skip(1)).take(points.len()).map(|(a,b)|a[0]*b[1]-a[1]*b[0]).sum::<f64>();
+    if area==0.{return Ok(());}
+    // tiny-skia circles use clockwise contours in screen coordinates. All
+    // ribbons/join wedges use that winding so overlaps form a true union.
+    for offset in 0..points.len(){let index=if area>0.{offset}else{points.len()-1-offset};let p=points[index];
+        if offset==0{path.move_to(p[0]as f32,p[1]as f32);}else{path.line_to(p[0]as f32,p[1]as f32);}}
+    path.close();Ok(())
+}
+fn variable_stroke_outline(value:&Value,style:&tiny_skia::Stroke,c:&AtomicBool)->Result<Option<tiny_skia::Path>>{
+    use tiny_skia::{LineCap,LineJoin,PathBuilder};
+    let points=value["points"].as_array().ok_or("E_TYPE: variable width path points")?;
+    let widths=value["widths"].as_array().ok_or("E_TYPE: native variable widths")?;
+    if widths.len()!=points.len()||value.get("commands").is_some(){return Err("E_SHAPE: variable stroke widths belong to the explicit point sequence".into());}
+    let mut rows:Vec<([f64;2],f64)>=Vec::new();rows.try_reserve_exact(points.len())?;
+    for(index,(point,width))in points.iter().zip(widths).enumerate(){if index%256==0{check(c)?;}
+        let p:[f64;2]=serde_json::from_value(point.clone())?;if p.iter().any(|n|!n.is_finite()||n.abs()>1e8){return Err("E_RANGE: native variable path point".into());}
+        let radius=width.as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or("E_RANGE: stroke width")?*0.5;
+        if let Some((previous,old_radius))=rows.last(){if *previous==p{
+            if *old_radius!=radius{return Err("E_SHAPE: a zero-length width transition requires an explicit native contour".into());}continue;
+        }}rows.push((p,radius));
+    }
+    let closed=value["closed"]==true;
+    if closed&&rows.len()>1&&rows.first().map(|row|row.0)==rows.last().map(|row|row.0){
+        if rows.first().map(|row|row.1)!=rows.last().map(|row|row.1){return Err("E_SHAPE: closed stroke endpoint width differs".into());}rows.pop();
+    }
+    let mut path=PathBuilder::new();let n=rows.len();if n==0{return Ok(None);}
+    let add=|p:[f64;2],v:[f64;2],scale:f64|[p[0]+v[0]*scale,p[1]+v[1]*scale];
+    let sub=|a:[f64;2],b:[f64;2]|[a[0]-b[0],a[1]-b[1]];
+    let cross=|a:[f64;2],b:[f64;2]|a[0]*b[1]-a[1]*b[0];
+    let direction=|a:[f64;2],b:[f64;2]|{let delta=sub(b,a);let length=delta[0].hypot(delta[1]);[delta[0]/length,delta[1]/length]};
+    let circle=|path:&mut PathBuilder,p:[f64;2],radius:f64|{if let Some(circle)=PathBuilder::from_circle(p[0]as f32,p[1]as f32,radius as f32){path.push_path(&circle);}};
+    if n==1{
+        let(p,r)=rows[0];match style.line_cap{LineCap::Round=>circle(&mut path,p,r),LineCap::Square=>outline_polygon(&mut path,&[[p[0]-r,p[1]-r],[p[0]+r,p[1]-r],[p[0]+r,p[1]+r],[p[0]-r,p[1]+r]])?,LineCap::Butt=>{}}
+        return Ok(path.finish());
+    }
+    for index in 0..n-1+usize::from(closed){if index%256==0{check(c)?;}let next=(index+1)%n;let(a,wa)=rows[index];let(b,wb)=rows[next];
+        let d=direction(a,b);let normal=[-d[1],d[0]];
+        outline_polygon(&mut path,&[add(a,normal,wa),add(a,normal,-wa),add(b,normal,-wb),add(b,normal,wb)])?;
+    }
+    for index in 0..n{if index%256==0{check(c)?;}let(p,radius)=rows[index];if radius==0.{continue;}
+        if !closed&&(index==0||index==n-1){
+            match style.line_cap{
+                LineCap::Round=>circle(&mut path,p,radius),LineCap::Butt=>{},LineCap::Square=>{
+                    let neighbor=if index==0{rows[1].0}else{rows[n-2].0};let away=direction(neighbor,p);let normal=[-away[1],away[0]];
+                    let end=add(p,away,radius);outline_polygon(&mut path,&[add(p,normal,radius),add(p,normal,-radius),add(end,normal,-radius),add(end,normal,radius)])?;
+                },
+            }continue;
+        }
+        if matches!(style.line_join,LineJoin::Round){circle(&mut path,p,radius);continue;}
+        let(previous,previous_radius)=rows[(index+n-1)%n];let(next,next_radius)=rows[(index+1)%n];
+        let incoming=direction(previous,p);let outgoing=direction(p,next);let turn=cross(incoming,outgoing);if turn==0.{continue;}
+        let side=if turn>0.{-1.}else{1.};let n0=[-incoming[1]*side,incoming[0]*side];let n1=[-outgoing[1]*side,outgoing[0]*side];
+        let a=add(p,n0,radius);let b=add(p,n1,radius);
+        if matches!(style.line_join,LineJoin::Bevel){outline_polygon(&mut path,&[p,a,b])?;continue;}
+        // Intersect the actual varying-width ribbon edges, rather than the
+        // centreline offsets of a hypothetical constant-width stroke.
+        let edge0=sub(a,add(previous,n0,previous_radius));let edge1=sub(add(next,n1,next_radius),b);let denominator=cross(edge0,edge1);
+        if denominator==0.{outline_polygon(&mut path,&[p,a,b])?;continue;}
+        let miter=add(a,edge0,cross(sub(b,a),edge1)/denominator);let delta=sub(miter,p);let length=delta[0].hypot(delta[1]);
+        let limit=radius*f64::from(style.miter_limit);
+        if length<=limit{outline_polygon(&mut path,&[p,a,miter,b])?;}
+        else{outline_polygon(&mut path,&[p,a,b])?;}
+    }
+    Ok(path.finish())
+}
 fn paint_vector_element(value:&Value,region:bool,canvas:&mut tiny_skia::Pixmap,work:&mut u64,live_bytes:&mut u64,
     peak:&mut u64,maximum_memory:u64,maximum_work:u64,c:&AtomicBool)->Result<()>{
-    use tiny_skia::{FillRule,Paint,Stroke,Transform};
+    use tiny_skia::{FillRule,Paint,Transform};
     check(c)?;
     *work=work.checked_add(1).filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: native vector work")?;
     if value["included"]==false||value["visible"]==false{return Ok(());}
@@ -237,37 +312,22 @@ fn paint_vector_element(value:&Value,region:bool,canvas:&mut tiny_skia::Pixmap,w
         .filter(|n|*n<=maximum_work).ok_or("E_RESOURCE_EXHAUSTED: native vector paint work")?;
     let mut isolated=if element_bytes>0{Some(tiny_skia::Pixmap::new(canvas.width(),canvas.height()).ok_or("E_LIMIT: native element buffer")?)}else{None};
     let target=match isolated.as_mut(){Some(pixmap)=>pixmap,None=>&mut *canvas};
-    let path=native_path(value,c)?;
-    let rule=match value["fillRule"].as_str(){None|Some("nonzero"|"winding")=>FillRule::Winding,Some("evenodd")=>FillRule::EvenOdd,_=>return Err("E_TYPE: native fill rule".into())};
+    if value.get("widths").is_some_and(|widths|!widths.is_array()){return Err("E_TYPE: actual variable stroke widths".into());}
+    let variable=value["widths"].is_array();
     let fill=if region{Some(value.get("fill").or_else(||value.get("color")).ok_or("E_TYPE: native region paint")?)}else{value.get("fill")};
-    if let Some(fill)=fill{let mut paint=Paint::default();paint.set_color(color(fill)?);target.fill_path(&path,&paint,rule,Transform::identity(),None);}
-    if !region{if let Some(ink)=value.get("strokeColor").or_else(||value.get("stroke")){
+    let fill=fill.filter(|paint|!paint.is_null()&&paint.as_str()!=Some("none"));
+    let path=if !region&&variable&&fill.is_none(){None}else{Some(native_path(value,c)?)};
+    let rule=match value["fillRule"].as_str(){None|Some("nonzero"|"winding")=>FillRule::Winding,Some("evenodd")=>FillRule::EvenOdd,_=>return Err("E_TYPE: native fill rule".into())};
+    if let Some(fill)=fill{let mut paint=Paint::default();paint.set_color(color(fill)?);target.fill_path(path.as_ref().ok_or("E_INVARIANT: native fill contour")?,&paint,rule,Transform::identity(),None);}
+    if !region{if let Some(ink)=value.get("strokeColor").or_else(||value.get("stroke")).filter(|ink|!ink.is_null()&&ink.as_str()!=Some("none")){
         let mut paint=Paint::default();paint.set_color(color(ink)?);
-        if let Some(widths)=value["widths"].as_array(){
-            let points=value["points"].as_array().ok_or("E_TYPE: variable width path points")?;
-            if widths.len()!=points.len()||value.get("commands").is_some(){return Err("E_SHAPE: variable stroke widths belong to the explicit point sequence".into());}
-            let point=|index:usize|->Result<[f32;2]>{let p:[f32;2]=serde_json::from_value(points[index].clone())?;
-                if p.iter().any(|n|!n.is_finite()||n.abs()>1e8){return Err("E_RANGE: native variable path point".into());}Ok(p)};
-            let radius=|index:usize|->Result<f32>{Ok(widths[index].as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or("E_RANGE: stroke width")? as f32*0.5)};
-            let mut outline=tiny_skia::PathBuilder::new();
-            // Explicit circles and consistently clockwise ribbons form a
-            // single winding union, including the authored closing segment.
-            for index in 0..points.len(){if index%256==0{check(c)?;}let p=point(index)?;let r=radius(index)?;
-                if let Some(circle)=tiny_skia::PathBuilder::from_circle(p[0],p[1],r){outline.push_path(&circle);}}
-            let segments=points.len().saturating_sub(1)+usize::from(value["closed"]==true&&points.len()>1);
-            for index in 0..segments{if index%256==0{check(c)?;}let next=(index+1)%points.len();let a=point(index)?;let b=point(next)?;
-                let wa=radius(index)?;let wb=radius(next)?;let dx=b[0]-a[0];let dy=b[1]-a[1];let length=dx.hypot(dy);
-                if length==0.||wa==0.&&wb==0.{continue;}let normal=[-dy/length,dx/length];
-                outline.move_to(a[0]+normal[0]*wa,a[1]+normal[1]*wa);
-                outline.line_to(a[0]-normal[0]*wa,a[1]-normal[1]*wa);
-                outline.line_to(b[0]-normal[0]*wb,b[1]-normal[1]*wb);
-                outline.line_to(b[0]+normal[0]*wb,b[1]+normal[1]*wb);outline.close();
-            }
-            if let Some(outline)=outline.finish(){target.fill_path(&outline,&paint,FillRule::Winding,Transform::identity(),None);}
+        let mut style=native_stroke_style(value)?;
+        if variable{
+            if let Some(outline)=variable_stroke_outline(value,&style,c)?{target.fill_path(&outline,&paint,FillRule::Winding,Transform::identity(),None);}
         }else{
             let width=match value.get("width"){None=>1.,Some(width)=>width.as_f64().filter(|n|n.is_finite()&&*n>=0.&&*n<=1e6).ok_or("E_RANGE: native stroke width")?};
-            if width>0.{let mut style=Stroke::default();style.width=width as f32;style.line_cap=tiny_skia::LineCap::Round;style.line_join=tiny_skia::LineJoin::Round;
-                target.stroke_path(&path,&paint,&style,Transform::identity(),None);}
+            if width>0.{style.width=width as f32;
+                target.stroke_path(path.as_ref().ok_or("E_INVARIANT: native stroke contour")?,&paint,&style,Transform::identity(),None);}
         }
     }}
     if let Some(isolated)=isolated{let mut paint=tiny_skia::PixmapPaint::default();paint.opacity=opacity;

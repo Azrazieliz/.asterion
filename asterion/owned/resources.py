@@ -29,18 +29,21 @@ def handle_from_record(value, *, role):
 
 def image_pixels(raw, *, maximum_pixels, maximum_frames=1):
     import numpy as np
-    from PIL import Image, ImageSequence
+    from PIL import Image, ImageSequence, ImageOps
     with Image.open(BytesIO(raw)) as image:
         count = getattr(image, "n_frames", 1)
         if image.width * image.height * count > maximum_pixels or count > maximum_frames:
             raise OwnedFault("resource_exhausted", "Image decoded extent exceeds admitted resource profile")
         frames, durations = [], []
+        orientation=image.getexif().get(274,1)
+        if type(orientation) is not int or orientation not in range(1,9):
+            raise OwnedFault("invalid_resource","Actual image presentation orientation is unsupported")
         for frame in ImageSequence.Iterator(image):
-            frames.append(np.asarray(frame.convert("RGBA")).copy())
+            frames.append(np.asarray(ImageOps.exif_transpose(frame).convert("RGBA")).copy())
             durations.append(Fraction(frame.info.get("duration", 0), 1000))
         return {"pixels": frames[0], "frames": frames, "durations": durations,
-                "size": [image.width, image.height], "icc_profile": image.info.get("icc_profile"),
-                "mode": image.mode, "format": image.format, "orientation": image.getexif().get(274, 1)}
+                "size": [frames[0].shape[1],frames[0].shape[0]],"source_size":[image.width,image.height],"icc_profile": image.info.get("icc_profile"),
+                "mode": image.mode, "format": image.format, "orientation": orientation,"orientation_applied":True}
 
 
 def audio_samples(raw, *, maximum_samples):
@@ -235,7 +238,7 @@ def selected_inputs(context, request):
         retained[role] = {"handle": value, "sha256": loaded["sha256"], "mime": mime, "bytes": len(raw)}
         if mime.startswith("image/"):
             decoded = image_pixels(raw, maximum_pixels=limits["pixels"], maximum_frames=limits["frames"])
-            if role in ("image", "source_image", "artwork", "reference"):
+            if role in ("image", "source", "source_image", "artwork", "reference"):
                 result["pixels" if request["profile"] == "E08" else "source_pixels"] = decoded["pixels"]
                 result.setdefault("height", decoded["size"][1])
                 result.setdefault("width", decoded["size"][0])

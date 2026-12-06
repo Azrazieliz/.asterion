@@ -23,7 +23,7 @@ import time
 import wave
 import zipfile
 import zlib
-from xml.etree import ElementTree
+from xml.parsers import expat
 
 from .contracts import OwnedFault, canonical, digest
 
@@ -302,21 +302,112 @@ def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
         raise
 
 
-def safe_archive(raw, budget, *, maximum_members, maximum_expanded):
-    archive = zipfile.ZipFile(io.BytesIO(raw))
-    rows = archive.infolist()
-    if len(rows) > maximum_members or sum(row.file_size for row in rows) > maximum_expanded:
-        archive.close()
-        fail("resource_exhausted", "Independent archive extent exceeds its frozen grant")
-    names = set()
-    for row in rows:
+def archive_directory_extent(raw, budget, *, maximum_members, maximum_expanded):
+    """Admit actual central metadata before ZipFile allocates ZipInfo objects."""
+    if len(raw) < 22:
+        fail("corrupt_archive", "Independent ZIP has no complete end record")
+    at = len(raw) - 22
+    floor = max(0, at - 65535)
+    while at >= floor:
         budget.charge(work=1)
-        path = PurePosixPath(row.filename)
-        if row.filename in names or not path.parts or path.is_absolute() or ".." in path.parts or "\\" in row.filename or row.flag_bits & 1 or "\0" in row.filename:
-            archive.close()
-            fail("corrupt_archive", "Independent archive has ambiguous, external or encrypted members")
-        names.add(row.filename)
-    return archive
+        if raw[at:at + 4] == b"PK\x05\x06" and at + 22 + struct.unpack_from("<H", raw, at + 20)[0] == len(raw):
+            break
+        at -= 1
+    if at < floor:
+        fail("corrupt_archive", "Independent ZIP terminal comment/record extent")
+    _, disk, central_disk, local_count, count, size, offset, _ = struct.unpack_from("<4s4H2IH", raw, at)
+    terminal = at
+    if disk or central_disk or local_count != count:
+        fail("unsupported_reader", "Independent ZIP reader requires one actual disk")
+    if count == 65535 or size == 0xFFFFFFFF or offset == 0xFFFFFFFF:
+        locator = at - 20
+        if locator < 0 or raw[locator:locator + 4] != b"PK\x06\x07":
+            fail("corrupt_archive", "Independent ZIP64 has no actual locator")
+        _, start_disk, zip64, disks = struct.unpack_from("<4sIQI", raw, locator)
+        if start_disk or disks != 1 or zip64 + 56 > locator or raw[zip64:zip64 + 4] != b"PK\x06\x06":
+            fail("corrupt_archive", "Independent ZIP64 terminal location")
+        record_size, _, _, disk, central_disk, local_count, count, size, offset = struct.unpack_from("<Q2H2I4Q", raw, zip64 + 4)
+        if record_size < 44 or zip64 + 12 + record_size != locator or disk or central_disk or local_count != count:
+            fail("corrupt_archive", "Independent ZIP64 terminal bounds/counts")
+        terminal = zip64
+    if not 0 <= count <= maximum_members or offset + size != terminal or offset > len(raw):
+        fail("resource_exhausted", "Independent ZIP central directory exceeds its exact frozen extent")
+    cursor, expanded = offset, 0
+    for _ in range(count):
+        budget.charge(work=1)
+        if cursor + 46 > terminal or raw[cursor:cursor + 4] != b"PK\x01\x02":
+            fail("corrupt_archive", "Independent ZIP central entry is truncated")
+        flags = struct.unpack_from("<H", raw, cursor + 8)[0]
+        unpacked = struct.unpack_from("<I", raw, cursor + 24)[0]
+        name, extra, comment, disk = struct.unpack_from("<4H", raw, cursor + 28)
+        end = cursor + 46 + name + extra + comment
+        if end > terminal or not name or disk not in (0, 65535) or flags & 1 or b"\0" in raw[cursor + 46:cursor + 46 + name]:
+            fail("corrupt_archive", "Independent ZIP entry names, disks, flags or extents are invalid")
+        if unpacked == 0xFFFFFFFF:
+            extra_at, extra_end, found = cursor + 46 + name, cursor + 46 + name + extra, False
+            while extra_at < extra_end:
+                if extra_at + 4 > extra_end:
+                    fail("corrupt_archive", "Independent ZIP64 extra prefix")
+                kind, length = struct.unpack_from("<HH", raw, extra_at)
+                extra_at += 4
+                if extra_at + length > extra_end:
+                    fail("corrupt_archive", "Independent ZIP64 extra extent")
+                if kind == 1:
+                    if found or length < 8:
+                        fail("corrupt_archive", "Independent ZIP64 expanded extent is ambiguous")
+                    unpacked, found = struct.unpack_from("<Q", raw, extra_at)[0], True
+                extra_at += length
+            if not found:
+                fail("corrupt_archive", "Independent ZIP64 expanded extent is absent")
+        expanded += unpacked
+        if expanded > maximum_expanded:
+            fail("resource_exhausted", "Independent ZIP expansion exceeds its frozen byte grant")
+        budget.charge(work=end - cursor)
+        cursor = end
+    if cursor != terminal:
+        fail("corrupt_archive", "Independent ZIP has unaccounted central metadata")
+    return count, size * 24 + count * 4096 + len(raw) + 65536
+
+
+class IndependentArchive(zipfile.ZipFile):
+    def __init__(self, raw, budget, retained):
+        self._observation_budget, self._observation_retained = budget, retained
+        try:
+            super().__init__(io.BytesIO(raw))
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        try:
+            if hasattr(self, "fp"):
+                super().close()
+        finally:
+            retained = getattr(self, "_observation_retained", 0)
+            if retained:
+                self._observation_retained = 0
+                self._observation_budget.release(retained)
+
+
+def safe_archive(raw, budget, *, maximum_members, maximum_expanded):
+    count, retained = archive_directory_extent(raw, budget, maximum_members=maximum_members, maximum_expanded=maximum_expanded)
+    budget.charge(reserve=retained)
+    archive = IndependentArchive(raw, budget, retained)
+    try:
+        rows = archive.infolist()
+        if len(rows) != count or len(rows) > maximum_members or sum(row.file_size for row in rows) > maximum_expanded:
+            fail("resource_exhausted", "Independent archive extent exceeds its frozen grant")
+        names = set()
+        for row in rows:
+            budget.charge(work=1)
+            path = PurePosixPath(row.filename)
+            if row.filename in names or not path.parts or path.is_absolute() or ".." in path.parts or "\\" in row.filename or row.flag_bits & 1 or "\0" in row.filename:
+                fail("corrupt_archive", "Independent archive has ambiguous, external or encrypted members")
+            names.add(row.filename)
+        return archive
+    except BaseException:
+        archive.close()
+        raise
 
 
 @contextmanager
@@ -480,24 +571,77 @@ def frozen_true_peak(audio, phases, budget):
     return {"peak": peak, "filterDigest": digest(phases), "scope": "actual frozen polyphase reconstruction; calibration is a separate required witness"}
 
 
-def decode_document(raw, media_type, budget):
+def decode_document(raw, media_type, budget, *, maximum_decoded_bytes=None):
+    maximum = budget.max_bytes - budget.reservations if maximum_decoded_bytes is None else maximum_decoded_bytes
+    if type(maximum) is not int or maximum <= 0:
+        fail("invalid_observation", "Independent document needs a positive decoded byte grant")
     if media_type in ("text/plain", "text/markdown"):
+        if len(raw) > maximum:
+            fail("resource_exhausted", "Independent Unicode text exceeds its exact byte grant")
         budget.charge(work=len(raw))
         return {"text": raw.decode("utf-8"), "format": media_type}
     if media_type != "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
         fail("unsupported_reader", "Document independent reader does not claim the requested format")
-    with safe_archive(raw, budget, maximum_members=4096, maximum_expanded=budget.max_bytes - budget.reservations) as archive:
+    with safe_archive(raw, budget, maximum_members=4096, maximum_expanded=maximum) as archive:
         if not {"[Content_Types].xml", "word/document.xml", "_rels/.rels"} <= set(archive.namelist()):
             fail("corrupt_document", "Authored DOCX package is incomplete")
-        xml = archive.read("word/document.xml")
-        if b"<!DOCTYPE" in xml.upper() or b"<!ENTITY" in xml.upper():
-            fail("corrupt_document", "Independent document does not admit external entities")
-        budget.charge(work=len(xml))
-        tree = ElementTree.fromstring(xml)
-        namespace = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
-        paragraphs = ["".join(node.itertext()) for paragraph in tree.findall(".//w:p", namespace) for node in [paragraph]]
-        text = "\n".join(paragraphs)
-        return {"text": text, "paragraphs": paragraphs, "format": "docx", "source": "actual package XML"}
+        size = archive.getinfo("word/document.xml").file_size
+        with reserved(budget, size * 96 + 65536), archive_member(archive, "word/document.xml", budget) as xml:
+            budget.charge(work=len(xml))
+            paragraphs, current, stack = [], [], []
+            namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+            text_bytes, in_paragraph = 0, False
+            parser = expat.ParserCreate(namespace_separator="}")
+            def forbid(*_):
+                fail("corrupt_document", "Independent document rejects every DTD/entity declaration and external resolution")
+            def append(text):
+                nonlocal text_bytes
+                count = len(text.encode("utf-8"))
+                budget.charge(work=count)
+                if text_bytes + count > maximum:
+                    fail("resource_exhausted", "Independent document exceeds its frozen text grant")
+                text_bytes += count
+                current.append(text)
+            def start(name, attributes):
+                nonlocal in_paragraph
+                budget.charge(work=len(attributes) + 1)
+                if len(stack) >= 128:
+                    fail("resource_exhausted", "Independent document XML nesting")
+                stack.append(name)
+                if name == namespace + "p":
+                    if in_paragraph:
+                        fail("corrupt_document", "Independent document contains nested paragraphs")
+                    in_paragraph = True
+                elif in_paragraph and name in (namespace + "tab", namespace + "br", namespace + "cr"):
+                    append("\t" if name == namespace + "tab" else "\n")
+            def end(name):
+                nonlocal in_paragraph, text_bytes
+                budget.charge(work=1)
+                if name == namespace + "p":
+                    if paragraphs:
+                        text_bytes += 1
+                        if text_bytes > maximum:
+                            fail("resource_exhausted", "Independent document paragraph boundaries exceed the text grant")
+                    paragraphs.append("".join(current))
+                    current.clear()
+                    in_paragraph = False
+                stack.pop()
+            def characters(text):
+                if in_paragraph and stack and stack[-1] == namespace + "t":
+                    append(text)
+            parser.StartDoctypeDeclHandler = forbid
+            parser.EntityDeclHandler = forbid
+            parser.ExternalEntityRefHandler = forbid
+            parser.StartElementHandler, parser.EndElementHandler, parser.CharacterDataHandler = start, end, characters
+            try:
+                for offset in range(0, len(xml), 65536):
+                    budget.charge(work=1)
+                    parser.Parse(xml[offset:offset + 65536], False)
+                parser.Parse(b"", True)
+            except expat.ExpatError as error:
+                raise OwnedFault("corrupt_document", "Independent document XML is not well formed") from error
+            text = "\n".join(paragraphs)
+            return {"text": text, "paragraphs": paragraphs, "format": "docx", "source": "actual package XML"}
 
 
 class NativeIndependentInstrument:
@@ -557,6 +701,7 @@ class CompleteProductPlan:
     """Freeze scope before acquisition feedback can influence held-out trials."""
     def __init__(self, plan, *, annex_clauses):
         self.plan = json.loads(canonical(plan))
+        plan = self.plan
         if plan.get("schema") != "asterion.full-product-validation/1" or plan.get("specificationSha256") != SPECIFICATION_SHA256:
             fail("incompatible_validation", "Full-product acceptance must bind the controlling checkpoint")
         if set(plan.get("profiles", ())) != PROFILES or set(plan.get("gates", ())) != GATES or set(plan.get("fixtures", ())) != FIXTURES:
@@ -569,8 +714,23 @@ class CompleteProductPlan:
         originals, reconstructions = set(), set()
         for task in tasks:
             identity = task["identity"]
-            if identity in ids or task["profile"] not in PROFILES or task["gate"] not in GATES:
+            if not isinstance(identity, str) or not identity or identity in ids or task["profile"] not in PROFILES or task["gate"] not in GATES:
                 fail("invalid_validation", "Frozen tasks repeat or refer to an unregistered derivative/gate")
+            observables = task.get("observables")
+            if not isinstance(observables, list) or not observables or len(set(observables)) != len(observables) or not set(observables) <= GATE_OBSERVABLES[task["gate"]]:
+                fail("invalid_validation", "Frozen trial observations must be exact dimensions of its actual gate", task=identity)
+            instruments = task.get("instruments")
+            if not isinstance(instruments, dict) or set(instruments) != set(observables):
+                fail("incomplete_validation", "Each frozen observable must select its actual independent instrument", task=identity)
+            for binding in instruments.values():
+                if not isinstance(binding, dict) or set(binding) != {"identity", "owner", "revision", "kind"} or binding["kind"] not in ("exact", "empirical"):
+                    fail("invalid_validation", "Independent instrument binding needs its exact owner/revision/kind")
+                if not all(isinstance(binding[key], str) and binding[key] for key in ("identity", "owner", "revision")) or len(binding["revision"]) != 64 or any(c not in "0123456789abcdef" for c in binding["revision"]):
+                    fail("invalid_validation", "Independent instrument revision is not an immutable actual pin")
+            for name in ("requestDigest", "truthDigest"):
+                value = task.get(name)
+                if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
+                    fail("incomplete_validation", "Frozen trials must bind the full sealed request and independent truth", task=identity, field=name)
             ids.add(identity)
             seen_profiles.add(task["profile"])
             seen_fixtures.update(task.get("fixtures", ()))
@@ -604,8 +764,11 @@ class CompleteProductPlan:
             observations = row.get("observations", {})
             for observable in task["observables"]:
                 actual = observations.get(observable)
+                binding = task["instruments"][observable]
                 if not actual or not actual.get("receipt") or actual.get("inputDigest") is None:
                     failures.append({"task": identity, "observable": observable, "reason": "actual_independent_observation_missing"})
+                elif actual.get("instrumentOwner") != binding["owner"] or actual.get("instrumentRevision") != binding["revision"] or actual.get("kind") != binding["kind"]:
+                    failures.append({"task": identity, "observable": observable, "reason": "actual_instrument_does_not_match_frozen_binding"})
                 elif actual.get("kind") == "exact" and actual.get("verdict") != "true":
                     failures.append({"task": identity, "observable": observable, "reason": actual.get("verdict", "unknown")})
                 elif actual.get("kind") == "empirical":

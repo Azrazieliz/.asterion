@@ -41,7 +41,8 @@ def semantic_functions(namespace, entries, plan):
     mention = schema_object({"span": span, "alternatives": bounded_array(optional_enum(entities), const(limits["maximum_references"])), "selected": optional_enum(entities)})
     clause = schema_object({"span": span, "commitment": const({"enum": ["asserted", "hypothetical", "questioned", "quoted", "nonpropositional"]}),
         "speaker": optional_enum(entities), "claims": bounded_array(claim, const(limits["maximum_claims"])), "mentions": bounded_array(mention, const(limits["maximum_references"]))})
-    f["semantic.schema"] = function(["text", "memory"], schema_object({"clauses": bounded_array(clause, const(limits["maximum_clauses"]))}))
+    f["semantic.schema"] = function(["text", "memory"],require(compare("le",{"op":"text.byte-length","value":var("text")},const(limits["maximum_text_bytes"])),
+        schema_object({"clauses": bounded_array(clause, const(limits["maximum_clauses"]))}),"complete-semantic-source-byte-extent"))
     f["semantic.blank"] = function(["text"], all_({"op": "text.chars", "value": var("text")}, "character", compare("in", var("character"), const(list(WHITE_SPACE)))))
     f["semantic.span"] = function(["text", "span"], branch(both(compare("ge", get(var("span"), "/start"), const(0)), compare("le", get(var("span"), "/start"), get(var("span"), "/end")),
         compare("le", get(var("span"), "/end"), length(var("text")))), compare("eq", get(var("span"), "/text"), text_slice(var("text"), get(var("span"), "/start"), get(var("span"), "/end"))), const(False)))
@@ -137,6 +138,14 @@ def semantic_functions(namespace, entries, plan):
 
 def repair_functions(namespace, entries, limits):
     f = {}
+    # Truth repair uses a deterministic scored proposal, not a random creative
+    # choice and not a requirement that every licensed paraphrase be identical.
+    # Canonical token-array order is the exact tie break in both native paths.
+    f["semantic.choose-repair"] = function(["decoded"], bind([
+        ("complete", require(get(var("decoded"), "/complete"), const(True), "complete-semantic-repair-frontier")),
+        ("tokens", {"op":"sort", "value":get(var("decoded"), "/values"), "key":get(var("item"), "/tokens")}),
+        ("ranked", {"op":"sort", "order":"numeric", "value":var("tokens"), "key":arithmetic("neg",get(var("item"), "/log_probability"))}),
+    ], require(compare("gt",length(var("ranked")),const(0)),at(var("ranked"),const(0)),"actual-compatible-semantic-repair-unavailable")))
     f["semantic.scope"] = function(["text", "counterexamples"], bind([
         ("spans", {"op": "sort", "order": "numeric", "value": map_(var("counterexamples"), "error", require(call("semantic.span", var("text"), get(var("error"), "/span")), get(var("error"), "/span"), "actual-semantic-repair-correspondence")), "key": get(var("item"), "/start")}),
         ("state", {"op": "fold", "value": var("spans"), "itemName": "span", "initial": const({"current": None, "closed": []}),
@@ -160,6 +169,8 @@ def repair_functions(namespace, entries, limits):
         ("text", get(var("state"), "/text")), ("semantic", get(var("state"), "/semantic")),
         ("counterexamples", {"op": "fold", "value": get(var("semantic"), "/readings"), "itemName": "reading", "initial": const([]), "body": concat(var("acc"), get(var("reading"), "/check/counterexamples"))}),
         ("actual", require(compare("gt", length(var("counterexamples")), const(0)), const(True), "semantic-uncertainty-needs-evidence-not-text-fabrication")),
+        ("stateIdentity", {"op":"digest", "domain":"owned-semantic-correction-state", "value":record(text=var("text"),counterexamples=var("counterexamples"))}),
+        ("progress", require(negate(compare("in",var("stateIdentity"),get(var("state"),"/history"))),const(True),"semantic-correction-repeated-its-actual-state")),
         ("scope", call("semantic.scope", var("text"), var("counterexamples"))),
         ("references", {"op": "unique", "value": concat(keys(get(var("memory"), "/entities")), keys(get(var("memory"), "/assertions")), keys(get(var("memory"), "/events")))}),
         ("guards", concat(get(var("state"), "/protected"), get(var("scope"), "/protected"))),
@@ -169,20 +180,21 @@ def repair_functions(namespace, entries, limits):
             call("revision.valid", var("text"), get(var("proposal"), "/value"), var("references"), var("guards")),
             all_(get(var("proposal"), "/value/edits"), "edit", compare("gt", length(filter_(get(var("scope"), "/allowed"), "span", both(
                 compare("le", get(var("span"), "/start"), get(var("edit"), "/start")), compare("ge", get(var("span"), "/end"), get(var("edit"), "/end"))))), const(0)))))),
-        ("selected", call("choose", merge(var("decoded"), record(values=var("eligible"))), var("seed"), const(True))),
+        ("selected", call("semantic.choose-repair", merge(var("decoded"), record(values=var("eligible"))))),
         ("revised", call("revision.apply", var("text"), get(var("selected"), "/value"), var("references"), var("guards"))),
         ("changed", require(compare("ne", var("text"), get(var("revised"), "/text")), const(True), "semantic-repair-makes-an-actual-source-change")),
         ("permissions", call("semantic.rebase", get(var("state"), "/permissions"), get(var("revised"), "/correspondence"))),
         ("protected", call("semantic.rebase", get(var("state"), "/protected"), get(var("revised"), "/correspondence"))),
         ("reparsed", call("semantic.parse", get(var("revised"), "/text"), var("memory"), var("instruction"), var("permissions"))),
     ], record(text=get(var("revised"), "/text"), semantic=var("reparsed"), permissions=var("permissions"), protected=var("protected"),
+        history=concat(get(var("state"),"/history"),array(var("stateIdentity"))),
         repairs=concat(get(var("state"), "/repairs"), array(record(source=var("text"), counterexamples=var("counterexamples"), revision=var("revised"), tokens=get(var("selected"), "/tokens")))))))
     f["semantic.correct"] = function(["text", "memory", "instruction", "permissions", "protected", "seed"], bind([
-        ("protected", concat(var("protected"), map_(var("permissions"), "permission", require(call("semantic.span", var("text"), var("permission")),
+        ("protected", concat(call("revision.guards",var("text"),var("protected")), map_(var("permissions"), "permission", require(call("semantic.span", var("text"), var("permission")),
             record(start=get(var("permission"), "/start"), end=get(var("permission"), "/end"), source=get(var("permission"), "/text")), "actual-deliberately-ambiguous-source")))),
         ("initial", call("semantic.parse", var("text"), var("memory"), var("instruction"), var("permissions"))),
         ("state", {"op": "fold", "value": {"op": "range", "start": const(0), "end": const(limits["maximum_repairs"])}, "itemName": "iteration",
-            "initial": record(text=var("text"), semantic=var("initial"), permissions=var("permissions"), protected=var("protected"), repairs=const([])),
+            "initial": record(text=var("text"), semantic=var("initial"), permissions=var("permissions"), protected=var("protected"), repairs=const([]),history=const([])),
             "body": branch(get(var("acc"), "/semantic/compatible"), var("acc"), call("semantic.repair", var("acc"), var("memory"), var("instruction"), var("seed")))}),
     ], require(get(var("state"), "/semantic/compatible"), merge(var("state"), record(originalText=var("text"), canonicalAcceptance=const(False), state=const("native-consistent-calibrated-language-candidate"))),
         "bounded-owned-semantic-correction-remains-unresolved")))

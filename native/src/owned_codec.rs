@@ -615,10 +615,10 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     match program["format"].as_str().ok_or("E_TYPE: source codec")?{
         "image"=>{
             let format=image::guess_format(&bytes)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
-            let(width,height)=image::ImageReader::with_format(Cursor::new(&bytes),format).into_dimensions()?;
-            let extent=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(16)).ok_or("E_LIMIT: decoded image extent")?;
-            b.reserve(extent)?;let mut reader=image::ImageReader::with_format(Cursor::new(&bytes),format);let mut limits=image::Limits::default();limits.max_alloc=Some(extent);reader.limits(limits);
-            let image=reader.decode()?.into_rgba8();
+            let maximum=usize::try_from(program["maximumPixels"].as_u64().unwrap_or(b.max_bytes/64))?;
+            let image=crate::owned_video::decode_image(&bytes,format,maximum,maximum,None,b,c)?;
+            let(width,height)=image.dimensions();
+            let extent=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: decoded image extent")?;
             let conditioning=if let Some(value)=program.get("conditioningExtent"){
                 let values=value.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: explicit inference image extent")?;
                 let w=u32::try_from(values[0].as_u64().filter(|v|*v>0).ok_or("E_TYPE: inference image width")?)?;
@@ -629,14 +629,17 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             if !matches!(channels,3|4){return Err("E_TYPE: explicit image-conditioning color channels".into());}
             let output_extent=u64::from(out_width).checked_mul(u64::from(out_height)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: image-conditioning extent")?;
             b.reserve(output_extent.checked_mul(64).ok_or("E_LIMIT: native image value tree")?)?;
+            let filtered_bytes=if conditioning.is_some(){u64::from(out_width).checked_mul(u64::from(out_height)).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: image-filter scratch")?}else{0};
+            b.reserve(filtered_bytes)?;
             let image=if let Some((w,h))=conditioning{b.charge(u64::from(width)*u64::from(height)+output_extent.checked_mul(64).ok_or("E_LIMIT: image-filter work")?,c)?;
                 image::imageops::resize(&image,w,h,image::imageops::FilterType::Lanczos3)}else{image};
             let mut values=Vec::with_capacity(usize::try_from(output_extent)?);
             for channel in 0..channels as usize{for pixel in image.pixels(){values.push(f32::from(pixel[channel])/127.5-1.0);}}
-            b.charge(u64::try_from(values.len())?,c)?;b.release(extent);
+            b.charge(u64::try_from(values.len())?,c)?;drop(image);b.release(extent+filtered_bytes);
             let mime=match format{image::ImageFormat::Png=>"image/png",image::ImageFormat::Jpeg=>"image/jpeg",image::ImageFormat::WebP=>"image/webp",_=>unreachable!()};
             Ok(json!({"pixels":{"shape":[1,channels,out_height,out_width],"values":values},"sourceSha256":format!("{:x}",Sha256::digest(&bytes)),
-                "native":{"mime":mime,"width":width,"height":height,"originalResourcePreserved":true,
+                "native":{"mime":mime,"width":width,"height":height,"originalResourcePreserved":true,"presentationOrientationApplied":true,
+                    "colorSpace":"actual decoded source code values; original color-profile bytes retained",
                     "conditioning":{"width":out_width,"height":out_height,"channels":channels,"filter":if conditioning.is_some(){"lanczos3"}else{"identity"},"canonicalRepresentationReplaced":false}}}))
         },
         "audio"=>audio_decode(program,inputs,bytes,b,c),

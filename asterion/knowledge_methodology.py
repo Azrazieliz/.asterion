@@ -1,0 +1,200 @@
+"""Portable Methodology role fitting and constrained joint construction.
+
+Each Methodology owns its role vocabulary, compatibility law, actual native
+costs, joint constraints, materialization and source evidence. Generic matching
+and nonlinear minimization do not replace its learned proposal intelligence or
+the required independent artistic evaluation.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+
+from .knowledge_providers import (
+    C, V, I, G, A, Z, Q, R, L, T, At, List, Call, Map, Filter, Fold, Len,
+    Merge, Concat, Both, Either, Require, Range, Entries, Obj, Program,
+    fail, owned_profile_domain,
+)
+from .knowledge_scene import scene_math, compile_solver
+
+
+def matching_functions(functions, prefix="methodology.roles"):
+    """Find an actual augmenting matching or retain a Hall deficiency witness.
+
+    This feasibility pass lets an expected role incompatibility return native
+    evidence before minimum-cost assignment. It never catches resource errors
+    or replaces an infeasible constraint with a high numeric penalty.
+    """
+    call = lambda name, *args: Call(prefix + "." + name, *args)
+    define = lambda name, parameters, body: functions.update({prefix + "." + name: {"parameters": parameters, "body": body}})
+    replace = lambda matching: Map(Range(C(0), Len(matching)), T(Q("eq", V("target"), V("column")), V("role"), At(matching, V("target"))), "target")
+    child = L([("visited", Concat(G(V("search"), "/seen"), List(V("column")))),
+        ("occupant", At(G(V("search"), "/matching"), V("column"))),
+        ("child", T(Q("lt", V("occupant"), C(0)), R(found=C(True), matching=G(V("search"), "/matching"), seen=V("visited")),
+            call("augment", V("occupant"), V("costs"), G(V("search"), "/matching"), V("visited"))))],
+        T(G(V("child"), "/found"), R(found=C(True), matching=replace(G(V("child"), "/matching")), seen=G(V("child"), "/seen")),
+            Merge(V("search"), R(seen=G(V("child"), "/seen")))))
+    step = T(Either(Q("in", V("column"), G(V("search"), "/seen")),
+        Q("eq", At(At(V("costs"), V("role")), V("column")), C(None))), V("search"), child)
+    augment = Fold(Range(C(0), Len(V("matching"))), R(found=C(False), matching=V("matching"), seen=V("seen")),
+        T(G(V("search"), "/found"), V("search"), step), "column", "search")
+    define("augment", ["role", "costs", "matching", "seen"], augment)
+    deficiency = R(roles={"op": "unique", "value": Concat(List(V("role")),
+        Filter(Map(G(V("attempt"), "/seen"), At(G(V("state"), "/matching"), V("item"))), Q("ge", V("item"), C(0))))},
+        targets=G(V("attempt"), "/seen"), meaning=C("strictly-more-required-roles-than-reachable-native-targets"))
+    iteration = L([("attempt", call("augment", V("role"), V("costs"), G(V("state"), "/matching"), C([])))],
+        T(G(V("attempt"), "/found"), R(feasible=C(True), matching=G(V("attempt"), "/matching"), deficiency=C(None)),
+            R(feasible=C(False), matching=G(V("state"), "/matching"), deficiency=deficiency)))
+    initial = R(feasible=C(True), matching=Map(Range(C(0), V("targets")), C(-1)), deficiency=C(None))
+    feasible = Fold(Range(C(0), Len(V("costs"))), initial,
+        T(G(V("state"), "/feasible"), iteration, V("state")), "role", "state")
+    define("feasibility", ["costs", "targets"], Require(Both(Q("ge", V("targets"), C(0)),
+        Q("eq", Len(Filter(V("costs"), Q("eq", Len(V("item")), V("targets")))), Len(V("costs")))), feasible,
+        "actual-native-role-cost-incidence"))
+
+
+def assignment_functions(functions, prefix="methodology.roles"):
+    """Partition exact compatible assignments without inventing penalty edges.
+
+    Each node fixes a real row prefix and forbids explicit remaining edges.
+    Partitioning after a rejected assignment is disjoint and covers every other
+    assignment in that node. Unary costs order the search; an unresolved local
+    nonlinear fit never proves that an assignment has no admissible realization.
+    """
+    call = lambda name, *args: Call(prefix + "." + name, *args)
+    excluded = Q("gt", Len(Filter(G(V("node"), "/forbidden"), Both(
+        Q("eq", G(V("edge"), "/row"), V("row")), Q("eq", G(V("edge"), "/column"), V("column"))), "edge")), C(0))
+    fixed = T(Q("lt", V("row"), Len(G(V("node"), "/prefix"))),
+        Q("ne", At(G(V("node"), "/prefix"), V("row")), V("column")), C(False))
+    matrix = Map(Range(C(0), Len(V("costs"))), Map(Range(C(0), V("targets")),
+        T(Either(fixed, excluded), C(None), At(At(V("costs"), V("row")), V("column"))), "column"), "row")
+    assignment = T(Q("eq", Len(V("costs")), C(0)), R(columns=C([]), cost=C(0.0), lowerBound=C(0.0), upperBound=C(0.0),
+        exactCost=C({"mantissaHex": "0", "binaryExponent": 0}), tieOrder=C("empty-native-role-domain")),
+        {"op": "linear.assign", "costs": V("matrix")})
+    solved = L([("assignment", assignment)], Merge(V("node"), R(feasible=C(True), assignment=V("assignment"),
+        factors=Map(Range(C(0), Len(V("costs"))), At(At(V("costs"), V("row")), At(G(V("assignment"), "/columns"), V("row"))), "row"))))
+    functions[prefix + ".solve-node"] = {"parameters": ["costs", "targets", "node"], "body": L([
+        ("matrix", matrix), ("feasibility", call("feasibility", V("matrix"), V("targets")))],
+        T(G(V("feasibility"), "/feasible"), solved, Merge(V("node"), R(feasible=C(False), feasibility=V("feasibility")))))}
+    functions[prefix + ".partition"] = {"parameters": ["node", "row"], "body": R(
+        prefix=Map(Range(C(0), V("row")), At(G(V("node"), "/assignment/columns"), V("item"))),
+        forbidden=Concat(G(V("node"), "/forbidden"), List(R(row=V("row"), column=At(G(V("node"), "/assignment/columns"), V("row"))))))}
+    lower = Q("lt", {"op": "numeric.compare-sums", "left": G(At(V("frontier"), V("candidate")), "/factors"),
+        "right": G(At(V("frontier"), V("best")), "/factors")}, C(0))
+    functions[prefix + ".least"] = {"parameters": ["frontier"], "body": Require(Q("gt", Len(V("frontier")), C(0)),
+        Fold(Range(C(1), Len(V("frontier"))), C(0), T(lower, V("candidate"), V("best")), "candidate", "best"),
+        "actual-nonempty-role-assignment-frontier")}
+
+
+def compile_role_fitting(methodology, profile_id=None):
+    """Search real assignments and solve each retained joint native system."""
+    specification = methodology["roleFitting"]
+    for field in ("sourceRoles", "targetRoles", "compatible", "cost", "jointPredicate"):
+        term = specification.get(field)
+        if not isinstance(term, dict) or not term.get("op"):
+            fail("unacquired_methodology_role_law", "Role fitting requires its actual owned native operation", field=field)
+    if not specification.get("scope") or not specification.get("authority") or not specification.get("evidence"):
+        fail("unscoped_methodology_role_law", "Joint role fitting needs its actual authority, source evidence and applicability scope")
+    search_policy = specification.get("search", {})
+    for field in ("maximumAssignments", "maximumPartitionNodes", "maximumFrontierStates"):
+        if type(search_policy.get(field)) is not int or not 1 <= search_policy[field] <= (1 << 64) - 1:
+            fail("unbounded_methodology_role_search", "Joint fitting requires an actual finite native search grant", field=field)
+    maximum_steps = search_policy["maximumAssignments"] + search_policy["maximumPartitionNodes"]
+    if maximum_steps > (1 << 64) - 1:
+        fail("unbounded_methodology_role_search", "The declared joint-search counters exceed their exact native representation")
+    functions = scene_math()
+    matching_functions(functions)
+    assignment_functions(functions)
+    for name, function in specification.get("functions", {}).items():
+        if name in functions:
+            fail("native_function_collision", "Owned Methodology role laws cannot shadow shared mathematical closure definitions", function=name)
+        functions[name] = deepcopy(function)
+    source = deepcopy(specification["sourceRoles"])
+    targets = deepcopy(specification["targetRoles"])
+    compatible = deepcopy(specification["compatible"])
+    cost = L([("cost", deepcopy(specification["cost"]))], Require(Q("ge", V("cost"), C(0.0)), V("cost"), "actual-nonnegative-native-role-cost"))
+    costs = Map(V("sources"), Map(V("targets"), T(compatible, cost, C(None)), "targetRole"), "sourceRole")
+    bindings = Map(Range(C(0), Len(V("sources"))), L([("targetIndex", At(G(V("assignment"), "/columns"), V("roleIndex")))],
+        R(source=At(V("sources"), V("roleIndex")), target=At(V("targets"), V("targetIndex")),
+            cost=At(At(V("costs"), V("roleIndex")), V("targetIndex")), sourceIndex=V("roleIndex"), targetIndex=V("targetIndex"))), "roleIndex")
+    compile_solver("methodology.native-fit", specification["continuous"], functions)
+    bound_state = Merge(I("/state"), R(roleBindings=V("bindings"), native=I("/native")))
+    fit = Call("methodology.native-fit/solve", V("boundState"), I("/context"))
+    provenance = R(authority=C(specification["authority"]), scope=C(specification["scope"]), evidence=C(specification["evidence"]))
+    joint = T(G(V("fit"), "/verification/hardValid", C(False)), L([
+        ("state", V("boundState")), ("native", G(V("fit"), "/native"))],
+        {"op": "attempt", "value": deepcopy(specification["jointPredicate"])}),
+        R(accepted=C(True), value=C(False), error=C(None)))
+    examined = L([("assignment", G(V("node"), "/assignment")), ("bindings", bindings), ("boundState", bound_state),
+        ("fit", fit), ("joint", joint)], R(assignment=V("assignment"), roleBindings=V("bindings"), fit=V("fit"),
+            jointPredicate=V("joint"), native=G(V("fit"), "/native"), accepted=Both(
+                G(V("fit"), "/verification/hardValid", C(False)), G(V("joint"), "/accepted"), Q("eq", G(V("joint"), "/value"), C(True))),
+            globalInfeasibilityProved=C(False)))
+    rest_frontier = Map(Filter(Range(C(0), Len(G(V("search"), "/frontier"))), Q("ne", V("item"), V("chosen"))),
+        At(G(V("search"), "/frontier"), V("item")))
+    fit_next = L([("chosen", Call("methodology.roles.least", G(V("search"), "/frontier"))),
+        ("node", At(G(V("search"), "/frontier"), V("chosen"))), ("examined", examined)],
+        Merge(V("search"), R(frontier=rest_frontier, assignments=Z("add", G(V("search"), "/assignments"), C(1)),
+            attempts=Concat(G(V("search"), "/attempts"), List(V("examined"))),
+            selected=T(G(V("examined"), "/accepted"), V("examined"), C(None)),
+            expansion=T(Either(G(V("examined"), "/accepted"), Q("eq", Len(G(V("node"), "/prefix")), Len(V("sources")))), C(None),
+                R(node=V("node"), row=Len(G(V("node"), "/prefix")))))))
+    partition = L([("expansion", G(V("search"), "/expansion")),
+        ("child", Call("methodology.roles.partition", G(V("expansion"), "/node"), G(V("expansion"), "/row"))),
+        ("solved", Call("methodology.roles.solve-node", V("costs"), Len(V("targets")), V("child"))),
+        ("nextRow", Z("add", G(V("expansion"), "/row"), C(1)))],
+        Merge(V("search"), R(partitions=Z("add", G(V("search"), "/partitions"), C(1)),
+            expansion=T(Q("lt", V("nextRow"), Len(V("sources"))), Merge(V("expansion"), R(row=V("nextRow"))), C(None)),
+            frontier=T(G(V("solved"), "/feasible"), Concat(G(V("search"), "/frontier"), List(V("solved"))), G(V("search"), "/frontier")),
+            infeasiblePartitions=T(G(V("solved"), "/feasible"), G(V("search"), "/infeasiblePartitions"),
+                Concat(G(V("search"), "/infeasiblePartitions"), List(V("solved")))))))
+    blocked = lambda reason: Merge(V("search"), R(blocked=C(reason)))
+    advance = T(Q("ne", G(V("search"), "/expansion"), C(None)),
+        T(Q("ge", G(V("search"), "/partitions"), C(search_policy["maximumPartitionNodes"])), blocked("partition-search-work-limit"),
+            T(Q("ge", Len(G(V("search"), "/frontier")), C(search_policy["maximumFrontierStates"])), blocked("assignment-frontier-memory-limit"), partition)),
+        T(Q("ge", G(V("search"), "/assignments"), C(search_policy["maximumAssignments"])), blocked("joint-assignment-work-limit"), fit_next))
+    running = Both(Q("eq", G(V("search"), "/selected"), C(None)), Q("eq", G(V("search"), "/blocked"), C(None)),
+        Either(Q("gt", Len(G(V("search"), "/frontier")), C(0)), Q("ne", G(V("search"), "/expansion"), C(None))))
+    search = G({"op": "iterate", "initial": R(frontier=List(V("root")), expansion=C(None), selected=C(None), blocked=C(None),
+        assignments=C(0), partitions=C(1), attempts=C([]), infeasiblePartitions=C([])), "condition": running, "body": advance,
+        "maximum": C(maximum_steps), "stateName": "search", "indexName": "searchStep"}, "/state")
+    trace = R(policy=C(search_policy), examinedAssignments=G(V("search"), "/assignments"), examinedPartitions=G(V("search"), "/partitions"),
+        attempts=G(V("search"), "/attempts"), infeasiblePartitions=G(V("search"), "/infeasiblePartitions"),
+        frontier=G(V("search"), "/frontier"), expansion=G(V("search"), "/expansion"),
+        assignmentEnumerationComplete=Both(Q("eq", Len(G(V("search"), "/frontier")), C(0)), Q("eq", G(V("search"), "/expansion"), C(None)),
+            Q("eq", G(V("search"), "/selected"), C(None))), blocked=G(V("search"), "/blocked"),
+        globalInfeasibilityProved=C(False), globalOptimalityProved=C(False),
+        order=C("exact-native-unary-cost-with-stable-partition-ties"), continuationAuthority=C("requires-authorized-pinned-task-state"))
+    fitted = L([("search", search), ("selected", G(V("search"), "/selected")), ("trace", trace)],
+        R(native=T(Q("ne", V("selected"), C(None)), G(V("selected"), "/native"), C(None)),
+            roleBindings=T(Q("ne", V("selected"), C(None)), G(V("selected"), "/roleBindings"), C([])),
+            fit=T(Q("ne", V("selected"), C(None)), Merge(G(V("selected"), "/fit"), R(roleAssignment=G(V("selected"), "/assignment"),
+                jointPredicate=G(V("selected"), "/jointPredicate"), search=V("trace"))), R(search=V("trace"))),
+            state=T(Q("ne", V("selected"), C(None)), C("native-joint-role-obligations-satisfied"), C("unresolved-native-role-construction")),
+            source=provenance, canonicalMutation=C(False), artisticAcceptance=C("independent-finished-work-evaluation-required")))
+    infeasible = R(native=C(None), roleBindings=C([]), fit=R(feasibility=G(V("root"), "/feasibility"), sourceRoles=V("sources"), targetRoles=V("targets"),
+        costs=V("costs"), continuousSolvePerformed=C(False)), state=C("incompatible-native-role-incidence"), source=provenance,
+        canonicalMutation=C(False), artisticAcceptance=C("independent-finished-work-evaluation-required"))
+    body = L([("state", I("/state")), ("native", I("/native")), ("context", I("/context")),
+        ("sources", source), ("targets", targets)], Require(Both(
+        Q("eq", Len({"op": "unique", "value": Map(V("sources"), G(V("item"), "/id"))}), Len(V("sources"))),
+        Q("eq", Len({"op": "unique", "value": Map(V("targets"), G(V("item"), "/id"))}), Len(V("targets")))), L([
+            ("costs", costs), ("root", Call("methodology.roles.solve-node", V("costs"), Len(V("targets")), R(prefix=C([]), forbidden=C([]))))],
+            T(G(V("root"), "/feasible"), fitted, infeasible)), "independent-native-role-and-target-identities"))
+    if profile_id is not None:
+        body = L([("current", owned_profile_domain(profile_id, "methodology"))],
+            Require(Q("eq", G(V("current"), "/roleFitting"), C(specification)), body, "current-owned-Methodology-role-fitting-closure"))
+    return Program(body, functions)
+
+
+def compile_fitted_constructor(proposal, fitting):
+    """Connect actual owned proposal intelligence to joint native correction."""
+    invoke = lambda operation, inputs: {"op": "native.invoke", "request": R(operation=C(operation), revision=C("self"), inputs=inputs)}
+    source = invoke(proposal, R(state=I("/state")))
+    fit = invoke(fitting, R(state=I("/state"), native=G(V("proposal"), "/result/native"), context=I("/state")))
+    result = L([("fitted", fit), ("result", G(V("fitted"), "/result"))],
+        R(native=T(Q("eq", G(V("result"), "/state"), C("native-joint-role-obligations-satisfied")),
+            Merge(G(V("result"), "/native"), R(jointRoleConstruction=R(result=V("result"), proposalReceipt=G(V("proposal"), "/receipt"),
+                fitReceipt=G(V("fitted"), "/receipt")))), C(None)), receiverModified=C(False)))
+    return Program(L([("proposal", source)], T(Q("eq", G(V("proposal"), "/result/native"), C(None)),
+        R(native=C(None), receiverModified=C(False)), result)))
+

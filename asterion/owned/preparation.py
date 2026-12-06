@@ -27,7 +27,7 @@ from .bundle import hashlib_file
 REQUIRED_FIELDS={
     "codec":{"media"},"flow":{"media"},"sequence":{"tokens","targets"},
     "edit-localization":{"source","editable","editable_valid"},
-    "geometry":{"tokens","targets"},"perception":{"media","masks","classes"},
+    "geometry":{"tokens","targets"},"perception":{"media","masks","classes","boxes","landmarks","landmark_visibility","knownness","knownness_valid","inverse_depth","depth_valid"},
     "voice-performance":{"phones","duration","hz","voiced","effort","register","acoustic"},
     "voice-alignment":{"media","sample_lengths","phones","phone_lengths"},
     "speech-transcription":{"media","sample_lengths","tokens","targets"},

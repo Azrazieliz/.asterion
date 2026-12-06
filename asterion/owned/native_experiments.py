@@ -1,0 +1,605 @@
+"""Actual native experiments for the separately authorized full-product phase.
+
+This is an adapter to the existing C-ABI host and independent byte observers.
+It does not build a library, acquire a model, manufacture a fixture, interpret
+an expected answer as evidence, or introduce a product application. Host file,
+owner and storage grants are supplied separately from frozen trial requests.
+Nothing executes or opens a product file on import.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from pathlib import Path
+from types import MappingProxyType
+import math
+import os
+import stat
+import time
+
+from .contracts import OwnedFault, canonical, digest
+from .conformance import Artifact, ActualArtifacts, reserved
+from .independent_package import IndependentPackageReader, Limits as ReaderLimits
+from .ownership import MemoryOwner, inventory
+from .package_observation import native_deadline, observe_three_readers, ReaderGrant
+
+
+def fail(code, message, **details):
+    raise OwnedFault(code, message, **details)
+
+
+INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "query", "nativeResourceRead", "resourceInfo", "nativeVerify", "characterGraphMatch",
+    "derivativeDescribe", "derivativeSelect", "derivativeValidate", "derivativeProfiles", "verifyClosure", "viewState",
+    "derivativeView", "sceneDescribe", "scenePick", "imagePick", "viewSection", "viewSelect", "viewOrbit", "viewMode",
+    "viewIsolate", "viewImage", "viewScroll", "viewGraph", "viewVersion", "viewMenu", "mediaInfo", "mediaWaveform",
+    "mediaSelect", "mediaSeek", "audio", "toggle", "tick", "textScale", "history", "compare"})
+EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand"})
+OWNER_EFFECTS = frozenset({"conversationCommit", "nativeStagePatch", "nativeCommitPatch", "clipIssue", "clipAttach", "clipRevoke", "clipDetach"})
+HOST_FIELDS = frozenset({"path", "journal", "directory", "outputPath", "signingKeyFile", "trustedKeys", "revokedKeys",
+    "minimumEpochs", "dependencies", "publication", "inspectUntrusted", "compute", "edit", "construct"})
+
+
+def exact_pointer(value, pointer):
+    if not isinstance(pointer, str) or pointer and not pointer.startswith("/"):
+        fail("invalid_experiment", "An observation reference needs an exact JSON pointer")
+    if not pointer:
+        return value
+    current = value
+    for token in pointer[1:].split("/"):
+        # Reject malformed escapes instead of silently pointing elsewhere.
+        index = 0
+        while index < len(token):
+            if token[index] == "~":
+                if index + 1 == len(token) or token[index + 1] not in "01":
+                    fail("invalid_experiment", "Malformed observation pointer escape")
+                index += 2
+            else:
+                index += 1
+        token = token.replace("~1", "/").replace("~0", "~")
+        if isinstance(current, dict) and token in current:
+            current = current[token]
+        elif isinstance(current, list) and token.isascii() and token.isdecimal() and (token == "0" or not token.startswith("0")) and int(token) < len(current):
+            current = current[int(token)]
+        else:
+            fail("missing_observation", "Frozen experiment refers to an absent actual result", pointer=pointer)
+    return current
+
+
+def resolve_observed(value, observations, budget, depth=0):
+    """References select actual preceding results; literals remain literals."""
+    budget.charge(work=1)
+    if depth > 128:
+        fail("resource_exhausted", "Frozen experiment reference depth")
+    if isinstance(value, dict):
+        if set(value) == {"observedStep", "pointer"}:
+            if value["observedStep"] not in observations:
+                fail("missing_observation", "A future or missing operation cannot supply trial input")
+            selected = exact_pointer(observations[value["observedStep"]]["result"], value["pointer"])
+            extent = sum(inventory(selected).values())
+            with reserved(budget, extent * 2 + 4096):
+                return deepcopy(selected)
+        return {key: resolve_observed(item, observations, budget, depth + 1) for key, item in value.items()}
+    if isinstance(value, list):
+        return [resolve_observed(item, observations, budget, depth + 1) for item in value]
+    if value is None or type(value) in (str, bool, int) or type(value) is float and math.isfinite(value):
+        return value
+    fail("invalid_experiment", "A frozen request must be a finite JSON value")
+
+
+@dataclass(frozen=True)
+class ExperimentGrant:
+    """Per-native-operation ceilings plus a complete sequence step/wall cap.
+
+    The separate shared Budget is the aggregate Python/observation/work grant.
+    Each open native session retains its entire memory ceiling in that shared
+    budget, including caches and native runtime workspaces, until it closes.
+    """
+    work: int
+    read_bytes: int
+    memory_bytes: int
+    output_bytes: int
+    wall_seconds: int
+    maximum_steps: int
+    depth: int = 128
+    branches: int = 1_000_000
+
+    def __post_init__(self):
+        if any(type(value) is not int or value <= 0 for value in vars(self).values()):
+            fail("invalid_budget", "Each native experiment needs explicit positive frozen resource limits")
+
+    def native(self):
+        return {name: getattr(self, name) for name in ("work", "read_bytes", "memory_bytes", "output_bytes", "depth", "branches")}
+
+
+@dataclass(frozen=True)
+class ExperimentFile:
+    """A host-selected exact file, with secrets excluded from trial data."""
+    path: Path
+    namespace: str
+    revision: str
+    profile: str
+    options: dict
+    writable_root: Path | None = None
+    allowed_effects: frozenset[str] = frozenset()
+
+    def validate(self):
+        path = self.path.resolve(strict=True)
+        if not path.is_file() or len(self.revision) != 64 or any(c not in "0123456789abcdef" for c in self.revision):
+            fail("invalid_experiment", "A trial file needs an ordinary source and an exact revision")
+        if self.options.get("inspectUntrusted") or not self.options.get("trustedKeys"):
+            fail("untrusted_experiment", "Production experiments require the actual admitted file authority")
+        if not self.allowed_effects <= OWNER_EFFECTS:
+            fail("invalid_experiment", "Unknown native owner effect in the host experiment grant")
+        if self.allowed_effects:
+            if self.writable_root is None or not path.is_relative_to(self.writable_root.resolve(strict=True)):
+                fail("permission_denied", "Mutation experiments must use a host-created disposable fixture copy")
+            if self.options.get("edit") is not True:
+                fail("permission_denied", "Fixture mutation requires the independent owner's actual native edit grant")
+        return path
+
+
+@dataclass
+class NativeExperimentOutcome:
+    profile: str
+    native_state: dict
+    outputs: dict
+    receipts: list
+    _owner: MemoryOwner
+    _sources: ActualArtifacts
+
+    @property
+    def sources(self):
+        return self._sources
+
+    def close(self):
+        self._owner.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
+class MeteredExperimentResources:
+    """Independent byte reads use the same actual bounded native boundary."""
+    def __init__(self, experiment, role, deadline):
+        self.experiment, self.role, self.deadline = experiment, role, deadline
+
+    def _request(self, method, resource, revision, handle, **fields):
+        if self.experiment._closed:
+            fail("closed_observation", "Independent native artifact source is closed")
+        namespace = resource.split(":", 1)[0]
+        scope = {key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView", "outputView") if handle is not None and key in handle}
+        return {"method": method, "namespace": namespace, "revision": revision, "id": resource, **scope, **fields}
+
+    def resource_info(self, resource, revision=None, *, handle=None):
+        if revision is None:
+            fail("stale_receipt", "Independent resource reading requires its exact source revision")
+        request = self._request("nativeQuery", resource, revision, handle, operation="resourceInfo")
+        with MemoryOwner(self.experiment.budget) as owner:
+            result, _ = self.experiment._invoke(self.role, request, self.deadline, owner)
+            info = result.get("info")
+            if not isinstance(info, dict) or type(info.get("size")) is not int or info["size"] < 0 or not isinstance(info.get("sha256"), str) or len(info["sha256"]) != 64:
+                fail("invalid_artifact", "Actual native resource metadata has no exact hash/extent")
+            mime = info.get("mime")
+            if not isinstance(mime, str) or not 0 < len(mime) <= 256:
+                fail("invalid_artifact", "Actual native resource media type is not bounded text")
+            return {"size": info["size"], "sha256": info["sha256"], "mime": mime}
+
+    def stream(self, resource, revision, start=0, end=None, *, handle=None):
+        info = self.resource_info(resource, revision, handle=handle)
+        end = info["size"] if end is None else end
+        if type(start) is not int or type(end) is not int or not 0 <= start <= end <= info["size"]:
+            fail("invalid_artifact", "Independent byte range escapes its actual native extent")
+        while start < end:
+            available = self.experiment.budget.max_bytes - self.experiment.budget.reservations
+            width = min(65536, max(0, (available - (1 << 20)) // 512), max(0, (self.experiment.grant.output_bytes - 4096) // 4))
+            if width <= 0:
+                fail("resource_exhausted", "Independent range has no complete native JSON/byte workspace")
+            stop = min(end, start + width)
+            request = self._request("nativeResourceRead", resource, revision, handle, start=start, end=stop)
+            with MemoryOwner(self.experiment.budget) as owner:
+                result, _ = self.experiment._invoke(self.role, request, self.deadline, owner)
+                values = result.get("bytes")
+                if result.get("revision") != revision or not isinstance(values, list) or len(values) != stop - start or any(type(value) is not int or not 0 <= value <= 255 for value in values):
+                    fail("invalid_artifact", "Actual independent native read changed revision/extent/octet type")
+                with reserved(self.experiment.budget, len(values)):
+                    raw = bytes(values)
+                    yield raw
+                    raw = None
+            start = stop
+
+
+class NativeExperimentSession:
+    """Execute real query/invoke/edit/view/export sequences on exact files.
+
+    Host-selected authority and paths never come from the trial or its result.
+    A reopened session really discards its disposable session caches. Offline
+    confinement and process-wide peaks are deliberately separate observations;
+    this in-process adapter cannot certify either from a requested flag.
+    """
+    def __init__(self, library, files, *, primary, grant, budget, phase_grants, artifact_roots=(), capture_root=None, reader_configuration=None):
+        if not {"product_execution", "independent_evaluation"} <= set(phase_grants):
+            fail("execution_not_authorized", "Native product experiments belong to the later validation phase")
+        if not isinstance(grant, ExperimentGrant) or primary not in files:
+            fail("invalid_experiment", "Native experiment has no frozen primary file/resource grant")
+        if any(not isinstance(file, ExperimentFile) for file in files.values()):
+            fail("invalid_experiment", "Trial files must be separate host-granted exact bindings")
+        self.library = library
+        self.files = MappingProxyType({role: replace(file, options=deepcopy(file.options)) for role, file in files.items()})
+        self.primary, self.grant, self.budget = primary, grant, budget
+        self.phase_grants = frozenset(phase_grants)
+        self.reader_configuration = reader_configuration
+        self.sessions, self.options, self.paths = {}, {}, {}
+        self.revisions = {role: file.revision for role, file in self.files.items()}
+        self.artifact_roots = tuple(Path(root).resolve(strict=True) for root in artifact_roots)
+        self.capture_root = None if capture_root is None else Path(capture_root).resolve(strict=True)
+        if self.capture_root is not None and not self.capture_root.is_dir():
+            fail("permission_denied", "Actual frame capture requires its host-granted output directory")
+        if self.capture_root is not None and self.capture_root not in self.artifact_roots:
+            self.artifact_roots += (self.capture_root,)
+        self._closed = False
+        self._capture_directory = None
+        self._native_reservations = {}
+        self._retained = MemoryOwner(budget)
+        try:
+            if self.capture_root is not None:
+                self._capture_directory = os.open(self.capture_root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+            self._retained.claim({"files": {role: {"namespace": file.namespace, "revision": file.revision, "profile": file.profile} for role, file in files.items()}})
+            for role, file in self.files.items():
+                self.paths[role] = file.validate()
+                options = deepcopy(file.options)
+                if options.get("revision") not in (None, file.revision):
+                    fail("stale_receipt", "Host options and frozen file revision differ", role=role)
+                options.update(revision=file.revision, compute=True, budget=grant.native())
+                self.options[role] = options
+                self._open(role)
+        except BaseException:
+            self.close()
+            raise
+
+    def _open(self, role):
+        # NativeSession enforces this aggregate for its reader, closures,
+        # caches, registered children and working allocations. Reserving the
+        # whole grant here prevents independent opened files from each
+        # reusing the Python host's same unoccupied memory allowance.
+        memory = self.grant.memory_bytes
+        self.budget.charge(work=self.grant.work * 2, reserve=memory)
+        session = None
+        try:
+            with reserved(self.budget, 1 << 20):
+                session = self.library.open(self.paths[role], **self.options[role])
+                observed = session.request({"method": "capabilities", "budget": {**self.grant.native(), "output_bytes": min(self.grant.output_bytes, 8192)}})
+            file = self.files[role]
+            if observed.get("namespace") != file.namespace or observed.get("revision") != self.revisions[role] or observed.get("profile") != file.profile:
+                fail("stale_receipt", "Actual native file differs from its frozen experiment binding", role=role)
+        except BaseException:
+            if session is not None:
+                session.close()
+            self.budget.release(memory)
+            raise
+        self.sessions[role] = session
+        self._native_reservations[role] = memory
+        return observed
+
+    def _close_file(self, role):
+        session = self.sessions.pop(role, None)
+        if session is not None:
+            session.close()
+        retained = self._native_reservations.pop(role, 0)
+        self.budget.release(retained)
+
+    def close(self):
+        if self._closed:
+            return
+        for role in tuple(self.sessions):
+            self._close_file(role)
+        if self._capture_directory is not None:
+            os.close(self._capture_directory)
+            self._capture_directory = None
+        self._retained.close()
+        self._closed = True
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+    def _invoke(self, role, request, deadline, owner):
+        method = request.get("method")
+        if not isinstance(request.get("params", {}), dict):
+            fail("invalid_experiment", "Native request parameters must be a named record")
+        if method not in INSPECTION | EXECUTION | OWNER_EFFECTS:
+            fail("invalid_experiment", "A frozen native sequence cannot create a new host capability", method=method)
+        if set(request) & HOST_FIELDS or set(request.get("params", {})) & HOST_FIELDS:
+            fail("permission_denied", "Trial input cannot replace host paths, sources or authority")
+        if method in OWNER_EFFECTS and method not in self.files[role].allowed_effects:
+            fail("permission_denied", "This native owner effect is not granted on the disposable trial file", method=method)
+        remaining_work = min(self.grant.work, self.budget.max_work - self.budget.work)
+        available = self.budget.max_bytes - self.budget.reservations
+        request_size = sum(inventory(request).values())
+        # The C call's output bytes and Python's decoded tree coexist. The
+        # complete configured worst case is admitted before crossing the ABI.
+        output_limit = min(self.grant.output_bytes, max(0, (available - request_size * 3 - 65536) // 96))
+        if output_limit <= 0:
+            fail("resource_exhausted", "No complete native response/JSON workspace remains")
+        bridge = output_limit * 96 + request_size * 3 + 65536
+        native_memory = self._native_reservations[role]
+        if native_memory < 65536 or remaining_work <= 0:
+            fail("resource_exhausted", "Native call, retained observations and host projection exceed the trial grant")
+        limits = {**self.grant.native(), "work": remaining_work, "memory_bytes": native_memory, "output_bytes": output_limit}
+        selected = request.get("budget", request.get("params", {}).get("budget"))
+        if selected is not None:
+            if not isinstance(selected, dict) or set(selected) != set(limits) or any(type(value) is not int or value < 0 for value in selected.values()):
+                fail("invalid_budget", "A shortened native trial budget must give every exact resource dimension")
+            limits = {key: min(value, selected[key]) for key, value in limits.items()}
+        call = deepcopy(request)
+        call["budget"] = limits
+        if isinstance(call.get("params"), dict):
+            call["params"].pop("budget", None)
+        session = self.sessions[role]
+        self.budget.charge(reserve=bridge)
+        retained_bridge = bridge
+        attempted, accounted = False, False
+        try:
+            start = time.monotonic_ns()
+            with native_deadline(session, deadline, self.budget.cancelled):
+                attempted = True
+                result = session.request(call)
+            elapsed = time.monotonic_ns() - start
+            extent = sum(inventory(result).values())
+            if extent > bridge:
+                fail("resource_exhausted", "Actual native response escaped its admitted Python projection")
+            # Exact execution counters are observed only when supplied by the
+            # existing native boundary. Wall time is independently measured.
+            receipt = result.get("receipt", {}) if isinstance(result, dict) else {}
+            observed = result.get("budget", {}) if isinstance(result, dict) else {}
+            if type(receipt.get("fuel")) is int and type(receipt.get("hostWork")) is int:
+                work = receipt["fuel"] + receipt["hostWork"]
+                accounting = "actual_native_receipt"
+            elif type(observed.get("work")) is int:
+                work = observed["work"]
+                accounting = "actual_native_budget"
+            else:
+                # Reserve the ceiling for an unreported operation, rather
+                # than inventing a zero-cost measured native observation.
+                work = limits["work"]
+                accounting = "reserved_unreported_ceiling"
+            if not 0 <= work <= limits["work"]:
+                fail("invalid_receipt", "Native work observation exceeds its actual granted ceiling")
+            self.budget.charge(work=work)
+            accounted = True
+            observation = {"operation": method, "requestDigest": digest(request), "resultDigest": digest(result),
+                "wallNanoseconds": elapsed, "nativeReceipt": receipt, "nativeBudget": observed,
+                "workAccounting": accounting}
+            if method in {"conversationCommit", "nativeCommitPatch"}:
+                # Both actual owner-commit boundaries return the committed
+                # immutable revision. Do not start an unbudgeted second call
+                # after publication merely to reconstruct that observation.
+                if result.get("status") != "committed" or result.get("namespace", self.files[role].namespace) != self.files[role].namespace:
+                    fail("invalid_publication", "Actual native owner publication returned another identity/status")
+                revision = result.get("revision")
+                if not isinstance(revision, str) or len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
+                    fail("invalid_publication", "Actual fixture publication returned no immutable revision")
+                observation["previousRevision"], observation["publishedRevision"] = self.revisions[role], revision
+                self.revisions[role] = revision
+                self.options[role]["revision"] = revision
+            call = None
+            owner.claim({"result": result, "observation": observation}, credit=retained_bridge)
+            retained_bridge = 0
+            return result, observation
+        except BaseException:
+            if attempted and not accounted and not self.budget.cancelled():
+                # The C error buffer has no execution counters. Reserve the
+                # actual attempted call's entire admitted work ceiling rather
+                # than letting failed experiments erase their consumed work.
+                self.budget.charge(work=limits["work"])
+            raise
+        finally:
+            if retained_bridge:
+                self.budget.release(retained_bridge)
+
+    def _capture(self, raw, *, identity, role):
+        if self.capture_root is None:
+            fail("unavailable_output", "The host did not grant a directory for actual device observations")
+        fingerprint = sha256(raw).hexdigest()
+        path = self.capture_root / ("native-frame-" + fingerprint + ".png")
+        try:
+            descriptor = os.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=self._capture_directory)
+        except FileExistsError:
+            descriptor = os.open(path.name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=self._capture_directory)
+            with os.fdopen(descriptor, "rb") as stream:
+                before = os.fstat(stream.fileno())
+                if not stat.S_ISREG(before.st_mode) or before.st_size != len(raw):
+                    fail("changed_observation", "An existing capture does not contain the observed frame")
+                h = sha256()
+                while block := stream.read(65536):
+                    self.budget.charge(work=len(block))
+                    h.update(block)
+                after = os.fstat(stream.fileno())
+                if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+                    fail("changed_observation", "A retained capture changed while it was independently read")
+            if h.hexdigest() != fingerprint:
+                fail("changed_observation", "Actual prior capture bytes differ from their observed digest")
+        else:
+            try:
+                with os.fdopen(descriptor, "wb") as stream:
+                    for offset in range(0, len(raw), 65536):
+                        self.budget.charge(work=min(65536, len(raw) - offset), output=min(65536, len(raw) - offset))
+                        stream.write(memoryview(raw)[offset:offset + 65536])
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.fsync(self._capture_directory)
+            except BaseException:
+                try:
+                    os.unlink(path.name, dir_fd=self._capture_directory)
+                except FileNotFoundError:
+                    pass
+                raise
+        return Artifact(identity, "image/png", fingerprint, len(raw), self.files[role].namespace, self.revisions[role], path=str(path))
+
+    def closure_observation(self, role, *, include_replay=False):
+        """Independently hash actual owned closure bytes before/after use."""
+        file = self.files[role]
+        limits = ReaderLimits(read_bytes=self.grant.read_bytes, closure_bytes=self.grant.read_bytes)
+        with self.paths[role].open("rb") as source, IndependentPackageReader(source, self.budget, limits=limits,
+            trusted_keys=file.options["trustedKeys"], revoked_keys=file.options.get("revokedKeys", ()),
+            minimum_epoch=file.options.get("minimumEpochs", {}), revision=self.revisions[role]) as reader:
+            report, closure = reader.report(), reader.closure(include_replay=include_replay)
+            result = {"namespace": report["namespace"], "revision": report["revision"], "authority": report["authority"],
+                "signedManifestChunk": report["signedManifestChunk"], "closureDigest": closure["closureDigest"],
+                "materialized": closure["complete"], "chunks": closure["chunks"], "rawBytes": closure["rawBytes"]}
+            reader.unchanged_source()
+            return result
+
+    def run(self, experiment):
+        if self._closed or experiment.get("schema") != "asterion.native-experiment/1":
+            fail("invalid_experiment", "A live native session and frozen native experiment are required")
+        steps = experiment.get("steps")
+        if not isinstance(steps, list) or not 0 < len(steps) <= self.grant.maximum_steps:
+            fail("invalid_experiment", "Native experiment step extent")
+        if any(not isinstance(step, dict) for step in steps):
+            fail("invalid_experiment", "Each native operation is a named frozen record")
+        ids = [step.get("id") for step in steps]
+        if any(not isinstance(identity, str) or not identity for identity in ids) or len(set(ids)) != len(ids):
+            fail("invalid_experiment", "Each actual experiment operation needs a unique stable identity")
+        fixed = frozenset(experiment.get("immutableReceivers", ()))
+        if not fixed <= self.files.keys():
+            fail("invalid_experiment", "Immutable receiver scope is not a host-selected file")
+        deadline = time.monotonic() + self.grant.wall_seconds
+        owner = MemoryOwner(self.budget)
+        results, receipts, artifacts = {}, [], {}
+        owner.claim(results)
+        try:
+            before = {role: self.closure_observation(role) for role in sorted(fixed)}
+            owner.claim(before)
+            for step in steps:
+                self.budget.charge(work=1)
+                if time.monotonic() >= deadline:
+                    fail("resource_exhausted", "Full native experiment exceeded its frozen wall grant")
+                role = step.get("file", self.primary)
+                if role not in self.files:
+                    fail("invalid_experiment", "Native step selected an unregistered file")
+                kind = step.get("kind", "request")
+                expected_error = step.get("expectedError")
+                result, observation = None, None
+                try:
+                    if kind == "request":
+                        with MemoryOwner(self.budget) as transient:
+                            request = resolve_observed(step["request"], results, self.budget)
+                            transient.claim(request)
+                            result, observation = self._invoke(role, request, deadline, owner)
+                            request = None
+                    elif kind == "reopen":
+                        if set(step) - {"id", "kind", "file"}:
+                            fail("invalid_experiment", "Reopen cannot replace a captured source or its policy")
+                        self._close_file(role)
+                        result = self._open(role)
+                        observation = {"operation": "reopen", "actualSessionReplaced": True, "cacheScope": "native session-owned disposable caches"}
+                    elif kind == "closure":
+                        result = self.closure_observation(role, include_replay=step.get("includeReplay", False))
+                        observation = {"operation": "independent_closure_read", "implementation": "asterion.independent-python-reader/1"}
+                    elif kind == "threeReaders":
+                        if self.reader_configuration is None:
+                            fail("unavailable_independent_reader", "The host did not grant the three actual reader implementations")
+                        configuration = dict(self.reader_configuration)
+                        grants = configuration.get("grants")
+                        if not isinstance(grants, dict) or set(grants) != {"native", "python", "javascript"} or any(not isinstance(value, ReaderGrant) for value in grants.values()):
+                            fail("invalid_budget", "Each actual independent reader needs its frozen host resource grant")
+                        if set(configuration) - {"javascript_binary", "worker_path", "worker_digest", "reader_digest", "grants", "limits"}:
+                            fail("invalid_experiment", "Independent reader host configuration contains another authority/input")
+                        self.budget.charge(work=sum(value.work for value in grants.values()))
+                        with reserved(self.budget, sum(value.memory_bytes for value in grants.values())):
+                            file = self.files[role]
+                            result = observe_three_readers(self.paths[role], native_library=self.library, **configuration,
+                                phase_grants=self.phase_grants, revision=self.revisions[role], trusted_keys=file.options["trustedKeys"],
+                                revoked_keys=file.options.get("revokedKeys", ()), minimum_epoch=file.options.get("minimumEpochs", {}),
+                                include_replay=step.get("includeReplay", False), include_optional=step.get("includeOptional", False),
+                                cancelled=lambda: self.budget.cancelled() or time.monotonic() >= deadline)
+                            owner.claim(result)
+                        observation = {"operation": "actual_three_independent_readers", "executionEffectsObserved": False}
+                    elif kind == "verifyContinuous":
+                        from .independent_mechanics import verify_continuous
+                        names = {"certificate", "constraints", "expectedPath", "productionPolicy"}
+                        if any(not isinstance(step.get(name), dict) or set(step[name]) != {"observedStep", "pointer"} for name in names):
+                            fail("invalid_experiment", "Continuous checking must bind actual preceding source/path/certificate observations")
+                        with MemoryOwner(self.budget) as transient:
+                            inputs = {name: resolve_observed(step[name], results, self.budget) for name in names}
+                            transient.claim(inputs)
+                            result = verify_continuous(inputs["certificate"], constraints=inputs["constraints"], expected_path=inputs["expectedPath"],
+                                production_policy=inputs["productionPolicy"], arithmetic_policy=step["arithmeticPolicy"], budget=self.budget)
+                            owner.claim(result)
+                        observation = {"operation": "independent_continuous_predicate_check", "sourceReferences": {name: step[name] for name in sorted(names)},
+                            "implementation": "independent-directed-integer-dyadic-series/1", "geometryCompletenessObserved": False}
+                    elif kind == "captureFrame":
+                        width, height = step.get("width"), step.get("height")
+                        if type(width) is not int or type(height) is not int or min(width, height) <= 0 or width * height > 16_777_216:
+                            fail("invalid_experiment", "Actual device frame extent")
+                        view = resolve_observed(step.get("view"), results, self.budget)
+                        self.budget.charge(work=self.grant.work)
+                        with reserved(self.budget, width * height * 40 + (1 << 20)), native_deadline(self.sessions[role], deadline, self.budget.cancelled):
+                            raw = self.sessions[role].frame(width, height, view=view)
+                            identity = step.get("artifact")
+                            if not isinstance(identity, str) or not identity or identity in artifacts:
+                                fail("invalid_experiment", "Each actual captured frame needs a unique output identity")
+                            artifact = self._capture(raw, identity=identity, role=role)
+                            artifacts[identity] = artifact
+                            result = {"width": width, "height": height, "sha256": artifact.sha256, "mediaType": "image/png", "artifact": identity}
+                            raw = None
+                        owner.claim(artifacts)
+                        observation = {"operation": "actual_native_frame", "file": role, "view": view}
+                    else:
+                        fail("invalid_experiment", "Unknown actual native experiment operation", kind=kind)
+                except Exception as error:
+                    code = getattr(error, "code", None)
+                    if expected_error is None or code != expected_error or code in {"cancelled", "E_CANCELLED", "resource_exhausted"}:
+                        raise
+                    result = {"actualError": code, "message": str(error)}
+                    observation = {"operation": kind, "expectedFailureObserved": True, "actualCode": code}
+                else:
+                    if expected_error is not None:
+                        fail("unexpected_success", "An invalid/conflicting trial operation unexpectedly succeeded", step=step["id"])
+                results[step["id"]] = {"result": result, "observation": observation}
+                receipts.append({"step": step["id"], **observation})
+                owner.claim(results)
+                owner.claim(receipts)
+                # Conventional outputs are selected explicitly from actual
+                # returned handles. A candidate filename never grants a path.
+                for export in step.get("artifacts", ()):
+                    handle = exact_pointer(result, export["pointer"])
+                    identity = export["id"]
+                    if identity in artifacts or not isinstance(handle, dict) or not isinstance(handle.get("resource"), str):
+                        fail("invalid_artifact", "Trial export must select a unique actual native resource handle")
+                    namespace = handle.get("namespace", handle.get("package", self.files[role].namespace))
+                    revision = handle.get("revision", self.revisions[role])
+                    info = MeteredExperimentResources(self, role, deadline).resource_info(handle["resource"], revision, handle=handle)
+                    artifact = Artifact(identity, info["mime"], info["sha256"], info["size"], namespace, revision,
+                        resource=handle["resource"], grant={key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView", "outputView") if key in handle})
+                    artifacts[identity] = artifact
+                    owner.claim(artifacts)
+            after = {role: self.closure_observation(role) for role in sorted(fixed)}
+            if before != after:
+                fail("receiver_adaptation", "Native experiment changed an actual immutable receiver closure")
+            observed = {"experiment": digest(experiment), "files": {role: {"namespace": file.namespace, "revision": self.revisions[role], "profile": file.profile} for role, file in self.files.items()},
+                "steps": results, "receiversBefore": before, "receiversAfter": after, "receiverUnchanged": before == after,
+                "networkConfinementObserved": False, "processPeakMemoryObserved": False}
+            owner.claim(observed)
+            sources = ActualArtifacts(roots=self.artifact_roots,
+                sessions={(self.files[role].namespace, self.revisions[role]): MeteredExperimentResources(self, role, deadline) for role in self.sessions})
+            # Output views may belong to another actual producer. The same
+            # host session mediates that handle's independent read authority.
+            for artifact in artifacts.values():
+                if artifact.resource is None:
+                    continue
+                matching = [MeteredExperimentResources(self, step.get("file", self.primary), deadline) for step in steps for export in step.get("artifacts", ()) if export["id"] == artifact.identity]
+                if len(matching) != 1:
+                    fail("invalid_artifact", "Observed producer-resource source is ambiguous")
+                sources.sessions[(artifact.namespace, artifact.revision)] = matching[0]
+            return NativeExperimentOutcome(profile=self.files[self.primary].profile, native_state=observed,
+                outputs=artifacts, receipts=receipts, _owner=owner, _sources=sources)
+        except BaseException:
+            owner.close()
+            raise

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.conformance import (Artifact, ActualArtifacts, png_schedule,
-    decode_images, decode_ugoira, protected_pixels)
+    decode_images, decode_ugoira, protected_pixels, safe_archive, decode_document)
 from asterion.owned.independent_glb import IndependentGLB
 
 
@@ -63,6 +63,39 @@ class GLBBytes:
 
 
 class IndependentOutputBytes(unittest.TestCase):
+    def test_archive_central_extent_is_admitted_before_member_materialization(self):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            for index in range(12):
+                archive.writestr(str(index), b"content")
+        grant = budget()
+        with self.assertRaises(OwnedFault):
+            safe_archive(stream.getvalue(), grant, maximum_members=2, maximum_expanded=1 << 20)
+        self.assertEqual(grant.reservations, 0)
+        raw = bytearray(stream.getvalue())
+        struct.pack_into("<I", raw, len(raw) - 6, 0)
+        with self.assertRaises(OwnedFault):
+            safe_archive(raw, grant, maximum_members=12, maximum_expanded=1 << 20)
+        self.assertEqual(grant.reservations, 0)
+
+    def test_independent_docx_preserves_actual_tabs_breaks_and_unicode(self):
+        def docx(xml):
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, "w") as archive:
+                archive.writestr("[Content_Types].xml", b"<Types/>")
+                archive.writestr("_rels/.rels", b"<Relationships/>")
+                archive.writestr("word/document.xml", xml)
+            return output.getvalue()
+        mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        xml = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>é</w:t><w:tab/><w:t>e\u0301</w:t><w:br/><w:t>fin</w:t></w:r></w:p><w:p><w:r><w:t>next</w:t></w:r></w:p></w:body></w:document>'
+        grant = budget()
+        self.assertEqual(decode_document(docx(xml.encode()), mime, grant, maximum_decoded_bytes=4096)["text"], "é\te\u0301\nfin\nnext")
+        self.assertEqual(grant.reservations, 0)
+        unsafe = '<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE w:document [<!ENTITY x "expanded">]>' + xml.replace("é", "&x;")
+        with self.assertRaises(OwnedFault):
+            decode_document(docx(unsafe.encode("utf-16")), mime, grant, maximum_decoded_bytes=4096)
+        self.assertEqual(grant.reservations, 0)
+
     def test_exact_apng_clock_and_actual_pixels(self):
         def control(sequence):
             return png_chunk(b"fcTL", struct.pack(">IIIIIHHBB", sequence, 1, 1, 0, 0, 1001, 30000, 0, 0))
