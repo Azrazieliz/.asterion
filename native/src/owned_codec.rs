@@ -142,6 +142,11 @@ fn movie(frames:&[Vec<u8>],width:usize,height:usize,durations:&Value,b:&mut Budg
     let mut output=ftyp;output.extend_from_slice(&1u32.to_be_bytes());output.extend_from_slice(b"mdat");output.extend_from_slice(&u64::try_from(mdat.len().checked_add(16).ok_or("E_LIMIT: video data extent")?)?.to_be_bytes());output.extend_from_slice(&mdat);output.extend(atom(b"moov",&moov)?);
     b.release(u64::try_from(mdat.len())?);Ok(output)
 }
+/// Standard FLAC/WAVE speaker ordering for file-owned conventional profiles.
+pub(crate) fn conventional_wave_mask(channels:usize)->Result<u32>{
+    const MASKS:[u32;8]=[0x4,0x3,0x7,0x33,0x37,0x3f,0x70f,0x63f];
+    channels.checked_sub(1).and_then(|i|MASKS.get(i)).copied().ok_or_else(||"E_CAPABILITY: conventional audio channel layout".into())
+}
 fn wav(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
     let dimensions=shape(value)?;let values=value["values"].as_array().ok_or("E_TYPE: waveform samples")?;
     if byte_extent(&dimensions)?!=values.len(){return Err("E_TYPE: waveform extent".into());}
@@ -149,7 +154,7 @@ fn wav(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>
         (Some("NCT"),[1,ch,n])=>(*ch,*n,true),(Some("TC"),[n,ch])=>(*ch,*n,false),_=>return Err("E_TYPE: waveform layout".into()),
     };
     let rate=u32::try_from(integer(program,"sampleRate")?)?;let depth=u16::try_from(integer(program,"bitDepth")?)?;
-    if rate==0||channels==0||!matches!(depth,16|24|32){return Err("E_TYPE: PCM sample profile".into());}
+    if rate==0||!(1..=8).contains(&channels)||!matches!(depth,16|24|32){return Err("E_TYPE: PCM sample profile".into());}
     b.charge(u64::try_from(values.len())?,c)?;let mut output=Cursor::new(Vec::new());
     let spec=hound::WavSpec{channels:u16::try_from(channels)?,sample_rate:rate,bits_per_sample:depth,sample_format:hound::SampleFormat::Int};
     {let mut writer=hound::WavWriter::new(&mut output,spec)?;let scale=(1u64<<(depth-1))as f64;
@@ -159,7 +164,16 @@ fn wav(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>
             let rounded=if delta>0.5||(delta==0.5&&(lower as i64)&1!=0){lower+1.0}else{lower};
             writer.write_sample(rounded.clamp(-scale,scale-1.0)as i32)?;
         }}writer.finalize()?;}
-    Ok(output.into_inner())
+    let mut bytes=output.into_inner();
+    if channels>2{
+        // Set the actual conventional speaker mask before hashing/publication.
+        if bytes.len()<60||&bytes[..4]!=b"RIFF"||&bytes[8..16]!=b"WAVEfmt "||
+            u32::from_le_bytes(bytes[16..20].try_into()?)<40||u16::from_le_bytes(bytes[20..22].try_into()?)!=0xfffe{
+            return Err("E_INTEGRITY: multichannel WAV must retain an extensible format header".into());
+        }
+        bytes[40..44].copy_from_slice(&conventional_wave_mask(channels)?.to_le_bytes());
+    }
+    Ok(bytes)
 }
 
 /// Quantization is explicit in the owned export profile. The PCM values fed

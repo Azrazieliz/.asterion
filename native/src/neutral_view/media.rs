@@ -608,6 +608,35 @@ pub(super) fn audio(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Re
     let remaining=s.available_memory()?.checked_sub(crate::native_program::value_bytes(snapshot,s.host_limits.memory_bytes,0)?).ok_or("E_RESOURCE_EXHAUSTED: retained audio context")?;
     audio_in(&Grant::new(s,remaining,s.host_limits.work,c)?,snapshot,q,c)
 }
+// Read the actual speaker mask under the revision-pinned grant. Above
+// stereo, do not invent a channel layout for legacy or ambiguous PCM.
+fn wave_mask(grant:&Grant<'_>,resource:&str,size:u64,channels:u16,c:&AtomicBool)->Result<u32>{
+    let expected=crate::owned_codec::conventional_wave_mask(usize::from(channels))?;
+    let mut position=12u64;
+    while position.checked_add(8).is_some_and(|end|end<=size){
+        check(c)?;grant.charge(1)?;
+        let h=grant.read(resource,position,position+8)?;
+        let length=u64::from(u32::from_le_bytes(h[4..8].try_into()?));
+        let begin=position+8;let end=begin.checked_add(length).filter(|end|*end<=size).ok_or("E_INTEGRITY: WAV chunk extent")?;
+        if &h[..4]==b"fmt "{
+            if length<16{return Err("E_INTEGRITY: WAV format chunk".into());}
+            let fmt=grant.read(resource,begin,begin+length.min(40))?;
+            if u16::from_le_bytes(fmt[2..4].try_into()?)!=channels{return Err("E_INTEGRITY: WAV channel count differs from decoder".into());}
+            let tag=u16::from_le_bytes(fmt[..2].try_into()?);
+            if tag==0xfffe{
+                if fmt.len()<40||u16::from_le_bytes(fmt[16..18].try_into()?)<22{return Err("E_INTEGRITY: extensible WAV channel declaration".into());}
+                let mask=u32::from_le_bytes(fmt[20..24].try_into()?);
+                if mask==expected||channels<=2&&mask==0||channels==1&&mask==1{return Ok(expected);}
+                return Err("E_CAPABILITY: unsupported or ambiguous declared WAV speaker layout".into());
+            }
+            if channels<=2{return Ok(expected);}
+            return Err("E_CAPABILITY: multichannel WAV has no declared speaker mask".into());
+        }
+        if &h[..4]==b"data"{break;}
+        position=end.checked_add(length%2).ok_or("E_LIMIT: WAV chunk alignment")?;
+    }
+    Err("E_INTEGRITY: WAV format chunk missing".into())
+}
 pub(super) fn audio_in(grant:&Grant<'_>,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{
     let id=q["object"].as_str().or_else(||grant.session.view_state["media"].as_str());
     let Some(id)=id else{return Ok(Value::Null)};
@@ -624,6 +653,7 @@ pub(super) fn audio_in(grant:&Grant<'_>,snapshot:&Value,q:&Value,c:&AtomicBool)-
     if !(1..=8).contains(&spec.channels)||!(8000..=384000).contains(&spec.sample_rate)||
         !matches!(spec.bits_per_sample,8|16|24|32){return Err("E_CAPABILITY: native WAV format".into());}
     if spec.sample_format==hound::SampleFormat::Float&&spec.bits_per_sample!=32{return Err("E_CAPABILITY: floating audio depth".into());}
+    let mask=wave_mask(grant,resource,size,spec.channels,c)?;
     let start=u32::try_from(q["start"].as_u64().unwrap_or(0))?;let frames=u32::try_from(q["frames"].as_u64().unwrap_or(0))?;
     if frames>32768||start>wav.duration(){return Err("E_RANGE: native PCM window".into());}
     let duration=wav.duration();wav.seek(start)?;let count=(frames.min(duration-start) as usize)*spec.channels as usize;
@@ -642,7 +672,7 @@ pub(super) fn audio_in(grant:&Grant<'_>,snapshot:&Value,q:&Value,c:&AtomicBool)-
     };
     check(c)?;if samples.len()!=count{return Err("E_INTEGRITY: short native PCM window".into());}
     Ok(json!({"object":id,"resource":resource,"revision":snapshot["revision"],"sampleRate":spec.sample_rate,
-        "channels":spec.channels,"lengthFrames":duration,"sourceBits":spec.bits_per_sample,
+        "channels":spec.channels,"channelMask":mask,"lengthFrames":duration,"sourceBits":spec.bits_per_sample,
         "transportFormat":"pcm-s16","frames":samples.len()/spec.channels as usize,"start":start,"samples":samples}))
 }
 pub(super) fn waveform(s:&NativeSession,snapshot:&Value,q:&Value,c:&AtomicBool)->Result<Value>{

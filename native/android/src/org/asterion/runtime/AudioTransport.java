@@ -33,10 +33,15 @@ final class AudioTransport implements AutoCloseable {
             if(!"null".equals(descriptor)){
                 JSONObject m=new JSONObject(descriptor);
                 rate=m.getInt("sampleRate");channels=m.getInt("channels");length=m.getLong("lengthFrames");
-                if(length<=0||channels<1||channels>2)throw new IOException("E_CAPABILITY: Android mono/stereo PCM playback");
-                int layout=channels==1?AudioFormat.CHANNEL_OUT_MONO:AudioFormat.CHANNEL_OUT_STEREO;
+                if(length<=0||channels<1||channels>8)throw new IOException("E_CAPABILITY: Android conventional PCM playback");
+                int[] masks={0x4,0x3,0x7,0x33,0x37,0x3f,0x70f,0x63f};
+                int mask=m.getInt("channelMask");
+                if(mask!=masks[channels-1])throw new IOException("E_INTEGRITY: unsupported or ambiguous speaker layout");
+                // Android positional speaker bits are WAVE bits shifted by two.
+                // Do not reduce a multichannel source to stereo on rejection.
+                int layout=channels==1?AudioFormat.CHANNEL_OUT_MONO:mask<<2;
                 int minimum=AudioTrack.getMinBufferSize(rate,layout,AudioFormat.ENCODING_PCM_16BIT);
-                if(minimum<=0)throw new IOException("E_CAPABILITY: audio device format");
+                if(minimum<=0)throw new IOException("E_CAPABILITY: device does not support the declared "+channels+"-channel PCM layout");
                 AudioFormat format=new AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(layout).build();
                 AudioAttributes attributes=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
                 output=new AudioTrack(attributes,format,Math.max(minimum,rate*channels/2),AudioTrack.MODE_STREAM,AudioManager.AUDIO_SESSION_ID_GENERATE);
@@ -55,7 +60,11 @@ final class AudioTransport implements AutoCloseable {
             long start=loop?submitted%length:submitted;
             if(start>=length)return (int)(played*20/rate);
             int n=(int)Math.min(Math.min(32768,Math.max(1,rate/5)),length-start);
-            JSONArray values=new JSONObject(window(start,n)).getJSONArray("samples");
+            JSONObject packet=new JSONObject(window(start,n));
+            if(packet.getInt("sampleRate")!=rate||packet.getInt("channels")!=channels||packet.getLong("lengthFrames")!=length||
+                packet.getLong("start")!=start||packet.getInt("frames")!=n)
+                throw new IOException("E_INTEGRITY: native audio window changed");
+            JSONArray values=packet.getJSONArray("samples");
             if(values.length()!=n*channels)throw new IOException("E_INTEGRITY: native audio window extent");
             pendingSamples=new short[values.length()];pendingOffset=0;
             for(int i=0;i<pendingSamples.length;i++)pendingSamples[i]=(short)values.getInt(i);

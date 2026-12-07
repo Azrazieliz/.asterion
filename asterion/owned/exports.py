@@ -171,7 +171,7 @@ def audio(path, samples, sample_rate, *, format="wav", bits=24):
     samples = np.asarray(samples)
     if samples.ndim == 1:
         samples = samples[:, None]
-    if samples.ndim != 2 or not np.isfinite(samples).all() or sample_rate <= 0 or abs(samples).max(initial=0) > 1:
+    if samples.ndim != 2 or not 1 <= samples.shape[1] <= 8 or not np.isfinite(samples).all() or sample_rate <= 0 or abs(samples).max(initial=0) > 1:
         raise OwnedFault("invalid_audio", "Audio must be finite frame×channel PCM within the declared ceiling")
     if format != "wav":
         try:
@@ -189,13 +189,28 @@ def audio(path, samples, sample_rate, *, format="wav", bits=24):
         packed = quantized.view(np.uint8).reshape(-1, 4)[:, :3].tobytes()
     else:
         packed = quantized.astype("<i2" if bits == 16 else "<i4").tobytes()
-    stream = io.BytesIO()
-    with wave.open(stream, "wb") as writer:
-        writer.setnchannels(samples.shape[1])
-        writer.setsampwidth(bits // 8)
-        writer.setframerate(sample_rate)
-        writer.writeframes(packed)
-    return publish_bytes(path, stream.getvalue(), "audio/wav", samples=len(samples), sample_rate=sample_rate, channels=samples.shape[1])
+    channels = samples.shape[1]
+    if channels > 2:
+        # Match the native conventional FLAC/WAVE channel order.
+        import struct
+        masks = (4, 3, 7, 0x33, 0x37, 0x3f, 0x70f, 0x63f)
+        block = channels * (bits // 8)
+        subtype = bytes.fromhex("0100000000001000800000aa00389b71")
+        fmt = struct.pack("<HHIIHHHHI", 0xfffe, channels, sample_rate, sample_rate * block, block, bits, 22, bits, masks[channels - 1]) + subtype
+        padded = len(packed) + (len(packed) & 1)
+        if padded + 60 > 0xffffffff:
+            raise OwnedFault("resource_exhausted", "Conventional RIFF extent requires a different admitted export profile")
+        data = (b"RIFF" + struct.pack("<I", padded + 60) + b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt +
+                b"data" + struct.pack("<I", len(packed)) + packed + (b"\x00" if len(packed) & 1 else b""))
+    else:
+        stream = io.BytesIO()
+        with wave.open(stream, "wb") as writer:
+            writer.setnchannels(channels)
+            writer.setsampwidth(bits // 8)
+            writer.setframerate(sample_rate)
+            writer.writeframes(packed)
+        data = stream.getvalue()
+    return publish_bytes(path, data, "audio/wav", samples=len(samples), sample_rate=sample_rate, channels=channels)
 
 
 def stems(directory, components, sample_rate, *, format="wav"):

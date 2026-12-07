@@ -96,8 +96,8 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
     let components=rows(&asset["components"])?;let cam=rows(camera_values)?;let sources=rows(handles)?;
     let observations=rows(&request["observations"])?;
     if cam.len()!=sources.len()||cam.len()<3||components.is_empty()||observations.is_empty(){return Err("E_SCOPE: fit requires calibrated fitting and separate held-out source views".into());}
-    let n=components.iter().try_fold(0usize,|sum,c|sum.checked_add(rows(&c["vertices"])?.len()).ok_or_else(||"E_LIMIT: surface extent".into()))?;
-    let m=components.iter().try_fold(0usize,|sum,c|sum.checked_add(rows(&c["triangles"])?.len()).ok_or_else(||"E_LIMIT: face extent".into()))?;
+    let n=components.iter().try_fold(0usize,|sum,c|->Result<usize>{sum.checked_add(rows(&c["vertices"])?.len()).ok_or_else(||"E_LIMIT: surface extent".into())})?;
+    let m=components.iter().try_fold(0usize,|sum,c|->Result<usize>{sum.checked_add(rows(&c["triangles"])?.len()).ok_or_else(||"E_LIMIT: face extent".into())})?;
     let bytes=(n as u64).checked_mul(1024).and_then(|v|v.checked_add((m as u64).checked_mul(1024)?))
         .and_then(|v|v.checked_add((observations.len()as u64).checked_mul(512)?))
         .and_then(|v|v.checked_add((cam.len()as u64).checked_mul(1024)?))
@@ -107,11 +107,12 @@ pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budge
     let mut cameras=Vec::new();let mut unique=BTreeSet::new();
     for(i,c)in cam.iter().enumerate(){
         budget.charge(32,cancel)?;
-        if c["source"]!=sources[i]{return Err("E_SCOPE: camera source pin differs from decoded reference".into());}
-        // Source identity is the actual admitted resource handle, not the
-        // camera's ordinal or an unverified claim of independent evidence.
-        let key=serde_json::to_string(&sources[i])?;
-        if !unique.insert(key){return Err("E_SCOPE: repeated calibrated source".into());}
+        if c["source"]!=sources[i]["handle"]{return Err("E_SCOPE: camera source pin differs from decoded reference".into());}
+        // Deduplicate verified bytes, not aliases of one image. Distinct
+        // content is necessary but does not establish statistical independence.
+        let key=sources[i]["sha256"].as_str().filter(|h|h.len()==64&&h.bytes().all(|b|b.is_ascii_hexdigit()))
+            .ok_or("E_INTEGRITY: verified reference content digest")?;
+        if !unique.insert(key){return Err("E_SCOPE: repeated calibrated source content".into());}
         let a=rows(&c["matrix"])?;if a.len()!=3{return Err("E_TYPE: calibrated camera 3x4".into());}
         cameras.push([fixed(&a[0])?,fixed(&a[1])?,fixed(&a[2])?]);
     }

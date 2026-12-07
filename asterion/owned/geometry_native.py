@@ -51,7 +51,7 @@ def surface_program(namespace,plan,operations):
         ("surface_fit",branch(compare("eq",get(inputs,"/surfaceFit",None),const(None)),
             record(state=const("not-requested"),asset=var("proposed_asset")),
             {"op":"geometry.fit-surface","asset":var("proposed_asset"),"cameras":get(inputs,"/referenceCameras",[]),
-             "sources":var("handles"),"request":get(inputs,"/surfaceFit")})),
+             "sources":map_(range_(var("view_count")),"i",get(at(var("references"),var("i")),"/reference")),"request":get(inputs,"/surfaceFit")})),
         ("asset",require({"op":"or","items":[compare("eq",get(var("surface_fit"),"/state"),const("not-requested")),
             compare("eq",get(var("surface_fit"),"/state"),const("fitted"))]},get(var("surface_fit"),"/asset"),
             "requested-independent-reprojection-fit-required-before-export")),
