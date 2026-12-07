@@ -407,6 +407,8 @@ class ExecutableNativeConstructor:
                     from .grammar import admitted_grammar, tree_schema
                     grammar=admitted_grammar(assets["synchronous_grammar"],actual,maximum_document_bytes=profile["document_bytes"])
                     plan["synchronous_grammar"]=grammar
+                    controls.append({"id":"realizationMode","label":"Linguistic realization","type":"choice","default":"learned",
+                        "options":[{"value":"learned","label":"Learned realization"},{"value":"synchronous-grammar","label":"Acquired synchronous grammar"}]})
                     native_entries["grammar_tree"]=decoder(prefix+"semantic-grammar-tree",tree_schema(grammar,
                         maximum_label_bytes=assets["discourse_limits"]["maximum_text_bytes"]),"",profile,context_capacity+profile["token_capacity"])
                 native_entries["revision"]=decoder(prefix+"source-revision",{"type":"null"},"revision",{**profile,"decode_policy":"revision_policy"},
