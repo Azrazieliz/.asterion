@@ -11,6 +11,7 @@ from pathlib import Path
 import struct
 
 from .contracts import OwnedFault
+from .conformance import strict_json
 
 
 def modality(record, budget):
@@ -44,6 +45,48 @@ def modality(record, budget):
     raise OwnedFault("unavailable_source_decoder", "Authorized raw evidence needs its actual supported source decoder", mime=mime)
 
 
+def _source_clocks(records, allowed, budget):
+    """Resolve actual companion timing originals, never caller-guessed FPS."""
+    from .geometry_evidence import snapshot
+    by_root = {}
+    for record in records:
+        root = record["root"]
+        if root not in allowed:
+            raise OwnedFault("permission_denied", "Evidence resolution exceeds the work item's admitted roots")
+        if root in by_root:
+            raise OwnedFault("conflicting_evidence", "An evidence root resolved to more than one original record", root=root)
+        by_root[root] = record
+    clocks = {}
+    for record in records:
+        companion = record.get("schedule_evidence")
+        supplied = record.get("schedule")
+        if companion is None:
+            if supplied is not None:
+                raise OwnedFault("missing_evidence", "External video timing must be bound to an authorized original")
+            continue
+        if record.get("native") is not None or record["mime"] not in ("application/zip", "application/x-ugoira"):
+            raise OwnedFault("invalid_evidence", "A separate Ugoira clock applies only to actual raw archive evidence")
+        if not isinstance(companion, str) or companion == record["root"] or companion not in by_root:
+            raise OwnedFault("missing_evidence", "Separate Ugoira clock is outside admitted original evidence")
+        metadata = by_root[companion]
+        if metadata.get("native") is not None or metadata.get("mime") != "application/json":
+            raise OwnedFault("invalid_evidence", "Ugoira clock requires its actual JSON source bytes")
+        a, b = record.get("provenance"), metadata.get("provenance")
+        if not isinstance(a, dict) or not isinstance(b, dict) or not a.get("source_group") or not a.get("work_group") or (
+                a["source_group"], a["work_group"]) != (b.get("source_group"), b.get("work_group")):
+            raise OwnedFault("conflicting_evidence", "Ugoira original and timing companion need an exact shared source/work provenance")
+        raw = snapshot(metadata, budget, keep=True)
+        budget.charge(reserve=len(raw)*32+8192)
+        parsed = strict_json(raw, budget)
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("frames"), list) or not parsed["frames"]:
+            raise OwnedFault("invalid_evidence", "Actual Ugoira timing manifest has no frame schedule")
+        if supplied is not None and supplied != parsed:
+            raise OwnedFault("conflicting_evidence", "Supplied timing differs from its original source bytes")
+        clocks[record["root"]] = {"schedule": parsed, "root": companion, "sha256": metadata["sha256"],
+            "resourceName":"evidence:"+metadata["sha256"]}
+    return clocks
+
+
 def observe_records(item, context, records, budget, *, operations, execution_authorized):
     """Return exact native observations and separately consumable media assets."""
     if execution_authorized is not True:
@@ -53,6 +96,7 @@ def observe_records(item, context, records, budget, *, operations, execution_aut
         raise OwnedFault("incompatible_host", "Owned raw perception requires the actual pinned native session")
     records = tuple(records)
     from .geometry_evidence import bind_bundles
+    clocks = _source_clocks(records, set(item.evidence_roots), budget)
     bound_geometry = bind_bundles(records, set(item.evidence_roots), budget)
     output, resources = [], {}
     for record in records:
@@ -63,6 +107,8 @@ def observe_records(item, context, records, budget, *, operations, execution_aut
             continue
         binding = record.get("kkbp_bundle")
         geometry_source = bound_geometry.get((binding["manifest_root"], binding["member"])) if binding is not None else None
+        clock = clocks.get(record["root"])
+        roots = [record["root"]] + ([clock["root"]] if clock is not None else [])
         selected = modality(record, budget)
         operation = operations.get(selected) if isinstance(operations, dict) else None
         if not isinstance(operation, str) or not operation:
@@ -83,20 +129,22 @@ def observe_records(item, context, records, budget, *, operations, execution_aut
         resource_name = "evidence:"+record["sha256"]
         resources[resource_name] = {"origin":"observed-input", "state":"materialized-evidence", "resource":handle,
             "descriptor":{"mime":record["mime"], "size":info["size"], "bytes":info["size"], "sha256":info["sha256"], "chunks":info["chunks"]},
-            "evidence":[record["root"]], "lineage":{"rights":record.get("rights_receipt", record.get("rights")), "source":record.get("source"),
+            "evidence":roots, "lineage":{"rights":record.get("rights_receipt", record.get("rights")), "source":record.get("source"),
                 "provenance":record.get("provenance"), "sourceHash":record["sha256"],
+                **({"clockEvidence":{"root":clock["root"],"sha256":clock["sha256"],"resourceName":clock["resourceName"]}} if clock is not None else {}),
                 **({"geometryBundle":{"manifestRoot":geometry_source["bundleManifestRoot"],"member":geometry_source["member"]}} if geometry_source is not None else {})}, "claimsCanonicalTruth":False}
         observed = context.backend._request({"method":"nativeInvoke", "namespace":context.backend.namespace, "revision":context.backend.revision,
             "operation":operation, "inputs":{"resource":handle, "objective":{"derivative":item.derivative,"identity":item.identity,
                 "mode":item.mode,"obligations":list(item.obligations),"goals":item.objective.get("portable_objective", {}).get("goals")},
-                "evidence":[record["root"]], "seed":item.seed, "revision":context.backend.revision, "deterministic":True,
-                "track":record.get("track"), "schedule":record.get("schedule"), "embeddedImage":None}}, budget)["result"]
+                "evidence":roots, "seed":item.seed, "revision":context.backend.revision, "deterministic":True,
+                "track":record.get("track"), "schedule":clock["schedule"] if clock is not None else None, "embeddedImage":None}}, budget)["result"]
         if observed.get("state") != "unaccepted-observations" or observed.get("sourceRevision") != context.backend.revision or observed.get("sourceBytesPreserved") is not True or observed.get("completeSourceCoverage") is not True or observed.get("canonicalWrite") is not False or observed.get("receiverAdaptation") is not False:
             raise OwnedFault("incomplete_observation", "Owned perception did not retain/cover the actual immutable source")
         output.append({**record, "native":{"observations":observed["observations"], "source":observed["source"],
             "nativeResource":{"name":resource_name,"descriptor":resources[resource_name]["descriptor"],"source":handle},
             "perception":{"namespace":context.backend.namespace,"revision":context.backend.revision,"operation":operation,"seed":item.seed},
             **({"sourceGeometry":geometry_source} if geometry_source is not None else {}),
+            **({"clockEvidence":{key:clock[key] for key in ("root","sha256","resourceName")}} if clock is not None else {}),
             "epistemic":"inferred-from-observed-source","claimsCanonicalTruth":False},
             "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]})
     return output, resources

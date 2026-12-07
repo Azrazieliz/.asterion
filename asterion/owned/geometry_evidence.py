@@ -11,7 +11,6 @@ from collections import defaultdict
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 import re
-import struct
 
 from .contracts import OwnedFault
 from .conformance import strict_json
@@ -131,6 +130,8 @@ def parse_bundle(members, manifest_root, budget):
     option_names = ("all_outfits", "all_variations", "physics", "enabled_shape_keys", "current_pose")
     if not isinstance(options, dict) or any(type(options.get(key)) is not bool for key in option_names):
         fail("Incomplete export options")
+    if not isinstance(manifest.get("exporter"), str) or not isinstance(manifest.get("exported_at"), str) or "card" not in manifest:
+        fail("Missing exporter provenance or original-card declaration")
     if not isinstance(manifest.get("character_name"), str):
         fail("Missing exporter character name")
     card = manifest.get("card")
@@ -243,7 +244,7 @@ def parse_bundle(members, manifest_root, budget):
                 overrides.add((material, slot))
 
     expressions = read_json("expressions.json")
-    targets, seen = set(), set()
+    targets, seen, effects_seen, target_passes = set(), set(), set(), defaultdict(set)
     for expression in rows(expressions, "expressions"):
         mesh, target = expression.get("mesh"), expression.get("target")
         require_ref(mesh, meshes, "expression.mesh")
@@ -251,12 +252,18 @@ def parse_bundle(members, manifest_root, budget):
             fail("Missing or repeated expression target")
         seen.add((mesh,target))
         targets.add(target)
+        target_passes[target].add(meshes[mesh])
     for effect in rows(expressions, "effects"):
         target = effect.get("target")
         require_ref(target, targets, "effect.target")
+        if target in effects_seen:
+            fail("Repeated expression effect", target=target)
+        effects_seen.add(target)
         for key in ("shows", "hides"):
             for mesh in strings(effect.get(key, []), key):
                 require_ref(mesh, meshes, key)
+                if meshes[mesh] not in target_passes[target]:
+                    fail("Expression effect crosses unrelated geometry passes", mesh=mesh)
         for change in rows({"changes":effect.get("material_changes", [])}, "changes"):
             material = change.get("material")
             require_ref(material, materials, "effect.material")

@@ -373,6 +373,19 @@ class EvidencePreparer:
             except FileNotFoundError:pass
 
 
+def recipe_sources(recipes):
+    """Include explicit companion source dependencies in task admission."""
+    result = set()
+    for recipe in recipes:
+        result.add(recipe["evidence"])
+        if recipe.get("operation") == "video" and "schedule_evidence" in recipe:
+            companion = recipe["schedule_evidence"]
+            if not isinstance(companion, str) or not companion or companion == recipe["evidence"]:
+                raise OwnedFault("invalid_evidence", "Separate Ugoira clock evidence requires its actual distinct root")
+            result.add(companion)
+    return result
+
+
 class PreparedCorpusResolver:
     """Concrete staged preparation binding for File Creator acquisition.
 
@@ -408,7 +421,7 @@ class PreparedCorpusResolver:
             specification=self.plans.get(root)
             if specification is None or specification["objective"]!=stage["plan"]["objective"]:
                 raise OwnedFault("stale_receipt","Acquisition objective differs from its frozen raw-evidence recipe")
-            used={recipe["evidence"] for recipe in specification["recipes"]}
+            used=recipe_sources(specification["recipes"])
             if not used<=allowed:
                 raise OwnedFault("permission_denied","A paired raw preparation source was not authorized by this task")
             record,receipt=self.preparer.prepare(specification)
@@ -429,7 +442,7 @@ class PreparedCorpusResolver:
         allowed=set(evidence_roots)
         for root in self.graph_corpora[identity]["plans"]:
             plan=self.plans.get(root)
-            if plan is None or plan["objective"]!="native-graph" or not {row["evidence"] for row in plan["recipes"]}<=allowed:
+            if plan is None or plan["objective"]!="native-graph" or not recipe_sources(plan["recipes"])<=allowed:
                 raise OwnedFault("permission_denied","Graph acquisition source/transform was not independently admitted for this task")
             record,receipt=self.preparer.prepare(plan)
             records.append(record);receipts.append(receipt)
