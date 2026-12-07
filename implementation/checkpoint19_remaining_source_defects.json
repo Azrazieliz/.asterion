@@ -270,6 +270,7 @@
     "observedSourceAdmission": "Embedded bounded discovery/verification progress is durable in NexusCorpusStore; promotion verifies exact asset, source revision, hash and provider location before transient native capture. Production scheduling and automatic selection-to-owned-task dispatch remain open; no corpus acquired.",
     "authorityRecovery": "Native migration activation records its signed ready-stage parent. An independently authorized immediate rollback can restore that prior view without dropping evidence or enabling legacy writes; later native decisions require coordinated forward recovery. Generic construction cannot bypass the migration entry point. Source only.",
     "legacyIdentityExceptions": "Owner-pinned CH suffix exceptions preserve exact spelling and constrain numeric high-water accounting without granting hierarchy or wider allocation; actual historical exception inventory remains an archive dependency.",
-    "sourceCheckpointParent": "96c18e572394d2f435d1e8b824d4f10c9daec359"
+    "originalArchiveInput": "Android host can verify the exact original ZIP and stream bounded raw JSON members through a private descriptor into signed K07 staging. Actual archive bytes, schema-specific mappings and oversized incremental parsing remain open.",
+    "sourceCheckpointParent": "6bfd148c49836ad5713e99fc25ef104ee9869a09"
   }
 }

@@ -91,13 +91,41 @@ pub(super) fn complete(store:&Store<'_, '_, '_>,state:&Value)->Result<()>{
 pub(super) fn retain(store: &mut Store<'_, '_, '_>, state: &mut Value, action: &Value) -> Result<Option<Digest>> {
     let name = operative::field(action, "member")?;
     let entry = state["legacyMembers"].get(name).ok_or("E_AUTHORITY: Fusion JSON member not in the owner-pinned manifest")?;
-    let bytes = operative::field(action, "memberJson")?.as_bytes();
-    if bytes.is_empty() || bytes.len() as u64 > MAX_SOURCE_PAGE
-        || bytes.len() as u64 > store.budget.borrow().limits.memory_bytes / 16 {
+    let length=entry["bytes"].as_u64().ok_or("E_SCHEMA: exact original Fusion JSON extent")?;
+    if length==0||length>MAX_SOURCE_PAGE||length>store.budget.borrow().limits.memory_bytes/16{
         return Err("E_RESOURCE_EXHAUSTED: bounded raw Fusion JSON member".into());
     }
-    store.budget.borrow_mut().charge(bytes.len() as u64 / 8 + 1, bytes.len() as u64)?;
-    if entry["bytes"] != json!(bytes.len()) || entry["sha256"] != format!("{:x}", Sha256::digest(bytes)) {
+    let bytes:std::borrow::Cow<'_,[u8]>=match (action.get("memberJson"),action.get("memberFd")){
+        (Some(text),None)=>{
+            let raw=text.as_str().ok_or("E_SCHEMA: original Fusion JSON bytes")?.as_bytes();
+            store.budget.borrow_mut().charge(length/8+1,raw.len() as u64)?;
+            std::borrow::Cow::Borrowed(raw)
+        },
+        (None,Some(fd))=>{
+            #[cfg(target_os="android")]
+            {
+                use std::io::Read;
+                let fd=i32::try_from(fd.as_u64().ok_or("E_TYPE: actual host-granted original JSON descriptor")?)?;
+                if fd<3{return Err("E_AUTHORITY: migration requires an owned live host descriptor".into());}
+                let mut input=std::fs::File::open(format!("/proc/self/fd/{fd}"))?;
+                let mut raw=Vec::new();raw.try_reserve_exact(usize::try_from(length)?)?;
+                raw.resize(usize::try_from(length)?,0);
+                for block in raw.chunks_mut(64<<10){
+                    let size=block.len() as u64;
+                    store.budget.borrow_mut().charge(size/8+1,size)?;
+                    input.read_exact(block)?;
+                }
+                let mut tail=[0u8;1];store.budget.borrow_mut().charge(1,1)?;
+                if input.read(&mut tail)?!=0{return Err("E_INTEGRITY: original JSON descriptor exceeded exact member extent".into());}
+                std::borrow::Cow::Owned(raw)
+            }
+            #[cfg(not(target_os="android"))]
+            {let _=fd;return Err("E_PERMISSION: a live archive descriptor is only admitted by the Android host".into());}
+        },
+        _=>return Err("E_TYPE: exactly one original JSON source is required".into()),
+    };
+    let bytes=bytes.as_ref();
+    if bytes.len() as u64!=length || entry["sha256"] != format!("{:x}", Sha256::digest(bytes)) {
         return Err("E_INTEGRITY: original Fusion JSON member differs from the owner pin".into());
     }
     // Reject ambiguous duplicate JSON keys, not only malformed syntax. Retain
