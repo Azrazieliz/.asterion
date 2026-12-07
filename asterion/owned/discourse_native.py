@@ -35,8 +35,27 @@ def discourse_program(namespace,plan,operations):
         status=branch(compare("ge",at(var("probabilities"),var("winner")),const(calibration["acceptance_probability"])),at(const(["entailed","contradicted","unknown"]),var("winner")),const("unknown")),
         calibration=const(calibration["calibration_revision"]),canonical_acceptance=const(False),source=const("owned-semantic-inference"))))
     inputs={"op":"input","path":""}
+    learned_document=bind([
+        ("documents",get(native_invocation(namespace,entries["document"],record(context_tensor=get(var("condition"),"/context"),context_mask=get(var("condition"),"/mask"))),"/result")),
+    ],call("choose",var("documents"),get(inputs,"/seed"),get(inputs,"/deterministic",False)))
+    grammar_mode=compare("eq",get(inputs,"/realizationMode","learned"),const("synchronous-grammar"))
+    original_document=learned_document
+    if "grammar_tree" in entries:
+        grammar_document=bind([
+            ("trees",get(native_invocation(namespace,entries["grammar_tree"],record(context_tensor=get(var("condition"),"/context"),context_mask=get(var("condition"),"/mask"))),"/result")),
+            ("tree",call("choose",var("trees"),get(inputs,"/seed"),get(inputs,"/deterministic",False))),
+            ("realized",{"op":"text.realize-grammar","grammar":const(plan["synchronous_grammar"]),"tree":get(var("tree"),"/value"),
+                "events":map_(get(var("plan"),"/events"),"event",get(var("event"),"/id"))}),
+        ],require(compare("eq",get(var("realized"),"/state"),const("realized")),
+            record(value=record(text=get(var("realized"),"/text")),tokens=get(var("tree"),"/tokens"),grammar=var("realized"),semanticTree=get(var("tree"),"/value")),
+            "complete-acquired-synchronous-grammar-realization"))
+        original_document=branch(grammar_mode,grammar_document,learned_document)
     values=[
         ("source_document",call("revision.source",inputs)),
+        ("realization_scope",require({"op":"or","items":[compare("eq",get(inputs,"/realizationMode","learned"),const("learned")),
+            {"op":"and","items":[grammar_mode,const("grammar_tree" in entries),compare("eq",var("source_document"),const(None))]}]},const(True),
+            "requested-owned-realization-mode-available")),
+
         ("memory",get(inputs,"/nativeMemory",{"entities":{},"assertions":{},"events":{}})),
         ("memory_handle",get(inputs,"/memoryHandle",None)),
         ("memory",branch(compare("eq",var("memory_handle"),const(None)),var("memory"),bind([
@@ -55,9 +74,7 @@ def discourse_program(namespace,plan,operations):
         ("condition",get(native_invocation(namespace,entries["plan_context"],record(tokens=var("tokens"),native=get(var("encoded"),"/context"),native_mask=get(var("encoded"),"/mask"))),"/result/outputs")),
         ("revision",branch(compare("eq",var("source_document"),const(None)),const(None),call("revision.realize",get(var("source_document"),"/text"),get(var("causal"),"/memory"),var("plan"),
             get(inputs,"/protectedSpans",[]),get(inputs,"/instruction"),get(inputs,"/seed"),get(inputs,"/deterministic",False)))),
-        ("document",branch(compare("eq",var("revision"),const(None)),bind([
-            ("documents",get(native_invocation(namespace,entries["document"],record(context_tensor=get(var("condition"),"/context"),context_mask=get(var("condition"),"/mask"))),"/result")),
-        ],call("choose",var("documents"),get(inputs,"/seed"),get(inputs,"/deterministic",False))),record(value=record(text=get(var("revision"),"/text")),tokens=get(var("revision"),"/tokens")))),
+        ("document",branch(compare("eq",var("revision"),const(None)),original_document,record(value=record(text=get(var("revision"),"/text")),tokens=get(var("revision"),"/tokens")))),
         ("text",get(var("document"),"/value/text")),
         ("semantic_protected",concat(get(inputs,"/semanticProtectedSpans",[]),branch(compare("eq",var("revision"),const(None)),const([]),
             call("semantic.rebase",get(inputs,"/protectedSpans",[]),get(var("revision"),"/correspondence"))))),
@@ -73,7 +90,8 @@ def discourse_program(namespace,plan,operations):
     retained=record(text=var("text"),plan=var("plan"),planTokens=get(var("selected"),"/tokens"),tokens=get(var("document"),"/tokens"),
         narrativeMemory=get(var("causal"),"/memory"),sourceMemory=var("memory"),causalTrace=var("causal"),semanticWitnesses=var("witnesses"),
         revision=var("revision"),sourceDocument=var("source_document"),
-        duplexSemantics=var("corrected"),
+        duplexSemantics=var("corrected"),grammarRealization=get(var("document"),"/grammar",None),semanticTree=get(var("document"),"/semanticTree",None),
+        grammarSurfacePreserved=branch(grammar_mode,compare("eq",var("text"),get(var("document"),"/value/text")),const(None)),
         planSearch=get(var("planning"),"/trace"),
         seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,

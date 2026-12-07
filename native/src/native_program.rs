@@ -10,6 +10,7 @@ use sha2::{Digest,Sha256};
 #[path="native_assignment.rs"]pub(crate) mod assignment;
 #[path="native_affine.rs"]mod affine;
 #[path="native_surface_fit.rs"]mod surface_fit;
+#[path="native_grammar.rs"]mod grammar;
 type Scope=BTreeMap<String,Value>;
 /// Only this interpreter's explicit owned assertion can be handled by the
 /// pure attempt form. A string returned by a native provider, cancellation,
@@ -179,7 +180,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|
+                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -697,6 +698,18 @@ impl Machine<'_,'_,'_>{
                 let requirements=assignment::sum_requirements(&left,Some(&right),self.budget)?;
                 self.memory.reserve(requirements.memory)?;self.account_memory_work()?;self.budget.charge(requirements.work,0)?;
                 json!(assignment::compare_sums(&left,&right,&requirements,self.budget)?)
+            }
+            "text.realize-grammar"=>{
+                let grammar_value=self.eval(&e["grammar"],scope,depth+1)?;
+                let tree=self.eval(&e["tree"],scope,depth+1)?;
+                let events=self.eval(&e["events"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: grammar live memory")?;
+                let remaining=self.budget.limits.work.saturating_sub(self.budget.work);
+                let mut numerical=crate::owned_inference::Budget::new(available,remaining);
+                let result=grammar::realize(&grammar_value,&tree,&events,&mut numerical,self.budget.cancellation());
+                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: grammar live peak")?);
+                self.budget.charge(numerical.work,0)?;result?
             }
             "text.byte-length"=>{
                 let value=self.eval(&e["value"],scope,depth+1)?;

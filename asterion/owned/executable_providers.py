@@ -182,7 +182,7 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],
-                                permittedAmbiguities=[],semanticProtectedSpans=[])
+                                permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned")
             elif item.derivative=="E08":
                 defaults.update(taxonomy=None,characters=[])
             plan={"operation":operation,"entries":native_entries,"max_input_bytes":maximum_input,"mode":"creative",
@@ -403,6 +403,12 @@ class ExecutableNativeConstructor:
                 native_entries["plan"]=decoder(prefix+"plan",plan_schema(memory,**assets["discourse_limits"]),"planner",profile,context_capacity,dynamic_schema="value_schema")
                 native_entries["plan_context"]=tensor(prefix+"plan-context","sequence.context",{"tokens":[1,profile["token_capacity"]],"native":context_shape,"native_mask":[1,1,1,context_capacity]},root="planner",outputs=["context","mask"])
                 native_entries["document"]=decoder(prefix+"document",object_schema({"text":{"type":"string","minLength":1,"maxLength":profile["document_bytes"]}}),"",profile,context_capacity+profile["token_capacity"])
+                if assets.get("synchronous_grammar") is not None:
+                    from .grammar import admitted_grammar, tree_schema
+                    grammar=admitted_grammar(assets["synchronous_grammar"],actual,maximum_document_bytes=profile["document_bytes"])
+                    plan["synchronous_grammar"]=grammar
+                    native_entries["grammar_tree"]=decoder(prefix+"semantic-grammar-tree",tree_schema(grammar,
+                        maximum_label_bytes=assets["discourse_limits"]["maximum_text_bytes"]),"",profile,context_capacity+profile["token_capacity"])
                 native_entries["revision"]=decoder(prefix+"source-revision",{"type":"null"},"revision",{**profile,"decode_policy":"revision_policy"},
                     assets["revision_limits"]["context_capacity"],dynamic_schema="value_schema",captured=True)
                 native_entries["semantic_parser"]=decoder(prefix+"duplex-semantics",{"type":"null"},"semantic_parser",{**profile,"decode_policy":"semantic_parser_policy"},
