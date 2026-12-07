@@ -84,6 +84,15 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
     );
     Ok(id)
 }
+#[cfg(target_os="android")]
+pub(crate) fn bind_embedded_library(id:u64,port:crate::native_session::library_port::EmbeddedLibrary)->Result<()>{
+    let host=get(id)?;let mut state=host.state.lock().map_err(|_|"E_INTERNAL: native host lock")?;
+    match &mut state.session {
+        HostSession::Native(session)=>session.bind_embedded_library(port),
+        HostSession::Legacy(_)=>Err("E_UNSUPPORTED: embedded Library calls require native Asterion".into()),
+    }
+}
+
 pub fn request(id: u64, q: &Value) -> Result<Value> {
     let host = get(id)?;
     let mut state = host.state.lock().map_err(|_| "E_INTERNAL")?;

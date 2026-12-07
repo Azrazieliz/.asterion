@@ -172,6 +172,62 @@ public final class NexusCorpusClient implements Closeable {
             return openObserved(original,cancelled);
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_UNAVAILABLE: Library original",e);}
     }
+    /** JNI-only owned-operation adapter. Never forwards an arbitrary method
+     * name, URI, canonical edit, file path, verification, or learning request. */
+    @SuppressWarnings("unused")
+    private String dispatchLibraryRead(String encoded,int maxReply)throws IOException {
+        try{
+            requireEmbedded();
+            require(encoded!=null&&encoded.length()<=65536&&maxReply>=4096&&maxReply<=256*1024,
+                "E_RESOURCE: native Library call extent");
+            JSONObject request=new JSONObject(encoded),result;
+            String operation=request.getString("operation");
+            switch(operation){
+                case "collections":
+                    result=new JSONObject().put("collections",collections().getJSONArray("collections"));break;
+                case "children":{
+                    JSONObject page=libraryChildren(nonempty(request,"collectionId"),request.isNull("folderToken")?null:request.getString("folderToken"),
+                        request.isNull("cursor")?null:request.getString("cursor"),request.getInt("limit"));
+                    result=new JSONObject().put("collectionId",page.getString("collectionId")).put("entries",page.getJSONArray("entries"))
+                        .put("next",page.get("next")).put("complete",page.getBoolean("complete")).put("consistency",page.getString("consistency"));break;
+                }
+                case "metadata":
+                    // Do not hash the original as an unnoticed side effect of
+                    // a metadata query. Nexus reports actual ratings as stored.
+                    result=libraryMetadata(request.getString("assetToken"),false);break;
+                case "originalRange":{
+                    long offset=request.getLong("offset");int length=request.getInt("length");
+                    require(length>0&&length<=32768&&offset>=0&&offset<=Long.MAX_VALUE-length&&length*2L<=maxReply/2,
+                        "E_RESOURCE: bounded native original range");
+                    try(NexusLibraryOriginal original=libraryOriginal(request.getString("assetToken"),null)){
+                        JSONObject info=original.metadata();
+                        String pin=info.isNull("sourceRevision")?nonempty(info,"originalSha256"):nonempty(info,"sourceRevision");
+                        require(pin.equals(request.getString("contentPin"))&&info.getString("assetId").equals(request.getString("assetId")),
+                            "E_STALE: Library original retargeted");
+                        byte[] bytes=new byte[length];int count=0;boolean end=false;
+                        while(count<length){
+                            int n=original.readRange(offset+count,bytes,count,length-count);
+                            if(n<0){end=true;break;}
+                            require(n>0,"E_UNAVAILABLE: Library original range made no progress");count+=n;
+                        }
+                        if(!info.isNull("originalBytes")&&offset+count==info.getLong("originalBytes"))end=true;
+                        byte[] exact=count==bytes.length?bytes:java.util.Arrays.copyOf(bytes,count);
+                        result=new JSONObject().put("assetId",info.getString("assetId")).put("contentPin",pin).put("mime",info.getString("mime"))
+                            .put("originalSha256",info.opt("originalSha256")).put("offset",offset).put("bytes",count).put("end",end)
+                            .put("encoding","base64").put("data",android.util.Base64.encodeToString(exact,android.util.Base64.NO_WRAP))
+                            .put("wholeOriginalVerifiedByRead",false);
+                    }
+                    break;
+                }
+                default:throw new IOException("E_PERMISSION: operation is not an embedded Library read");
+            }
+            String reply=new JSONObject().put("operation",operation).put("data",result)
+                .put("claimsCanonicalTruth",false).put("authorityWrite",false).toString();
+            require(reply.getBytes(StandardCharsets.UTF_8).length<=maxReply,"E_RESOURCE: native Library reply; use a smaller page or range");
+            return reply;
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: bounded native Nexus Library request",error);}
+    }
+
     private NexusLibraryOriginal openObserved(JSONObject original,CancellationSignal cancelled)throws Exception {
         require(original.getBoolean("readOnly")&&original.getLong("expiresAtEpochMs")>System.currentTimeMillis(),"E_PERMISSION: live read-only original descriptor");
         nonempty(original,"assetId");nonempty(original,"mime");

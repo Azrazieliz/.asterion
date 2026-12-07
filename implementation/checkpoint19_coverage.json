@@ -21026,6 +21026,7 @@
     "authorityRecovery": "Native migration activation records its signed ready-stage parent. An independently authorized immediate rollback can restore that prior view without dropping evidence or enabling legacy writes; later native decisions require coordinated forward recovery. Generic construction cannot bypass the migration entry point. Source only.",
     "legacyIdentityExceptions": "Owner-pinned CH suffix exceptions preserve exact spelling and constrain numeric high-water accounting without granting hierarchy or wider allocation; actual historical exception inventory remains an archive dependency.",
     "originalArchiveInput": "Android host can verify the exact original ZIP and stream bounded raw JSON members through a private descriptor into signed K07 staging. Actual archive bytes, schema-specific mappings and oversized incremental parsing remain open.",
-    "sourceCheckpointParent": "6bfd148c49836ad5713e99fc25ef104ee9869a09"
+    "ownedLibraryRead": "Actual owned native query can use same-APK read-only collections, children, metadata and source-pinned bounded seekable ranges. Whole-original capture, nonseekable continuous decode, derivative UI/task binding and actual host qualification are separate.",
+    "sourceCheckpointParent": "9a28ba4d30124e451e6efcc71350f0b5884a465e"
   }
 }

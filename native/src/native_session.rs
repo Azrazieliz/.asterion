@@ -17,6 +17,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_input_store.rs"]pub(super) mod input_store;
 #[path="native_input.rs"]mod input;
 #[path="native_callbacks.rs"]mod callbacks;
+#[path="native_library_port.rs"]pub(crate) mod library_port;
 #[path="native_production.rs"]mod production;
 #[path="native_resource_buffer.rs"]mod resource_buffer;
 use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
@@ -286,6 +287,7 @@ pub struct NativeSession {
     publication:Option<PublicationSnapshot>,dependency_paths:BTreeMap<String,PathBuf>,
     continuations:Arc<Mutex<BTreeMap<String,Value>>>,
     task_runtime:Option<Value>,
+    embedded_library:Option<library_port::EmbeddedLibrary>,
     acceleration_qualifications:Arc<Value>,
     external_memory:Arc<std::sync::atomic::AtomicU64>,
 }
@@ -403,7 +405,7 @@ impl NativeSession {
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
             registered_views:BTreeMap::new(),
             output_views:BTreeMap::new(),output_only:false,
-            publication,dependency_paths,task_runtime,acceleration_qualifications,
+            publication,dependency_paths,task_runtime,acceleration_qualifications,embedded_library:None,
             continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
@@ -860,7 +862,7 @@ impl NativeSession {
         NativeRouter{sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
             caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
-            consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,mechanism_continuations:None,staged_reads:None,acquisition_scope:None,acquisition_storage:None,acquisition_context:None}
+            consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,mechanism_continuations:None,staged_reads:None,acquisition_scope:None,acquisition_storage:None,acquisition_context:None,embedded_library:self.embedded_library.clone()}
     }
     fn issue_clip(&self,q:&Value)->Result<Value>{
         use ed25519_dalek::Signer;
@@ -1035,7 +1037,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            task_runtime:None,acceleration_qualifications:self.acceleration_qualifications.clone(),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
+            task_runtime:None,embedded_library:None,acceleration_qualifications:self.acceleration_qualifications.clone(),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
     }
     fn retained_output_right(&self,id:&str,body:&Value,retention:&str)->Result<()>{
         if self.generated.contains_key(id)&&!body["outputRights"]["modes"].as_array().is_some_and(|modes|modes.iter().any(|mode|mode==retention)){
@@ -1346,6 +1348,7 @@ struct NativeRouter {
     acquisition_scope:Option<(String,String,String)>,
     acquisition_storage:Option<Arc<acquisition_storage::Storage>>,
     acquisition_context:Option<Arc<crate::owned_training::AcquisitionContext>>,
+    embedded_library:Option<library_port::EmbeddedLibrary>,
 }
 #[derive(Clone)]
 struct TaskObjects{records:Arc<BTreeMap<String,Value>>,buffers:Arc<BTreeMap<String,NativeBuffer>>}
@@ -1541,7 +1544,11 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     caller:self.caller.clone(),purpose:"native typed query".into(),operations:["query"].into_iter().map(str::to_owned).collect(),
                     selectors:vec![operative::leases::Selector{object:"*".into(),path:String::new()}],effects:BTreeSet::new(),
                     not_before:self.now,expires:u64::MAX,cost:maximum_work,retention:BTreeSet::new(),delegate:false,epoch:0,parent:None,issuer:self.root.clone()});
-                if matches!(q["operation"].as_str(),Some("taskReadArtifact"|"taskContext")){
+                if q["operation"]=="embeddedLibraryRead"{
+                    if foreign.is_some(){return Err("E_PERMISSION: the caller cannot borrow another file's embedded Library authority".into());}
+                    let library=self.embedded_library.as_ref().ok_or("E_UNAVAILABLE: no local Nexus Library read capability")?;
+                    library_port::query(library,&q,&mut b)?
+                }else if matches!(q["operation"].as_str(),Some("taskReadArtifact"|"taskContext")){
                     if foreign.is_some(){return Err("E_PERMISSION: task-local artifact access is a separately bound input capability".into());}
                     let binding=self.task_read.as_ref().ok_or("E_PERMISSION: no task-local capability")?;
                     if q["operation"]=="taskContext"{binding.context(&mut b)?}else{binding.request(&q,&mut b)?}

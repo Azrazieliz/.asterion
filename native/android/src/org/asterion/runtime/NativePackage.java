@@ -61,7 +61,14 @@ public final class NativePackage implements Closeable {
      * embedding host owns the lifetime of the shared client. */
     public synchronized void bindNexusLibrary(NexusCorpusClient library)throws IOException {
         NexusCorpusClient.require(handle.get()!=0&&library!=null&&library.isEmbedded()&&canonicalActions==null,"E_AUTHORITY: embedded read-only Library session required");
-        library.capabilities();nexusLibrary=library;
+        library.capabilities();
+        if(nexusLibrary==library)return;
+        NexusCorpusClient.require(nexusLibrary==null,"E_CONFLICT: embedded Library session cannot be retargeted");
+        try{
+            if(new org.json.JSONObject(requestDirect("{\"method\":\"capabilities\"}")).optBoolean("compute"))
+                bindEmbeddedLibrary0(handle.get(),library);
+        }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: native Library binding capabilities",error);}
+        nexusLibrary=library;
     }
     public NexusCorpusClient nexusLibrary()throws IOException {
         NexusCorpusClient library=nexusLibrary;
@@ -121,6 +128,7 @@ public final class NativePackage implements Closeable {
     public void cancel() { NexusAcquisition acquisition=nexusAcquisition;if(acquisition!=null)acquisition.cancel();cancel0(handle.get()); }
     @Override public void close() { close0(handle.getAndSet(0)); }
     private static native long open0(String path, String options) throws IOException;
+    private static native void bindEmbeddedLibrary0(long handle, NexusCorpusClient library) throws IOException;
     private static native String request0(long handle, String request) throws IOException;
     private static native int[] frame0(long handle, int width, int height) throws IOException;
     private static native byte[] range0(long handle, String name, long start, long end) throws IOException;
