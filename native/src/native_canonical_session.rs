@@ -54,6 +54,7 @@ impl NativeSession{
             let result=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"nativeMigration":taxonomy["nativeMigration"],
                 "pending":if pending["source"]["contract"]!="asterion.fusion-legacy-json/1"{Value::Null}else{
                     json!({"source":pending["source"],"nextOrdinal":pending["nextOrdinal"],"legacySourceCount":pending["legacySourceCount"],
+                        "legacyRawRowCount":pending["legacyRawRowCount"],"legacyConsumedRowCount":pending["legacyConsumedRowCount"],
                         "phase":pending["phase"],"verified":pending["verified"]})}});
             b.output(&result)?;return Ok(result);
         }

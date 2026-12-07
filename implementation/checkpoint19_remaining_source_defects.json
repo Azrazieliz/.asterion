@@ -266,6 +266,7 @@
       "implementation/checkpoint19_wp01_continuation.md"
     ],
     "sourceOnlyAcquisition": "Embedded acquisition no longer requests a non-existent Nexus training permission; read-only transport and native construction rights are separated. Discovery-to-verified snapshot promotion and callable native Library access remain open.",
-    "sourceCheckpointParent": "7a23a6e4e33b7d005506bd70d321c5a5c81fa1a4"
+    "sourceCheckpointParent": "cf208409eaeefbfda092241a081584fac0d2dd8f",
+    "independentPopulation": "Added exact record-layout declarations, independent raw enumeration, single consumption, precedence and identity guards in existing Fusion legacy evidence stage. Full raw-to-native projection of semantic fields/relationships/counters remains dependent on owner-reviewed mapping and complete archive. No execution."
   }
 }

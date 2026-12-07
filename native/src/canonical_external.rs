@@ -157,6 +157,9 @@ fn begin(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Valu
         staged["legacyMembers"]=header["legacyMembers"].clone();
         staged["legacySources"]=Value::Null;
         staged["legacySourceCount"]=json!(0);
+        staged["legacyPendingRows"]=Value::Null;
+        staged["legacyRawRowCount"]=json!(0);
+        staged["legacyConsumedRowCount"]=json!(0);
         staged["projectionChain"]=Value::Null;
         staged["previousAuthority"]=taxonomy["externalAuthority"].clone();
         staged["preMigrationRevision"]=action["expected"].clone();
@@ -180,6 +183,8 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
     }
     if ordinal!=next{return Err("E_CONFLICT: noncontiguous canonical page".into());}
     let rows:Vec<Value>=if is_legacy(&state["source"]){
+        legacy::all_members_retained(&state)?;
+        if bytes.len()as u64>store.budget.borrow().limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: bounded normalized owner JSON page".into());}
         serde_json::from_value(legacy::parse(bytes)?)?
     }else{serde_json::from_slice(bytes)?};
     if rows.is_empty()||rows.len()>MAX_PAGE{return Err("E_RESOURCE_EXHAUSTED: canonical per-activation page extent".into());}
@@ -191,7 +196,7 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
     let evidence=store.put(ChunkKind::NATIVE,bytes)?;
     let mut original=None;
     for(source_ordinal,entry)in rows.into_iter().enumerate(){
-        if is_legacy(&state["source"]){legacy::origins(store,&state,&entry,&mut original)?;}
+        if is_legacy(&state["source"]){legacy::origins(store,&mut state,&entry,&mut original)?;}
         store.budget.borrow().check()?;
         let code=operative::field(&entry,"canonicalNamespace")?;let id=operative::field(&entry,"canonicalId")?;
         let mut payload=entry["payload"].clone();
@@ -252,8 +257,8 @@ fn verify(store:&mut Store<'_,'_,'_>,root:&Value,action:&Value,namespace:Namespa
     if state["nextOrdinal"]!=state["source"]["entryCount"]{return Err("E_INCOMPLETE: authoritative canonical population is still being received".into());}
     if is_legacy(&state["source"]) {
         if state["phase"]=="ready"{return Err("E_CONFLICT: explicit legacy activation is required; do not restart validation".into());}
-        if state["projectionChain"]!=state["source"]["projectionChain"]||
-            state["legacySourceCount"]!=json!(state["legacyMembers"].as_object().ok_or("E_INTEGRITY: legacy source manifest")?.len()){
+        legacy::complete(store,&state)?;
+        if state["projectionChain"]!=state["source"]["projectionChain"]{
             return Err("E_INCOMPLETE: retained original archive members and normalized projection do not match owner pins".into());
         }
     }
@@ -328,7 +333,8 @@ pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
         "legacyVerify"=>{let(state,_)=verify(&mut store,root,action,namespace)?;(state,false)},
         "legacyActivate"=>{
             let state=pending(root,action)?;
-            if state["phase"]!="ready"||action["freezeReceipt"].as_str().is_none_or(str::is_empty){
+            legacy::complete(&store,&state)?;
+            if state["phase"]!="ready"||state["projectionChain"]!=state["source"]["projectionChain"]||action["freezeReceipt"].as_str().is_none_or(str::is_empty){
                 return Err("E_PERMISSION: independently checked legacy stage and actual frozen-writer confirmation required".into());
             }
             (state,true)
@@ -342,7 +348,8 @@ pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
         let mut taxonomy=state["taxonomy"].clone();let actual=&state["source"];
         if native_mode {
             taxonomy["nativeMigration"]=json!({"mode":"local-k07","source":actual,"headerDigest":state["sourceHeaderDigest"],
-                "sourceMembers":state["legacySources"],"projectionPages":state["pages"],"legacyAuthority":state["previousAuthority"],
+                "sourceMembers":state["legacySources"],"sourceMemberManifest":state["legacyMembers"],"rawRowCount":state["legacyRawRowCount"],
+                "consumedRowCount":state["legacyConsumedRowCount"],"projectionPages":state["pages"],"legacyAuthority":state["previousAuthority"],
                 "preMigrationRevision":state["preMigrationRevision"],"freezeReceipt":action["freezeReceipt"],"legacyWritesEnabled":false});
         } else {
             taxonomy["externalAuthority"]=json!({"contract":"asterion.nexus-corpus/1","mode":"external-authority","completeSnapshot":true,
@@ -357,7 +364,8 @@ pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
         (false,true)=>"external-snapshot-published",(false,false)=>"external-snapshot-staged"},
         "complete":complete,"source":state["source"],"nextOrdinal":state["nextOrdinal"],
         "verified":state["verified"],"phase":state["phase"],"localCanonicalAllocation":native_mode&&complete,
-        "legacySourceCount":state["legacySourceCount"],"independentEmpiricalAcceptance":false});
+        "legacySourceCount":state["legacySourceCount"],"legacyRawRowCount":state["legacyRawRowCount"],"legacyConsumedRowCount":state["legacyConsumedRowCount"],
+        "independentEmpiricalAcceptance":false});
     Ok(Maintenance::Changed{root:next,records:BTreeMap::new(),evidence,receipt,publication})
 }
 pub(crate) fn refresh_snapshot_closures(store:&mut impl ChunkWrite,manifest:&mut crate::neutral::identity::RevisionManifest,replacements:MerkleMap,memory:u64)->Result<()>{
@@ -421,7 +429,8 @@ mod tests{
         let encoded=entries.to_string();let digest=format!("{:x}",Sha256::digest(encoded.as_bytes()));
         let header=json!({"namespaces":[{"code":"CH","definition":definition("CH","character"),"count":1,"highWater":2,"branchHighWater":{}}],
             "taxonomy":{"families":{},"terms":{}},"recognitionOrder":[],
-            "legacyMembers":{"characters.json":{"sha256":format!("{:x}",Sha256::digest(raw.as_bytes())),"bytes":raw.len()}}});
+            "legacyMembers":{"characters.json":{"sha256":format!("{:x}",Sha256::digest(raw.as_bytes())),"bytes":raw.len(),
+                "role":"original","precedence":0,"populations":[{"pointer":"","kind":"object","idField":"id","count":1}]}}});
         let source=json!({"contract":"asterion.fusion-legacy-json/1","id":"legacy-archive","revision":"archive-1","taxonomyRevision":"owner-source-1",
             "canonicalAuthority":"owner","authorityEpoch":"1","archiveSha256":"a".repeat(64),"completeEnumeration":true,"entryCount":1,
             "headerDigest":operative::digest("canonical-snapshot-header/v1",&header).unwrap(),
