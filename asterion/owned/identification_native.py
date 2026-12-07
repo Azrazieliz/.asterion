@@ -54,7 +54,7 @@ def observation_functions(plan):
         ("status",branch(compare("eq",get(row,"/applicability"),const("inapplicable")),const("inapplicable"),
             branch(compare("eq",get(row,"/visibility"),const("not-visible")),const("not-visible"),
                 branch({"op":"and","items":[compare("eq",get(row,"/applicability"),const("applicable")),
-                    compare("eq",get(row,"/visibility"),const("visible")),compare("ge",var("probability"),const(threshold))]},const("accepted"),const("deferred-review"))))),
+                    compare("eq",get(row,"/visibility"),const("visible")),compare("gt",length(var("values")),const(0)),compare("ge",var("probability"),const(threshold))]},const("accepted"),const("deferred-review"))))),
     ],merge(row,record(subject=var("subject"),source=var("source"),status=var("status"),
         support=record(mask=var("support"),probability=var("probability"),epistemic=const("inferred-observation")),
         calibration=const(policy["revision"]),conflicts=const([]),resolutionState=const("observed-not-canonical"),
@@ -190,7 +190,7 @@ def comparison_functions(plan):
     ],record(subject=get(var("subject"),"/identity"),identity=branch(var("accepted"),get(var("best"),"/identity"),const(None)),
         status=branch(var("accepted"),const("identified-inferred"),branch(var("unknown"),const("unknown-under-calibrated-scope"),
             branch(get(var("subject"),"/knownness/openSetUnknown"),const("unknown-perceptual-domain"),branch(var("fully_compared"),const("ambiguous"),const("unresolved"))))),
-        candidates=var("candidates"),trace=get(var("state"),"/trace"),complete=get(var("state"),"/complete"),
+        candidates=var("candidates"),trace=get(var("state"),"/trace"),complete=var("fully_compared"),pageScanComplete=get(var("state"),"/complete"),
         continuation=get(var("state"),"/cursor"),taxonomy=var("taxonomy"),calibration=const(policy["revision"]),knownness=get(var("subject"),"/knownness"),
         missing_comparison_knowledge=map_(filter_(var("candidates"),"item",compare("eq",probability_,const(None))),"item",get(var("item"),"/identity")),canonical_write=const(False))))
     functions["compare_subject"]=function(["subject","taxonomy","operations","characters","page_limit","maximum_pages","work"],bind([
@@ -244,8 +244,8 @@ def identification_program(namespace, plan, operations):
                 taxonomyRevision=const(default_taxonomy["revision"]),corpusIdentityAuthority=const(False)),
             call("compare_subject",var("subject"),var("taxonomy_handle"),get(var("taxonomy_profile"),"/operations"),get(inputs,"/characters",[]),
                 const(plan["candidate_page_size"]),const(plan["maximum_candidate_pages"]),const(plan["graph_work_per_candidate"]))))),
-            ("scene",branch(compare("eq",var("taxonomy_handle"),const(None)),get(native_invocation(namespace,entries["default_taxonomy"],record(subject=const(None),observations=get(var("observed"),"/imageObservations"),sceneryOnly=const(True))),"/result"),get({"op":"native.invoke","request":scoped_request(var("taxonomy_handle"),
-                operation=at(get(var("taxonomy_profile"),"/operations"),const("taxonomy.traverse")),inputs=record(subject=const(None),observations=get(var("observed"),"/imageObservations"),sceneryOnly=const(True)))},"/result"))),
+            ("scene",branch(compare("eq",var("taxonomy_handle"),const(None)),get(native_invocation(namespace,entries["default_taxonomy"],record(subject=const(None),observations=get(var("observed"),"/imageObservations"),sceneryOnly=compare("eq",length(get(var("observed"),"/subjects")),const(0)))),"/result"),get({"op":"native.invoke","request":scoped_request(var("taxonomy_handle"),
+                operation=at(get(var("taxonomy_profile"),"/operations"),const("taxonomy.traverse")),inputs=record(subject=const(None),observations=get(var("observed"),"/imageObservations"),sceneryOnly=compare("eq",length(get(var("observed"),"/subjects")),const(0))))},"/result"))),
         ],merge(var("observed"),record(identifications=var("identifications"),scene=var("scene"),proposal=get(var("reading"),"/proposal"),
             partitions=merge(var("partition"),record(alternatives=map_(get(var("partition"),"/alternatives"),"alternative",merge(var("alternative"),
                 record(identifications=call("partition.decisions",var("alternative"),var("identifications")))))))))))),

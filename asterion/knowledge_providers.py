@@ -2175,39 +2175,76 @@ def compile_artist_audition(namespace, profile_id, compose_operation, extent_ope
 
 
 def taxonomy_order(taxonomy, *, scenery=False):
+    """Stable topological traversal, constrained by the owner's recognition slots."""
     families = keyed(taxonomy["families"])
-    def extras(scope, known):
-        return sorted((name for name, value in families.items() if value["scope"] == scope and name not in known),
-                      key=lambda name: (families[name].get("order", math.inf), name))
-    result = []
-    if not scenery:
-        for name in SUBJECT_ORDER:
-            if name == "SA":
-                result.extend(extras("subject", set(SUBJECT_ORDER) | {"EA"}))
-            if name in families:
-                result.append(name)
-            if name == "ET" and "EA" in families:
-                result.append("EA")
-    primary = SCENERY_ORDER if scenery else IMAGE_ORDER
-    result.extend(name for name in primary if name in families)
-    result.extend(extras("image", set(primary)))
-    if len(result) != len(set(result)):
-        fail("invalid_order", "Canonical taxonomy traversal repeats a family")
-    return result
+    subject_slots = []
+    for name in SUBJECT_ORDER:
+        if name == "SA":
+            subject_slots.append(sorted(n for n, f in families.items()
+                if f["scope"] == "subject" and n not in set(SUBJECT_ORDER) | {"EA"}))
+        subject_slots.append([name])
+        if name == "ET":
+            subject_slots.append(["EA"])
+    def slots_for(primary):
+        return [[n] for n in primary] + [sorted(n for n, f in families.items()
+            if f["scope"] == "image" and n not in primary)]
+    fixed_subject = set(SUBJECT_ORDER) | {"EA"}
+    fixed_image = set(IMAGE_ORDER) | set(SCENERY_ORDER)
+    for name, family in families.items():
+        scope = family.get("scope")
+        if scope not in ("subject", "image") or (name in fixed_subject and scope != "subject") or (name in fixed_image and scope != "image"):
+            fail("invalid_canonical_scope", "Family conflicts with canonical recognition scope", family=name)
+        deps = family.get("dependencies", [])
+        if not isinstance(deps, (list, tuple)) or any(not isinstance(d, str) or d not in families for d in deps):
+            fail("unknown_family_dependency", "Family prerequisite is not registered", family=name)
+        if len(set(deps)) != len(deps) or name in deps:
+            fail("invalid_family_dependency", "Repeated or self-referential family prerequisite", family=name)
+        order = family.get("order", math.inf)
+        if order != math.inf and (type(order) is not int or order < 0):
+            fail("invalid_order", "Family order must be a nonnegative integer", family=name)
+    def traverse(slots):
+        ranks = {name: index for index, slot in enumerate(slots) for name in slot if name in families}
+        remaining = set(ranks)
+        for name in remaining:
+            for dep in families[name].get("dependencies", []):
+                if dep in ranks and ranks[dep] > ranks[name]:
+                    fail("contradictory_family_order", "Prerequisite contradicts owner recognition order", family=name, dependency=dep)
+        result = []
+        while remaining:
+            available = [n for n in remaining if not any(d in remaining for d in families[n].get("dependencies", []))]
+            if not available:
+                fail("cyclic_family_dependency", "Canonical family prerequisites contain a cycle")
+            name = min(available, key=lambda n: (ranks[n], families[n].get("order", math.inf), n))
+            remaining.remove(name)
+            result.append(name)
+        return result
+    full = traverse(subject_slots + slots_for(IMAGE_ORDER))
+    if len(full) != len(families):
+        fail("invalid_order", "Canonical traversal omitted a registered family")
+    return traverse(slots_for(SCENERY_ORDER)) if scenery else full
 
 
 def compile_taxonomy(taxonomy):
     families = keyed(taxonomy["families"])
-    order = T(G(I(), "/sceneryOnly", C(False)), C(taxonomy_order(taxonomy, scenery=True)), C(taxonomy_order(taxonomy)))
+    full = taxonomy_order(taxonomy)
+    subject_order = [name for name in full if families[name]["scope"] == "subject"]
+    image_order = [name for name in full if families[name]["scope"] == "image"]
+    order = T(G(I(), "/sceneryOnly", C(False)), C(taxonomy_order(taxonomy, scenery=True)),
+              T(Q("eq", I("/subject"), C(None)), C(image_order), C(subject_order)))
     row = L([("family", At(C(families), V("familyID"))),
              ("observation", T(Q("in", V("familyID"), {"op": "keys", "value": I("/observations")}),
                                At(I("/observations"), V("familyID")), C({"status": "missing-evidence"})))],
-        Require(Either(Q("ne", G(V("family"), "/scope"), C("subject")),
-                       Q("eq", G(V("observation"), "/status"), C("missing-evidence")),
-                       Q("eq", G(V("observation"), "/subject", C(None)), I("/subject"))),
+        Require(Both(Either(Q("eq", G(V("observation"), "/status"), C("missing-evidence")),
+                            Q("eq", G(V("observation"), "/subject", C(None)), I("/subject"))),
+                     Either(Q("ne", G(V("observation"), "/status"), C("accepted")),
+                            Q("gt", Len(G(V("observation"), "/values", C([]))), C(0)))),
             R(family=V("familyID"), authority=V("family"), observation=V("observation"), subject=I("/subject")), "no-cross-subject-evidence-leakage"))
-    return Program(R(rows=Map(order, row, "familyID"), canonicalFactsAssertedVisible=C(False),
-                     subject=I("/subject"), state=C("traversed")))
+    return Program(Require(Both(
+        Either(Q("eq", I("/subject"), C(None)), Q("eq", G(I(), "/sceneryOnly", C(False)), C(False))),
+        Q("eq", Len(Filter({"op": "keys", "value": I("/observations")}, Q("in", V("item"), order))),
+          Len({"op": "keys", "value": I("/observations")}))),
+        R(rows=Map(order, row, "familyID"), canonicalFactsAssertedVisible=C(False),
+          subject=I("/subject"), state=C("traversed")), "recognition-traversal-scope"))
 
 
 def compile_taxonomy_page(taxonomy):
@@ -2277,7 +2314,7 @@ def compile_taxonomy_reconciliation(taxonomy, namespace, authority):
     """Check only affected canonical entries and their pinned Character roots."""
     families, terms = keyed(taxonomy["families"]), keyed(taxonomy["terms"])
     check_attribute = L([("family", At(V("attributePair"), C(0))), ("attribute", At(V("attributePair"), C(1)))],
-        Require(Both(Q("in", V("family"), C(sorted(families))),
+        Require(Both(Q("in", V("family"), C(sorted(n for n, f in families.items() if f["scope"] == "subject"))),
                      Q("in", G(V("attribute"), "/status"), C(["known", "unknown", "conflicted", "inapplicable"])),
                      Q("eq", Len(Filter(G(V("attribute"), "/values", C([])),
                         Both(Q("in", V("term"), C(sorted(terms))),
@@ -3756,8 +3793,10 @@ class KnowledgeProvider:
                     fail("unknown_canonical_family", "Candidate attribute references an unadmitted family", family=family)
                 if attribute.get("status") == "known" and not attribute.get("evidence"):
                     fail("unsupported_canonical_fact", "Canonical recognition attribute has no evidence")
-                if any(value not in terms for value in attribute.get("values", ())):
-                    fail("unknown_canonical_term", "Candidate attribute uses an unadmitted recognition term")
+                if families[family]["scope"] != "subject" or attribute.get("status") not in ("known", "unknown", "conflicted", "inapplicable"):
+                    fail("invalid_canonical_attribute", "Character attributes require subject scope and a canonical evidence state", family=family)
+                if any(value not in terms or terms[value]["family"] != family for value in attribute.get("values", ())):
+                    fail("unknown_canonical_term", "Candidate attribute uses a term outside its canonical family", family=family)
             entry_state = {**candidate, "identity": name,
                 "associationStatus": candidate.get("associationStatus", "unassociated")}
             entry_state.pop("revision", None)
