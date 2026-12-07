@@ -1,0 +1,250 @@
+//! Host-native, restartable E09 construction. Owned producer mechanisms make
+//! actual candidates; an independently owned frozen plan executes them before
+//! exact-byte CAS publication. The host supplies authority, never competence.
+use super::*;
+use super::learning_cycle::Work;
+
+#[path="native_creator_store.rs"]mod store;
+#[path="native_creator_source.rs"]mod evidence;
+#[path="native_creator_verify.rs"]mod verify;
+#[path="native_creator_successor.rs"]mod successor;
+#[path="native_creator_action.rs"]mod action;
+
+fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
+fn target<'a>(configuration:&'a Value,request:&Value)->Result<&'a Value>{
+    let key=operative::field(request,"target")?;
+    configuration["targets"].get(key).filter(|value|value.is_object()).ok_or_else(||"E_PERMISSION: actual construction target is outside the opening host grant".into())
+}
+fn trust_options(trust:&TrustedKeys)->Value{
+    json!({"trustedKeys":trust.keys.iter().map(|(owner,keys)|(owner.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
+        "revokedKeys":trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>(),
+        "minimumEpochs":trust.minimum_epoch.iter().map(|(owner,epoch)|(owner.to_string(),*epoch)).collect::<BTreeMap<_,_>>()})
+}
+fn authority_scope(configuration:&Value)->Result<String>{
+    let mut scope=configuration.clone();
+    // Live lease refresh can restore the same immutable originals. It cannot
+    // change evidence identity, rights, target, policy or any host effect.
+    if let Some(evidence)=scope["evidence"].as_object_mut(){for source in evidence.values_mut(){
+        if let Some(handle)=source["resource"].as_object_mut(){handle.retain(|key,_|!matches!(key.as_str(),"lease"|"lease_epoch"|"generation"));}
+    }}
+    operative::digest("native-creator-opening-authority",&scope)
+}
+fn admitted(state:&Value,evaluator:&Value)->Result<()>{
+    let review=&state["review"];let candidate=&state["candidate"];
+    if review["verifier"]!=evaluator["revision"]||review["independent"]!=true||review["candidateDigest"]!=state["candidateDigest"]||
+        review["candidateRevision"]!=candidate["revision"]||review["candidateSha256"]!=candidate["candidateSha256"]{
+        return Err("E_EVALUATION: independent review does not bind the actual staged candidate bytes".into());
+    }
+    let witnesses=review["witnesses"].as_object().ok_or("E_EVALUATION: actual independent construction witnesses")?;
+    if witnesses.get("profile_valid").is_none_or(|witness|witness["verdict"]!="true")||witnesses.values().any(|witness|witness["verdict"]!="true")||
+        state["request"]["obligations"].as_array().is_none_or(|rows|rows.iter().any(|row|row.as_str().is_none_or(|key|!witnesses.contains_key(key)))){
+        return Err("E_INCOMPLETE: a required independently observed construction obligation did not pass".into());
+    }
+    if state["request"]["derivative"]=="E09"&&state["successor"]["complete"]!=true{
+        return Err("E_INCOMPLETE: a constructed File Creator has not authored and independently admitted its held-out derivative without its predecessor".into());
+    }Ok(())
+}
+fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let published=state["publication"]["published"]==true;
+    let mut result=json!({"protocol":"asterion.native-creator/1","job":state["id"],"phase":state["phase"],"sequence":state["sequence"],
+        "producerNamespace":state["owner"],"producerRevision":state["baseline"],"derivative":state["request"]["derivative"],
+        "namespace":if published{&state["publication"]["namespace"]}else{&state["candidate"]["namespace"]},
+        "revision":if published{&state["publication"]["revision"]}else{&state["candidate"]["revision"]},"published":published,
+        "targetFile":state["targetFile"],"inspection":if state["targetFile"]["hostView"]==true{"registered"}else{"unregistered"},
+        "completedTasks":state["observations"].as_array().map(Vec::len).unwrap_or(0),"verification":state["reviewSummary"],
+        "uncertainty":state["native"]["uncertainty"],"successor":state["successorSummary"],"pending":state["pending"],
+        "status":if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
+    if state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
+    b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+}
+
+pub(super) fn call_limits(configuration:&Value,b:&Budget<'_>,memory:u64)->Result<Limits>{
+    let requested:Limits=serde_json::from_value(configuration["perCallBudget"].clone())?;
+    let mut remaining=b.limits.clone();remaining.work=remaining.work.saturating_sub(b.work);remaining.read_bytes=remaining.read_bytes.saturating_sub(b.read_bytes);
+    remaining.output_bytes=remaining.output_bytes.saturating_sub(b.output_bytes);remaining.branches=remaining.branches.saturating_sub(b.branches);
+    remaining.memory_bytes=remaining.memory_bytes.min(memory);let admitted=requested.intersection(&remaining);
+    if serde_json::to_value(&requested)?!=serde_json::to_value(&admitted)?{
+        return Err("E_RESOURCE_EXHAUSTED: the next frozen Creator call needs its complete admitted slice; resume with another grant".into());
+    }Ok(admitted)
+}
+
+/// A separate local budget cannot reset the caller's accumulated work. These
+/// totals are settled on success and failure, including retained output bytes.
+fn settle(local:&Budget<'_>,outer:&mut Budget<'_>)->Result<()>{
+    outer.charge(local.work,local.read_bytes)?;
+    outer.output_bytes=outer.output_bytes.checked_add(local.output_bytes).filter(|used|*used<=outer.limits.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: accumulated Creator output")?;
+    outer.branches=outer.branches.checked_add(local.branches).filter(|used|*used<=outer.limits.branches).ok_or("E_RESOURCE_EXHAUSTED: accumulated Creator branches")?;Ok(())
+}
+
+impl NativeSession{
+    fn creator_configuration(&self)->Result<Value>{
+        let configuration=self.task_runtime.as_ref().and_then(|runtime|runtime.get("creator")).ok_or("E_PERMISSION: the host has not granted native File Creator operations")?;
+        if configuration["executionAuthorized"]!=true||configuration["constructionGrant"]!=true||!self.compute||!self.edit||self.output_only||self.signing.is_none()||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(9)){
+            return Err("E_PERMISSION: actual E09 execution and separately granted host construction authority required".into());
+        }
+        for field in ["maximumCandidateBytes","materializationMemoryBytes","maximumEvidenceBytes","maximumInspectionBytes","maximumTasks"]{
+            if configuration[field].as_u64().is_none_or(|value|value==0){return Err("E_RESOURCE: native Creator needs explicit bounded construction and independent inspection grants".into());}
+        }
+        if configuration["maximumTasks"].as_u64().is_some_and(|value|value>4096){return Err("E_RESOURCE: independent task frontier exceeds the native bounded plan".into());}
+        Ok(configuration.clone())
+    }
+    fn creator_profile(&self,b:&mut Budget<'_>)->Result<Value>{
+        let id=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual E09 profile export")?.object.to_string();
+        self.source.record("objects",&id,b)?.ok_or_else(||"E_INCOMPLETE: actual independently owned E09 profile".into())
+    }
+    pub(super) fn creator_child(&self,path:&Path,revision:&str,configuration:&Value,b:&mut Budget<'_>,extra:Option<&Value>)->Result<(NativeSession,memory::Reservation)>{
+        let limits=call_limits(configuration,b,self.available_memory()?/2)?;
+        let child_memory=limits.memory_bytes.checked_mul(2).filter(|bytes|*bytes<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: independent child source and execution workspace")?;
+        let reserved=self.reserve_external(child_memory)?;let mut options=trust_options(&self.trust);
+        options["compute"]=json!(true);options["edit"]=json!(false);options["revision"]=json!(revision);options["observedTime"]=json!(self.now);
+        options["caller"]=json!("asterion-independent-construction-observer");options["budget"]=serde_json::to_value(&limits)?;options["budget"]["memory_bytes"]=json!(child_memory);
+        if let Some(extra)=extra{for(key,value)in extra.as_object().ok_or("E_TYPE: exact clean successor host capability")?{options[key]=value.clone();}}
+        let saved=b.limits.memory_bytes;b.limits.memory_bytes=saved.min(child_memory);
+        let opened=NativeSession::open_metered(path,&options,b);b.limits.memory_bytes=saved;let session=opened?;
+        if session.source.revision()!=revision{return Err("E_STALE: independently opened actual construction revision changed".into());}
+        Ok((session,reserved))
+    }
+    pub(super) fn creator_call(&self,child:&NativeSession,request:&Value,configuration:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        let limits=call_limits(configuration,b,child.available_memory()?)?;
+        // The child's memory is already reserved by creator_child. The same
+        // bounded grant applies to the actual invocation and all callbacks.
+        let mut local=Budget::new(limits,&cancel);let result=child.invoke_metered(request,&mut local,cancel.clone());
+        if result.is_err(){
+            // Some trapped sandbox paths return no final total receipt. The
+            // already admitted slice is a conservative debit, never zero.
+            local.work=local.limits.work;local.read_bytes=local.limits.read_bytes;
+            local.output_bytes=local.limits.output_bytes;local.branches=local.limits.branches;
+        }
+        let accounted=settle(&local,b);accounted?;result
+    }
+    pub(super) fn creator(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let configuration=self.creator_configuration()?;let operation=operative::field(q,"operation")?;
+        if !matches!(operation,"start"|"advance"|"inspect"|"cancel"){return Err("E_OPERATION: native File Creator work operation".into());}
+        let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,operation!="inspect")?;
+        let scope=authority_scope(&configuration)?;let current=work.load(self.source.namespace(),&self.trust,b)?;
+        if current.as_ref().is_some_and(|state|state["schema"]!="asterion.native-creator/1"||state["scope"]!=scope||state["baseline"]!=self.source.revision()){
+            return Err("E_REBASE_REQUIRED: actual Creator source, target or independent policy differs from its durable job".into());
+        }
+        if operation=="inspect"{
+            let mut observed=current.ok_or("E_UNAVAILABLE: actual native Creator job")?;
+            self.creator_recover_publication(&configuration,&mut observed,b)?;
+            self.creator_restore_view(&configuration,&mut observed,b,&cancel)?;
+            return summary(&observed,b);
+        }
+        let key=self.signing.as_ref().ok_or("E_AUTHORITY: actual E09 journal owner")?.clone();
+        let mut state=if operation=="start"{
+            let request=&q["request"];
+            if request.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"target"|"derivative"|"identity"|"mode"|"objective"|"evidence"|"obligations"|"operation"|"reconstructionOperation"|"acquisitionJob"|"seed"))){
+                return Err("E_PERMISSION: a construction request may select semantics, never host paths, keys or policy".into());
+            }
+            let target=target(&configuration,request)?;let derivative=operative::field(request,"derivative")?;Profile::parse(derivative)?;
+            let namespace=operative::field(target,"namespace")?;NamespaceId::from_str(namespace)?;
+            if namespace==self.source.namespace()||target["derivatives"].as_array().is_none_or(|rows|!rows.iter().any(|value|value==derivative))||
+                !matches!(request["mode"].as_str(),Some("original"|"reconstruction"))||request["identity"].as_str().is_none_or(str::is_empty)||
+                request["objective"]["namespace"]!=namespace||request["objective"]["identity"]!=request["identity"]||request["evidence"].as_array().is_none()||
+                request["obligations"]!=target["obligations"]||request["obligations"].as_array().is_none_or(Vec::is_empty)||target["preserve"].as_array().is_none(){
+                return Err("E_PERMISSION: actual native construction scope differs from its exact owner target grant".into());
+            }
+            if request["objective"].as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"identity"|"identities"|"profile_contract"|"export_policy"|"goals"|"constraints"|"nativeInputs"|"existingFile"|"immutableEvidence"|"repair"|"original"|"collectionSource"))){
+                return Err("E_PERMISSION: owned full-file construction receives only declared semantic objectives".into());
+            }
+            if request["acquisitionJob"].is_string()==request["operation"].is_string(){return Err("E_TYPE: choose one actual complete-file operation or one completed owned acquisition job".into());}
+            if let Some(expected)=target["expectedRevision"].as_str(){Digest::from_str(expected)?;}
+            let digest=operative::digest("native-creator-work-request",request)?;
+            if let Some(mut current)=current{
+                if current["requestDigest"]!=digest{return Err("E_CONFLICT: actual native Creator job was already assigned another request".into());}
+                self.creator_recover_publication(&configuration,&mut current,b)?;self.creator_restore_view(&configuration,&mut current,b,&cancel)?;
+                return summary(&current,b);
+            }
+            let(plan,plan_digest)=self.creator_plan(&configuration,request,b)?;
+            json!({"schema":"asterion.native-creator/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":scope,
+                "request":request,"requestDigest":digest,"planDigest":plan_digest,"plan":plan,"phase":"construction","sequence":0,"observations":[],"inspection":[],"attempt":0})
+        }else{current.ok_or("E_UNAVAILABLE: actual durable Creator job")?};
+        let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual Creator state retention")?;
+        let _state=self.reserve_external(retained)?;let saved=b.limits.memory_bytes;
+        b.limits.memory_bytes=saved.checked_sub(retained).filter(|memory|*memory>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: actual Creator state and next bounded phase")?;
+        let changed=(||->Result<()>{
+            self.creator_recover_publication(&configuration,&mut state,b)?;
+            if operation=="cancel"{
+                // A durable publication is irreversible within this work
+                // item. Cancellation stops pending effects and inspections.
+                if state["publication"]["published"]!=true{state["phase"]=json!("cancelled");}
+                else{self.creator_restore_view(&configuration,&mut state,b,&cancel)?;}
+            }else if operation=="advance"&&!matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){
+                self.advance_creator(&work,&configuration,&mut state,b,&cancel)?;
+            }
+            work.save(&mut state,&key,&configuration,b)
+        })();b.limits.memory_bytes=saved;changed?;summary(&state,b)
+    }
+    fn advance_creator(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let(plan,digest)=self.creator_plan(configuration,&state["request"],b)?;
+        if state["planDigest"]!=digest||state["plan"]!=plan{return Err("E_STALE: actual independent frozen construction plan changed".into());}
+        match operative::field(state,"phase")?{
+            "construction"=>{self.creator_source(work,configuration,state,b,cancel)?;state["phase"]=json!(if state["native"].is_object(){"materialization"}else{"fitting"});},
+            "fitting"=>{self.creator_fit(configuration,state,b,cancel)?;},
+            "assembly"=>{self.creator_source(work,configuration,state,b,cancel)?;state["phase"]=json!("materialization");},
+            "materialization"=>{self.creator_materialize(work,configuration,state,b,cancel)?;state["phase"]=json!("inspection");},
+            "inspection"=>{self.creator_inspect(configuration,state,b,cancel)?;},
+            "verification"=>{self.creator_task(configuration,state,b,cancel)?;},
+            "succession"=>{self.creator_successor(configuration,state,b,cancel)?;},
+            "review"=>{
+                self.creator_review(configuration,state,b,cancel)?;
+                if admitted(state,&configuration["evaluator"]).is_ok(){state["phase"]=json!("publication");}
+                else{state["phase"]=json!("rejected");state["pending"]=json!("The actual independently reviewed candidate did not satisfy every mandatory obligation.");}
+            },
+            "publication"=>{
+                let result=self.creator_publish(configuration,state,b,cancel)?;
+                if result["published"]!=true||result["revision"]!=state["candidate"]["revision"]{return Err("E_INTEGRITY: actual publication result changed admitted target".into());}
+                state["publication"]=result;state["phase"]=json!("registration");
+            },
+            "registration"=>{
+                self.creator_restore_view(configuration,state,b,cancel)?;
+            },
+            _=>return Err("E_INTEGRITY: unknown native Creator durable phase".into()),
+        }Ok(())
+    }
+
+    fn creator_restore_view(&mut self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        if state["publication"]["published"]!=true{return Ok(());}
+        let publication=&state["publication"];let namespace=operative::field(publication,"namespace")?;let revision=operative::field(publication,"revision")?;
+        let generation=self.leases.lock().map_err(|_|"E_INTERNAL: actual constructed view lease book")?.generation();
+        if self.registered_views.get(namespace).is_some_and(|view|view.source.revision()==revision)&&state["targetFile"]["generation"]==generation{
+            state["phase"]=json!("complete");return Ok(());
+        }
+        let target=target(configuration,&state["request"])?;let mut envelope=trust_options(&self.trust);
+        for field in ["namespace","revision","object","manifestChunk"]{envelope[field]=publication[field].clone();}
+        envelope["path"]=target["path"].clone();envelope["signingKeyFile"]=target["signingKeyFile"].clone();
+        envelope["construct"]=json!(true);envelope["edit"]=json!(true);envelope["registrationGrant"]=json!(true);envelope["title"]=state["request"]["identity"].clone();
+        envelope["budget"]=serde_json::to_value(&b.limits)?;
+        let registered=self.register_constructed(&envelope,b,cancel.clone())?;
+        if registered["namespace"]!=publication["namespace"]||registered["revision"]!=publication["revision"]{return Err("E_STALE: actual created-file native view changed identity".into());}
+        state["targetFile"]=registered;state["phase"]=json!("complete");Ok(())
+    }
+}
+
+#[cfg(test)]mod future_admission{
+    use super::*;
+    #[test]fn a_claimed_successor_without_actual_new_derivative_authorship_is_not_admitted(){
+        let mut state=json!({"request":{"derivative":"E09","obligations":["profile_valid"]},"candidateDigest":"candidate","candidate":{"revision":"revision","candidateSha256":"bytes"},
+            "review":{"verifier":"independent","independent":true,"candidateDigest":"candidate","candidateRevision":"revision","candidateSha256":"bytes","witnesses":{"profile_valid":{"verdict":"true"}}}});
+        assert!(admitted(&state,&json!({"revision":"independent"})).is_err());
+        state["successor"]=json!({"complete":true});assert!(admitted(&state,&json!({"revision":"independent"})).is_ok());
+        state["review"]["candidateSha256"]=json!("another-file");assert!(admitted(&state,&json!({"revision":"independent"})).is_err());
+    }
+    #[test]fn refreshed_evidence_leases_cannot_retarget_a_durable_creator_authority(){
+        let mut grant=json!({"evidence":{"one":{"resource":{"namespace":"owner","revision":"original","object":"input","lease":"old","lease_epoch":1,"generation":1}}},"targets":{}});
+        let original=authority_scope(&grant).unwrap();grant["evidence"]["one"]["resource"]["lease"]=json!("renewed");
+        assert_eq!(authority_scope(&grant).unwrap(),original);grant["evidence"]["one"]["resource"]["revision"]=json!("replacement");
+        assert_ne!(authority_scope(&grant).unwrap(),original);
+    }
+    #[test]fn every_granted_obligation_and_every_reported_witness_must_pass_for_actual_candidate_bytes(){
+        let mut state=json!({"request":{"derivative":"K04","obligations":["profile_valid","independent_style_study"]},"candidateDigest":"actual-candidate",
+            "candidate":{"revision":"actual-revision","candidateSha256":"actual-bytes"},"review":{"verifier":"frozen-reviewer","independent":true,
+                "candidateDigest":"actual-candidate","candidateRevision":"actual-revision","candidateSha256":"actual-bytes","witnesses":{"profile_valid":{"verdict":"true"}}}});
+        let evaluator=json!({"revision":"frozen-reviewer"});assert!(admitted(&state,&evaluator).is_err());
+        state["review"]["witnesses"]["independent_style_study"]=json!({"verdict":"unknown"});assert!(admitted(&state,&evaluator).is_err());
+        state["review"]["witnesses"]["independent_style_study"]=json!({"verdict":"true"});assert!(admitted(&state,&evaluator).is_ok());
+        state["review"]["witnesses"]["retained_geometry"]=json!({"verdict":"false"});assert!(admitted(&state,&evaluator).is_err());
+    }
+}

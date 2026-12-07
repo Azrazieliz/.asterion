@@ -574,9 +574,12 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::
     ui.button(f,[24.,100.,84.,32.],"Back",back,false)?;ui.text(f,124.,124.,22.,card["title"].as_str().unwrap_or(""),INK,w-148.,Face::Serif)?;
     let result=if knowledge{information(s,snapshot,&context,f,inner,grant,retained,c)}else{draw_content(s,snapshot,card,f,inner,true,grant,retained,c)};
     if let Err(e)=result{if c.load(Ordering::Acquire){return Err(e);}ui.error(f,inner,&e.to_string())?;}
-    let has_view=identification::applicable(&card["native"])||is_mesh(snapshot,card)||is_image(snapshot,card)||matches!(card["medium"].as_str(),Some("audio"|"audio-study"|"independent-asset"));
+    let has_text=crate::operative::text::available(&card["native"]);
+    let has_view=has_text||identification::applicable(&card["native"])||is_mesh(snapshot,card)||is_image(snapshot,card)||matches!(card["medium"].as_str(),Some("audio"|"audio-study"|"independent-asset"));
     let narrow=w<340.;let menu_width=if narrow{(w-58.)*0.5}else{112.};
-    if has_view{let mut menu=action(snapshot,"viewMenu");menu["object"]=json!(id);ui.button(f,[24.,h-62.,menu_width,28.],if narrow{"View"}else{"View options"},menu,false)?;}
+    if has_view{let mut menu=action(snapshot,if has_text{"nativeText"}else{"viewMenu"});menu["object"]=json!(id);
+        if has_text{menu["operation"]=json!("read");menu["open"]=json!(true);}
+        ui.button(f,[24.,h-62.,menu_width,28.],if has_text{if narrow{"Read"}else{"Read and select"}}else if narrow{"View"}else{"View options"},menu,false)?;}
     let mut details=select_action(snapshot,id);details["feature"]=s.view_state["selected"]["feature"].clone();details["nativePath"]=s.view_state["selected"]["nativePath"].clone();details["pane"]=json!(if knowledge{"representation"}else{"knowledge"});
     let details_x=if has_view{34.+menu_width}else{24.};ui.button(f,[details_x,h-62.,(w-details_x-24.).min(150.),28.],if narrow{if knowledge{"Content"}else{"Details"}}else if knowledge{"Representation"}else{"Knowledge"},details,knowledge)?;
     if side>0.{

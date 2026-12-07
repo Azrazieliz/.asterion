@@ -216,6 +216,7 @@ def document_functions(bounds):
 
 def document_task_program(namespace, plan, entries, functions, passage_body):
     """Bind the actual E07 passage path to authenticated durable native tasks."""
+    from .document_exports import selected_export as document_export
     limits = document_limits(plan["document_continuation"])
     if "document_outline" not in entries or not plan.get("mechanism_identity"):
         raise OwnedFault("incomplete_plan", "Long writing requires its owned outline decoder and exact task entry")
@@ -321,7 +322,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         fulfilledObligations=get(var("next"), "/fulfilled"), complete=complete, coordinateSystem=const("unicode-scalar"),
         seed=get(request, "/seed"), empiricalAcceptance=const("pending"), canonicalAcceptance=const(False))
     final = replace_inputs(native_result("E07", namespace, plan, payload=retained, construction=retained, encoded=var("encoded_output"),
-        format_="txt", medium="media:text"), request)
+        format_=get(var("encoded_output"), "/format"), medium="media:text"), request)
     partial = replace_inputs(native_result("E07", namespace, plan, payload=retained, construction=retained, medium="media:text"), request)
     stage = bind([
         ("scope", scope),
@@ -331,7 +332,8 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         ("document_state", branch(first, call("document.initialize", request), get(prior, "/document"))),
         ("next", call("document.step", state, request)),
         ("completed_obligations", require(branch(complete, compare("eq", length(get(var("next"), "/pending")), const(0)), const(True)), const(True), "complete-document-retains-no-undischarged-obligation")),
-        ("result", branch(complete, bind([("encoded_output", get(native_invocation(namespace, entries["export"], record(text=get(var("next"), "/text"))), "/result"))], final), partial)),
+        ("result", branch(complete, bind([("encoded_output", document_export(namespace, entries, request,
+            get(var("next"), "/text"), get(var("next"), "/passages")))], final), partial)),
     ], record(protocol=const("asterion.continuation/1"), status=branch(complete, const("completed"), const("yielded")),
         phase=branch(complete, const("complete-long-document-candidate"), const("retained-passage-boundary")), nativeState=var("result"),
         continuation=branch(complete, const(None), record(schema=const("asterion.document-continuation/1"), scope=var("scope"), document=var("next"))), retainedArtifacts=const([])))

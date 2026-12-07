@@ -331,6 +331,7 @@ class RealisticModel(MediaFlow):
     def __init__(self, spec):
         super().__init__(spec)
         self.radiance_scene = NativeSequence(spec)
+        self.radiance_inverse = NativeSequence(spec)
         self.radiance_source_context = nn.Linear(spec.latent_channels, spec.context_width)
 
     def physical_context(self, image, native, native_mask=None):
@@ -340,6 +341,27 @@ class RealisticModel(MediaFlow):
             native_mask = torch.ones((native.shape[0],1,1,native.shape[1]),device=native.device,dtype=torch.bool)
         mask = torch.ones((native.shape[0],1,1,fields.shape[1]),device=native.device,dtype=torch.bool)
         return torch.cat((native, fields),1), torch.cat((native_mask,mask),-1)
+
+    def inverse_context(self, images, native, native_mask, fit_valid):
+        """Only original fit views condition physical hypothesis construction.
+
+        The withheld view camera/exposure metadata can be present in typed
+        native context, but its pixels are masked before the owned encoder and
+        cannot influence the proposed material, illumination or geometry.
+        """
+        if images.ndim!=5 or fit_valid.shape!=images.shape[:2] or fit_valid.dtype!=torch.bool:
+            raise OwnedFault("invalid_evidence_partition","Inverse construction requires the actual per-view fit partition")
+        batch,views,channels,height,width=images.shape
+        selected=images*fit_valid[:,:,None,None,None].to(images.dtype)
+        latent=self.codec.encode(selected.reshape(batch*views,channels,height,width))
+        fields=self.radiance_source_context(latent.flatten(2).transpose(1,2))
+        extent=fields.shape[1]
+        fields=fields.reshape(batch,views,extent,self.spec.context_width)*fit_valid[:,:,None,None].to(fields.dtype)
+        fields=fields.reshape(batch,views*extent,self.spec.context_width)
+        if native_mask is None:
+            native_mask=torch.ones((batch,1,1,native.shape[1]),device=native.device,dtype=torch.bool)
+        mask=fit_valid[:,:,None].expand(batch,views,extent).reshape(batch,1,1,views*extent)
+        return torch.cat((native,fields),1),torch.cat((native_mask,mask),-1)
 
 
 class AnimationModel(MediaFlow):

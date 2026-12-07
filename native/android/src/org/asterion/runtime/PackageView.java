@@ -36,6 +36,7 @@ public final class PackageView extends View implements AutoCloseable {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final AudioTransport audio;
+    private final NativeTextPane textPane;
     private Bitmap bitmap;
     private volatile boolean closed;
     private boolean pending;
@@ -59,6 +60,7 @@ public final class PackageView extends View implements AutoCloseable {
         super(context);
         this.file = file;
         this.audio = new AudioTransport(file);
+        this.textPane = new NativeTextPane(this,file,worker,this::editCommand);
         setFocusable(true);
         setFocusableInTouchMode(true);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
@@ -81,7 +83,7 @@ public final class PackageView extends View implements AutoCloseable {
                     file.request("{\"method\":\"textScale\",\"percent\":"+textScale+"}");
                     appliedScale=textScale;
                 }
-                JSONObject selection=null,prompt=null,editor=null,conversation=null,nativeMenu=null,nativeSearch=null,taskPrompt=null,taskReply=null;
+                JSONObject selection=null,prompt=null,editor=null,conversation=null,nativeMenu=null,nativeSearch=null,taskPrompt=null,taskReply=null,creatorReply=null,textReply=null;
                 if (event != null) {
                     String response=file.request(event);
                     if(response.startsWith("{")){
@@ -95,10 +97,14 @@ public final class PackageView extends View implements AutoCloseable {
                         nativeMenu=reply.optJSONObject("nativeMenu");nativeSearch=reply.optJSONObject("nativeSearchPrompt");
                         taskPrompt=reply.optJSONObject("taskPrompt");if(taskPrompt==null)taskPrompt=reply.optJSONObject("actionPrompt");
                         if("asterion.action-task/1".equals(reply.optString("protocol")))taskReply=reply;
+                        if("asterion.native-creator/1".equals(reply.optString("protocol")))creatorReply=reply;
+                        if("asterion.native-text/1".equals(reply.optString("protocol"))&&reply.optBoolean("open")&&"read".equals(reply.optString("operation")))textReply=reply;
                     }
                 }
                 final JSONObject selectedContext=selection,commandContext=prompt,editorContext=editor,conversationReply=conversation,menuContext=nativeMenu,searchContext=nativeSearch;
                 final JSONObject productionPrompt=taskPrompt,productionTask=taskReply;
+                final JSONObject constructionJob=creatorReply;
+                final JSONObject authoredText=textReply;
                 if(closed)return;
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
                 String signature=state.optString("media")+"@"+state.optLong("mediaGeneration");
@@ -137,6 +143,8 @@ public final class PackageView extends View implements AutoCloseable {
                     if(searchContext!=null)searchNativeKnowledge(searchContext);
                     if(productionPrompt!=null)editTask(productionPrompt);
                     if(productionTask!=null)showTask(productionTask,true);
+                    if(constructionJob!=null)showCreator(constructionJob,true);
+                    if(authoredText!=null)textPane.show(authoredText);
                     removeCallbacks(advance);
                     if (state.optBoolean("playing")) postDelayed(advance,50);
                 });
@@ -264,6 +272,7 @@ public final class PackageView extends View implements AutoCloseable {
         worker.execute(()->{try{
             JSONObject output=new JSONObject(file.request(request.toString()));
             post(()->{progress.dismiss();if(closed)return;
+                if("asterion.native-creator/1".equals(output.optString("protocol"))){showCreator(output,true);return;}
                 JSONArray produced=output.optJSONArray("outputs");
                 if(produced!=null&&produced.length()>0)showTaskOutputs(output);
                 else{Toast.makeText(getContext(),"Native action completed.",Toast.LENGTH_SHORT).show();refresh();}
@@ -271,6 +280,72 @@ public final class PackageView extends View implements AutoCloseable {
         }catch(Exception error){post(()->{progress.dismiss();if(!closed){taskError(error);refresh();}});}});
     }
     private void taskError(Exception error){if(!closed)Toast.makeText(getContext(),String.valueOf(error.getMessage()),Toast.LENGTH_LONG).show();}
+    private void showCreator(JSONObject value,boolean run){
+        if(closed)return;try{new CreatorPanel(value).open(run);}catch(Exception error){taskError(error);}
+    }
+    private final class CreatorPanel{
+        final String id,sourceRevision;final android.widget.TextView status;final AlertDialog dialog;
+        final android.widget.Button proceed,pause,cancel,inspect;
+        volatile boolean continuing=false,active=true,running=false;JSONObject latest;
+        CreatorPanel(JSONObject value)throws Exception{
+            id=value.getString("job");sourceRevision=value.getString("producerRevision");latest=value;
+            android.widget.LinearLayout layout=new android.widget.LinearLayout(getContext());layout.setOrientation(1);
+            status=conversationText("");layout.addView(status);proceed=control("Continue",layout);pause=control("Pause",layout);
+            cancel=control("Cancel construction",layout);inspect=control("Open created file",layout);
+            dialog=new AlertDialog.Builder(getContext()).setTitle("File construction").setView(layout).setNegativeButton("Close",null).create();
+            dialog.setOnDismissListener(d->{active=false;continuing=false;});
+            proceed.setOnClickListener(v->advance());pause.setOnClickListener(v->interrupt(false));cancel.setOnClickListener(v->interrupt(true));
+            inspect.setOnClickListener(v->{JSONObject target=latest.optJSONObject("targetFile");if(target!=null)openCreatedFile(target);});update(value);
+        }
+        android.widget.Button control(String name,android.widget.LinearLayout layout){android.widget.Button button=new android.widget.Button(getContext());button.setAllCaps(false);button.setText(name);layout.addView(button);return button;}
+        boolean terminal(JSONObject value){String phase=value.optString("phase");return phase.equals("complete")||phase.equals("rejected")||phase.equals("cancelled");}
+        JSONObject request(String operation)throws Exception{return new JSONObject(file.request(new JSONObject().put("method","nativeCreator").put("operation",operation)
+            .put("job",id).put("consumerRevision",sourceRevision).toString()));}
+        void open(boolean run){dialog.show();if(run)advance();}
+        void update(JSONObject value){
+            latest=value;if(closed||!active)return;
+            String phase=value.optString("phase","pending"),message=phase.replace('_',' ')+" · "+value.optString("derivative")+" · checkpoint "+value.optLong("sequence");
+            if(value.has("pending")&&!value.isNull("pending"))message+="\n"+String.valueOf(value.opt("pending"));
+            if(value.optBoolean("published"))message+="\nThe independently reviewed file has been published.";
+            status.setText(message);proceed.setEnabled(!running&&!terminal(value));pause.setEnabled(!terminal(value));cancel.setEnabled(!terminal(value));
+            inspect.setEnabled(phase.equals("complete")&&value.optJSONObject("targetFile")!=null);
+        }
+        void advance(){
+            if(running||closed||!active)return;running=true;continuing=true;proceed.setEnabled(false);
+            worker.execute(()->{try{
+                JSONObject value=request("inspect");
+                while(active&&!closed&&continuing&&!terminal(value)){
+                    value=request("advance");final JSONObject current=value;post(()->update(current));
+                }
+            }catch(Exception error){post(()->{if(active&&!closed)taskError(error);});}
+            finally{running=false;try{final JSONObject current=request("inspect");post(()->{update(current);if(active&&!closed&&current.optString("phase").equals("complete"))openCreatedFile(current.optJSONObject("targetFile"));});}
+                catch(Exception error){post(()->{if(active&&!closed)taskError(error);});}}
+            });
+        }
+        void interrupt(boolean stop){
+            continuing=false;if(running)file.cancel();
+            worker.execute(()->{try{final JSONObject value=request(stop?"cancel":"inspect");post(()->{update(value);if(!stop&&active&&!closed)status.append("\nPaused at the last durable checkpoint. Continue preserves the exact sources and independent plan.");});}
+                catch(Exception error){post(()->taskError(error));}});
+        }
+    }
+    private void openCreatedFile(JSONObject target){
+        if(closed||target==null)return;
+        worker.execute(()->{NativePackage created=null;try{
+            JSONObject capability=new JSONObject(file.request(new JSONObject().put("method","nativeConstructedView").put("namespace",target.getString("namespace"))
+                .put("revision",target.getString("revision")).toString()));
+            if("K07".equals(capability.optString("profile"))){post(()->{if(!closed)Toast.makeText(getContext(),"The Identification Taxonomy is available to authorized native queries.",Toast.LENGTH_LONG).show();});return;}
+            created=new NativePackage(new java.io.File(capability.getString("path")),capability.getJSONObject("hostOptions").toString());
+            final NativePackage independent=created;post(()->{
+                if(closed){independent.close();return;}
+                PackageView viewer=new PackageView(getContext(),independent);viewer.setInputPicker(inputPicker);viewer.setFrameObserver(frameObserver);
+                android.widget.FrameLayout layout=new android.widget.FrameLayout(getContext());layout.addView(viewer,new android.widget.FrameLayout.LayoutParams(-1,-1));
+                AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Created "+capability.optString("profile","file")).setView(layout).setNegativeButton("Close",null).create();
+                dialog.setOnDismissListener(d->{viewer.close();independent.close();});dialog.show();
+                if(dialog.getWindow()!=null)dialog.getWindow().setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT);
+                viewer.refresh();
+            });
+        }catch(Exception error){if(created!=null)created.close();post(()->taskError(error));}});
+    }
     public void showRetainedTasks(){showRetainedTasks(null,null);}
     private void showRetainedTasks(String object,Long after){
         worker.execute(()->{try{
@@ -332,7 +407,7 @@ public final class PackageView extends View implements AutoCloseable {
         JSONArray values=output.optJSONArray("outputs");if(values==null||values.length()==0)values=output.optJSONArray("objects");if(values==null)return;
         for(int i=0;i<values.length();i++){JSONObject value=values.optJSONObject(i);if(value==null)continue;if(value.has("production")){collectTaskOutputs(value.getJSONObject("production"),options);continue;}
             if(!value.has("object"))continue;JSONObject request=new JSONObject().put("method","viewSelect").put("object",value.getString("object"));
-            for(String key:new String[]{"namespace","revision","outputView"})if(value.has(key))request.put(key,value.get(key));
+            for(String key:new String[]{"namespace","revision","outputView","hostView"})if(value.has(key))request.put(key,value.get(key));
             if(value.has("revision"))request.put("expected",value.getString("revision"));
             options.put(new JSONObject().put("label",value.optString("title","Inspect output "+(options.length()+1))).put("request",request));
         }
@@ -435,6 +510,11 @@ public final class PackageView extends View implements AutoCloseable {
                     .setPositiveButton("Keep current revision",null).show();return;
             }
             String state=reply.optString("state");
+            if("constructing".equals(state)){
+                JSONObject result=reply.getJSONObject("result");
+                if(!"asterion.native-creator/1".equals(result.optString("protocol")))throw new IOException("E_CONTEXT: actual construction job response");
+                showCreator(result,true);return;
+            }
             if("ambiguous".equals(state)){
                 JSONArray alternatives=reply.getJSONArray("alternatives");
                 if(alternatives.length()==0)throw new IOException("E_CONTEXT: no recorded clarification choices");
@@ -673,6 +753,6 @@ public final class PackageView extends View implements AutoCloseable {
     }
     @Override public boolean performClick() { super.performClick(); return true; }
     @Override public void close() {
-        closed=true;frameObserver=null; removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
+        closed=true;frameObserver=null;textPane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
     }
 }

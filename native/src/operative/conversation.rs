@@ -21,6 +21,15 @@ pub struct Context {
     pub contract_versions:BTreeMap<String,String>,pub resolver_revision:String,
     pub renderer_revision:String,pub numeric_policy:String,pub explicit_time:Option<u64>,
     pub creative_authorization:Option<CreativeAuthorization>,
+    /// Public semantic choices from the opening host and the actual signed
+    /// E09 actions. No path, signing key or evaluator policy enters language
+    /// interpretation. Empty legacy contexts preserve their original hash.
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub construction_actions:BTreeMap<String,Value>,
+    /// Literal selected text and its actual native semantic correspondence.
+    /// Omitted legacy contexts retain their original canonical fingerprint.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub text_selection:Option<super::text::Selection>,
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +59,7 @@ pub enum Interpretation {
     /// and allocation history in one guarded K07 transaction. Generic patches
     /// remain unable to bypass that namespace authority.
     Canonical{namespace:String,expected_revision:String,action:Value,referents:BTreeSet<String>},
+    Construction{namespace:String,action:String,parameters:Value,referents:BTreeSet<String>},
     Creative{namespace:String,operation:String,inputs:Value,referents:BTreeSet<String>},
 }
 pub trait Resolver {
@@ -87,6 +97,11 @@ impl Context {
                 return Err("E_CONTEXT: selection does not match pinned scope".into());
             }
         }
+        if let Some(text)=&self.text_selection{
+            if self.selection.as_ref().is_none_or(|handle|handle.selector!=text.path)||text.start>=text.end||text.sha256.len()!=64{
+                return Err("E_CONTEXT: literal text range has no matching native selection".into());
+            }
+        }
         if !self.revision_pins.is_empty()&&self.revisions.iter().any(|(namespace,revision)|!self.revision_pins.get(namespace).is_some_and(|pins|pins.contains(revision))){
             return Err("E_CONTEXT: default revision missing from the complete pin set".into());
         }
@@ -101,7 +116,7 @@ impl Context {
 fn references(i:&Interpretation)->(&str,BTreeSet<String>) {
     match i {
         Interpretation::Query{namespace,referents,..}|Interpretation::Creative{namespace,referents,..}|
-        Interpretation::Canonical{namespace,referents,..}=>(namespace,referents.clone()),
+        Interpretation::Canonical{namespace,referents,..}|Interpretation::Construction{namespace,referents,..}=>(namespace,referents.clone()),
         Interpretation::Edit{patch}=>(patch.namespace.as_str(),patch.targets.iter().map(|c|c.id.clone()).collect()),
     }
 }
@@ -133,6 +148,14 @@ pub(crate) fn ground(i:&Interpretation,c:&Context,s:&dyn Snapshot,l:&Lease,b:&mu
                 action["contextId"]!=c.fingerprint()?||action["intent"]!=c.utterance||
                 !matches!(action["operation"].as_str(),Some("add"|"update"|"retire")){
                 return Err("E_PERMISSION: canonical request lacks its exact captured owner edit scope".into());
+            }
+        }
+        Interpretation::Construction{action,parameters,referents,..}=>{
+            let descriptor=c.construction_actions.get(action).ok_or("E_PERMISSION: construction action is absent from the complete captured host scope")?;
+            let actual=descriptor["referents"].as_array().ok_or("E_CONTEXT: native construction action referents")?.iter()
+                .map(|value|value.as_str().map(str::to_owned).ok_or_else(||"E_CONTEXT: actual construction referent".into())).collect::<Result<BTreeSet<String>>>()?;
+            if !l.effects.contains("candidate.write")||*referents!=actual||!crate::owned_decode::valid(parameters,&descriptor["input_schema"])||parameters["instruction"]!=c.utterance{
+                return Err("E_PERMISSION: construction interpretation differs from its actual signed action, exact request or host-granted semantic choices".into());
             }
         }
         _=>{},

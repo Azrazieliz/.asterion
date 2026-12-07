@@ -4,6 +4,7 @@
 use crate::{operative::{self,Budget},Result};
 use serde_json::{json,Value};
 use std::collections::BTreeSet;
+#[path="native_independent_review.rs"]mod owner_review;
 
 fn number(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite independent measurement scalar".into())}
 fn positive(value:&Value)->Result<f64>{let v=number(value)?;if v<=0.{return Err("E_RANGE: positive measurement scale".into());}Ok(v)}
@@ -192,6 +193,7 @@ fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<O
         "numeric"=>numeric(actual,truth,spec,b),"sequence-edits"=>sequence(actual,truth,spec,b),"canonical-set"=>sets(actual,truth,spec,b),
         "point-samples"=>points(actual,truth,spec,b),"protected-rgba"=>protected(actual,truth,spec,b),"waveform"=>waveform(actual,truth,spec,b),
         "spectral-window"=>spectrum(actual,truth,spec,b),"assertions"=>assertions(actual,truth,spec,b),
+        "owner-review"=>owner_review::measure(actual,truth,spec,b),
         _=>Err("E_UNSUPPORTED: independent measurement algorithm".into()),
     }
 }
@@ -208,7 +210,7 @@ pub fn measure(spec:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
         "measurement":spec["measure"],"releaseAcceptance":false,"continuousOrUnobservedClaims":false});
     if spec["kind"]=="exact"{
         result["kind"]=json!("exact");let tolerance=number(&spec["maximumLoss"])?;if tolerance<0.{return Err("E_RANGE: independent exact tolerance".into());}
-        if matches!(spec["measure"].as_str(),Some("canonical-set"|"protected-rgba"|"assertions"))&&tolerance!=0.{
+        if matches!(spec["measure"].as_str(),Some("canonical-set"|"protected-rgba"|"assertions"|"owner-review"))&&tolerance!=0.{
             return Err("E_RANGE: required exact observations cannot admit a failed invariant".into());
         }
         if let Some(value)=candidate{result["verdict"]=json!(if value.loss<=tolerance{"true"}else{"false"});result["loss"]=json!(value.loss);

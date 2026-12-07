@@ -8,6 +8,7 @@ from .identification_native import filter_,all_,keys,object_,scoped_request,boun
 
 
 def discourse_program(namespace,plan,operations):
+    from .document_exports import selected_export as document_export
     entries={key:operations[name] for key,name in plan["entries"].items()}
     required={"context","plan","plan_context","document","revision","semantic_parser","source_decode","claim_tokens","judge","export"}
     if not required<=entries.keys():
@@ -85,7 +86,7 @@ def discourse_program(namespace,plan,operations):
             "body":concat(var("acc"),map_(concat(get(var("event"),"/preconditions"),get(var("event"),"/effects")),"claim",
                 call("judge_claim",var("text"),var("claim"),var("event"),get(var("condition"),"/context"),get(var("condition"),"/mask"))))}),
         ("consistent",require(all_(var("witnesses"),"witness",compare("ne",get(var("witness"),"/status"),const("contradicted"))),const(True),"semantic-parse-back-contradiction")),
-        ("encoded_output",get(native_invocation(namespace,entries["export"],record(text=var("text"))),"/result")),
+        ("encoded_output",document_export(namespace,entries,inputs,var("text"))),
         ("result_extent",require(compare("le",{"op":"bytes.length","bytes":get(var("encoded_output"),"/bytes")},const(plan["revision_limits"]["maximum_result_bytes"])),const(True),"complete-document-result-resource-profile")),
     ]
     retained=record(text=var("text"),plan=var("plan"),planTokens=get(var("selected"),"/tokens"),tokens=get(var("document"),"/tokens"),
@@ -99,4 +100,4 @@ def discourse_program(namespace,plan,operations):
         from .document_continuation_native import document_task_program
         return document_task_program(namespace,plan,entries,functions,bind(values,retained))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,
-        "body":bind(values,native_result("E07",namespace,plan,payload=retained,construction=retained,encoded=var("encoded_output"),format_="txt",medium="media:text"))}
+        "body":bind(values,native_result("E07",namespace,plan,payload=retained,construction=retained,encoded=var("encoded_output"),format_=get(var("encoded_output"),"/format"),medium="media:text"))}

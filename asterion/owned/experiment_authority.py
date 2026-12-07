@@ -33,6 +33,9 @@ HOST_METHODS = {
     "derivativeAction": frozenset(),
     "nativeExperience": frozenset({"/publicationGrant"}),
     "nativeLearningCycle": frozenset(),
+    # Automated trials may inspect a separately collected owner review. Human
+    # answers are entered only through the actual owner-review host surface.
+    "nativeReview": frozenset(),
 }
 OPERATIONS = {
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage",
@@ -46,6 +49,7 @@ OPERATIONS = {
     "derivativeAction": {"prepare", "invoke"},
     "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
     "nativeLearningCycle": {"start", "advance", "inspect", "cancel"},
+    "nativeReview": {"result"},
 }
 READ_ONLY = {
     "nativeTask": {"describeExport", "state", "list", "specification", "checkpoint", "readArtifact", "artifactInfo", "receipt", "events", "storage"},
@@ -54,6 +58,7 @@ READ_ONLY = {
     "derivativeTask": {"prepare", "list", "state", "result"},
     "derivativeAction": {"prepare", "invoke"},
     "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect"},
+    "nativeReview": {"result"},
 }
 SENSITIVE_FIELDS = frozenset(pointer[1:] for pointers in HOST_METHODS.values() for pointer in pointers if pointer.count("/") == 1) - {"namespace", "profile", "maximumCandidateBytes", "maximumEvidenceBytes"}
 CHUNK_PATH = re.compile(r"/chunks/(0|[1-9][0-9]*)/path\Z")

@@ -3,6 +3,7 @@
 //! ambient network access, or permission to silently advance a revision pin.
 pub mod contracts;
 pub mod conversation;
+pub mod text;
 pub mod leases;
 pub mod transactions;
 pub mod durable;

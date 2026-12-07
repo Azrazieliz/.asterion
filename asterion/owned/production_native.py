@@ -159,6 +159,7 @@ def audio_program(profile, namespace, plan, operations):
 
 
 def text_program(profile, namespace, plan, operations):
+    from .document_exports import selected_export as document_export
     if profile != "E07":
         raise OwnedFault("incompatible_plan", "Owned document controller requires Writing")
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
@@ -174,12 +175,12 @@ def text_program(profile, namespace, plan, operations):
         ("documents", get(native_invocation(namespace, entries["document"], record(context_tensor=get(var("condition"), "/context"), context_mask=get(var("condition"), "/mask"))), "/result")),
         ("document", call("choose", var("documents"), record(seed=get(inputs, "/seed"), plan=get(var("plan"), "/value")), get(inputs, "/deterministic", False))),
         ("text", get(var("document"), "/value/text")),
-        ("encoded_output", get(native_invocation(namespace, entries["export"], record(text=var("text"))), "/result")),
+        ("encoded_output", document_export(namespace, entries, inputs, var("text"))),
     ]
     body = bind(values, native_result(profile, namespace, plan, payload=record(text=var("text"), discourse=get(var("plan"), "/value")),
         construction=record(text=var("text"), tokens=get(var("document"), "/tokens"), plan=get(var("plan"), "/value"),
                             planTokens=get(var("plan"), "/tokens"), seed=get(inputs, "/seed"), ownedOperations=const(entries), empiricalAcceptance=const("pending")),
-        encoded=var("encoded_output"), format_="txt", medium="media:text"))
+        encoded=var("encoded_output"), format_=get(var("encoded_output"), "/format"), medium="media:text"))
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": {**uuid_functions(), **value_functions()}, "body": body}
 
 
@@ -412,6 +413,12 @@ def visual_program(profile, namespace, plan, operations):
 
 
 def _compile_production(profile, namespace, plan, operations):
+    if plan.get("kind") == "native-character-reconstruction":
+        from .character_reconstruction_native import compile_character_reconstruction
+        return compile_character_reconstruction(namespace, plan, operations)
+    if plan.get("kind") == "native-knowledge-reconstruction":
+        from .knowledge_reconstruction_native import compile_reconstruction
+        return compile_reconstruction(namespace, plan, operations)
     if plan.get("kind") == "native-vocal-acquisition":
         from ..knowledge_vocal_acquisition import compile_vocal_acquisition
         entries = {name:operations[operation] for name,operation in plan["entries"].items()}
@@ -432,6 +439,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-spectral-image":
         from .radiance_native import radiance_program
         return radiance_program(namespace, plan, operations)
+    if plan.get("kind") == "native-inverse-image":
+        from .radiance_inverse_native import inverse_program
+        return inverse_program(namespace,plan,operations)
     if plan.get("kind") == "native-visual-flow":
         return visual_program(profile, namespace, plan, operations)
     if plan.get("kind") == "native-analytic-drawing":

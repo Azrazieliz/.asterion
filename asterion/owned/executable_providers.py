@@ -130,7 +130,7 @@ class ExecutableNativeConstructor:
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
                 "audio":["audio","sampleRate","sourceSha256","native"],
                 "video":["frames","positions","durations","sourceSha256","native"],
-                "text":["text"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_=="gif" else [])]
+                "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_=="gif" else [])]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
                 "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","gif","ugoira","mov") else [input_],
@@ -185,7 +185,7 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],
-                                permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned",documentContext=None,documentPlan=None)
+                                permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned",documentContext=None,documentPlan=None,outputFormat="txt")
             elif item.derivative=="E08":
                 defaults.update(taxonomy=None,characters=[])
             plan={"operation":operation,"entries":native_entries,"max_input_bytes":maximum_input,"mode":"creative",
@@ -228,7 +228,7 @@ class ExecutableNativeConstructor:
                     native_entries["source_codec"]=tensor(prefix+"source-encode","source.animation" if item.derivative=="E04" else "codec.encode",
                         {"media":[1,spec.input_channels,*extent[-2:]]},output_extent=extent,outputs=["latent"])
                     native_entries["source_decode"]=codec(prefix+"source-image","image",kernel="media.decode",
-                        **({"conditioningChannels":spec.input_channels} if item.derivative=="E04" else {}))
+                        conditioningChannels=spec.input_channels)
                     native_entries["export"]=codec(prefix+"export","apng" if item.derivative=="E04" else "png",layout="NCTHW" if item.derivative=="E04" else "NCHW",sampleDomain="signed-unit",plays=0)
                     if item.derivative=="E01":
                         from .illustration_native import drawing_profile,drawing_schema
@@ -360,6 +360,52 @@ class ExecutableNativeConstructor:
                                 "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
                             "parameterControls":[{"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
                             "inputDefaults":physical_defaults,"nativeStateRetained":True},role="executable.production")
+                        from .radiance_inverse_native import inverse_profile,inverse_schema,radiometric_calibration
+                        inverse=inverse_profile(physical["inverse"])
+                        calibration=radiometric_calibration(assets["radiometric_calibration"],physical["transport"],actual)
+                        provenance=assets["radiometric_inverse_acquisition"]
+                        if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
+                            raise OwnedFault("unacquired_radiometry","Inverse scene/material/camera construction requires its actual owned acquisition evidence")
+                        if checkpoint_input is None:
+                            raise OwnedFault("invalid_resource_profile","Inverse transport must retain bounded actual forward samples across authorized task stages")
+                        native_entries["inverse_original_decode"]=codec(prefix+"calibrated-original","image",kernel="media.decode",
+                            conditioningChannels=4,maximumPixels=inverse["maximumObservationPixels"])
+                        native_entries["inverse_context_decode"]=codec(prefix+"calibrated-context","image",kernel="media.decode",
+                            conditioningChannels=spec.input_channels,conditioningExtent=[extent[1],extent[0]],maximumPixels=inverse["maximumObservationPixels"])
+                        native_entries["inverse_calibration_decode"]=codec(prefix+"calibration-document","json",kernel="media.decode",maximumBytes=inverse["maximumCalibrationBytes"])
+                        native_entries["inverse_scene"]=decoder(prefix+"inverse-hypotheses",inverse_schema(inverse,physical["scene_limits"],len(physical["transport"]["wavelengthsNm"])),
+                            "radiance_inverse",{**profile,"decode_policy":inverse["decodePolicy"],"token_capacity":inverse["tokenCapacity"]},
+                            native_capacity+physical_context_count*inverse["maximumViews"])
+                        native_entries["inverse_fit"]=prefix+"inverse-transport"
+                        codecs.append({"operation":native_entries["inverse_fit"],"program":{"schema":"asterion.inverse-transport/1","numericPolicy":"strict-reference-v1",
+                            "policy":inverse,"calibration":calibration,"transport":{**physical["transport"],"schema":"asterion.transport/1","numericPolicy":"strict-reference-v1",
+                                "sceneInput":"scene","cameraInput":"camera","extentInput":"extent","maximumExtent":[extent[1],extent[0]]}},
+                            "kernel":"media.inverse-transport","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["inverse_fit"],["hypotheses","observations","protectedPaths","seed","state"],
+                                ["state","complete","phase","result","stageSteps","authority"],nullable=["state"])})
+                        inverse_operation="produce/inverse/"+label
+                        inverse_defaults={**defaults,"calibration":None,"initialHypotheses":None,"physicalConstraints":[],"protectedPaths":[],"authorityChecks":[],
+                            "outputCamera":None,"exposure":physical["display_exposure"],"toneMapping":physical["tone_mapping"]}
+                        inverse_plan={**plan,"kind":"native-inverse-image","physical_context_count":physical_context_count,
+                            "checkpoint_input":checkpoint_input,"inverse_profile":inverse,"radiometric_calibration":calibration,"inverse_acquisition":provenance}
+                        inverse_contract=contract(inverse_operation,["instruction","seed","revision",*inverse_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=inverse_defaults)
+                        plans.append({**inverse_plan,"operation":inverse_operation,"input_defaults":inverse_defaults,"contract":inverse_contract})
+                        inverse_task="produce/inverse-task/"+label
+                        plans.append({**inverse_plan,"operation":inverse_task,"mode":"creative","continuation_protocol":"asterion.continuation/1",
+                            "input_defaults":{},"request_defaults":inverse_defaults,"request_contract":inverse_contract,
+                            "contract":contract(inverse_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
+                        assembly.object("production/inverse/"+label,"owned:production-interface",{
+                            "title":"Calibrated reconstruction","description":"Fit actual original observations, inspect physical alternatives and preserve independently measured camera and sensor relationships.",
+                            "actions":{"produce":{"operation":inverse_operation,"taskOperation":inverse_task,"continuationProtocol":"asterion.continuation/1","mode":"creative"}},
+                            "actionLabels":{"produce":"Reconstruct from observations"},
+                            "inputSlots":[{"id":"source","label":"Original fit and independent comparison images","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
+                                "extensions":[],"required":True,"multiple":True,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]},
+                                {"id":"calibration","label":"Source camera and sensor measurements","acceptedMimeTypes":["application/json"],"extensions":[".json"],
+                                    "required":False,"multiple":False,"maxBytes":inverse["maximumCalibrationBytes"],"nativeRoles":["calibration"]}],
+                            "parameterControls":[{"id":"exposure","label":"Output exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
+                            "inputDefaults":inverse_defaults,"nativeStateRetained":True},role="executable.production")
                 elif item.derivative=="E05":
                     context_descriptor.update(input_name="captured_context",text_only=False,
                         contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
@@ -483,6 +529,8 @@ class ExecutableNativeConstructor:
                 native_entries["export"]=codec(prefix+"glb","glb")
             elif item.derivative=="E07":
                 from .document_continuation_native import document_limits, outline_schema
+                from .document_exports import format_control as document_format_control
+                controls.append(document_format_control())
                 continuation=document_limits(profile["document_continuation"])
                 if continuation["maximum_passage_bytes"]>min(profile["document_bytes"],assets["semantic_limits"]["maximum_text_bytes"],
                         assets["revision_limits"]["maximum_result_bytes"]):
@@ -521,6 +569,11 @@ class ExecutableNativeConstructor:
                     "tokens":[1,profile["entailment_token_capacity"]],"native":[1,context_capacity+profile["token_capacity"],spec.context_width],
                     "native_mask":[1,1,1,context_capacity+profile["token_capacity"]]},outputs=["logits"])
                 native_entries["export"]=codec(prefix+"text","txt",input_="text")
+                native_entries["export_markdown"]=codec(prefix+"markdown","markdown",input_="text")
+                document_text_bound=continuation["maximum_document_bytes"]+continuation["maximum_units"]*continuation["maximum_label_bytes"]
+                native_entries["export_docx"]=codec(prefix+"docx","docx",input_="text",maximumTextBytes=document_text_bound,
+                    maximumParagraphs=continuation["maximum_document_bytes"]+2*continuation["maximum_units"]+1,
+                    maximumOutputBytes=document_text_bound*64+continuation["maximum_units"]*512+16384)
                 document_task_operation="produce/document-task/"+label
                 plans.append({**plan,"operation":document_task_operation,"mode":"deterministic","continuation_protocol":"asterion.continuation/1","request_contract":plan["contract"],
                     "input_defaults":{},"request_defaults":defaults,
@@ -616,6 +669,17 @@ class ExecutableNativeConstructor:
                 plans.append({**plan,"operation":"acquire/vocal-identity/"+label,"kind":"native-vocal-acquisition",
                     "entries":vocal_entries,"vocal_policy":vocal,"profile_object":assembly.identity("asterion.profile"),
                     "mode":"deterministic","input_defaults":{},"contract":vocal_contract()})
+                from .knowledge_reconstruction_native import reconstruction_contract, reconstruction_policy
+                plans.append({**plan,"operation":"reconstruct/native/K01/"+label,"kind":"native-character-reconstruction",
+                    "derivative":"K01","entries":{"vocal":"acquire/vocal-identity/"+label},"vocal_policy":vocal,
+                    "mode":"deterministic","input_defaults":{},"contract":reconstruction_contract("K01")})
+                for derivative in ("K04","K05","K06"):
+                    reconstruction=reconstruction_policy(assets["knowledge_reconstruction"][derivative],derivative)
+                    if not set(reconstruction["calibration"]["evidence"]) <= set(item.evidence_roots):
+                        raise OwnedFault("permission_denied","Native Knowledge reconstruction calibration is outside actual acquired evidence")
+                    plans.append({**plan,"operation":"reconstruct/native/"+derivative+"/"+label,"kind":"native-knowledge-reconstruction",
+                        "derivative":derivative,"entries":{},"reconstruction_policy":reconstruction,
+                        "mode":"deterministic","input_defaults":{},"contract":reconstruction_contract(derivative)})
                 for derivative in (f"K{i:02}" for i in range(1,8)):
                     name=prefix+derivative+"-construction"
                     decoder(name,native_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
@@ -636,10 +700,10 @@ class ExecutableNativeConstructor:
                     decoder(name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
                     operation = "construct/file/" + derivative + "/" + label
                     plans.append({**plan,"operation":operation,"kind":"native-neutral-file","derivative":derivative,
-                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{}},
+                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{}},
                         "mechanism_max_input_bytes":profile["maximum_constructed_input_bytes"],
-                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets"],
-                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets"))})
+                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction"],
+                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction"))})
                 plan=None
             if plan is not None:
                 plans.append(plan)
@@ -687,7 +751,12 @@ class ExecutableNativeConstructor:
                         "producerRole":"asterion:sound/source-performance","parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
         if item.derivative=="E09":
             assembly.object("production/creator","owned:production-interface",{"title":TITLES[item.derivative],"description":configuration["purpose"],
-                "actions":{plan["operation"]:{"operation":plan["operation"],"mode":"deterministic"} for plan in plans},
+                "actions":{plan["operation"]:{"operation":plan["operation"],"mode":"deterministic",
+                    **({"hostOperation":"nativeCreator","derivative":plan["derivative"],
+                        **({"reconstructionOperation":next(candidate["operation"] for candidate in plans
+                            if candidate.get("derivative")==plan["derivative"] and candidate.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction")
+                            and candidate["operation"].rsplit("/",1)[-1]==plan["operation"].rsplit("/",1)[-1])}
+                            if plan["derivative"] in ("K01","K04","K05","K06") else {})} if plan.get("kind")=="native-neutral-file" else {})} for plan in plans},
                 "inputSlots":[{"id":"evidence","label":"Authorized source evidence","acceptedMimeTypes":["image/png","audio/wav","video/mp4","model/gltf-binary","text/plain","application/json"],
                     "extensions":[],"required":False,"multiple":True,"maxBytes":configuration["maximum_evidence_bytes"],"nativeRoles":["evidence"]}],
                 "providerEffects":"host-authorized-acquisition-construction-and-publication"},role="executable.production")
@@ -730,6 +799,8 @@ class ExecutableNativeConstructor:
                 if plan.get("kind") == "native-source-observation" and plan["modality"] == modality]
                 for modality in ("image","audio","video","geometry","text")}
             assembly.data["vocalAcquisitionOperations"] = [plan["operation"] for plan in plans if plan.get("kind") == "native-vocal-acquisition"]
+            assembly.data["nativeReconstructionOperations"] = {derivative:[plan["operation"] for plan in plans
+                if plan.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction") and plan["derivative"] == derivative] for derivative in ("K01","K04","K05","K06")}
         resolver_native={"namespace":assembly.namespace,"records":assembly.records,"content":assembly.content,
                          "data":assembly.data,"operations":assembly.operations}
         resolver=self.resolver(item,resolver_native,context) if callable(self.resolver) else deepcopy(self.resolver)

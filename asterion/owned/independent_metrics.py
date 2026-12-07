@@ -15,7 +15,7 @@ from .resolver_native import const, record
 
 
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
-    "waveform", "spectral-window", "assertions"})
+    "waveform", "spectral-window", "assertions", "owner-review"})
 
 
 def fail(message, **details):
@@ -56,11 +56,31 @@ def validate(specification):
     pointer(spec.get("truth"))
     if spec["kind"] == "exact":
         positive(spec, "maximumLoss", zero=True)
-        if spec["measure"] in {"canonical-set", "protected-rgba", "assertions"} and spec["maximumLoss"] != 0:
+        if spec["measure"] in {"canonical-set", "protected-rgba", "assertions", "owner-review"} and spec["maximumLoss"] != 0:
             fail("Exact set, protected-content and invariant gates permit no failed required observation")
     else:
         positive(spec, "lossNormalization")
     measure = spec["measure"]
+    if measure == "owner-review":
+        from uuid import UUID
+        try:
+            UUID(spec["reviewerNamespace"])
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            raise OwnedFault("invalid_instrument", "Actual reviewer requires its frozen independent namespace") from error
+        keys = spec.get("reviewerKeys")
+        if not isinstance(keys, list) or not 0 < len(keys) <= 16 or any(not isinstance(key, str) for key in keys) or len(set(keys)) != len(keys):
+            fail("Owner review needs its independently frozen reviewer keys")
+        for key in keys:
+            if not isinstance(key, str) or len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+                fail("Reviewer public keys are exact Ed25519 keys")
+        if not all(isinstance(spec.get(key), str) and 0 < len(spec[key]) <= 256 for key in ("reviewerRole", "reviewCriterion")):
+            fail("Owner review requires a precise role and criterion")
+        if any(type(spec.get(key)) is not bool for key in ("requireBlinded", "requireNativeInspection")):
+            fail("Review presentation requirements must be independently frozen")
+        if spec["requireBlinded"] and spec["requireNativeInspection"]:
+            fail("Use separate blinded output quality and native UX observations")
+        if spec["kind"] == "empirical" and spec["lossNormalization"] != 1:
+            fail("The frozen human rating range already normalizes its loss")
     if measure in {"numeric", "point-samples", "waveform"}:
         positive(spec, "scale")
     if measure == "numeric" and spec.get("aggregation") not in {"mae", "rmse", "maximum"}:

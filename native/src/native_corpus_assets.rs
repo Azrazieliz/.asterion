@@ -224,7 +224,7 @@ impl NativeSession{
         }Ok((Value::Object(assets),Value::Object(graphs)))
     }
 
-    fn copy_corpus_assets(&self,work:&Work,native:&mut Value,admitted:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
+    pub(in crate::native_session) fn copy_corpus_assets(&self,work:&Work,native:&mut Value,admitted:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
         let mut chunks=Vec::new();let mut copied=BTreeSet::new();let transfers=native["assetTransfers"].as_array().ok_or("E_TYPE: actual full-file asset transfers")?;
         for asset in transfers{
             let name=operative::field(asset,"name")?;let handle=&asset["resource"];let descriptor=&asset["descriptor"];
@@ -279,7 +279,9 @@ impl NativeSession{
         let(assets,graphs)=self.acquired_input(work,state,&checked.parameters,b,cancel)?;let mut media=state["mediaAssets"].clone();
         for value in media.as_object_mut().ok_or("E_TYPE: actual original source inputs")?.values_mut(){value["resource"]=scoped(&value["resource"],configuration)?;}
         let inputs=json!({"evidence":state["evidence"],"objective":request["constructionObjective"],"seed":request["seed"],"revision":self.source.revision(),
-            "deterministic":true,"acquiredAssets":assets,"acquiredGraphs":graphs,"mediaAssets":media});
+            "deterministic":true,"acquiredAssets":assets,"acquiredGraphs":graphs,"mediaAssets":media,
+            "fittedKnowledge":state["fitting"].get("fittedKnowledge").cloned().unwrap_or(json!({})),
+            "reconstruction":state.get("fitting").filter(|value|value.is_object()).cloned().unwrap_or(json!({}))});
         let retained=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual native full-file construction inputs")?;
         let _inputs=self.reserve_external(retained)?;let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel.clone())?;
         self.check_output_retention(&output["dependencies"],"export",cancel)?;
@@ -293,13 +295,15 @@ impl NativeSession{
             return Err("E_INCOMPLETE: actual complete derivative construction omitted a newly acquired operative parameter".into());
         }
         reconcile_graphs(&native,&graphs,&assets,b)?;
+        self.creator_reconstruction_consumed(&native,state.get("fitting"),&state["evidence"],b)?;
         let mut admitted=assets.clone();for(name,value)in media.as_object().ok_or("E_TYPE: actual source media catalog")?{
             if admitted.as_object_mut().ok_or("E_TYPE: actual acquired input catalog")?.insert(name.clone(),value.clone()).is_some(){return Err("E_CONFLICT: original resource and acquired parameter identity collide".into());}
         }
         self.copy_corpus_assets(work,&mut native,&admitted,b,cancel)?;
         native["architectureAcquisition"]=json!({"sourceProposal":state["proposal"]["result"]["architectureProposal"],"actualGraphInputs":graphs,
             "nativeSteps":state["acquisitionCheckpoint"]["step"],"evidence":state["acquisitionCheckpoint"]["samples"],"numericalPolicy":state["acquisitionCheckpoint"]["numericalPolicy"],
-            "actualCompilerReceipt":output["receipt"],"independentAcceptance":"pending","canonicalWrite":false});
+            "actualCompilerReceipt":output["receipt"],"reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"],
+            "sourceEvidence":state["evidence"],"independentAcceptance":"pending","canonicalWrite":false});
         state["candidate"]=native;Ok(())
     }
     pub(super) fn corpus_candidate(&self,work:&Work,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
@@ -314,6 +318,7 @@ impl NativeSession{
         }
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native acquired candidate handoff".into());}
         let mut result=json!({"job":state["id"],"sourceRevision":state["baseline"],"derivative":state["request"]["derivative"],"nativeCandidate":candidate,
+            "constructionObjective":state["request"]["constructionObjective"],"requestDigest":state["requestDigest"],
             "state":"unaccepted-native-closure","canonicalWrite":false,"acquisitionPerformed":true,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
         b.output(&result)?;result["budget"]=b.receipt();Ok(result)
     }

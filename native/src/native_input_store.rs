@@ -13,18 +13,41 @@ pub(super) fn retain_output(budget:&mut Budget<'_>,bytes:u64)->Result<()>{
 }
 
 pub(super) struct InputWriter<'a,'b>{
-    writer:Writer,path:PathBuf,budget:RefCell<&'a mut Budget<'b>>,memory:u64,entries:u64,
+    writer:Writer,path:PathBuf,budget:RefCell<&'a mut Budget<'b>>,memory:u64,entries:u64,initial_bytes:u64,maximum_file_bytes:u64,
 }
 impl<'a,'b> InputWriter<'a,'b>{
     pub(super) fn create(path:&Path,budget:&'a mut Budget<'b>,memory:u64)->Result<Self>{
         let memory=memory.min(budget.limits.memory_bytes);
         let limits=edit::read_limits(memory)?;
         retain_output(budget,neutral::container::HEADER_BYTES)?;
-        Ok(Self{writer:Writer::create(path,limits)?,path:path.to_owned(),budget:RefCell::new(budget),memory,entries:0})
+        Ok(Self{writer:Writer::create(path,limits)?,path:path.to_owned(),budget:RefCell::new(budget),memory,entries:0,
+            initial_bytes:neutral::container::HEADER_BYTES,maximum_file_bytes:u64::MAX})
+    }
+    /// Append to an already metered private copy. The caller owns and retains
+    /// the exact committed prefix; this method neither copies it nor charges
+    /// its storage twice. Original manifests and historical bytes stay intact.
+    pub(super) fn append(path:&Path,budget:&'a mut Budget<'b>,memory:u64,expected:Digest,trust:&TrustedKeys)->Result<Self>{
+        let memory=memory.min(budget.limits.memory_bytes);let limits=edit::read_limits(memory)?;
+        let maximum=budget.limits.read_bytes.saturating_sub(budget.read_bytes)
+            .min(budget.limits.work.saturating_sub(budget.work).saturating_sub(6_400_001).saturating_mul(32));
+        budget.charge(6_400_000,0)?;
+        let(writer,reads)=Writer::append_bounded(path,limits,expected,|manifest|trust.authorize(manifest),maximum,budget.cancellation())?;
+        budget.charge(reads.div_ceil(32)+1,reads)?;
+        let resident=writer.directory_resident_bytes()?;
+        if resident>memory/4{return Err("E_RESOURCE_EXHAUSTED: retained candidate history locator".into());}
+        let entries=resident.checked_sub(4096).ok_or("E_INVARIANT: writer directory accounting")?/256;
+        let initial_bytes=std::fs::metadata(path)?.len();
+        Ok(Self{writer,path:path.to_owned(),budget:RefCell::new(budget),memory,entries,initial_bytes,maximum_file_bytes:u64::MAX})
+    }
+    pub(super) fn limit_physical_bytes(mut self,maximum:u64)->Result<Self>{
+        if self.initial_bytes.checked_add(self.writer.staged_bytes()).is_none_or(|bytes|bytes>maximum){
+            return Err("E_RESOURCE_EXHAUSTED: retained native input prefix exceeds its physical file grant".into());
+        }
+        self.maximum_file_bytes=maximum;Ok(self)
     }
     pub(super) fn budget(&mut self)->&mut Budget<'b>{self.budget.get_mut()}
     pub(super) fn finish(self,manifest:SignedManifest,trust:&TrustedKeys,cancel:&AtomicBool)->Result<Arc<Reader>>{
-        let Self{mut writer,path,budget,memory,entries}=self;let budget=budget.into_inner();
+        let Self{mut writer,path,budget,memory,entries,initial_bytes,maximum_file_bytes}=self;let budget=budget.into_inner();
         let manifest_memory=(manifest.manifest.required_roots(false).len()as u64).checked_mul(512)
             .and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: input manifest roots")?;
         if manifest_memory>memory/4{return Err("E_RESOURCE_EXHAUSTED: input signed manifest workspace".into());}
@@ -38,13 +61,16 @@ impl<'a,'b> InputWriter<'a,'b>{
             .and_then(|bytes|bytes.checked_add(2*neutral::container::RECORD_BYTES+neutral::container::TRAILER_BYTES+4096))
             .ok_or("E_LIMIT: input commit envelope")?;
         if reserved>memory/2{return Err("E_RESOURCE_EXHAUSTED: native input locator workspace".into());}
+        if initial_bytes.checked_add(writer.staged_bytes()).and_then(|bytes|bytes.checked_add(reserved)).is_none_or(|bytes|bytes>maximum_file_bytes){
+            return Err("E_RESOURCE_EXHAUSTED: native commit envelope exceeds the actual file's physical storage grant".into());
+        }
         retain_output(budget,reserved)?;let before=writer.staged_bytes();
         let committed=writer.commit_checked(manifest,|signed|trust.authorize(signed),cancel,|reference|{
             let crypto=if reference.kind==ChunkKind::MANIFEST{6_400_000}else if reference.kind==ChunkKind::AUTHORITY{100_000}else{0};
             budget.charge(reference.raw_bytes.div_ceil(16).checked_add(crypto+1).ok_or("E_LIMIT: input closure work")?,reference.raw_bytes)?;
             Ok(memory/2)
         })?;
-        let actual=committed.committed_end.checked_sub(neutral::container::HEADER_BYTES+before)
+        let actual=committed.committed_end.checked_sub(initial_bytes.checked_add(before).ok_or("E_LIMIT: input commit prefix")?)
             .filter(|actual|*actual<=reserved).ok_or("E_INVARIANT: native input commit exceeded its admitted physical extent")?;
         budget.output_bytes-=reserved-actual;
         let revision=writer.head().ok_or("E_INCOMPLETE: actual native input head")?.manifest.digest()?.to_string();
@@ -82,7 +108,11 @@ impl ChunkWrite for InputWriter<'_,'_>{
             if entries.checked_mul(512).and_then(|bytes|bytes.checked_add(65536)).is_none_or(|bytes|bytes>self.memory/4){
                 return Err("E_RESOURCE_EXHAUSTED: input locator retention".into());
             }
-            retain_output(budget,length.checked_add(neutral::container::RECORD_BYTES).ok_or("E_LIMIT: input physical record")?)?;
+            let physical=length.checked_add(neutral::container::RECORD_BYTES).ok_or("E_LIMIT: input physical record")?;
+            if self.initial_bytes.checked_add(self.writer.staged_bytes()).and_then(|bytes|bytes.checked_add(physical)).is_none_or(|bytes|bytes>self.maximum_file_bytes){
+                return Err("E_RESOURCE_EXHAUSTED: native record would exceed the actual file's physical storage grant".into());
+            }
+            retain_output(budget,physical)?;
             self.entries=entries;
         }
         self.writer.put(kind,bytes)
@@ -125,6 +155,41 @@ mod future_input_accounting{
         let cancel=AtomicBool::new(false);let mut grant=limits();grant.output_bytes=neutral::container::HEADER_BYTES-1;
         let mut budget=Budget::new(grant,&cancel);
         assert!(InputWriter::create(&path,&mut budget,32<<20).is_err());assert!(!path.exists());
+    }
+
+    #[test]
+    fn appended_private_candidate_keeps_the_actual_previous_revision_and_charges_only_its_suffix(){
+        let temporary=tempfile::tempdir().unwrap();let path=temporary.path().join("history.asterion");
+        let cancel=AtomicBool::new(false);let mut initial=Budget::new(limits(),&cancel);
+        let namespace=NamespaceId::mint().unwrap();let signing=ed25519_dalek::SigningKey::from_bytes(&[29;32]);
+        let mut trust=TrustedKeys::default();trust.keys.entry(namespace).or_default().insert(signing.verifying_key().to_bytes());
+        let mut writer=InputWriter::create(&path,&mut initial,32<<20).unwrap();
+        let genesis=Genesis::bind(namespace,"retained actual revision counterexample",&signing).unwrap();
+        let genesis=writer.put(ChunkKind::AUTHORITY,&genesis.bytes().unwrap()).unwrap();
+        let first=writer.put(ChunkKind::NATIVE,b"earlier independently owned native value").unwrap();
+        let mut manifest=RevisionManifest::new(namespace,genesis,None).unwrap();manifest.owned_roots.insert(first);
+        let reader=writer.finish(SignedManifest::sign(manifest,AuthorityScope::publication(namespace,0),&signing).unwrap(),&trust,&cancel).unwrap();
+        let prior=reader.revision();let prior_size=reader.commit().committed_end;let mut next=reader.manifest().manifest.clone();drop(reader);
+        let mut later=Budget::new(limits(),&cancel);
+        let mut writer=InputWriter::append(&path,&mut later,32<<20,prior,&trust).unwrap().limit_physical_bytes(8<<20).unwrap();
+        let second=writer.put(ChunkKind::NATIVE,b"new independently owned native value").unwrap();next.parents=vec![prior];next.owned_roots.insert(second);
+        let reader=writer.finish(SignedManifest::sign(next,AuthorityScope::publication(namespace,0),&signing).unwrap(),&trust,&cancel).unwrap();
+        assert_eq!(later.output_bytes,reader.commit().committed_end-prior_size);
+        assert_eq!(reader.get(first).unwrap().bytes,b"earlier independently owned native value");
+        assert_eq!(reader.get(second).unwrap().bytes,b"new independently owned native value");
+        let historical=Reader::open_revision(&path,ReadLimits::default(),prior,|signed|trust.authorize(signed)).unwrap();
+        assert_eq!(historical.commit().committed_end,prior_size);assert_eq!(historical.revision(),prior);
+        assert!(historical.get(second).is_err());
+    }
+
+    #[test]
+    fn candidate_specific_storage_denial_precedes_the_next_physical_record(){
+        let temporary=tempfile::tempdir().unwrap();let path=temporary.path().join("bounded.asterion");
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(limits(),&cancel);
+        let mut writer=InputWriter::create(&path,&mut budget,32<<20).unwrap().limit_physical_bytes(neutral::container::HEADER_BYTES+neutral::container::RECORD_BYTES+3).unwrap();
+        let before=std::fs::metadata(&path).unwrap().len();
+        assert!(writer.put(ChunkKind::NATIVE,b"this actual chunk exceeds the file-specific grant").is_err());
+        assert_eq!(std::fs::metadata(&path).unwrap().len(),before);
     }
 
     #[test]

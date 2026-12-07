@@ -1,0 +1,166 @@
+"""Future actual native Knowledge reconstruction and transfer fixtures.
+
+These are source fixtures only. A separately authorized run must provide the
+real native library. Synthetic numerical observations are created inside the
+tests; they are neither acquired artistic knowledge nor acceptance evidence.
+"""
+from copy import deepcopy
+import math
+import os
+from pathlib import Path
+import tempfile
+import unittest
+import uuid
+
+from asterion.knowledge_providers import Assembly,C,I,R,Call,Program,ordinary_contract
+from asterion.native_host import NativeLibrary
+from asterion.store import Fault
+from asterion.owned.contracts import Budget
+from asterion.owned.creator import WorkItem
+from asterion.owned.closure_native import closure_functions
+from asterion.owned.knowledge_reconstruction_native import compile_reconstruction,reconstruction_contract,common_functions
+from asterion.knowledge_motion_native_fit import motion_functions
+from asterion.owned.character_reconstruction_profile import character_profile_functions
+
+
+def policy():
+    return {"maximumSources":32,"maximumObservations":256,"maximumSystems":16,"maximumDimensions":4,"maximumBasis":16,
+        "maximumIterations":16,"maximumCoordinateSweeps":128,"minimumFitWorks":1,"minimumSelectionWorks":1,
+        "huberThreshold":3.0,"pivotTolerance":1e-12,"coefficientTolerance":1e-8,"kktTolerance":1e-8,"lossTolerance":1e-9,
+        "maximumSelectionRms":.05,"strokeDegree":2,"maximumTreeDepth":3,"minimumLeafSamples":1,"treeCodeCost":.1,
+        "coefficientBounds":[-100.0,100.0],"periodGrid":3,"harmonics":1,"minimumTrackSamples":5,"maximumWarpCells":81,
+        "maximumWarpBand":2,"minimumPeriod":.5,"maximumPeriod":1.5,"phaseSamples":9,"periodClock":100,
+        "minimumCompleteCycles":2,"minimumPeriodSeparation":.001,"maximumAlignmentCost":1.0,"coefficientBound":100.0,
+        "maximumInterpolationGap":.13,"calibration":{"independent":True,"revision":"authored-equations-only","evidence":["equations"]}}
+
+
+def source(root,work,derivative,rows):
+    return {"root":root,"sha256":root,"groups":[work],"epistemic":"retained-signed-native-source",
+        "source":{"revision":"actual-fixture-source-revision"},"native":{"reconstructionEvidence":{
+            "schema":"asterion.native-reconstruction-evidence/1","derivative":derivative,
+            "observations":[{**row,"id":root+"/"+str(index),"sourceWork":work,"sourceRoots":[root],"uncertainty":[]}
+                for index,row in enumerate(rows)]}}}
+
+
+class NativeKnowledgeReconstruction(unittest.TestCase):
+    def setUp(self):
+        self.assertIn("ASTERION_NATIVE_LIBRARY",os.environ,"Authorized execution requires the actual separately built native library")
+        self.library=NativeLibrary(os.environ["ASTERION_NATIVE_LIBRARY"])
+        self.directory=tempfile.TemporaryDirectory();self.addCleanup(self.directory.cleanup)
+        self.root=Path(self.directory.name);self.namespace=str(uuid.uuid4());self.key=self.root/"authored-key"
+        self.key.write_bytes(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
+        self.trust={self.namespace:["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
+
+    def invoke(self,program,inputs,contract):
+        item=WorkItem("authored-native-equations","E09","original",None,("equations",),self.namespace,"fixture",(),
+            {"export_policy":{},"maximum_input_bytes":64<<20},7)
+        assembly=Assembly(item,Budget(1<<30,10_000_000_000,1<<30),self.namespace)
+        assembly.program("fit",program,contract);native=assembly.finish();path=self.root/(str(uuid.uuid4())+".asterion")
+        self.library.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.namespace,"profile":"E09",
+            "signingKeyFile":str(self.key),"trustedKeys":self.trust,"records":native["records"],"chunks":native["chunks"],
+            "exports":native["exports"],"ownedRoots":native["ownedRoots"],"evidenceRoots":["equations"],"validationReceipts":[]})
+        with self.library.open(path,trustedKeys=self.trust,compute=True) as session:
+            return session.request({"method":"nativeInvoke","operation":"fit","inputs":inputs})["result"]
+
+    def reconstruct(self,derivative,evidence):
+        program=compile_reconstruction(self.namespace,{"derivative":derivative,"reconstruction_policy":policy()}, {})
+        return self.invoke(program,{"evidence":evidence,"objective":{"identity":"authored"},"seed":7,"revision":"actual-fitter-revision"},reconstruction_contract(derivative))
+
+    def style_sources(self):
+        def rows(root,partition,points):
+            return [{"system":"shape","kind":"morphometry","partition":partition,"neutral":[x,y],"target":[1+2*x,3-y],"sigma":1.0,"role":"authored-role",
+                "controls":{"independent":True,"evidence":[root],"neutral":{"pose":"neutral"},"treated":{"pose":"neutral"},"attribution":"authored-equation"},
+                "neutralFrame":"test-frame","targetFrame":"test-frame","neutralUnits":"1","targetUnits":"1"} for x,y in points]
+        return [source("fit-source","work-A","K04",rows("fit-source","fit",[(-1,-1),(-1,1),(1,-1),(1,1)])),
+            source("selection-source","work-B","K04",rows("selection-source","selection",[(.2,.3),(-.5,.4)]))]
+
+    def test_native_style_recovers_actual_controlled_affine_parameters(self):
+        actual=self.reconstruct("K04",self.style_sources())
+        self.assertEqual(actual["state"],"fitted-unaccepted-native-knowledge")
+        fit=actual["fittedKnowledge"]["shape"]
+        for observed,expected in zip(fit["value"]["coefficients"],[[1,2,0],[3,0,-1]]):
+            for a,b in zip(observed,expected):self.assertAlmostEqual(a,b,places=7)
+        self.assertFalse(fit["independentlyAccepted"])
+        self.assertEqual(set(fit["sourceScope"]["sourceWorks"]),{"work-A","work-B"})
+
+    def test_native_style_does_not_claim_underdetermined_or_confounded_parameters(self):
+        evidence=self.style_sources()
+        for row in evidence[0]["native"]["reconstructionEvidence"]["observations"]:row["neutral"]=[0,0]
+        result=self.reconstruct("K04",evidence)
+        self.assertEqual(result["fittedKnowledge"],{})
+        self.assertTrue(result["uncertainty"][0]["missingObligations"])
+        evidence=self.style_sources()
+        evidence[0]["native"]["reconstructionEvidence"]["observations"][0]["controls"]["treated"]={"pose":"different"}
+        result=self.reconstruct("K04",evidence)
+        self.assertEqual(result["fittedKnowledge"],{})
+
+    def test_work_partition_or_observation_scope_forgery_is_rejected(self):
+        evidence=self.style_sources();evidence[1]["groups"]=["work-A"]
+        for row in evidence[1]["native"]["reconstructionEvidence"]["observations"]:row["sourceWork"]="work-A"
+        with self.assertRaises(Fault):self.reconstruct("K04",evidence)
+        evidence=self.style_sources();evidence[0]["native"]["reconstructionEvidence"]["observations"][0]["sourceRoots"]=["not-granted"]
+        with self.assertRaises(Fault):self.reconstruct("K04",evidence)
+
+    def test_actual_musical_counts_keep_exact_clock_and_unknown_functions(self):
+        sequence=[{"function":"A","startTick":0,"durationTicks":4},{"function":"B","startTick":4,"durationTicks":8}]
+        row={"system":"form","kind":"form","era":"observed-era","role":"whole","ticksPerBeat":4,"posteriorWeight":2,"sequence":sequence}
+        evidence=[source("a","work-a","K05",[{**row,"partition":"fit"}]),source("b","work-b","K05",[{**row,"partition":"selection"}])]
+        result=self.reconstruct("K05",evidence)["fittedKnowledge"]["form"]["value"]
+        self.assertEqual(result["states"]["A"]["next"],[{"value":"B","weight":2}])
+        self.assertIs(type(result["states"]["A"]["next"][0]["weight"]),int)
+        self.assertEqual(result["states"]["B"]["durations"],[{"value":8,"weight":2}])
+        evidence[1]["native"]["reconstructionEvidence"]["observations"][0]["sequence"]=deepcopy(sequence)
+        evidence[1]["native"]["reconstructionEvidence"]["observations"][0]["sequence"][1]["function"]="unobserved"
+        result=self.reconstruct("K05",evidence)
+        self.assertEqual(result["fittedKnowledge"],{})
+        self.assertEqual(result["state"],"missing-independent-native-evidence")
+
+    def test_actual_cycle_alignment_matches_independent_dynamic_program(self):
+        p=policy();functions={**common_functions(p,"K06"),**motion_functions(p)}
+        a=[{"value":[x],"sigma":1.0} for x in [0,1,2,1,0]]
+        b=[{"value":[x],"sigma":1.0} for x in [0,.5,2,1,0]]
+        independent=[[math.inf]*len(b) for _ in a]
+        for i in range(len(a)):
+            for j in range(len(b)):
+                if abs(i-j)>p["maximumWarpBand"]:continue
+                candidates=[independent[x][y] for x,y in [(i-1,j-1),(i-1,j),(i,j-1)] if x>=0 and y>=0]
+                previous=0 if i==j==0 else min(candidates,default=math.inf)
+                independent[i][j]=previous+(a[i]["value"][0]-b[j]["value"][0])**2
+        result=self.invoke(Program(R(alignment=Call("motion.align",I("/a"),I("/b"))),functions),{"a":a,"b":b},
+            ordinary_contract("fixture","actual-cycle-alignment",["a","b"],["alignment"]))["alignment"]
+        self.assertAlmostEqual(result["cost"],independent[-1][-1])
+        self.assertEqual(result["pairs"][0],[0,0]);self.assertEqual(result["pairs"][-1],[4,4]);self.assertTrue(result["complete"])
+
+    def test_fitted_binding_reads_actual_values_and_excludes_unused_functions(self):
+        functions=closure_functions(self.namespace,asset_catalog={},maximum_input_bytes=1<<20)
+        native_program={"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","body":{"op":"call","name":"actual","args":[]},
+            "functions":{"actual":{"parameters":[],"body":{"op":"const","value":{"nativeFit":"shape"}}},
+                "unused":{"parameters":[],"body":{"op":"const","value":{"nativeFit":"never-used"}}}}}
+        fit={"value":{"coefficients":[[1,2,0],[3,0,-1]]}}
+        result=self.invoke(Program(R(bound=Call("closure.bind-value",C({"nativeFit":"shape"}),C({})),
+            used=Call("closure.reachable-fits",C(native_program),C(native_program["body"]),C([]))),functions),
+            {"fittedKnowledge":{"shape":fit}},ordinary_contract("fixture","exact-fitted-state",["fittedKnowledge"],["bound","used"]))
+        self.assertEqual(result["bound"],fit["value"]);self.assertEqual(result["used"],["shape"])
+
+    def test_missing_voice_is_retained_in_actual_identity_and_cannot_erase_prior_claims(self):
+        identity=self.namespace+":"+str(uuid.uuid4())
+        functions={**closure_functions(self.namespace,asset_catalog={},maximum_input_bytes=1<<20),**character_profile_functions()}
+        inputs={"objects":[{"id":identity,"kind":"Object","type":"character:identity","payload":{"canonicalForm":"CH000001"}}],
+            "content":{"character.identity":[identity]},"operations":{},"data":{"character":{"identity":{"canonicalForm":"CH000001"}}},
+            "objective":{"identity":"CH000001"},"reconstruction":{"evidence":[]},"fits":{},"sourceMechanisms":[],"ids":{}}
+        names=["objects","content","operations","data","fits","sourceMechanisms","ids"]
+        program=Program(R(character=Call("closure.character-voice",*(I("/"+name) for name in names))),functions)
+        contract=ordinary_contract("fixture","truthful-character-vocal-state",list(inputs),["character"])
+        actual=self.invoke(program,inputs,contract)["character"]
+        voice=actual["objects"][0]["payload"]["voice"]
+        self.assertEqual(voice["availability"]["state"],"missing-evidence")
+        self.assertFalse(voice["availability"]["constructionComplete"])
+        self.assertEqual(len(voice["availability"]["missingObligations"]),2)
+        self.assertEqual(actual["data"]["character"]["voice"],voice)
+        self.assertEqual(actual["content"]["character.voice.samples"],[])
+        self.assertTrue(actual["uncertainty"][0]["missingObligations"])
+        inputs["content"]["character.voice.samples"]=[self.namespace+":"+str(uuid.uuid4())]
+        with self.assertRaises(Fault):self.invoke(program,inputs,contract)
+
+
+if __name__ == "__main__":unittest.main()

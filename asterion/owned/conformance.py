@@ -657,7 +657,7 @@ def decode_document(raw, media_type, budget, *, maximum_decoded_bytes=None):
 
 class NativeIndependentInstrument:
     """Call the actual frozen evaluator through its declared native contract."""
-    def __init__(self, context, contract, *, owner, revision, request_role, result_role, metric, candidates):
+    def __init__(self, context, contract, *, owner, revision, request_role, result_role, metric, candidates, review_source=None):
         matches = [offer for offer in context.offers if offer.owner == owner and offer.revision == revision and offer.contract == contract]
         if len(matches) != 1 or owner in {pin[0] for pin in candidates} or revision in {pin[1] for pin in candidates}:
             fail("circular_evaluation", "Instrument must be an exact independently owned and pinned native offer")
@@ -666,11 +666,16 @@ class NativeIndependentInstrument:
         self.context, self.contract, self.owner, self.revision = context, contract, owner, revision
         self.request_role, self.result_role, self.metric = request_role, result_role, metric
         self.offer = matches[0]
+        if review_source is not None:
+            from .quality_review import ProtectedReviewSource
+            if not isinstance(review_source, ProtectedReviewSource):
+                fail("invalid_instrument", "Owner review requires the protected actual evidence reader")
+        self.review_source = review_source
         if set(self.offer.input_roles) != {request_role}:
             fail("incompatible_instrument", "This independent measurement contract must declare its complete observation request role")
 
     @classmethod
-    def from_native_file(cls, context, profile, *, metric, candidates):
+    def from_native_file(cls, context, profile, *, metric, candidates, review_source=None):
         """Resolve an actual signed instrument exported by an existing file.
 
         The E09 materializer records this catalog alongside the actual native
@@ -691,7 +696,7 @@ class NativeIndependentInstrument:
         if len(matches) != 1:
             fail("unavailable_instrument", "The signed independent catalog has no exact callable native offer")
         return cls(context, matches[0].contract, owner=profile.namespace, revision=profile.revision,
-            request_role=entry["requestRole"], result_role=entry["resultRole"], metric=metric, candidates=candidates)
+            request_role=entry["requestRole"], result_role=entry["resultRole"], metric=metric, candidates=candidates, review_source=review_source)
 
     def measure(self, task, baseline, candidate, budget):
         if "independent_evaluation" not in self.context.grants:
@@ -704,6 +709,12 @@ class NativeIndependentInstrument:
             payload = native_value({"task": task["identity"], "evidence": task["evidence"], "independent_group": task["independent_group"],
                        "stratum": task.get("stratum"), "metric": self.metric, "request": task["request"], "truth": task["truth"],
                        "baseline": baseline, "candidate": candidate}, budget=budget)
+            if self.review_source is not None:
+                from .quality_review import artifact_bindings
+                for side, actual in (("baseline", baseline), ("candidate", candidate)):
+                    if actual is not None:
+                        payload[side]["reviewArtifacts"] = native_value(artifact_bindings(actual), budget=budget)
+                        payload[side]["protectedOwnerReview"] = self.review_source.read(task, side, budget)
             extent = len(canonical(payload))
             scoped = replace(self.context, budget=budget)
             with reserved(budget, extent * 8):

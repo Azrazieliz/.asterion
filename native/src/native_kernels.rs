@@ -236,6 +236,10 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         let value=crate::owned_transport::execute(program,&q["inputs"],&mut numeric,cancelled)?;
         budget.charge(numeric.work,0)?;budget.output(&value)?;return Ok(value);
     }
+    if q["kernel"]=="media.inverse-transport"{
+        let value=crate::owned_inverse_transport::execute(program,&q["inputs"],&mut numeric,cancelled);
+        budget.charge(numeric.work,0)?;let value=value?;budget.output(&value)?;return Ok(value);
+    }
     if q["kernel"]=="geometry.ray-query"{
         let value=crate::native_geometry::execute(program,&q["inputs"],&mut numeric,cancelled)?;
         budget.charge(numeric.work,0)?;budget.output(&value)?;return Ok(value);

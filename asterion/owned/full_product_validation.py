@@ -197,7 +197,7 @@ class FullProductValidation:
                 except Exception as error:
                     code = getattr(error, "code", "unclassified_execution_failure")
                     row["failure"] = {"code": code, "message": str(error)}
-                    row["finalFailure"] = code not in {"cancelled", "E_CANCELLED", "resource_exhausted", "E_RESOURCE_EXHAUSTED", "resumable_pause"}
+                    row["finalFailure"] = code not in {"cancelled", "E_CANCELLED", "resource_exhausted", "E_RESOURCE_EXHAUSTED", "resumable_pause", "review_pending"}
                     if not row["finalFailure"]:
                         # The last successfully fsynced observation remains
                         # the resume point; no emergency unbounded snapshot

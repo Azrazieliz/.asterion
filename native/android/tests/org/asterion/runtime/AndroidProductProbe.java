@@ -39,7 +39,7 @@ import org.json.JSONObject;
  */
 public final class AndroidProductProbe implements AutoCloseable,PackageView.FrameObserver {
     private static final Set<String> READS=new HashSet<>(Arrays.asList("capabilities","inspect","viewState",
-        "derivativeDescribe","derivativeSelect","derivativeValidate","mediaInfo","nativeQuery","resourceInfo"));
+        "derivativeDescribe","derivativeSelect","derivativeValidate","mediaInfo","nativeQuery","resourceInfo","nativeText"));
     private final Instrumentation instrumentation;
     private final NativePackage file;
     private final PackageView view;
@@ -219,6 +219,34 @@ public final class AndroidProductProbe implements AutoCloseable,PackageView.Fram
                 .put("width",screenshot.getWidth()).put("height",screenshot.getHeight()).put("nativeViewBounds",new JSONArray(new int[]{rect[0].left,rect[0].top,rect[0].right,rect[0].bottom}))
                 .put("scope","actual Android screen including visible native view and dialogs");
         }finally{screenshot.recycle();if(!retained)temporary.delete();}
+    }
+    /** Actual frame/screen evidence for a separately authorized human review.
+     * The owner-review surface supplies no answers to this observer. A neutral
+     * conventional dialog is captured by the same real device instrument as
+     * the embedded native surface; neither can replace bytes with a mock image.
+     */
+    JSONObject reviewPresentation(String slot,String mode,long visibleSince,JSONArray artifacts) throws Exception {
+        long limit=deadline();check(limit);
+        if(!"native".equals(mode)&&!"conventional".equals(mode))throw new IOException("E_TYPE: actual review presentation mode");
+        JSONObject before=null,drawn=null;
+        if("native".equals(mode)){before=new JSONObject(file.request("{\"method\":\"capabilities\"}"));drawn=awaitFrame(-1,limit);}
+        JSONObject device=new JSONObject().put("manufacturer",android.os.Build.MANUFACTURER).put("model",android.os.Build.MODEL)
+            .put("fingerprint",android.os.Build.FINGERPRINT).put("sdk",android.os.Build.VERSION.SDK_INT)
+            .put("densityDpi",view.getResources().getDisplayMetrics().densityDpi).put("fontScale",view.getResources().getConfiguration().fontScale);
+        JSONObject result=new JSONObject().put("schema","asterion.actual-review-presentation/1").put("slot",slot).put("mode",mode)
+            .put("device",device).put("screen",capture(slot,limit)).put("visibleNanoseconds",SystemClock.elapsedRealtimeNanos()-visibleSince)
+            .put("producerIdentityShown",!"conventional".equals(mode));
+        if("native".equals(mode)){
+            JSONObject after=new JSONObject(file.request("{\"method\":\"capabilities\"}"));
+            if(!before.getString("namespace").equals(after.getString("namespace"))||!before.getString("revision").equals(after.getString("revision")))
+                throw new IOException("E_STALE: native review subject changed during its actual screen observation");
+            result.put("nativePin",before).put("drawn",drawn);
+        }else result.put("artifacts",artifacts);
+        // A retained review never refers to an uncommitted screen name after
+        // a device restart. Actual screen bytes were already fsynced above.
+        java.io.FileDescriptor directory=android.system.Os.open(outputRoot.getAbsolutePath(),android.system.OsConstants.O_RDONLY|android.system.OsConstants.O_DIRECTORY,0);
+        try{android.system.Os.fsync(directory);}finally{android.system.Os.close(directory);}
+        sampleResources();return result;
     }
     public JSONObject run(String frozenPlan,String expectedSha256) throws Exception {
         if(!hash(frozenPlan).equals(expectedSha256))throw new IOException("E_INTEGRITY: frozen device plan changed");

@@ -30,6 +30,8 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_nexus_receipt.rs"]mod nexus_receipt;
 #[path="native_experience.rs"]mod experience;
 #[path="native_direct_experience.rs"]mod direct_experience;
+#[path="native_quality_review.rs"]mod quality_review;
+#[path="native_text_selection.rs"]mod text_selection;
 #[path="native_experience_publish.rs"]mod experience_publish;
 #[path="native_learning_cycle.rs"]mod learning_cycle;
 #[path="native_manifest_metadata.rs"]mod manifest_metadata;
@@ -37,6 +39,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_acquisition_storage.rs"]mod acquisition_storage;
 #[path="native_acquisition_corpus.rs"]mod acquisition_corpus;
 #[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
+#[path="native_creator.rs"]mod creator;
 
 pub(crate) fn protect_operational_memory(previous:Option<&Value>,next:&Value)->Result<()>{
     experience::protect_generic_change(previous,next)
@@ -650,7 +653,7 @@ impl NativeSession {
         let method=operative::field(&q,"method")?.to_owned();
         if self.output_only&&!matches!(method.as_str(),"capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"nativeExport"|
             "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
-            "viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"){
+            "viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"){
             return Err("E_PERMISSION: retained production view conveys inspection/export rights, not source owner authority".into());
         }
         if q.get("consumerRevision").is_some_and(|revision|revision!=self.source.revision()){return Err("E_STALE: receiver revision changed".into());}
@@ -658,7 +661,7 @@ impl NativeSession {
         // not an already clipped foreign invocation. Their own typed target
         // CAS, authority and transaction guards remain in the native handler.
         let receiver_operation=matches!(method.as_str(),"clipIssue"|"clipAttach"|"clipDetach"|"clipRevoke"|"nativeRegisterConstructed"|"nativeImport"|
-            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance"|"nativeAcquisition");
+            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance"|"nativeAcquisition"|"nativeCreator"|"nativeConstructedView"|"nativeReview");
         let selected_revision=if !receiver_operation&&self.foreign_request(&q){
             q["revision"].as_str().ok_or("E_STALE: foreign request needs an exact revision")?
         }else{self.source.revision()};
@@ -669,8 +672,12 @@ impl NativeSession {
         match method.as_str(){
             "nativeConformance"=>self.conformance(&q,&mut b,cancel.clone()),
             "nativeExperience"=>self.experience(&q,&mut b,cancel.clone()),
+            "nativeReview"=>self.quality_review(&q,&mut b),
+            "nativeText"=>self.native_text(&q,&mut b,cancel.clone()),
             "nativeLearningCycle"=>self.learning_cycle(&q,&mut b,cancel.clone()),
             "nativeAcquisition"=>self.corpus_acquisition(&q,&mut b,cancel.clone()),
+            "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),
+            "nativeConstructedView"=>self.constructed_view(&q,&mut b),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
             "nativeTask"=>{
@@ -897,17 +904,25 @@ impl NativeSession {
         Ok(json!({"revoked":id,"issuer":issuer}))
     }
     fn capture_context(&self,q:&Value,pin:&str,lease:&operative::leases::Lease,b:&mut Budget<'_>)->Result<operative::conversation::Context>{
-        let utterance=q["utterance"].as_str().or_else(||q["text"].as_str()).ok_or("E_CONTEXT: request text")?.to_owned();
+        use unicode_normalization::UnicodeNormalization;
+        let utterance=q["utterance"].as_str().or_else(||q["text"].as_str()).ok_or("E_CONTEXT: request text")?.nfc().collect::<String>();
         let selected=q.get("selection").filter(|v|!v.is_null()).unwrap_or(&self.view_state["selected"]);
         let selected_id=selected.as_str().or_else(||selected["object"].as_str());
         let mut referents=BTreeMap::new();
+        let text_selection=selected.get("textRange").filter(|value|!value.is_null())
+            .map(|value|serde_json::from_value::<operative::text::Selection>(value.clone())).transpose()?;
         let selection=if let Some(id)=selected_id{
+            if text_selection.is_some()&&(selected.get("namespace").is_some_and(|namespace|namespace!=self.source.namespace())||
+                selected.get("revision").is_some_and(|revision|revision!=self.source.revision())){
+                return Err("E_CONTEXT: text selection does not belong to this exact conversational owner".into());
+            }
             let record=self.source.record("objects",id,b)?.or_else(||self.generated.get(id).cloned()).ok_or("E_REFERENT: selected native object")?;
             referents.insert("selection".into(),vec![id.to_owned()]);
             if let Some(feature)=selected["feature"].as_str(){referents.insert("feature".into(),vec![feature.to_owned()]);}
             Some(operative::NativeHandle{namespace:self.source.namespace().into(),revision:self.source.revision().into(),object:id.into(),
                 native_type:operative::field(&record,"type")?.into(),lease:lease.id.clone(),lease_epoch:lease.epoch,
-                generation:self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation(),selector:String::new()})
+                generation:self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation(),
+                selector:text_selection.as_ref().map(|selection|selection.path.clone()).unwrap_or_default()})
         }else{None};
         let mut revisions=BTreeMap::from([(self.source.namespace().to_owned(),self.source.revision().to_owned())]);
         for(namespace,source)in &self.dependencies{revisions.insert(namespace.clone(),source.revision().to_string());}
@@ -915,6 +930,7 @@ impl NativeSession {
         for(namespace,revision)in self.pinned_sources.keys(){revision_pins.entry(namespace.clone()).or_default().insert(revision.clone());}
         let units=if q["context"]["units"].is_object(){serde_json::from_value(q["context"]["units"].clone())?}else{BTreeMap::new()};
         let mut versions=BTreeMap::new();for(name,export)in &self.source.reader.manifest().manifest.exports{versions.insert(name.clone(),export.contract.to_string());}
+        let construction_actions=self.creator_conversation_actions(&utterance,b)?;
         operative::conversation::Context{utterance,selection,
             version:q["context"]["version"].as_str().or_else(||self.view_state["version"].as_str()).map(str::to_owned),
             playback_position:Some(operative::contracts::Rational::new(i64::try_from(self.view_state["tick"].as_u64().unwrap_or(0))?,20)?),
@@ -922,6 +938,7 @@ impl NativeSession {
             lease:lease.id.clone(),lease_epoch:lease.epoch,revision_pins,contract_versions:versions,resolver_revision:pin.into(),
             renderer_revision:"asterion.typed-answer/1".into(),numeric_policy:"strict-reference-v1".into(),explicit_time:Some(self.now),
             creative_authorization:q.get("creativeAuthorization").filter(|v|!v.is_null()).map(|v|serde_json::from_value(v.clone())).transpose()?,
+            construction_actions,text_selection,
         }.capture()
     }
     fn history(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -1045,7 +1062,10 @@ impl NativeSession {
         let mut context=if q["context"]["revisions"].is_object(){serde_json::from_value::<operative::conversation::Context>(q["context"].clone())?}
             else{self.capture_context(q,&pin,&lease,budget)?};
         context=context.capture()?;
+        self.verify_text_context(&context,budget,cancel.clone())?;
         if context.resolver_revision!=pin{return Err("E_STALE: exact owned resolver revision".into());}
+        let transient=TaskObjects{records:self.generated.clone(),buffers:self.artifacts.clone()};
+        let actual=RuntimeSnapshot{source:&self.source,transient:Some(&transient)};
         let mut confirmed=None;
         if let Some(choice)=q["clarification"]["choice"].as_str(){
             let previous=q["clarification"]["resolution"].as_str().or_else(||q["previous"].as_str()).ok_or("E_CONTEXT: clarification identity")?;
@@ -1065,14 +1085,14 @@ impl NativeSession {
             context.confirmed=before.confirmed.clone();context.confirmed.push(json!({"resolution":previous,"operation":choice}));
             if selected["kind"]=="canonical"{
                 let prepared:operative::conversation::Interpretation=serde_json::from_value(selected.clone())?;
-                operative::conversation::ground(&prepared,&before,&self.source,&lease,budget)?;
+                operative::conversation::ground(&prepared,&before,&actual,&lease,budget)?;
                 selected["action"]["preparedContextId"]=json!(before.fingerprint()?);
                 selected["action"]["contextId"]=json!(context.fingerprint()?);
                 selected["action"]["confirmation"]=json!({"resolution":previous,"operation":choice});
                 selected["action"]["evidence"]=json!([format!("owner-context:{}",context.fingerprint()?),format!("recorded-clarification:{previous}:{choice}")]);
             }
             let typed:operative::conversation::Interpretation=serde_json::from_value(selected.clone())?;
-            operative::conversation::ground(&typed,&context,&self.source,&lease,budget)?;
+            operative::conversation::ground(&typed,&context,&actual,&lease,budget)?;
             confirmed=Some(json!({"status":"resolved","context":context,"contextId":context.fingerprint()?,
                 "operationId":operative::digest("resolved-operation",&selected)?,"confirmedOperationId":choice,"operation":selected}));
         }
@@ -1081,8 +1101,8 @@ impl NativeSession {
             Ok(result["result"].clone())
         };
         let mut language=operative::conversation::NativeResolver{pin,invoke:&mut callback};
-        let result=match confirmed{Some(result)=>result,None=>operative::conversation::resolve(context.clone(),&mut language,&self.source,&lease,budget)?};
-        drop(language);drop(callback);
+        let result=match confirmed{Some(result)=>result,None=>operative::conversation::resolve(context.clone(),&mut language,&actual,&lease,budget)?};
+        drop(language);drop(callback);drop(actual);
         let id=operative::field(&result,"contextId")?.to_owned();self.resolved.insert(id.clone(),result.clone());
         if result["status"]=="resolved" {
             let operation:operative::conversation::Interpretation=serde_json::from_value(result["operation"].clone())?;
@@ -1091,7 +1111,7 @@ impl NativeSession {
                     let mut typed=crate::canonical_catalog::query(&self.source.reader,&query,&lease,self.now,budget)?;
                     typed["records"]=json!(typed["entries"].as_array().ok_or("E_TYPE: canonical answer entries")?.iter()
                         .map(|entry|json!({"value":entry,"status":"canonical-record"})).collect::<Vec<_>>());typed
-                }else{operative::query(&self.source,&query,&lease,self.now,budget)?};
+                }else{operative::query(&RuntimeSnapshot{source:&self.source,transient:Some(&transient)},&query,&lease,self.now,budget)?};
                 let answer=operative::conversation::render_answer(&context,&typed)?;
                 return Ok(json!({"resolution":id,"record":result,"state":"answered","answer":answer,"revision":self.source.revision()}));
             }else if let operative::conversation::Interpretation::Canonical{namespace,expected_revision,action,..}=operation{
@@ -1106,6 +1126,12 @@ impl NativeSession {
                 self.staged.insert(id.clone(),staged);
                 return Ok(json!({"resolution":id,"record":result,"state":"awaiting-authorization","patch":patch,
                     "answer":{"text":patch.interpreted_intent},"revision":self.source.revision()}));
+            }else if let operative::conversation::Interpretation::Construction{action,parameters,..}=operation{
+                let selected=context.construction_actions.get(&action).ok_or("E_CONTEXT: recorded construction action is absent")?;
+                let started=self.action_form(&json!({"operation":"invoke","namespace":self.source.namespace(),"revision":self.source.revision(),
+                    "object":selected["object"],"action":selected["action"],"inputs":parameters}),budget,cancel.clone())?;
+                return Ok(json!({"resolution":id,"record":result,"state":"constructing","result":started,"revision":self.source.revision(),
+                    "answer":{"text":"Construction started from the selected authorized evidence and destination. The actual file must pass independent review before publication."}}));
             }else if let operative::conversation::Interpretation::Creative{operation,inputs,..}=operation{
                 let seed=context.creative_authorization.as_ref().map(|a|json!(a.seed));
                 let production=self.invoke_metered(&json!({"operation":operation,"inputs":inputs,"seed":seed}),budget,cancel.clone())?;
@@ -1121,6 +1147,8 @@ impl NativeSession {
         if !self.edit{return Err("E_PERMISSION: host edit grant".into());}
         let id=q["contextId"].as_str().or_else(||q["resolution"].as_str()).ok_or("E_CONTEXT: resolution identity")?.to_owned();
         let resolved=self.resolved.get(&id).ok_or("E_CONTEXT: recorded resolution missing")?.clone();
+        let captured:operative::conversation::Context=serde_json::from_value(resolved["context"].clone())?;
+        self.verify_text_context(&captured,budget,cancel.clone())?;
         let operation:operative::conversation::Interpretation=serde_json::from_value(resolved["operation"].clone())?;
         if let operative::conversation::Interpretation::Canonical{namespace,expected_revision,action,..}=&operation{
             let context:operative::conversation::Context=serde_json::from_value(resolved["context"].clone())?;

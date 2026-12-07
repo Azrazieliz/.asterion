@@ -1,0 +1,150 @@
+//! Noncircular Creator succession. The actual newly authored E09 is reopened
+//! in a fresh native session. Its predecessor and seed executables are not
+//! registered sources; it must make a different held-out derivative and pass
+//! that derivative's separately owned independent admission before promotion.
+use super::*;
+
+fn held_out(plan:&Value,configuration:&Value)->Result<Value>{
+    let request=plan["successor"]["request"].clone();
+    if request["derivative"]!=plan["successor"]["derivative"]||request["derivative"]=="E09"||request["operation"].as_str().is_none_or(str::is_empty)||
+        request.get("acquisitionJob").is_some()||request!=configuration["successor"]["request"]{
+        return Err("E_EVALUATION: independent successor trial must bind an actual different derivative's full-file operation".into());
+    }
+    Profile::parse(operative::field(&request,"derivative")?)?;Ok(request)
+}
+fn executable_sources_absent(child:&NativeSession,producer:&str,forbidden:&BTreeSet<String>)->Result<()> {
+    if child.source.namespace()==producer||forbidden.contains(child.source.namespace()){
+        return Err("E_EVALUATION: successor is not an independently owned new Creator".into());
+    }
+    for((namespace,_),reader)in &child.pinned_sources{
+        if namespace==producer||forbidden.contains(namespace)||matches!(reader.manifest().manifest.profile,Some(Profile::Executable(_))){
+            return Err("E_EVALUATION: predecessor or external seed executable is present in the clean successor computation context".into());
+        }
+    }
+    for pin in &child.source.reader.manifest().manifest.dependencies{
+        if (pin.namespace.to_string()==producer||forbidden.contains(&pin.namespace.to_string()))&&pin.class==neutral::identity::DependencyClass::Operative{
+            return Err("E_EVALUATION: successor declares its predecessor or a seed executable as operative competence".into());
+        }
+    }Ok(())
+}
+
+impl NativeSession{
+    fn successor_catalog(&self,child:&NativeSession,b:&mut Budget<'_>)->Result<Value>{
+        if child.source.reader.manifest().manifest.profile!=Some(Profile::Executable(9)){return Err("E_EVALUATION: actual successor is not E09".into());}
+        let root=child.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual successor profile export")?.object.to_string();
+        let record=child.source.record("objects",&root,b)?.ok_or("E_INCOMPLETE: actual successor profile")?;let data=&record["payload"]["data"];
+        let mut entries=serde_json::Map::new();
+        for derivative in (1..=7).map(|index|format!("K{index:02}")).chain((1..=9).map(|index|format!("E{index:02}"))){
+            let mut rows=Vec::new();
+            for catalog in ["portableProviderOperations","architectureProviderOperations"]{
+                let operations=data[catalog][&derivative].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: actual successor lacks one of the sixteen construction/acquisition providers")?;
+                for operation in operations{
+                    b.charge(1,0)?;let operation=operation.as_str().ok_or("E_TYPE: actual successor operation name")?;
+                    let export=child.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: successor provider catalog names an unavailable operation")?;
+                    let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual successor provider body")?;
+                    let _:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+                    if export.object.namespace.to_string()!=child.source.namespace(){return Err("E_EVALUATION: successor delegates its owned provider to another file".into());}
+                    rows.push(json!({"catalog":catalog,"operation":operation,"object":export.object.to_string(),"closure":export.closure.to_string()}));
+                }
+            }entries.insert(derivative,Value::Array(rows));
+        }
+        for modality in ["image","audio","video","geometry","text"]{
+            let operations=data["observationOperations"][modality].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: actual successor raw-source perception catalog")?;
+            for operation in operations{if !child.source.reader.manifest().manifest.exports.contains_key(operation.as_str().ok_or("E_TYPE: actual raw-source observer name")?){
+                return Err("E_INCOMPLETE: actual successor raw-source perception is absent".into());
+            }}
+        }
+        for derivative in ["K01","K04","K05","K06"]{
+            let operations=data["nativeReconstructionOperations"][derivative].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: actual successor lacks its derivative-specific native reconstruction fitter")?;
+            for operation in operations{
+                let operation=operation.as_str().ok_or("E_TYPE: actual native reconstruction operation")?;
+                let export=child.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual successor fitter is not independently callable")?;
+                if export.object.namespace.to_string()!=child.source.namespace(){return Err("E_EVALUATION: actual successor fitter depends on predecessor competence".into());}
+                let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual successor fitter body")?;
+                let _:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+            }
+        }
+        if data["nativeAcquisitionOperations"].as_object().is_none_or(|entries|!entries.values().any(|entry|entry["source"]=="owned-architecture-corpus")){
+            return Err("E_INCOMPLETE: successor has no actual native new-topology acquisition enrollment".into());
+        }
+        Ok(Value::Object(entries))
+    }
+
+    pub(super) fn creator_successor(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let request=held_out(&state["plan"],configuration)?;let authority=&configuration["successor"];
+        if authority["executionAuthorized"]!=true||authority["constructionGrant"]!=true{
+            return Err("E_PERMISSION: actual predecessor-free successor trial is not host-authorized".into());
+        }
+        let candidate=state["candidate"].clone();let host=&authority["hostOptions"];
+        if host.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"taskRuntime"|"dependencies")))||host["taskRuntime"]["creator"]["executionAuthorized"]!=true{
+            return Err("E_PERMISSION: clean successor receives only its separately granted native sources and Creator runtime".into());
+        }
+        let mut options=host.clone();options["edit"]=json!(true);options["signingKeyFile"]=target(configuration,&state["request"])?["signingKeyFile"].clone();
+        let(mut child,_memory)=self.creator_child(Path::new(operative::field(&candidate,"candidateFile")?),operative::field(&candidate,"revision")?,configuration,b,Some(&options))?;
+        if child.source.namespace()!=candidate["namespace"]||child.source.reader.manifest().chunk_digest()?.to_string()!=candidate["manifestChunk"]{
+            return Err("E_STALE: actual successor trial opened a different private E09 file".into());
+        }
+        let forbidden: BTreeSet<String>=serde_json::from_value(authority["forbiddenSeedNamespaces"].clone())?;
+        if !forbidden.contains(self.source.namespace()){return Err("E_PERMISSION: successor absence policy must explicitly include its actual predecessor".into());}
+        for namespace in &forbidden{NamespaceId::from_str(namespace)?;}
+        executable_sources_absent(&child,self.source.namespace(),&forbidden)?;
+        let catalog=self.successor_catalog(&child,b)?;
+        let child_target=target(&host["taskRuntime"]["creator"],&request)?;
+        if child_target["namespace"]==candidate["namespace"]||child_target["namespace"]==self.source.namespace()||!child_target["expectedRevision"].is_null(){
+            return Err("E_EVALUATION: successor must originally author a distinct new held-out derivative identity".into());
+        }
+        // Host-created leases are independently bound to this new caller.
+        // No old session registry, parameter cache or predecessor callback is
+        // copied into the clean computation context.
+        if let Some(attachments)=authority["sourceAttachments"].as_array(){for attachment in attachments{
+            if attachment["namespace"]==self.source.namespace()||attachment["namespace"]==candidate["namespace"]{
+                return Err("E_EVALUATION: clean successor cannot attach predecessor execution".into());
+            }
+            child.attach_clip(attachment,cancel.clone())?;
+        }}
+        executable_sources_absent(&child,self.source.namespace(),&forbidden)?;
+        let job=format!("successor-{}",&operative::digest("native-successor-work",&json!({"parentJob":state["id"],"candidate":candidate["revision"],"request":request}))?[..40]);
+        let steps=state["successorAdvances"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: actual successor continuation count")?;
+        if steps>authority["maximumAdvances"].as_u64().filter(|value|*value>0).ok_or("E_RESOURCE: actual bounded successor trial")?{
+            return Err("E_RESOURCE_EXHAUSTED: actual successor continuation exceeded its frozen host grant".into());
+        }
+        let operation=if state["successorProgress"].is_null(){"start"}else{"advance"};
+        let result=child.creator(&json!({"operation":operation,"job":job,"request":request}),b,cancel.clone())?;
+        state["successorAdvances"]=json!(steps);state["successorProgress"]=result.clone();
+        state["successorSummary"]=json!({"candidateNamespace":candidate["namespace"],"candidateRevision":candidate["revision"],"derivative":request["derivative"],
+            "phase":result["phase"],"predecessorRegistered":false,"seedExecutablesRegistered":false,"complete":false});
+        if result["phase"]=="rejected"||result["phase"]=="cancelled"{
+            state["successor"]=json!({"complete":false,"reason":"actual independent held-out production was not admitted","verification":result["verification"]});state["phase"]=json!("review");return Ok(());
+        }
+        if result["phase"]!="complete"{return Ok(());}
+        if result["published"]!=true||result["targetFile"]["namespace"]!=child_target["namespace"]||result["derivative"]!=request["derivative"]{
+            return Err("E_EVALUATION: successor did not actually publish the independently admitted held-out file".into());
+        }
+        let path=Path::new(operative::field(child_target,"path")?);let revision=operative::field(&result,"revision")?;
+        let actual=memory::open_reader(path,Some(revision),false,&self.trust,0,b)?;
+        if actual.manifest().manifest.namespace.to_string()!=child_target["namespace"]||actual.manifest().manifest.profile!=Some(Profile::parse(operative::field(&request,"derivative")?)?)||
+            actual.manifest().chunk_digest()?.to_string()!=result["targetFile"]["manifestChunk"]{
+            return Err("E_INTEGRITY: successor's reported derivative differs from its actual independently opened native file".into());
+        }
+        let(hash,size)=store::digest_file(path,host["taskRuntime"]["creator"]["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: actual successor output extent")?,b)?;
+        if result["verification"]["candidateRevision"]!=revision||result["verification"]["candidateSha256"]!=hash||result["verification"]["independent"]!=true{
+            return Err("E_EVALUATION: actual newly authored derivative lacks its own exact independent admission".into());
+        }
+        let observed_sources=child.pinned_sources.keys().map(|(namespace,revision)|json!({"namespace":namespace,"revision":revision})).collect::<Vec<_>>();
+        state["successor"]=json!({"complete":true,"creator":{"namespace":candidate["namespace"],"revision":candidate["revision"],"manifestChunk":candidate["manifestChunk"]},
+            "produced":{"namespace":child_target["namespace"],"revision":revision,"profile":request["derivative"],"manifestChunk":actual.manifest().chunk_digest()?.to_string(),"sha256":hash,"bytes":size},
+            "independentReview":result["verification"],"actualOwnedProviderCatalog":catalog,"actualRegisteredSources":observed_sources,
+            "predecessorAbsent":true,"seedExecutableAbsent":true,"actualNewDerivativeConstruction":true});
+        state["successorSummary"]["complete"]=json!(true);state["phase"]=json!("review");Ok(())
+    }
+}
+
+#[cfg(test)]mod future_successor_scope{
+    use super::*;
+    #[test]fn successor_trial_cannot_repeat_the_creator_derivative_or_reuse_an_old_acquisition_job(){
+        let plan=json!({"successor":{"derivative":"E09","request":{"derivative":"E09","operation":"construct/file/E09"}}});
+        let config=json!({"successor":{"request":plan["successor"]["request"]}});assert!(held_out(&plan,&config).is_err());
+        let plan=json!({"successor":{"derivative":"K04","request":{"derivative":"K04","operation":"construct/file/K04","acquisitionJob":"predecessor-job"}}});
+        let config=json!({"successor":{"request":plan["successor"]["request"]}});assert!(held_out(&plan,&config).is_err());
+    }
+}

@@ -11,6 +11,11 @@ use serde_json::{json,Value};
 use sha2::{Digest as HashDigest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},io::Read,
     path::{Path,PathBuf},str::FromStr,sync::atomic::{AtomicBool,Ordering}};
+#[path="native_evolution_review.rs"]mod quality_review;
+
+/// Separate host review authority. There is deliberately no file-owned import
+/// for the protected ledger, reviewer key, artifact paths or human judgments.
+pub(crate) fn review(q:&Value,budget:&mut Budget<'_>)->Result<Value>{quality_review::request(q,budget)}
 
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]

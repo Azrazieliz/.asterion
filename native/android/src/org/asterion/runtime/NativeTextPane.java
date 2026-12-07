@@ -1,0 +1,153 @@
+package org.asterion.runtime;
+
+import android.app.AlertDialog;
+import android.view.ActionMode;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.IOException;
+import java.util.concurrent.ExecutorService;
+
+/** Actual bounded text selection inside the existing embeddable native view.
+ * Android supplies UTF-16 selections; the native owner checks their exact
+ * Unicode-scalar interval, source hash, revision and semantic correspondence. */
+final class NativeTextPane implements AutoCloseable {
+    interface Conversation { void open(JSONObject prompt); }
+    private final View host;
+    private final NativePackage file;
+    private final ExecutorService worker;
+    private final Conversation conversation;
+    private AlertDialog dialog;
+    private AlertDialog contextDialog;
+    private TextView text,position,selection;
+    private LinearLayout navigation;
+    private Button previous,next,ask;
+    private JSONObject page;
+    private long generation;
+    private boolean disposed,busy;
+    private static final int CHARACTERS=8192;
+
+    NativeTextPane(View host,NativePackage file,ExecutorService worker,Conversation conversation){
+        this.host=host;this.file=file;this.worker=worker;this.conversation=conversation;
+    }
+    void show(JSONObject actual){
+        if(disposed)return;
+        if(dialog!=null)dialog.dismiss();if(contextDialog!=null)contextDialog.dismiss();
+        generation++;busy=false;
+        LinearLayout form=new LinearLayout(host.getContext());form.setOrientation(LinearLayout.VERTICAL);
+        navigation=new LinearLayout(host.getContext());navigation.setOrientation(LinearLayout.VERTICAL);
+        ScrollView structure=new ScrollView(host.getContext());structure.setContentDescription("Written work structure");structure.addView(navigation);
+        form.addView(structure,new LinearLayout.LayoutParams(-1,Math.round(104*host.getResources().getDisplayMetrics().density)));
+        LinearLayout transport=new LinearLayout(host.getContext());transport.setOrientation(LinearLayout.HORIZONTAL);
+        previous=button("Previous",()->move(-CHARACTERS));next=button("Next",()->move(CHARACTERS));
+        position=new TextView(host.getContext());position.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        transport.addView(previous);transport.addView(position,new LinearLayout.LayoutParams(0,-2,1));transport.addView(next);form.addView(transport);
+        text=new TextView(host.getContext());text.setTextSize(18);text.setTextIsSelectable(true);text.setPadding(16,12,16,12);
+        text.setContentDescription("Actual authored text; select a passage");
+        ScrollView reading=new ScrollView(host.getContext());reading.addView(text);
+        form.addView(reading,new LinearLayout.LayoutParams(-1,Math.round(320*host.getResources().getDisplayMetrics().density)));
+        selection=new TextView(host.getContext());selection.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);form.addView(selection);
+        LinearLayout actions=new LinearLayout(host.getContext());actions.setOrientation(LinearLayout.HORIZONTAL);
+        ask=button("Ask or change selection",()->choose(true));actions.addView(ask);
+        actions.addView(button("Inspect selection",()->choose(false)));form.addView(actions);
+        text.setCustomSelectionActionModeCallback(new ActionMode.Callback(){
+            public boolean onCreateActionMode(ActionMode mode,Menu menu){menu.add(0,0x4153,0,"Inspect native context");return true;}
+            public boolean onPrepareActionMode(ActionMode mode,Menu menu){return false;}
+            public boolean onActionItemClicked(ActionMode mode,MenuItem item){if(item.getItemId()!=0x4153)return false;choose(false);return true;}
+            public void onDestroyActionMode(ActionMode mode){}
+        });
+        dialog=new AlertDialog.Builder(host.getContext()).setTitle("Written work").setView(form).setNegativeButton("Close",null).create();
+        final AlertDialog opened=dialog;dialog.setOnDismissListener(value->{if(dialog==opened){generation++;dialog=null;page=null;busy=false;}});
+        dialog.show();try{display(actual);}catch(Exception error){failure(error);}
+    }
+    private Button button(String label,Runnable action){Button button=new Button(host.getContext());button.setText(label);button.setAllCaps(false);button.setOnClickListener(view->action.run());return button;}
+    private JSONObject request(String operation)throws Exception{
+        if(page==null)throw new IOException("The displayed document is no longer selected.");
+        JSONObject q=new JSONObject().put("method","nativeText").put("operation",operation).put("object",page.getString("object"))
+            .put("namespace",page.getString("namespace")).put("revision",page.getString("revision")).put("expected",page.getString("revision"));
+        for(String key:new String[]{"lease","lease_epoch","generation","hostView","outputView"})if(page.has(key))q.put(key,page.get(key));
+        return q;
+    }
+    private void display(JSONObject actual)throws Exception{
+        if(!"asterion.native-text/1".equals(actual.getString("protocol"))||!"unicode-scalar".equals(actual.getString("offsetUnit")))throw new IOException("The native document range is unavailable.");
+        String literal=actual.getString("text");long start=actual.getLong("start"),end=actual.getLong("end");
+        if(end<start||end-start!=literal.codePointCount(0,literal.length())||end-start>65536)throw new IOException("The native document interval does not match its actual text.");
+        page=actual;text.setText(literal);selection.setText("Select text to inspect its context or request a change.");
+        position.setText((start+(actual.getLong("characters")==0?0:1))+"–"+end+" / "+actual.getLong("characters"));
+        previous.setEnabled(start>0);next.setEnabled(!actual.isNull("next"));ask.setEnabled(actual.optBoolean("conversationAvailable"));
+        navigation.removeAllViews();JSONArray structure=actual.getJSONArray("structure");
+        if(structure.length()>128)throw new IOException("The native structure page exceeds its bound.");
+        for(int i=0;i<structure.length();i++){
+            final JSONObject entry=structure.getJSONObject(i);String title=entry.optString("title");if(title.isEmpty())title="Passage "+(entry.getInt("index")+1);
+            navigation.addView(button(title,()->{try{JSONObject q=request("read").put("textPath",entry.getString("textPath")).put("start",entry.getLong("start"))
+                .put("maximumCharacters",Math.min(CHARACTERS,Math.max(1,entry.getLong("end")-entry.getLong("start"))));load(q);}catch(Exception error){failure(error);}}));
+        }
+        long after=actual.optLong("structureAfter",0);if(after>0)navigation.addView(button("Previous structure",()->structure(Math.max(0,after-32))));
+        if(!actual.isNull("structureNext")){final long cursor=actual.getLong("structureNext");navigation.addView(button("More structure",()->structure(cursor)));}
+    }
+    private void structure(long after){try{load(request("read").put("textPath",page.getString("textPath")).put("sha256",page.getString("sha256"))
+        .put("start",page.getLong("start")).put("maximumCharacters",CHARACTERS).put("structureAfter",after));}catch(Exception error){failure(error);}}
+    private void move(long change){if(page==null||busy)return;try{long start=change>0?page.getLong("next"):Math.max(0,page.getLong("start")+change);
+        load(request("read").put("textPath",page.getString("textPath")).put("sha256",page.getString("sha256")).put("start",start).put("maximumCharacters",CHARACTERS));
+    }catch(Exception error){failure(error);}}
+    private void load(JSONObject q){
+        if(disposed||dialog==null||busy)return;busy=true;final long ticket=++generation;previous.setEnabled(false);next.setEnabled(false);ask.setEnabled(false);
+        worker.execute(()->{try{JSONObject result=new JSONObject(file.request(q.toString()));result.put("structureAfter",q.optLong("structureAfter",0));
+            host.post(()->{if(disposed||dialog==null||ticket!=generation)return;busy=false;try{display(result);}catch(Exception error){failure(error);}});
+        }catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
+    }
+    private static boolean boundary(String value,int offset){return !(offset>0&&offset<value.length()&&Character.isLowSurrogate(value.charAt(offset))&&Character.isHighSurrogate(value.charAt(offset-1)));}
+    private void choose(boolean askQuestion){
+        if(disposed||dialog==null||busy||page==null)return;
+        try{
+            String literal=page.getString("text");int a=Math.min(text.getSelectionStart(),text.getSelectionEnd()),z=Math.max(text.getSelectionStart(),text.getSelectionEnd());
+            if(a<0||a==z||z>literal.length()||!boundary(literal,a)||!boundary(literal,z))throw new IOException("Select the actual text you want to inspect.");
+            if(!literal.contentEquals(text.getText()))throw new IOException("The displayed text differs from the native source.");
+            JSONObject q=request("select").put("textPath",page.getString("textPath")).put("sha256",page.getString("sha256"))
+                .put("start",page.getLong("start")+literal.codePointCount(0,a)).put("end",page.getLong("start")+literal.codePointCount(0,z))
+                .put("text",literal.substring(a,z)).put("ask",askQuestion);
+            final long ticket=++generation;busy=true;
+            worker.execute(()->{try{JSONObject reply=new JSONObject(file.request(q.toString()));host.post(()->{
+                if(disposed||dialog==null||ticket!=generation)return;busy=false;
+                try{if(askQuestion){JSONObject prompt=reply.getJSONObject("commandPrompt");dialog.dismiss();conversation.open(prompt);}
+                    else{JSONObject range=reply.getJSONObject("selection").getJSONObject("textRange");selection.setText("Selected: "+range.getString("text"));showContext(range);}}
+                catch(Exception error){failure(error);}
+            });}catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
+        }catch(Exception error){failure(error);}
+    }
+    private void showContext(JSONObject range)throws Exception{
+        JSONArray links=range.getJSONArray("links");LinearLayout content=new LinearLayout(host.getContext());content.setOrientation(LinearLayout.VERTICAL);int[] used={0,0};
+        if(links.length()>1024)throw new IOException("Select a narrower passage to inspect its complete semantic context.");
+        if(links.length()==0){TextView label=new TextView(host.getContext());label.setText("No semantic correspondence is recorded for this selected interval.");content.addView(label);}
+        for(int i=0;i<links.length();i++){JSONObject link=links.getJSONObject(i);TextView label=new TextView(host.getContext());
+            label.setText(link.getString("kind")+" · "+link.getLong("start")+"–"+link.getLong("end"));label.setTextIsSelectable(true);content.addView(label);
+            appendContext(content,link.getJSONObject("native"),0,used);}
+        ScrollView scroll=new ScrollView(host.getContext());scroll.addView(content);
+        if(contextDialog!=null)contextDialog.dismiss();contextDialog=new AlertDialog.Builder(host.getContext()).setTitle("Passage context").setView(scroll).setPositiveButton("Close",null).create();contextDialog.show();
+    }
+    private static String label(String key){String spaced=key.replaceAll("([a-z])([A-Z])","$1 $2").replace('_',' ').replace('-',' ');return spaced.isEmpty()?spaced:Character.toUpperCase(spaced.charAt(0))+spaced.substring(1);}
+    private void appendContext(LinearLayout content,Object value,int depth,int[] used)throws Exception{
+        if(depth>20||++used[0]>4096)throw new IOException("Select a narrower passage to inspect its complete semantic context.");
+        if(value instanceof JSONObject){JSONObject record=(JSONObject)value;if(record.length()>4096-used[0])throw new IOException("Select a narrower passage to inspect its complete semantic context.");
+            java.util.ArrayList<String> keys=new java.util.ArrayList<>();java.util.Iterator<String> names=record.keys();
+            while(names.hasNext())keys.add(names.next());java.util.Collections.sort(keys);
+            for(String key:keys){if(java.util.Arrays.asList("tokens","seed","contextDigest","sourceRevision","candidateRevision").contains(key))continue;
+                TextView heading=new TextView(host.getContext());heading.setText(label(key));heading.setTypeface(null,android.graphics.Typeface.BOLD);heading.setPadding(depth*10,8,0,2);content.addView(heading);
+                appendContext(content,record.get(key),depth+1,used);}
+        }else if(value instanceof JSONArray){JSONArray rows=(JSONArray)value;for(int index=0;index<rows.length();index++)appendContext(content,rows.get(index),depth+1,used);}
+        else{String literal=value==JSONObject.NULL?"Unavailable":value instanceof Boolean?((Boolean)value?"Yes":"No"):String.valueOf(value);
+            used[1]=Math.addExact(used[1],literal.length());if(used[1]>262144)throw new IOException("Select a narrower passage to inspect its complete semantic context.");
+            TextView row=new TextView(host.getContext());row.setText(literal);row.setTextIsSelectable(true);row.setPadding(depth*10,0,0,4);content.addView(row);}
+    }
+    private void failure(Exception error){selection.setText(String.valueOf(error.getMessage()));
+        if(page!=null&&!busy){previous.setEnabled(page.optLong("start")>0);next.setEnabled(!page.isNull("next"));ask.setEnabled(page.optBoolean("conversationAvailable"));}
+        Toast.makeText(host.getContext(),String.valueOf(error.getMessage()),Toast.LENGTH_LONG).show();}
+    @Override public void close(){disposed=true;generation++;host.post(()->{if(dialog!=null)dialog.dismiss();if(contextDialog!=null)contextDialog.dismiss();page=null;});}
+}

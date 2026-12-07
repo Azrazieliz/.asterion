@@ -1,0 +1,216 @@
+//! Verify protected human judgments, exact artifact correspondence and the
+//! preregistered rubric before turning an actual judgment into an observation.
+use super::*;
+use crate::{neutral::identity::{NamespaceId,TrustedKeys},native_session::{decode_hex,verify_statement}};
+use std::str::FromStr;
+
+const SIGNATURE_WORK:u64=6_400_000;
+fn signed<'a>(envelope:&'a Value,domain:&str,spec:&Value,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<&'a Value>{
+    let issuer=operative::field(spec,"reviewerNamespace")?;
+    if envelope["issuer"]!=issuer||envelope["domain"]!=domain{return Err("E_AUTHORITY: frozen independent reviewer and statement scope".into());}
+    let(native,encoded)=crate::native_program::canonical_extent(envelope,b.limits.memory_bytes,0)?;
+    if native.checked_add(encoded).and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add(8192)).is_none_or(|n|n>b.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: protected review signature workspace".into());
+    }
+    b.charge(encoded.checked_mul(4).and_then(|n|n.checked_add(SIGNATURE_WORK)).ok_or("E_LIMIT: review verification work")?,0)?;
+    let digest=verify_statement(trust,issuer,domain,&envelope["body"],&envelope["proof"])?;
+    if envelope["digest"]!=digest{return Err("E_INTEGRITY: actual human review envelope".into());}
+    // All envelopes are already retained in the actual instrument input. A
+    // verified borrow avoids cloning the trial, judgment and presentation on
+    // top of that live state; canonical signature scratch ends at this call.
+    Ok(&envelope["body"])
+}
+pub(super) fn measure(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let Some(review)=actual.get("protectedOwnerReview").filter(|v|!v.is_null())else{return Ok(None)};
+    let key_count=spec["reviewerKeys"].as_array().map_or(0,Vec::len);
+    let revoked_count=truth["revokedReviewerKeys"].as_array().map_or(0,Vec::len);
+    let workspace=key_count.checked_add(revoked_count).and_then(|n|n.checked_mul(256)).and_then(|n|n.checked_add(16384))
+        .and_then(|n|u64::try_from(n).ok()).ok_or("E_LIMIT: protected reviewer trust workspace")?;
+    let memory=b.limits.memory_bytes;
+    b.limits.memory_bytes=memory.checked_sub(workspace).ok_or("E_RESOURCE_EXHAUSTED: protected reviewer trust and retained measurement memory")?;
+    let result=measure_inner(actual,truth,spec,review,b);b.limits.memory_bytes=memory;result
+}
+fn measure_inner(actual:&Value,truth:&Value,spec:&Value,review:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let namespace=NamespaceId::from_str(operative::field(spec,"reviewerNamespace")?)?;
+    let keys=spec["reviewerKeys"].as_array().filter(|v|!v.is_empty()&&v.len()<=16).ok_or("E_AUTHORITY: frozen independent review trust")?;
+    let mut trust=TrustedKeys::default();for key in keys{
+        b.charge(1,0)?;trust.keys.entry(namespace).or_default().insert(decode_hex::<32>(key.as_str().ok_or("E_TYPE: reviewer public key")?)?);
+    }
+    if let Some(revoked)=truth["revokedReviewerKeys"].as_array(){for key in revoked{
+        b.charge(1,0)?;trust.revoked.insert(decode_hex::<32>(key.as_str().ok_or("E_TYPE: revoked review key")?)?);
+    }}
+    let trial=signed(&review["trial"],"quality-review-trial",spec,&trust,b)?;
+    let judgment=signed(&review["judgment"],"quality-review-judgment",spec,&trust,b)?;
+    let digest=operative::digest("quality-review-policy",&trial["policy"])?;
+    if trial["policyDigest"]!=digest||judgment["policyDigest"]!=digest||truth["policyDigest"]!=digest||
+        judgment["trial"]!=operative::digest("quality-review-trial",&trial)?{
+        return Err("E_EVIDENCE: owner judgment changed the independently frozen policy or actual trial".into());
+    }
+    for(key,policy_key)in [("task","task"),("evidence","evidence"),("independentGroup","independentGroup"),("metric","metric")]{
+        if judgment[key]!=trial["policy"][policy_key]||truth[key]!=trial["policy"][policy_key]{return Err("E_EVIDENCE: human review task/source/group/metric changed".into());}
+    }
+    if judgment["metric"]!=spec["metric"]||judgment["sourceRole"]!="actual-human-judgment-of-presented-artifacts"||
+        judgment["reviewerRole"]!=spec["reviewerRole"]||judgment["reviewerRole"]!=trial["policy"]["reviewerRole"]{
+        return Err("E_EVIDENCE: owner-quality observation authority or role".into());
+    }
+    let slot=operative::field(&judgment,"slot")?;
+    let artifacts=judgment["artifacts"].as_object().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: judgment has no actual artifacts")?;
+    let actual_artifacts=actual["reviewArtifacts"].as_object().ok_or("E_EVIDENCE: independently observed actual output identities")?;
+    if artifacts.len()>count(&spec["maximumElements"])?||judgment["artifacts"]!=trial["slots"][slot]{return Err("E_EVIDENCE: judgment changed its allocated actual outputs".into());}
+    let required=trial["policy"]["requiredArtifactIds"].as_array().ok_or("E_EVIDENCE: frozen output roles")?;
+    if required.len()!=artifacts.len(){return Err("E_EVIDENCE: incomplete actual artifact review".into());}
+    for id in required{
+        b.charge(1,0)?;let id=id.as_str().ok_or("E_TYPE: frozen artifact role")?;
+        let expected=artifacts.get(id).ok_or("E_EVIDENCE: missing reviewed output")?;
+        if actual_artifacts.get(id)!=Some(expected)||expected["namespace"]==spec["reviewerNamespace"]{
+            return Err("E_EVIDENCE: owner judgment is for different actual bytes, revision, owner or output role".into());
+        }
+    }
+    let presented=signed(&judgment["presentation"],"quality-review-presentation",spec,&trust,b)?;
+    if presented["trial"]!=judgment["trial"]||presented["slot"]!=slot{return Err("E_EVIDENCE: judgment lacks its actual preceding presentation".into());}
+    for presentation in [&presented["presentation"],&judgment["finalPresentation"]]{
+        if presentation["schema"]!="asterion.actual-review-presentation/1"||presentation["slot"]!=slot||
+            presentation["visibleNanoseconds"].as_u64().unwrap_or(0)==0||presentation["screen"]["bytes"].as_u64().unwrap_or(0)==0{
+            return Err("E_EVIDENCE: actual device presentation observation missing".into());
+        }
+        decode_hex::<32>(operative::field(&presentation["screen"],"sha256")?)?;
+        if presentation["observedArtifacts"]!=judgment["artifacts"]{
+            return Err("E_EVIDENCE: viewed bytes lack their actual independent presentation-time artifact observation".into());
+        }
+        if presentation["mode"]=="native"{
+            let target=&trial["nativeTargets"][slot];let pin=&presentation["nativePin"];
+            if target.is_null()||pin["namespace"]!=target["namespace"]||pin["revision"]!=target["revision"]||pin["namespace"]==spec["reviewerNamespace"]{
+                return Err("E_EVIDENCE: viewed native file differs from its frozen review subject".into());
+            }
+            NamespaceId::from_str(operative::field(target,"namespace")?)?;decode_hex::<32>(operative::field(target,"revision")?)?;
+            for descriptor in artifacts.values(){
+                if descriptor["namespace"]!=target["namespace"]||descriptor["revision"]!=target["revision"]{
+                    return Err("E_EVIDENCE: native inspection belongs to another actual output producer".into());
+                }
+            }
+            let files=actual["native_state"]["files"].as_object().ok_or("E_EVIDENCE: independently observed native product file pins missing")?;
+            if !files.values().any(|file|file["namespace"]==target["namespace"]&&file["revision"]==target["revision"]){
+                return Err("E_EVIDENCE: native inspection was not part of this independently observed product".into());
+            }
+        }else if presentation["mode"]!="conventional"{return Err("E_EVIDENCE: unsupported actual review presentation mode".into());}
+        if spec["requireBlinded"]==true&&(trial["policy"]["blinded"]!=true||judgment["blinded"]!=true||presentation["producerIdentityShown"]!=false||presentation["mode"]!="conventional"){
+            return Err("E_EVIDENCE: the protected quality comparison was not blinded".into());
+        }
+        if spec["requireNativeInspection"]==true&&(trial["policy"]["requireNativeInspection"]!=true||presentation["mode"]!="native"){
+            return Err("E_EVIDENCE: owner UX judgment lacks actual native inspection".into());
+        }
+    }
+    let id=operative::field(spec,"reviewCriterion")?;
+    let criteria=trial["policy"]["criteria"].as_array().ok_or("E_TYPE: frozen human criteria")?;
+    let mut selected=criteria.iter().filter(|criterion|criterion["id"]==id);
+    let criterion=selected.next().ok_or("E_EVIDENCE: actual judgment has no unique frozen criterion")?;
+    if selected.next().is_some(){return Err("E_EVIDENCE: actual judgment has no unique frozen criterion".into());}
+    let answer=&judgment["answers"][id];
+    if answer["state"]!="observed"{return Ok(None);}
+    if judgment["finalPresentation"]["mode"]=="conventional"{
+        for(artifact,descriptor)in artifacts{
+            let observed=&judgment["finalPresentation"]["mediaObserved"][artifact];let mime=operative::field(descriptor,"mediaType")?;
+            if observed["decoded"]!=true||((mime.starts_with("audio/")||mime.starts_with("video/"))&&observed["playedMilliseconds"].as_u64().unwrap_or(0)==0){
+                return Err("E_EVIDENCE: human quality evidence lacks actual decoding/playback observations".into());
+            }
+        }
+    }
+    let loss=if spec["kind"]=="exact"{
+        if criterion["kind"]!="approval"{return Err("E_TYPE: exact owner acceptance requires actual approval/rejection".into());}
+        if answer["value"].as_bool().ok_or("E_TYPE: actual owner approval")?{0.}else{1.}
+    }else{
+        if criterion["kind"]!="rating"{return Err("E_TYPE: paired owner quality requires the frozen rating scale".into());}
+        let min=number(&criterion["minimum"])?;let max=number(&criterion["maximum"])?;let score=number(&answer["value"])?;
+        if min>=max||score<min||score>max{return Err("E_RANGE: protected owner judgment scale".into());}
+        match criterion["direction"].as_str(){Some("higher")=>(max-score)/(max-min),Some("lower")=>(score-min)/(max-min),_=>return Err("E_TYPE: frozen rating direction".into())}
+    };
+    measured(loss,1,json!({"reviewer":spec["reviewerNamespace"],"role":spec["reviewerRole"],"policyDigest":digest,
+        "judgmentDigest":review["judgment"]["digest"],"criterion":id,"blinded":judgment["blinded"],
+        "observation":"authenticated human judgment of exact independently observed outputs","objectiveQualityProof":false}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use ed25519_dalek::{Signer,SigningKey};
+    use std::sync::atomic::AtomicBool;
+    const OWNER:&str="20000000-0000-4000-8000-000000000001";
+    const SUBJECT:&str="30000000-0000-4000-8000-000000000001";
+    fn hex(bytes:&[u8])->String{bytes.iter().map(|b|format!("{b:02x}")).collect()}
+    fn envelope(key:&SigningKey,domain:&str,body:&Value)->Result<Value>{
+        let digest=operative::digest(domain,body)?;
+        Ok(json!({"issuer":OWNER,"domain":domain,"body":body,"digest":digest,
+            "proof":{"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())}}))
+    }
+    // These are adversarial signature/association unit fixtures, not owner
+    // reviews or evidence of any product's empirical quality.
+    fn fixture()->Result<(Value,Value,Value)>{
+        let key=SigningKey::from_bytes(&[31;32]);
+        let spec=json!({"metric":"owner_ux_review","kind":"exact","reviewerNamespace":OWNER,"reviewerKeys":[hex(&key.verifying_key().to_bytes())],
+            "reviewerRole":"owner","reviewCriterion":"usable","requireBlinded":false,"requireNativeInspection":true,"maximumElements":32});
+        let artifacts=json!({"output":{"sha256":"11".repeat(32),"bytes":48,"mediaType":"image/png","namespace":SUBJECT,"revision":"22".repeat(32)}});
+        let policy=json!({"task":"actual-assigned-trial","evidence":"heldout-source","independentGroup":"subject-family","metric":"owner_ux_review",
+            "reviewerRole":"owner","requireNativeInspection":true,"requiredArtifactIds":["output"],"criteria":[{"id":"usable","kind":"approval"}]});
+        let digest=operative::digest("quality-review-policy",&policy)?;
+        let pin=json!({"namespace":SUBJECT,"revision":"22".repeat(32)});
+        let trial=json!({"policy":policy,"policyDigest":digest,"slots":{"opaque-1":artifacts},"nativeTargets":{"opaque-1":pin}});
+        let id=operative::digest("quality-review-trial",&trial)?;
+        let view=json!({"schema":"asterion.actual-review-presentation/1","slot":"opaque-1","mode":"native","visibleNanoseconds":5,
+            "screen":{"sha256":"33".repeat(32),"bytes":128},"producerIdentityShown":true,"nativePin":pin,"observedArtifacts":artifacts});
+        let presentation=envelope(&key,"quality-review-presentation",&json!({"trial":id,"slot":"opaque-1","presentation":view}))?;
+        let judgment=json!({"trial":id,"policyDigest":digest,"slot":"opaque-1","task":"actual-assigned-trial","evidence":"heldout-source",
+            "independentGroup":"subject-family","metric":"owner_ux_review","reviewerRole":"owner","sourceRole":"actual-human-judgment-of-presented-artifacts",
+            "artifacts":artifacts,"presentation":presentation,"finalPresentation":view,"blinded":false,"answers":{"usable":{"state":"observed","value":true}}});
+        let actual=json!({"reviewArtifacts":artifacts,"native_state":{"files":{"subject":pin}},"protectedOwnerReview":{"trial":envelope(&key,"quality-review-trial",&trial)?,
+            "judgment":envelope(&key,"quality-review-judgment",&judgment)?}});
+        let truth=json!({"policyDigest":digest,"task":"actual-assigned-trial","evidence":"heldout-source","independentGroup":"subject-family","metric":"owner_ux_review"});
+        Ok((actual,truth,spec))
+    }
+    fn observed(actual:&Value,truth:&Value,spec:&Value)->Result<Option<Measurement>>{
+        let cancelled=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:100_000_000,memory_bytes:16<<20,..Default::default()},&cancelled);
+        measure(actual,truth,spec,&mut b)
+    }
+    #[test]fn a_candidate_quality_flag_cannot_supply_a_human_judgment()->Result<()>{
+        let(_,truth,spec)=fixture()?;assert!(observed(&json!({"complete":true,"quality":1.,"ownerApproved":true}),&truth,&spec)?.is_none());Ok(())
+    }
+    #[test]fn actual_judgment_requires_exact_independently_observed_artifact_bytes()->Result<()>{
+        let(mut actual,truth,spec)=fixture()?;assert_eq!(observed(&actual,&truth,&spec)?.ok_or("missing actual judgment")?.loss,0.);
+        actual["reviewArtifacts"]["output"]["sha256"]=json!("44".repeat(32));assert!(observed(&actual,&truth,&spec).is_err());Ok(())
+    }
+    #[test]fn changing_an_answer_or_reusing_it_for_another_task_is_rejected()->Result<()>{
+        let(mut actual,mut truth,spec)=fixture()?;actual["protectedOwnerReview"]["judgment"]["body"]["answers"]["usable"]["value"]=json!(false);
+        assert!(observed(&actual,&truth,&spec).is_err());let(actual,_,_)=fixture()?;truth["task"]=json!("another-case");assert!(observed(&actual,&truth,&spec).is_err());Ok(())
+    }
+    #[test]fn uncertainty_and_revocation_cannot_be_turned_into_approval()->Result<()>{
+        let(mut actual,mut truth,spec)=fixture()?;let key=SigningKey::from_bytes(&[31;32]);
+        let mut judgment=actual["protectedOwnerReview"]["judgment"]["body"].clone();judgment["answers"]["usable"]=json!({"state":"uncertain","value":null});
+        actual["protectedOwnerReview"]["judgment"]=envelope(&key,"quality-review-judgment",&judgment)?;
+        assert!(observed(&actual,&truth,&spec)?.is_none());truth["revokedReviewerKeys"]=spec["reviewerKeys"].clone();assert!(observed(&actual,&truth,&spec).is_err());Ok(())
+    }
+    #[test]fn native_inspection_does_not_claim_a_blinded_comparison()->Result<()>{
+        let(actual,truth,mut spec)=fixture()?;spec["requireBlinded"]=json!(true);assert!(observed(&actual,&truth,&spec).is_err());Ok(())
+    }
+    #[test]fn a_validly_signed_judgment_cannot_inspect_another_native_revision()->Result<()>{
+        let(mut actual,truth,spec)=fixture()?;let key=SigningKey::from_bytes(&[31;32]);
+        let mut judgment=actual["protectedOwnerReview"]["judgment"]["body"].clone();
+        judgment["finalPresentation"]["nativePin"]["revision"]=json!("55".repeat(32));
+        actual["protectedOwnerReview"]["judgment"]=envelope(&key,"quality-review-judgment",&judgment)?;
+        assert!(observed(&actual,&truth,&spec).is_err());Ok(())
+    }
+    #[test]fn native_review_requires_the_actual_observed_product_pin_and_viewed_bytes()->Result<()>{
+        let(mut actual,truth,spec)=fixture()?;
+        actual["native_state"]["files"]["subject"]["revision"]=json!("66".repeat(32));
+        assert!(observed(&actual,&truth,&spec).is_err());
+        let(mut actual,truth,spec)=fixture()?;let key=SigningKey::from_bytes(&[31;32]);
+        let mut judgment=actual["protectedOwnerReview"]["judgment"]["body"].clone();
+        judgment["finalPresentation"]["observedArtifacts"]["output"]["sha256"]=json!("77".repeat(32));
+        actual["protectedOwnerReview"]["judgment"]=envelope(&key,"quality-review-judgment",&judgment)?;
+        assert!(observed(&actual,&truth,&spec).is_err());Ok(())
+    }
+    #[test]fn cryptographic_work_is_admitted_before_review_verification()->Result<()>{
+        let(actual,truth,spec)=fixture()?;let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:SIGNATURE_WORK-1,memory_bytes:16<<20,..Default::default()},&cancel);
+        let memory=b.limits.memory_bytes;assert!(measure(&actual,&truth,&spec,&mut b).is_err());
+        assert_eq!(b.limits.memory_bytes,memory);assert!(b.work<SIGNATURE_WORK);Ok(())
+    }
+}

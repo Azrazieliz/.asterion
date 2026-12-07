@@ -543,13 +543,50 @@ function controls(card) {
     input.oninput = () => { state.task.controls[control.id] = Number(input.value); output.textContent = input.value; }; row.append(label, input, output); box.append(row); if (control.description) box.append(el("p", control.description, "copy"));
   } return box;
 }
-function textView(card) {
-  const box = el("div"), text = el("article", null, "document"), navigation = el("nav", null, "document-nav"); navigation.setAttribute("aria-label", "Written work structure");
-  for (const block of card.native.blocks || card.native.paragraphs || [{ id: card.id, text: card.native.text || "" }]) {
-    const node = el(block.kind === "heading" ? `h${Math.min(6, Math.max(2, block.level || 2))}` : "p", block.text || ""); node.dataset.node = block.id;
-    if (block.kind === "heading") navigation.append(button(block.text, () => node.scrollIntoView({ block: "start", behavior: "smooth" })));
-    node.onmouseup = () => { const s = getSelection(); if (!s?.toString()) return; state.selection = { ...card.handle, node: block.id, text: s.toString(), anchorOffset: s.anchorOffset, focusOffset: s.focusOffset }; state.card = card; selectionCaption(); }; text.append(node);
-  } if (navigation.children.length) box.append(navigation); box.append(text); return box;
+async function textView(card) {
+  const box = el("div", null, "native-document"), text = el("pre", null, "document native-document-text"), navigation = el("nav", null, "document-nav"),
+    toolbar = el("div", null, "view-controls"), position = el("output"), selected = el("output", null, "caption"), scope = card.viewScope;
+  navigation.setAttribute("aria-label", "Written work structure"); text.tabIndex = 0; text.setAttribute("aria-label", "Actual authored text; select a passage");
+  position.setAttribute("aria-live", "polite"); selected.setAttribute("aria-live", "polite"); let page = null, generation = 0, selectionTicket = 0;
+  const request = new AbortController(); retain(() => request.abort(), false, scope);
+  const scalars = value => { let count = 0; for (const _ of value) count++; return count; };
+  const boundary = (value, offset) => !(offset > 0 && offset < value.length && value.charCodeAt(offset) >= 0xdc00 && value.charCodeAt(offset) <= 0xdfff && value.charCodeAt(offset - 1) >= 0xd800 && value.charCodeAt(offset - 1) <= 0xdbff);
+  const select = async (start, end) => {
+    if (!page || start === end || !boundary(page.text, start) || !boundary(page.text, end)) return;
+    const captured = page, ticket = ++selectionTicket, revision = generation;
+    const result = await rpc("nativeText", { ...nativePin(card), operation: "select", object: card.id, textPath: captured.textPath,
+      sha256: captured.sha256, start: captured.start + scalars(captured.text.slice(0, start)), end: captured.start + scalars(captured.text.slice(0, end)),
+      text: captured.text.slice(start, end) }, request.signal);
+    if (scope.disposed || revision !== generation || ticket !== selectionTicket) return;
+    state.selection = { ...result.selection, ...nativePin(card) }; state.card = card; selectionCaption();
+    selected.textContent = `Selected ${result.selection.textRange.end - result.selection.textRange.start} characters`;
+    await showContext(card, { selectedText: result.selection.textRange.text, semanticLinks: result.selection.textRange.links });
+  };
+  const read = async changes => {
+    const ticket = ++generation; selectionTicket++;
+    const q = { ...nativePin(card), operation: "read", object: card.id, maximumCharacters: 8192, structureLimit: 32,
+      ...(page ? { textPath: page.textPath, sha256: page.sha256, start: page.start, structureAfter: page.structureAfter || 0 } : {}), ...changes };
+    if (changes?.textPath && changes.textPath !== page?.textPath) delete q.sha256;
+    const value = await rpc("nativeText", q, request.signal); if (scope.disposed || ticket !== generation) return;
+    page = { ...value, structureAfter: q.structureAfter || 0 }; text.textContent = page.text; selected.textContent = "";
+    position.textContent = `${page.start + (page.characters ? 1 : 0)}–${page.end} of ${page.characters} characters`;
+    previous.disabled = page.start === 0; next.disabled = page.next == null;
+    navigation.replaceChildren();
+    for (const entry of page.structure || []) navigation.append(button(entry.title || `${words(entry.kind || "passage")} ${entry.index + 1}`,
+      () => read({ textPath: entry.textPath, start: entry.start, maximumCharacters: Math.min(8192, Math.max(1, entry.end - entry.start)) }), "source-link"));
+    if (page.structureAfter) navigation.prepend(button("Previous structure", () => read({ structureAfter: Math.max(0, page.structureAfter - 32) })));
+    if (page.structureNext != null) navigation.append(button("More structure", () => read({ structureAfter: page.structureNext })));
+  };
+  const selectionChanged = () => { const selection = getSelection(); if (!selection || selection.rangeCount !== 1 || selection.isCollapsed || !page) return;
+    const range = selection.getRangeAt(0); if (!text.contains(range.startContainer) || !text.contains(range.endContainer)) return;
+    const prefix = document.createRange(); prefix.selectNodeContents(text); prefix.setEnd(range.startContainer, range.startOffset);
+    const until = document.createRange(); until.selectNodeContents(text); until.setEnd(range.endContainer, range.endOffset);
+    select(prefix.toString().length, until.toString().length).catch(error);
+  };
+  text.addEventListener("pointerup", selectionChanged); text.addEventListener("keyup", selectionChanged);
+  const previous = button("Previous passage", () => read({ start: Math.max(0, page.start - 8192) })), next = button("Next passage", () => read({ start: page.next }));
+  toolbar.append(previous, position, next, button("Select displayed passage", () => select(0, page.text.length)));
+  box.append(navigation, toolbar, text, selected); await read({ start: 0 }); return box;
 }
 async function identity(card, expanded) {
   const box = el("div", null, "card-body"), list = el("dl", null, "identity-data"); for (const key of ["name", "species", "transformation", "series", "personality", "lore", "powers", "status", "taxonomy"]) if (card.native[key] !== undefined) list.append(el("dt", words(key)), el("dd", display(card.native[key]))); box.append(list);
@@ -679,6 +716,7 @@ async function musicGrammar(card, expanded) {
 }
 async function invoke(card, action, inputs = {}) {
   if (action.state !== "bound") throw new Error("The selected operation is not available in this file.");
+  if (action.binding?.hostOperation === "nativeCreator") return creatorForm(card, action, inputs);
   const declaration = native(action.declaration) || {}, creative = (action.mode || action.binding?.mode || declaration.mode) === "creative",
     resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
   const availableInputs = { ...(card.native?.inputDefaults || {}), ...(declaration.inputDefaults || {}), ...(declaration.requestDefaults || {}), ...(action.binding?.requestDefaults || {}), ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs,
@@ -708,11 +746,12 @@ async function contextualAction(card, action) {
     return showSection(destination);
   }
   const result = await invoke(card, action);
-  if (result.protocol === "asterion.action-task/1") {
+  if (result.protocol === "asterion.action-task/1" || result.protocol === "asterion.native-creator/1") {
     dispose(true); const box = el("div"), owner = { ...card, viewScope: viewScope(true) };
     by("expanded-title").textContent = card.title || "Production task"; by("expanded-role").textContent = "Retained work";
     by("expanded-content").replaceChildren(box); if (!by("expanded").open) by("expanded").showModal();
-    await durableTask(result, box, owner, true); return;
+    if (result.protocol === "asterion.native-creator/1") await durableCreator(result, box, owner, true);
+    else await durableTask(result, box, owner, true); return;
   }
   await showContext(card, result.observation || result);
 }
@@ -755,10 +794,77 @@ function taskParameters(declarations, parameters = state.task.parameters) {
     } else if (declaration.type === "number" || declaration.type === "integer") { field = el("input"); field.type = "number"; if (declaration.minimum !== undefined) field.min = declaration.minimum; if (declaration.maximum !== undefined) field.max = declaration.maximum; field.step = declaration.step || (declaration.type === "integer" ? 1 : "any"); field.value = parameters[declaration.id] ?? declaration.default ?? "";
       field.oninput = () => { if (field.checkValidity() && field.value !== "") parameters[declaration.id] = Number(field.value); else delete parameters[declaration.id]; }; }
     else if (declaration.type === "boolean") { field = el("input"); field.type = "checkbox"; field.checked = parameters[declaration.id] ?? declaration.default ?? false; field.onchange = () => parameters[declaration.id] = field.checked; }
+    else if (declaration.type === "text") { field = el("input"); field.type = "text"; field.value = parameters[declaration.id] ?? declaration.default ?? ""; field.oninput = () => parameters[declaration.id] = field.value; }
     else continue;
     if (declaration.default !== undefined && parameters[declaration.id] === undefined) parameters[declaration.id] = declaration.default;
     row.append(field); if (declaration.units) row.append(el("span", declaration.units, "caption")); box.append(row);
   } return box;
+}
+async function creatorForm(card, action, supplied = {}) {
+  const name = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
+  if (!name) throw new Error("This File Creator action is not bound to the selected native object.");
+  const prepared = await rpc("derivativeAction", { ...nativePin(card), operation: "prepare", object: card.id, action: name });
+  const descriptor = prepared.actionPrompt;
+  if (descriptor?.hostOperation !== "nativeCreator") throw new Error("The selected file did not expose its authorized native construction form.");
+  return new Promise((resolve, reject) => {
+    const dialog = el("dialog", null, "native-creator-form"), form = el("div", null, "card-body"), values = { ...(descriptor.inputDefaults || {}) },
+      instructions = el("textarea", null, "task-instructions"), controls = el("div", null, "actions");
+    instructions.placeholder = descriptor.instructionPlaceholder || "Describe the file to construct."; instructions.value = supplied.instruction || "";
+    instructions.setAttribute("aria-label", "File construction request");
+    form.append(el("h2", descriptor.title || "File Creator"), taskParameters(descriptor.parameterControls, values), instructions);
+    for (const field of descriptor.parameterControls || []) {
+      const source = field.source, handle = source?.nativeResource; if (!handle?.object || !source.mime) continue;
+      const row = el("div", null, "input-asset"); row.append(el("span", field.label || words(field.id)));
+      const resource = { ...handle, resource: handle.object, mime: source.mime };
+      if (source.mime.startsWith("image/")) { const image = el("img"); image.src = mediaURL(resource, { handle }); image.alt = field.label || "Authorized original"; row.append(image); }
+      else if (source.mime.startsWith("audio/")) { const audio = el("audio"); audio.controls = true; audio.preload = "metadata"; audio.src = mediaURL(resource, { handle }); row.append(audio); }
+      form.append(row);
+    }
+    let settled = false;
+    const finish = value => { if (!settled) { settled = true; dialog.close(); dialog.remove(); resolve(value); } };
+    controls.append(button("Start construction", async node => {
+      node.disabled = true;
+      try { const result = await rpc("derivativeAction", { ...nativePin(card), operation: "invoke", object: card.id, action: name,
+          inputs: { ...values, instruction: instructions.value }, selection: state.selection }); finish(result); }
+      catch (problem) { node.disabled = false; error(problem); }
+    }, "primary"), button("Close", () => finish({ state: "cancelled", canonicalWrite: false })));
+    dialog.addEventListener("cancel", event => { event.preventDefault(); finish({ state: "cancelled", canonicalWrite: false }); });
+    form.append(controls); dialog.append(form); document.body.append(dialog);
+    try { dialog.showModal(); } catch (problem) { dialog.remove(); settled = true; reject(problem); }
+  });
+}
+async function durableCreator(initial, box, owner, expanded, automaticallyRun = true) {
+  const id = initial.job; if (!id) throw new Error("The native Creator did not return its durable job identity.");
+  const section = el("section", null, "native-task"), status = el("p", null, "copy"), detail = el("div", null, "caption"), controls = el("div", null, "actions"), output = el("div");
+  section.append(el("h3", "File construction"), status, detail, controls, output); box.append(section);
+  let latest = initial, live = true, running = false, stopping = false, opened = "";
+  const scope = owner?.viewScope; retain(() => { live = false; stopping = true; }, expanded, scope);
+  const terminal = phase => ["complete", "rejected", "cancelled"].includes(phase);
+  const request = operation => rpc("nativeCreator", { operation, job: id, consumerRevision: initial.producerRevision });
+  const draw = async value => {
+    latest = value; if (!live) return;
+    status.textContent = `${words(value.phase || "pending")} · ${words(value.derivative || "file")} · checkpoint ${value.sequence ?? 0}`;
+    detail.textContent = value.pending ? display(value.pending) : value.published ? "The independently reviewed file has been published." : "Construction, independent native inspection and publication retain separate checkpoints.";
+    proceed.disabled = running || terminal(value.phase); pause.disabled = terminal(value.phase); cancel.disabled = terminal(value.phase);
+    if (value.phase === "complete" && value.targetFile?.hostView && opened !== value.targetFile.revision) {
+      opened = value.targetFile.revision; output.replaceChildren(await embeddedFile(value.targetFile, expanded, scope));
+    }
+  };
+  const run = async () => {
+    if (running || !live) return; running = true; stopping = false;
+    try { await draw(await request("inspect"));
+      while (live && !stopping && !terminal(latest.phase)) await draw(await request("advance"));
+    } finally { running = false; if (live) await draw(await request("inspect")); }
+  };
+  const interrupt = async operation => {
+    stopping = true;
+    if (running) { const result = await fetch("/cancel", { method: "POST", headers: { "X-Asterion": token } }); if (!result.ok) throw new Error("The host could not interrupt the active construction phase."); }
+    const value = await request(operation === "cancel" ? "cancel" : "inspect"); await draw(value);
+    if (live && operation !== "cancel") detail.textContent = "Paused at the last durable construction checkpoint. Continue retains the exact request, source pins and independent policy.";
+  };
+  const proceed = button("Continue", run, "primary"), pause = button("Pause", () => interrupt("pause")), cancel = button("Cancel construction", () => interrupt("cancel"));
+  controls.append(proceed, pause, cancel, button("Refresh", async () => draw(await request("inspect")))); await draw(initial);
+  if (automaticallyRun && live && !terminal(latest.phase)) run().catch(error);
 }
 function nativeProducer(card) {
   const file = card.fileView || state.file, semanticRole = card.native.producerRole, box = el("label", "Production executable", "producer-binding"), select = el("select"), note = el("p", null, "caption");
@@ -886,6 +992,7 @@ function retainedTasks(card, output, expanded) {
   history.append(load, list, more); return history;
 }
 async function operationOutputs(result, box, owner, expanded) {
+  if (result.protocol === "asterion.native-creator/1") { await durableCreator(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.action-task/1") { await durableTask(result, box, owner, expanded); return 1; }
   let count = 0;
   for (const value of result.outputs || []) {
@@ -1119,7 +1226,7 @@ async function showSection(id) {
   if (state.file.selectedVersion) by("content").append(el("p", `Version: ${state.file.selectedVersion}`, "copy")); by("content").append(content);
 }
 async function expand(card) { dispose(true); const scope = viewScope(true); card = { ...card, viewScope: scope, viewPath: [] }; state.card = card; state.selection = card.handle; selectionCaption(); by("expanded-title").textContent = card.title; by("expanded-role").textContent = words(card.role || card.medium); const content = await renderNative(card, true); if (scope.disposed) return; by("expanded-content").replaceChildren(content); if (!by("expanded").open) by("expanded").showModal(); await selectNative(card.handle); }
-function selectionCaption() { const selected = state.selection, parts = [state.card?.title || state.file?.title || "This file"]; if (selected?.feature) parts.push(selected.feature); if (selected?.time !== undefined) parts.push(timeLabel(selected.time)); if (selected?.text) parts.push(`“${selected.text.slice(0, 100)}”`); by("selection-caption").textContent = parts.join(" · "); }
+function selectionCaption() { const selected = state.selection, parts = [state.card?.title || state.file?.title || "This file"]; if (selected?.feature) parts.push(selected.feature); if (selected?.time !== undefined) parts.push(timeLabel(selected.time)); const quote = selected?.textRange?.text || selected?.text; if (quote) parts.push(`“${quote.slice(0, 100)}”`); by("selection-caption").textContent = parts.join(" · "); }
 async function showContext(card, context, related = []) {
   by("context-title").textContent = card.title; by("context-content").replaceChildren();
   for (const key of ["requirements", "dependencies", "variation", "interaction", "verification", "evidence", "provenance"]) { const value = context[key] ?? card.native?.[key]; if (value == null) continue; const section = el("section", null, "detail-section"); section.append(el("h3", words(key)), valueView(value)); by("context-content").append(section); }
@@ -1148,13 +1255,15 @@ function openSelection(mode) {
   const picker = by("file"); picker.value = ""; picker.onchange = async () => { if (!picker.files.length) return; try { status(mode === "/open" ? "Opening file…" : "Binding selected knowledge…"); const response = await fetch(mode, { method: "POST", headers: { "X-Asterion": token }, body: picker.files[0] }), reply = await response.json(); if (!response.ok || !reply.ok) throw new Error(reply.message || "The file could not be opened.");
     if (mode === "/open") { state.version = null; state.section = null; state.task = { selections: [], controls: {}, inputs: {}, parameters: {} }; by("conversation-log").replaceChildren(); } await load(); } catch (reason) { error(reason); } }; picker.click();
 }
-async function ask(utterance, clarification) {
-  const pin = nativePin(state.selection || state.file), context = { namespace: pin.namespace, revision: pin.revision, version: state.selection?.version || state.version, section: state.section, selection: state.selection, locale: navigator.language, units: "file-native" };
+async function ask(utterance, clarification, capturedContext, capturedPin) {
+  const pin = capturedPin || nativePin(state.selection || state.file), context = capturedContext || { namespace: pin.namespace, revision: pin.revision, version: state.selection?.version || state.version, section: state.section, selection: state.selection, locale: navigator.language, units: "file-native" };
   const response = await rpc("conversationResolve", { ...pin, utterance, context, selection: state.selection, clarification, previous: state.lastResolution }); state.lastResolution = response.resolution || response.id || null;
   const entry = el("article", null, "conversation-entry"); entry.append(el("p", utterance, "question"));
-  if (response.state === "ambiguous" || response.alternatives?.length) { entry.append(el("p", response.question || "Which interpretation do you mean?")); for (const alternative of response.alternatives || []) entry.append(button(alternative.label || display(alternative.intent), () => ask(utterance, { resolution: state.lastResolution, choice: alternative.id }))); }
+  if (response.state === "ambiguous" || response.alternatives?.length) { entry.append(el("p", response.question || "Which interpretation do you mean?")); const resolution = response.resolution || response.id;
+    for (const alternative of response.alternatives || []) entry.append(button(alternative.label || display(alternative.intent), () => ask(utterance, { resolution, choice: alternative.id }, response.record.context, pin))); }
   else { entry.append(el("p", display(response.answer?.text || response.text || response.answer || response.reason || response.result))); for (const reference of response.references || []) entry.append(sourceButton(reference.object, reference.label));
     if (response.patch && response.state === "awaiting-authorization") { const resolution = state.lastResolution; entry.append(button("Apply this change", async () => { const committed = await rpc("conversationCommit", { ...pin, resolution, patch: response.patch }); entry.append(el("p", display(committed.answer?.text || committed.reason || (committed.status === "committed" ? "The recorded change was applied." : committed.status === "awaiting-joint-publication" ? "The candidate is retained; the current revision is unchanged pending the common decision." : committed.status)))); if (committed.status === "committed") await load(); })); }
+    if (response.state === "constructing" && response.result?.protocol === "asterion.native-creator/1") await durableCreator(response.result, entry, state.file, false, true);
     if (response.revision && response.revision !== state.file.revision) await load(); }
   by("conversation-log").append(entry); entry.scrollIntoView({ block: "nearest" });
 }

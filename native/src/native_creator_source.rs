@@ -1,0 +1,285 @@
+//! Actual original-media/native-evidence observation and operative full-file
+//! generation. The same E09 owned modality observers and full-file providers
+//! are consumed on native hosts; no captions or unexecuted records stand in
+//! for perceived evidence or independently callable constructed mechanisms.
+use super::*;
+use sha2::{Digest as HashDigest,Sha256};
+use std::io::{Read,Write};
+
+fn actual_source<'a>(configuration:&'a Value,id:&str,now:u64)->Result<&'a Value>{
+    let source=configuration["evidence"].get(id).ok_or("E_PERMISSION: actual construction source not granted")?;
+    if source["purposes"].as_array().is_none_or(|purposes|!purposes.iter().any(|purpose|purpose=="construct_owned_file"))||
+        source["notBefore"].as_u64().is_none_or(|time|time>now)||source["expires"].as_u64().is_none_or(|time|time<=now)||
+        source["rightsReceipt"].as_str().is_none_or(str::is_empty)||source["groups"].as_array().is_none_or(Vec::is_empty){
+        return Err("E_PERMISSION: actual original source has no current bounded construction grant and provenance grouping".into());
+    }
+    let handle=&source["resource"];let owner=NamespaceId::from_str(operative::field(handle,"namespace")?)?;Digest::from_str(operative::field(handle,"revision")?)?;
+    if SemanticId::from_str(operative::field(handle,"object")?)?.namespace!=owner||handle.as_object().is_none_or(|fields|
+        fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"object"|"lease"|"lease_epoch"|"generation"|"selector"))){
+        return Err("E_PERMISSION: actual construction evidence must be an exact native source capability".into());
+    }Ok(source)
+}
+fn safe_observations(value:&Value,remaining:&mut usize)->Result<()>{
+    *remaining=remaining.checked_sub(1).ok_or("E_RESOURCE_EXHAUSTED: actual perception result tree")?;
+    match value{
+        Value::Object(fields)=>{
+            if fields.get("claimsCanonicalTruth")==Some(&Value::Bool(true)){return Err("E_AUTHORITY: inferred observations cannot manufacture canonical truth".into());}
+            for value in fields.values(){safe_observations(value,remaining)?;}
+        },Value::Array(values)=>for value in values{safe_observations(value,remaining)?;},_=>{}
+    }Ok(())
+}
+
+fn import_acquired_spans(native:&mut Value,work:&Work,b:&mut Budget<'_>)->Result<()>{
+    for descriptor in native["chunks"].as_array_mut().ok_or("E_TYPE: actual acquired full-file closure bytes")?{
+        if let Some(path)=descriptor["path"].as_str(){
+            if descriptor["hostMaterialized"]!=true||descriptor["kind"]!=ChunkKind::NATIVE.0||descriptor.get("offset").is_some_and(|offset|offset!=0){
+                return Err("E_PERMISSION: acquired chunk did not originate in the authenticated native acquisition handoff".into());
+            }
+            let size=descriptor["length"].as_u64().filter(|size|*size<=b.limits.memory_bytes/32).ok_or("E_RESOURCE_EXHAUSTED: actual acquired handoff span")?;
+            let hash=operative::field(descriptor,"expectedDigest")?;Digest::from_str(hash)?;
+            let sha=operative::field(descriptor,"expectedSha256")?;Digest::from_str(sha)?;
+            let mut input=std::fs::File::open(path)?;if input.metadata()?.len()!=size{return Err("E_STALE: native acquisition span extent changed".into());}
+            b.charge(size.checked_mul(3).and_then(|value|value.checked_add(1)).ok_or("E_LIMIT: acquired handoff work")?,size+1)?;
+            let mut bytes=Vec::new();bytes.try_reserve_exact(usize::try_from(size)?)?;(&mut input).take(size+1).read_to_end(&mut bytes)?;
+            if bytes.len()as u64!=size||format!("{:x}",Sha256::digest(&bytes))!=sha||Digest::chunk(ChunkKind::NATIVE,&bytes).to_string()!=hash{
+                return Err("E_INTEGRITY: actual acquired candidate span lost byte identity".into());
+            }
+            let destination=work.root.join(format!("candidate-span-{hash}"));
+            if destination.exists(){let(actual,extent)=store::digest_file(&destination,size,b)?;if actual!=sha||extent!=size{return Err("E_INTEGRITY: resumed acquired span changed".into());}}
+            else{work.admit_growth(size*2,b)?;input_store::retain_output(b,size)?;operative::durable::create_immutable(&destination,&bytes)?;}
+            *descriptor=json!({"kind":ChunkKind::NATIVE.0,"acquisitionCandidateSpan":{"sha256":sha,"nativeDigest":hash,"bytes":size}});
+        }else if descriptor.get("acquisitionSpan").is_some()||descriptor.get("acquisitionCandidateSpan").is_some(){
+            return Err("E_PERMISSION: only host-verified numerical spans may enter native Creator staging".into());
+        }
+    }Ok(())
+}
+
+impl NativeSession{
+    fn creator_evidence(&self,configuration:&Value,request:&Value,profile:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
+        let names=request["evidence"].as_array().filter(|rows|rows.len()<=256).ok_or("E_RESOURCE: actual bounded construction evidence frontier")?;
+        if request["mode"]=="reconstruction"&&names.is_empty(){return Err("E_EVIDENCE: reconstruction requires actual granted source evidence".into());}
+        let mut observed=Vec::new();let mut media=serde_json::Map::new();let mut seen=BTreeSet::new();let mut reservations=Vec::new();let mut retained=0u64;
+        for id in names{
+            b.branch()?;let id=id.as_str().ok_or("E_TYPE: actual source evidence key")?;
+            if !seen.insert(id){return Err("E_EVIDENCE: duplicate evidence cannot increase independent construction coverage".into());}
+            let source=actual_source(configuration,id,self.now)?;let handle=&source["resource"];
+            let protected=configuration["protectedGroups"].as_array().ok_or("E_PERMISSION: protected independent source groups must be explicit")?;
+            if source["groups"].as_array().ok_or("E_EVIDENCE: actual evidence groups")?.iter().any(|group|group.as_str().is_none_or(str::is_empty)||protected.contains(group)){
+                return Err("E_EVIDENCE: native construction cannot consume protected truth or ungrouped sources".into());
+            }
+            let mut query=handle.clone();query["id"]=handle["object"].clone();
+            let observation=if source["kind"]=="native-record"{
+                query["operation"]=json!("get");let actual=self.query_metered(&query,b,cancel.clone())?;
+                let record=actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual signed native evidence record")?[0].clone();
+                let digest=operative::digest("native-creator-evidence-record",&record)?;
+                if source["digest"]!=digest||actual["revision"]!=handle["revision"]{return Err("E_STALE: actual canonical/evidence source record changed".into());}
+                json!({"root":digest,"sha256":digest,"native":record,"source":handle,"provenance":source["provenance"],"rightsReceipt":source["rightsReceipt"],
+                    "groups":source["groups"],"epistemic":"retained-signed-native-source","claimsCanonicalTruth":false})
+            }else if source["kind"]=="original-media"{
+                query["operation"]=json!("resourceInfo");let info=self.query_metered(&query,b,cancel.clone())?["info"].clone();
+                if info["sha256"]!=source["sha256"]||info["size"]!=source["bytes"]||info["mime"]!=source["mime"]||
+                    info["size"].as_u64().is_none_or(|size|size>configuration["maximumEvidenceBytes"].as_u64().unwrap_or(0)){
+                    return Err("E_STALE: actual original source byte identity, type or extent differs from its grant".into());
+                }
+                let modality=operative::field(source,"modality")?;
+                if !matches!(modality,"image"|"audio"|"video"|"geometry"|"text"){return Err("E_TYPE: owned source observation modality".into());}
+                let enrolled=profile["payload"]["data"]["observationOperations"][modality].as_array().ok_or("E_INCOMPLETE: actual E09 owned modality observers")?;
+                let operation=if let Some(selected)=source["observationOperation"].as_str(){
+                    if !enrolled.iter().any(|entry|entry==selected){return Err("E_PERMISSION: source observer is outside the actual E09 enrollment".into());}selected
+                }else{enrolled.as_slice().first().filter(|_|enrolled.len()==1).and_then(Value::as_str).ok_or("E_AMBIGUOUS: exact owned source observer capacity must be selected by the host evidence grant")?};
+                if !self.source.reader.manifest().manifest.exports.contains_key(operation){return Err("E_INCOMPLETE: actual E09 owned source observer is not callable".into());}
+                let mut roots=vec![source["sha256"].clone()];let mut schedule=Value::Null;
+                if let Some(clock)=source.get("clockEvidence"){
+                    let clock_id=operative::field(clock,"source")?;
+                    if !names.iter().any(|value|value==clock_id){return Err("E_PERMISSION: actual Ugoira frame clock was not included in the requested evidence scope".into());}
+                    let clock_source=actual_source(configuration,clock_id,self.now)?;
+                    let mut clock_query=clock_source["resource"].clone();clock_query["id"]=clock_query["object"].clone();clock_query["operation"]=json!("get");
+                    let actual=self.query_metered(&clock_query,b,cancel.clone())?;
+                    let row=actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual immutable Ugoira frame clock")?[0].clone();
+                    let digest=operative::digest("native-creator-evidence-record",&row)?;
+                    if clock_source["kind"]!="native-record"||clock_source["digest"]!=digest{return Err("E_STALE: actual independent source clock binding changed".into());}
+                    schedule=row.pointer(operative::field(clock,"pointer")?).ok_or("E_EVIDENCE: actual source frame clock selection")?.clone();roots.push(json!(digest));
+                }
+                let request=json!({"operation":operation,"revision":self.source.revision(),"seed":request["seed"],"inputs":{
+                    "resource":handle,"objective":{"derivative":request["derivative"],"identity":request["identity"],"mode":request["mode"],"obligations":request["obligations"],"goals":request["objective"]["goals"]},
+                    "evidence":roots,"seed":request["seed"],"revision":self.source.revision(),"deterministic":true,"track":source["track"],"schedule":schedule,"embeddedImage":source["embeddedImage"]}});
+                let output=self.invoke_metered(&request,b,cancel.clone())?;self.check_output_retention(&output["dependencies"],"export",cancel)?;
+                let actual=&output["result"];
+                if actual["state"]!="unaccepted-observations"||actual["sourceRevision"]!=self.source.revision()||actual["sourceBytesPreserved"]!=true||
+                    actual["completeSourceCoverage"]!=true||actual["canonicalWrite"]!=false||actual["receiverAdaptation"]!=false{
+                    return Err("E_INCOMPLETE: actual E09 perception did not cover and preserve its original source".into());
+                }
+                safe_observations(&actual["observations"],&mut usize::try_from(b.limits.memory_bytes/128)?)?;
+                let name=format!("evidence:{}@{}/{}",operative::field(handle,"namespace")?,operative::field(handle,"revision")?,operative::field(handle,"object")?);
+                let descriptor=json!({"mime":info["mime"],"size":info["size"],"bytes":info["size"],"sha256":info["sha256"],"chunks":info["chunks"]});
+                media.insert(name.clone(),json!({"origin":"observed-input","state":"materialized-evidence","resource":handle,"descriptor":descriptor,
+                    "evidence":roots,"lineage":{"rights":source["rightsReceipt"],"provenance":source["provenance"],"sourceHash":source["sha256"],"canonicalAssetId":source["canonicalAssetId"]},"claimsCanonicalTruth":false}));
+                json!({"root":source["sha256"],"sha256":source["sha256"],"mime":source["mime"],"bytes":source["bytes"],"groups":source["groups"],"rightsReceipt":source["rightsReceipt"],"provenance":source["provenance"],
+                    "native":{"observations":actual["observations"],"source":actual["source"],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
+                    "perception":{"namespace":self.source.namespace(),"revision":self.source.revision(),"operation":operation,"seed":request["seed"]},"epistemic":"inferred-from-observed-source","claimsCanonicalTruth":false},
+                    "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]})
+            }else{return Err("E_EVIDENCE: actual original bytes or native records required; descriptions are not source observations".into());};
+            let bytes=crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0)?;retained=retained.checked_add(bytes).ok_or("E_LIMIT: retained construction observations")?;
+            if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: actual complete evidence context".into());}
+            reservations.push(self.reserve_external(bytes)?);observed.push(observation);
+        }
+        Ok((Value::Array(observed),Value::Object(media)))
+    }
+
+    pub(super) fn creator_source(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let request=state["request"].clone();let target=target(configuration,&request)?;let derivative=operative::field(&request,"derivative")?;
+        let mut native=if let Some(job)=request["acquisitionJob"].as_str(){
+            let outcome=self.corpus_acquisition(&json!({"operation":"candidate","job":job}),b,cancel.clone())?;
+            if outcome["sourceRevision"]!=self.source.revision()||outcome["constructionObjective"]!=request["objective"]||outcome["derivative"]!=derivative||
+                outcome["acquisitionPerformed"]!=true||outcome["state"]!="unaccepted-native-closure"{
+                return Err("E_STALE: actual native acquisition did not construct this exact approved objective".into());
+            }
+            let mut native=outcome["nativeCandidate"].clone();import_acquired_spans(&mut native,work,b)?;
+            state["sourceEvidence"]=native["architectureAcquisition"]["sourceEvidence"].clone();
+            state["fitting"]=native["architectureAcquisition"]["reconstruction"].clone();state["fittingReceipt"]=native["architectureAcquisition"]["reconstructionReceipt"].clone();
+            self.creator_reconstruction_consumed(&native,state.get("fitting"),&state["sourceEvidence"],b)?;
+            state["productionReceipt"]=json!({"acquisitionJob":job,"requestDigest":outcome["requestDigest"]});native
+        }else{
+            let profile=self.creator_profile(b)?;let operation=operative::field(&request,"operation")?;
+            if profile["payload"]["data"]["portableProviderOperations"][derivative].as_array().is_none_or(|operations|!operations.iter().any(|entry|entry==operation))||
+                !self.source.reader.manifest().manifest.exports.contains_key(operation){
+                return Err("E_INCOMPLETE: E09 does not own this derivative's actual full-file constructor".into());
+            }
+            if state["sourceEvidence"].is_null(){
+                let(observed,media)=self.creator_evidence(configuration,&request,&profile,b,cancel)?;
+                state["sourceEvidence"]=observed;state["mediaAssets"]=media;return Ok(());
+            }
+            let observed=state["sourceEvidence"].clone();let media=state["mediaAssets"].clone();
+            let inputs=json!({"evidence":observed,"objective":request["objective"],"seed":request["seed"],"revision":self.source.revision(),"deterministic":true,"mediaAssets":media,
+                "acquiredAssets":{},"acquiredGraphs":{},"fittedKnowledge":state["fitting"].get("fittedKnowledge").cloned().unwrap_or(json!({})),
+                "reconstruction":state.get("fitting").filter(|value|value.is_object()).cloned().unwrap_or(json!({}))});
+            let retained=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual full-file constructor input retention")?;
+            let _inputs=self.reserve_external(retained)?;let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel.clone())?;
+            self.check_output_retention(&output["dependencies"],"export",cancel)?;
+            if output["result"]["sourceRevision"]!=self.source.revision()||output["result"]["state"]!="unaccepted-native-closure"||output["result"]["canonicalWrite"]!=false{
+                return Err("E_INTEGRITY: actual E09 full-file generation changed its native producer or publication state".into());
+            }
+            let mut native=output["result"]["nativeCandidate"].clone();
+            self.creator_reconstruction_consumed(&native,state.get("fitting"),&observed,b)?;
+            self.copy_corpus_assets(work,&mut native,&media,b,cancel)?;
+            state["sourceEvidence"]=observed;state["productionReceipt"]=output["receipt"].clone();native
+        };
+        if native["namespace"]!=target["namespace"]||native["derivative"]!=derivative||native["portableClosure"]!=true||native["assetTransfers"].as_array().is_none_or(|rows|!rows.is_empty()){
+            return Err("E_INCOMPLETE: actual complete independent derivative closure has not been materialized from its source assets".into());
+        }
+        if native.get("evidenceRoots").is_none(){native["evidenceRoots"]=json!([]);}
+        state["native"]=native;Ok(())
+    }
+
+    pub(in crate::native_session) fn creator_fit(&self,_configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let request=&state["request"];let derivative=operative::field(request,"derivative")?;let profile=self.creator_profile(b)?;
+        let enrolled=profile["payload"]["data"]["nativeReconstructionOperations"][derivative].as_array();
+        let requested=request["reconstructionOperation"].as_str();
+        let operations=enrolled.into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
+        // Original construction can use already owned general competence.
+        // Reconstruction must use any derivative's enrolled operational fit,
+        // and a caller cannot invent a fitter outside this signed catalog.
+        let operation=if let Some(requested)=requested{
+            if !operations.contains(&requested){return Err("E_PERMISSION: requested reconstruction mechanism is not owned by this E09 revision".into());}Some(requested)
+        }else if operations.len()==1{Some(operations[0])}
+        else if operations.is_empty(){None}
+        else{return Err("E_AMBIGUOUS: multiple actual reconstruction mechanisms require an explicit enrolled selection".into());};
+        let needs_fit=request["mode"]=="reconstruction"&&matches!(derivative,"K01"|"K04"|"K05"|"K06");
+        if operation.is_none()&&needs_fit{return Err("E_INCOMPLETE: actual derivative-specific native reconstruction mechanism is not enrolled".into());}
+        if request["mode"]=="original"&&request["evidence"].as_array().is_some_and(Vec::is_empty){state["phase"]=json!("assembly");return Ok(());}
+        let Some(operation)=operation else{state["phase"]=json!("assembly");return Ok(());};
+        let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"seed":request["seed"],"inputs":{
+            "evidence":state["sourceEvidence"],"objective":request["objective"],"seed":request["seed"],"revision":self.source.revision()}}),b,cancel.clone())?;
+        self.check_output_retention(&output["dependencies"],"export",cancel)?;let result=&output["result"];
+        let expected_roots=state["sourceEvidence"].as_array().ok_or("E_EVIDENCE: actual reconstruction input scope")?.iter().map(|row|row["root"].clone()).collect::<Vec<_>>();
+        if result["sourceRevision"]!=self.source.revision()||result["derivative"]!=derivative||result["evidence"]!=json!(expected_roots)||result["canonicalWrite"]!=false||result["acquisitionPerformed"]!=false{
+            return Err("E_INTEGRITY: derivative reconstruction changed its native producer, target or canonical authority".into());
+        }
+        if result["state"]=="missing-independent-native-evidence"{
+            state["fitting"]=result.clone();state["fittingReceipt"]=output["receipt"].clone();
+            if request["mode"]=="original"{
+                // Original design may exercise owned general competence. A
+                // missing empirical fit stays explicit in its actual profile
+                // and independent review; it cannot masquerade as extraction.
+                state["phase"]=json!("assembly");
+            }else{
+                state["pending"]=json!({"reason":"actual derivative-specific reconstruction requires additional independent evidence","uncertainty":result["uncertainty"]});
+                state["phase"]=json!("rejected");
+            }
+            return Ok(());
+        }
+        if derivative=="K01"&&result["state"]=="native-evidence-available-with-missing-vocal-knowledge"&&result["fittedKnowledge"].as_object().is_some_and(|fits|fits.is_empty()){
+            state["fitting"]=result.clone();state["fittingReceipt"]=output["receipt"].clone();state["phase"]=json!("assembly");return Ok(());
+        }
+        if result["state"]!="fitted-unaccepted-native-knowledge"||result["fittedKnowledge"].as_object().is_none_or(|fits|fits.is_empty()){
+            return Err("E_INCOMPLETE: native reconstruction returned no actual operative fitted knowledge".into());
+        }
+        let roots=actual_roots(&state["sourceEvidence"])?;
+        for fit in result["fittedKnowledge"].as_object().ok_or("E_TYPE: actual fitted native records")?.values(){
+            if fit["schema"]!="asterion.native-fitted-knowledge/1"||fit["derivative"]!=derivative||fit["independentlyAccepted"]!=false||
+                fit["sourceScope"]["sourceRoots"].as_array().is_none_or(|values|values.is_empty()||values.iter().any(|root|root.as_str().is_none_or(|root|!roots.contains(root)))){
+                return Err("E_EVIDENCE: fitted operative knowledge escapes actual observed evidence or claims unearned independent acceptance".into());
+            }
+        }
+        state["fitting"]=result.clone();state["fittingReceipt"]=output["receipt"].clone();state["phase"]=json!("assembly");Ok(())
+    }
+
+    /// Validate the exact consumption proof emitted by the owned full-file
+    /// compiler. Merely retaining a fit in a profile or an unused function is
+    /// insufficient: each fit names an actual compiled mechanism or playable
+    /// resource in this candidate's typed semantic tables.
+    pub(in crate::native_session) fn creator_reconstruction_consumed(&self,native:&Value,reconstruction:Option<&Value>,evidence:&Value,b:&mut Budget<'_>)->Result<()>{
+        let Some(result)=reconstruction.filter(|value|value.is_object()&&value.as_object().is_some_and(|fields|!fields.is_empty()))else{return Ok(());};
+        let fits=result["fittedKnowledge"].as_object().ok_or("E_TYPE: actual independent reconstruction result")?;
+        let binding=&native["construction"]["reconstruction"];
+        if binding["fittedKnowledge"]!=result["fittedKnowledge"]||binding["sourceRevision"]!=self.source.revision()||binding["independentlyAccepted"]!=false||
+            native["evidence"]!=*evidence||native["data"]["knowledgeReconstruction"]["state"]!=result["state"]{
+            return Err("E_INTEGRITY: operative compiler did not retain the exact actual reconstruction result and source scope".into());
+        }
+        let mut used=BTreeSet::new();
+        for usage in binding["uses"].as_array().ok_or("E_TYPE: actual compiled fitted mechanism usage")?{
+            b.charge(1,0)?;let id=operative::field(usage,"mechanism")?;
+            if native["records"]["mechanisms"].get(id).is_none(){return Err("E_INCOMPLETE: fitted knowledge usage does not name an actual candidate mechanism".into());}
+            for name in usage["fits"].as_array().ok_or("E_TYPE: actual mechanism fit bindings")?{
+                let name=name.as_str().ok_or("E_TYPE: exact operative fit identity")?;
+                if !fits.contains_key(name){return Err("E_INTEGRITY: actual mechanism consumes an ungranted reconstruction fit".into());}used.insert(name.to_owned());
+            }
+        }
+        let mut resources=BTreeSet::new();
+        for usage in binding["resourceUses"].as_array().ok_or("E_TYPE: actual compiled fitted resource usage")?{
+            b.charge(1,0)?;let name=operative::field(usage,"name")?;let id=operative::field(usage,"object")?;
+            let resource=&native["records"]["objects"][id]["payload"];
+            if resource["chunks"].as_array().is_none_or(Vec::is_empty)||resource["size"].as_u64().is_none_or(|size|size==0){return Err("E_INCOMPLETE: fitted playable resource is not an actual retained candidate asset".into());}
+            resources.insert(name.to_owned());
+        }
+        for(name,fit)in fits{
+            let samples=fit.get("resources").map(|value|value.as_array().ok_or("E_TYPE: actual fitted playable vocal samples")).transpose()?;
+            if fit["kind"]=="vocal-samples"&&samples.is_none_or(Vec::is_empty){return Err("E_INCOMPLETE: sample-only fit has no actual playable source".into());}
+            for sample in samples.into_iter().flatten(){
+                if !resources.contains(&format!("{name}/{}",operative::field(sample,"name")?)){return Err("E_INCOMPLETE: actual observed vocal samples were not retained as playable native resources".into());}
+            }
+            if fit["kind"]!="vocal-samples"&&!used.contains(name){return Err("E_INCOMPLETE: fitted operative knowledge is not consumed by an actual compiled mechanism".into());}
+        }
+        Ok(())
+    }
+}
+
+fn actual_roots(evidence:&Value)->Result<BTreeSet<String>>{
+    let mut roots=BTreeSet::new();
+    for row in evidence.as_array().ok_or("E_EVIDENCE: actual native reconstruction sources")?{
+        roots.insert(operative::field(row,"root")?.to_owned());
+        // These roots are emitted by the host's immutable corpus preparation,
+        // not copied from an owned constructor's predicted reconstruction.
+        if let Some(sources)=row["provenance"]["sources"].as_array(){for root in sources{
+            roots.insert(root.as_str().ok_or("E_EVIDENCE: actual original corpus root")?.to_owned());
+        }}
+    }Ok(roots)
+}
+
+#[cfg(test)]mod future_source_scope{
+    use super::*;
+    #[test]fn inferred_perception_cannot_smuggle_a_canonical_truth_claim(){
+        assert!(safe_observations(&json!({"observations":[{"claimsCanonicalTruth":true}]}),&mut 100).is_err());
+        assert!(safe_observations(&json!({"observations":[{"claimsCanonicalTruth":false,"state":"uncertain"}]}),&mut 100).is_ok());
+    }
+}

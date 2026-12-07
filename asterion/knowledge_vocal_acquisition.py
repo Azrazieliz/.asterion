@@ -362,7 +362,7 @@ def compile_vocal_acquisition(namespace, profile_id, policy, *, decode_operation
     return Program(body, functions)
 
 
-def compile_vocal_identity(model, *, fallback_operation=None):
+def compile_vocal_identity(model, *, fallback_operation=None, fitted_reference=None):
     """Exercise the acquired Character's own articulatory control laws.
 
     All trajectories live in task state. They preserve the caller's exact
@@ -370,24 +370,32 @@ def compile_vocal_identity(model, *, fallback_operation=None):
     and interpolate native tract/source states through E06's existing physical
     realization. A clipped receiver does not acquire or adapt this model.
     """
-    if model.get("schema") != "asterion.vocal-native-identity/1" or not model.get("canonicalIdentity") or not model.get("regimes"):
+    if fitted_reference is None and (model.get("schema") != "asterion.vocal-native-identity/1" or not model.get("canonicalIdentity") or not model.get("regimes")):
         fail("unacquired_vocal_identity", "Character realization needs actual acquired native coefficients")
+    if fitted_reference is not None and (not isinstance(fitted_reference,str) or not fitted_reference or fallback_operation is not None):
+        fail("unbound_vocal_identity","A portable identity law must bind one exact actual fitted model")
     policy = acquisition_policy(model["policy"])
     functions = fitting_functions(policy)
     define, call, total = _math(functions, "vocal")
     sections, harmonics = policy["predictionOrder"]+1, policy["harmonics"]
     columns = sections+harmonics+3
-    for regime in model["regimes"]:
+    for regime in model.get("regimes", ()):
         if regime.get("state") != "fitted-unaccepted-regime" or regime.get("register") not in policy["registers"] or not regime.get("support"):
             fail("unacquired_vocal_identity", "A voice regime lacks actual fitted control support")
         coefficients = regime["coefficients"]
         if len(coefficients) != len(policy["terms"]) or any(len(row) != columns for row in coefficients) or any(not math.isfinite(float(value)) for row in coefficients for value in row):
             fail("invalid_vocal_identity", "Native voice coefficients do not match their actual spline and physical target dimensions")
-    if len({item["register"] for item in model["regimes"]}) != len(model["regimes"]):
+    if fitted_reference is None and len({item["register"] for item in model["regimes"]}) != len(model["regimes"]):
         fail("conflicting_vocal_identity", "A fitted voice cannot silently override another acquired register")
     lengths = model.get("physicalScope", {}).get("sectionLengths")
-    if not isinstance(lengths,list) or len(lengths) != sections or any(finite(value)<=0 for value in lengths):
+    if fitted_reference is None and (not isinstance(lengths,list) or len(lengths) != sections or any(finite(value)<=0 for value in lengths)):
         fail("invalid_vocal_identity", "Native vocal realization needs actual positive owned section lengths")
+    # This is the same actual source/filter law, bound by the neutral compiler
+    # to the authenticated fitter's coefficients. No dummy voice or generated
+    # parameter template is used to stand in for observed identity knowledge.
+    model_value=G(C({"nativeFit":fitted_reference}),"/identityModel") if fitted_reference else C(model)
+    regimes_value=G(model_value,"/regimes")
+    registers_value=Map(regimes_value,G(V("item"),"/register"))
     series = V("series")
     before = Filter(series, Q("le", G(V("item"), "/sample"), V("sample")))
     after = Filter(series, Q("gt", G(V("item"), "/sample"), V("sample")))
@@ -435,7 +443,7 @@ def compile_vocal_identity(model, *, fallback_operation=None):
     frame = L([("activeUnits", active), ("previousUnits", previous), ("unitIndex", selected), ("unit", At(G(V("performance"), "/units"), V("unitIndex"))),
         ("active", Q("eq", Len(V("activeUnits")), C(1))), ("control", control),
         ("register", call("series", G(V("performance"), "/register"), V("sample"), C("value"), C(False))),
-        ("regimes", Filter(C(model["regimes"]), Q("eq", G(V("item"), "/register"), V("register"))))],
+        ("regimes", Filter(regimes_value, Q("eq", G(V("item"), "/register"), V("register"))))],
         Require(Q("eq", Len(V("regimes")), C(1)), L([("regime", At(V("regimes"), C(0)))], measured_state), "requested-vocal-register-has-no-owned-acquired-model"))
     define("identity-frame", ["performance", "sample"], frame)
     rate = G(I("/performance"), "/sampleRate")
@@ -469,11 +477,11 @@ def compile_vocal_identity(model, *, fallback_operation=None):
     result = L([("step", step), ("regular", regular), ("times", frame_times)], Require(Q("le", Len(V("times")), C(policy["maximumPerformanceFrames"])),
         R(vocalState=R(mode=C("articulatory-source-filter"), sampleRate=rate, sampleCount=samples,
             clock=R(sampleRate=rate, sampleCount=samples, timeUnit=C("s")), sectionCount=C(sections),
-            sectionLengths=C(model["physicalScope"]["sectionLengths"]), sectionLengthUnit=C("m"), areaUnit=C("cm2"), propagationSpeed=C(policy["propagationSpeed"]),
+            sectionLengths=G(model_value,"/physicalScope/sectionLengths"), sectionLengthUnit=C("m"), areaUnit=C("cm2"), propagationSpeed=C(policy["propagationSpeed"]),
             frames=Map(V("times"), call("identity-frame", I("/performance"), V("sample")), "sample"),
-            identity=R(canonicalIdentity=C(model["canonicalIdentity"]), acquisition=C(model["acquisition"])),
-            coverage=R(state=C("scoped-native-control-interpolation"), knownRegisters=C([item["register"] for item in model["regimes"]]),
-                independentVocalAcceptance=C("required"), physicalScope=C(model["physicalScope"])),
+            identity=R(canonicalIdentity=G(model_value,"/canonicalIdentity"), acquisition=G(model_value,"/acquisition")),
+            coverage=R(state=C("scoped-native-control-interpolation"), knownRegisters=registers_value,
+                independentVocalAcceptance=C("required"), physicalScope=G(model_value,"/physicalScope")),
             uncertainty=C([{"scope":"native-vocal-identity","acousticRealization":"equivalent-identified-model","independentVocalAcceptance":"required"}]),
             canonicalMutation=C(False), receiverAdaptation=C(False))),
         "actual-vocal-performance-needs-a-larger-explicit-frame-grant"))

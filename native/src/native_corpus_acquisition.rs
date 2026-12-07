@@ -10,7 +10,7 @@ use super::learning_cycle::Work;
 fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut result=json!({"protocol":"asterion.native-corpus-acquisition/1","job":state["id"],"sourceNamespace":state["owner"],
         "sourceRevision":state["baseline"],"phase":state["phase"],"sequence":state["sequence"],"derivative":state["request"]["derivative"],
-        "targetNamespace":state["request"]["namespace"],"progress":state["progress"],"candidateReady":state["phase"]=="complete",
+        "targetNamespace":state["request"]["namespace"],"progress":state["progress"],"pending":state["pending"],"candidateReady":state["phase"]=="complete",
         "canonicalWrite":false,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false});
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
@@ -203,12 +203,15 @@ impl NativeSession{
             let request=&q["request"];let derivative=operative::field(request,"derivative")?;crate::neutral::identity::Profile::parse(derivative)?;
             NamespaceId::from_str(operative::field(request,"namespace")?)?;
             if configuration["derivatives"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==derivative))||
-                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"architectureOperation"|"constructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"))){
+                request.as_object().is_none_or(|rows|rows.keys().any(|key|!matches!(key.as_str(),"derivative"|"namespace"|"identity"|"mode"|"architectureOperation"|"constructionOperation"|"reconstructionOperation"|"acquisitionOperation"|"architectureObjective"|"constructionObjective"|"seed"|"evidence"))){
                 return Err("E_PERMISSION: complete native acquisition request leaves its host-granted derivative scope".into());
             }
-            if request["constructionObjective"]["namespace"]!=request["namespace"]{return Err("E_AUTHORITY: actual new independently owned target namespace".into());}
+            if request["constructionObjective"]["namespace"]!=request["namespace"]||request["constructionObjective"]["identity"]!=request["identity"]||
+                request["identity"].as_str().is_none_or(str::is_empty)||!matches!(request["mode"].as_str(),Some("original"|"reconstruction")){
+                return Err("E_AUTHORITY: actual new independently owned target namespace and source-bound entity identity".into());
+            }
             for(field,allowed)in [("architectureObjective",&["goals","constraints","nativeBoundaries","evidenceBindings","availableParents","repair","original"][..]),
-                ("constructionObjective",&["namespace","identities","profile_contract","export_policy","goals","constraints","nativeInputs","existingFile","immutableEvidence","repair","original","collectionSource"][..])]{
+                ("constructionObjective",&["namespace","identity","identities","profile_contract","export_policy","goals","constraints","nativeInputs","existingFile","immutableEvidence","repair","original","collectionSource"][..])]{
                 if request[field].as_object().is_none_or(|fields|fields.keys().any(|key|!allowed.contains(&key.as_str()))){
                     return Err("E_PERMISSION: a file-owned constructor receives its declared objective, never private host authority fields".into());
                 }
@@ -222,7 +225,7 @@ impl NativeSession{
         let held=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: signed native acquisition state retention")?;
         let _state=self.reserve_external(held)?;b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(held).filter(|n|*n>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: acquisition state and actual working set")?;
         if operation=="cancel"{state["phase"]=json!("cancelled");}
-        else if operation=="advance"&&!matches!(state["phase"].as_str(),Some("complete"|"cancelled")){
+        else if operation=="advance"&&!matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){
             self.advance_corpus(&work,&configuration,&mut state,b,cancel)?;
         }
         work.save(&mut state,&key,&configuration,b)?;summary(&state,b)
@@ -245,7 +248,7 @@ impl NativeSession{
                     for(name,value)in sample["mediaAssets"].as_object().ok_or("E_TYPE: actual original input resources")?{
                         if media.insert(name.clone(),value.clone()).is_some_and(|prior|prior!=*value){return Err("E_CONFLICT: original media byte identity has conflicting native authority or provenance".into());}
                     }
-                    let row=json!({"root":sample["sampleDigest"],"sha256":sample["sampleDigest"],"native":sample["fields"],
+                    let row=json!({"root":sample["sampleDigest"],"sha256":sample["sampleDigest"],"native":sample["fields"],"rightsReceipt":sample["rightsReceipt"],"groups":sample["groups"],
                         "provenance":{"corpus":observed[corpus],"ordinal":ordinal,"sources":sample["evidence"],"groups":sample["groups"],"preparation":sample["preparation"]},
                         "uncertainty":["construction evidence; independent acceptance is separate"]});
                     retained=retained.checked_add(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: actual source context")?;
@@ -308,7 +311,15 @@ impl NativeSession{
                 }
                 state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();state["progress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"last":outcome["result"]["last"],"receipt":outcome["receipt"]});
                 state["corpora"]=json!(banks);
-                if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("assembly");}
+                if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("fitting");}
+            }
+            "fitting"=>{
+                let mut fit=json!({"request":{"derivative":request["derivative"],"identity":request["identity"],"mode":request["mode"],
+                    "objective":request["constructionObjective"],"seed":request["seed"],"evidence":state["evidence"],"reconstructionOperation":request["reconstructionOperation"]},
+                    "sourceEvidence":state["evidence"]});
+                self.creator_fit(configuration,&mut fit,b,&cancel)?;
+                state["fitting"]=fit["fitting"].clone();state["fittingReceipt"]=fit["fittingReceipt"].clone();
+                state["pending"]=fit["pending"].clone();state["phase"]=fit["phase"].clone();
             }
             "assembly"=>{self.assemble_corpus_candidate(work,configuration,state,&profile,b,&cancel)?;state["phase"]=json!("complete");}
             _=>return Err("E_INTEGRITY: unknown native corpus-acquisition checkpoint phase".into()),

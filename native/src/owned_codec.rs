@@ -5,6 +5,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
+#[path="owned_document_codec.rs"]mod document;
 
 fn integer(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or_else(||format!("E_TYPE: codec {key}"))?)?)}
 fn number(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite media sample".into())}
@@ -620,6 +621,7 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         "flac"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{flac(program,input,b,c)?},"audio/flac"),
         "glb"=>(glb(input,b,c)?,"model/gltf-binary"),
         "txt"|"markdown"=>(input.as_str().ok_or("E_TYPE: authored native text")?.as_bytes().to_vec(),if format=="txt"{"text/plain"}else{"text/markdown"}),
+        "docx"=>(document::encode(program,input,b,c)?,"application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
         _=>return Err("E_UNSUPPORTED: portable media encoder format".into()),
     };
     b.charge(u64::try_from(bytes.len())?,c)?;if bytes.len()as u64>b.max_bytes{return Err("E_BUDGET: encoded media extent".into());}
@@ -679,6 +681,22 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             Ok(json!({"audio":{"shape":[1,channels,frames],"values":values},"sampleRate":spec.sample_rate,"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
         },
         "text"=>Ok(json!({"text":String::from_utf8(bytes)?})),
+        "json"=>{
+            let maximum=program["maximumBytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: explicit source JSON byte bound")?;
+            if bytes.len()as u64>maximum{return Err("E_LIMIT: actual calibration document extent".into());}
+            // A one-byte scalar cannot allocate more than this conservative
+            // tree allowance. Duplicate source keys are rejected by the same
+            // lossless reader used by native acquisition and owned grammars.
+            b.reserve((bytes.len()as u64).checked_mul(192).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: source JSON tree")?)?;
+            struct Reader<'a,'b>{bytes:&'a [u8],offset:usize,budget:&'b mut Budget,cancel:&'b AtomicBool}
+            impl std::io::Read for Reader<'_,'_>{fn read(&mut self,out:&mut[u8])->std::io::Result<usize>{
+                let count=out.len().min(4096).min(self.bytes.len().saturating_sub(self.offset));
+                self.budget.charge(count as u64+1,self.cancel).map_err(|error|std::io::Error::other(error.to_string()))?;
+                out[..count].copy_from_slice(&self.bytes[self.offset..self.offset+count]);self.offset+=count;Ok(count)
+            }}
+            let value:crate::owned_json::StrictValue=serde_json::from_reader(Reader{bytes:&bytes,offset:0,budget:b,cancel:c})?;
+            b.charge(bytes.len()as u64,c)?;Ok(json!({"value":value.0,"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
+        },
         "glb"=>{
             let parsed=gltf::Gltf::from_slice(&bytes)?;if parsed.buffers().any(|buffer|!matches!(buffer.source(),gltf::buffer::Source::Bin)){return Err("E_UNAVAILABLE: explicit external geometry buffer".into());}
             let binary=parsed.blob.as_ref().ok_or("E_TYPE: actual GLB binary")?;let mut parts=Vec::new();

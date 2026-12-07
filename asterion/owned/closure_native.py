@@ -17,7 +17,7 @@ from .identification_native import all_, keys, object_
 
 DERIVATIVES = tuple([f"K{i:02}" for i in range(1, 8)] + [f"E{i:02}" for i in range(1, 10)])
 KERNELS = ("tensor.program", "tensor.flow", "tensor.acquire", "native.program", "sequence.encode", "sequence.decode",
-           "media.encode", "media.decode", "media.render", "media.transport", "signal.program", "mechanics.program", "geometry.ray-query")
+           "media.encode", "media.decode", "media.render", "media.transport", "media.inverse-transport", "signal.program", "mechanics.program", "geometry.ray-query")
 LEARNED = ("tensor.program", "tensor.flow", "sequence.encode", "sequence.decode")
 
 
@@ -69,6 +69,13 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
     functions["closure.catalog"] = function([], require(all_(keys(incoming), "key", {"op":"not", "value":compare("in", var("key"), const(sorted(asset_catalog)))}),
         merge(const(asset_catalog), incoming), "new-acquisition-does-not-rewrite-earlier-owned-catalog"))
     functions["closure.media-catalog"] = function([], get(invocation_inputs, "/mediaAssets", {}))
+    functions["closure.fit-catalog"] = function([], get(invocation_inputs, "/fittedKnowledge", {}))
+    functions["closure.fit-resources"] = function([],object_(flat(map_(keys(call("closure.fit-catalog")),"fit",
+        map_(get(at(call("closure.fit-catalog"),var("fit")),"/resources",[]),"resource",record(
+            name=concat(var("fit"),const("/"),get(var("resource"),"/name")),resource=var("resource"),fit=var("fit"))))),
+        "row",get(var("row"),"/name"),var("row")))
+    functions["closure.fit-resource-id"] = function(["name","kind"],{"op":"identity",
+        "namespace":get(invocation_inputs,"/objective/namespace"),"seed":record(name=var("name"),kind=var("kind")),"stream":"E09-fitted-native-resource"})
     characters = {character: ord(character) for character in "0123456789abcdef-:"}
     functions["closure.ascii-id"] = function(["identity"], require(compare("eq", length(var("identity")), const(73)),
         record(nativeBytes=map_({"op": "text.chars", "value": var("identity")}, "character", at(const(characters), var("character")))), "actual-neutral-semantic-id"))
@@ -83,13 +90,54 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
     native_ref = and_(is_object, compare("eq", keys(value), const(["nativeRef"])))
     asset_ref = and_(is_object, compare("eq", keys(value), const(["ownedAsset"])))
     resource_ref = and_(is_object, compare("eq", keys(value), const(["nativeResource"])))
+    fitted_ref = and_(is_object, compare("eq", keys(value), const(["nativeFit"])))
+    fitted_resource_ref = and_(is_object,compare("eq",keys(value),const(["nativeFitResource"])))
     owner_ref = and_(is_object, compare("eq", keys(value), const(["nativeOwner"])), compare("eq", get(value, "/nativeOwner"), const(True)))
     functions["closure.bind-value"] = function(["value", "ids"], branch(native_ref, at(var("ids"), get(value, "/nativeRef")),
         branch(asset_ref, get(at(call("closure.catalog"), get(value, "/ownedAsset")), "/descriptor"),
         branch(resource_ref, get(at(call("closure.media-catalog"), get(value, "/nativeResource")), "/descriptor"),
+        branch(fitted_ref, get(at(call("closure.fit-catalog"), get(value, "/nativeFit")), "/value"),
+        branch(fitted_resource_ref,bind([("resource",at(call("closure.fit-resources"),get(value,"/nativeFitResource")))],
+            call("closure.fit-resource-id",get(var("resource"),"/name"),const("asset"))),
         branch(owner_ref, {"op":"text.slice", "value":at(var("ids"), const("$profile")), "start":const(0), "end":const(36)},
         branch(is_array, map_(value, "child", call("closure.bind-value", var("child"), var("ids"))),
-        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value)))))))
+        branch(is_object, object_({"op": "entries", "value": value}, "pair", at(var("pair"), const(0)), call("closure.bind-value", at(var("pair"), const(1)), var("ids"))), value)))))))))
+    functions["closure.fits"] = function(["value"], branch(fitted_ref, array(get(value,"/nativeFit")),
+        branch(is_array, flat(map_(value,"child",call("closure.fits",var("child")))),
+        branch(is_object,flat(map_({"op":"entries","value":value},"pair",call("closure.fits",at(var("pair"),const(1))))),const([])))))
+    # Only references in the actual native program body or reachable called
+    # functions discharge operational use. An unused function, profile data,
+    # acquisition label or mechanism metadata cannot satisfy this obligation.
+    expressions=get(var("program"),"/functions",{})
+    function_name=get(value,"/name",False)
+    called=and_(is_object,compare("eq",get(value,"/op",False),const("call")),
+        compare("in",function_name,keys(expressions)),{"op":"not","value":compare("in",function_name,var("seen"))})
+    direct=branch(fitted_ref,array(get(value,"/nativeFit")),branch(is_array,flat(map_(value,"child",call("closure.reachable-fits",var("program"),var("child"),var("seen")))),
+        branch(is_object,flat(map_({"op":"entries","value":value},"pair",call("closure.reachable-fits",var("program"),at(var("pair"),const(1)),var("seen")))),const([]))))
+    functions["closure.reachable-fits"]=function(["program","value","seen"],concat(direct,branch(called,
+        call("closure.reachable-fits",var("program"),get(at(expressions,function_name),"/body"),concat(var("seen"),array(function_name))),const([]))))
+    functions["closure.resource-fits"]=function(["value"],branch(fitted_resource_ref,array(get(value,"/nativeFitResource")),
+        branch(is_array,flat(map_(value,"child",call("closure.resource-fits",var("child")))),
+        branch(is_object,flat(map_({"op":"entries","value":value},"pair",call("closure.resource-fits",at(var("pair"),const(1))))),const([])))))
+    functions["closure.fit-program"] = function(["row"],bind([("program",get(var("row"),"/program"))],
+        branch(compare("eq",keys(var("program")),const(["nativeFitProgram"])),bind([
+            ("fit",at(call("closure.fit-catalog"),get(var("program"),"/nativeFitProgram"))),
+            ("contract",require(and_(compare("eq",get(var("row"),"/kernel"),const("native.program")),
+                compare("eq",get(var("row"),"/contract"),get(var("fit"),"/contract"))),const(True),"exact-owned-fitted-program-contract")),
+        ],get(var("fit"),"/program")),var("program"))))
+    functions["closure.fit-resource"] = function(["name"],bind([
+        ("sample",get(at(call("closure.fit-resources"),var("name")),"/resource")),("bytes",get(var("sample"),"/bytes")),
+        ("size",{"op":"bytes.length","bytes":var("bytes")}),("sha",{"op":"bytes.sha256","bytes":var("bytes")}),
+        ("valid",require(and_(compare("gt",var("size"),const(0)),compare("eq",var("sha"),get(var("sample"),"/sha256"))),const(True),"actual-fitted-native-media-bytes")),
+        ("digest",{"op":"chunk.digest","kind":const(6),"bytes":var("bytes")}),
+        ("resource",call("closure.fit-resource-id",var("name"),const("resource"))),("asset",call("closure.fit-resource-id",var("name"),const("asset"))),
+    ],record(records=array(record(id=var("resource"),kind=const("Object"),type=const("native:resource"),payload=record(
+            mime=get(var("sample"),"/mime"),size=var("size"),sha256=var("sha"),chunks=array(record(chunk=var("digest"),kind=const(6),bytes=var("size"))))),
+        record(id=var("asset"),kind=const("Object"),type=const("knowledge:representation"),payload=record(
+            resource=var("resource"),mime=get(var("sample"),"/mime"),bytes=var("size"),sha256=var("sha"),title=get(var("sample"),"/name"),
+            attribution=get(var("sample"),"/attribution"),source=get(var("sample"),"/source"),evidence=get(var("sample"),"/evidence"),
+            provenance=get(var("sample"),"/derivation"),claimsCanonicalTruth=const(False)))),
+        chunk=record(kind=const(6),bytes=var("bytes"),expectedSha256=var("sha")),ownedRoot=var("digest"))))
     functions["closure.assets"] = function(["value"], branch(asset_ref, array(get(value, "/ownedAsset")),
         branch(is_array, flat(map_(value, "child", call("closure.assets", var("child")))),
         branch(is_object, flat(map_({"op": "entries", "value": value}, "pair", call("closure.assets", at(var("pair"), const(1))))), const([])))))
@@ -128,11 +176,12 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
     functions["closure.mechanism"] = function(["row", "ids", "target_namespace", "seed", "source_revision"], bind([
         ("id", at(var("ids"), get(var("row"), "/key"))),
         ("program_id", {"op": "identity", "namespace": var("target_namespace"), "seed": record(seed=var("seed"), key=get(var("row"), "/key")), "stream": "E09-owned-program"}),
-        ("assets", {"op": "unique", "value": call("closure.assets", get(var("row"), "/program"))}),
+        ("source_program",call("closure.fit-program",var("row"))),
+        ("assets", {"op": "unique", "value": call("closure.assets", var("source_program"))}),
         ("acquired", map_(var("assets"), "asset", call("closure.asset", var("asset"), var("source_revision")))),
         ("learned", compare("in", get(var("row"), "/kernel"), const(list(LEARNED)))),
         ("weights", require(branch(var("learned"), compare("gt", length(var("assets")), const(0)), const(True)), const(True), "actual-owned-learned-closure-parameters")),
-        ("program", call("closure.bind-value", get(var("row"), "/program"), var("ids"))),
+        ("program", call("closure.bind-value", var("source_program"), var("ids"))),
         ("contract", call("closure.bind-value", get(var("row"), "/contract"), var("ids"))),
         ("contract_valid", require(and_(compare("eq", get(var("contract"), "/owner_revision"), const("self")),
             compare("eq", get(var("contract"), "/numeric_policy"), const("strict-reference-v1"))), const(True), "actual-self-bound-operation-contract")),
@@ -165,6 +214,9 @@ def full_file_program(namespace, plan, operations):
     catalog = plan["construction_asset_catalog"]
     functions = {**value_functions(), **tree_functions(), **closure_functions(namespace,
         asset_catalog=catalog, maximum_input_bytes=plan["mechanism_max_input_bytes"])}
+    if derivative == "K01":
+        from .character_reconstruction_profile import character_profile_functions
+        functions.update(character_profile_functions())
     inputs = {"op": "input", "path": ""}
     proposal = var("proposal")
     groups = ("objects", "assertions", "relations", "mechanisms")
@@ -176,10 +228,40 @@ def full_file_program(namespace, plan, operations):
         ("target_namespace", get(inputs, "/objective/namespace")),
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=inputs,
             availableAssets=call("closure.catalog"), availableResources=call("closure.media-catalog"),
-            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
+            fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),
+            nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
         ("profile", require(compare("eq", get(proposal, "/derivative"), const(derivative)), const(True), "actual-construction-derivative")),
+        ("fit_catalog",call("closure.fit-catalog")),
+        ("reconstruction",get(inputs,"/reconstruction",{})),
+        ("reconstruction_valid",require(branch(compare("gt",length(var("reconstruction")),const(0)),and_(
+            compare("eq",get(var("reconstruction"),"/fittedKnowledge"),var("fit_catalog")),
+            compare("eq",get(var("reconstruction"),"/derivative"),const(derivative)),
+            compare("eq",get(var("reconstruction"),"/sourceRevision"),get(inputs,"/revision")),
+            compare("eq",get(var("reconstruction"),"/canonicalWrite"),const(False)),
+            compare("eq",get(var("reconstruction"),"/evidence"),map_(get(inputs,"/evidence"),"source",get(var("source"),"/root")))),
+            compare("eq",length(var("fit_catalog")),const(0))),const(True),"actual-native-fit-result-context")),
+        ("fit_valid",require(all_(keys(var("fit_catalog")),"name",bind([("fit",at(var("fit_catalog"),var("name")))],and_(
+            compare("eq",get(var("fit"),"/schema"),const("asterion.native-fitted-knowledge/1")),
+            compare("eq",get(var("fit"),"/derivative"),const(derivative)),
+            compare("eq",get(var("fit"),"/independentlyAccepted"),const(False)),
+            compare("gt",length(get(var("fit"),"/sourceScope/sourceRoots")),const(0)),
+            all_(get(var("fit"),"/sourceScope/sourceRoots"),"root",compare("in",var("root"),flat(map_(get(inputs,"/evidence"),"source",
+                concat(array(get(var("source"),"/root")),get(var("source"),"/provenance/sources",[]))))))))),
+            const(True),"actual-sourced-native-fit-envelopes")),
+        ("fit_uses",map_(get(proposal,"/mechanisms"),"mechanism",record(key=get(var("mechanism"),"/key"),
+            fits={"op":"unique","value":branch(compare("eq",get(var("mechanism"),"/kernel"),const("native.program")),
+                bind([("program",call("closure.fit-program",var("mechanism")))],call("closure.reachable-fits",var("program"),get(var("program"),"/body"),const([]))),
+                call("closure.fits",get(var("mechanism"),"/program")))}))),
+        ("used_fits",{"op":"unique","value":flat(map_(var("fit_uses"),"use",get(var("use"),"/fits")))}),
+        ("used_fit_resources",{"op":"unique","value":concat(call("closure.resource-fits",array(get(proposal,"/content"),get(proposal,"/objects"))),
+            keys(call("closure.fit-resources")) if derivative == "K01" else const([]))}),
+        ("operative_fits",require(and_(all_(keys(var("fit_catalog")),"name",branch(compare("eq",get(at(var("fit_catalog"),var("name")),"/kind"),const("vocal-samples")),
+            all_(get(at(var("fit_catalog"),var("name")),"/resources"),"sample",compare("in",concat(var("name"),const("/"),get(var("sample"),"/name")),var("used_fit_resources"))),
+            compare("in",var("name"),var("used_fits")))),
+            all_(var("used_fits"),"name",compare("in",var("name"),keys(var("fit_catalog"))))),const(True),"each-actual-fit-consumed-by-executable-mechanism")),
+        ("fit_resources",map_(var("used_fit_resources"),"name",call("closure.fit-resource",var("name")))),
         ("keys", concat(*(map_(get(proposal, "/" + name), "row", get(var("row"), "/key")) for name in groups))),
         ("unique", require(and_(compare("eq", length(var("keys")), length({"op": "unique", "value": var("keys")})),
             {"op":"not", "value":compare("in", const("$profile"), var("keys"))}), const(True), "unique-constructed-semantic-keys")),
@@ -195,11 +277,21 @@ def full_file_program(namespace, plan, operations):
         ("assets", map_(var("asset_names"), "asset", call("closure.asset", var("asset"), get(inputs, "/revision")))),
         ("media_names", {"op":"unique", "value":call("closure.native-resources", proposal)}),
         ("assets", concat(var("assets"), map_(var("media_names"), "name", call("closure.native-resource", var("name"))))),
-        ("objects", concat(rows["objects"], map_(var("mechanisms"), "item", get(var("item"), "/program")))),
+        ("objects", concat(rows["objects"], map_(var("mechanisms"), "item", get(var("item"), "/program")),
+            flat(map_(var("fit_resources"),"item",get(var("item"),"/records"))))),
         ("assertions", rows["assertions"]), ("relations", rows["relations"]),
         ("operations", call("closure.bind-value", get(proposal, "/operations"), var("ids"))),
         ("content", call("closure.bind-value", get(proposal, "/content"), var("ids"))),
         ("data", call("closure.bind-value", get(proposal, "/data"), var("ids"))),
+        ("fit_uncertainty",get(var("reconstruction"),"/uncertainty",[])),
+        ("data",merge(var("data"),branch(compare("gt",length(var("reconstruction")),const(0)),record(knowledgeReconstruction=record(
+            state=get(var("reconstruction"),"/state"),sourceRevision=get(inputs,"/revision"),evidence=get(var("reconstruction"),"/evidence"),
+            uncertainty=var("fit_uncertainty"),sourceScopes=object_(keys(var("fit_catalog")),"name",var("name"),get(at(var("fit_catalog"),var("name")),"/sourceScope")),
+            independentlyAccepted=const(False))),const({})))),
+        *([("character",branch(compare("gt",length(var("reconstruction")),const(0)),call("closure.character-voice",var("objects"),var("content"),var("operations"),
+            var("data"),var("fit_catalog"),get(proposal,"/mechanisms"),var("ids")),record(objects=var("objects"),content=var("content"),operations=var("operations"),data=var("data"),uncertainty=const([])))),
+            ("objects",get(var("character"),"/objects")),("content",get(var("character"),"/content")),("operations",get(var("character"),"/operations")),
+            ("data",get(var("character"),"/data")),("fit_uncertainty",concat(var("fit_uncertainty"),get(var("character"),"/uncertainty")))] if derivative == "K01" else []),
         ("data", merge(var("data"),record(constructionIdentityMap=var("ids")),
             branch(compare("eq",get(inputs,"/objective/collectionSource",None),const(None)),const({}),
                 record(collectionSource=get(inputs,"/objective/collectionSource"))))),
@@ -207,6 +299,14 @@ def full_file_program(namespace, plan, operations):
         ("objects", concat(var("objects"), array(var("profile_record")))),
         ("mechanism_rows", map_(var("mechanisms"), "item", get(var("item"), "/mechanism"))),
         ("exports", call("closure.bind-value", get(proposal, "/exports"), var("ids"))),
+        *([("vocal_export",get(var("operations"),"/character.voice",None)),
+            ("vocal_export_scope",require(branch(compare("eq",var("vocal_export"),const(None)),
+                {"op":"not","value":compare("in",const("character.voice"),keys(var("exports")))},
+                branch(compare("in",const("character.voice"),keys(var("exports"))),compare("eq",get(var("exports"),"/character.voice/object"),var("vocal_export")),const(True))),
+                const(True),"actual-Character-vocal-export-binding")),
+            ("exports",merge(var("exports"),branch(and_(compare("gt",length(var("reconstruction")),const(0)),compare("ne",var("vocal_export"),const(None))),
+                record(**{"character.voice":record(object=var("vocal_export"),contract=get(at(var("fit_catalog"),const("character.vocalIdentity")),"/contract"),
+                    policy=get(inputs,"/objective/export_policy"),closureRoots=array(record(table=const("mechanisms"),id=var("vocal_export"))))}),const({}))))] if derivative == "K01" else []),
         ("resolver", require(const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports"))), const(True), "actual-human-request-resolver-closure")),
         ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),
             policy=get(inputs, "/objective/export_policy"), closureRoots=concat(array(record(table=const("objects"), id=var("profile_id"))),
@@ -215,11 +315,16 @@ def full_file_program(namespace, plan, operations):
     ]
     constructed = record(portableClosure=const(True), namespace=var("target_namespace"), derivative=const(derivative), records=var("records"), content=var("content"), data=var("data"),
         operations=var("operations"), profile_id=var("profile_id"), identities=var("ids"), exports=var("exports"),
-        chunks=map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/chunk")),
+        chunks=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/chunk")),map_(var("fit_resources"),"item",get(var("item"),"/chunk"))),
         ownedRoots=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/ownedRoot")),
-            flat(map_(var("assets"), "asset", map_(get(var("asset"), "/descriptor/chunks"), "chunk", get(var("chunk"), "/chunk"))))),
-        assetTransfers=var("assets"), uncertainty=get(proposal, "/uncertainty"), evidence=get(inputs, "/evidence"),
-        discovery=get(proposal, "/discovery"), construction=record(proposal=proposal, provider=const(namespace), sourceRevision=get(inputs, "/revision"), seed=get(inputs, "/seed")),
+            flat(map_(var("assets"), "asset", map_(get(var("asset"), "/descriptor/chunks"), "chunk", get(var("chunk"), "/chunk")))),
+            map_(var("fit_resources"),"item",get(var("item"),"/ownedRoot"))),
+        assetTransfers=var("assets"), uncertainty=concat(get(proposal, "/uncertainty"),var("fit_uncertainty")), evidence=get(inputs, "/evidence"),
+        discovery=get(proposal, "/discovery"), construction=record(proposal=proposal, provider=const(namespace), sourceRevision=get(inputs, "/revision"), seed=get(inputs, "/seed"),
+            reconstruction=record(fittedKnowledge=var("fit_catalog"),uses=map_(var("fit_uses"),"use",record(
+                mechanism=at(var("ids"),get(var("use"),"/key")),fits=get(var("use"),"/fits"))),
+                resourceUses=map_(var("used_fit_resources"),"name",record(name=var("name"),object=call("closure.fit-resource-id",var("name"),const("asset")))),
+                sourceRevision=get(inputs,"/revision"),independentlyAccepted=const(False))),
         acceptance=const("requires-private-materialization-and-independent-evaluation"))
     return {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": functions,
             "body": bind(values, record(nativeCandidate=constructed, derivative=const(derivative), sourceRevision=get(inputs, "/revision"),

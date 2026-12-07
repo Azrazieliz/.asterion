@@ -185,6 +185,26 @@ def request_program(namespace, catalog_id, decoder_id):
             require(compare("eq", get(var("selected"), "/present"), const(True)), get(var("selected"), "/value"), "native-field-missing"))),
     ], array(at(var("entry"), const(0)), merge(var("field"), record(current=var("current"))))))
 
+    # The host has verified the literal range and its native bindings. Read
+    # that actual object again under this resolver's existing query capability
+    # before admitting it to language proposals. This adds read alternatives,
+    # never editable fields or another owner's authority.
+    functions["selected_text_catalog"] = function(["context", "catalog"], branch(
+        compare("eq", get(ctx, "/text_selection", None), const(None)), cat, bind([
+            ("handle", get(ctx, "/selection")),
+            ("selected", require(compare("eq", get(var("handle"), "/namespace"), ns),
+                native_get(const("objects"), get(var("handle"), "/object"), const(""), ctx), "selected-text-owner-scope")),
+            ("actual", at(get(var("selected"), "/records"), const(0))),
+            ("path", get(ctx, "/text_selection/path")),
+            ("records", get(cat, "/records")),
+            ("objects", get(var("records"), "/objects")),
+            ("already", {"op": "filter", "value": var("objects"), "itemName": "record", "body": compare("eq", get(var("record"), "/id"), get(var("handle"), "/object"))}),
+        ], require(compare("eq", get(var("actual"), "/id"), get(var("handle"), "/object")), merge(cat,
+            record(records=merge(var("records"), record(objects=branch(compare("gt", {"op": "length", "value": var("already")}, const(0)), var("objects"),
+                concat(var("objects"), array(record(id=get(var("handle"), "/object"), queryable=const(True), type=get(var("actual"), "/type")))))),
+                query_pointers=unique(concat(get(cat, "/query_pointers"), array(var("path")),
+                    map_(get(ctx, "/text_selection/links"), "link", get(var("link"), "/path")))))), "selected-text-native-object"))))
+
     functions["load_catalog"] = function(["context"], bind([
         ("query", native_get(const("objects"), const(catalog_id), const("/payload"), ctx)),
         ("stored", get(at(get(var("query"), "/records"), const(0)), "/value")),
@@ -195,7 +215,7 @@ def request_program(namespace, catalog_id, decoder_id):
                 operation=const("canonicalCatalog"), mode=const("conversationSchema"))},
             const({"schemas": [], "namespaces": []}))),
     ], require(compare("eq", get(var("stored"), "/namespace"), ns),
-        merge(var("stored"), record(revision=revision, editable_fields=var("fields"), canonical=var("canonical"))), "catalog-owner-mismatch")))
+        call("selected_text_catalog",ctx,merge(var("stored"), record(revision=revision, editable_fields=var("fields"), canonical=var("canonical")))), "catalog-owner-mismatch")))
 
     functions["query_schemas"] = function(["catalog"], {"op": "fold", "value": const(["objects", "assertions", "relations", "mechanisms"]),
         "itemName": "kind", "accumulatorName": "result", "initial": const([]), "body": bind([
@@ -226,7 +246,10 @@ def request_program(namespace, catalog_id, decoder_id):
             map_({"op": "entries", "value": get(cat, "/creative_operations")}, "entry", schema_object({
                 "kind": schema_const(const("creative")), "operation": schema_const(at(var("entry"), const(0))),
                 "inputs": get(at(var("entry"), const(1)), "/input_schema")})), const([]))),
-        ("alternatives", concat(var("queries"), var("traversals"), var("edits"), var("creatives"), get(cat, "/canonical/schemas", []))),
+        ("constructions", map_({"op":"entries", "value":get(ctx,"/construction_actions",{})},"entry",schema_object({
+            "kind":schema_const(const("construction")),"action":schema_const(at(var("entry"),const(0))),
+            "parameters":get(at(var("entry"),const(1)),"/input_schema")}))),
+        ("alternatives", concat(var("queries"), var("traversals"), var("edits"), var("creatives"), var("constructions"), get(cat, "/canonical/schemas", []))),
     ], require(compare("gt", {"op": "length", "value": var("alternatives")}, const(0)),
                record(oneOf=var("alternatives")), "no-native-scope")))
 
@@ -276,10 +299,17 @@ def request_program(namespace, catalog_id, decoder_id):
     ], require(compare("eq", get(var("resolved"), "/complete"), const(True)),
         get(var("resolved"), "/interpretations"), "canonical-resolution-incomplete")))
 
+    functions["compile_construction"] = function(["proposal", "context", "catalog"], bind([
+        ("descriptor",at(get(ctx,"/construction_actions"),get(proposal,"/action"))),
+    ],require(compare("eq",get(proposal,"/parameters/instruction"),get(ctx,"/utterance")),
+        record(kind=const("construction"),namespace=ns,action=get(proposal,"/action"),parameters=get(proposal,"/parameters"),
+            referents=unique(get(var("descriptor"),"/referents"))),"exact-captured-native-construction-intent")))
+
     functions["compile"] = function(["proposal", "context", "catalog"], branch(compare("eq", get(proposal, "/kind"), const("canonical")),
         call("compile_canonical", proposal, ctx, cat), array(branch(compare("eq", get(proposal, "/kind"), const("query")),
         call("compile_query", proposal, ctx, cat), branch(compare("eq", get(proposal, "/kind"), const("edit")),
-        call("compile_edit", proposal, ctx, cat), call("compile_creative", proposal, ctx, cat))))))
+        call("compile_edit", proposal, ctx, cat), branch(compare("eq",get(proposal,"/kind"),const("construction")),
+        call("compile_construction",proposal,ctx,cat),call("compile_creative", proposal, ctx, cat)))))))
 
     body = bind([
         ("context", {"op": "input", "path": "/context"}),

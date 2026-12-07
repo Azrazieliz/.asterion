@@ -584,18 +584,20 @@ class Assembly:
     def program(self, name, program, contract, *, dependencies=(), effects=(), role=None, creative=False, kernel=None):
         if self.has_operation(name):
             fail("identity_collision", "Two Knowledge closures claim the same operation", operation=name)
-        if program.get("schema") not in ("asterion.program/1", "asterion.codec/1", "asterion.mechanics/1") and program.get("version") != 1:
+        if program.get("schema") not in ("asterion.program/1", "asterion.codec/1", "asterion.mechanics/1", "asterion.transport/1", "asterion.inverse-transport/1") and program.get("version") != 1:
             fail("invalid_owned_program", "A Knowledge operation requires an actual portable program", operation=name)
         contract = deepcopy(contract)
         if effects and contract.get("effects") and set(effects) != set(contract["effects"]):
             fail("effect_contract_mismatch", "Owned operation effects differ from its actual native contract", operation=name)
         effects = tuple(effects or contract.get("effects", ()))
         contract["effects"] = list(effects)
-        inferred = {"asterion.program/1": "native.program", "asterion.codec/1": "media.encode", "asterion.mechanics/1": "mechanics.program"}.get(program.get("schema"), "tensor.program")
+        inferred = {"asterion.program/1": "native.program", "asterion.codec/1": "media.encode", "asterion.mechanics/1": "mechanics.program",
+                    "asterion.transport/1": "media.transport", "asterion.inverse-transport/1": "media.inverse-transport"}.get(program.get("schema"), "tensor.program")
         kernel = kernel or inferred
         if kernel != inferred and not (inferred == "media.encode" and kernel == "media.decode"):
             fail("invalid_owned_kernel", "Owned program kind does not match the declared generic kernel", operation=name)
-        program_id = self.object("program/" + name, {"native.program": "owned:native-program", "media.encode": "native:codec-program", "media.decode": "native:codec-program", "tensor.program": "owned:tensor-program", "mechanics.program": "owned:mechanical-program"}[kernel], program)
+        program_id = self.object("program/" + name, {"native.program": "owned:native-program", "media.encode": "native:codec-program", "media.decode": "native:codec-program", "tensor.program": "owned:tensor-program", "mechanics.program": "owned:mechanical-program",
+            "media.transport": "owned:transport-program", "media.inverse-transport": "owned:inverse-transport-program"}[kernel], program)
         body = native_dispatch_body(program_id, max_input_bytes=self.item.objective.get("maximum_input_bytes", 8 << 20), kernel=kernel)
         contract_id = self.object("contract/" + name, "native:contract", contract)
         dependencies = list(dependencies)

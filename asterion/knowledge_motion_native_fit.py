@@ -1,0 +1,153 @@
+"""Portable periodic Motion reconstruction from actual attributed tracks.
+
+Bounded spectral/lag search retains competing periods. Native track alignment
+uses dynamic programming over actual visible samples. The fitted closed basis
+owns position and derivative laws; occlusion and independent residuals are
+preserved instead of silently filled by a proposed Motion description.
+"""
+from __future__ import annotations
+
+import math
+
+from .knowledge_providers import C,V,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Entries,Obj,finite,fail
+from .owned.knowledge_reconstruction_native import G,All,Not,Unique,Sum,Max,Flat,regression_functions
+from .owned.construction_native import kind_is
+
+
+def motion_functions(policy):
+    for field in ("phaseSamples","periodClock","minimumCompleteCycles"):
+        if type(policy.get(field)) is not int or policy[field] <= 0:
+            fail("invalid_motion_acquisition","Native periodic reconstruction needs an exact finite phase/time domain",field=field)
+    for field in ("minimumPeriodSeparation","maximumAlignmentCost","coefficientBound","maximumInterpolationGap"):
+        if finite(policy[field]) <= 0:
+            fail("invalid_motion_acquisition","Native periodic reconstruction needs its observed uncertainty/work bounds",field=field)
+    if policy["phaseSamples"] < 3 or policy["phaseSamples"]*policy["phaseSamples"] > policy["maximumWarpCells"]:
+        fail("invalid_motion_acquisition","The admitted DTW workspace cannot contain the complete declared phase cycle")
+    f=regression_functions(policy)
+    def define(name,args,body): f[name]={"parameters":args,"body":body}
+    define("motion.time",["clock"],T(kind_is(V("clock"),"object"),
+        Require(Q("gt",G(V("clock"),"/denominator"),C(0)),A("div",G(V("clock"),"/numerator"),G(V("clock"),"/denominator")),"actual-motion-clock"),V("clock")))
+    angular=A("mul",C(2*math.pi),V("phase"),V("order"))
+    define("motion.basis",["phase"],Concat(List(C(1.0)),Flat(Map(C(list(range(1,policy["harmonics"]+1))),
+        List(A("sin",angular),A("cos",angular)),"order"))))
+    track=V("track")
+    samples=G(track,"/samples")
+    define("motion.track",["track"],Require(Both(Q("ge",Len(samples),C(policy["minimumTrackSamples"])),
+        Q("le",Len(samples),C(policy["maximumObservations"])),Q("in",G(track,"/representation"),C(["native-2d","native-3d","appearance"])),
+        All(Range(C(0),Len(samples)),Both(Q("eq",Len(G(At(samples,V("i")),"/value")),Len(G(At(samples,C(0)),"/value"))),
+            Q("eq",Len(G(At(samples,V("i")),"/visible")),Len(G(At(samples,C(0)),"/value"))),
+            Q("gt",G(At(samples,V("i")),"/sigma"),C(0)),T(Q("eq",V("i"),C(0)),C(True),
+                Q("gt",Call("motion.time",G(At(samples,V("i")),"/time")),Call("motion.time",G(At(samples,Z("sub",V("i"),C(1))),"/time"))))),"i")),
+        Merge(track,R(samples=Map(samples,Merge(V("item"),R(time=Call("motion.time",G(V("item"),"/time"))))))),"actual-observed-motion-region-clock"))
+    sample=V("sample")
+    define("motion.rows",["track","period","offset"],Map(Filter(G(V("track"),"/samples"),All(G(V("item"),"/visible"),Q("eq",V("item"),C(True)))),
+        Merge(sample,R(x=Call("motion.basis",A("sub",A("div",A("sub",G(sample,"/time"),Call("motion.time",G(V("track"),"/phaseOrigin"))),V("period")),V("offset"))),
+            y=G(sample,"/value"),sourceWork=G(V("track"),"/sourceWork"))),"sample"))
+    width=1+2*policy["harmonics"]
+    define("motion.regress",["rows"],L([("outputs",Len(G(At(V("rows"),C(0)),"/y")))],
+        Require(Both(Q("ge",Len(V("rows")),C(max(width,policy["minimumTrackSamples"]))),Q("le",V("outputs"),C(policy["maximumDimensions"]))),
+            Call("reg.fit",V("rows"),Map(Range(C(0),V("outputs")),C([[-policy["coefficientBound"],policy["coefficientBound"]]]*width)),
+                Map(Range(C(0),V("outputs")),C([0.0]*width))),"identified-native-periodic-basis")))
+    define("motion.predict",["beta","phase"],Map(V("beta"),Call("fit.dot",V("item"),Call("motion.basis",V("phase")))))
+    # Interpolation cannot bridge a missing/occluded interval. The error stays
+    # an explicit predicate, including independent selection tracks.
+    before=Filter(G(V("track"),"/samples"),Q("le",G(V("item"),"/time"),V("time")))
+    after=Filter(G(V("track"),"/samples"),Q("ge",G(V("item"),"/time"),V("time")))
+    define("motion.interpolate",["track","time"],L([("before",before),("after",after)],
+        Require(Both(Q("gt",Len(V("before")),C(0)),Q("gt",Len(V("after")),C(0))),L([
+            ("left",At(V("before"),Z("sub",Len(V("before")),C(1)))),("right",At(V("after"),C(0))),
+            ("dt",A("sub",G(V("right"),"/time"),G(V("left"),"/time"))),
+            ("fraction",T(Q("eq",V("dt"),C(0)),C(0.0),A("div",A("sub",V("time"),G(V("left"),"/time")),V("dt"))))],
+            Require(Both(Q("le",V("dt"),C(policy["maximumInterpolationGap"])),All(G(V("left"),"/visible"),Q("eq",V("item"),C(True))),
+                All(G(V("right"),"/visible"),Q("eq",V("item"),C(True)))),R(time=V("time"),value=Map(Range(C(0),Len(G(V("left"),"/value"))),
+                    A("add",A("mul",A("sub",C(1),V("fraction")),At(G(V("left"),"/value"),V("item"))),
+                        A("mul",V("fraction"),At(G(V("right"),"/value"),V("item"))))),
+                    sigma=A("max",G(V("left"),"/sigma"),G(V("right"),"/sigma")),support=List(G(V("left"),"/time"),G(V("right"),"/time"))),
+                "unobserved-native-motion-interpolation-interval")),"actual-motion-interpolation-extent")))
+    define("motion.period-score",["track","period"],L([("completeCycles",Require(Q("ge",A("sub",
+        G(At(G(V("track"),"/samples"),Z("sub",Len(G(V("track"),"/samples")),C(1))),"/time"),
+        G(At(G(V("track"),"/samples"),C(0)),"/time")),A("mul",V("period"),C(policy["minimumCompleteCycles"]))),C(True),"native-period-needs-complete-observed-cycles")),
+        ("rows",Call("motion.rows",V("track"),V("period"),C(0.0))),
+        ("state",Call("motion.regress",V("rows"))),
+        ("eligible",Filter(G(V("track"),"/samples"),Both(All(G(V("item"),"/visible"),Q("eq",V("item"),C(True))),
+            Q("le",A("add",G(V("item"),"/time"),V("period")),
+            G(At(G(V("track"),"/samples"),Z("sub",Len(G(V("track"),"/samples")),C(1))),"/time"))))),
+        ("lags",Map(V("eligible"),L([("later",Call("motion.interpolate",V("track"),A("add",G(V("sample"),"/time"),V("period"))))],
+            Sum(Map(Range(C(0),Len(G(V("sample"),"/value"))),L([("residual",A("div",A("sub",At(G(V("sample"),"/value"),V("i")),
+                At(G(V("later"),"/value"),V("i"))),A("max",G(V("sample"),"/sigma"),G(V("later"),"/sigma"))))],A("mul",V("residual"),V("residual"))),"i"))),"sample"))],
+        Require(Q("gt",Len(V("lags")),C(0)),R(period=V("period"),spectralLoss=G(V("state"),"/loss"),lagLoss=A("div",Sum(V("lags")),Len(V("lags"))),
+            score=A("add",A("div",G(V("state"),"/loss"),Len(V("rows"))),A("div",Sum(V("lags")),Len(V("lags")))),
+            state=V("state")),"period-needs-actual-repeated-visible-cycle")))
+    # Dynamic programming permits monotone horizontal/vertical/diagonal steps
+    # within the acquired warp band. Both endpoints are forced. Backtracking
+    # returns actual sample correspondences, never a generated phase curve.
+    define("motion.cost",["a","b"],Sum(Map(Range(C(0),Len(G(V("a"),"/value"))),L([
+        ("r",A("div",A("sub",At(G(V("a"),"/value"),V("i")),At(G(V("b"),"/value"),V("i"))),
+            A("max",G(V("a"),"/sigma"),G(V("b"),"/sigma"))))],A("mul",V("r"),V("r"))),"i")))
+    predecessors=Filter(List(List(Z("sub",V("i"),C(1)),Z("sub",V("j"),C(1))),List(Z("sub",V("i"),C(1)),V("j")),List(V("i"),Z("sub",V("j"),C(1)))),
+        Both(Q("ge",At(V("item"),C(0)),C(0)),Q("ge",At(V("item"),C(1)),C(0))))
+    previous=Map(predecessors,L([("cell",At(V("cells"),Z("add",Z("mul",At(V("item"),C(0)),V("n")),At(V("item"),C(1)))))],
+        Merge(V("cell"),R(index=Z("add",Z("mul",At(V("item"),C(0)),V("n")),At(V("item"),C(1)))))))
+    cell=L([("i",Z("div",V("index"),V("n"))),("j",Z("rem",V("index"),V("n")))],
+        T(Q("le",A("abs",Z("sub",V("i"),V("j"))),C(policy["maximumWarpBand"])),
+          L([("options",T(Q("eq",V("index"),C(0)),List(R(cost=C(0.0),valid=C(True),index=C(-1))),Filter(previous,G(V("item"),"/valid"))))],
+            T(Q("gt",Len(V("options")),C(0)),L([("best",Fold(V("options"),At(V("options"),C(0)),
+                T(Q("lt",G(V("item"),"/cost"),G(V("best"),"/cost")),V("item"),V("best")),"item","best"))],
+                R(valid=C(True),cost=A("add",G(V("best"),"/cost"),Call("motion.cost",At(V("reference"),V("i")),At(V("target"),V("j")))),
+                    previous=G(V("best"),"/index"))),R(valid=C(False)))),R(valid=C(False))))
+    define("motion.align",["reference","target"],L([("n",Len(V("reference"))),
+        ("extent",Require(Q("eq",V("n"),Len(V("target"))),Z("mul",V("n"),V("n")),"equal-native-cycle-sampling-domain")),
+        ("cells",Fold(Range(C(0),V("extent")),C([]),Concat(V("cells"),List(cell)),"index","cells")),
+        ("last",At(V("cells"),Z("sub",V("extent"),C(1))))],Require(Both(G(V("last"),"/valid"),
+            Q("le",A("div",G(V("last"),"/cost"),V("n")),C(policy["maximumAlignmentCost"]))),
+            L([("walk",Fold(Range(C(0),Z("mul",V("n"),C(2))),R(index=Z("sub",V("extent"),C(1)),pairs=C([])),
+                T(Q("lt",G(V("acc"),"/index"),C(0)),V("acc"),L([("i",G(V("acc"),"/index"))],
+                    R(index=G(At(V("cells"),V("i")),"/previous"),pairs=Concat(List(List(Z("div",V("i"),V("n")),Z("rem",V("i"),V("n")))),G(V("acc"),"/pairs")))))))],
+                R(cost=G(V("last"),"/cost"),pairs=G(V("walk"),"/pairs"),complete=Q("lt",G(V("walk"),"/index"),C(0)))),"unresolved-native-cycle-alignment")))
+    define("motion.cycle",["track","period"],Map(Range(C(0),C(policy["phaseSamples"])),Call("motion.interpolate",V("track"),
+        A("add",Call("motion.time",G(V("track"),"/phaseOrigin")),A("mul",V("period"),A("div",V("item"),C(policy["phaseSamples"]-1)))))))
+    # Candidate period clocks are exact admitted ticks. Estimated physical
+    # time and phase uncertainty remain attached to the resulting driver.
+    first=math.ceil(policy["minimumPeriod"]*policy["periodClock"])
+    last=math.floor(policy["maximumPeriod"]*policy["periodClock"])
+    ticks=sorted({first+(last-first)*i//(policy["periodGrid"]-1) for i in range(policy["periodGrid"])})
+    if len(ticks)<2: fail("invalid_motion_acquisition","The native exact clock cannot resolve the requested period candidate grid")
+    candidate=L([("clock",V("tick")),("period",A("div",V("tick"),C(policy["periodClock"]))),
+        ("scores",Map(V("fit"),Call("motion.period-score",V("item"),V("period"))))],
+        R(clock=R(numerator=V("clock"),denominator=C(policy["periodClock"])),period=V("period"),score=Sum(Map(V("scores"),G(V("item"),"/score"))),tracks=V("scores")))
+    candidates=Map(C(ticks),L([("attempt",{"op":"attempt","value":candidate})],T(G(V("attempt"),"/accepted"),G(V("attempt"),"/value"),C(False))),"tick")
+    ordered={"op":"sort","order":"numeric","value":Filter(candidates,Q("ne",V("item"),C(False))),"key":G(V("item"),"/score")}
+    define("motion.compute",["rows"],L([("tracks",Map(V("rows"),Call("motion.track",V("item")))),
+        ("fit",Filter(V("tracks"),Q("eq",G(V("item"),"/partition"),C("fit")))),
+        ("selection",Filter(V("tracks"),Q("eq",G(V("item"),"/partition"),C("selection")))),
+        ("scope",G(At(V("tracks"),C(0)),"/domain")),
+        ("independent",Require(Both(Q("ge",Len(Call("fit.works",V("fit"))),C(policy["minimumFitWorks"])),
+            Q("ge",Len(Call("fit.works",V("selection"))),C(policy["minimumSelectionWorks"])),
+            All(V("tracks"),Q("eq",G(V("item"),"/domain"),V("scope")))),C(True),"independent-compatible-native-motion-tracks")),
+        ("candidates",ordered)],Require(Q("gt",Len(V("candidates")),C(0)),Call("motion.selected",V("fit"),V("selection"),V("candidates"),V("scope")),"no-identifiable-native-period")))
+    aligned=L([("cycle",Call("motion.cycle",V("track"),V("period"))),("alignment",Call("motion.align",V("reference"),V("cycle")))],
+        R(track=G(V("track"),"/id"),alignment=V("alignment"),rows=Map(G(V("alignment"),"/pairs"),L([
+            ("measured",At(V("cycle"),At(V("pair"),C(1)))),("phase",A("div",At(V("pair"),C(0)),C(policy["phaseSamples"]-1)))],
+            R(x=Call("motion.basis",V("phase")),y=G(V("measured"),"/value"),sigma=G(V("measured"),"/sigma"),sourceWork=G(V("track"),"/sourceWork"),
+                sourceTimes=G(V("measured"),"/support"),phase=V("phase"))),"pair")))
+    residual_sum=Sum(Map(V("checks"),A("mul",V("item"),V("item"))))
+    define("motion.selected",["fit","selection","candidates","scope"],L([("chosen",At(V("candidates"),C(0))),
+        ("period",G(V("chosen"),"/period")),("reference",Call("motion.cycle",At(V("fit"),C(0)),V("period"))),
+        ("separated",Require(T(Q("gt",Len(V("candidates")),C(1)),Q("ge",A("sub",G(At(V("candidates"),C(1)),"/score"),G(V("chosen"),"/score")),C(policy["minimumPeriodSeparation"])),C(True)),C(True),"ambiguous-native-period-alternatives")),
+        ("aligned",Map(V("fit"),aligned,"track")),("selectionAligned",Map(V("selection"),aligned,"track")),
+        ("fitState",Call("motion.regress",Flat(Map(V("aligned"),G(V("item"),"/rows"))))),
+        ("checks",Map(Flat(Map(V("selectionAligned"),G(V("item"),"/rows"))),Call("reg.distance",V("item"),G(V("fitState"),"/beta")))),
+        ("rms",A("sqrt",A("div",residual_sum,Len(V("checks")))))],
+        Require(Q("le",V("rms"),C(policy["maximumSelectionRms"])),R(schema=C("asterion.fitted-native-periodic-field/1"),kind=C("harmonic"),
+            period=G(V("chosen"),"/clock"),domain=V("scope"),offset=Map(G(V("fitState"),"/beta"),At(V("item"),C(0))),
+            harmonics=Map(C(list(range(1,policy["harmonics"]+1))),R(order=V("order"),
+                sin=Map(G(V("fitState"),"/beta"),At(V("item"),Z("sub",Z("mul",V("order"),C(2)),C(1)))),
+                cos=Map(G(V("fitState"),"/beta"),At(V("item"),Z("mul",V("order"),C(2))))),"order"),
+            alignment=Concat(V("aligned"),V("selectionAligned")),candidates=V("candidates"),numericalWitness=V("fitState"),selectionRms=V("rms"),
+            phaseGauge=R(sourceWork=G(At(V("fit"),C(0)),"/sourceWork"),origin=G(At(V("fit"),C(0)),"/phaseOrigin")),
+            hiddenGeometryAndForces=C("not-inferred-from-periodic-fields-alone"),wholeStateSeamAcceptance=C("required")),"independent-native-motion-fit-not-supported")))
+    define("fit.system",["system","rows"],L([("result",{"op":"attempt","value":Call("motion.compute",V("rows"))})],
+        T(G(V("result"),"/accepted"),R(system=V("system"),state=C("fitted"),fit=Call("fit.envelope",V("rows"),C("periodic-field"),G(V("result"),"/value"),
+            List(R(scope=C("native cyclic Motion reconstruction"),status=C("independent-whole-state-cycle-acceptance-required"),sourceUncertainty=Map(V("rows"),G(V("item"),"/uncertainty",[])))))),
+            R(system=V("system"),state=C("unresolved"),uncertainty=Merge(Call("fit.missing",V("system"),C("Motion reconstruction has unresolved periodicity, observation or cycle alignment")),R(predicate=G(V("result"),"/error")))))))
+    return f

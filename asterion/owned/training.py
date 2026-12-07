@@ -48,7 +48,7 @@ class TrainingPlan:
             raise OwnedFault("invalid_training_plan", "Invalid optimization policy")
         if self.dtype not in ("float32", "bfloat16"):
             raise OwnedFault("invalid_training_plan", "Unsupported acquisition dtype")
-        if self.sequence_root not in ("", "structure", "long_form", "program", "observation", "frontend", "planner", "revision", "semantic_parser", "entailment", "linguistic", "knowledge", "native_structure", "reference_observation", "analytic_drawing", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "artwork_plan", "transcription", "radiance_scene"):
+        if self.sequence_root not in ("", "structure", "long_form", "program", "observation", "frontend", "planner", "revision", "semantic_parser", "entailment", "linguistic", "knowledge", "native_structure", "reference_observation", "analytic_drawing", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "artwork_plan", "transcription", "radiance_scene", "radiance_inverse"):
             raise OwnedFault("invalid_training_plan", "Sequence acquisition target is not an owned native component")
         if self.media_root not in ("", "audio", "waveform", "surface_texture"):
             raise OwnedFault("invalid_training_plan", "Media acquisition target is not an owned component")
@@ -247,6 +247,10 @@ def loss_for(model, sample, plan, generator):
             raise OwnedFault("invalid_target", "E09 observation does not have an acquired source modality")
     if model.spec.profile == "E02" and plan.sequence_root == "radiance_scene" and "media" in sample:
         native, native_mask = model.physical_context(sample["media"], native, native_mask)
+    if model.spec.profile == "E02" and plan.sequence_root == "radiance_inverse":
+        if "reference_images" not in sample or "reference_valid" not in sample:
+            raise OwnedFault("invalid_target","Inverse physical construction supervision requires original views and their actual fit partition")
+        native,native_mask=model.inverse_context(sample["reference_images"],native,native_mask,sample["reference_valid"])
     if model.spec.profile == "E04" and plan.sequence_root == "artwork_plan":
         if "media" not in sample:
             raise OwnedFault("invalid_target", "Artwork correspondence supervision must retain the actual original image")
@@ -477,7 +481,7 @@ class Trainer:
 
 REQUIRED_ACQUISITION_COMPONENTS = {
     "E01": frozenset({"codec", "image-flow", "analytic-drawing", "native-conditioning", "edit-localization"}),
-    "E02": frozenset({"codec", "realistic-image-flow", "native-conditioning", "radiometric-construction", "edit-localization"}),
+    "E02": frozenset({"codec", "realistic-image-flow", "native-conditioning", "radiometric-construction", "radiometric-inverse", "edit-localization"}),
     "E03": frozenset({"geometry", "native-surface", "reference-reconstruction", "reference-correspondence", "surface-codec", "surface-flow", "native-conditioning"}),
     "E04": frozenset({"temporal-codec", "temporal-flow", "spatial-motion", "spatial-construction", "artwork-correspondence", "native-conditioning", "edit-localization"}),
     "E05": frozenset({"sound-structure", "long-form-sound", "audio-codec", "audio-flow", "audio-continuation", "native-conditioning"}),
@@ -531,6 +535,7 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             "spatial-construction": ("sequence", "spatial_scene", ""),
             "artwork-correspondence": ("sequence", "artwork_plan", ""),
             "radiometric-construction": ("sequence", "radiance_scene", ""),
+            "radiometric-inverse": ("sequence", "radiance_inverse", ""),
             "audio-codec": ("codec", "", "audio"), "audio-flow": ("flow", "", "audio"),
             "phonology": ("sequence", "frontend", ""), "acoustic-alignment": ("voice-alignment", "", ""),
             "speech-transcription": ("speech-transcription", "transcription", ""),

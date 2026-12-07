@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from fractions import Fraction
 import json
+from hashlib import sha256
 import unicodedata
 import torch
 
@@ -19,6 +20,55 @@ from .tokenization import ByteTokenizer
 
 def object_schema(fields):
     return {"type": "object", "properties": fields, "required": sorted(fields), "additionalProperties": False}
+
+
+def selected_text_catalog(context, catalog, native_query, budget):
+    """Admit actual selected read targets without granting canonical editing."""
+    selected = context.get("text_selection")
+    if selected is None:
+        return catalog
+    handle = context.get("selection") or {}
+    if native_query is None or handle.get("namespace") != catalog["namespace"] or handle.get("revision") != catalog["revision"] or handle.get("selector") != selected.get("path"):
+        raise OwnedFault("unavailable_scope", "Selected text requires its exact owner and actual native read capability")
+    response = native_query({"operation": "get", "namespace": handle["namespace"], "revision": handle["revision"],
+        "kind": "objects", "id": handle["object"], "pointer": "", "limit": 1}, budget)
+    records = response.get("records", [])
+    if len(records) != 1 or records[0].get("id") != handle["object"]:
+        raise OwnedFault("unavailable_scope", "The selected authored native object is unavailable")
+    actual = records[0]
+
+    def at(path):
+        if not isinstance(path, str) or not path.startswith("/") or len(path) > 4096:
+            raise OwnedFault("invalid_selection", "The native text pointer is invalid")
+        value = actual
+        try:
+            for component in path[1:].split("/"):
+                component = component.replace("~1", "/").replace("~0", "~")
+                value = value[int(component)] if isinstance(value, list) else value[component]
+        except (KeyError, IndexError, ValueError, TypeError) as error:
+            raise OwnedFault("stale_receipt", "The selected native text binding is no longer present") from error
+        return value
+
+    literal = at(selected["path"])
+    start, end = selected.get("start"), selected.get("end")
+    if not isinstance(literal, str) or type(start) is not int or type(end) is not int or not 0 <= start < end <= len(literal):
+        raise OwnedFault("invalid_selection", "The literal native Unicode text interval is invalid")
+    encoded = literal.encode("utf-8")
+    budget.charge(work=len(encoded) * 4 + len(literal))
+    if sha256(encoded).hexdigest() != selected.get("sha256") or literal[start:end] != selected.get("text"):
+        raise OwnedFault("stale_receipt", "The actual text differs from the selected source or quotation")
+    links = selected.get("links")
+    if not isinstance(links, list) or len(links) > 1024:
+        raise OwnedFault("invalid_selection", "The selected native semantic context is unbounded")
+    for link in links:
+        budget.charge(work=1)
+        if at(link["path"]) != link.get("native"):
+            raise OwnedFault("stale_receipt", "The retained semantic context differs from its actual native source")
+    objects = list(catalog["records"].get("objects", []))
+    if not any(record["id"] == handle["object"] for record in objects):
+        objects.append({"id": handle["object"], "queryable": True, "type": actual["type"]})
+    return {**catalog, "records": {**catalog["records"], "objects": objects},
+        "query_pointers": sorted(set(catalog["query_pointers"]) | {selected["path"]} | {link["path"] for link in links})}
 
 
 def proposal_schema(context, catalog):
@@ -56,6 +106,9 @@ def proposal_schema(context, catalog):
         if canonical_catalog.get("revision") != catalog["revision"] or canonical_catalog.get("complete") is not True:
             raise OwnedFault("stale_receipt", "Canonical syntax must come from the complete pinned native authority catalog")
         queries.extend(canonical_catalog["schemas"])
+    for action, descriptor in sorted(context.get("construction_actions", {}).items()):
+        queries.append(object_schema({"kind": {"const": "construction"}, "action": {"const": action},
+                                      "parameters": descriptor["input_schema"]}))
     if not queries:
         raise OwnedFault("unavailable_scope", "No native operation is available in this captured scope")
     return {"oneOf": queries}
@@ -79,6 +132,12 @@ def compile_operation(proposal, context, catalog):
             raise OwnedFault("semantic_incompatibility", "Creative input does not match the actual native operation")
         return {"kind": "creative", "namespace": namespace, "operation": proposal["operation"],
                 "inputs": proposal["inputs"], "referents": sorted(descriptor.get("referents", []))}
+    if proposal["kind"] == "construction":
+        descriptor = context.get("construction_actions", {}).get(proposal["action"])
+        if not descriptor or not validate(proposal["parameters"], descriptor["input_schema"]) or proposal["parameters"].get("instruction") != context["utterance"]:
+            raise OwnedFault("permission_denied", "Construction differs from the actual captured signed action and semantic host choices")
+        return {"kind": "construction", "namespace": namespace, "action": proposal["action"],
+                "parameters": proposal["parameters"], "referents": sorted(descriptor["referents"])}
     if proposal["kind"] != "edit":
         raise OwnedFault("invalid_interpretation", "Unknown typed linguistic result")
     targets, seen, effects, reconciliation, preconditions = [], set(), set(), set(), []
@@ -148,6 +207,7 @@ class RequestResolver:
         if captured["numeric_policy"] != "strict-reference-v1" or captured["resolver_revision"] != self.bundle.revision:
             raise OwnedFault("stale_receipt", "Resolver or numerical policy differs from captured context")
         catalog = self.catalog_reader(captured, budget)
+        catalog = selected_text_catalog(captured, catalog, self.native_query, budget)
         if catalog.get("canonical_maintenance"):
             if self.native_query is None:
                 raise OwnedFault("unavailable_scope", "Canonical language resolution requires the existing native query capability")

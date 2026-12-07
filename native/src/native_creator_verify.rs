@@ -1,0 +1,226 @@
+//! Independently owned construction plans inspect and exercise the real
+//! materialized file. Candidate claims cannot supply the observation, score,
+//! frozen obligation set, or publication decision.
+use super::*;
+use ed25519_dalek::Signer;
+
+fn bind(value:&Value,observed:&Value,b:&mut Budget<'_>,depth:u32)->Result<Value>{
+    b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: exact independent input binding depth".into());}
+    match value{
+        Value::Object(fields)if fields.len()==1&&fields.contains_key("$observed")=>{
+            let actual=observed.pointer(operative::field(value,"$observed")?).ok_or("E_EVIDENCE: frozen construction input is not actually observed")?;
+            b.charge(crate::native_program::value_bytes(actual,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;Ok(actual.clone())
+        },
+        Value::Object(fields)=>Ok(Value::Object(fields.iter().map(|(name,value)|Ok((name.clone(),bind(value,observed,b,depth+1)?))).collect::<Result<_>>()?)),
+        Value::Array(values)=>Ok(Value::Array(values.iter().map(|value|bind(value,observed,b,depth+1)).collect::<Result<_>>()?)),
+        _=>Ok(value.clone()),
+    }
+}
+fn public_candidate(candidate:&Value)->Value{
+    json!({"namespace":candidate["namespace"],"revision":candidate["revision"],"object":candidate["object"],"manifestChunk":candidate["manifestChunk"],
+        "sha256":candidate["candidateSha256"],"bytes":candidate["candidateBytes"],"profile":candidate["profile"]})
+}
+fn nonfatal(error:&dyn std::error::Error)->bool{
+    let text=error.to_string();!["E_CANCELLED","E_RESOURCE_EXHAUSTED","E_LIMIT","E_PENDING","E_REVOKED"].iter().any(|prefix|text.starts_with(prefix))
+}
+
+impl NativeSession{
+    pub(super) fn creator_plan(&self,configuration:&Value,request:&Value,b:&mut Budget<'_>)->Result<(Value,String)>{
+        let evaluator=&configuration["evaluator"];let namespace=operative::field(evaluator,"namespace")?;
+        if namespace==self.source.namespace()||evaluator["namespace"]==target(configuration,request)?["namespace"]{
+            return Err("E_EVALUATION: actual construction reviewer must be independently owned from producer and candidate".into());
+        }
+        let(session,_memory)=self.creator_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b,None)?;
+        if session.source.namespace()!=namespace{return Err("E_STALE: frozen reviewer file owner differs from its grant".into());}
+        let row=session.source.record("objects",operative::field(evaluator,"planObject")?,b)?.ok_or("E_EVALUATION: actual frozen independent construction plan is absent")?;
+        let plan=row["payload"].clone();let digest=operative::digest("owned-construction-plan",&plan)?;
+        if configuration["approvedPlanDigest"]!=digest||plan["verifier"]!=evaluator["revision"]||plan["nativeCandidateQueries"]!=true{
+            return Err("E_EVALUATION: exact approved reviewer must admit indexed inspection of actual native candidates".into());
+        }
+        let protected=configuration["protectedGroups"].as_array().ok_or("E_EVIDENCE: actual protected source groups")?;
+        if plan["protectedGroups"].as_array().is_none_or(|groups|groups.iter().any(|group|group.as_str().is_none_or(str::is_empty)||!protected.contains(group))){
+            return Err("E_EVIDENCE: construction source exclusions omit an independently protected evaluation group".into());
+        }
+        if request["acquisitionJob"].is_string(){
+            let acquired=self.task_runtime.as_ref().and_then(|runtime|runtime["acquisition"]["protectedGroups"].as_array()).ok_or("E_EVIDENCE: actual acquired model source exclusion policy")?;
+            if plan["protectedGroups"].as_array().ok_or("E_EVIDENCE: actual frozen protected groups")?.iter().any(|group|!acquired.contains(group)){
+                return Err("E_EVIDENCE: completed native acquisition did not exclude this frozen review's protected groups".into());
+            }
+        }
+        let tasks=plan["tasks"].as_array().filter(|tasks|!tasks.is_empty()&&tasks.len()as u64<=configuration["maximumTasks"].as_u64().unwrap_or(0)).ok_or("E_RESOURCE: actual bounded independent construction tasks")?;
+        let obligations=plan["obligations"].as_array().ok_or("E_EVALUATION: actual frozen construction obligations")?;
+        if request["obligations"].as_array().is_none_or(|rows|rows.iter().any(|key|key.as_str().is_none_or(str::is_empty)||!obligations.contains(key)))||
+            !obligations.iter().any(|key|key=="profile_valid")||plan["inspections"].as_array().is_none_or(Vec::is_empty){
+            return Err("E_EVALUATION: frozen actual observations do not cover the complete granted obligation set".into());
+        }
+        let mut ids=BTreeSet::new();
+        for task in tasks{
+            b.charge(1,0)?;let id=operative::field(task,"id")?;
+            if !ids.insert(id)||task["derivative"]!=request["derivative"]||task["operation"].as_str().is_none_or(str::is_empty)||!task["inputs"].is_object()||task.get("seed").is_none(){
+                return Err("E_EVALUATION: each frozen construction task needs its own actual operation, derivative, seed and input".into());
+            }
+            for bound in ["maximumWork","memoryBytes","maximumDepth","maximumBranches"]{
+                if task[bound].as_u64().is_none_or(|value|value==0){return Err("E_RESOURCE: frozen construction task bounds must be explicit and positive".into());}
+            }
+        }
+        ids.clear();
+        for inspection in plan["inspections"].as_array().ok_or("E_EVALUATION: actual candidate inspection plan")?{
+            if !ids.insert(operative::field(inspection,"id")?)||inspection["maximumPages"].as_u64().is_none_or(|value|value==0||value>4096)||!inspection["query"].is_object(){
+                return Err("E_RESOURCE: unique bounded actual candidate inspections required".into());
+            }
+        }
+        if request["derivative"]=="E09"{
+            if plan["successor"]["derivative"]=="E09"||Profile::parse(operative::field(&plan["successor"],"derivative")?).is_err()||
+                plan["successor"]["request"].is_object()==false||configuration["successor"].is_object()==false{
+                return Err("E_INCOMPLETE: actual E09 acceptance requires a separately granted held-out new derivative construction".into());
+            }
+        }
+        let export=session.source.reader.manifest().manifest.exports.get(operative::field(evaluator,"operation")?).ok_or("E_EVALUATION: actual independent review operation absent")?;
+        let mechanism=session.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_EVALUATION: actual independent review body absent")?;
+        let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+        if !contract.effects.is_empty()||!contract.inputs.contains_key(operative::field(evaluator,"requestRole")?)||
+            !contract.outputs.contains_key(operative::field(evaluator,"resultRole")?){return Err("E_EVALUATION: actual independent pure review ports do not match the opening grant".into());}
+        Ok((plan,digest))
+    }
+
+    pub(super) fn creator_inspect(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let candidate=&state["candidate"];let path=Path::new(operative::field(candidate,"candidateFile")?);
+        let(child,_memory)=self.creator_child(path,operative::field(candidate,"revision")?,configuration,b,None)?;
+        if child.source.namespace()!=candidate["namespace"]||child.source.reader.manifest().chunk_digest()?.to_string()!=candidate["manifestChunk"]{
+            return Err("E_STALE: independent observation opened another actual candidate".into());
+        }
+        if state["closure"].is_null(){
+            let(hash,size)=store::digest_file(path,configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: candidate extent")?,b)?;
+            if candidate["candidateSha256"]!=hash||candidate["candidateBytes"]!=size{return Err("E_INTEGRITY: candidate bytes changed before independent inspection".into());}
+            let closure=child.observe_neutral(&json!({"history":true,"semanticTables":true,"includeOptional":false}),b,cancel)?;
+            if closure["complete"]!=true||closure["closure"]["complete"]!=true{return Err("E_INCOMPLETE: actual independently opened native closure is incomplete".into());}
+            state["closure"]=closure;return Ok(());
+        }
+        let completed=state["inspection"].as_array().ok_or("E_INTEGRITY: actual inspection checkpoint")?.len();
+        let inspections=state["plan"]["inspections"].as_array().ok_or("E_EVALUATION: actual frozen candidate inspections")?;
+        if completed==inspections.len(){state["phase"]=json!("verification");return Ok(());}
+        let inspection=inspections.get(completed).ok_or("E_INTEGRITY: native inspection cursor")?;
+        let captured=json!({"candidate":public_candidate(candidate),"objective":state["request"]["objective"],"identity":state["request"]["identity"],"obligations":state["request"]["obligations"]});
+        let mut query=bind(&inspection["query"],&captured,b,0)?;
+        if query.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"operation"|"kind"|"id"|"pointer"|"limit"|"start"|"end"|"mode"|"prefix"|"after"|"upper")))||
+            !matches!(query["operation"].as_str(),Some("get"|"range"|"resourceInfo"|"readResource"|"manifestMetadata")){
+            return Err("E_PERMISSION: frozen independent inspection must be a bounded native read".into());
+        }
+        query["namespace"]=candidate["namespace"].clone();query["revision"]=candidate["revision"].clone();
+        if query["operation"]=="manifestMetadata"{query["id"]=candidate["object"].clone();}
+        let mut pages=state["inspectionPages"].as_array().cloned().unwrap_or_default();
+        if let Some(cursor)=state.get("inspectionCursor").filter(|value|!value.is_null()){query["cursor"]=cursor.clone();}
+        if pages.len()as u64>=inspection["maximumPages"].as_u64().unwrap_or(0){return Err("E_INCOMPLETE: actual independent query did not finish inside its frozen page bound".into());}
+        let result=child.query_metered(&query,b,cancel.clone())?;
+        let next=result.get("next").cloned().unwrap_or(Value::Null);let complete=result.get("complete").is_none_or(|complete|complete==true);
+        if !complete&&next.is_null(){return Err("E_INCOMPLETE: actual independent candidate inspection has no resumable continuation".into());}
+        pages.push(result);
+        let observation=json!({"id":inspection["id"],"query":query,"pages":pages,"complete":complete});
+        if crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0)?>configuration["maximumInspectionBytes"].as_u64().unwrap_or(0){
+            return Err("E_RESOURCE_EXHAUSTED: actual retained inspection observation extent".into());
+        }
+        if complete{state["inspection"].as_array_mut().ok_or("E_INTEGRITY: inspection checkpoint")?.push(observation);state["inspectionPages"]=Value::Null;state["inspectionCursor"]=Value::Null;}
+        else{state["inspectionPages"]=observation["pages"].clone();state["inspectionCursor"]=next;}
+        Ok(())
+    }
+
+    pub(super) fn creator_task(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let completed=state["observations"].as_array().ok_or("E_INTEGRITY: actual task observation checkpoint")?.len();
+        let tasks=state["plan"]["tasks"].as_array().ok_or("E_EVALUATION: actual frozen native tasks")?;
+        if completed==tasks.len(){state["phase"]=json!(if state["request"]["derivative"]=="E09"{"succession"}else{"review"});return Ok(());}
+        let task=tasks.get(completed).ok_or("E_INTEGRITY: actual native test cursor")?;let candidate=&state["candidate"];
+        let(child,_memory)=self.creator_child(Path::new(operative::field(candidate,"candidateFile")?),operative::field(candidate,"revision")?,configuration,b,None)?;
+        let export=child.source.reader.manifest().manifest.exports.get(operative::field(task,"operation")?).ok_or("E_INCOMPLETE: actual candidate does not own the frozen operation")?;
+        let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual independently tested mechanism absent")?;
+        let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+        if !contract.effects.is_empty(){return Err("E_EVALUATION: independent construction tasks cannot mutate candidates or external canonical state".into());}
+        let captured=json!({"objective":state["request"]["objective"],"identity":state["request"]["identity"],"obligations":state["request"]["obligations"],"retained":Value::Null,"candidate":public_candidate(candidate)});
+        let mut inputs=task["inputs"].clone();
+        if let Some(bindings)=task["inputBindings"].as_object(){for(role,pointer)in bindings{
+            if role=="revision"||!contract.inputs.contains_key(role){return Err("E_EVALUATION: frozen task binding is outside the actual input contract".into());}
+            let pointer=pointer.as_str().filter(|pointer|pointer.starts_with('/')).ok_or("E_TYPE: actual independent input pointer")?;
+            inputs[role]=captured.pointer(pointer).ok_or("E_EVIDENCE: frozen task requires an unavailable actual input")?.clone();
+        }}
+        if contract.inputs.contains_key("revision"){inputs["revision"]=candidate["revision"].clone();}
+        let mut call_configuration=configuration.clone();let mut limits:Limits=serde_json::from_value(configuration["perCallBudget"].clone())?;
+        limits.work=limits.work.min(task["maximumWork"].as_u64().ok_or("E_RESOURCE: actual task work")?);
+        limits.memory_bytes=limits.memory_bytes.min(task["memoryBytes"].as_u64().ok_or("E_RESOURCE: actual task memory")?);
+        limits.depth=limits.depth.min(u32::try_from(task["maximumDepth"].as_u64().ok_or("E_RESOURCE: actual task depth")?)?);
+        limits.branches=limits.branches.min(task["maximumBranches"].as_u64().ok_or("E_RESOURCE: actual task branches")?);call_configuration["perCallBudget"]=serde_json::to_value(limits)?;
+        let clock=operative::tasks::StageClock::start()?;
+        let invocation=self.creator_call(&child,&json!({"operation":task["operation"],"revision":candidate["revision"],"inputs":inputs,"seed":task["seed"]}),&call_configuration,b,cancel);
+        let observation=match invocation{
+            Ok(result)=>json!({"task":task["id"],"result":result,"completed":true,"timing":clock.elapsed()?,"actualCandidateRevision":candidate["revision"]}),
+            Err(error)if nonfatal(error.as_ref())=>json!({"task":task["id"],"completed":false,"error":{"code":"native_failure","message":error.to_string()},"timing":clock.elapsed()?,"actualCandidateRevision":candidate["revision"]}),
+            Err(error)=>return Err(error),
+        };
+        if child.source.revision()!=candidate["revision"]{return Err("E_INTEGRITY: independent observation adapted the candidate".into());}
+        if crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0)?>configuration["maximumInspectionBytes"].as_u64().unwrap_or(0){return Err("E_RESOURCE_EXHAUSTED: actual task observation retention".into());}
+        state["observations"].as_array_mut().ok_or("E_INTEGRITY: actual task journal")?.push(observation);Ok(())
+    }
+
+    fn reviewer_candidate(&self,reviewer:&mut NativeSession,reader:Arc<Reader>,path:&Path,target:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let namespace=reader.manifest().manifest.namespace.to_string();let revision=reader.revision().to_string();
+        let key=store::owner_key(target,&self.trust,b)?;let epoch=self.trust.minimum_epoch.get(&reader.manifest().manifest.namespace).copied().unwrap_or(0);
+        let object=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual candidate native profile")?.object.to_string();
+        let lease=operative::leases::Lease{id:format!("construction-review-{namespace}-{revision}"),namespace:namespace.clone(),revision:revision.clone(),caller:reviewer.source.namespace().into(),
+            purpose:"independently inspect this exact privately staged candidate".into(),operations:BTreeSet::from(["query".into()]),selectors:vec![operative::leases::Selector{object:"*".into(),path:String::new()}],
+            effects:BTreeSet::new(),not_before:self.now,expires:u64::MAX,cost:b.limits.work,retention:BTreeSet::from(["local".into()]),delegate:false,epoch,parent:None,issuer:namespace.clone()};
+        b.charge(6_400_000,0)?;let digest=operative::digest("lease-authority",&lease.body()?)?;
+        let proof=json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())});
+        let policy=json!({"object":object,"purpose":lease.purpose,"activeLease":lease.id,"leases":[{"lease":lease,"proof":proof}],"bindings":{}});
+        let retained=reader.resident_bytes()?.checked_add(crate::native_program::value_bytes(&policy,b.limits.memory_bytes,0)?.checked_mul(8).ok_or("E_LIMIT: review capability retention")?)
+            .and_then(|bytes|bytes.checked_add(8192)).ok_or("E_LIMIT: actual review source retention")?;
+        if retained>reviewer.available_memory()?/2{return Err("E_RESOURCE_EXHAUSTED: independent actual native source admission".into());}
+        let generation=reviewer.leases.lock().map_err(|_|"E_INTERNAL: independent review lease book")?.generation();
+        reviewer.clips.lock().map_err(|_|"E_INTERNAL: independent review source scope")?.insert((reviewer.source.namespace().into(),reviewer.source.revision().into(),namespace.clone(),revision.clone()),policy);
+        reviewer.dependencies.insert(namespace.clone(),reader.clone());reviewer.pinned_sources.insert((namespace.clone(),revision.clone()),reader);reviewer.dependency_paths.insert(namespace.clone(),path.to_owned());
+        Ok(json!({"namespace":namespace,"revision":revision,"object":object,"lease":lease.id,"lease_epoch":epoch,"generation":generation,"selector":"","native_type":"asterion:profile"}))
+    }
+
+    pub(super) fn creator_review(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let evaluator=&configuration["evaluator"];let candidate=&state["candidate"];
+        let(mut reviewer,_memory)=self.creator_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b,None)?;
+        if reviewer.source.namespace()!=evaluator["namespace"]||reviewer.source.namespace()==candidate["namespace"]||reviewer.source.namespace()==self.source.namespace(){
+            return Err("E_EVALUATION: actual candidate reviewer is not independently owned".into());
+        }
+        let path=Path::new(operative::field(candidate,"candidateFile")?);
+        let(hash,size)=store::digest_file(path,configuration["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: reviewed file extent")?,b)?;
+        if candidate["candidateSha256"]!=hash||candidate["candidateBytes"]!=size{return Err("E_STALE: actual candidate changed before final independent review".into());}
+        let reader=Arc::new(memory::open_reader(path,Some(operative::field(candidate,"revision")?),false,&self.trust,0,b)?);
+        let handle=self.reviewer_candidate(&mut reviewer,reader,path,target(configuration,&state["request"])?,b)?;
+        let request=json!({"derivative":state["request"]["derivative"],"identity":state["request"]["identity"],"mode":state["request"]["mode"],
+            "expectedRevision":target(configuration,&state["request"])?["expectedRevision"],"authority":target(configuration,&state["request"])?["authority"],
+            "obligations":state["request"]["obligations"],"evidence":state["request"]["evidence"],"objective":state["request"]["objective"],
+            "candidateNative":handle,"nativeCandidateQueries":true,"native":public_candidate(candidate),"candidateDigest":state["candidateDigest"],
+            "candidateRevision":candidate["revision"],"candidateSha256":candidate["candidateSha256"],
+            "execution":{"plan":{"namespace":evaluator["namespace"],"revision":evaluator["revision"],"object":evaluator["planObject"]},
+                "observations":state["observations"],"closure":state["closure"],"inspections":state["inspection"],"candidateRevision":candidate["revision"],"candidateSha256":candidate["candidateSha256"]},
+            "successor":state["successor"],"productionReceipt":state["productionReceipt"],"sourceEvidence":state["sourceEvidence"],
+            "reconstruction":state["fitting"],"reconstructionReceipt":state["fittingReceipt"]});
+        let extent=crate::native_program::value_bytes(&request,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual independent observation context")?;
+        let _request=self.reserve_external(extent)?;let mut inputs=serde_json::Map::new();inputs.insert(operative::field(evaluator,"requestRole")?.into(),request);
+        let result=self.creator_call(&reviewer,&json!({"operation":evaluator["operation"],"revision":evaluator["revision"],"inputs":inputs,
+            "seed":state["plan"]["reviewSeed"]}),configuration,b,cancel)?;
+        reviewer.check_output_retention(&result["dependencies"],"local",cancel)?;
+        let review=result["result"].get(operative::field(evaluator,"resultRole")?).ok_or("E_EVALUATION: actual frozen reviewer did not return its declared result role")?.clone();
+        if review["verifier"]!=evaluator["revision"]||review["independent"]!=true||review["candidateDigest"]!=state["candidateDigest"]||
+            review["candidateRevision"]!=candidate["revision"]||review["candidateSha256"]!=candidate["candidateSha256"]{
+            return Err("E_EVALUATION: independent result does not bind the actual exercised private file".into());
+        }
+        let verdicts=review["witnesses"].as_object().ok_or("E_EVALUATION: actual independently issued obligation witnesses")?.iter()
+            .map(|(name,witness)|(name.clone(),json!({"verdict":witness["verdict"]}))).collect::<serde_json::Map<_,_>>();
+        state["reviewSummary"]=json!({"verifierNamespace":evaluator["namespace"],"verifierRevision":evaluator["revision"],"candidateRevision":candidate["revision"],
+            "candidateSha256":candidate["candidateSha256"],"witnesses":verdicts,"independent":true,"actualExecution":true});
+        state["review"]=review;state["reviewReceipt"]=result["receipt"].clone();Ok(())
+    }
+}
+
+#[cfg(test)]mod future_frozen_inputs{
+    use super::*;
+    #[test]fn a_frozen_input_must_exist_in_actual_captured_state(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);
+        assert!(bind(&json!({"value":{"$observed":"/missing"}}),&json!({"objective":{}}),&mut b,0).is_err());
+        assert_eq!(bind(&json!({"value":{"$observed":"/objective/goal"}}),&json!({"objective":{"goal":"retained content"}}),&mut b,0).unwrap(),json!({"value":"retained content"}));
+    }
+}

@@ -97,19 +97,24 @@ def construct_native(provider, item, context, budget):
         raise OwnedFault("permission_denied", "Actual future native acquisition and complete construction grants are required")
     selected = provider.corpus_resolver.native_evidence(item)
     construction = deepcopy(item.objective["portable_objective"])
+    if construction.get("identity", item.identity) != item.identity:
+        raise OwnedFault("invalid_identity", "Native reconstruction cannot replace the frozen work-item entity")
+    construction["identity"] = item.identity
     if construction.get("namespace") != item.authority or construction.get("namespace") != item.objective.get("namespace"):
         raise OwnedFault("invalid_identity", "Native full-file construction targets the existing independent work-item authority")
     architecture = deepcopy(item.objective["architecture_objective"])
-    if set(architecture) - {"goals", "constraints", "nativeBoundaries", "evidenceBindings", "availableParents", "repair", "original"} or set(construction) - {"namespace", "identities", "profile_contract", "export_policy", "goals", "constraints", "nativeInputs", "existingFile", "immutableEvidence", "repair", "original", "collectionSource"}:
+    if set(architecture) - {"goals", "constraints", "nativeBoundaries", "evidenceBindings", "availableParents", "repair", "original"} or set(construction) - {"namespace", "identity", "identities", "profile_contract", "export_policy", "goals", "constraints", "nativeInputs", "existingFile", "immutableEvidence", "repair", "original", "collectionSource"}:
         raise OwnedFault("permission_denied", "File-owned acquisition receives only its declared objective fields, never host authority or private paths")
-    request = {"namespace": item.authority, "derivative": item.derivative,
+    request = {"namespace": item.authority, "derivative": item.derivative, "identity": item.identity, "mode": item.mode,
         "architectureOperation": provider.architecture_operation, "constructionOperation": provider.construction_operation,
         "acquisitionOperation": provider.authority["nativeAcquisitionOperation"],
         "architectureObjective": architecture,
         "constructionObjective": construction, "seed": item.seed, "evidence": selected}
+    if provider.authority.get("nativeReconstructionOperation") is not None:
+        request["reconstructionOperation"] = provider.authority["nativeReconstructionOperation"]
     job = digest({"work": item.identity, "provider": context.backend.revision, "request": request})
     status = context.backend._request({"method": "nativeAcquisition", "operation": "start", "job": job, "request": request}, budget)
-    while status.get("phase") not in ("complete", "cancelled"):
+    while status.get("phase") not in ("complete", "cancelled", "rejected"):
         budget.charge()
         prior = status.get("sequence")
         status = context.backend._request({"method": "nativeAcquisition", "operation": "advance", "job": job}, budget)
@@ -117,6 +122,8 @@ def construct_native(provider, item, context, budget):
             raise OwnedFault("invalid_continuation", "Native acquisition made no authenticated checkpoint progress")
     if status.get("phase") == "cancelled":
         raise OwnedFault("cancelled", "The actual native acquisition job was cancelled; previous source state remains authoritative")
+    if status.get("phase") == "rejected":
+        raise OwnedFault("unavailable_evidence", "Actual native reconstruction did not obtain the required operative Knowledge", pending=status.get("pending"))
     result = context.backend._request({"method": "nativeAcquisition", "operation": "candidate", "job": job}, budget)
     native = result.get("nativeCandidate", {})
     if result.get("sourceRevision") != context.backend.revision or result.get("derivative") != item.derivative or result.get("canonicalWrite") is not False or result.get("acquisitionPerformed") is not True or native.get("namespace") != item.authority or native.get("portableClosure") is not True:

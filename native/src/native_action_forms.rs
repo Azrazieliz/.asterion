@@ -86,6 +86,7 @@ impl NativeSession{
     }
     pub(super) fn action_form(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let(source,object,action,mechanism,operation)=self.ordinary_action_binding(q,b,&cancel)?;
+        if action["hostOperation"]=="nativeCreator"{return self.creator_action(&source,&object,&action,q,b,cancel);}
         let declared=crate::native_program::value_bytes(&object,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(&mechanism,b.limits.memory_bytes,0)?)
             .and_then(|value|value.checked_mul(2)).ok_or("E_LIMIT: retained action declarations")?;
         let _declared=self.reserve_external(declared)?;
