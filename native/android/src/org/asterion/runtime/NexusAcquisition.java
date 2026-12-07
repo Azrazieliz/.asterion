@@ -70,6 +70,72 @@ public final class NexusAcquisition {
         try{if(client.isEmbedded())runtime.bindNexusLibrary(client);runtime.bindNexusAcquisition(new NexusAcquisition(client,store,corpusSnapshots,pageSize,maximumOpenOriginals,maximumCacheBytes));return runtime;}
         catch(IOException failure){runtime.close();throw failure;}
     }
+    /** One trusted, bounded activation for discovery and source verification.
+     * This is not a grandfathered grant of training or canonical effects. The
+     * operating host decides the acquisition policy once, not per image. */
+    public static JSONObject prepareEmbeddedInventory(NexusCorpusClient client,NexusCorpusStore store,String collection,
+            String inventoryKey,JSONArray mediaTypes,int pageSize,int maximumPages,int maximumVerifications,CancellationSignal signal)throws IOException{
+        try{
+            if(signal!=null)signal.throwIfCanceled();
+            JSONObject run=store.retainObserved(client,collection,inventoryKey,mediaTypes);
+            String inventory=run.getString("inventoryId");
+            JSONObject enumerated=store.advanceObserved(client,inventory,pageSize,maximumPages,signal);
+            JSONObject verified=store.verifyObserved(client,inventory,maximumVerifications,signal);
+            return verified.put("awaitingMore",enumerated.optBoolean("awaitingMore"));
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: observed Nexus acquisition remains resumable",e);}
+    }
+
+    /** Opens the future immutable verified view for the same source. The host
+     * persists snapshotRequestId to repeat a pending request, rotating it only
+     * when it wants another inventory of verified originals. */
+    public static JSONObject retainEmbeddedVerifiedSnapshot(NexusCorpusClient client,NexusCorpusStore store,String inventory,
+            String snapshotRequestId,String mime)throws IOException{
+        try{
+            NexusCorpusClient.require(client.isEmbedded()&&snapshotRequestId!=null&&snapshotRequestId.matches(
+                "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),"E_SCHEMA: exact embedded verified snapshot request");
+            JSONObject current=store.observedProgress(inventory);
+            NexusCorpusClient.require(current.getString("authorityEpoch").equals(client.capabilities().getString("authorityEpoch")),
+                "E_STALE: observed corpus authority changed");
+            JSONObject query=new JSONObject().put("collectionId",current.getString("collectionId")).put("verifiedOnly",true)
+                .put("snapshotRequestId",snapshotRequestId);
+            if(mime!=null&&!mime.isEmpty())query.put("mime",mime);
+            JSONObject pin=client.begin(query,new JSONArray().put("library_read"));
+            store.retain(pin);return pin;
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: immutable embedded verified snapshot",e);}
+    }
+
+    /** Capture an independently verified observed original into a private
+     * native input of the already-bound session. The original is not copied by
+     * Nexus, and must be released after this operation's native consumption. */
+    public static JSONObject captureVerifiedObserved(NativePackage runtime,NexusCorpusStore store,String inventory,String assetId,
+            String snapshotId,long maximumBytes,CancellationSignal signal)throws IOException{
+        try{
+            NexusCorpusClient client=runtime.nexusLibrary();
+            JSONObject match=store.reconcileObservedOriginal(inventory,assetId,snapshotId);
+            JSONObject pin=store.snapshot(snapshotId),asset=match.getJSONObject("verifiedAsset");
+            if(pin.getLong("expiresAtEpochMs")<=System.currentTimeMillis()+30000){pin=client.renew(pin);store.retain(pin);}
+            if(signal!=null)signal.throwIfCanceled();
+            synchronized(runtime){
+                try(NexusCorpusClient.Original source=client.original(pin,asset,"library_read",signal)){
+                    if(signal!=null)signal.setOnCancelListener(runtime::cancel);
+                    JSONObject result=null;
+                    try{
+                        if(signal!=null)signal.throwIfCanceled();
+                        result=source.prepareInput(runtime,maximumBytes);
+                        if(signal!=null)signal.throwIfCanceled();
+                        return result;
+                    }catch(Exception failure){
+                        if(result!=null)try{
+                            runtime.requestDirect(new JSONObject().put("method","nativeReleaseInput").put("namespace",result.getString("namespace"))
+                                .put("revision",result.getString("revision")).toString());
+                        }catch(Exception cleanup){failure.addSuppressed(cleanup);}
+                        throw failure;
+                    }finally{if(signal!=null)signal.setOnCancelListener(null);}
+                }
+            }
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: native capture of exact verified observed original",e);}
+    }
+
     private static List<String>keys(JSONObject value){List<String>keys=new ArrayList<>();Iterator<String>iterator=value.keys();while(iterator.hasNext())keys.add(iterator.next());Collections.sort(keys);return keys;}
     private void check(long token)throws IOException{NexusCorpusClient.require(token==cancellations.get()&&!Thread.currentThread().isInterrupted(),"E_CANCELLED: native Nexus acquisition stopped at its durable source frontier");}
     void cancel(){cancellations.incrementAndGet();CancellationSignal signal=active;if(signal!=null)signal.cancel();}

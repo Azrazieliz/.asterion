@@ -22,19 +22,208 @@ public final class NexusCorpusStore implements Closeable {
     private final long maximumBytes;
     public NexusCorpusStore(Context context,File file,long maximumBytes)throws IOException {
         NexusCorpusClient.require(file!=null&&maximumBytes>0,"E_RESOURCE: metadata storage grant required");this.maximumBytes=maximumBytes;
-        helper=new SQLiteOpenHelper(context,file.getAbsolutePath(),null,1){
+        helper=new SQLiteOpenHelper(context,file.getAbsolutePath(),null,2){
             @Override public void onCreate(SQLiteDatabase database){
                 database.execSQL("CREATE TABLE snapshots(id TEXT PRIMARY KEY,pin TEXT NOT NULL,query_digest TEXT NOT NULL,asset_cursor TEXT,asset_count INTEGER NOT NULL DEFAULT 0,asset_complete INTEGER NOT NULL DEFAULT 0,taxonomy_cursor TEXT,taxonomy_count INTEGER NOT NULL DEFAULT 0,taxonomy_complete INTEGER NOT NULL DEFAULT 0,taxonomy_header TEXT)");
                 database.execSQL("CREATE TABLE assets(snapshot TEXT NOT NULL,id TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(snapshot,id),UNIQUE(snapshot,ordinal))");
                 database.execSQL("CREATE TABLE taxonomy(snapshot TEXT NOT NULL,namespace TEXT NOT NULL,id TEXT NOT NULL,ordinal INTEGER NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(snapshot,namespace,id),UNIQUE(snapshot,ordinal))");
                 database.execSQL("CREATE TABLE mutations(id TEXT PRIMARY KEY,digest TEXT NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,response TEXT)");
                 database.execSQL("CREATE TABLE prepared(snapshot TEXT NOT NULL,asset TEXT NOT NULL,recipe TEXT NOT NULL,source_revision TEXT NOT NULL,observation TEXT NOT NULL,PRIMARY KEY(snapshot,asset,recipe))");
+                createObservedTables(database);
             }
-            @Override public void onUpgrade(SQLiteDatabase database,int oldVersion,int newVersion){throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");}
+            @Override public void onUpgrade(SQLiteDatabase database,int oldVersion,int newVersion){
+                if(oldVersion!=1||newVersion!=2)throw new IllegalStateException("E_UNSUPPORTED: explicit metadata schema migration required");
+                createObservedTables(database);
+            }
         };
         db=helper.getWritableDatabase();db.execSQL("PRAGMA foreign_keys=ON");db.execSQL("PRAGMA journal_mode=DELETE");db.execSQL("PRAGMA synchronous=FULL");
         checkStorage();
     }
+    private static void createObservedTables(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE observed_runs(id TEXT PRIMARY KEY,collection_id TEXT NOT NULL,collection_policy TEXT NOT NULL,authority_epoch TEXT NOT NULL,cursor TEXT,next_ordinal INTEGER NOT NULL DEFAULT 0,enumerated INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE TABLE observed_assets(run TEXT NOT NULL,asset TEXT NOT NULL,ordinal INTEGER NOT NULL,source_revision TEXT NOT NULL,payload TEXT NOT NULL,state TEXT NOT NULL,verification TEXT,PRIMARY KEY(run,asset),UNIQUE(run,ordinal),FOREIGN KEY(run) REFERENCES observed_runs(id) ON DELETE CASCADE)");
+        db.execSQL("CREATE INDEX observed_work ON observed_assets(run,state,ordinal)");
+    }
+
+    /** Existing Nexus inventory is the authority for discovery and verification.
+     * This second cursor records only metadata and receipts for the currently
+     * authorized acquisition selection. It never writes original bytes. */
+    public synchronized JSONObject retainObserved(NexusCorpusClient client,String collection,String inventoryKey,JSONArray requestedMimes)throws IOException{
+        try{
+            NexusCorpusClient.require(client.isEmbedded()&&requestedMimes!=null&&requestedMimes.length()>0&&requestedMimes.length()<=64,"E_PERMISSION: embedded corpus and exact acquisition media selection");
+            java.util.TreeSet<String> mimes=new java.util.TreeSet<>();
+            for(int i=0;i<requestedMimes.length();i++){
+                String value=requestedMimes.getString(i);
+                NexusCorpusClient.require(value.matches("[a-zA-Z0-9.+-]+/([a-zA-Z0-9.+-]+|[*])"),"E_SCHEMA: acquisition media type");
+                mimes.add(value);
+            }
+            String policy=new JSONArray(mimes).toString();JSONObject capabilities=client.capabilities();
+            String epoch=NexusCorpusClient.nonempty(capabilities,"authorityEpoch");
+            JSONObject inventory=client.inventoryBegin(collection,"library_read",inventoryKey);
+            String id=NexusCorpusClient.nonempty(inventory,"inventoryId");
+            NexusCorpusClient.require(collection.equals(inventory.getString("collectionId"))&&"library_read".equals(inventory.getString("purpose")),"E_AUTHORITY: acquired inventory retargeted");
+            db.beginTransaction();try{
+                try(Cursor cursor=db.rawQuery("SELECT collection_id,collection_policy,authority_epoch FROM observed_runs WHERE id=?",new String[]{id})){
+                    if(cursor.moveToFirst()){
+                        NexusCorpusClient.require(collection.equals(cursor.getString(0))&&policy.equals(cursor.getString(1))&&epoch.equals(cursor.getString(2)),"E_CONFLICT: exact observed inventory scope changed");
+                    }else{
+                        db.execSQL("INSERT INTO observed_runs(id,collection_id,collection_policy,authority_epoch) VALUES(?,?,?,?)",new Object[]{id,collection,policy,epoch});
+                    }
+                }
+                checkStorage();db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+            return observedProgress(id);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: observed acquisition inventory enrollment",error);}
+    }
+
+    public synchronized JSONObject observedProgress(String id)throws IOException{
+        try(Cursor row=db.rawQuery("SELECT collection_id,collection_policy,authority_epoch,cursor,next_ordinal,enumerated FROM observed_runs WHERE id=?",new String[]{id})){
+            NexusCorpusClient.require(row.moveToFirst(),"E_UNAVAILABLE: observed acquisition inventory");
+            JSONObject counts=new JSONObject();
+            try(Cursor c=db.rawQuery("SELECT state,COUNT(*) FROM observed_assets WHERE run=? GROUP BY state",new String[]{id})){
+                while(c.moveToNext())counts.put(c.getString(0),c.getLong(1));
+            }
+            boolean enumerated=row.getInt(5)!=0;
+            return new JSONObject().put("inventoryId",id).put("collectionId",row.getString(0)).put("mimes",new JSONArray(row.getString(1)))
+                .put("authorityEpoch",row.getString(2)).put("cursor",row.isNull(3)?JSONObject.NULL:row.getString(3)).put("nextOrdinal",row.getLong(4))
+                .put("enumerated",enumerated).put("counts",counts).put("originalMediaCopied",false)
+                .put("compatibleOriginalsVerified",enumerated&&counts.optLong("unrequested")==0&&counts.optLong("pending")==0&&counts.optLong("failed")==0&&counts.optLong("unavailable")==0)
+                .put("claimsAtomicProviderRevision",false);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_STORAGE: observed acquisition progress",error);}
+    }
+
+    private static boolean accepts(JSONArray mimes,String mime)throws Exception{
+        for(int i=0;i<mimes.length();i++){String rule=mimes.getString(i);
+            if(rule.equals(mime)||(rule.endsWith("/*")&&mime.startsWith(rule.substring(0,rule.length()-1))))return true;
+        }
+        return false;
+    }
+
+    private static boolean hasStableVerificationPin(JSONObject asset){
+        if(asset.optLong("originalBytes",-1)<=0)return false;
+        return asset.isNull("relativePath")?asset.optLong("modified",-1)>0:asset.optString("providerMd5").matches("[0-9a-f]{32}");
+    }
+
+    public synchronized JSONObject advanceObserved(NexusCorpusClient client,String id,int pageSize,int maximumPages,CancellationSignal cancelled)throws IOException{
+        try{
+            NexusCorpusClient.require(client.isEmbedded()&&pageSize>0&&pageSize<=256&&maximumPages>0&&maximumPages<=128,"E_RESOURCE: bounded embedded discovery activation");
+            JSONObject state=observedProgress(id);String epoch=client.capabilities().getString("authorityEpoch");
+            NexusCorpusClient.require(epoch.equals(state.getString("authorityEpoch")),"E_STALE: observed source authority changed");
+            for(int pageNumber=0;pageNumber<maximumPages&&!state.getBoolean("enumerated");pageNumber++){
+                if(cancelled!=null)cancelled.throwIfCanceled();
+                String cursor=state.isNull("cursor")?null:state.getString("cursor");
+                JSONObject page=client.inventoryPage(id,cursor,pageSize),summary=page.getJSONObject("inventory");
+                JSONArray assets=page.getJSONArray("assets"),mimes=state.getJSONArray("mimes");long first=state.getLong("nextOrdinal");
+                NexusCorpusClient.require(id.equals(summary.getString("inventoryId"))&&state.getString("collectionId").equals(summary.getString("collectionId"))&&
+                    "library_read".equals(summary.getString("purpose"))&&page.getLong("first")==first,"E_INTEGRITY: observed frontier retargeted");
+                if(assets.length()==0&&page.getBoolean("awaitingMore"))return state.put("awaitingMore",true);
+                db.beginTransaction();try{
+                    for(int i=0;i<assets.length();i++){
+                        JSONObject asset=assets.getJSONObject(i);
+                        db.execSQL("INSERT INTO observed_assets(run,asset,ordinal,source_revision,payload,state) VALUES(?,?,?,?,?,?)",
+                            new Object[]{id,asset.getString("assetId"),Math.addExact(first,i),asset.getString("sourceRevision"),asset.toString(),
+                                !accepts(mimes,asset.getString("mime"))?"excluded-by-mime-policy":hasStableVerificationPin(asset)?"unrequested":"unavailable"});
+                    }
+                    ContentValues next=new ContentValues();
+                    if(page.isNull("next"))next.putNull("cursor");else next.put("cursor",page.getString("next"));
+                    next.put("next_ordinal",Math.addExact(first,assets.length()));next.put("enumerated",page.getBoolean("complete")?1:0);
+                    NexusCorpusClient.require(db.update("observed_runs",next,"id=? AND next_ordinal=? AND enumerated=0",new String[]{id,Long.toString(first)})==1,
+                        "E_CONFLICT: another source reader advanced the observed frontier");
+                    checkStorage();db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+                state=observedProgress(id);
+            }
+            return state;
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: embedded inventory retained its last committed metadata page",error);}
+    }
+
+    /** Starts/polls the real provider worker under a bounded existing caller
+     * policy. Terminal failures remain visible; only explicit retry changes
+     * them. A crash can safely poll the same recognized original identity. */
+    public synchronized JSONObject verifyObserved(NexusCorpusClient client,String id,int maximumRows,CancellationSignal cancelled)throws IOException{
+        try{
+            NexusCorpusClient.require(client.isEmbedded()&&maximumRows>0&&maximumRows<=64,"E_RESOURCE: bounded embedded verification activation");
+            JSONObject progress=observedProgress(id);
+            NexusCorpusClient.require(progress.getString("authorityEpoch").equals(client.capabilities().getString("authorityEpoch")),"E_STALE: observed source authority changed");
+            JSONArray selected=new JSONArray();
+            try(Cursor c=db.rawQuery("SELECT payload FROM observed_assets WHERE run=? AND state IN ('unrequested','pending') ORDER BY CASE state WHEN 'pending' THEN 0 ELSE 1 END,ordinal LIMIT ?",
+                new String[]{id,Integer.toString(maximumRows)})){
+                while(c.moveToNext())selected.put(new JSONObject(c.getString(0)));
+            }
+            for(int i=0;i<selected.length();i++){
+                if(cancelled!=null)cancelled.throwIfCanceled();
+                advanceVerification(client,id,selected.getJSONObject(i),false);
+            }
+            return observedProgress(id);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: earlier source verification receipts remain committed",error);}
+    }
+
+    public synchronized JSONObject retryObserved(NexusCorpusClient client,String id,String asset,CancellationSignal cancelled)throws IOException{
+        try{
+            if(cancelled!=null)cancelled.throwIfCanceled();
+            NexusCorpusClient.require(client.isEmbedded()&&observedProgress(id).getString("authorityEpoch").equals(client.capabilities().getString("authorityEpoch")),
+                "E_AUTHORITY: exact embedded observed retry binding");
+            JSONObject row;
+            try(Cursor c=db.rawQuery("SELECT payload FROM observed_assets WHERE run=? AND asset=? AND state='failed'",new String[]{id,asset})){
+                NexusCorpusClient.require(c.moveToFirst(),"E_SCOPE: only an explicitly failed observed original may retry");row=new JSONObject(c.getString(0));
+            }
+            return advanceVerification(client,id,row,true);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: exact observed retry",error);}
+    }
+
+    private JSONObject advanceVerification(NexusCorpusClient client,String inventory,JSONObject observed,boolean retry)throws Exception{
+        String id=observed.getString("assetId"),source=observed.getString("sourceRevision");
+        JSONObject receipt=client.inventoryVerify(inventory,id,source,retry);
+        NexusCorpusClient.require(id.equals(receipt.getString("assetId"))&&source.equals(receipt.getString("sourceRevision")),
+            "E_INTEGRITY: verified receipt belongs to a different observed source");
+        String state;
+        switch(receipt.getString("state")){
+            case "READY": NexusCorpusClient.digest(receipt.getString("originalSha256"));state="verified";break;
+            case "FAILED": state="failed";break;
+            case "PENDING": case "VERIFYING": state="pending";break;
+            default: throw new IOException("E_SCHEMA: original verification state");
+        }
+        db.beginTransaction();try{
+            ContentValues values=new ContentValues();values.put("state",state);values.put("verification",receipt.toString());
+            String allowed=retry?"'failed'":"'pending','unrequested'";
+            NexusCorpusClient.require(db.update("observed_assets",values,"run=? AND asset=? AND source_revision=? AND state IN ("+allowed+")",
+                new String[]{inventory,id,source})==1,"E_CONFLICT: observed verification already advanced");
+            checkStorage();db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        return receipt;
+    }
+
+    /** A fresh verified snapshot may follow discovery across process death.
+     * Check the exact source identity, original hash and provider location
+     * rather than substituting a distinct copy with the same bytes. */
+    public synchronized JSONObject reconcileObservedOriginal(String inventory,String id,String snapshotId)throws IOException{
+        try{
+            JSONObject inventoryState=observedProgress(inventory),pin=snapshot(snapshotId);
+            NexusCorpusClient.require(inventoryState.getString("authorityEpoch").equals(pin.getString("authorityEpoch")),
+                "E_STALE: verified snapshot belongs to a different source authority");
+            JSONObject observed,receipt;
+            try(Cursor c=db.rawQuery("SELECT payload,verification FROM observed_assets WHERE run=? AND asset=? AND state='verified'",new String[]{inventory,id})){
+                NexusCorpusClient.require(c.moveToFirst(),"E_PENDING: verified original receipt is not yet available");
+                observed=new JSONObject(c.getString(0));receipt=new JSONObject(c.getString(1));
+            }
+            JSONObject actual=asset(snapshotId,id),metadata=actual.getJSONObject("metadata");boolean collection=false;
+            JSONArray groups=actual.getJSONArray("sourceGroups");
+            for(int i=0;i<groups.length();i++){
+                JSONObject group=groups.getJSONObject(i);
+                collection|=inventoryState.getString("collectionId").equals(group.optString("collectionId"))&&id.equals(group.optString("sourceIdentity"));
+            }
+            NexusCorpusClient.require(collection&&id.equals(receipt.getString("assetId"))&&observed.getString("sourceRevision").equals(receipt.getString("sourceRevision"))
+                &&observed.getString("providerIdentity").equals(metadata.getString("locationIdentity"))
+                &&receipt.getString("originalSha256").equals(actual.getString("originalSha256"))
+                &&observed.getLong("originalBytes")==actual.getLong("originalBytes")&&observed.getString("mime").equals(actual.getString("mime"))
+                &&(observed.isNull("relativePath")||observed.getString("relativePath").equals(metadata.optString("relativePath")))
+                &&(!"device-tree".equals(metadata.optString("sourceKind"))||observed.getLong("modified")==metadata.getLong("sourceModifiedEpochMs")),
+                "E_STALE: verified snapshot must contain this same observed source revision, location and content");
+            return new JSONObject().put("observed",observed).put("verification",receipt).put("verifiedAsset",actual)
+                .put("snapshotId",snapshotId).put("snapshotRevision",pin.getString("revision")).put("claimsCanonicalTruth",false);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_PENDING: exact observed-original promotion to verified snapshot",error);}
+    }
+
     private long scalar(String query){try(Cursor cursor=db.rawQuery(query,null)){if(!cursor.moveToFirst())throw new IllegalStateException("E_INTEGRITY: SQLite page accounting");return cursor.getLong(0);}}
     private void checkStorage()throws IOException {
         long pages=scalar("PRAGMA page_count"),page=scalar("PRAGMA page_size");
