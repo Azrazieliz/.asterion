@@ -579,6 +579,7 @@ pub(crate) fn synchronize_candidate_indexes(store:&mut impl ChunkWrite,baseline:
         let semantic:SemanticId=id.parse()?;let Some(hash)=objects.get(store,&semantic.key())?else{continue;};
         let chunk=store.get(hash)?;let row=crate::native_session::decode_projection(&chunk.bytes,memory/2)?;
         if row["type"]!="taxonomy:candidate"||row["payload"]["canonicalNamespace"]!="CH"{continue;}
+        if taxonomy["nativeMigration"]["mode"]=="rollback-read-only"{return Err("E_PERMISSION: rolled back canonical associations are read-only".into());}
         let reference=ref_of(&row)?;let def=&catalog.namespace("CH",true)?.definition;
         validate_record(def,&row,manifest.namespace)?;validate_candidate(taxonomy,&row,&catalog)?;
         let(old_hash,old)=catalog.entry(store,&reference)?.ok_or("E_INTEGRITY: canonical candidate missing from its authoritative index")?;
@@ -614,12 +615,15 @@ fn receipt(hash:Digest,row:&Value,state:&str)->Value{json!({"state":state,"canon
 /// prior page/ordinal; retry is idempotent and allocation cannot start early.
 pub(crate) fn snapshot_operation(action:&Value)->bool{
     matches!(action["operation"].as_str(),Some("externalBegin"|"externalPage"|"externalVerify"|"externalAbort"|
-        "legacyBegin"|"legacyMember"|"legacyPage"|"legacyVerify"|"legacyActivate"|"legacyAbort"))
+        "legacyBegin"|"legacyMember"|"legacyPage"|"legacyVerify"|"legacyActivate"|"legacyAbort"|"legacyRollback"))
 }
 
 pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root:&Value,action:&Value,namespace:NamespaceId,budget:&mut Budget<'_>)->Result<Maintenance>{
     if snapshot_operation(action){
         return external::maintain(writer,baseline,root,action,namespace,budget);
+    }
+    if root["payload"]["data"]["taxonomy"]["nativeMigration"]["mode"]=="rollback-read-only"{
+        return Err("E_PERMISSION: rollback retained K07 as read-only; authority requires a separate owner transaction".into());
     }
     if !root["payload"]["data"]["taxonomy"]["externalPending"].is_null(){
         return Err("E_CONFLICT: finish or abort the active canonical snapshot before another canonical maintenance transaction".into());

@@ -300,12 +300,55 @@ fn verify(store:&mut Store<'_,'_,'_>,root:&Value,action:&Value,namespace:Namespa
         state["taxonomy"]["candidateObjects"]=json!({"table":"objects","nativeType":"taxonomy:candidate","canonicalNamespace":"CH","count":catalog.namespaces.get("CH").map_or(0,|n|n.count)});
     }Ok((state,complete))
 }
+fn rollback(store:&mut Store<'_,'_,'_>,root:&Value,action:&Value)->Result<Maintenance>{
+    let active=&root["payload"]["data"]["taxonomy"]["nativeMigration"];
+    let verified=&action["verifiedRollback"];
+    let prior=&verified["taxonomy"];let ready=&prior["externalPending"];
+    if active["mode"]!="local-k07"||active["source"]!=*source(action)?||
+        active["activationParent"]!=verified["signedParent"]||ready["phase"]!="ready"||ready["source"]!=active["source"]{
+        return Err("E_AUTHORITY: no authenticated immediate native activation to revert".into());
+    }
+    ensure_size(verified,&store.budget)?;
+    let forward=read_map(store,&ready["replacements"])?;let mut reverse=MerkleMap::default();let mut cursor=None;
+    loop{
+        let maximum=usize::try_from(store.budget.borrow().limits.work.saturating_sub(store.budget.borrow().work))?;
+        let cancel=store.budget.borrow().cancellation();
+        let page=forward.range(store,&[],None,cursor.as_ref(),128,maximum,cancel)?;
+        for(old,entry)in page.entries{
+            let old=std::str::from_utf8(&old)?.parse::<Digest>()?;
+            let next=ChunkRef::from_value(&native_value(&raw_json(store,entry)?)?)?;
+            let old_ref=chunk_ref(store,old)?;
+            if next.kind!=ChunkKind::OBJECT||old_ref["kind"]!=json!(ChunkKind::OBJECT.0){
+                return Err("E_INTEGRITY: reverse canonical replacement kind".into());
+            }
+            let key=next.digest.to_string();
+            if reverse.get(store,key.as_bytes())?.is_some(){return Err("E_INTEGRITY: ambiguous reverse canonical replacement".into());}
+            let prior_ref=raw_put(store,&old_ref)?;reverse=reverse.insert(store,key.as_bytes(),prior_ref)?;
+        }
+        cursor=page.next;if cursor.is_none(){break;}
+    }
+    let objects=MerkleMap{root:Some(operative::field(verified,"objectsRoot")?.parse()?)};
+    let mut taxonomy=prior.clone();let fields=taxonomy.as_object_mut().ok_or("E_INTEGRITY: signed previous canonical taxonomy")?;
+    fields.remove("externalPending");fields.remove("externalAuthority");
+    // Restore the prior semantic view but never reactivate a legacy writer
+    // or discard a durable activation or its admitted source evidence.
+    fields.insert("nativeMigration".into(),json!({"mode":"rollback-read-only","activation":active,
+        "activatedRevision":action["expected"],"restoredFromRevision":verified["signedParent"],
+        "legacyWritesEnabled":false,"localWritesEnabled":false}));
+    let mut next=root.clone();next["payload"]["data"]["taxonomy"]=taxonomy;
+    Ok(Maintenance::Changed{root:next,records:BTreeMap::new(),evidence:BTreeSet::new(),
+        receipt:json!({"state":"native-activation-reverted-read-only","restoredFromRevision":verified["signedParent"],
+            "localCanonicalAllocation":false,"legacyWritesEnabled":false,"independentEmpiricalAcceptance":false}),
+        publication:Some(SnapshotPublication{objects,replacements:reverse})})
+}
+
 pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root:&Value,action:&Value,namespace:NamespaceId,budget:&mut Budget<'_>)->Result<Maintenance>{
     let mut store=Store{writer,budget:RefCell::new(budget)};
     let mut next=root.clone();let mut evidence=BTreeSet::new();let mut publication=None;
     let operation=operative::field(action,"operation")?;
     let native_mode=operation.starts_with("legacy");
     if native_mode!=is_legacy(source(action)?){return Err("E_AUTHORITY: canonical source mode and operation disagree".into());}
+    if operation=="legacyRollback"{return rollback(&mut store,root,action);}
     if matches!(operation,"externalPage"|"externalVerify"|"legacyMember"|"legacyPage"|"legacyVerify"|"legacyActivate"){
         let retained=pending(root,action)?;let profile:SemanticId=operative::field(root,"id")?.parse()?;
         let live=MerkleMap{root:baseline.get("objects").copied()};
@@ -350,7 +393,8 @@ pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
             taxonomy["nativeMigration"]=json!({"mode":"local-k07","source":actual,"headerDigest":state["sourceHeaderDigest"],
                 "sourceMembers":state["legacySources"],"sourceMemberManifest":state["legacyMembers"],"rawRowCount":state["legacyRawRowCount"],
                 "consumedRowCount":state["legacyConsumedRowCount"],"projectionPages":state["pages"],"legacyAuthority":state["previousAuthority"],
-                "preMigrationRevision":state["preMigrationRevision"],"freezeReceipt":action["freezeReceipt"],"legacyWritesEnabled":false});
+                 "preMigrationRevision":state["preMigrationRevision"],"activationParent":action["expected"],
+                "freezeReceipt":action["freezeReceipt"],"legacyWritesEnabled":false});
         } else {
             taxonomy["externalAuthority"]=json!({"contract":"asterion.nexus-corpus/1","mode":"external-authority","completeSnapshot":true,
             "canonicalAuthority":actual["canonicalAuthority"],"authorityEpoch":actual["authorityEpoch"],"providerPackage":actual["providerPackage"],"providerSigner":actual["providerSigner"],
@@ -448,14 +492,24 @@ mod tests{
         apply(&mut writer,&mut budget,&mut root,json!({"operation":"legacyMember","source":source,"member":"characters.json","memberJson":raw}));
         apply(&mut writer,&mut budget,&mut root,page.clone());
         assert!(matches!(change(&mut writer,&mut budget,&root,page).unwrap(),Maintenance::Unchanged(_)));
-        let activate=json!({"operation":"legacyActivate","source":source,"freezeReceipt":"owner-fixture"});
+        let activate=json!({"operation":"legacyActivate","source":source,"freezeReceipt":"owner-fixture","expected":"signed-ready-head"});
         assert!(change(&mut writer,&mut budget,&root,activate.clone()).is_err());
         assert!(!apply(&mut writer,&mut budget,&mut root,json!({"operation":"legacyVerify","source":source,"pageSize":16})).0);
         assert!(root["payload"]["data"]["taxonomy"]["nativeMigration"].is_null());
+        let historical=root["payload"]["data"]["taxonomy"].clone();
         let (published,receipt)=apply(&mut writer,&mut budget,&mut root,activate);
         assert!(published);assert_eq!(receipt["localCanonicalAllocation"],true);
         assert!(root["payload"]["data"]["taxonomy"]["externalAuthority"].is_null());
         assert_eq!(root["payload"]["data"]["taxonomy"]["nativeMigration"]["preMigrationRevision"],"pinned-head");
+        let mut rollback=json!({"operation":"legacyRollback","source":source,"expected":"activated-head",
+            "verifiedRollback":{"signedParent":"wrong-head","taxonomy":historical,"objectsRoot":baseline["objects"].to_string()}});
+        assert!(change(&mut writer,&mut budget,&root,rollback.clone()).is_err());
+        rollback["verifiedRollback"]["signedParent"]=json!("signed-ready-head");
+        let (published,restored)=apply(&mut writer,&mut budget,&mut root,rollback);
+        assert!(published);assert_eq!(restored["state"],"native-activation-reverted-read-only");
+        assert_eq!(root["payload"]["data"]["taxonomy"]["nativeMigration"]["mode"],"rollback-read-only");
+        assert!(root["payload"]["data"]["taxonomy"]["externalAuthority"].is_null());
+        assert!(root["payload"]["data"]["taxonomy"]["externalPending"].is_null());
     }
 
     #[test]

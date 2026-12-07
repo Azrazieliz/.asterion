@@ -227,8 +227,8 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
             return Err("E_CONFLICT: one canonical maintenance transaction per guarded publication".into());
         }
         if let Some(action)=q.get("canonicalMaintenance").or_else(||q.get("canonicalSeriesMaintenance")){
-            if action["operation"].as_str().is_some_and(|operation|operation.starts_with("external")){
-                return Err("E_PERMISSION: authenticated external refresh uses the opening host's nativeCanonicalSync capability".into());
+            if crate::canonical_catalog::snapshot_operation(action){
+                return Err("E_PERMISSION: canonical snapshots use the authenticated opening host's synchronization or migration capability".into());
             }
             if profile!=Profile::Knowledge(7)||expected.is_none()||q.get("nexusOriginals").is_some()||
                 q["chunks"].as_array().is_none_or(|v|!v.is_empty())||
@@ -240,7 +240,7 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
             }
             let object=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object.to_string();
             let(_,root,old_profile_hash)=stored_record(&writer,&manifest,&object,memory)?;
-            let maintenance=if q.get("canonicalMaintenance").is_some(){crate::canonical_catalog::maintain(writer.writer,&root,action,namespace,writer.budget.get_mut())?}
+            let maintenance=if q.get("canonicalMaintenance").is_some(){crate::canonical_catalog::maintain(writer.writer,&manifest.semantic_roots,&root,action,namespace,writer.budget.get_mut())?}
                 else{crate::canonical_series::maintain(writer.writer,&root,action,namespace,writer.budget.get_mut())?};
             canonical_accounting=writer.budget.get_mut().receipt();
             match maintenance{

@@ -64,7 +64,7 @@ impl NativeSession{
         }
         let operation=match operative::field(q,"operation")?{
             "begin"=>"legacyBegin","retain-member"=>"legacyMember","page"=>"legacyPage","verify"=>"legacyVerify",
-            "activate"=>"legacyActivate","abort"=>"legacyAbort",_=>return Err("E_UNSUPPORTED: native legacy migration operation".into()),
+            "activate"=>"legacyActivate","abort"=>"legacyAbort","rollback"=>"legacyRollback",_=>return Err("E_UNSUPPORTED: native legacy migration operation".into()),
         };
         if operation=="legacyBegin"&&host["baseline"]!=self.source.revision(){
             return Err("E_STALE: migration must begin at the exact owner-approved K07 baseline".into());
@@ -75,7 +75,36 @@ impl NativeSession{
             return Err("E_PERMISSION: activation requires separate owner approval and the actual legacy-writer freeze receipt".into());
         }
         let mut action=q.clone();action["operation"]=json!(operation);
-        action["intent"]=json!("Migrate the exact owner-approved Fusion archive to signed native K07");
+        // Only this authenticated entry point can supply the historical root.
+        // Never allow an RPC argument to stand in for the actual signed parent.
+        if let Some(fields)=action.as_object_mut(){fields.remove("verifiedRollback");}
+        if operation=="legacyRollback"{
+            let activated=&taxonomy["nativeMigration"];
+            let parent=operative::field(activated,"activationParent")?;
+            let parents=&self.source.reader.manifest().manifest.parents;
+            if host["rollbackGrant"]!=true||host["legacyWriterFrozen"]!=true||host["activationRevision"]!=self.source.revision()||
+                activated["mode"]!="local-k07"||activated["source"]!=q["source"]||
+                activated["freezeReceipt"]!=host["freezeReceipt"]||operative::field(activated,"freezeReceipt")?.is_empty()||
+                parents.as_slice()!=[parent.parse::<Digest>()?]{
+                return Err("E_CONFLICT: exact immediate activation can be rolled back only with separate owner approval and legacy writes still frozen".into());
+            }
+            let previous=memory::open_reader(&self.path,Some(parent),false,&self.trust,0,b)?;
+            let previous=PackageSnapshot::new(Arc::new(previous));
+            if previous.namespace()!=self.source.namespace()||
+                previous.reader.manifest().manifest.exports.get("asterion.profile").map(|e|e.object)!=Some(profile){
+                return Err("E_AUTHORITY: signed migration parent differs from current K07 owner".into());
+            }
+            let prior=previous.record("objects",&profile.to_string(),b)?.ok_or("E_INTEGRITY: signed previous canonical profile")?;
+            let prior_taxonomy=&prior["payload"]["data"]["taxonomy"];
+            let stage=&prior_taxonomy["externalPending"];
+            if stage["phase"]!="ready"||stage["source"]!=activated["source"]||stage["preMigrationRevision"]!=activated["preMigrationRevision"]
+                ||stage["sourceHeaderDigest"]!=activated["headerDigest"]{
+                return Err("E_INTEGRITY: signed activation parent does not contain its exact ready stage".into());
+            }
+            let object_root=previous.reader.manifest().manifest.semantic_roots.get("objects").ok_or("E_INTEGRITY: prior K07 objects")?;
+            action["verifiedRollback"]=json!({"signedParent":parent,"objectsRoot":object_root.to_string(),"taxonomy":prior_taxonomy});
+        }
+        action["intent"]=json!("Maintain the exact owner-approved Fusion archive and signed native K07 authority");
         let expected=self.source.revision().to_owned();let previous=b.limits.memory_bytes;
         let result=self.maintain_canonical_inner(&expected,&action,b);b.limits.memory_bytes=previous;result
     }
@@ -182,6 +211,22 @@ impl NativeSession{
                         let identity=SemanticId{namespace:NamespaceId(key[..16].try_into()?),local:key[16..].try_into()?};identity.validate()?;
                         writes.insert(identity.to_string());
                         if writes.len()as u64*256>store.budget.borrow().limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: exact canonical publication write set".into());}
+                    }
+                }
+                cursor=page.next;if cursor.is_none(){break;}
+            }
+        }
+        if action["operation"]=="legacyRollback"{
+            let mut cursor=None;
+            loop {
+                let maximum=usize::try_from(store.budget.borrow().limits.work.saturating_sub(store.budget.borrow().work))?;
+                let page=baseline_objects.range(&store,&[],None,cursor.as_ref(),128,maximum,cancel)?;
+                for(key,_)in page.entries{
+                    if objects.get(&store,&key)?.is_none(){
+                        if key.len()!=32{return Err("E_INTEGRITY: canonical rollback object key".into());}
+                        let identity=SemanticId{namespace:NamespaceId(key[..16].try_into()?),local:key[16..].try_into()?};identity.validate()?;
+                        writes.insert(identity.to_string());
+                        if writes.len()as u64*256>store.budget.borrow().limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: exact canonical rollback write set".into());}
                     }
                 }
                 cursor=page.next;if cursor.is_none(){break;}
