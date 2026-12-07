@@ -197,7 +197,14 @@ def comparison_functions(plan):
         ("state",{"op":"fold","value":{"op":"range","start":const(0),"end":var("maximum_pages")},
             "initial":const({"cursor":None,"complete":False,"candidates":[],"trace":[]}),
             "body":call("candidate_page",var("acc"),var("taxonomy"),var("operations"),var("subject"),var("characters"),var("page_limit"),var("work"))}),
-    ],call("identity_decision",var("state"),var("subject"),var("taxonomy"))))
+        ("characterization",get({"op":"native.invoke","request":scoped_request(var("taxonomy"),
+            operation=at(var("operations"),const("taxonomy.traverse")),inputs=record(subject=get(var("subject"),"/identity"),
+                observations=get(var("subject"),"/observations"),sceneryOnly=const(False)))},"/result")),
+        ("classificationComplete",all_(get(var("characterization"),"/rows"),"row",
+            compare("in",get(var("row"),"/observation/status"),const(["accepted","inapplicable"])))),
+        ("decision",call("identity_decision",var("state"),var("subject"),var("taxonomy"))),
+    ],merge(var("decision"),record(characterization=var("characterization"),classificationComplete=var("classificationComplete"),
+        complete={"op":"and","items":[get(var("decision"),"/complete"),var("classificationComplete")]}))))
     return functions
 
 

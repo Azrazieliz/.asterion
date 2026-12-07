@@ -1070,63 +1070,106 @@ const SUBJECT_ORDER:&[&str]=&["SX","HC","HL","HS","EC","ET","BH","SC","BT","BS",
 const IMAGE_ORDER:&[&str]=&["AC","GE","PO","OF","WP","FR","OR","CA","EN","WE","LI","RT"];
 const SCENERY_ORDER:&[&str]=&["EN","WE","LI","FR","OR","CA"];
 fn taxonomy_order(taxonomy:&Value,scenery:bool)->Result<Vec<String>>{
-    let families=keyed(&taxonomy["families"])?;let mut ranks=BTreeMap::<String,usize>::new();
-    let mut sequence=Vec::new();
-    if !scenery{
-        for id in SUBJECT_ORDER{
-            if *id=="SA"{
-                let mut extra=families.iter().filter(|(id,v)|v["scope"]=="subject"&&!SUBJECT_ORDER.contains(&id.as_str())&&id.as_str()!="EA")
-                    .map(|(id,v)|(v["order"].as_u64().unwrap_or(u64::MAX),id.clone())).collect::<Vec<_>>();extra.sort();sequence.extend(extra.into_iter().map(|(_,id)|id));
+    let families=keyed(&taxonomy["families"])?;
+    let mut subject_slots:Vec<Vec<String>>=Vec::new();
+    for id in SUBJECT_ORDER{
+        if *id=="SA"{
+            subject_slots.push(families.iter().filter(|(name,v)|v["scope"]=="subject"&&!SUBJECT_ORDER.contains(&name.as_str())&&name.as_str()!="EA").map(|(name,_)|name.clone()).collect());
+        }
+        subject_slots.push(vec![(*id).to_owned()]);
+        if *id=="ET"{subject_slots.push(vec!["EA".to_owned()]);}
+    }
+    let image_slots=|primary:&[&str]|{
+        let mut slots:Vec<Vec<String>>=primary.iter().map(|name|vec![(*name).to_owned()]).collect();
+        slots.push(families.iter().filter(|(id,v)|v["scope"]=="image"&&!primary.contains(&id.as_str())).map(|(id,_)|id.clone()).collect());
+        slots
+    };
+    let mut dependencies=BTreeMap::<String,Vec<String>>::new();
+    for(id,family)in &families{
+        let scope=family["scope"].as_str().ok_or("E_SCOPE: canonical family scope")?;
+        if !matches!(scope,"subject"|"image")||
+            ((SUBJECT_ORDER.contains(&id.as_str())||id=="EA")&&scope!="subject")||
+            ((IMAGE_ORDER.contains(&id.as_str())||SCENERY_ORDER.contains(&id.as_str()))&&scope!="image"){
+            return Err("E_SCOPE: family contradicts canonical scope".into());
+        }
+        if family.get("order").is_some()&&family["order"].as_u64().is_none(){return Err("E_TYPE: canonical family order".into());}
+        let prerequisites=match family.get("dependencies"){Some(value)=>{if !value.is_array(){return Err("E_TYPE: canonical dependencies".into());}strings(value)?},None=>Vec::new()};
+        let mut seen=BTreeSet::new();
+        for prerequisite in &prerequisites{
+            if prerequisite==id||!seen.insert(prerequisite){return Err("E_CONFLICT: repeated or self-referential family dependency".into());}
+            if !families.contains_key(prerequisite){return Err("E_UNAVAILABLE: registered taxonomy dependency".into());}
+        }
+        dependencies.insert(id.clone(),prerequisites);
+    }
+    let traverse=|slots:Vec<Vec<String>>|->Result<Vec<String>>{
+        let mut ranks=BTreeMap::new();
+        for(index,slot)in slots.iter().enumerate(){for id in slot{if families.contains_key(id){ranks.insert(id.clone(),index);}}}
+        let mut incoming=BTreeMap::new();let mut outgoing=BTreeMap::<String,Vec<String>>::new();
+        for(id,rank)in &ranks{
+            let mut count=0usize;
+            for prerequisite in &dependencies[id]{
+                if let Some(dependency_rank)=ranks.get(prerequisite){
+                    if dependency_rank>rank{return Err("E_CONFLICT: dependency contradicts owner recognition slot".into());}
+                    outgoing.entry(prerequisite.clone()).or_default().push(id.clone());count+=1;
+                }
             }
-            if families.contains_key(*id){sequence.push((*id).into());}
-            if *id=="ET"&&families.contains_key("EA"){sequence.push("EA".into());}
+            incoming.insert(id.clone(),count);
         }
-    }
-    for id in if scenery{SCENERY_ORDER}else{IMAGE_ORDER}{if families.contains_key(*id){sequence.push((*id).into());}}
-    let mut extra=families.iter().filter(|(id,_)|!sequence.contains(id))
-        .map(|(id,v)|(v["order"].as_u64().unwrap_or(u64::MAX),id.clone())).collect::<Vec<_>>();extra.sort();sequence.extend(extra.into_iter().map(|(_,id)|id));
-    for (index,id) in sequence.iter().enumerate(){ranks.insert(id.clone(),index);}
-    let mut incoming=BTreeMap::new();let mut outgoing=BTreeMap::<String,Vec<String>>::new();
-    for (id,family) in &families{
-        let prerequisites=strings(&family["dependencies"])?;incoming.insert(id.clone(),prerequisites.len());
-        for prerequisite in prerequisites{
-            if !families.contains_key(&prerequisite){return Err("E_UNAVAILABLE: registered taxonomy dependency".into());}
-            outgoing.entry(prerequisite).or_default().push(id.clone());
+        let priority=|id:&String|(ranks[id],families[id]["order"].as_u64().unwrap_or(u64::MAX),id.clone());
+        let mut ready:BTreeSet<_>=incoming.iter().filter(|(_,count)|**count==0).map(|(id,_)|priority(id)).collect();
+        let mut result=Vec::new();
+        while let Some((_,_,id))=ready.pop_first(){
+            if let Some(next)=outgoing.get(&id){for child in next{
+                let count=incoming.get_mut(child).ok_or("E_TAXONOMY")?;*count-=1;if *count==0{ready.insert(priority(child));}
+            }}
+            result.push(id);
         }
+        if result.len()!=ranks.len(){return Err("E_CONFLICT: canonical taxonomy order cycle".into());}
+        Ok(result)
+    };
+    subject_slots.extend(image_slots(IMAGE_ORDER));
+    let full=traverse(subject_slots)?;
+    if full.len()!=families.len(){return Err("E_CONFLICT: canonical traversal omitted registered family".into());}
+    if scenery{traverse(image_slots(SCENERY_ORDER))}else{Ok(full)}
+}
+fn validate_taxonomy_observation(observation:&Value,id:&str,subject:Option<&str>,terms:&BTreeMap<String,Value>)->Result<()>{
+    if observation.is_null(){return Ok(());}
+    if !observation.is_object(){return Err("E_TYPE: observation record".into());}
+    let status=text(observation,"status")?;
+    if !matches!(status,"accepted"|"missing-evidence"|"unsupported"|"deferred-review"|"inapplicable"|"not-visible"){
+        return Err("E_TYPE: observation epistemic state".into());
     }
-    let mut ready:BTreeSet<_>=incoming.iter().filter(|(_,count)|**count==0).map(|(id,_)|(ranks[id],id.clone())).collect();
-    let mut result=Vec::new();while let Some((_,id))=ready.pop_first(){result.push(id.clone());if let Some(next)=outgoing.get(&id){for child in next{
-        let count=incoming.get_mut(child).ok_or("E_TAXONOMY")?;*count-=1;if *count==0{ready.insert((ranks[child],child.clone()));}
-    }}}
-    if result.len()!=families.len(){return Err("E_CONFLICT: canonical taxonomy order cycle".into());}
-    // Registered dependency additions may not reverse the established relative order.
-    for baseline in [SUBJECT_ORDER,IMAGE_ORDER]{let retained=baseline.iter().filter_map(|id|result.iter().position(|v|v==id)).collect::<Vec<_>>();
-        if !scenery&&retained.windows(2).any(|p|p[0]>=p[1]){return Err("E_CONFLICT: canonical recognition order changed".into());}}
-    Ok(result)
+    if status!="missing-evidence"&&observation["subject"].as_str()!=subject{return Err("E_SCOPE: cross-subject observation leakage".into());}
+    if let Some(family)=observation.get("family"){if family!=id{return Err("E_SCOPE: observation family mismatch".into());}}
+    let observed=if observation["values"].is_null(){BTreeSet::new()}else{observation_values(observation)?};
+    if observed.iter().any(|term|terms.get(term).map_or(true,|entry|entry["family"]!=id)){
+        return Err("E_SCOPE: observation term belongs to another or unregistered family".into());
+    }
+    if status=="accepted"&&(observed.is_empty()||observation["source"].is_null()||observation["support"].is_null()||
+        observation["visibility"]!="visible"||observation["applicability"]!="applicable"){
+        return Err("E_EVIDENCE: accepted observation requires visible, applicable, supported canonical values".into());
+    }
+    Ok(())
 }
 pub fn taxonomy_traverse(snapshot:&Value,q:&Value)->Result<Value>{
-    let taxonomy=knowledge(snapshot,"taxonomy");let families=keyed(&taxonomy["families"])?;
-    let scenery=q["sceneryOnly"]==true;let order=taxonomy_order(taxonomy,scenery)?;
-    let subject=q["subject"].as_str();if !scenery&&subject.is_none(){return Err("E_SCOPE: per-subject observation identity required".into());}
+    let taxonomy=knowledge(snapshot,"taxonomy");let families=keyed(&taxonomy["families"])?;let terms=keyed(&taxonomy["terms"])?;
+    let scenery=q["sceneryOnly"]==true;let subject=q["subject"].as_str();
+    if (!q["subject"].is_null()&&subject.is_none())||(scenery&&subject.is_some()){
+        return Err("E_SCOPE: invalid subject for traversal".into());
+    }
+    let order=taxonomy_order(taxonomy,scenery)?.into_iter().filter(|id|families[id]["scope"]==if subject.is_some(){"subject"}else{"image"}).collect::<Vec<_>>();
+    let observations=q["observations"].as_object().ok_or("E_TYPE: observation map")?;
+    if observations.keys().any(|id|!order.contains(id)){return Err("E_SCOPE: unknown or out-of-scope observation family".into());}
     let mut rows=Vec::new();
-    for id in order{let family=&families[&id];
-        if scenery&&family["scope"]=="subject"{continue;}
-        let observation=&q["observations"][&id];
-        if !observation.is_null()&&family["scope"]=="subject"&&observation["subject"].as_str()!=subject{
-            return Err("E_SCOPE: cross-subject observation leakage".into());
-        }
+    for id in order{let family=&families[&id];let observation=&q["observations"][&id];
+        validate_taxonomy_observation(observation,&id,subject,&terms)?;
         let status=observation["status"].as_str().unwrap_or("missing-evidence");
-        if !matches!(status,"accepted"|"missing-evidence"|"unsupported"|"deferred-review"|"inapplicable"|"not-visible"){
-            return Err("E_TYPE: observation epistemic state".into());
-        }
-        if status=="accepted"&&(observation["source"].is_null()||observation["support"].is_null()){
-            return Err("E_EVIDENCE: accepted observation requires actual supported source".into());
-        }
         rows.push(json!({"family":id,"scope":family["scope"],"subject":subject,"status":status,
             "applicability":observation["applicability"],"visibility":observation["visibility"],"source":observation["source"],
             "crop":observation["crop"],"support":observation["support"],"values":observation["values"],
             "calibration":observation["calibration"],"conflicts":observation["conflicts"],
-            "resolutionState":observation["resolutionState"],"familyAuthority":family}));
+            "resolutionState":observation["resolutionState"],"familyAuthority":family,
+            "authority":family,"observation":if observation.is_null(){json!({"status":"missing-evidence"})}else{observation.clone()}}));
     }
     Ok(json!({"pin":pin(snapshot),"subject":subject,"rows":rows,"state":"traversed","canonicalFactsAssertedVisible":false}))
 }
@@ -1137,7 +1180,11 @@ fn observation_values(v:&Value)->Result<BTreeSet<String>>{
 }
 pub fn taxonomy_narrow(snapshot:&Value,q:&Value)->Result<Value>{
     let taxonomy=knowledge(snapshot,"taxonomy");let families=keyed(&taxonomy["families"])?;
-    let candidates=keyed(&taxonomy["candidates"])?;let subject=text(q,"subject")?;
+    let candidates=keyed(&taxonomy["candidates"])?;let subject=text(q,"subject")?;let terms=keyed(&taxonomy["terms"])?;
+    let observations=q["observations"].as_object().ok_or("E_TYPE: observation map")?;
+    if observations.keys().any(|id|families.get(id).map_or(true,|family|family["scope"]!="subject")){
+        return Err("E_SCOPE: unknown or non-subject narrowing family".into());
+    }
     let mut states:BTreeMap<String,Value>=candidates.iter().map(|(id,c)|
         (id.clone(),json!({"identity":id,"character":c["character"],"score":0.,"state":"possible","evidence":[],
             "comparisonKnowledge":if c["character"]["revision"].as_str().is_some(){"associated"}else{"unavailable"}}))).collect();
@@ -1145,8 +1192,8 @@ pub fn taxonomy_narrow(snapshot:&Value,q:&Value)->Result<Value>{
     for family_id in taxonomy_order(taxonomy,false)?{
         let family=&families[&family_id];if family["scope"]!="subject"{continue;}
         let observation=&q["observations"][&family_id];if observation.is_null(){continue;}
-        if observation["subject"]!=subject{return Err("E_SCOPE: multi-subject observation contamination".into());}
-        if matches!(observation["status"].as_str(),Some("not-visible"|"missing-evidence"|"inapplicable"|"unsupported")){continue;}
+        validate_taxonomy_observation(observation,&family_id,Some(subject),&terms)?;
+        if observation["status"]!="accepted"{trace.push(json!({"family":family_id,"state":observation["status"],"excluded":[]}));continue;}
         let observed=observation_values(observation)?;
         let group=text(observation,"evidenceGroup")?.to_owned();
         if !groups.insert((subject.to_owned(),group.clone())){trace.push(json!({"family":family_id,"state":"dependent-evidence-already-counted","group":group}));continue;}
@@ -1159,12 +1206,19 @@ pub fn taxonomy_narrow(snapshot:&Value,q:&Value)->Result<Value>{
         for(id,candidate)in &candidates{
             let state=states.get_mut(id).ok_or("E_INVARIANT: candidate state")?;if state["state"]=="excluded"{continue;}
             let attribute=&candidate["attributes"][&family_id];
-            if attribute.is_null()||matches!(attribute["status"].as_str(),Some("unknown"|"missing"|"unavailable")){
+            if attribute.is_null()||attribute["status"]!="known"{
                 state["evidence"].as_array_mut().ok_or("E_TYPE: candidate evidence")?.push(json!({"family":family_id,"state":"unknown-preserved"}));continue;
             }
             let canonical:BTreeSet<_>=strings(&attribute["values"])?.into_iter().collect();
+            if canonical.iter().any(|term|terms.get(term).map_or(true,|entry|entry["family"]!=family_id)){
+                return Err("E_SCOPE: candidate canonical attribute leaves its family".into());
+            }
             let compatible=!canonical.is_disjoint(&observed);
-            if exact&&!compatible&&!canonical.is_empty()&&!observed.is_empty(){
+            // A receipt for one candidate/source cannot license exclusion of every
+            // candidate in this family. Unbound receipts preserve disagreement.
+            let bound=proof.is_some_and(|p|p["candidate"]==id.as_str()&&p["taxonomyRevision"]==snapshot["revision"]&&
+                p["source"]==observation["source"]&&p["observedValues"]==observation["values"]&&p["canonicalValues"]==attribute["values"]);
+            if exact&&bound&&!compatible&&!canonical.is_empty()&&!observed.is_empty(){
                 state["state"]=json!("excluded");state["exclusionProof"]=observation["exclusionProof"].clone();excluded.push(id.clone());continue;
             }
             if calibrated{

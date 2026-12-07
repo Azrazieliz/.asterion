@@ -2224,8 +2224,28 @@ def taxonomy_order(taxonomy, *, scenery=False):
     return traverse(slots_for(SCENERY_ORDER)) if scenery else full
 
 
+def _taxonomy_observation_guard(families, terms, family, observation, subject):
+    """Compile the same evidence admission for traversal and comparison."""
+    statuses = ["accepted", "missing-evidence", "unsupported", "deferred-review", "inapplicable", "not-visible"]
+    values = G(observation, "/values", C([]))
+    allowed = At(C({name: sorted(t for t, term in terms.items() if term["family"] == name)
+                    for name in families}), family)
+    return Both(
+        Q("in", G(observation, "/status"), C(statuses)),
+        Either(Q("eq", G(observation, "/status"), C("missing-evidence")),
+               Q("eq", G(observation, "/subject", C(None)), subject)),
+        Q("eq", G(observation, "/family", family), family),
+        Q("eq", Len(Filter(values, Q("in", V("term"), allowed), "term")), Len(values)),
+        Either(Q("ne", G(observation, "/status"), C("accepted")),
+               Both(Q("gt", Len(values), C(0)),
+                    Q("ne", G(observation, "/source", C(None)), C(None)),
+                    Q("ne", G(observation, "/support", C(None)), C(None)),
+                    Q("eq", G(observation, "/visibility", C(None)), C("visible")),
+                    Q("eq", G(observation, "/applicability", C(None)), C("applicable")))))
+
+
 def compile_taxonomy(taxonomy):
-    families = keyed(taxonomy["families"])
+    families, terms = keyed(taxonomy["families"]), keyed(taxonomy["terms"])
     full = taxonomy_order(taxonomy)
     subject_order = [name for name in full if families[name]["scope"] == "subject"]
     image_order = [name for name in full if families[name]["scope"] == "image"]
@@ -2234,11 +2254,9 @@ def compile_taxonomy(taxonomy):
     row = L([("family", At(C(families), V("familyID"))),
              ("observation", T(Q("in", V("familyID"), {"op": "keys", "value": I("/observations")}),
                                At(I("/observations"), V("familyID")), C({"status": "missing-evidence"})))],
-        Require(Both(Either(Q("eq", G(V("observation"), "/status"), C("missing-evidence")),
-                            Q("eq", G(V("observation"), "/subject", C(None)), I("/subject"))),
-                     Either(Q("ne", G(V("observation"), "/status"), C("accepted")),
-                            Q("gt", Len(G(V("observation"), "/values", C([]))), C(0)))),
-            R(family=V("familyID"), authority=V("family"), observation=V("observation"), subject=I("/subject")), "no-cross-subject-evidence-leakage"))
+        Require(_taxonomy_observation_guard(families, terms, V("familyID"), V("observation"), I("/subject")),
+                R(family=V("familyID"), authority=V("family"), observation=V("observation"), subject=I("/subject")),
+                "canonical-family-observation-evidence"))
     return Program(Require(Both(
         Either(Q("eq", I("/subject"), C(None)), Q("eq", G(I(), "/sceneryOnly", C(False)), C(False))),
         Q("eq", Len(Filter({"op": "keys", "value": I("/observations")}, Q("in", V("item"), order))),
@@ -2262,23 +2280,26 @@ def compile_taxonomy_page(taxonomy):
 
 def compile_taxonomy_compare(taxonomy):
     """Evidence-preserving page comparison with explicit per-family unknowns."""
-    families = [name for name in taxonomy_order(taxonomy) if taxonomy["families"][name]["scope"] == "subject"]
+    family_records, terms = keyed(taxonomy["families"]), keyed(taxonomy["terms"])
+    families = [name for name in taxonomy_order(taxonomy) if family_records[name]["scope"] == "subject"]
     row = L([
         ("observed", T(Q("in", V("family"), {"op": "keys", "value": I("/observations")}), At(I("/observations"), V("family")), C({"status": "missing-evidence"}))),
         ("canonical", T(Q("in", V("family"), {"op": "keys", "value": G(V("candidate"), "/attributes", C({}))}),
                         At(G(V("candidate"), "/attributes"), V("family")), C({"status": "unknown"})))],
-        Require(Either(Q("eq", G(V("observed"), "/status"), C("missing-evidence")),
-                       Q("eq", G(V("observed"), "/subject", C(None)), I("/subject"))),
+        Require(_taxonomy_observation_guard(family_records, terms, V("family"), V("observed"), I("/subject")),
             R(family=V("family"), observed=V("observed"), canonical=V("canonical"),
               state=T(Both(Q("eq", G(V("observed"), "/status"), C("accepted")),
                            Q("eq", G(V("canonical"), "/status"), C("known"))),
                       T(Q("gt", Len(Filter(G(V("observed"), "/values"), Q("in", V("item"), G(V("canonical"), "/values")))), C(0)),
                         C("supported-alternative"), C("unresolved-disagreement")), C("unknown-preserved"))), "no-cross-subject-comparison"))
-    return Program(R(subject=I("/subject"), candidates=Map(I("/candidates"),
-        R(identity=G(V("candidate"), "/identity"), character=G(V("candidate"), "/character", C(None)),
-          evidence=Map(C(families), row, "family"), state=C("possible"), graphComparisonRequired=C(True)), "candidate"),
-        eliminated=C([]), identity=C(None), completion=C("page-comparison"),
-        unknownKnowledgeDoesNotEliminate=C(True)))
+    return Program(Require(Both(Q("ne", I("/subject"), C(None)),
+        Q("eq", Len(Filter({"op": "keys", "value": I("/observations")}, Q("in", V("item"), C(families)))),
+          Len({"op": "keys", "value": I("/observations")}))),
+        R(subject=I("/subject"), candidates=Map(I("/candidates"),
+          R(identity=G(V("candidate"), "/identity"), character=G(V("candidate"), "/character", C(None)),
+            evidence=Map(C(families), row, "family"), state=C("possible"), graphComparisonRequired=C(True)), "candidate"),
+          eliminated=C([]), identity=C(None), completion=C("page-comparison"),
+          unknownKnowledgeDoesNotEliminate=C(True)), "canonical-subject-comparison-scope"))
 
 
 def compile_taxonomy_update(taxonomy, namespace, authority):

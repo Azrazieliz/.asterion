@@ -54,14 +54,31 @@ def acquired_default_taxonomy(record, *, available_evidence=None):
 def traverse_default(record, observations, subject, *, scenery=False, budget=None):
     declared = acquired_default_taxonomy(record)
     taxonomy = declared["taxonomy"]
+    if scenery and subject is not None:
+        raise OwnedFault("invalid_scope", "Scenery-only traversal cannot have a subject")
+    order = taxonomy["sceneryOrder"] if scenery else [
+        name for name in taxonomy["subjectOrder"]
+        if taxonomy["families"][name]["scope"] == ("subject" if subject is not None else "image")]
+    if not isinstance(observations, dict) or set(observations) - set(order):
+        raise OwnedFault("invalid_scope", "Observation includes an unknown or out-of-scope family")
     rows = []
-    for family in taxonomy["sceneryOrder"] if scenery else taxonomy["subjectOrder"]:
+    for family in order:
         if budget is not None:
             budget.charge(work=1)
         authority = taxonomy["families"][family]
         observation = observations.get(family, {"status": "missing-evidence"})
-        if authority["scope"] == "subject" and observation.get("status") != "missing-evidence" and observation.get("subject") != subject:
+        status = observation.get("status")
+        if status not in ("accepted", "missing-evidence", "unsupported", "deferred-review", "inapplicable", "not-visible"):
+            raise OwnedFault("invalid_observation", "Observation has no valid evidence state")
+        if status != "missing-evidence" and observation.get("subject") != subject:
             raise OwnedFault("cross_subject_evidence", "Owned generic characterization crosses actual subject support")
+        values = observation.get("values", [])
+        if observation.get("family", family) != family or not isinstance(values, list) or any(
+                not isinstance(term, str) or term not in taxonomy["terms"] or taxonomy["terms"][term]["family"] != family for term in values):
+            raise OwnedFault("invalid_observation", "Observation leaves its canonical family")
+        if status == "accepted" and (not values or observation.get("source") is None or observation.get("support") is None
+                or observation.get("visibility") != "visible" or observation.get("applicability") != "applicable"):
+            raise OwnedFault("unsupported_observation", "Accepted observation has no visible applicable canonical evidence")
         rows.append({"family": family, "authority": authority, "observation": observation, "subject": subject})
     return {"rows": rows, "canonicalFactsAssertedVisible": False, "subject": subject, "state": "traversed",
             "taxonomyRevision": declared["revision"], "corpusIdentityAuthority": False}
