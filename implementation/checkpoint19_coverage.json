@@ -21000,11 +21000,11 @@
     "state": "source-reconciled-partial",
     "starting_checkpoint": "7469b6c54702823d2918b9b9539651bdfe6db903",
     "issue": 2,
-    "source_slice": "Same-APK read-only source admission, ordinary Library and discovery/verification APIs, bounded exact descriptor range and sequential streaming, trusted NativePackage binding, explicit rejection of external canonical delegation for embedded source.",
+    "source_slice": "Same-APK read-only source admission, ordinary Library and discovery/verification APIs, bounded exact descriptor range and sequential streaming, trusted NativePackage binding, explicit rejection of external canonical delegation for embedded source. Reuses signed K07 staging for owner-pinned raw JSON evidence, verified normalized pages, and separately authorized local activation without external delegation.",
     "remaining": [
-      "Connect restricted native mechanism host dispatch, decoded content and acquisition/sealing to the embedded read APIs.",
-      "Implement exact original JSON ingestion, correction reconciliation and native signed K07 activation, rollback and Character associations.",
-      "Legacy migration raw record verification, durable population and source-only acquisition reconciliation."
+      "Connect restricted native mechanism host dispatch, decoded content and acquisition/sealing to embedded original and discovery APIs.",
+      "Obtain actual Fusion archive and authoritative corrections; implement exact archive-to-projection mapping, historical exceptions, complete inventory reconciliation and oversized member streaming.",
+      "Complete coordinated post-activation rollback, production host wiring and native Character association/recovery; no actual migration has run."
     ],
     "source_paths": [
       "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
@@ -21012,12 +21012,15 @@
       "native/android/src/org/asterion/runtime/NativePackage.java",
       "native/src/native_canonical_session.rs",
       "native/src/canonical_external.rs",
-      "native/src/native_corpus_acquisition.rs"
+      "native/src/native_corpus_acquisition.rs",
+      "native/src/canonical_legacy_evidence.rs",
+      "native/src/canonical_catalog.rs",
+      "implementation/checkpoint19_wp01_continuation.md"
     ],
     "product_executed": false,
     "tests_executed": false,
     "actual_migration_executed": false,
     "sourceOnlyAcquisition": "Connected embedded Library read transport purpose through Android acquisition opening and original windows to native binding; independent owner construction rights still required. Descriptor borrowing excludes Java verification of partially consumed originals.",
-    "sourceCheckpointParent": "1856adc12be2453f963f066244c8c6992df4cf4f"
+    "sourceCheckpointParent": "7a23a6e4e33b7d005506bd70d321c5a5c81fa1a4"
   }
 }

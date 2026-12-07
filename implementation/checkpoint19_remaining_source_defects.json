@@ -248,11 +248,11 @@
     "source_complete": false,
     "runtime_verified": false,
     "issue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "completed_source_slice": "Same-APK read-only source admission, ordinary Library and discovery/verification APIs, bounded exact descriptor range and sequential streaming, trusted NativePackage binding, explicit rejection of external canonical delegation for embedded source.",
+    "completed_source_slice": "Same-APK read-only source admission, ordinary Library and discovery/verification APIs, bounded exact descriptor range and sequential streaming, trusted NativePackage binding, explicit rejection of external canonical delegation for embedded source. Reuses signed K07 staging for owner-pinned raw JSON evidence, verified normalized pages, and separately authorized local activation without external delegation.",
     "remaining": [
-      "Connect restricted native mechanism host dispatch, decoded content and acquisition/sealing to the embedded read APIs.",
-      "Implement exact original JSON ingestion, correction reconciliation and native signed K07 activation, rollback and Character associations.",
-      "Legacy migration raw record verification, durable population and source-only acquisition reconciliation."
+      "Connect restricted native mechanism host dispatch, decoded content and acquisition/sealing to embedded original and discovery APIs.",
+      "Obtain actual Fusion archive and authoritative corrections; implement exact archive-to-projection mapping, historical exceptions, complete inventory reconciliation and oversized member streaming.",
+      "Complete coordinated post-activation rollback, production host wiring and native Character association/recovery; no actual migration has run."
     ],
     "paths": [
       "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
@@ -260,9 +260,12 @@
       "native/android/src/org/asterion/runtime/NativePackage.java",
       "native/src/native_canonical_session.rs",
       "native/src/canonical_external.rs",
-      "native/src/native_corpus_acquisition.rs"
+      "native/src/native_corpus_acquisition.rs",
+      "native/src/canonical_legacy_evidence.rs",
+      "native/src/canonical_catalog.rs",
+      "implementation/checkpoint19_wp01_continuation.md"
     ],
     "sourceOnlyAcquisition": "Embedded acquisition no longer requests a non-existent Nexus training permission; read-only transport and native construction rights are separated. Discovery-to-verified snapshot promotion and callable native Library access remain open.",
-    "sourceCheckpointParent": "1856adc12be2453f963f066244c8c6992df4cf4f"
+    "sourceCheckpointParent": "7a23a6e4e33b7d005506bd70d321c5a5c81fa1a4"
   }
 }

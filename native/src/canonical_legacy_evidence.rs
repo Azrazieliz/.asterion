@@ -1,0 +1,129 @@
+//! Evidence adapter for the owner-supplied Fusion JSON archive. The archive's
+//! original documents and the authority-reviewed projection are different
+//! inputs. Neither a Nexus installation nor any external writer is required.
+use super::*;
+
+pub(super) fn sha(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(super) fn manifest(value: &Value) -> Result<()> {
+    let members = value.as_object().filter(|m| !m.is_empty()).ok_or("E_SCHEMA: exact Fusion JSON member manifest")?;
+    for (name, entry) in members {
+        if name.is_empty() || name.len() > 1024 || name.contains('\\') || name.contains('\0')
+            || name.split('/').any(|part| matches!(part, "" | "." | ".."))
+            || !entry["sha256"].as_str().is_some_and(sha)
+            || !entry["bytes"].as_u64().is_some_and(|bytes| bytes > 0) {
+            return Err("E_SCHEMA: exact relative Fusion JSON member, extent and SHA-256".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn retain(store: &mut Store<'_, '_, '_>, state: &mut Value, action: &Value) -> Result<Option<Digest>> {
+    let name = operative::field(action, "member")?;
+    let entry = state["legacyMembers"].get(name).ok_or("E_AUTHORITY: Fusion JSON member not in the owner-pinned manifest")?;
+    let bytes = operative::field(action, "memberJson")?.as_bytes();
+    if bytes.is_empty() || bytes.len() as u64 > MAX_SOURCE_PAGE
+        || bytes.len() as u64 > store.budget.borrow().limits.memory_bytes / 16 {
+        return Err("E_RESOURCE_EXHAUSTED: bounded raw Fusion JSON member".into());
+    }
+    store.budget.borrow_mut().charge(bytes.len() as u64 / 8 + 1, bytes.len() as u64)?;
+    if entry["bytes"] != json!(bytes.len()) || entry["sha256"] != format!("{:x}", Sha256::digest(bytes)) {
+        return Err("E_INTEGRITY: original Fusion JSON member differs from the owner pin".into());
+    }
+    // Reject ambiguous duplicate JSON keys, not only malformed syntax. Retain
+    // the exact original bytes rather than a reserialized parsed value.
+    parse(bytes)?;
+    let mut admitted = read_map(store, &state["legacySources"])?;
+    if admitted.get(store, name.as_bytes())?.is_some() { return Ok(None); }
+    let raw = store.put(ChunkKind::NATIVE, bytes)?;
+    admitted = admitted.insert(store, name.as_bytes(), raw)?;
+    state["legacySources"] = map_ref(store, admitted)?;
+    state["legacySourceCount"] = json!(state["legacySourceCount"].as_u64().ok_or("E_INTEGRITY: legacy evidence progress")?
+        .checked_add(1).ok_or("E_LIMIT: legacy evidence count")?);
+    Ok(Some(raw))
+}
+
+// serde_json::Value normally accepts repeated keys with last-write semantics;
+// an archive evidence locator cannot attest which such value was intended.
+pub(super) fn parse(bytes: &[u8]) -> Result<Value> {
+    use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+    use std::fmt;
+    struct Strict(Value);
+    impl<'de> Deserialize<'de> for Strict {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = Strict;
+                fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result { out.write_str("unambiguous JSON") }
+                fn visit_bool<E: serde::de::Error>(self, value: bool) -> std::result::Result<Strict, E> { Ok(Strict(json!(value))) }
+                fn visit_i64<E: serde::de::Error>(self, value: i64) -> std::result::Result<Strict, E> { Ok(Strict(json!(value))) }
+                fn visit_u64<E: serde::de::Error>(self, value: u64) -> std::result::Result<Strict, E> { Ok(Strict(json!(value))) }
+                fn visit_f64<E: serde::de::Error>(self, value: f64) -> std::result::Result<Strict, E> { Ok(Strict(json!(value))) }
+                fn visit_str<E: serde::de::Error>(self, value: &str) -> std::result::Result<Strict, E> { Ok(Strict(json!(value))) }
+                fn visit_unit<E: serde::de::Error>(self) -> std::result::Result<Strict, E> { Ok(Strict(Value::Null)) }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> std::result::Result<Strict, A::Error> {
+                    let mut out = Vec::new(); while let Some(Strict(value)) = a.next_element()? { out.push(value); }
+                    Ok(Strict(Value::Array(out)))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> std::result::Result<Strict, A::Error> {
+                    let mut out = serde_json::Map::new();
+                    while let Some((key, Strict(value))) = a.next_entry()? {
+                        if out.insert(key, value).is_some() {
+                            return Err(serde::de::Error::custom("duplicate legacy JSON key"));
+                        }
+                    }
+                    Ok(Strict(Value::Object(out)))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+    let Strict(value) = serde_json::from_slice(bytes)?;
+    Ok(value)
+}
+
+pub(super) fn origins(store: &Store<'_, '_, '_>, state: &Value, entry: &Value,
+    cached: &mut Option<(String, Value)>) -> Result<()> {
+    let links = entry["legacyOrigins"].as_array().filter(|rows| !rows.is_empty() && rows.len() <= 32)
+        .ok_or("E_INCOMPLETE: canonical projection needs original JSON or correction evidence")?;
+    let admitted = read_map(store, &state["legacySources"])?;
+    for link in links {
+        let name = operative::field(link, "member")?;
+        let pointer = operative::field(link, "pointer")?;
+        if pointer.len() > 4096 || link.get("record").is_none() {
+            return Err("E_SCHEMA: exact Fusion JSON record pointer and projection evidence".into());
+        }
+        if cached.as_ref().is_none_or(|(member, _)| member != name) {
+            *cached = None;
+            let hash = admitted.get(store, name.as_bytes())?.ok_or("E_INCOMPLETE: retain the original or correction JSON before using its rows")?;
+            let document = store.get(hash)?;
+            store.budget.borrow_mut().charge(document.bytes.len() as u64 / 8 + 1, 0)?;
+            *cached = Some((name.into(), parse(&document.bytes)?));
+        }
+        if cached.as_ref().and_then(|(_, data)| data.pointer(pointer)) != link.get("record") {
+            return Err("E_INTEGRITY: admitted Fusion JSON differs from the cited raw record".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn next_chain(prior: &Value, ordinal: u64, hash: &str) -> Result<String> {
+    operative::digest("fusion-json-canonical-projection-chain/v1", &json!({"prior":prior,"first":ordinal,"pageSha256":hash}))
+}
+
+#[cfg(test)]
+mod future_legacy_evidence_fixtures {
+    use super::*;
+    #[test] fn exact_original_records_and_page_order() {
+        assert!(parse(br#"{"id":"CH000001","id":"CH000002"}"#).is_err());
+        let original = parse(br#"{"cast":[{"id":"CH000001","aliases":["original"],"counter":2}]}"#).unwrap();
+        assert_eq!(original.pointer("/cast/0/id"), Some(&json!("CH000001")));
+        let initial = Value::Null;
+        let one = next_chain(&initial, 0, &"1".repeat(64)).unwrap();
+        assert_ne!(next_chain(&json!(one), 1, &"2".repeat(64)).unwrap(),
+            next_chain(&json!(next_chain(&initial, 0, &"2".repeat(64)).unwrap()), 1, &"1".repeat(64)).unwrap());
+        assert!(manifest(&json!({"../legacy.json":{"sha256":"1".repeat(64),"bytes":10}})).is_err());
+    }
+}

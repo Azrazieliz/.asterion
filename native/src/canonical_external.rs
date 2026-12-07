@@ -4,12 +4,27 @@
 //! complete pinned snapshot, identity continuity and every actual reference.
 use super::*;
 use canonical_series::SnapshotPublication;
+#[path="canonical_legacy_evidence.rs"] mod legacy;
+
+fn is_legacy(source: &Value) -> bool { source["contract"] == "asterion.fusion-legacy-json/1" }
 
 fn chunk_ref(store:&impl ChunkRead,hash:Digest)->Result<Value>{
     let c=store.get(hash)?;Ok(json!({"chunk":hash.to_string(),"kind":c.kind.0,"bytes":c.bytes.len()}))
 }
 fn source(action:&Value)->Result<&Value>{
     let source=&action["source"];
+    if is_legacy(source) {
+        for field in ["id","revision","taxonomyRevision","canonicalAuthority","authorityEpoch"] {
+            if operative::field(source,field)?.is_empty(){return Err("E_AUTHORITY: exact legacy canonical source binding".into());}
+        }
+        for field in ["archiveSha256","headerDigest","projectionChain"] {
+            if !operative::field(source,field).is_ok_and(legacy::sha){return Err("E_SCHEMA: exact Fusion archive and normalization pins".into());}
+        }
+        if source["completeEnumeration"]!=true||!source["entryCount"].as_u64().is_some_and(|n|n>0){
+            return Err("E_INCOMPLETE: owner-pinned complete legacy population required".into());
+        }
+        return Ok(source);
+    }
     for field in ["id","revision","taxonomyRevision","canonicalAuthority","authorityEpoch","providerPackage","providerSigner"]{
         if operative::field(source,field)?.is_empty(){return Err("E_AUTHORITY: exact external canonical source binding".into());}
     }
@@ -64,7 +79,10 @@ fn validate_families(taxonomy:&Value,catalog:&Catalog)->Result<()>{
 fn begin(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value,action:&Value)->Result<Value>{
     let actual=source(action)?;let taxonomy=&root["payload"]["data"]["taxonomy"];
     if !taxonomy["externalPending"].is_null(){return Err("E_CONFLICT: finish or explicitly abort the retained canonical snapshot before replacing it".into());}
-    if !taxonomy["externalAuthority"].is_null(){
+    if !taxonomy["nativeMigration"].is_null(){
+        return Err("E_AUTHORITY: a migrated native K07 cannot be replaced by another legacy snapshot or external mirror".into());
+    }
+    if !is_legacy(actual)&&!taxonomy["externalAuthority"].is_null(){
         for field in ["canonicalAuthority","authorityEpoch","providerPackage","providerSigner"]{
             if taxonomy["externalAuthority"][field]!=actual[field]{return Err("E_AUTHORITY: canonical refresh cannot silently replace the established authority".into());}
         }
@@ -76,6 +94,10 @@ fn begin(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Valu
         taxonomy["externalAuthority"]["headerDigest"].as_str().is_some_and(|prior|prior!=header_digest){
         return Err("E_INTEGRITY: canonical namespace semantics changed without a new source revision".into());
     }
+    if is_legacy(actual){
+        if actual["headerDigest"]!=header_digest{return Err("E_INTEGRITY: owner-approved legacy projection header changed".into());}
+        legacy::manifest(&header["legacyMembers"])?;
+    }
     let definitions=header["namespaces"].as_array().filter(|entries|entries.len()<=MAX_NAMESPACE+1).ok_or("E_SCHEMA: bounded complete authority-defined namespaces")?;
     let mut next=header["taxonomy"].clone();
     if !next.is_object()||!next["families"].is_object()||!next["terms"].is_object()||!next["terms"].as_object().is_some_and(|terms|terms.is_empty()){
@@ -84,7 +106,7 @@ fn begin(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Valu
     for code in taxonomy["families"].as_object().ok_or("E_TYPE: retained canonical family map")?.keys(){
         if next["families"].get(code).is_none(){return Err("E_INCOMPLETE: complete canonical snapshot omitted a retained family identity".into());}
     }
-    for field in ["canonicalIndex","seriesIndex","externalPending","externalAuthority","candidateObjects"]{next.as_object_mut().ok_or("E_TYPE")?.remove(field);}
+    for field in ["canonicalIndex","seriesIndex","externalPending","externalAuthority","nativeMigration","candidateObjects"]{next.as_object_mut().ok_or("E_TYPE")?.remove(field);}
     let prior=Catalog::load(store,&taxonomy["canonicalIndex"])?;
     let mut catalog=Catalog{history:prior.history,counters:prior.counters,..Catalog::default()};
     let mut count=0u64;let mut codes=BTreeSet::new();let mut series=Value::Null;
@@ -128,9 +150,18 @@ fn begin(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Valu
     let objects=MerkleMap{root:baseline.get("objects").copied()};
     let profile:SemanticId=operative::field(root,"id")?.parse()?;
     let stable=objects.remove(store,&profile.key())?;
-    Ok(json!({"schema":"asterion.canonical-snapshot-stage/1","source":actual,"taxonomy":next,"phase":"receiving","nextOrdinal":0,
+    let mut staged=json!({"schema":"asterion.canonical-snapshot-stage/1","source":actual,"taxonomy":next,"phase":"receiving","nextOrdinal":0,
         "objects":map_ref(store,objects)?,"stableObjects":map_ref(store,stable)?,"baselineTaxonomy":taxonomy_baseline(root,&store.budget)?,"sourceHeaderDigest":header_digest,
-        "replacements":Value::Null,"pages":Value::Null,"verificationAfter":Value::Null,"verified":0}))
+        "replacements":Value::Null,"pages":Value::Null,"verificationAfter":Value::Null,"verified":0});
+    if is_legacy(actual) {
+        staged["legacyMembers"]=header["legacyMembers"].clone();
+        staged["legacySources"]=Value::Null;
+        staged["legacySourceCount"]=json!(0);
+        staged["projectionChain"]=Value::Null;
+        staged["previousAuthority"]=taxonomy["externalAuthority"].clone();
+        staged["preMigrationRevision"]=action["expected"].clone();
+    }
+    Ok(staged)
 }
 fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value,action:&Value,namespace:NamespaceId)->Result<(Value,BTreeSet<Digest>)>{
     let mut state=pending(root,action)?;if state["phase"]!="receiving"{return Err("E_CONFLICT: canonical snapshot verification already began".into());}
@@ -148,7 +179,9 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
         return Ok((state,BTreeSet::new()));
     }
     if ordinal!=next{return Err("E_CONFLICT: noncontiguous canonical page".into());}
-    let rows:Vec<Value>=serde_json::from_slice(bytes)?;
+    let rows:Vec<Value>=if is_legacy(&state["source"]){
+        serde_json::from_value(legacy::parse(bytes)?)?
+    }else{serde_json::from_slice(bytes)?};
     if rows.is_empty()||rows.len()>MAX_PAGE{return Err("E_RESOURCE_EXHAUSTED: canonical per-activation page extent".into());}
     let end=ordinal.checked_add(rows.len()as u64).filter(|end|Some(*end)<=state["source"]["entryCount"].as_u64()).ok_or("E_INTEGRITY: external snapshot exceeded complete enumeration")?;
     let prior_taxonomy=&root["payload"]["data"]["taxonomy"];
@@ -156,7 +189,9 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
     let mut catalog=Catalog::load(store,&state["taxonomy"]["canonicalIndex"])?;
     let mut objects=read_map(store,&state["objects"])?;let mut replacements=read_map(store,&state["replacements"])?;
     let evidence=store.put(ChunkKind::NATIVE,bytes)?;
+    let mut original=None;
     for(source_ordinal,entry)in rows.into_iter().enumerate(){
+        if is_legacy(&state["source"]){legacy::origins(store,&state,&entry,&mut original)?;}
         store.budget.borrow().check()?;
         let code=operative::field(&entry,"canonicalNamespace")?;let id=operative::field(&entry,"canonicalId")?;
         let mut payload=entry["payload"].clone();
@@ -209,11 +244,19 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
     pages=pages.insert(store,&ordinal.to_be_bytes(),page)?;
     state["pages"]=map_ref(store,pages)?;state["nextOrdinal"]=json!(end);state["objects"]=map_ref(store,objects)?;
     state["replacements"]=map_ref(store,replacements)?;state["taxonomy"]["canonicalIndex"]=catalog.value(store)?;
+    if is_legacy(&state["source"]){let chain=legacy::next_chain(&state["projectionChain"],ordinal,&digest)?;state["projectionChain"]=json!(chain);}
     Ok((state,BTreeSet::from([evidence])))
 }
 fn verify(store:&mut Store<'_,'_,'_>,root:&Value,action:&Value,namespace:NamespaceId)->Result<(Value,bool)>{
     let mut state=pending(root,action)?;
     if state["nextOrdinal"]!=state["source"]["entryCount"]{return Err("E_INCOMPLETE: authoritative canonical population is still being received".into());}
+    if is_legacy(&state["source"]) {
+        if state["phase"]=="ready"{return Err("E_CONFLICT: explicit legacy activation is required; do not restart validation".into());}
+        if state["projectionChain"]!=state["source"]["projectionChain"]||
+            state["legacySourceCount"]!=json!(state["legacyMembers"].as_object().ok_or("E_INTEGRITY: legacy source manifest")?.len()){
+            return Err("E_INCOMPLETE: retained original archive members and normalized projection do not match owner pins".into());
+        }
+    }
     let mut catalog=Catalog::load(store,&state["taxonomy"]["canonicalIndex"])?;
     for current in catalog.namespaces.values_mut(){
         if Some(current.count)!=current.source["expectedCount"].as_u64(){return Err("E_INCOMPLETE: exact authoritative namespace count not received".into());}
@@ -256,7 +299,9 @@ pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
     let mut store=Store{writer,budget:RefCell::new(budget)};
     let mut next=root.clone();let mut evidence=BTreeSet::new();let mut publication=None;
     let operation=operative::field(action,"operation")?;
-    if matches!(operation,"externalPage"|"externalVerify"){
+    let native_mode=operation.starts_with("legacy");
+    if native_mode!=is_legacy(source(action)?){return Err("E_AUTHORITY: canonical source mode and operation disagree".into());}
+    if matches!(operation,"externalPage"|"externalVerify"|"legacyMember"|"legacyPage"|"legacyVerify"|"legacyActivate"){
         let retained=pending(root,action)?;let profile:SemanticId=operative::field(root,"id")?.parse()?;
         let live=MerkleMap{root:baseline.get("objects").copied()};
         let stable=live.remove(&mut store,&profile.key())?;
@@ -268,24 +313,51 @@ pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
         }
     }
     let (state,complete)=match operation{
-        "externalBegin"=>(begin(&mut store,baseline,root,action)?,false),
-        "externalPage"=>{let(state,roots)=page(&mut store,baseline,root,action,namespace)?;evidence=roots;(state,false)},
+        "externalBegin"|"legacyBegin"=>(begin(&mut store,baseline,root,action)?,false),
+        "legacyMember"=>{
+            let mut state=pending(root,action)?;
+            if state["phase"]!="receiving"{return Err("E_CONFLICT: legacy evidence is frozen for verification".into());}
+            if let Some(raw)=legacy::retain(&mut store,&mut state,action)?{evidence.insert(raw);}
+            else{return Ok(Maintenance::Unchanged(json!({"state":"legacy-member-already-retained","nextOrdinal":state["nextOrdinal"]}))); }
+            (state,false)
+        },
+        "externalPage"|"legacyPage"=>{let(state,roots)=page(&mut store,baseline,root,action,namespace)?;
+            if roots.is_empty()&&native_mode{return Ok(Maintenance::Unchanged(json!({"state":"legacy-page-already-retained","nextOrdinal":state["nextOrdinal"]}))); }
+            evidence=roots;(state,false)},
         "externalVerify"=>verify(&mut store,root,action,namespace)?,
-        "externalAbort"=>{pending(root,action)?;next["payload"]["data"]["taxonomy"].as_object_mut().ok_or("E_TYPE")?.remove("externalPending");
+        "legacyVerify"=>{let(state,_)=verify(&mut store,root,action,namespace)?;(state,false)},
+        "legacyActivate"=>{
+            let state=pending(root,action)?;
+            if state["phase"]!="ready"||action["freezeReceipt"].as_str().is_none_or(str::is_empty){
+                return Err("E_PERMISSION: independently checked legacy stage and actual frozen-writer confirmation required".into());
+            }
+            (state,true)
+        },
+        "externalAbort"|"legacyAbort"=>{pending(root,action)?;next["payload"]["data"]["taxonomy"].as_object_mut().ok_or("E_TYPE")?.remove("externalPending");
             return Ok(Maintenance::Changed{root:next,records:BTreeMap::new(),evidence,receipt:json!({"state":"snapshot-aborted","activeCanonicalUnchanged":true}),publication:None});},
         _=>return Err("E_UNSUPPORTED: canonical external synchronization operation".into()),
     };
     ensure_size(&state,&store.budget)?;
     if complete{
         let mut taxonomy=state["taxonomy"].clone();let actual=&state["source"];
-        taxonomy["externalAuthority"]=json!({"contract":"asterion.nexus-corpus/1","mode":"external-authority","completeSnapshot":true,
+        if native_mode {
+            taxonomy["nativeMigration"]=json!({"mode":"local-k07","source":actual,"headerDigest":state["sourceHeaderDigest"],
+                "sourceMembers":state["legacySources"],"projectionPages":state["pages"],"legacyAuthority":state["previousAuthority"],
+                "preMigrationRevision":state["preMigrationRevision"],"freezeReceipt":action["freezeReceipt"],"legacyWritesEnabled":false});
+        } else {
+            taxonomy["externalAuthority"]=json!({"contract":"asterion.nexus-corpus/1","mode":"external-authority","completeSnapshot":true,
             "canonicalAuthority":actual["canonicalAuthority"],"authorityEpoch":actual["authorityEpoch"],"providerPackage":actual["providerPackage"],"providerSigner":actual["providerSigner"],
             "revision":actual["taxonomyRevision"],"snapshot":actual["id"],"entryCount":actual["entryCount"],"source":actual,"headerDigest":state["sourceHeaderDigest"]});
+        }
         next["payload"]["data"]["taxonomy"]=taxonomy;
         publication=Some(SnapshotPublication{objects:read_map(&store,&state["objects"])?,replacements:read_map(&store,&state["replacements"])?});
     }else{next["payload"]["data"]["taxonomy"]["externalPending"]=state.clone();}
-    let receipt=json!({"state":if complete{"external-snapshot-published"}else{"external-snapshot-staged"},"complete":complete,"source":state["source"],"nextOrdinal":state["nextOrdinal"],
-        "verified":state["verified"],"phase":state["phase"],"localCanonicalAllocation":false,"independentEmpiricalAcceptance":false});
+    let receipt=json!({"state":match (native_mode,complete) {
+        (true,true)=>"legacy-native-authority-activated",(true,false)=>"legacy-snapshot-staged",
+        (false,true)=>"external-snapshot-published",(false,false)=>"external-snapshot-staged"},
+        "complete":complete,"source":state["source"],"nextOrdinal":state["nextOrdinal"],
+        "verified":state["verified"],"phase":state["phase"],"localCanonicalAllocation":native_mode&&complete,
+        "legacySourceCount":state["legacySourceCount"],"independentEmpiricalAcceptance":false});
     Ok(Maintenance::Changed{root:next,records:BTreeMap::new(),evidence,receipt,publication})
 }
 pub(crate) fn refresh_snapshot_closures(store:&mut impl ChunkWrite,manifest:&mut crate::neutral::identity::RevisionManifest,replacements:MerkleMap,memory:u64)->Result<()>{
@@ -328,6 +400,53 @@ mod tests{
         "authority":namespace.to_string(),"payload":{"data":{"taxonomy":{"families":{},"terms":{}}}}})}
     fn object(store:&mut impl ChunkWrite,row:&Value)->Digest{
         store.put(ChunkKind::OBJECT,&cbor::encode(&native_value(row).unwrap(),Default::default()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn legacy_snapshot_requires_exact_archived_evidence_and_separate_activation(){
+        let directory=tempfile::tempdir().unwrap();
+        let mut writer=Writer::create(directory.path().join("legacy.ast"),ReadLimits::default()).unwrap();
+        let namespace=NamespaceId::mint().unwrap();let mut root=profile(namespace);
+        let id:SemanticId=root["id"].as_str().unwrap().parse().unwrap();
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(operative::Limits{work:10_000_000,read_bytes:128<<20,..Default::default()},&cancel);
+        let baseline={
+            let mut store=Store{writer:&mut writer,budget:RefCell::new(&mut budget)};
+            let hash=object(&mut store,&root);
+            BTreeMap::from([("objects".into(),MerkleMap::default().insert(&mut store,&id.key(),hash).unwrap().root.unwrap())])
+        };
+        let raw=r#"{"id":"CH000001","name":"Original character"}"#;
+        let entries=json!([{"canonicalNamespace":"CH","canonicalId":"CH000001","revision":"owner-original-1","aliases":[],"relationships":[],
+            "legacyOrigins":[{"member":"characters.json","pointer":"","record":serde_json::from_str::<Value>(raw).unwrap()}],
+            "payload":{"canonicalId":"CH000001","canonicalName":"Original character","aliases":[],"relationships":[]}}]);
+        let encoded=entries.to_string();let digest=format!("{:x}",Sha256::digest(encoded.as_bytes()));
+        let header=json!({"namespaces":[{"code":"CH","definition":definition("CH","character"),"count":1,"highWater":2,"branchHighWater":{}}],
+            "taxonomy":{"families":{},"terms":{}},"recognitionOrder":[],
+            "legacyMembers":{"characters.json":{"sha256":format!("{:x}",Sha256::digest(raw.as_bytes())),"bytes":raw.len()}}});
+        let source=json!({"contract":"asterion.fusion-legacy-json/1","id":"legacy-archive","revision":"archive-1","taxonomyRevision":"owner-source-1",
+            "canonicalAuthority":"owner","authorityEpoch":"1","archiveSha256":"a".repeat(64),"completeEnumeration":true,"entryCount":1,
+            "headerDigest":operative::digest("canonical-snapshot-header/v1",&header).unwrap(),
+            "projectionChain":legacy::next_chain(&Value::Null,0,&digest).unwrap()});
+        let change=|writer:&mut Writer,budget:&mut Budget<'_>,root:&Value,action:Value|{
+            maintain(writer,&baseline,root,&action,namespace,budget)
+        };
+        let apply=|writer:&mut Writer,budget:&mut Budget<'_>,root:&mut Value,action:Value|{
+            let Maintenance::Changed{root:next,publication,receipt,..}=change(writer,budget,root,action).unwrap() else{panic!("stage not committed");};
+            *root=next;(publication.is_some(),receipt)
+        };
+        apply(&mut writer,&mut budget,&mut root,json!({"operation":"legacyBegin","source":source,"header":header,"expected":"pinned-head"}));
+        let page=json!({"operation":"legacyPage","source":source,"ordinal":0,"sha256":digest,"pageJson":encoded});
+        assert!(change(&mut writer,&mut budget,&root,page.clone()).is_err());
+        apply(&mut writer,&mut budget,&mut root,json!({"operation":"legacyMember","source":source,"member":"characters.json","memberJson":raw}));
+        apply(&mut writer,&mut budget,&mut root,page.clone());
+        assert!(matches!(change(&mut writer,&mut budget,&root,page).unwrap(),Maintenance::Unchanged(_)));
+        let activate=json!({"operation":"legacyActivate","source":source,"freezeReceipt":"owner-fixture"});
+        assert!(change(&mut writer,&mut budget,&root,activate.clone()).is_err());
+        assert!(!apply(&mut writer,&mut budget,&mut root,json!({"operation":"legacyVerify","source":source,"pageSize":16})).0);
+        assert!(root["payload"]["data"]["taxonomy"]["nativeMigration"].is_null());
+        let (published,receipt)=apply(&mut writer,&mut budget,&mut root,activate);
+        assert!(published);assert_eq!(receipt["localCanonicalAllocation"],true);
+        assert!(root["payload"]["data"]["taxonomy"]["externalAuthority"].is_null());
+        assert_eq!(root["payload"]["data"]["taxonomy"]["nativeMigration"]["preMigrationRevision"],"pinned-head");
     }
 
     #[test]

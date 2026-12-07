@@ -36,6 +36,49 @@ impl NativeSession{
         let expected=self.source.revision().to_owned();let previous=b.limits.memory_bytes;
         let result=self.maintain_canonical_inner(&expected,&action,b);b.limits.memory_bytes=previous;result
     }
+    /// One-time owner migration from the original JSON and separately sourced
+    /// corrections. No Nexus canonical mutation grant participates.
+    pub(super) fn migrate_legacy_canonical(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let host=self.task_runtime.as_ref().and_then(|runtime|runtime.get("canonicalMigration"))
+            .ok_or("E_PERMISSION: opening host has not configured the owner-approved Fusion JSON migration")?;
+        if !self.edit||self.output_only||self.signing.is_none()||host["migrationGrant"]!=true||
+            host["namespace"]!=self.source.namespace()||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(7)){
+            return Err("E_PERMISSION: exact owner-signed native K07 migration capability required".into());
+        }
+        let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile")?.object;
+        let root=self.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: K07 profile record")?;
+        let taxonomy=&root["payload"]["data"]["taxonomy"];
+        let pending=&taxonomy["externalPending"];
+        if q["operation"]=="status"{
+            let result=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"nativeMigration":taxonomy["nativeMigration"],
+                "pending":if pending["source"]["contract"]!="asterion.fusion-legacy-json/1"{Value::Null}else{
+                    json!({"source":pending["source"],"nextOrdinal":pending["nextOrdinal"],"legacySourceCount":pending["legacySourceCount"],
+                        "phase":pending["phase"],"verified":pending["verified"]})}});
+            b.output(&result)?;return Ok(result);
+        }
+        if q["expected"]!=self.source.revision(){return Err("E_STALE: canonical migration head changed".into());}
+        if q["source"]!=host["source"]||q["source"]["contract"]!="asterion.fusion-legacy-json/1"{
+            return Err("E_AUTHORITY: migration source differs from the opening owner's immutable archive/projection pins".into());
+        }
+        let operation=match operative::field(q,"operation")?{
+            "begin"=>"legacyBegin","retain-member"=>"legacyMember","page"=>"legacyPage","verify"=>"legacyVerify",
+            "activate"=>"legacyActivate","abort"=>"legacyAbort",_=>return Err("E_UNSUPPORTED: native legacy migration operation".into()),
+        };
+        if operation=="legacyBegin"&&host["baseline"]!=self.source.revision(){
+            return Err("E_STALE: migration must begin at the exact owner-approved K07 baseline".into());
+        }
+        if operation=="legacyActivate"&&
+            (host["activationGrant"]!=true||host["legacyWriterFrozen"]!=true||host["freezeReceipt"]!=q["freezeReceipt"]||
+             operative::field(host,"freezeReceipt")?.is_empty()||host["baseline"]!=pending["preMigrationRevision"]){
+            return Err("E_PERMISSION: activation requires separate owner approval and the actual legacy-writer freeze receipt".into());
+        }
+        let mut action=q.clone();action["operation"]=json!(operation);
+        action["intent"]=json!("Migrate the exact owner-approved Fusion archive to signed native K07");
+        let expected=self.source.revision().to_owned();let previous=b.limits.memory_bytes;
+        let result=self.maintain_canonical_inner(&expected,&action,b);b.limits.memory_bytes=previous;result
+    }
+
     pub(super) fn maintain_canonical(&mut self,context:&operative::conversation::Context,
         namespace:&str,expected:&str,action:&Value,budget:&mut Budget<'_>)->Result<Value>{
         if !self.edit||self.output_only||namespace!=self.source.namespace()||
@@ -58,7 +101,7 @@ impl NativeSession{
         }
         let object=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
         let root=self.source.record("objects",&object.to_string(),budget)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
-        if !matches!(action["operation"].as_str(),Some("externalBegin"|"externalPage"|"externalVerify"|"externalAbort")){
+        if !crate::canonical_catalog::snapshot_operation(action){
             if let Some(external)=root["payload"]["data"]["taxonomy"].get("externalAuthority").filter(|value|!value.is_null()){
                 return self.external_canonical_action(external,expected,action,budget);
             }

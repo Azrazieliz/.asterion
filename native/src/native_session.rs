@@ -719,6 +719,7 @@ impl NativeSession {
             "nativeNexusReceipt"=>self.nexus_receipt(&q,&mut b),
             "nativeCanonicalObserved"=>self.external_canonical_observed(&q,&mut b),
             "nativeCanonicalSync"=>self.synchronize_external_canonical(&q,&mut b),
+            "nativeCanonicalMigrate"=>self.migrate_legacy_canonical(&q,&mut b),
             "nativeQuery"|"query"=>{
                 let foreign=self.foreign_request(&q);
                 if !foreign&&q["operation"]=="resourceInfo"{

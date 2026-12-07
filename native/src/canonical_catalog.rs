@@ -435,6 +435,9 @@ pub(crate) fn protect_generic_change(old:Option<&Value>,new:&Value)->Result<()>{
     }
     if old.is_some()&&prior["payload"]["data"]["taxonomy"]["externalAuthority"]!=new["payload"]["data"]["taxonomy"]["externalAuthority"]{
         return Err("E_PERMISSION: canonical authority mode cannot be changed by an ordinary content edit".into());
+    }
+    if prior["payload"]["data"]["taxonomy"]["nativeMigration"]!=new["payload"]["data"]["taxonomy"]["nativeMigration"]{
+        return Err("E_PERMISSION: native canonical authority provenance requires owner migration".into());
     }Ok(())
 }
 
@@ -609,8 +612,13 @@ fn receipt(hash:Digest,row:&Value,state:&str)->Value{json!({"state":state,"canon
 /// A source checkpoint names a complete canonical namespace, while each
 /// importPage writes only a bounded verified page. A crash leaves the exact
 /// prior page/ordinal; retry is idempotent and allocation cannot start early.
+pub(crate) fn snapshot_operation(action:&Value)->bool{
+    matches!(action["operation"].as_str(),Some("externalBegin"|"externalPage"|"externalVerify"|"externalAbort"|
+        "legacyBegin"|"legacyMember"|"legacyPage"|"legacyVerify"|"legacyActivate"|"legacyAbort"))
+}
+
 pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root:&Value,action:&Value,namespace:NamespaceId,budget:&mut Budget<'_>)->Result<Maintenance>{
-    if matches!(action["operation"].as_str(),Some("externalBegin"|"externalPage"|"externalVerify"|"externalAbort")){
+    if snapshot_operation(action){
         return external::maintain(writer,baseline,root,action,namespace,budget);
     }
     if !root["payload"]["data"]["taxonomy"]["externalPending"].is_null(){
