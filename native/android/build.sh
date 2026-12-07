@@ -12,11 +12,33 @@ trap 'rm -rf "$stage"' EXIT
 abis=("$@")
 if (( ${#abis[@]} == 0 )); then abis=(arm64-v8a x86_64); fi
 tool_bin="$ndk/toolchains/llvm/prebuilt/${ANDROID_NDK_HOST:-linux-x86_64}/bin"
+# This is a future authorized build step. QAIRT supplies generic HTP runtime
+# libraries and public headers, never model weights or an external AI service.
+qnn_sdk=${QNN_SDK_ROOT:?Set QNN_SDK_ROOT to the licensed installed QAIRT SDK}
+glslc=${GLSLC:-$ndk/shader-tools/${ANDROID_NDK_HOST:-linux-x86_64}/glslc}
+[ -x "$glslc" ] || { echo "Set GLSLC to the installed Vulkan shader compiler" >&2; exit 2; }
+"$glslc" --target-env=vulkan1.1 -O "$here/../acceleration/shaders/tensor.comp" -o "$stage/tensor.spv"
+python3 "$here/../acceleration/embed_spirv.py" "$stage/tensor.spv" "$stage/tensor_spv.h"
 for abi in "${abis[@]}"; do
  case "$abi" in arm64-v8a) triple=aarch64-linux-android ;; x86_64) triple=x86_64-linux-android ;; *) echo "Unsupported ABI $abi" >&2; exit 2 ;; esac
  cc="$tool_bin/${triple}26-clang"
+ cxx="$tool_bin/${triple}26-clang++"
+ mkdir -p "$stage/jni/$abi"
+ "$cxx" -std=c++17 -O3 -fPIC -shared -static-libstdc++ -Wl,-soname,libasterion_accel.so \
+   -I"$qnn_sdk/include/QNN" -I"$stage" -I"$here/../acceleration" \
+   "$here/../acceleration/driver.cpp" "$here/../acceleration/qnn.cpp" \
+   -lvulkan -ldl -llog -o "$stage/jni/$abi/libasterion_accel.so"
+ if [[ "$abi" == arm64-v8a ]]; then
+   qnn_libs=${QNN_ANDROID_LIB_DIR:-$qnn_sdk/lib/aarch64-android}
+   [ -f "$qnn_libs/libQnnHtp.so" ] || { echo "QNN_ANDROID_LIB_DIR lacks libQnnHtp.so" >&2; exit 2; }
+   for library in "$qnn_libs"/*.so; do cp "$library" "$stage/jni/$abi/"; done
+   # Skeleton architecture is selected from the actual deployment SDK/device;
+   # never guessed from a benchmark score or GPU marketing name.
+   dsp_libs=${QNN_DSP_LIB_DIR:?Set QNN_DSP_LIB_DIR to the SDK skeleton directory for the actual phone HTP}
+   for library in "$dsp_libs"/*.so; do cp "$library" "$stage/jni/$abi/"; done
+ fi
  cargo_key=${triple//-/_}
- env "CC_$cargo_key=$cc" "AR_$cargo_key=$tool_bin/llvm-ar" "CARGO_TARGET_${cargo_key^^}_LINKER=$cc" \
+ env "RUSTFLAGS=${RUSTFLAGS:-} -L native=$stage/jni/$abi" "CC_$cargo_key=$cc" "AR_$cargo_key=$tool_bin/llvm-ar" "CARGO_TARGET_${cargo_key^^}_LINKER=$cc" \
    cargo build --locked --release --lib --target "$triple" --manifest-path "$here/../Cargo.toml"
  mkdir -p "$stage/jni/$abi"
  cp "${CARGO_TARGET_DIR:-$here/../target}/$triple/release/libasterion_store.so" "$stage/jni/$abi/"

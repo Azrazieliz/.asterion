@@ -413,6 +413,9 @@ def visual_program(profile, namespace, plan, operations):
 
 
 def _compile_production(profile, namespace, plan, operations):
+    if plan.get("kind") == "native-linguistic-acquisition":
+        from .linguistic_acquisition_native import compile_linguistic_acquisition
+        return compile_linguistic_acquisition(namespace,plan,operations)
     if plan.get("kind") == "native-character-reconstruction":
         from .character_reconstruction_native import compile_character_reconstruction
         return compile_character_reconstruction(namespace, plan, operations)

@@ -311,6 +311,9 @@ pub(crate) fn legacy_entry(store:&impl ChunkRead,taxonomy:&Value,code:&str)->Res
     Index::load(store,&taxonomy["seriesIndex"])?.lookup(store,code)
 }
 pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:NamespaceId,budget:&mut Budget<'_>)->Result<Maintenance>{
+    if root["payload"]["data"]["taxonomy"]["externalAuthority"]["mode"]=="external-authority"&&action["operation"]!="import"{
+        return Err("E_PERMISSION: external SE authority cannot be independently edited or allocated in a replica".into());
+    }
     let mut store=Store{writer,budget:RefCell::new(budget)};
     let taxonomy=&root["payload"]["data"]["taxonomy"];
     if !taxonomy.is_object(){return Err("E_TYPE: actual K07 taxonomy profile required".into());}

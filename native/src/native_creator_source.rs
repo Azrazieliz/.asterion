@@ -193,7 +193,7 @@ impl NativeSession{
         }else if operations.len()==1{Some(operations[0])}
         else if operations.is_empty(){None}
         else{return Err("E_AMBIGUOUS: multiple actual reconstruction mechanisms require an explicit enrolled selection".into());};
-        let needs_fit=request["mode"]=="reconstruction"&&matches!(derivative,"K01"|"K04"|"K05"|"K06");
+        let needs_fit=request["mode"]=="reconstruction"&&matches!(derivative,"K01"|"K04"|"K05"|"K06"|"E07");
         if operation.is_none()&&needs_fit{return Err("E_INCOMPLETE: actual derivative-specific native reconstruction mechanism is not enrolled".into());}
         if request["mode"]=="original"&&request["evidence"].as_array().is_some_and(Vec::is_empty){state["phase"]=json!("assembly");return Ok(());}
         let Some(operation)=operation else{state["phase"]=json!("assembly");return Ok(());};

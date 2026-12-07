@@ -1488,7 +1488,7 @@ def compile_methodology_integration(methodology):
             "complete-same-seed-ordered-native-intervention-lattice")), "finite-nonempty-native-intervention-domain"), integration.get("functions", {}))
 
 
-def compile_methodology_production(methodology, operation_ids):
+def compile_methodology_production(methodology, operation_ids, namespace=None):
     """A complete native specialist task, including all-population repair.
 
     Construction and literal understanding execute their actual file-owned
@@ -1500,7 +1500,9 @@ def compile_methodology_production(methodology, operation_ids):
         return {"op": "native.invoke", "request": R(operation=C(operation_ids[operation]), revision=C("self"), inputs=inputs,
             seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
                 "value": R(operation=C(operation_ids[operation]), seed=G(inputs, "/state/seed", G(inputs, "/seed", I("/seed"))))})}
-    functions = {}
+    from .knowledge_methodology_archive import archive_functions
+    functions = archive_functions(methodology, namespace, invoke)
+    archive = lambda name, *args: Call("methodology.archive." + name, *args)
     control_values = Obj(Map(Entries(I("/controls")), List(At(V("entry"), C(0)),
         G(invoke("methodology.controls", R(control=At(V("entry"), C(0)), score=At(V("entry"), C(1)))), "/result")), "entry"))
     literal = G(invoke("methodology.literal", R(literal=G(V("binding"), "/identity"), context=I("/context"),
@@ -1548,14 +1550,35 @@ def compile_methodology_production(methodology, operation_ids):
     initial = Map(G(V("selection"), "/candidates"), L([("bindings", Call("methodology.bind-literals", G(V("candidate"), "/bindings"), V("index")))],
         Call("methodology.candidate", V("bindings"), V("index"), V("controls"), C(0), C(None), C([]))), "candidate")
     population_call = lambda candidates: invoke("methodology.population", R(candidates=candidates, requested=I("/count")))
+    # Allocate from actual underexplored feasible bins, cross compatible native
+    # interiors, then run the same constructor and all subset interventions.
+    # Mutation alone never establishes joint artistic integration.
+    reproduction_seed = R(seed=I("/seed"), generation=Z("add", V("repair"), C(1)), candidate=G(V("candidate"), "/index"))
+    offspring = L([
+        ("allocation", archive("allocate", G(V("generation"), "/archive"), V("candidate"), reproduction_seed)),
+        ("reproduction", archive("reproduce", G(V("allocation"), "/parent"), G(V("allocation"), "/donor"),
+            G(V("allocation"), "/target"), reproduction_seed, I("/context"))),
+        ("proposal", T(G(V("reproduction"), "/available"), G(V("reproduction"), "/native"), G(V("candidate"), "/native"))),
+        ("child", Call("methodology.candidate", G(V("candidate"), "/bindings"), G(V("candidate"), "/index"), V("controls"),
+            Z("add", V("repair"), C(1)), V("proposal"),
+            R(population=V("population"), failures=V("failures"), archiveReproduction=V("reproduction")))),
+        ("child", Merge(V("child"), R(reproduction=V("reproduction")))),
+        ("archive", archive("observe", G(V("allocation"), "/archive"), V("child"), I("/context")))],
+        R(archive=V("archive"), population=Concat(G(V("generation"), "/population"), List(V("child")))))
+    generation = Fold(V("population"), R(archive=G(V("prior"), "/archive"), population=C([])), offspring, "candidate", "generation")
+    selected_population = T(Q("eq", G(V("selectionSearch"), "/best"), C(None)), V("population"), G(V("selectionSearch"), "/best/population"))
+    functions["methodology.choose-population"] = {"parameters": ["archive", "population"], "body": L([
+        ("selectionSearch", archive("select-batch", archive("select-initial", V("archive"), V("population"), I("/context"))))],
+        R(population=selected_population, search=V("selectionSearch")))}
     repair = L([("prior", V("acc")), ("population", G(V("prior"), "/population")),
-        ("failures", G(V("prior"), "/validation/failures")),
-        ("population", Map(V("population"), Call("methodology.candidate", G(V("candidate"), "/bindings"), V("index"), V("controls"),
-            Z("add", V("repair"), C(1)), G(V("candidate"), "/native"), R(population=V("population"), failures=V("failures"))), "candidate")),
-        ("validationCall", population_call(V("population")))],
-        R(population=V("population"), validation=G(V("validationCall"), "/result"),
+        ("failures", G(V("prior"), "/validation/failures")), ("generation", generation),
+        ("chosen", Call("methodology.choose-population", G(V("generation"), "/archive"), G(V("generation"), "/population"))),
+        ("population", G(V("chosen"), "/population")), ("validationCall", population_call(V("population")))],
+        R(population=V("population"), validation=G(V("validationCall"), "/result"), archive=G(V("generation"), "/archive"),
+          generation=Z("add", V("repair"), C(2)), selectionSearch=G(V("chosen"), "/search"),
           journal=Concat(G(V("prior"), "/journal"), List(R(repair=Z("add", V("repair"), C(1)), failures=V("failures"),
-            receipt=G(V("validationCall"), "/receipt"), nativeDigest={"op": "digest", "domain": "methodology-population/v1", "value": V("population")})))))
+            receipt=G(V("validationCall"), "/receipt"), archive=G(V("generation"), "/archive"), selectionSearch=G(V("chosen"), "/search"),
+            nativeDigest={"op": "digest", "domain": "methodology-population/v1", "value": V("population")})))))
     producer = I("/producer")
     production_inputs = Merge(G(producer, "/inputs"), Obj(List(List(G(producer, "/constructionRole"),
         R(native=G(V("candidate"), "/native"), constraints=G(V("candidate"), "/validation"), integration=G(V("candidate"), "/integrationEvidence"),
@@ -1569,12 +1592,19 @@ def compile_methodology_production(methodology, operation_ids):
         ("selection", G(V("selectionCall"), "/result"))],
         T(Q("ne", G(V("selection"), "/state"), C("bound-selection")),
             R(state=C("clarification-required"), population=C([]), validation=V("selection"), outputs=C([]), journal=List(V("selectionCall")), receiverModified=C(False), empiricalAcceptance=C("pending")),
-            L([("controls", control_values), ("population", initial), ("validationCall", population_call(V("population"))),
-                ("initial", R(population=V("population"), validation=G(V("validationCall"), "/result"), journal=List(V("selectionCall"), V("validationCall")))),
+            L([("controls", control_values), ("population", initial),
+                ("archive", archive("observe-population", archive("initial"), V("population"), I("/context"))),
+                ("chosen", Call("methodology.choose-population", V("archive"), V("population"))),
+                ("population", G(V("chosen"), "/population")), ("validationCall", population_call(V("population"))),
+                ("initial", R(population=V("population"), validation=G(V("validationCall"), "/result"), archive=V("archive"),
+                    generation=C(1), selectionSearch=G(V("chosen"), "/search"),
+                    journal=List(V("selectionCall"), V("validationCall"), R(kind=C("native-archive-selection"), archive=V("archive"), search=G(V("chosen"), "/search"))))),
                 ("final", G({"op": "iterate", "initial": V("initial"),
-                    "condition": Q("ne", G(V("acc"), "/validation/state"), C("native-predicates-satisfied")), "body": repair,
+                    "condition": Either(Q("ne", G(V("acc"), "/validation/state"), C("native-predicates-satisfied")),
+                        Q("lt", G(V("acc"), "/generation"), C(methodology["archiveSearch"]["bounds"]["minimumGenerations"]))), "body": repair,
                     "maximum": I("/maximumRepairs"), "stateName": "acc", "indexName": "repair"}, "/state")),
-                ("ready", Q("eq", G(V("final"), "/validation/state"), C("native-predicates-satisfied")))],
+                ("ready", Both(Q("eq", G(V("final"), "/validation/state"), C("native-predicates-satisfied")),
+                    Q("ge", G(V("final"), "/generation"), C(methodology["archiveSearch"]["bounds"]["minimumGenerations"]))))],
                 R(state=T(V("ready"), C("constructed-native-population"), C("native-population-repair-bound")), population=G(V("final"), "/population"),
                   validation=G(V("final"), "/validation"), outputs=T(V("ready"), outputs, C([])), journal=G(V("final"), "/journal"),
                   receiverModified=C(False), empiricalAcceptance=C("pending-independent-finished-work-evaluation"))))), "native-specialist-population-budget"), functions)
@@ -2750,8 +2780,8 @@ def _validate_program(program, allowed_references):
         allowed = {"input", "const", "var", "let", "if", "array", "record", "object", "entries", "get", "at", "map", "filter", "fold",
                    "call", "native.query", "native.invoke", "arithmetic", "integer", "compare", "and", "or", "not", "assert", "match", "rewrite",
                    "patch", "length", "keys", "normalize", "digest", "chunk.digest", "concat", "sort", "unique", "merge", "range", "identity", "random", "rational",
-                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "geometry.ray-query", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.reconstruct-solid", "geometry.depth-features", "group", "iterate", "attempt",
-                   "bytes.sha256", "bytes.length", "bytes.concat", "text.length", "text.chars", "text.slice"}
+                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "signal.fit-acoustics", "geometry.ray-query", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.reconstruct-solid", "geometry.depth-features", "group", "iterate", "attempt",
+                   "bytes.sha256", "bytes.length", "bytes.concat", "text.length", "text.chars", "text.slice", "text.byte-length", "text.realize-grammar", "text.acquire-grammar", "text.acquire-morphology", "text.apply-morphology"}
         stack = [program["body"], *[function["body"] for function in program.get("functions", {}).values()]]
         while stack:
             value = stack.pop()
@@ -3669,10 +3699,10 @@ class KnowledgeProvider:
         if method.get("roleFitting") is not None:
             operation_ids["methodology.propose-native"] = assembly.operation(proposal)
             operation_ids["methodology.fit-roles-stage"] = assembly.operation("methodology.fit-roles-stage")
-        assembly.program("methodology.produce", compile_methodology_production(method, operation_ids), ordinary_contract("methodology", "produce",
+        assembly.program("methodology.produce", compile_methodology_production(method, operation_ids, assembly.namespace), ordinary_contract("methodology", "produce",
             ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed"],
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), creative=True)
-        assembly.program("methodology.produce-task", compile_laboratory(method, operation_ids, profile_id, laboratory_task),
+        assembly.program("methodology.produce-task", compile_laboratory(method, operation_ids, profile_id, laboratory_task, assembly.namespace),
             ordinary_contract("methodology", "produce-task", TASK_INPUTS, TASK_OUTPUTS, nullable=["nativeState", "continuation"]),
             dependencies=[profile_id, *operation_ids.values()])
         stage_steps = min(64, method["roleFitting"]["search"]["maximumAssignments"] + method["roleFitting"]["search"]["maximumPartitionNodes"]) if method.get("roleFitting") else 64
@@ -3985,9 +4015,11 @@ class KnowledgeProvider:
             creative=True, dependencies=[*illustrations.values(), assembly.operation("style.apply"), assembly.operation("style.study.encode")])
 
     def _artist(self, assembly, artist, descriptors, item, evidence, context, budget):
+        from .knowledge_music_evidence import grounded_artist_observations
+        artist.update(grounded_artist_observations(artist, evidence, context=context, budget=budget))
         artist["eras"] = keyed(artist["eras"])
         if artist.get("scoreObservations"):
-            fitted = fit_artist_observations(artist["scoreObservations"], budget=budget)
+            fitted = fit_artist_observations([row for row in artist["scoreObservations"] if row["partition"] == "fit"], budget=budget)
             for era, grammar in fitted.items():
                 existing = artist["eras"].get(era)
                 if existing is None:
@@ -4008,13 +4040,13 @@ class KnowledgeProvider:
             for era in scopes:
                 if era not in artist["eras"]:
                     fail("unscoped_artist_era", "Aligned musical construction evidence has no actual era scope", era=era)
-                artist["eras"][era] = fit_artist_native_structure(artist["structureObservations"], era, artist["eras"][era], budget=budget)
+                artist["eras"][era] = fit_artist_native_structure([row for row in artist["structureObservations"] if row["partition"] == "fit"], era, artist["eras"][era], budget=budget)
         if artist.get("instrumentObservations"):
             from .knowledge_music import fit_native_articulations
             for era in {observation["era"] for observation in artist["instrumentObservations"]}:
                 if era not in artist["eras"]:
                     fail("unscoped_artist_era", "Acoustic acquisition evidence has no actual creative-era scope", era=era)
-                artist["eras"][era] = fit_native_articulations(artist["instrumentObservations"], era, artist["eras"][era], artist["instrumentFitPolicy"], budget=budget)
+                artist["eras"][era] = fit_native_articulations([row for row in artist["instrumentObservations"] if row["partition"] == "fit"], era, artist["eras"][era], artist["instrumentFitPolicy"], budget=budget)
         if artist.get("fingerprintObservations"):
             from .knowledge_music import acquire_score_fingerprints
             acquired = acquire_score_fingerprints(artist["fingerprintObservations"], artist["originality"]["scorePolicies"], budget=budget)

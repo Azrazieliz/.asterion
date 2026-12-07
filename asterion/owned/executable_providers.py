@@ -143,6 +143,16 @@ class ExecutableNativeConstructor:
                 "contract":contract(name,inputs,["signal","sampleRate","clock","state","measurement"],nullable=nullable)})
             return name
 
+        def language_acquisition(base,label,text_decode):
+            from .linguistic_acquisition_native import linguistic_policy
+            from .knowledge_reconstruction_native import reconstruction_contract
+            acquired=linguistic_policy(assets["linguistic_acquisition"])
+            if not set(acquired["calibration"]["evidence"])<=actual.keys():
+                raise OwnedFault("unavailable_linguistic_calibration","Linguistic induction calibration is outside the actual acquired evidence")
+            plans.append({**base,"operation":"acquire/native/E07/"+label,"kind":"native-linguistic-acquisition","derivative":"E07",
+                "entries":{"text_decode":text_decode},"linguistic_policy":acquired,"mode":"deterministic","input_defaults":{},
+                "contract":reconstruction_contract("E07")})
+
         def flow(name, profile, native_count, *, root="", source=False):
             shapes={"state":profile["latent_shape"],"time":[1],"native":[1,native_count,spec.context_width],"native_mask":[1,1,1,native_count]}
             if source:
@@ -576,6 +586,7 @@ class ExecutableNativeConstructor:
                 native_entries["semantic_parser"]=decoder(prefix+"duplex-semantics",{"type":"null"},"semantic_parser",{**profile,"decode_policy":"semantic_parser_policy"},
                     assets["semantic_limits"]["context_capacity"],dynamic_schema="value_schema",captured=True)
                 native_entries["source_decode"]=codec(prefix+"source-document","text",kernel="media.decode")
+                language_acquisition(plan,label,native_entries["source_decode"])
                 native_entries["claim_tokens"]=prefix+"claim-tokens"
                 entries.append({"operation":native_entries["claim_tokens"],"entry":"sequence.tokenize","tokenizer":tokenizer,
                     "token_capacity":profile["entailment_token_capacity"],"max_input_bytes":maximum_input,"input_name":"captured","text_only":False,
@@ -673,6 +684,7 @@ class ExecutableNativeConstructor:
                         nullable=("deterministic","track","schedule","embeddedImage")))
                     plans.append(observation_plan)
                 from ..knowledge_vocal_acquisition import acquisition_policy as vocal_policy, acquisition_contract as vocal_contract
+                language_acquisition(plan,label,prefix+"source-text")
                 vocal = vocal_policy(assets["vocal_identity_acquisition"])
                 if not set(vocal["calibration"]["evidence"]) <= set(item.evidence_roots):
                     raise OwnedFault("permission_denied", "Vocal fitting calibration is outside the actual E09 acquisition evidence")
@@ -693,7 +705,8 @@ class ExecutableNativeConstructor:
                     if not set(reconstruction["calibration"]["evidence"]) <= set(item.evidence_roots):
                         raise OwnedFault("permission_denied","Native Knowledge reconstruction calibration is outside actual acquired evidence")
                     plans.append({**plan,"operation":"reconstruct/native/"+derivative+"/"+label,"kind":"native-knowledge-reconstruction",
-                        "derivative":derivative,"entries":{},"reconstruction_policy":reconstruction,
+                        "derivative":derivative,"entries":({"audio_decode":prefix+"source-audio"} if derivative=="K05" else
+                            {"image_decode":prefix+"source-image","geometry_decode":geometry_decode} if derivative=="K04" else {}),"reconstruction_policy":reconstruction,
                         "mode":"deterministic","input_defaults":{},"contract":reconstruction_contract(derivative)})
                 for derivative in (f"K{i:02}" for i in range(1,8)):
                     name=prefix+derivative+"-construction"
@@ -778,9 +791,9 @@ class ExecutableNativeConstructor:
                 "actions":{plan["operation"]:{"operation":plan["operation"],"mode":"deterministic",
                     **({"hostOperation":"nativeCreator","derivative":plan["derivative"],
                         **({"reconstructionOperation":next(candidate["operation"] for candidate in plans
-                            if candidate.get("derivative")==plan["derivative"] and candidate.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction")
+                            if candidate.get("derivative")==plan["derivative"] and candidate.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction","native-linguistic-acquisition")
                             and candidate["operation"].rsplit("/",1)[-1]==plan["operation"].rsplit("/",1)[-1])}
-                            if plan["derivative"] in ("K01","K04","K05","K06") else {})} if plan.get("kind")=="native-neutral-file" else {})} for plan in plans},
+                            if plan["derivative"] in ("K01","K04","K05","K06","E07") else {})} if plan.get("kind")=="native-neutral-file" else {})} for plan in plans},
                 "inputSlots":[{"id":"evidence","label":"Authorized source evidence","acceptedMimeTypes":["image/png","audio/wav","video/mp4","model/gltf-binary","text/plain","application/json"],
                     "extensions":[],"required":False,"multiple":True,"maxBytes":configuration["maximum_evidence_bytes"],"nativeRoles":["evidence"]}],
                 "providerEffects":"host-authorized-acquisition-construction-and-publication"},role="executable.production")
@@ -814,6 +827,8 @@ class ExecutableNativeConstructor:
             "improvements":[],"regressions":[],"boundaries":configuration["declared_boundaries"]},role="executable.evolution")
         assembly.data={"domain":item.derivative,"architecture":spec.record(),"resourceProfiles":capacities,
                        "nativeStructures":configuration["native_structures"],"acquisitionState":"trained_candidate"}
+        if item.derivative in ("E07","E09"):
+            assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]
         if item.derivative == "E09":
             assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans
                 if plan.get("kind") == "native-neutral-file" and plan["derivative"] == derivative] for derivative in DERIVATIVES}
@@ -824,7 +839,7 @@ class ExecutableNativeConstructor:
                 for modality in ("image","audio","video","geometry","text")}
             assembly.data["vocalAcquisitionOperations"] = [plan["operation"] for plan in plans if plan.get("kind") == "native-vocal-acquisition"]
             assembly.data["nativeReconstructionOperations"] = {derivative:[plan["operation"] for plan in plans
-                if plan.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction") and plan["derivative"] == derivative] for derivative in ("K01","K04","K05","K06")}
+                if plan.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction","native-linguistic-acquisition") and plan["derivative"] == derivative] for derivative in ("K01","K04","K05","K06","E07")}
         resolver_native={"namespace":assembly.namespace,"records":assembly.records,"content":assembly.content,
                          "data":assembly.data,"operations":assembly.operations}
         resolver=self.resolver(item,resolver_native,context) if callable(self.resolver) else deepcopy(self.resolver)

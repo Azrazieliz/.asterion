@@ -7,8 +7,51 @@ template, generated score proposal or artist name supplies observed counts.
 """
 from __future__ import annotations
 
-from .knowledge_providers import C,V,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Entries,Obj
+from .knowledge_providers import C,V,I,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Entries,Obj
 from .owned.knowledge_reconstruction_native import G,All,Not,Unique,Sum,Max,Flat
+
+
+def music_source_functions(namespace, plan, operations):
+    """Materialize selected acoustic samples from exact authorized originals.
+
+    Native source I/O precedes the pure fitting attempt. A model-proposed signal
+    never reaches the numerical fitter; only actual decoded bytes do.
+    """
+    from .owned.production_native import resource_functions, native_invocation
+    functions=resource_functions()
+    policy=plan["reconstruction_policy"].get("acoustics")
+    if policy is None:
+        return functions
+    decode=operations[plan["entries"]["audio_decode"]]
+    selected=G(V("row"),"/sourceSelection")
+    matching=Filter(I("/evidence"),Q("eq",G(V("item"),"/root"),G(V("selection"),"/root")))
+    source=At(Require(Q("eq",Len(matching),C(1)),matching,"one-exact-acoustic-original"),C(0))
+    decoded=G(native_invocation(namespace,decode,R(bytes=G(V("read"),"/bytes"),track=G(V("selection"),"/track",None))),"/result")
+    start=G(V("selection"),"/startSample");end=G(V("selection"),"/endSample")
+    channel_rows=G(V("selection"),"/channels")
+    values=Flat(Map(channel_rows,Map(Range(start,end),At(G(V("decoded"),"/audio/values"),
+        Z("add",Z("mul",V("channel"),G(V("decoded"),"/audio/shape/2")),V("sample"))),"sample"),"channel"))
+    actual=Merge(V("row"),R(signal=R(shape=List(C(1),Len(channel_rows),Z("sub",end,start)),values=values,dtype=C("float64")),
+        sampleRate=G(V("decoded"),"/sampleRate"),onsetSample=Z("sub",G(V("row"),"/onsetSample"),start),
+        sourceSha256=G(V("decoded"),"/sourceSha256"),sampleBinding=V("selection"),signalOrigin=C("actual-decoded-original-samples")))
+    body=L([("selection",selected),("source",source),("descriptor",G(V("source"),"/native/nativeResource/descriptor")),
+        ("sourceBound",Require(Both(Q("in",G(V("source"),"/root"),G(V("row"),"/sourceRoots")),
+            Q("eq",G(V("source"),"/sha256"),G(V("selection"),"/sha256")),
+            Q("eq",G(V("descriptor"),"/sha256"),G(V("source"),"/sha256")),
+            Q("le",G(V("descriptor"),"/size"),C(policy["maximumSourceBytes"]))),C(True),"actual-acoustic-source-byte-binding")),
+        ("read",Call("read_resource",G(V("source"),"/native/nativeResource/source"))),
+        ("readBound",Require(Both(Q("eq",G(V("read"),"/metadata/size"),G(V("descriptor"),"/size")),
+            Q("eq",{"op":"bytes.sha256","value":G(V("read"),"/bytes")},G(V("source"),"/sha256"))),C(True),"exact-acoustic-source-read")),
+        ("decoded",decoded)],Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("source"),"/sha256")),
+            Q("eq",G(V("decoded"),"/sampleRate"),G(V("row"),"/sampleRate")),
+            Q("eq",G(V("decoded"),"/audio/shape/0"),C(1)),Q("ge",start,C(0)),Q("gt",end,start),
+            Q("le",end,G(V("decoded"),"/audio/shape/2")),Q("le",Z("sub",end,start),C(policy["maximumSamples"])),
+            Q("gt",Len(channel_rows),C(0)),Q("eq",Len(Unique(channel_rows)),Len(channel_rows)),
+            All(channel_rows,Both(Q("ge",V("item"),C(0)),Q("lt",V("item"),G(V("decoded"),"/audio/shape/1")))),
+            Q("ge",G(V("row"),"/onsetSample"),start),Q("le",Z("add",G(V("row"),"/onsetSample"),G(V("row"),"/gateSamples")),end)),
+        actual,"acoustic-fit-uses-complete-selected-original-sample-window"))
+    functions["music.prepare-source"]={"parameters":["row"],"body":T(Q("eq",G(V("row"),"/kind"),C("acoustic-articulation")),body,V("row"))}
+    return functions
 
 
 def music_functions(policy):
@@ -105,6 +148,26 @@ def music_functions(policy):
                 Map(Range(C(1),Len(V("events"))),A("abs",Z("sub",G(At(V("events"),V("i")),"/pitch"),G(At(V("events"),Z("sub",V("i"),C(1))),"/pitch"))),"i"))))),
             unacquiredRange=Filter(V("heldout"),Either(Q("lt",G(V("item"),"/pitch"),V("low")),Q("gt",G(V("item"),"/pitch"),V("high")))),
             observedRangeIsInstrumentLimit=C(False))))
+    # Modal topology is an acquired hypothesis; every retained frequency,
+    # decay, rise, amplitude and phase is fitted against actual original PCM.
+    # The native solver streams its design accumulation, so fit memory grows
+    # with topology rather than recording duration or corpus size.
+    acoustic_policy=policy.get("acoustics")
+    if acoustic_policy is not None:
+        fitted={"op":"signal.fit-acoustics","model":G(At(V("rows"),C(0)),"/sourceModel"),
+            "observations":V("rows"),"policy":C(acoustic_policy)}
+        define("music.acoustics",["rows"],L([("scope",List(G(At(V("rows"),C(0)),"/era"),
+            G(At(V("rows"),C(0)),"/instrument"),G(At(V("rows"),C(0)),"/articulation"))),
+            ("model",G(At(V("rows"),C(0)),"/sourceModel")),
+            ("consistent",Require(All(V("rows"),Both(Q("eq",G(V("item"),"/kind"),C("acoustic-articulation")),
+                Q("eq",List(G(V("item"),"/era"),G(V("item"),"/instrument"),G(V("item"),"/articulation")),V("scope")),
+                Q("eq",G(V("item"),"/sourceModel"),V("model")))),C(True),"one-actual-acoustic-topology-and-articulation-scope")),
+            ("result",fitted)],Require(Q("eq",G(V("result"),"/state"),C("fitted")),
+                R(schema=C("asterion.fitted-native-articulation/1"),era=At(V("scope"),C(0)),instrument=At(V("scope"),C(1)),
+                    articulation=At(V("scope"),C(2)),model=G(V("result"),"/model"),measurement=G(V("result"),"/measurement"),
+                    independentAudibleAcceptance=C("required")),"acoustic-source-fit-or-independent-selection-unresolved")))
+    else:
+        define("music.acoustics",["rows"],Require(C(False),C(None),"acoustic-native-acquisition-policy-not-enrolled"))
     define("music.compute",["rows"],L([("fit",Filter(V("rows"),Q("eq",G(V("item"),"/partition"),C("fit")))),
         ("selection",Filter(V("rows"),Q("eq",G(V("item"),"/partition"),C("selection")))),("kind",G(At(V("rows"),C(0)),"/kind")),
         ("scope",List(G(At(V("rows"),C(0)),"/era"),G(At(V("rows"),C(0)),"/ticksPerBeat"),G(At(V("rows"),C(0)),"/role")))],
@@ -115,7 +178,8 @@ def music_functions(policy):
             T(Q("eq",V("kind"),C("motif")),Call("music.motifs",V("fit"),V("selection")),
                 T(Q("eq",V("kind"),C("arrangement")),Call("music.arrangement",V("fit"),V("selection")),Call("music.grammar",V("fit"),V("selection")))),
             "independent-native-artist-evidence-and-clock-required")))
-    define("fit.system",["system","rows"],L([("result",{"op":"attempt","value":Call("music.compute",V("rows"))})],
+    define("fit.system",["system","rows"],L([("result",{"op":"attempt","value":T(
+        Q("eq",G(At(V("rows"),C(0)),"/kind"),C("acoustic-articulation")),Call("music.acoustics",V("rows")),Call("music.compute",V("rows")))})],
         T(G(V("result"),"/accepted"),R(system=V("system"),state=C("fitted"),fit=Call("fit.envelope",V("rows"),G(At(V("rows"),C(0)),"/kind"),
             G(V("result"),"/value"),List(R(scope=C("native Artist reconstruction"),status=C("independent-audible-acceptance-required"),
                 sourceUncertainty=Map(V("rows"),G(V("item"),"/uncertainty",[])))))),

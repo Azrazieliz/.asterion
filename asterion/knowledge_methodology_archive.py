@@ -29,7 +29,7 @@ def validate_archive_policy(methodology):
     if not policy.get("authority") or not policy.get("scope") or not policy.get("evidence"):
         fail("unscoped_methodology_archive", "Archive measurements and variation require their own authority, scope and evidence")
     axes = keyed(policy.get("axes", {}))
-    if not axes or {axis.get("family") for axis in axes.values()} != FAMILIES:
+    if not axes or not FAMILIES <= {axis.get("family") for axis in axes.values()}:
         fail("incomplete_methodology_archive", "Archive axes must measure actual role topology, function distribution, silhouette and expression")
     for name, axis in axes.items():
         if axis.get("path"):
@@ -177,8 +177,11 @@ def archive_functions(methodology, namespace, invoke):
     adjacent = unique(Fold(Entries(G(V("graph"), "/relations")), C([]), L([("targets", call("targets", At(V("edge"), C(1))))],
         T(Q("gt", Len(Filter(V("targets"), Q("in", V("item"), V("region")))), C(0)), Concat(V("acc"), V("targets")), V("acc"))), "edge"))
     define("adjacent", ["graph", "region"], Filter(adjacent, neg(Q("in", V("item"), V("region")))))
+    # A region is a set. Canonical ordering prevents two traversal histories
+    # from consuming separate frontier slots for the same connected region.
     growth = unique(Fold(G(V("growth"), "/frontier"), C([]), Concat(V("acc"),
-        Map(call("adjacent", V("graph"), V("region")), unique(Concat(V("region"), List(V("item")))))), "region"))
+        Map(call("adjacent", V("graph"), V("region")),
+            {"op": "sort", "order": "canonical", "value": unique(Concat(V("region"), List(V("item"))))})), "region"))
     grow = L([("next", growth), ("remaining", Z("sub", C(bounds["maximumRegions"]), Len(G(V("growth"), "/regions")))),
         ("kept", take(V("next"), V("remaining")))], R(frontier=V("kept"), regions=Concat(G(V("growth"), "/regions"), V("kept")),
             truncated=Either(G(V("growth"), "/truncated"), Q("gt", Len(V("next")), V("remaining")))))
@@ -267,7 +270,9 @@ def _crossover_functions(functions, methodology, namespace, call, define, policy
                     "crossover-result-has-actual-closed-native-incidence")), "crossover-preserves-context-and-fresh-internal-identities"))
     pair = L([("recipientRegion", call("region", V("recipient"), V("recipientNodes"))),
         ("donorRegion", call("region", V("donor"), V("donorNodes")))],
-        Require(Q("eq", Len(G(V("recipientRegion"), "/boundary")), Len(G(V("donorRegion"), "/boundary"))), L([
+        Require(Both(Q("eq", Len(G(V("recipientRegion"), "/boundary")), Len(G(V("donorRegion"), "/boundary"))),
+            Q("gt", Len(G(V("recipientRegion"), "/interior")), C(0)),
+            Q("gt", Len(G(V("donorRegion"), "/interior")), C(0))), L([
             ("costs", costs), ("feasibility", call("ports.feasibility", V("costs"), Len(G(V("recipientRegion"), "/boundary"))))],
             Require(G(V("feasibility"), "/feasible"), graft, "actual-typed-crossover-boundary-bijection")),
             "crossover-interface-cardinality"))

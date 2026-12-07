@@ -12,6 +12,16 @@ fn product(values:&[usize])->Result<u64>{Ok(u64::try_from(extent(values)?)?)}
 /// one real adjoint into an existing input edge, including repeated edges.
 pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,b:&mut Budget,c:&AtomicBool,
     mut add:impl FnMut(usize,usize,f64)->Result<()>)->Result<()> {
+    if g.len()!=out.values.len()||g.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual finite output adjoint required".into());}
+    if let Some(gradients)=crate::native_acceleration::backward(op,args,out,g,attrs,b,c)?{
+        for(argument,values)in gradients.into_iter().enumerate(){for(index,value)in values.into_iter().enumerate(){add(argument,index,value)?;}}return Ok(());
+    }
+    let before=b.work;let start=std::time::Instant::now();let result=backward_reference(op,args,out,g,attrs,b,c,add);
+    b.acceleration.record_reference(op,"backward",start.elapsed().as_nanos().min(u64::MAX as u128)as u64,b.work.saturating_sub(before));result
+}
+
+pub(crate) fn backward_reference(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,b:&mut Budget,c:&AtomicBool,
+    mut add:impl FnMut(usize,usize,f64)->Result<()>)->Result<()> {
     if g.len()!=out.values.len()||g.iter().any(|value|!value.is_finite()){return Err("E_NUMERIC: finite adjoint with the exact native output extent required".into());}
     b.charge(product(&[g.len(),8])?,c)?;
     match op{

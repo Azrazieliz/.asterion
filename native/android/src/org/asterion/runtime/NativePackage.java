@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class NativePackage implements Closeable {
     static { System.loadLibrary("asterion_store"); }
     private final AtomicLong handle;
+    private volatile NexusCanonicalActions canonicalActions;
     public NativePackage(File file) throws IOException { this(file, "{}"); }
     public NativePackage(File file, String hostOptionsJson) throws IOException {
         this(file.getCanonicalPath(),hostOptionsJson);
@@ -33,7 +34,19 @@ public final class NativePackage implements Closeable {
     static NativePackage openDescriptor(int fd,boolean wasm) throws IOException {
         return new NativePackage("/proc/self/fd/"+fd,wasm?"{\"wasm\":true}":"{}");
     }
-    public String request(String json) throws IOException { return request0(handle.get(), json); }
+    public String request(String json) throws IOException {
+        NativeAcceleration.enterWorker();
+        String result=request0(handle.get(), json);
+        NexusCanonicalActions actions=canonicalActions;
+        return actions==null?result:actions.complete(this,json,result);
+    }
+    /** The embedding owner binds its explicit single-authority grant once.
+     * Subsequent unambiguous canonical conversation executes the real remote
+     * transaction through that provider; no second local taxonomy is edited. */
+    public void bindCanonicalAuthority(NexusCanonicalActions actions){canonicalActions=actions;}
+    /** Persist only disposable compiled mechanisms after an authorized task;
+     * invokes no model and never changes the Asterion revision. */
+    public void retainCompiledMechanisms(){NativeAcceleration.saveWorkerCaches();}
     /** Worker-thread only. The caller must expose this as its approved asset.import capability.
      * A live Nexus grant is held until native construction returns; no library copy,
      * remote compute service, or credential transfer is involved. */

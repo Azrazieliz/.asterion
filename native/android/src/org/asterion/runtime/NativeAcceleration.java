@@ -1,0 +1,67 @@
+package org.asterion.runtime;
+
+import android.content.Context;
+import java.io.*;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+
+/** Host configuration for the generic phone runtime, with disposable compiled
+ * caches scoped to the current native worker. Asterion files cannot supply a
+ * library directory or replace the trusted driver. Thermal polling also runs
+ * through the NDK for programmatic users without an Activity. */
+public final class NativeAcceleration {
+    static { System.loadLibrary("asterion_store"); }
+    private static volatile File cacheDirectory;
+    private static final long MAXIMUM_CACHE_BYTES=64L<<20;
+    private static final ThreadLocal<Boolean> entered=new ThreadLocal<>();
+    private NativeAcceleration() {}
+    public static synchronized void initialize(Context context) throws IOException {
+        Context app=context.getApplicationContext();
+        File libraries=new File(app.getApplicationInfo().nativeLibraryDir).getCanonicalFile();
+        if(!libraries.isDirectory())throw new IOException("E_UNAVAILABLE: actual packaged native libraries");
+        initialize0(libraries.getPath());
+        File cache=new File(app.getCodeCacheDir(),"asterion-numerical");
+        if(!cache.isDirectory()&&!cache.mkdirs())throw new IOException("E_UNAVAILABLE: private compiled cache directory");
+        cacheDirectory=cache.getCanonicalFile();
+    }
+    /** Call on the same worker that will perform numerical work. A damaged or
+     * incompatible disposable cache is deleted and compilation remains local. */
+    static void enterWorker() {
+        File root=cacheDirectory;if(root==null||Boolean.TRUE.equals(entered.get()))return;
+        entered.set(true);
+        for(String backend:new String[]{"vulkan","qnn-htp"}){
+            File file=new File(root,backend+".cache");if(!file.isFile())continue;
+            try {
+                long length=file.length();if(length<32||length>MAXIMUM_CACHE_BYTES+32)throw new IOException("E_CACHE: bounded cache length");
+                byte[] expected=new byte[32],body=new byte[(int)length-32];
+                try(DataInputStream input=new DataInputStream(new FileInputStream(file))){input.readFully(expected);input.readFully(body);if(input.read()!=-1)throw new IOException("E_CACHE: changed cache length");}
+                if(!MessageDigest.isEqual(expected,sha256(body)))throw new IOException("E_CACHE: compiled bytes changed");
+                import0(backend,body);
+            } catch(IOException failure) { if(!file.delete())file.deleteOnExit(); }
+        }
+    }
+    /** Worker-thread only. Writes a complete temporary and atomically renames;
+     * caches contain no canonical parameters and never prove competence. */
+    static void saveWorkerCaches() {
+        File root=cacheDirectory;if(root==null)return;
+        for(String backend:new String[]{"vulkan","qnn-htp"}){
+            File temporary=null;
+            try {
+                byte[] body=export0(backend,MAXIMUM_CACHE_BYTES);if(body==null)return;
+                temporary=File.createTempFile(backend+"-",".pending",root);
+                try(FileOutputStream output=new FileOutputStream(temporary)){output.write(sha256(body));output.write(body);output.getFD().sync();}
+                Files.move(temporary.toPath(),new File(root,backend+".cache").toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            } catch(IOException ignored) { /* Cache creation is not operation acceptance. */ }
+            finally {if(temporary!=null&&temporary.exists())temporary.delete();}
+        }
+    }
+    public static void trimWorker(){trim0();}
+    public static void thermalStatus(int status)throws IOException{thermal0(status);}
+    private static byte[] sha256(byte[]bytes)throws IOException{try{return MessageDigest.getInstance("SHA-256").digest(bytes);}catch(java.security.NoSuchAlgorithmException error){throw new IOException(error);}}
+    private static native void initialize0(String appNativeLibraryDirectory)throws IOException;
+    private static native void import0(String backend,byte[]bytes)throws IOException;
+    private static native byte[] export0(String backend,long maximumBytes)throws IOException;
+    private static native void thermal0(int status)throws IOException;
+    private static native void trim0();
+}

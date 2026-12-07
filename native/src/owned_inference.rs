@@ -24,9 +24,9 @@ impl Tensor {
     pub fn bytes(&self) -> Result<u64> { Ok(u64::try_from(self.values.len())?.checked_mul(4).ok_or("E_LIMIT: bytes")?) }
 }
 
-pub struct Budget { pub max_bytes: u64, pub max_work: u64, pub work: u64, pub live_bytes: u64, pub peak_bytes: u64 }
+pub struct Budget { pub max_bytes: u64, pub max_work: u64, pub work: u64, pub live_bytes: u64, pub peak_bytes: u64, pub acceleration: crate::native_acceleration::State }
 impl Budget {
-    pub fn new(max_bytes: u64, max_work: u64) -> Self { Self { max_bytes, max_work, work: 0, live_bytes: 0, peak_bytes: 0 } }
+    pub fn new(max_bytes: u64, max_work: u64) -> Self { Self { max_bytes, max_work, work: 0, live_bytes: 0, peak_bytes: 0, acceleration: crate::native_acceleration::State::default() } }
     pub fn charge(&mut self, work: u64, cancelled: &AtomicBool) -> Result<()> {
         if cancelled.load(Ordering::Relaxed) { return Err("E_CANCELLED".into()); }
         self.work = self.work.checked_add(work).ok_or("E_LIMIT: work overflow")?;
@@ -337,6 +337,7 @@ pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<
         },
         "linear"=>{
             let w=&args[1].shape;if x.is_empty()||w.len()!=2||x.last()!=w.get(1){return Err("E_MODEL: linear dimensions".into());}
+            if args.get(2).is_some_and(|bias|bias.shape!=vec![w[0]]){return Err("E_MODEL: linear bias dimensions".into());}
             let mut shape=x.to_vec();*shape.last_mut().ok_or("E_MODEL: linear rank")?=w[0];shape
         },
         "conv"|"conv_transpose"=>{
@@ -344,7 +345,7 @@ pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<
             let w=&args[1].shape;let stride=integers(&attrs["stride"])?;let padding=integers(&attrs["padding"])?;
             if w.len()!=x.len()||stride.len()!=dimensions||padding.len()!=dimensions||stride.contains(&0){return Err("E_MODEL: convolution topology".into());}
             let transposed=op=="conv_transpose";let(ic,oc)=if transposed{(w[0],w[1])}else{(w[1],w[0])};
-            if x[1]!=ic{return Err("E_MODEL: convolution channels".into());}
+            if x[1]!=ic||args.get(2).is_some_and(|bias|bias.shape!=vec![oc]){return Err("E_MODEL: convolution channels/bias".into());}
             let mut shape=vec![x[0],oc];for axis in 0..dimensions{
                 let pad=padding[axis].checked_mul(2).ok_or("E_LIMIT: convolution padding")?;
                 let size=if transposed{(x[axis+2]-1).checked_mul(stride[axis]).and_then(|n|n.checked_add(w[axis+2])).and_then(|n|n.checked_sub(pad))}
@@ -371,6 +372,14 @@ pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<
 }
 
 pub(crate) fn primitive(op:&str,args:&[&Tensor],attrs:&Value,budget:&mut Budget,cancelled:&AtomicBool)->Result<Tensor>{
+    // Shape/arity admission precedes both reference and device allocations.
+    primitive_shape(op,args,attrs)?;
+    if let Some(output)=crate::native_acceleration::forward(op,args,attrs,budget,cancelled)?{return Ok(output);}
+    let before=budget.work;let start=std::time::Instant::now();let output=primitive_reference(op,args,attrs,budget,cancelled);
+    budget.acceleration.record_reference(op,"forward",start.elapsed().as_nanos().min(u64::MAX as u128)as u64,budget.work.saturating_sub(before));output
+}
+
+pub(crate) fn primitive_reference(op:&str,args:&[&Tensor],attrs:&Value,budget:&mut Budget,cancelled:&AtomicBool)->Result<Tensor>{
     let valid=match op{
         "constant"|"position_grid"=>args.is_empty(),"linear"|"conv"|"conv_transpose"=>(2..=3).contains(&args.len()),
         "rms_norm"|"embedding"|"batch_matmul"=>args.len()==2,"group_norm"=>args.len()==3,"attention"=>(3..=4).contains(&args.len()),

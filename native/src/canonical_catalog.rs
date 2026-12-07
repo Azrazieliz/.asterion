@@ -379,6 +379,9 @@ pub(crate) fn protect_generic_change(old:Option<&Value>,new:&Value)->Result<()>{
     }
     if prior["payload"]["data"]["taxonomy"]["canonicalIndex"]!=new["payload"]["data"]["taxonomy"]["canonicalIndex"]{
         return Err("E_PERMISSION: canonical namespace indexes require indexed owner maintenance".into());
+    }
+    if old.is_some()&&prior["payload"]["data"]["taxonomy"]["externalAuthority"]!=new["payload"]["data"]["taxonomy"]["externalAuthority"]{
+        return Err("E_PERMISSION: canonical authority mode cannot be changed by an ordinary content edit".into());
     }Ok(())
 }
 
@@ -551,6 +554,10 @@ fn receipt(hash:Digest,row:&Value,state:&str)->Value{json!({"state":state,"canon
 /// importPage writes only a bounded verified page. A crash leaves the exact
 /// prior page/ordinal; retry is idempotent and allocation cannot start early.
 pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:NamespaceId,budget:&mut Budget<'_>)->Result<Maintenance>{
+    if root["payload"]["data"]["taxonomy"]["externalAuthority"]["mode"]=="external-authority"&&
+        matches!(action["operation"].as_str(),Some("add"|"update"|"retire"|"restore")){
+        return Err("E_PERMISSION: an external canonical replica cannot allocate or edit its own authoritative records".into());
+    }
     if action["canonicalNamespace"]=="SE"{return canonical_series::maintain(writer,root,&legacy_action(action)?,namespace,budget);}
     let cancel=budget.cancellation();
     let mut store=Store{writer,budget:RefCell::new(budget)};

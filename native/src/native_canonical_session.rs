@@ -8,7 +8,7 @@ use std::cell::RefCell;
 impl NativeSession{
     pub(super) fn maintain_canonical(&mut self,context:&operative::conversation::Context,
         namespace:&str,expected:&str,action:&Value,budget:&mut Budget<'_>)->Result<Value>{
-        if !self.edit||self.output_only||self.signing.is_none()||namespace!=self.source.namespace()||
+        if !self.edit||self.output_only||namespace!=self.source.namespace()||
             expected!=self.source.revision()||self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(7))||
             action["contextId"]!=context.fingerprint()?||action["intent"]!=context.utterance||
             !matches!(action["operation"].as_str(),Some("add"|"update"|"retire")){
@@ -28,6 +28,10 @@ impl NativeSession{
         }
         let object=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
         let root=self.source.record("objects",&object.to_string(),budget)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
+        if let Some(external)=root["payload"]["data"]["taxonomy"].get("externalAuthority").filter(|value|!value.is_null()){
+            return self.external_canonical_action(external,expected,action,budget);
+        }
+        if self.signing.is_none(){return Err("E_AUTHORITY: local canonical authority requires its actual signing capability".into());}
         let root_memory=crate::native_program::value_bytes(&root,budget.limits.memory_bytes,0)?;
         let _root=self.reserve_external(root_memory)?;
         let available=self.available_memory()?;
@@ -135,5 +139,47 @@ impl NativeSession{
             "canonicalMaintenance":receipt,"canonicalAdmission":admission,"budget":budget.receipt(),
             "answer":{"text":format!("{} {}: {}",receipt["state"].as_str().unwrap_or("Updated"),receipt["canonicalId"].as_str().unwrap_or(""),action["intent"].as_str().unwrap_or(""))}});
         budget.output(&result)?;Ok(result)
+    }
+
+    fn external_canonical_action(&self,external:&Value,expected:&str,action:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if external["contract"]!="asterion.nexus-corpus/1"||external["mode"]!="external-authority"||external["completeSnapshot"]!=true{
+            return Err("E_INCOMPLETE: an external canonical mirror requires a complete admitted source snapshot".into());
+        }
+        let host=self.task_runtime.as_ref().and_then(|runtime|runtime.get("canonicalAuthority"))
+            .ok_or("E_PERMISSION: the opening host has not granted canonical authority writeback")?;
+        if host["writebackGrant"]!=true||self.view_state["canonicalExternalHead"].as_str().is_some_and(|head|external["revision"]!=head){
+            return Err("E_STALE: refresh the authoritative canonical snapshot before another canonical action".into());
+        }
+        for field in ["canonicalAuthority","authorityEpoch","providerPackage","providerSigner"]{
+            if operative::field(external,field)?.is_empty()||host[field]!=external[field]{return Err("E_AUTHORITY: canonical mirror and actual opening host owner binding disagree".into());}
+        }
+        decode_hex::<32>(operative::field(external,"providerSigner")?)?;
+        let mut arguments=action.clone();
+        // Local semantic IDs and prospective counters have no authority over
+        // the partner's canonical allocator. Preserve only resolved canonical
+        // meanings, names, aliases, relationships and the owner's actual intent.
+        for field in ["allocatedId","expectedHighWater","object","expectedEntryDigest"]{
+            arguments.as_object_mut().ok_or("E_TYPE: actual resolved canonical operation")?.remove(field);
+        }
+        let operation=match operative::field(action,"operation")?{"add"=>"add-entity","update"=>"update-entity","retire"=>"retire-entity",_=>return Err("E_PERMISSION: external canonical effect".into())};
+        let bound=json!({"authority":external,"nativeNamespace":self.source.namespace(),"nativeRevision":expected,"action":arguments});
+        let mutation=json!({"idempotencyKey":operative::digest("external-canonical-action/1",&bound)?,
+            "canonicalAuthority":external["canonicalAuthority"],"authorityEpoch":external["authorityEpoch"],"expectedRevision":external["revision"],
+            "ownerContext":action["contextId"],"operations":[{"operation":operation,"arguments":arguments,"allocateLocally":false}]});
+        let result=json!({"status":"external-canonical-required","namespace":self.source.namespace(),"revision":expected,"published":false,
+            "externalCanonical":{"contract":"asterion.nexus-corpus/1","providerPackage":external["providerPackage"],"providerSigner":external["providerSigner"],"mutation":mutation},
+            "canonicalAuthority":"external-only","answer":{"text":"The resolved canonical operation is ready for its authoritative transaction."}});
+        b.output(&result)?;Ok(result)
+    }
+
+    pub(super) fn external_canonical_observed(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let host=self.task_runtime.as_ref().and_then(|runtime|runtime.get("canonicalAuthority")).ok_or("E_PERMISSION: canonical writeback host")?;
+        if !self.edit||host["writebackGrant"]!=true||q["canonicalAuthority"]!=host["canonicalAuthority"]||q["authorityEpoch"]!=host["authorityEpoch"]{
+            return Err("E_PERMISSION: exact configured canonical authority required".into());
+        }
+        let revision=operative::field(q,"revision")?;if revision.is_empty(){return Err("E_TYPE: actual external canonical revision".into());}
+        b.charge(1,0)?;self.view_state["canonicalExternalHead"]=json!(revision);self.resolved.clear();self.staged.clear();
+        Ok(json!({"canonicalExternalHead":revision,"localCanonicalWrite":false,"snapshotRefreshRequired":true,
+            "historicalSnapshotRetained":true,"currentConsistency":"reconciliation-pending"}))
     }
 }

@@ -79,8 +79,12 @@ pub(crate) fn admit(proposal:&Value,enrollment:&Value,authority:&Value,parents:&
     let allowed=enrollment["derivatives"].as_array().ok_or("E_PERMISSION: actual enrolled construction derivatives")?;
     if !allowed.contains(&architecture["profile"]){return Err("E_PERMISSION: acquisition derivative outside actual owned enrollment".into());}
     let fields=["seed","steps","learning_rate","weight_decay","gradient_clip","checkpoint_every","device","stages","maximum_sample_bytes"];
-    if plan.as_object().is_none_or(|value|value.keys().map(String::as_str).collect::<BTreeSet<_>>()!=fields.into_iter().collect())||
+    if plan.as_object().is_none_or(|value|value.keys().filter(|key|key.as_str()!="acceleration").map(String::as_str).collect::<BTreeSet<_>>()!=fields.into_iter().collect())||
         !matches!(plan["device"].as_str(),Some("native"|"cpu"))||authority["devices"].as_array().is_none_or(|values|!values.contains(&plan["device"])){return Err("E_PERMISSION: exact implemented native acquisition plan and device grant required".into());}
+    if let Some(acceleration)=plan.get("acceleration"){
+        if authority.get("accelerationPolicy")!=Some(acceleration){return Err("E_PERMISSION: mechanism precision must match its independently granted phone policy".into());}
+        let mut policy=crate::native_acceleration::State::default();policy.configure(&json!({"accelerationPolicy":acceleration}))?;
+    }
     let limits=&architecture["limits"];let required=["maximum_nodes","maximum_parameters","maximum_tensor_elements","maximum_total_elements"];
     if limits.as_object().is_none_or(|value|value.len()!=required.len()){return Err("E_MODEL: exact native architecture resource policy".into());}
     for name in required{let value=count(limits,name)?;
@@ -211,6 +215,7 @@ pub(crate) fn admit(proposal:&Value,enrollment:&Value,authority:&Value,parents:&
     if plan["seed"].as_u64().is_none(){return Err("E_MODEL: deterministic owned acquisition stream seed".into());}
     let recipe=json!({"steps":steps,"stepsPerCheckpoint":checkpoint,"seed":plan["seed"],"trainable":trainable,"stages":converted});
     let mut policy=enrollment["policy"].clone();policy["optimizer"]=optimizer;
+    if let Some(acceleration)=plan.get("acceleration"){policy["acceleration"]=acceleration.clone();}
     let program=json!({"schema":"asterion.native-acquisition/1","origin":"asterion-developed","source":"owned-architecture-corpus",
         "architecture":architecture,"parameters":parameters,"policy":policy,"releaseAuthority":"independent-product-admission"});
     Ok(Checked{graphs,parameters:Value::Object(parameters),recipe,program})

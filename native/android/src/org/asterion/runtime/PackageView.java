@@ -63,6 +63,8 @@ public final class PackageView extends View implements AutoCloseable {
         this.audio = new AudioTransport(file);
         this.textPane = new NativeTextPane(this,file,worker,this::editCommand);
         this.collectionPane = new NativeCollectionPane(this,file,worker,this::taskError,this::openCreatedFile);
+        worker.execute(()->{try{NativeAcceleration.initialize(getContext());}
+            catch(IOException error){post(()->{if(!closed)taskError(error);});}});
         setFocusable(true);
         setFocusableInTouchMode(true);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);

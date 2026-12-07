@@ -20,6 +20,8 @@ def style_functions(policy):
     if finite(policy["treeCodeCost"]) <= 0:
         fail("invalid_style_acquisition_policy","Rule induction requires its actual code-length penalty")
     f=regression_functions(policy)
+    from .knowledge_style_native_palette import palette_functions
+    f.update(palette_functions(policy))
     def define(name,args,body): f[name]={"parameters":args,"body":body}
     row=V("row")
     supported=["morphometry","stroke-width","material-palette","color-response","hierarchy","composition","rule-applicability"]
@@ -91,12 +93,15 @@ def style_functions(policy):
             Q("ge",Len(Call("fit.works",V("fit"))),C(policy["minimumFitWorks"])),
             Q("ge",Len(Call("fit.works",V("selection"))),C(policy["minimumSelectionWorks"])),
             All(V("rows"),Both(Q("eq",G(V("item"),"/kind"),V("kind")),Call("style.controls",V("item"))))),
-            T(Q("eq",V("kind"),C("rule-applicability")),rulefit,regression),"independent-native-style-evidence-required")))
+            T(Q("eq",V("kind"),C("rule-applicability")),rulefit,
+                T(Q("eq",V("kind"),C("material-palette")),Call("style.palette.fit",V("rows")),regression)),"independent-native-style-evidence-required")))
     define("style.controls",["row"],source_binding)
-    define("fit.system",["system","rows"],L([("result",{"op":"attempt","value":Call("style.compute",V("rows"))})],
-        T(G(V("result"),"/accepted"),R(system=V("system"),state=C("fitted"),fit=Call("fit.envelope",V("rows"),
-            G(At(V("rows"),C(0)),"/kind"),G(V("result"),"/value"),List(R(scope=C("native Style reconstruction"),
-                status=C("independent-artistic-acceptance-required"),preservedSourceUncertainty=Map(V("rows"),G(V("item"),"/uncertainty",[])))))),
+    fitted=L([("prepared",Call("style.source.prepare",V("rows"))),
+        ("value",Call("style.compute",V("prepared")))],Call("fit.envelope",V("prepared"),
+            G(At(V("prepared"),C(0)),"/kind"),V("value"),List(R(scope=C("native Style reconstruction"),
+                status=C("independent-artistic-acceptance-required"),preservedSourceUncertainty=Map(V("prepared"),G(V("item"),"/uncertainty",[]))))))
+    define("fit.system",["system","rows"],L([("result",{"op":"attempt","value":fitted})],
+        T(G(V("result"),"/accepted"),R(system=V("system"),state=C("fitted"),fit=G(V("result"),"/value")),
             R(system=V("system"),state=C("unresolved"),uncertainty=Merge(Call("fit.missing",V("system"),C("Native Style fitting lacks independent support or converged admissible parameters")),
                 R(predicate=G(V("result"),"/error")))))))
     return f

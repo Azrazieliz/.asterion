@@ -42,7 +42,7 @@ def policy(value=None):
         "maximumStepsPerCall": 64, "maximumInputBytes": 4 << 20,
         "optimizer": {"kind": "adamw", "learningRate": 1e-4, "weightDecay": 0.0,
                       "beta1": 0.9, "beta2": 0.999, "epsilon": 1e-8, "gradientClip": 1.0}}
-    if not isinstance(value, dict) or set(value) != {"maximumStepsPerCall", "maximumInputBytes", "optimizer"}:
+    if not isinstance(value, dict) or not {"maximumStepsPerCall", "maximumInputBytes", "optimizer"} <= value.keys() or value.keys() - {"maximumStepsPerCall", "maximumInputBytes", "optimizer", "acceleration"}:
         fail("A native acquisition policy needs its exact bounded optimizer and input grant")
     if type(value["maximumStepsPerCall"]) is not int or value["maximumStepsPerCall"] <= 0 or type(value["maximumInputBytes"]) is not int or not 0 < value["maximumInputBytes"] < 2**31 - 1024:
         fail("The owned native acquisition slice must be positive and representable")
@@ -53,6 +53,9 @@ def policy(value=None):
         fail("Native optimizer coefficients must be finite")
     if optimizer["learningRate"] <= 0 or optimizer["weightDecay"] < 0 or optimizer["learningRate"] * optimizer["weightDecay"] >= 1 or optimizer["epsilon"] <= 0 or optimizer["gradientClip"] <= 0 or any(not 0 <= optimizer[name] < 1 for name in ("beta1", "beta2")):
         fail("The owned numerical optimizer policy is outside its defined domain")
+    if "acceleration" in value:
+        from .acceleration_policy import policy as acceleration_policy
+        value["acceleration"] = acceleration_policy(value["acceleration"])
     return value
 
 

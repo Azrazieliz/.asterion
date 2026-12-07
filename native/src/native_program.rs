@@ -12,6 +12,8 @@ use sha2::{Digest,Sha256};
 #[path="native_surface_fit.rs"]mod surface_fit;
 #[path="native_camera_fit.rs"]mod camera_fit;
 #[path="native_grammar.rs"]mod grammar;
+#[path="native_acoustic_fit.rs"]mod acoustic_fit;
+#[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
 type Scope=BTreeMap<String,Value>;
 /// Only this interpreter's explicit owned assertion can be handled by the
 /// pure attempt form. A string returned by a native provider, cancellation,
@@ -181,7 +183,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|
+                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"signal.fit-acoustics"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -714,6 +716,15 @@ impl Machine<'_,'_,'_>{
                 self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: actual solid reconstruction peak")?);
                 self.budget.charge(numerical.work,0)?;result?
             }
+            "geometry.fit-skin"|"geometry.verify-skin"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;let requirements=self.eval(&e["requirements"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual rig live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_skin::execute(&asset,&requirements,&policy,e["op"]=="geometry.fit-skin",&mut numerical,self.budget.cancellation());
+                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: actual rig workspace peak")?);
+                self.budget.charge(numerical.work,0)?;result?
+            }
             "geometry.prepare-surface"|"geometry.verify-export"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;let requirements=self.eval(&e["requirements"],scope,depth+1)?;
                 let policy=self.eval(&e["policy"],scope,depth+1)?;
@@ -751,6 +762,31 @@ impl Machine<'_,'_,'_>{
                 let requirements=assignment::sum_requirements(&left,Some(&right),self.budget)?;
                 self.memory.reserve(requirements.memory)?;self.account_memory_work()?;self.budget.charge(requirements.work,0)?;
                 json!(assignment::compare_sums(&left,&right,&requirements,self.budget)?)
+            }
+            "signal.fit-acoustics"=>{
+                let model=self.eval(&e["model"],scope,depth+1)?;
+                let observations=self.eval(&e["observations"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: acoustic fit live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=acoustic_fit::fit(&model,&observations,&policy,&mut numerical,self.budget.cancellation());
+                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: acoustic fit live peak")?);
+                self.budget.charge(numerical.work,0)?;result?
+            }
+            "text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"=>{
+                let acquisition=e["op"]!="text.apply-morphology";
+                let value=self.eval(if acquisition{&e["observations"]}else{&e["morphology"]},scope,depth+1)?;
+                let configuration=self.eval(if acquisition{&e["policy"]}else{&e["request"]},scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: linguistic acquisition live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=match e["op"].as_str(){
+                    Some("text.acquire-grammar")=>linguistic_acquisition::acquire(&value,&configuration,&mut numerical,self.budget.cancellation()),
+                    Some("text.acquire-morphology")=>linguistic_acquisition::acquire_morphology(&value,&configuration,&mut numerical,self.budget.cancellation()),
+                    _=>linguistic_acquisition::apply_morphology(&value,&configuration,&mut numerical,self.budget.cancellation())};
+                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: linguistic acquisition live peak")?);
+                self.budget.charge(numerical.work,0)?;result?
             }
             "text.realize-grammar"=>{
                 let grammar_value=self.eval(&e["grammar"],scope,depth+1)?;

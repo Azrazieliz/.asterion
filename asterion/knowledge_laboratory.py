@@ -9,7 +9,7 @@ ordinary request. Artistic acceptance remains a separate independent judgment.
 from __future__ import annotations
 
 from .knowledge_providers import (
-    C, V, I, G, Z, Q, R, L, T, At, List, Map, Filter, Fold, Len, Merge,
+    C, V, I, G, Z, Q, R, L, T, At, List, Call, Map, Filter, Fold, Len, Merge,
     Concat, Both, Either, Require, Range, Entries, Obj, Program,
     native_request_scope, owned_profile_domain,
 )
@@ -22,7 +22,7 @@ REQUEST_INPUTS = ["instruction", "selections", "controls", "count", "context", "
 ROLE_OUTPUTS = ["native", "roleBindings", "fit", "state", "source", "canonicalMutation", "artisticAcceptance"]
 
 
-def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
+def compile_laboratory(methodology, operation_ids, profile_id, task_operation, namespace=None):
     """Advance one real experiment boundary, retaining all completed work.
 
     A boundary is a selection, candidate binding, subset construction, bounded
@@ -38,6 +38,10 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
         return {"op": "native.invoke", "request": R(operation=C(operation_ids[operation]), revision=C("self"), inputs=inputs,
             seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
                 "value": R(operation=C(operation_ids[operation]), seed=seed)})}
+
+    from .knowledge_methodology_archive import archive_functions
+    functions = archive_functions(methodology, namespace, invoke)
+    archive = lambda name, *args: Call("methodology.archive." + name, *args)
 
     def changed(**fields):
         return Merge(V("search"), R(**fields))
@@ -60,7 +64,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
 
     context_digest = {"op": "digest", "domain": "owned-Methodology-laboratory/v1", "value": R(
         profile=C(profile_id), methodology=C(methodology), request=I(""))}
-    source_fields = ["authority", "taxonomy", "selectionPolicy", "controls", "invariants", "integration", "differentiation"]
+    source_fields = ["authority", "taxonomy", "selectionPolicy", "controls", "invariants", "integration", "differentiation", "archiveSearch"]
     if methodology.get("roleFitting") is not None:
         source_fields.append("roleFitting")
     if "specialistConstructionOperation" in methodology:
@@ -68,7 +72,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
     current_source = Both(*[Q("eq", G(V("methodology"), "/" + name), C(methodology[name])) for name in source_fields])
     initial = R(phase=C("select"), terminal=C(False), stopReason=C(None), selection=C(None), controls=C(None),
         population=C([]), validation=C(None), repair=C(0), targetIndices=C([]), candidateCursor=C(0), current=C(None),
-        outputIndex=C(0), outputs=C([]), journal=C([]))
+        outputIndex=C(0), outputs=C([]), journal=C([]), archive=archive("initial"), selectionSearch=C(None))
 
     controls = Map(Entries(I("/controls")), L([("call", invoke("methodology.controls", R(
         control=At(V("control"), C(0)), score=At(V("control"), C(1)))))],
@@ -93,16 +97,27 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
     prior = T(Q("eq", G(V("search"), "/repair"), C(0)), C(None), At(G(V("search"), "/population"), V("candidateIndex")))
     candidate_bindings = T(Q("eq", V("prior"), C(None)),
         G(At(G(V("search"), "/selection/candidates"), V("candidateIndex")), "/bindings"), G(V("prior"), "/bindings"))
+    reproduction_seed = R(seed=I("/seed"), candidate=V("candidateIndex"), repair=G(V("search"), "/repair"))
+    empty_allocation = R(archive=G(V("search"), "/archive"), parent=C(None), donor=C(None), target=C(None))
+    allocation = T(Q("eq", V("prior"), C(None)), empty_allocation,
+        archive("allocate", G(V("search"), "/archive"), V("prior"), reproduction_seed))
+    reproduction = T(Q("eq", V("prior"), C(None)), R(available=C(False), native=C(None), state=C("initial-owned-construction")),
+        archive("reproduce", G(V("allocation"), "/parent"), G(V("allocation"), "/donor"), G(V("allocation"), "/target"),
+            reproduction_seed, I("/context")))
     begin = L([("candidateIndex", At(G(V("search"), "/targetIndices"), G(V("search"), "/candidateCursor"))),
-        ("prior", prior), ("bindings", candidate_bindings), ("bindings", bound)],
+        ("prior", prior), ("bindings", candidate_bindings), ("bindings", bound),
+        ("allocation", allocation), ("reproduction", reproduction)],
         T(Q("lt", Len(V("bindings")), C(64)), changed(phase=C("construct-subset"),
+            archive=G(V("allocation"), "/archive"),
             current=R(index=V("candidateIndex"), bindings=V("bindings"), controls=G(V("search"), "/controls"),
                 seed=R(seed=I("/seed"), candidate=V("candidateIndex"), repair=G(V("search"), "/repair")),
-                previous=G(V("prior"), "/native", C(None)),
-                counterexamples=T(Q("eq", V("prior"), C(None)), C([]), R(population=G(V("search"), "/population"), failures=G(V("search"), "/validation/failures"))),
+                previous=T(G(V("reproduction"), "/available"), G(V("reproduction"), "/native"), G(V("prior"), "/native", C(None))),
+                reproduction=V("reproduction"),
+                counterexamples=T(Q("eq", V("prior"), C(None)), C([]), R(population=G(V("search"), "/population"),
+                    failures=G(V("search"), "/validation/failures"), archiveReproduction=V("reproduction"))),
                 mask=C(0), subsetCount=Z("shl", C(1), Len(V("bindings"))), counterfactuals=C([]),
                 pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None), fitReceipts=C([]), conceptMaterialization=C(None)),
-            journal=journal(event("candidate-bindings-retained", index=V("candidateIndex"), bindings=V("bindings")))),
+            journal=journal(event("candidate-bindings-retained", index=V("candidateIndex"), bindings=V("bindings"), reproduction=V("reproduction")))),
             stopped("counterfactual-enumeration-resource-capacity", current=R(index=V("candidateIndex"), bindings=V("bindings")))))
 
     active = Filter(G(V("current"), "/bindings"), Q("ne", Z("and", G(V("current"), "/mask"), Z("shl", C(1), V("index"))), C(0)), "binding")
@@ -186,6 +201,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
                 counterfactuals=G(V("current"), "/counterfactuals")), receipt=C(None)))),
         ("candidate", R(index=G(V("current"), "/index"), native=V("native"), bindings=G(V("current"), "/bindings"),
             controls=G(V("current"), "/controls"), seed=G(V("current"), "/seed"),
+            reproduction=G(V("current"), "/reproduction"),
             validation=G(V("full"), "/subsetValidation", R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False))),
             integrationEvidence=G(V("integration"), "/result"), receipts=List(G(V("full"), "/receipt"), G(V("integration"), "/receipt")),
             interventionReceipts=Map(G(V("current"), "/counterfactuals"), R(mask=G(V("item"), "/mask"),
@@ -195,7 +211,8 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
             Map(G(V("search"), "/population"), T(Q("eq", V("index"), G(V("current"), "/index")), V("candidate"), V("item"))))),
         ("cursor", Z("add", G(V("search"), "/candidateCursor"), C(1)))],
         changed(population=V("population"), current=C(None), candidateCursor=V("cursor"),
-            phase=T(Q("eq", V("cursor"), Len(G(V("search"), "/targetIndices"))), C("compare-population"), C("begin-candidate")),
+            archive=archive("observe", G(V("search"), "/archive"), V("candidate"), I("/context")),
+            phase=T(Q("eq", V("cursor"), Len(G(V("search"), "/targetIndices"))), C("prepare-population-selection"), C("begin-candidate")),
             journal=journal(event("candidate-constructed-and-examined", index=G(V("candidate"), "/index"),
                 nativeDigest={"op": "digest", "domain": "Methodology-native-candidate/v1", "value": V("candidate")},
                 integrationReceipt=G(V("integration"), "/receipt")))))
@@ -207,10 +224,19 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
         Concat(V("targets"), T(Q("ne", G(V("failure"), "/candidate", C(None)), C(None)), List(G(V("failure"), "/candidate")),
             T(Q("ne", G(V("failure"), "/pair", C(None)), C(None)), List(At(G(V("failure"), "/pair"), C(1))), Range(C(0), I("/count"))))),
         "failure", "targets")}}
+    prepare_selection = changed(phase=C("select-population"),
+        selectionSearch=archive("select-initial", G(V("search"), "/archive"), G(V("search"), "/population"), I("/context")))
+    selection_step = L([("selectionSearch", archive("select-step", G(V("search"), "/selectionSearch")))],
+        changed(selectionSearch=V("selectionSearch"),
+            phase=T(Either(G(V("selectionSearch"), "/complete"), Q("ne", G(V("selectionSearch"), "/blocked"), C(None))),
+                C("compare-population"), C("select-population")),
+            population=T(Q("eq", G(V("selectionSearch"), "/best"), C(None)), G(V("search"), "/population"),
+                G(V("selectionSearch"), "/best/population"))))
+    needs_exploration = Q("lt", Z("add", G(V("search"), "/repair"), C(1)), C(methodology["archiveSearch"]["bounds"]["minimumGenerations"]))
     population = L([("call", invoke("methodology.population", R(candidates=G(V("search"), "/population"), requested=I("/count")))),
-        ("validation", G(V("call"), "/result")), ("targets", repair_targets),
+        ("validation", G(V("call"), "/result")), ("targets", T(needs_exploration, Range(C(0), I("/count")), repair_targets)),
         ("nextJournal", journal(event("whole-population-compared", receipt=G(V("call"), "/receipt"), evidence=V("validation"))))],
-        T(Q("eq", G(V("validation"), "/state"), C("native-predicates-satisfied")),
+        T(Both(Q("eq", G(V("validation"), "/state"), C("native-predicates-satisfied")), {"op": "not", "value": needs_exploration}),
             changed(phase=C("realize"), validation=V("validation"), outputIndex=C(0), outputs=C([]), journal=V("nextJournal")),
             T(Both(Q("lt", G(V("search"), "/repair"), I("/maximumRepairs")), Q("gt", Len(V("targets")), C(0))),
                 changed(phase=C("begin-candidate"), validation=V("validation"), repair=Z("add", G(V("search"), "/repair"), C(1)),
@@ -234,7 +260,8 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
 
     dispatch = Require(C(False), C(None), "recognized-authenticated-Methodology-experiment-phase")
     stages = {"select": selection, "begin-candidate": begin, "construct-subset": construct, "fit-subset": fit_step,
-        "test-subset": test_subset, "finish-candidate": finish_candidate, "compare-population": population, "realize": realize,
+        "test-subset": test_subset, "finish-candidate": finish_candidate, "prepare-population-selection": prepare_selection,
+        "select-population": selection_step, "compare-population": population, "realize": realize,
         "finished": V("search"), "blocked": V("search")}
     for phase, body in reversed(list(stages.items())):
         dispatch = T(Q("eq", G(V("search"), "/phase"), C(phase)), body, dispatch)
@@ -251,13 +278,14 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
                 nativeState=R(state=T(Q("ne", G(V("next"), "/stopReason"), C(None)), G(V("next"), "/stopReason"),
                     T(G(V("next"), "/terminal"), C("constructed-native-population"), C("experiment-in-progress"))),
                     population=G(V("next"), "/population"), validation=G(V("next"), "/validation"), outputs=G(V("next"), "/outputs"),
+                    archive=G(V("next"), "/archive"), selectionSearch=G(V("next"), "/selectionSearch"),
                     current=G(V("next"), "/current"), selections=G(V("next"), "/selection"), journal=G(V("next"), "/journal"),
                     phase=G(V("next"), "/phase"), repair=G(V("next"), "/repair"), receiverModified=C(False), canonicalMutation=C(False),
                     empiricalAcceptance=C("pending-independent-finished-work-evaluation")),
                 continuation=T(G(V("next"), "/terminal"), C(None), continuation),
                 retainedArtifacts=Map(G(V("taskContext"), "/artifacts/artifacts"), G(V("item"), "/artifact")))),
         "Methodology-experiment-request-work-grant")
-    program = task_inputs(Program(ordinary))
+    program = task_inputs(Program(ordinary, functions))
     program["body"] = L([("taskContext", {"op": "native.query", "request": C({"operation": "taskContext"})})],
         Require(Both(Q("eq", G(V("taskContext"), "/protocol"), C("asterion.task-context/1")),
             Q("eq", G(V("taskContext"), "/authenticated"), C(True)), Q("eq", G(V("taskContext"), "/entry/mechanism"), C(task_operation)),

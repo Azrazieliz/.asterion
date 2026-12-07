@@ -113,6 +113,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         .ok_or("E_RESOURCE_EXHAUSTED: owned program metadata memory")?;
     let compute_memory=budget.limits.memory_bytes.checked_sub(resident).filter(|bytes|*bytes>0).ok_or("E_RESOURCE_EXHAUSTED: owned kernel live memory")?;
     let mut numeric=owned_inference::Budget::new(compute_memory,remaining);
+    numeric.acceleration.configure(program)?;
     let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:budget.limits.read_bytes.saturating_sub(budget.read_bytes),reads:budget.read_meter()};
     let cancelled=budget.cancellation();
     if q["kernel"]=="media.encode"&&program["format"]=="wav"&&program["sampleFormat"]=="float64"&&task.is_some(){
@@ -348,7 +349,7 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     budget.charge(numeric.work,0)?;budget.observed_precharged_reads(parameters.read_bytes.get())?;
     let outputs=result.into_iter().map(|(name,t)|(name,json!({"shape":t.shape,"values":t.values,"dtype":"float32"}))).collect::<serde_json::Map<_,_>>();
     let value=json!({"outputs":outputs,"program":program_id,"namespace":source.namespace(),"revision":source.revision(),
-        "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes});
+        "numericPolicy":program.get("numerical_policy").or_else(||program.get("numericalPolicy")),"work":numeric.work,"peakBytes":numeric.peak_bytes,"dispatch":numeric.acceleration.receipt()});
     budget.output(&value)?;Ok(value)
 }
 

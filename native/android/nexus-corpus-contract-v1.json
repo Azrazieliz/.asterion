@@ -1,0 +1,86 @@
+{
+  "contract": "asterion.nexus-corpus/1",
+  "status": "Asterion consumer source implemented; Nexus partner implementation and interoperability unverified",
+  "transport": {
+    "endpoint": "Owner-configured content URI belonging to the explicitly pinned Nexus package and signing certificate. No authority name is assumed.",
+    "request": "ContentProviderClient.call(method, null, Bundle{protocol_version:1, request_json:UTF8_JSON, maximum_reply_bytes:integer})",
+    "reply": "Bundle{result_json:UTF8_JSON}",
+    "commonRequest": ["contract", "requestId"],
+    "commonReply": ["contract", "requestId", "operation", "ok"],
+    "errorReply": ["code", "reason"],
+    "maximumBinderReplyBytes": 524288,
+    "authorization": "Every call and original descriptor opening authenticates Binder UID and installed certificate. A snapshot grant attenuates query, purposes, original read rights, lifetime and output retention. A separate canonical authority grant authorizes effects. Caller-supplied names are not authentication."
+  },
+  "methods": {
+    "asterion.corpus.v1.capabilities": {
+      "request": [],
+      "reply": ["operations", "canonicalMode=single-authority", "canonicalAuthority", "authorityEpoch", "immutableSnapshots=true", "idempotentCanonicalTransactions=true"]
+    },
+    "asterion.corpus.v1.begin": {
+      "request": ["query", "purposes"],
+      "reply": ["snapshot"]
+    },
+    "asterion.corpus.v1.page": {
+      "request": ["snapshot", "cursor", "limit"],
+      "reply": ["snapshot", "first", "assets", "next", "complete"]
+    },
+    "asterion.corpus.v1.taxonomy": {
+      "request": ["snapshot", "cursor", "limit"],
+      "reply": ["snapshot", "taxonomyRevision", "first", "entries", "next", "complete"],
+      "firstPageAlsoContains": ["namespaces", "families", "recognitionOrder"],
+      "scope": "All actual Core/Nexus namespaces, CH and SE selections, existing IDs, definitions, aliases, hierarchy, relationships, applicability, canonical versus image scope, family precedence, source corrections, high-water marks and retired identities. No replacement identifiers or omitted applicable families."
+    },
+    "asterion.corpus.v1.original": {
+      "request": ["snapshot", "assetId", "assetRevision", "originalSha256", "purpose"],
+      "reply": ["original"],
+      "original": ["assetId", "assetRevision", "metadataRevision", "originalSha256", "originalBytes", "mime", "uri", "purpose", "expiresAtEpochMs"],
+      "bytes": "openFile(uri, r, cancellationSignal) returns an exact immutable seekable descriptor with zero offset. Original SHA-256 and length match the pinned asset. Thumbnails or converted bytes cannot silently replace originals. Proxy descriptors may serve connected storage ranges."
+    },
+    "asterion.corpus.v1.renew": {
+      "request": ["snapshot"],
+      "reply": ["snapshot"],
+      "invariant": "Only lease credentials and expiry change. Snapshot/query/canonical revisions, count, scope and purposes remain exact. If the historical snapshot cannot be renewed, return unavailable or revoked; never retarget latest."
+    },
+    "asterion.corpus.v1.changes": {
+      "request": ["snapshot", "cursor", "limit"],
+      "reply": ["snapshot", "changes", "next", "complete"],
+      "scope": "Ordered revision-bound asset/metadata/rating/correction/taxonomy changes, tombstones and permission revocations. Existing pinned snapshots remain historical. New content requires an explicitly begun new snapshot."
+    },
+    "asterion.corpus.v1.canonical": {
+      "request": ["mutation"],
+      "mutation": ["idempotencyKey", "canonicalAuthority", "authorityEpoch", "expectedRevision", "ownerAuthorization", "operations"],
+      "operation": ["operation", "arguments", "allocateLocally=false"],
+      "acceptedOperations": ["add-series", "add-tag", "add-character", "correct-character-attribute", "add-artist", "associate-song", "associate-character-knowledge", "add-entity", "update-entity", "retire-entity"],
+      "reply": ["idempotencyKey", "mutationDigest", "state"],
+      "committedOrUnchangedAlsoContains": ["previousRevision", "revision", "receiptId", "atomic=true", "duplicateDetectionPerformed=true", "relationshipsResolved=true", "effects"],
+      "effect": ["canonicalNamespace", "canonicalId", "entryRevision", "state"],
+      "invariants": [
+        "Check the authority grant and expected revision before any effect.",
+        "Freeze the exact mutation digest under its idempotency key before allocation. The same key with changed effects is a conflict.",
+        "Resolve duplicate names, aliases, existing selected identities, relationships and owner corrections against one authoritative transaction.",
+        "Sequentially allocate IDs in authority-defined namespaces and atomically commit counters, records, aliases and relationships without collisions.",
+        "An authoritative conflict or materially ambiguous entity remains unresolved; never allocate a guessed ID to conceal it.",
+        "Character vocal knowledge keeps its CH identity; internal semantic UUIDs and file revision digests do not replace external canonical IDs.",
+        "No independently editable Asterion replica is created. Committed responses require snapshot synchronization before further current-source actions."
+      ]
+    },
+    "asterion.corpus.v1.mutationStatus": {
+      "request": ["idempotencyKey", "canonicalAuthority", "authorityEpoch", "mutationDigest"],
+      "reply": "The same state and receipt fields as canonical. Unknown yet valid keys return pending with the exact key/digest; repeated canonical execution remains idempotent."
+    },
+    "asterion.corpus.v1.release": {
+      "request": ["snapshot"],
+      "reply": ["snapshotId"],
+      "invariant": "Release only this caller's grant; original assets and canonical records are unaffected."
+    }
+  },
+  "snapshot": ["id", "revision", "taxonomyRevision", "queryDigest", "assetCount", "canonicalAuthority", "authorityEpoch", "grant", "purposes", "expiresAtEpochMs"],
+  "asset": ["assetId", "assetRevision", "metadataRevision", "originalSha256", "originalBytes", "mime", "metadata", "canonicalAssociations", "observations", "ratings", "corrections", "sourceGroups"],
+  "taxonomyEntry": ["canonicalNamespace", "canonicalId", "revision", "payload", "aliases", "relationships"],
+  "pageInvariants": ["Stable total order and exact first ordinal", "No duplicates or skipped ordinals", "A null next cursor if and only if complete", "A complete asset page ends at the exact snapshot count", "Cursors bind the snapshot, query, authority and current grant", "Empty intermediate pages cannot falsely complete or indefinitely stall enumeration"],
+  "canonicalDigest": "UTF-8 JSON with object keys sorted by Unicode UTF-16 code-unit order, arrays retained in order, compact separators and JSON number/string encoding as NexusCorpusClient.canonical. SHA-256 covers the complete mutation including ownerAuthorization. Opaque native canonical payloads are not normalized or renumbered.",
+  "requiredPartnerWork": ["Implement the advertised provider calls and seekable original grants", "Export complete immutable corpus metadata and canonical snapshots", "Retain/reissue scoped grants without changing pinned sources", "Implement exact idempotent canonical CAS and writeback receipts", "Supply actual source-group, ratings, taxonomy and owner-correction provenance", "Exercise revocation, provider death, crash recovery, concurrency and full-population acceptance against Asterion's consumer"],
+  "sourceConsumers": ["NexusCorpusClient.java", "NexusCorpusStore.java", "NexusCanonicalActions.java", "native_input.rs", "native_canonical_session.rs"],
+  "productExecuted": false,
+  "partnerEndpointsVerified": false
+}

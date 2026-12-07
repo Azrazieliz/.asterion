@@ -661,7 +661,7 @@ impl NativeSession {
         // Host construction/task/evolution envelopes name their target owner,
         // not an already clipped foreign invocation. Their own typed target
         // CAS, authority and transaction guards remain in the native handler.
-        let receiver_operation=matches!(method.as_str(),"clipIssue"|"clipAttach"|"clipDetach"|"clipRevoke"|"nativeRegisterConstructed"|"nativeImport"|
+        let receiver_operation=matches!(method.as_str(),"clipIssue"|"clipAttach"|"clipDetach"|"clipRevoke"|"nativeRegisterConstructed"|"nativeImport"|"nativeReleaseInput"|
             "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance"|"nativeAcquisition"|"nativeCreator"|"nativeCollection"|"nativeConstructedView"|"nativeReview");
         let selected_revision=if !receiver_operation&&self.foreign_request(&q){
             q["revision"].as_str().ok_or("E_STALE: foreign request needs an exact revision")?
@@ -708,6 +708,7 @@ impl NativeSession {
                 "profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
                 "discovery":projection(&self.source.reader.manifest().manifest.discovery)?,"viewState":self.view_state})),
             "nativeNexusReceipt"=>self.nexus_receipt(&q,&mut b),
+            "nativeCanonicalObserved"=>self.external_canonical_observed(&q,&mut b),
             "nativeQuery"|"query"=>{
                 let foreign=self.foreign_request(&q);
                 if !foreign&&q["operation"]=="resourceInfo"{
@@ -737,6 +738,7 @@ impl NativeSession {
                 self.query_metered(&request,&mut b,cancel.clone())
             }
             "nativeImport"=>self.import_resource(&q,&mut b,&cancel),
+            "nativeReleaseInput"=>self.release_input(&q,&mut b),
             "nativeRegisterConstructed"=>self.register_constructed(&q,&mut b,cancel),
             "nativeVerify"=>{
                 let mut results=Vec::new();for item in q["predicates"].as_array().ok_or("E_TYPE: exact predicates")?{

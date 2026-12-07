@@ -243,6 +243,7 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
     if program["schema"]!="asterion.native-acquisition/1"||program["origin"]!="asterion-developed"{
         return Err("E_MODEL: independently owned native acquisition program".into());
     }
+    b.acceleration.configure(program)?;
     let baseline=b.live_bytes;
     let outcome=(||{
         let recipe=&inputs["recipe"];let samples=inputs["samples"].as_array().ok_or("E_EVIDENCE: actual numerical sample array required")?;
@@ -379,12 +380,16 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
                     b.reserve(lineage_before.checked_mul(3).and_then(|n|n.checked_add(growth)).ok_or("E_LIMIT: lineage copy workspace")?)?;
                     parameter.step=parameter.step.checked_add(1).ok_or("E_LIMIT: optimizer step")?;
                     let correction1=1.0-libm::pow(beta1,parameter.step as f64);let correction2=1.0-libm::pow(beta2,parameter.step as f64);
-                    for(i,gradient)in gradient.iter().copied().enumerate(){if i%16384==0{b.charge(1,c)?;}let gradient=gradient*scale;
+                    let accelerated=crate::native_acceleration::adamw(&mut parameter.tensor.values,&mut parameter.first,&mut parameter.second,&gradient,
+                        [rate,decay,beta1,beta2,epsilon,0.0,scale,correction1,correction2],b,c)?;
+                    let update_started=std::time::Instant::now();
+                    if !accelerated{for(i,gradient)in gradient.iter().copied().enumerate(){if i%16384==0{b.charge(1,c)?;}let gradient=gradient*scale;
                         parameter.first[i]=beta1*parameter.first[i]+(1.0-beta1)*gradient;
                         parameter.second[i]=beta2*parameter.second[i]+(1.0-beta2)*gradient*gradient;
                         let updated=parameter.tensor.values[i]as f64*(1.0-rate*decay)-rate*(parameter.first[i]/correction1)/(libm::sqrt(parameter.second[i]/correction2)+epsilon);
                         let value=updated as f32;if !value.is_finite(){return Err("E_NUMERIC: actual parameter update is nonfinite".into());}parameter.tensor.values[i]=value;
                     }
+                    b.acceleration.record_reference("adamw","update",update_started.elapsed().as_nanos().min(u64::MAX as u128)as u64,bytes(gradient.len(),32)?);}
                     b.charge(bytes(gradient.len(),32)?,c)?;
                     parameter.acquisition["updates"]=json!(parameter.acquisition["updates"].as_u64().ok_or("E_INTEGRITY: acquisition update count")?.checked_add(1).ok_or("E_LIMIT: acquisition updates")?);
                     let mut evidence=parameter.acquisition["evidence"].as_array().ok_or("E_INTEGRITY: prior actual evidence")?.clone();evidence.extend(sample["evidence"].as_array().ok_or("E_EVIDENCE: actual evidence roots")?.iter().cloned());
@@ -412,11 +417,11 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         }
         let mut checkpoint=json!({"schema":"asterion.native-acquisition-checkpoint/1","sourceRevision":inputs["revision"],"program":program_digest,
             "recipe":recipe_digest,"samples":sample_digest,"step":end,"cursors":cursors,
-            "numericalPolicy":"native-f32-edges-f64-adjoints-adamw-v1"});
+            "numericalPolicy":{"reference":"native-f32-edges-f64-adjoints-adamw-v1","acceleration":program.get("accelerationPolicy").or_else(||program["policy"].get("acceleration"))}});
         checkpoint["parameters"]=Value::Object(saved);
         let mut output=json!({"sourceRevision":inputs["revision"],"canonicalWrite":false,"acquisitionPerformed":end>start,"complete":complete,
             "changedParameters":changed,"last":last,"accepted":false,"qualityVerified":false,"sealedTruthConsumed":false,
-            "work":b.work,"peakBytes":b.peak_bytes});
+            "work":b.work,"peakBytes":b.peak_bytes,"dispatch":b.acceleration.receipt()});
         output["checkpoint"]=checkpoint;
         if let Some(storage)=storage{storage.observed_result(&output,b,c)?;}Ok(output)
     })();b.live_bytes=baseline;outcome

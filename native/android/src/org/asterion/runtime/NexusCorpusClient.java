@@ -1,0 +1,266 @@
+package org.asterion.runtime;
+
+import android.content.ContentProviderClient;
+import android.content.Context;
+import android.content.pm.ProviderInfo;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.ParcelFileDescriptor;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.Closeable;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+/** Asterion's consumer of the explicitly versioned Nexus corpus contract.
+ * This is a REQUIRED PARTNER contract, not a claim that the selected-original
+ * Nexus provider already implements these calls. The embedding owner supplies
+ * the installed provider URI and certificate. No endpoint is guessed.
+ *
+ * Android transport semantics: developer.android.com/reference/android/content/
+ * ContentProviderClient. Originals remain at the provider; each bounded native
+ * evidence operation holds one actual read descriptor until it completes. */
+public final class NexusCorpusClient implements Closeable {
+    public static final String CONTRACT="asterion.nexus-corpus/1";
+    private static final String PREFIX="asterion.corpus.v1.";
+    private final Context context;
+    private final String providerPackage,certificate;
+    private final Uri endpoint;
+    private final ContentProviderClient client;
+    private final int maximumReplyBytes;
+    private boolean closed;
+    private JSONObject capabilities;
+
+    public NexusCorpusClient(Context context,Uri endpoint,String providerPackage,String certificate,int maximumReplyBytes) throws IOException {
+        require(context!=null&&endpoint!=null&&"content".equals(endpoint.getScheme())&&endpoint.getAuthority()!=null&&
+            endpoint.getQuery()==null&&endpoint.getFragment()==null,"E_AUTHORITY: explicit installed corpus endpoint required");
+        require(providerPackage!=null&&providerPackage.matches("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")&&
+            certificate!=null&&certificate.matches("[0-9a-f]{64}"),"E_AUTHORITY: pinned Nexus application certificate required");
+        require(maximumReplyBytes>=4096&&maximumReplyBytes<=512*1024,"E_RESOURCE: bounded Android Binder metadata reply required");
+        this.context=context.getApplicationContext();this.endpoint=endpoint;this.providerPackage=providerPackage;
+        this.certificate=certificate;this.maximumReplyBytes=maximumReplyBytes;
+        checkProvider(endpoint);client=this.context.getContentResolver().acquireUnstableContentProviderClient(endpoint);
+        require(client!=null,"E_UNAVAILABLE: configured Nexus corpus provider unavailable");
+    }
+    static void require(boolean value,String reason) throws IOException {if(!value)throw new IOException(reason);}
+    static String nonempty(JSONObject object,String key) throws Exception {
+        String text=object.getString(key);require(!text.isEmpty()&&text.length()<=8192,"E_SCHEMA: bounded "+key);return text;
+    }
+    static void digest(String value)throws IOException {require(value!=null&&value.matches("[0-9a-f]{64}"),"E_INTEGRITY: SHA-256 required");}
+    static JSONObject copy(JSONObject value)throws Exception {return new JSONObject(value.toString());}
+    static String canonical(Object value)throws Exception {
+        if(value==null||value==JSONObject.NULL)return "null";
+        if(value instanceof JSONObject){JSONObject object=(JSONObject)value;List<String> keys=new ArrayList<>();
+            Iterator<String> iterator=object.keys();while(iterator.hasNext())keys.add(iterator.next());Collections.sort(keys);
+            StringBuilder result=new StringBuilder("{");for(String key:keys){if(result.length()>1)result.append(',');
+                result.append(JSONObject.quote(key)).append(':').append(canonical(object.get(key)));}return result.append('}').toString();}
+        if(value instanceof JSONArray){JSONArray array=(JSONArray)value;StringBuilder result=new StringBuilder("[");
+            for(int i=0;i<array.length();i++){if(i>0)result.append(',');result.append(canonical(array.get(i)));}return result.append(']').toString();}
+        if(value instanceof String)return JSONObject.quote((String)value);
+        if(value instanceof Number)return JSONObject.numberToString((Number)value);
+        if(value instanceof Boolean)return value.toString();throw new IOException("E_SCHEMA: native JSON value required");
+    }
+    static String sha256(JSONObject value)throws Exception {
+        byte[] bytes=MessageDigest.getInstance("SHA-256").digest(canonical(value).getBytes(StandardCharsets.UTF_8));
+        StringBuilder text=new StringBuilder(64);for(byte b:bytes)text.append(String.format(java.util.Locale.ROOT,"%02x",b&255));return text.toString();
+    }
+    private void checkProvider(Uri uri)throws IOException {
+        try{require(!closed&&"content".equals(uri.getScheme())&&endpoint.getAuthority().equals(uri.getAuthority())&&
+                uri.getFragment()==null,"E_AUTHORITY: corpus URI escaped configured provider");
+            ProviderInfo info=context.getPackageManager().resolveContentProvider(uri.getAuthority(),0);
+            require(info!=null&&providerPackage.equals(info.packageName)&&certificate.equals(NexusOriginalImport.signer(context,providerPackage)),
+                "E_AUTHORITY: Nexus provider ownership or signing certificate changed");
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_AUTHORITY: cannot verify corpus provider",error);}
+    }
+    private synchronized JSONObject call(String operation,JSONObject request)throws IOException {
+        try{checkProvider(endpoint);require(!Thread.currentThread().isInterrupted(),"E_CANCELLED: corpus operation interrupted");
+            JSONObject body=copy(request).put("contract",CONTRACT);String text=body.toString();
+            require(text.getBytes(StandardCharsets.UTF_8).length<=maximumReplyBytes,"E_RESOURCE: corpus request exceeds admitted metadata slice");
+            Bundle extras=new Bundle();extras.putInt("protocol_version",1);extras.putString("request_json",text);
+            extras.putInt("maximum_reply_bytes",maximumReplyBytes);
+            Bundle reply=client.call(PREFIX+operation,null,extras);
+            require(reply!=null,"E_UNAVAILABLE: Nexus corpus contract not implemented");String encoded=reply.getString("result_json");
+            require(encoded!=null&&encoded.getBytes(StandardCharsets.UTF_8).length<=maximumReplyBytes,"E_RESOURCE: Nexus corpus reply extent");
+            JSONObject result=new JSONObject(encoded);require(CONTRACT.equals(result.optString("contract")),"E_UNSUPPORTED: Nexus corpus contract version");
+            require(operation.equals(result.optString("operation"))&&body.getString("requestId").equals(result.optString("requestId")),
+                "E_INTEGRITY: corpus reply is not bound to the exact request");
+            checkProvider(endpoint);
+            if(!result.optBoolean("ok"))throw new IOException("E_PARTNER_"+result.optString("code","UNAVAILABLE")+": "+result.optString("reason","Nexus corpus operation incomplete"));
+            return result;
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_UNAVAILABLE: Nexus corpus transport failed; retain the exact cursor/idempotency key",error);}
+    }
+    private static JSONObject request()throws Exception {return new JSONObject().put("requestId",UUID.randomUUID().toString());}
+    public synchronized JSONObject capabilities()throws IOException {
+        try{JSONObject result=call("capabilities",request());JSONArray operations=result.getJSONArray("operations");
+            Set<String> supported=new HashSet<>();for(int i=0;i<operations.length();i++)supported.add(operations.getString(i));
+            for(String required:new String[]{"begin","page","original","renew","taxonomy","canonical","mutationStatus","changes","release"})
+                require(supported.contains(required),"E_UNSUPPORTED: Nexus corpus partner lacks "+required);
+            require("single-authority".equals(result.getString("canonicalMode"))&&result.getBoolean("immutableSnapshots")&&
+                result.getBoolean("idempotentCanonicalTransactions"),"E_INCOMPATIBLE: immutable corpus and one canonical authority required");
+            nonempty(result,"canonicalAuthority");nonempty(result,"authorityEpoch");capabilities=copy(result);return copy(result);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: Nexus capability contract",error);}
+    }
+    public synchronized JSONObject begin(JSONObject query,JSONArray purposes)throws IOException {
+        try{if(capabilities==null)capabilities();require(purposes.length()>0,"E_PERMISSION: explicit acquisition purposes required");
+            JSONObject result=call("begin",request().put("query",query).put("purposes",purposes));
+            JSONObject snapshot=result.getJSONObject("snapshot");validateSnapshot(snapshot);
+            require(sha256(query).equals(snapshot.getString("queryDigest"))&&canonical(purposes).equals(canonical(snapshot.getJSONArray("purposes"))),
+                "E_PERMISSION: granted corpus query or purpose changed");return copy(snapshot);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: immutable Nexus snapshot",error);}
+    }
+    private void validateSnapshot(JSONObject snapshot)throws Exception {
+        nonempty(snapshot,"id");nonempty(snapshot,"revision");nonempty(snapshot,"taxonomyRevision");nonempty(snapshot,"grant");digest(snapshot.getString("queryDigest"));
+        require(snapshot.getLong("assetCount")>=0&&snapshot.getLong("expiresAtEpochMs")>System.currentTimeMillis(),"E_EXPIRED: exact corpus snapshot requires renewal");
+        require(capabilities!=null&&capabilities.getString("canonicalAuthority").equals(snapshot.getString("canonicalAuthority"))&&
+            capabilities.getString("authorityEpoch").equals(snapshot.getString("authorityEpoch")),"E_AUTHORITY: canonical owner or epoch changed");
+    }
+    private JSONObject scoped(JSONObject snapshot)throws Exception {validateSnapshot(snapshot);return request().put("snapshot",snapshot);}
+    static void validateAsset(JSONObject asset)throws Exception {
+        nonempty(asset,"assetId");nonempty(asset,"assetRevision");nonempty(asset,"metadataRevision");digest(asset.getString("originalSha256"));
+        require(asset.getLong("originalBytes")>=0&&asset.getString("mime").matches("[A-Za-z0-9.+-]+/[A-Za-z0-9.+-]+"),"E_SCHEMA: actual original extent and media type");
+        asset.getJSONObject("metadata");asset.getJSONArray("canonicalAssociations");asset.getJSONArray("observations");
+        asset.getJSONArray("ratings");asset.getJSONArray("corrections");asset.getJSONArray("sourceGroups");
+        require(asset.getJSONArray("sourceGroups").length()>0,"E_EVIDENCE: original source grouping required");
+        require(!asset.optBoolean("generatedCanonicalTruth"),"E_EVIDENCE: metadata is not generated canonical truth");
+    }
+    private static void sameSnapshot(JSONObject expected,JSONObject actual)throws Exception {
+        for(String key:new String[]{"id","revision","taxonomyRevision","queryDigest","canonicalAuthority","authorityEpoch"})
+            require(expected.get(key).equals(actual.get(key)),"E_STALE: immutable corpus "+key+" changed");
+    }
+    public synchronized JSONObject page(JSONObject snapshot,Object cursor,int limit)throws IOException {
+        try{require(limit>0,"E_RESOURCE: positive corpus page slice required");JSONObject result=call("page",scoped(snapshot).put("cursor",cursor==null?JSONObject.NULL:cursor).put("limit",limit));
+            sameSnapshot(snapshot,result.getJSONObject("snapshot"));JSONArray rows=result.getJSONArray("assets");
+            require(rows.length()<=limit&&result.getLong("first")>=0&&result.getLong("first")<=snapshot.getLong("assetCount")-rows.length(),"E_INTEGRITY: corpus page ordinal extent");
+            Set<String> ids=new HashSet<>();for(int i=0;i<rows.length();i++){JSONObject asset=rows.getJSONObject(i);validateAsset(asset);require(ids.add(asset.getString("assetId")),"E_IDENTITY: duplicate asset in corpus page");}
+            require(result.getBoolean("complete")==result.isNull("next")&&(!result.getBoolean("complete")||result.getLong("first")+rows.length()==snapshot.getLong("assetCount"))&&
+                (result.getBoolean("complete")||rows.length()>0),"E_INTEGRITY: incomplete corpus page masquerades as enumeration");return result;
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: Nexus corpus page",error);}
+    }
+    public synchronized JSONObject taxonomy(JSONObject snapshot,Object cursor,int limit)throws IOException {
+        try{require(limit>0,"E_RESOURCE: positive taxonomy page slice required");JSONObject result=call("taxonomy",scoped(snapshot).put("cursor",cursor==null?JSONObject.NULL:cursor).put("limit",limit));
+            sameSnapshot(snapshot,result.getJSONObject("snapshot"));require(snapshot.getString("taxonomyRevision").equals(result.getString("taxonomyRevision")),"E_STALE: authoritative taxonomy revision changed");
+            JSONArray entries=result.getJSONArray("entries");require(entries.length()<=limit,"E_RESOURCE: taxonomy page extent");
+            for(int i=0;i<entries.length();i++){JSONObject entry=entries.getJSONObject(i);nonempty(entry,"canonicalNamespace");nonempty(entry,"canonicalId");
+                nonempty(entry,"revision");entry.getJSONObject("payload");entry.getJSONArray("aliases");entry.getJSONArray("relationships");
+                if("CH".equals(entry.getString("canonicalNamespace")))require(entry.getString("canonicalId").matches("CH[0-9]{6,}"),"E_IDENTITY: preserve actual CH identity");
+                if("SE".equals(entry.getString("canonicalNamespace")))require(entry.getString("canonicalId").matches("SE[0-9]{4,}(-[1-9][0-9]*)?"),"E_IDENTITY: preserve actual SE identity");}
+            require(result.getBoolean("complete")==result.isNull("next")&&(result.getBoolean("complete")||entries.length()>0),"E_INTEGRITY: canonical cursor termination");
+            // Namespace definitions, family semantics, scopes and complete
+            // precedence are supplied by authority, never invented here.
+            if(result.getLong("first")==0){result.getJSONArray("namespaces");result.getJSONArray("families");result.getJSONArray("recognitionOrder");}
+            return result;
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: authoritative taxonomy page",error);}
+    }
+    public synchronized JSONObject renew(JSONObject snapshot)throws IOException {
+        try{JSONObject result=call("renew",request().put("snapshot",snapshot));JSONObject renewed=result.getJSONObject("snapshot");
+            sameSnapshot(snapshot,renewed);require(snapshot.getLong("assetCount")==renewed.getLong("assetCount")&&
+                canonical(snapshot.getJSONArray("purposes")).equals(canonical(renewed.getJSONArray("purposes"))),"E_PERMISSION: renewal widened or retargeted acquisition");
+            validateSnapshot(renewed);return copy(renewed);
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: Nexus corpus renewal",error);}
+    }
+    public synchronized JSONObject changes(JSONObject snapshot,Object cursor,int limit)throws IOException {
+        try{JSONObject result=call("changes",scoped(snapshot).put("cursor",cursor==null?JSONObject.NULL:cursor).put("limit",limit));
+            require(limit>0&&result.getJSONArray("changes").length()<=limit,"E_RESOURCE: bounded source changes");
+            sameSnapshot(snapshot,result.getJSONObject("snapshot"));return result;
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: Nexus change stream",error);}
+    }
+    public final class Original implements Closeable {
+        private final ParcelFileDescriptor descriptor;public final JSONObject receipt;private boolean finished;
+        private Original(ParcelFileDescriptor descriptor,JSONObject receipt){this.descriptor=descriptor;this.receipt=receipt;}
+        public int descriptor()throws IOException {require(!finished,"E_STATE: original descriptor closed");return descriptor.getFd();}
+        public void checkLive()throws IOException {try{checkProvider(Uri.parse(receipt.getString("uri")));
+            require(!finished&&receipt.getLong("expiresAtEpochMs")>System.currentTimeMillis()&&!Thread.currentThread().isInterrupted(),"E_EXPIRED: original read grant expired or cancelled");
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: original read grant",error);}}
+        /** Imports only this working sample into a temporary native evidence
+         * closure. The corpus catalog never accumulates duplicate media. */
+        public JSONObject prepareInput(NativePackage runtime,long maximumBytes)throws IOException {
+            try{checkLive();require(receipt.getLong("originalBytes")<=maximumBytes,"E_RESOURCE: original exceeds admitted preparation slice");
+                JSONObject query=new JSONObject().put("method","nativeImport").put("path","/proc/self/fd/"+descriptor())
+                    .put("mime",receipt.getString("mime")).put("filename",receipt.getString("assetId"))
+                    .put("maximumBytes",maximumBytes).put("expectedBytes",receipt.getLong("originalBytes"))
+                    .put("expectedSha256",receipt.getString("originalSha256")).put("sourceReceipt",receipt)
+                    .put("purpose","Nexus original preparation");
+                JSONObject result=new JSONObject(runtime.request(query.toString()));checkLive();
+                require(receipt.getString("originalSha256").equals(result.getString("sha256"))&&receipt.getLong("originalBytes")==result.getLong("size"),
+                    "E_INTEGRITY: prepared native input differs from actual Nexus bytes");return result;
+            }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_EVIDENCE: native original preparation failed",error);}
+        }
+        @Override public void close()throws IOException {if(!finished){finished=true;descriptor.close();}}
+    }
+    public synchronized Original original(JSONObject snapshot,JSONObject asset,String purpose,CancellationSignal cancelled)throws IOException {
+        try{validateAsset(asset);boolean allowed=false;JSONArray purposes=snapshot.getJSONArray("purposes");
+            for(int i=0;i<purposes.length();i++)allowed|=purpose.equals(purposes.getString(i));require(allowed,"E_PERMISSION: original purpose is outside snapshot grant");
+            JSONObject reply=call("original",scoped(snapshot).put("assetId",asset.getString("assetId")).put("assetRevision",asset.getString("assetRevision"))
+                .put("originalSha256",asset.getString("originalSha256")).put("purpose",purpose));
+            JSONObject grant=reply.getJSONObject("original");for(String key:new String[]{"assetId","assetRevision","metadataRevision","originalSha256","mime","originalBytes"})
+                require(asset.get(key).equals(grant.get(key)),"E_STALE: original grant retargeted "+key);
+            require(grant.getLong("expiresAtEpochMs")<=snapshot.getLong("expiresAtEpochMs")&&grant.getLong("expiresAtEpochMs")>System.currentTimeMillis()&&
+                purpose.equals(grant.getString("purpose")),"E_PERMISSION: original read grant extent");
+            Uri uri=Uri.parse(grant.getString("uri"));checkProvider(uri);ParcelFileDescriptor descriptor=client.openFile(uri,"r",cancelled);
+            require(descriptor!=null,"E_UNAVAILABLE: Nexus original cannot be opened");
+            try{require(descriptor.getStatSize()<0||descriptor.getStatSize()==asset.getLong("originalBytes"),"E_INTEGRITY: original descriptor extent changed");
+                JSONObject receipt=copy(grant).put("contract",CONTRACT).put("sourceKind","NEXUS").put("providerPackage",providerPackage)
+                    .put("providerSigner",certificate).put("snapshotId",snapshot.getString("id")).put("snapshotRevision",snapshot.getString("revision"))
+                    .put("taxonomyRevision",snapshot.getString("taxonomyRevision")).put("metadata",asset.getJSONObject("metadata"))
+                    .put("canonicalAssociations",asset.getJSONArray("canonicalAssociations")).put("observations",asset.getJSONArray("observations"))
+                    .put("ratings",asset.getJSONArray("ratings")).put("corrections",asset.getJSONArray("corrections"))
+                    .put("sourceGroups",asset.getJSONArray("sourceGroups")).put("claimsCanonicalTruth",false);
+                Original original=new Original(descriptor,receipt);original.checkLive();return original;
+            }catch(Exception error){descriptor.close();throw error;}
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_UNAVAILABLE: Nexus original descriptor",error);}
+    }
+    /** The authority allocates IDs and commits all relationships in one CAS.
+     * Asterion supplies resolved semantics and an idempotency key, not guessed
+     * counters or a second editable canonical database. */
+    public synchronized JSONObject canonical(JSONObject mutation)throws IOException {
+        try{if(capabilities==null)capabilities();validateMutation(mutation);
+            require(capabilities.getString("canonicalAuthority").equals(mutation.getString("canonicalAuthority"))&&
+                capabilities.getString("authorityEpoch").equals(mutation.getString("authorityEpoch")),"E_AUTHORITY: canonical transaction owner changed");
+            JSONObject result=call("canonical",request().put("mutation",mutation));
+            validateMutationResult(mutation,result);return result;
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: canonical transaction",error);}
+    }
+    static void validateMutation(JSONObject mutation)throws Exception {
+        require(mutation.getString("idempotencyKey").matches("[A-Za-z0-9._:-]{1,256}"),"E_IDENTITY: exact canonical transaction identity");
+        nonempty(mutation,"canonicalAuthority");nonempty(mutation,"authorityEpoch");nonempty(mutation,"expectedRevision");
+        nonempty(mutation,"ownerAuthorization");JSONArray operations=mutation.getJSONArray("operations");require(operations.length()>0,"E_SCHEMA: concrete canonical operations required");
+        for(int i=0;i<operations.length();i++){JSONObject operation=operations.getJSONObject(i);String kind=operation.getString("operation");
+            require(java.util.Arrays.asList("add-series","add-tag","add-character","correct-character-attribute","add-artist","associate-song","associate-character-knowledge","add-entity","update-entity","retire-entity").contains(kind),
+                "E_UNSUPPORTED: exact canonical operation required");operation.getJSONObject("arguments");
+            require(!operation.optBoolean("allocateLocally"),"E_AUTHORITY: canonical identifiers are allocated by the admitted authority");}
+    }
+    private void validateMutationResult(JSONObject mutation,JSONObject result)throws Exception {
+        require(capabilities.getString("canonicalAuthority").equals(mutation.getString("canonicalAuthority"))&&
+            capabilities.getString("authorityEpoch").equals(mutation.getString("authorityEpoch")),"E_AUTHORITY: canonical transaction owner changed");
+        require(mutation.getString("idempotencyKey").equals(result.getString("idempotencyKey"))&&sha256(mutation).equals(result.getString("mutationDigest")),"E_INTEGRITY: canonical receipt binds different effects");
+        String state=result.getString("state");require(java.util.Arrays.asList("committed","unchanged","conflict","pending","rejected").contains(state),"E_SCHEMA: canonical transaction state");
+        if("committed".equals(state)||"unchanged".equals(state)){
+            require(mutation.getString("expectedRevision").equals(result.getString("previousRevision"))&&result.getBoolean("atomic")&&
+                result.getBoolean("duplicateDetectionPerformed")&&result.getBoolean("relationshipsResolved"),"E_INTEGRITY: incomplete authoritative canonical transaction");
+            nonempty(result,"revision");nonempty(result,"receiptId");JSONArray effects=result.getJSONArray("effects");
+            require(effects.length()==mutation.getJSONArray("operations").length(),"E_INCOMPLETE: canonical operation omitted");
+            for(int i=0;i<effects.length();i++){JSONObject effect=effects.getJSONObject(i);nonempty(effect,"canonicalNamespace");nonempty(effect,"canonicalId");nonempty(effect,"entryRevision");}
+            result.put("needsSnapshotRefresh",true).put("localCanonicalAuthority",false);
+        }
+    }
+    public synchronized JSONObject mutationStatus(JSONObject mutation)throws IOException {
+        try{if(capabilities==null)capabilities();validateMutation(mutation);JSONObject result=call("mutationStatus",request().put("idempotencyKey",mutation.getString("idempotencyKey"))
+                .put("canonicalAuthority",mutation.getString("canonicalAuthority")).put("authorityEpoch",mutation.getString("authorityEpoch")).put("mutationDigest",sha256(mutation)));
+            validateMutationResult(mutation,result);return result;
+        }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: canonical recovery receipt",error);}
+    }
+    public synchronized void release(JSONObject snapshot)throws IOException {
+        try{JSONObject result=call("release",request().put("snapshot",snapshot));require(snapshot.getString("id").equals(result.getString("snapshotId")),"E_INTEGRITY: release refers to another grant");}
+        catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: corpus release",error);}
+    }
+    @Override public synchronized void close(){if(!closed){closed=true;client.close();}}
+}

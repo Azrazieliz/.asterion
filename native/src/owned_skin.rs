@@ -1,0 +1,240 @@
+//! Bounded native rig acquisition and independent pose-bank inspection.
+//!
+//! The file supplies actual topology, semantic seed/support incidence, joint
+//! anchors, limits and untouched poses. Positive edge conductance supplies a
+//! convex harmonic energy; block simplex projection preserves all allowed
+//! influences and the partition of unity. No character or rig template lives
+//! in this generic numerical kernel.
+use crate::{owned_inference::Budget, Result};
+use serde_json::{json, Value};
+use std::{collections::{BTreeMap, BTreeSet}, sync::atomic::AtomicBool};
+#[path = "owned_skin_math.rs"] mod math;
+use math::*;
+
+type Point = [f64; 3];
+fn array(v: &Value) -> Result<&Vec<Value>> { v.as_array().ok_or_else(|| "E_TYPE: actual native rig array".into()) }
+fn number(v: &Value) -> Result<f64> {
+    let n = v.as_f64().filter(|n| n.is_finite()).ok_or("E_TYPE: finite native rig scalar")?;
+    if v.as_i64().is_some_and(|i| n as i128 != i as i128) || v.as_u64().is_some_and(|i| n as i128 != i as i128) {
+        return Err("E_NUMERIC: native rig integer does not fit its exact numerical domain".into());
+    } Ok(n)
+}
+fn positive(v: &Value) -> Result<f64> { let n = number(v)?; if n <= 0. { Err("E_TYPE: positive rig tolerance".into()) } else { Ok(n) } }
+fn count(v: &Value) -> Result<usize> { Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: exact native rig extent")?)?) }
+fn vector<const N: usize>(v: &Value) -> Result<[f64; N]> {
+    let row = array(v)?; if row.len() != N { return Err("E_TYPE: actual rig vector extent".into()); }
+    let mut out = [0.; N]; for (i, n) in row.iter().enumerate() { out[i] = number(n)?; } Ok(out)
+}
+fn finite(v: f64) -> Result<f64> { if v.is_finite() { Ok(v) } else { Err("E_NUMERIC: nonfinite rig arithmetic".into()) } }
+fn add(a: Point, z: Point) -> Point { std::array::from_fn(|i| a[i] + z[i]) }
+fn sub(a: Point, z: Point) -> Point { std::array::from_fn(|i| a[i] - z[i]) }
+fn scale(a: Point, s: f64) -> Point { a.map(|v| v * s) }
+fn dot(a: Point, z: Point) -> f64 { (0..3).map(|i| a[i] * z[i]).sum() }
+fn cross(a: Point, z: Point) -> Point { [a[1]*z[2]-a[2]*z[1], a[2]*z[0]-a[0]*z[2], a[0]*z[1]-a[1]*z[0]] }
+fn norm(a: Point) -> f64 { a[0].hypot(a[1]).hypot(a[2]) }
+
+struct Policy {
+    vertices: usize, faces: usize, joints: usize, influences: usize, components: usize, poses: usize,
+    iterations: usize, pairs: usize, polar_iterations: usize,
+    minimum_edge: f64, minimum_area: f64, minimum_scale: f64, maximum_scale: f64,
+    weight_tolerance: f64, quaternion_tolerance: f64, matrix_tolerance: f64,
+    inverse_tolerance: f64, polar_tolerance: f64, solver_tolerance: f64,
+    minimum_edge_ratio: f64, maximum_edge_ratio: f64, minimum_area_ratio: f64,
+    maximum_area_ratio: f64, maximum_skin_difference: f64,
+}
+impl Policy {
+    fn read(v: &Value) -> Result<Self> {
+        let p = Self {
+            vertices: count(&v["maximumVertices"])?, faces: count(&v["maximumFaces"])?, joints: count(&v["maximumJoints"])?,
+            influences: count(&v["maximumInfluences"])?, components: count(&v["maximumComponents"])?, poses: count(&v["maximumPoses"])?,
+            iterations: count(&v["maximumIterations"])?, pairs: count(&v["maximumPairChecks"])?, polar_iterations: count(&v["maximumPolarIterations"])?,
+            minimum_edge: positive(&v["minimumEdgeLength"])?, minimum_area: positive(&v["minimumDoubleArea"])?,
+            minimum_scale: positive(&v["minimumScale"])?, maximum_scale: positive(&v["maximumScale"])?,
+            weight_tolerance: positive(&v["weightTolerance"])?, quaternion_tolerance: positive(&v["quaternionTolerance"])?,
+            matrix_tolerance: positive(&v["matrixTolerance"])?, inverse_tolerance: positive(&v["inverseTolerance"])?,
+            polar_tolerance: positive(&v["polarTolerance"])?, solver_tolerance: positive(&v["solverTolerance"])?,
+            minimum_edge_ratio: positive(&v["minimumEdgeRatio"])?, maximum_edge_ratio: positive(&v["maximumEdgeRatio"])?,
+            minimum_area_ratio: positive(&v["minimumAreaRatio"])?, maximum_area_ratio: positive(&v["maximumAreaRatio"])?,
+            maximum_skin_difference: number(&v["maximumDualLinearDifference"])?,
+        };
+        if [p.vertices,p.faces,p.joints,p.influences,p.components,p.poses,p.iterations,p.pairs,p.polar_iterations].contains(&0)
+            || p.minimum_scale >= p.maximum_scale || p.minimum_edge_ratio > 1. || p.maximum_edge_ratio < 1.
+            || p.minimum_area_ratio > 1. || p.maximum_area_ratio < 1. || p.maximum_skin_difference < 0.
+            || p.weight_tolerance >= 1. || p.quaternion_tolerance >= 1. || p.inverse_tolerance >= 1. {
+            return Err("E_TYPE: complete coherent native rig policy".into());
+        } Ok(p)
+    }
+    fn workspace(&self, source: u64) -> Result<u64> {
+        let cells = self.vertices.checked_mul(self.joints).ok_or("E_LIMIT: harmonic skin matrix extent")?;
+        let rows = self.vertices.checked_mul(768).and_then(|n| n.checked_add(self.faces.checked_mul(1024)?))
+            .and_then(|n| n.checked_add(cells.checked_mul(40)?)).and_then(|n| n.checked_add(self.joints.checked_mul(4096)?))
+            .ok_or("E_LIMIT: simultaneous rig workspace")?;
+        source.checked_mul(4).and_then(|n| n.checked_add(rows as u64)).and_then(|n| n.checked_add(65536))
+            .ok_or_else(|| "E_LIMIT: complete rig workspace".into())
+    }
+}
+struct Mesh { positions: Vec<Point>, faces: Vec<[usize;3]>, edges: Vec<(usize,usize,f64)>, neighbors: Vec<Vec<(usize,f64)>> }
+fn mesh(v: &Value, p: &Policy, b: &mut Budget, c: &AtomicBool) -> Result<Mesh> {
+    let vertices = array(&v["vertices"])?; let triangles = array(&v["triangles"])?;
+    if vertices.len()<3 || vertices.len()>p.vertices || triangles.is_empty() || triangles.len()>p.faces { return Err("E_LIMIT: actual rig surface extent".into()); }
+    let positions=vertices.iter().map(vector::<3>).collect::<Result<Vec<_>>>()?;
+    let mut faces=Vec::new(); let mut unique=BTreeSet::new(); let mut edges=BTreeSet::new();
+    for triangle in triangles { b.charge(32,c)?; let row=array(triangle)?; if row.len()!=3 { return Err("E_TYPE: actual rig triangle".into()); }
+        let face=[count(&row[0])?,count(&row[1])?,count(&row[2])?]; let mut sorted=face; sorted.sort_unstable();
+        if sorted[0]==sorted[1] || sorted[1]==sorted[2] || sorted[2]>=positions.len() || !unique.insert(sorted) { return Err("E_TOPOLOGY: actual unique rig triangle incidence".into()); }
+        if finite(norm(cross(sub(positions[face[1]],positions[face[0]]),sub(positions[face[2]],positions[face[0]]))))?<=p.minimum_area { return Err("E_TOPOLOGY: degenerate actual rig triangle".into()); }
+        for i in 0..3 { let a=face[i]; let z=face[(i+1)%3]; edges.insert(if a<z{(a,z)}else{(z,a)}); } faces.push(face);
+    }
+    let mut neighbors=vec![Vec::new();positions.len()]; let mut weighted=Vec::new();
+    for (a,z) in edges { b.charge(8,c)?; let length=finite(norm(sub(positions[a],positions[z])))?;
+        if length<=p.minimum_edge { return Err("E_TOPOLOGY: unresolved native rig edge length".into()); }
+        let weight=finite(1./length)?; neighbors[a].push((z,weight)); neighbors[z].push((a,weight)); weighted.push((a,z,weight));
+    }
+    if neighbors.iter().any(Vec::is_empty) { return Err("E_TOPOLOGY: disconnected unbound rig vertex".into()); }
+    Ok(Mesh{positions,faces,edges:weighted,neighbors})
+}
+
+fn inverse_affine(matrix:M4,p:&Policy)->Result<M4> {
+    let linear=std::array::from_fn(|i|std::array::from_fn(|j|matrix[i][j]));let inverse=inverse(linear,p.inverse_tolerance)?;
+    let translation=scale(transform(inverse,[matrix[0][3],matrix[1][3],matrix[2][3]]),-1.);let mut result=identity4();
+    for i in 0..3{for j in 0..3{result[i][j]=inverse[i][j];}result[i][3]=translation[i];}Ok(result)
+}
+fn anchor_joints(asset:&mut Value,request:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut joints=array(&asset["joints"])?.clone();let anchors=array(&request["jointAnchors"])?;
+    if joints.is_empty()||joints.len()>p.joints||anchors.len()>joints.len(){return Err("E_LIMIT: actual joint/anchor domain".into());}
+    let mut targets=BTreeMap::new();let components=array(&asset["components"])?;
+    for anchor in anchors {b.charge(1,c)?;let joint=count(&anchor["joint"])?;if joint>=joints.len()||targets.contains_key(&joint){return Err("E_SCOPE: unique actual joint anchor".into());}
+        let selected=components.iter().filter(|v|v["id"]==anchor["component"]).collect::<Vec<_>>();if selected.len()!=1{return Err("E_SCOPE: joint anchor source component".into());}
+        let vertices=array(&selected[0]["vertices"])?;let samples=array(&anchor["samples"])?;if samples.is_empty()||samples.len()>p.vertices{return Err("E_LIMIT: actual semantic joint anchor samples".into());}
+        let mut point=[0.;3];let mut sum=0.;let mut seen=BTreeSet::new();
+        for sample in samples{b.charge(16,c)?;let vertex=count(&sample["vertex"])?;let weight=positive(&sample["weight"])?;
+            if !seen.insert(vertex){return Err("E_SCOPE: duplicate semantic anchor sample".into());}
+            point=add(point,scale(vector(vertices.get(vertex).ok_or("E_SCOPE: actual anchor vertex")?)?,weight));sum=finite(sum+weight)?;}
+        point=scale(point,1./sum);let low=vector::<3>(&anchor["minimum"])?;let high=vector::<3>(&anchor["maximum"])?;
+        if (0..3).any(|axis|low[axis]>high[axis]||point[axis]<low[axis]||point[axis]>high[axis]){return Err("E_RIG: observed joint anchor violates its actual semantic envelope".into());}targets.insert(joint,point);
+    }
+    let mut world=Vec::<M4>::new();
+    for i in 0..joints.len(){b.charge(192,c)?;let parent=if joints[i]["parent"].is_null(){None}else{Some(count(&joints[i]["parent"])?)};
+        if parent.is_some_and(|v|v>=i){return Err("E_RIG: actual topological joint hierarchy".into());}
+        if let Some(point)=targets.get(&i){let local=if let Some(parent)=parent{affine(inverse_affine(world[parent],p)?,*point)}else{*point};joints[i]["translation"]=json!(local);}
+        let local=trs(&joints[i],p)?;world.push(if let Some(parent)=parent{m4(world[parent],local)}else{local});
+    }
+    let inverse=world.iter().map(|world|inverse_affine(*world,p)).collect::<Result<Vec<_>>>()?;
+    asset["joints"]=json!(joints);asset["inverse_bind_matrices"]=json!(inverse);
+    Ok(json!({"kind":"actual-semantic-support-joint-fitting","anchors":anchors,"fittedJoints":targets.keys().copied().collect::<Vec<_>>(),"unobservedOrientationsInvented":false}))
+}
+
+fn simplex(value:&[f64],allowed:&[usize],out:&mut[f64],b:&mut Budget,c:&AtomicBool)->Result<()> {
+    if allowed.is_empty(){return Err("E_RIG: empty actual skin support".into());}
+    let mut ranked=allowed.iter().map(|j|(*j,value[*j])).collect::<Vec<_>>();b.charge((ranked.len()as u64).saturating_mul(16),c)?;
+    ranked.sort_by(|a,z|z.1.total_cmp(&a.1).then(a.0.cmp(&z.0)));
+    let mut sum=0.;let mut theta=0.;let mut rank=0;
+    for(i,(_,value))in ranked.iter().enumerate(){sum=finite(sum+value)?;let threshold=(sum-1.)/(i+1)as f64;if *value>threshold{rank=i+1;theta=threshold;}}
+    if rank==0{return Err("E_NUMERIC: actual simplex active set".into());}out.fill(0.);for &j in allowed{out[j]=finite((value[j]-theta).max(0.))?;}Ok(())
+}
+fn weights(mesh:&Mesh,requirements:&Value,joints:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<f64>>,Value)>{
+    let supports=array(&requirements["support"])?;let seeds=array(&requirements["seeds"])?;let n=mesh.positions.len();
+    if supports.len()!=n||seeds.is_empty()||seeds.len()>n{return Err("E_RIG: complete source support and independent Dirichlet seeds required".into());}
+    let mut allowed=Vec::new();let mut x=vec![vec![0.;joints];n];let mut fixed=BTreeMap::new();
+    for(i,support)in supports.iter().enumerate(){let row=array(support)?.iter().map(count).collect::<Result<Vec<_>>>()?;let unique=row.iter().copied().collect::<BTreeSet<_>>();
+        if row.is_empty()||row.len()!=unique.len()||row.len()>p.influences||row.iter().any(|j|*j>=joints){return Err("E_RIG: exact bounded allowed joint support".into());}
+        for &j in &row{x[i][j]=1./row.len()as f64;}allowed.push(row);
+    }
+    for seed in seeds{b.charge(joints as u64,c)?;let vertex=count(&seed["vertex"])?;if vertex>=n||fixed.contains_key(&vertex){return Err("E_RIG: unique actual skin seed vertex".into());}
+        let ids=array(&seed["joints"])?;let values=array(&seed["weights"])?;if ids.len()!=values.len()||ids.is_empty(){return Err("E_RIG: complete actual seed weights".into());}
+        let mut row=vec![0.;joints];let mut seen=BTreeSet::new();for(id,weight)in ids.iter().zip(values){let j=count(id)?;let weight=number(weight)?;
+            if !seen.insert(j)||!allowed[vertex].contains(&j)||weight<0.{return Err("E_RIG: actual seed support or sign".into());}row[j]=weight;}
+        if (row.iter().sum::<f64>()-1.).abs()>p.weight_tolerance{return Err("E_RIG: actual seed partition of unity".into());}x[vertex]=row.clone();fixed.insert(vertex,row);
+    }
+    let mut seen=BTreeSet::new();let mut components=0;
+    for root in 0..n{if seen.contains(&root){continue;}components+=1;let mut stack=vec![root];let mut anchored=false;
+        while let Some(i)=stack.pop(){b.charge(1,c)?;if seen.insert(i){anchored|=fixed.contains_key(&i);stack.extend(mesh.neighbors[i].iter().map(|(j,_)|*j));}}
+        if !anchored{return Err("E_UNIDENTIFIED: a disconnected native surface has no actual skin seed".into());}
+    }
+    let mut average=vec![0.;joints];let mut next=vec![0.;joints];let mut residual=f64::INFINITY;let mut completed=0;
+    for iteration in 0..p.iterations{completed=iteration+1;
+        for i in 0..n{if fixed.contains_key(&i){continue;}average.fill(0.);let mut diagonal=0.;
+            for &(j,w)in &mesh.neighbors[i]{b.charge(joints as u64,c)?;diagonal=finite(diagonal+w)?;for k in 0..joints{average[k]=finite(average[k]+w*x[j][k])?;}}
+            for value in &mut average{*value/=diagonal;}simplex(&average,&allowed[i],&mut next,b,c)?;x[i].copy_from_slice(&next);
+        }
+        // Check the projected gradient against the actual final neighbors.
+        // The size of an update earlier in a sweep is not a KKT witness.
+        residual=0.;for i in 0..n{if fixed.contains_key(&i){continue;}average.fill(0.);let mut diagonal=0.;
+            for &(j,w)in &mesh.neighbors[i]{b.charge(joints as u64,c)?;diagonal+=w;for k in 0..joints{average[k]+=w*x[j][k];}}
+            for value in &mut average{*value/=diagonal;}simplex(&average,&allowed[i],&mut next,b,c)?;
+            residual=residual.max((0..joints).map(|k|(next[k]-x[i][k]).abs()).fold(0.,f64::max));
+        }if residual<=p.solver_tolerance{break;}
+    }
+    if !residual.is_finite()||residual>p.solver_tolerance{return Err("E_INCOMPLETE: harmonic skin acquisition reached its work bound without KKT convergence".into());}
+    let mut energy=0.;for &(a,z,w)in &mesh.edges{b.charge(joints as u64,c)?;energy=finite(energy+w*(0..joints).map(|j|(x[a][j]-x[z][j]).powi(2)).sum::<f64>())?;}
+    for row in &x{if (row.iter().sum::<f64>()-1.).abs()>p.weight_tolerance||row.iter().any(|v|!v.is_finite()||*v<0.){return Err("E_NUMERIC: actual acquired skin lost its convex constraints".into());}}
+    Ok((x,json!({"kind":"positive-edge-harmonic-simplex-fit","iterations":completed,"projectedKktResidual":residual,
+        "energy":energy,"anchoredComponents":components,"seedCount":fixed.len(),"allAllowedInfluencesRetained":true,"heldoutPosesUsedForFitting":false})))
+}
+
+fn retained_weights(component:&Value,n:usize,joints:usize,p:&Policy)->Result<Vec<Vec<f64>>>{
+    let ids=array(&component["joint_indices"])?;let weights=array(&component["weights"])?;if ids.len()!=n||weights.len()!=n{return Err("E_RIG: complete actual skin incidence".into());}
+    let mut out=vec![vec![0.;joints];n];for(i,(ids,weights))in ids.iter().zip(weights).enumerate(){let ids=array(ids)?;let weights=array(weights)?;
+        if ids.is_empty()||ids.len()!=weights.len()||ids.len()>p.influences{return Err("E_RIG: complete native influence row".into());}let mut seen=BTreeSet::new();
+        for(id,weight)in ids.iter().zip(weights){let j=count(id)?;let weight=number(weight)?;if j>=joints||weight<0.||!seen.insert(j){return Err("E_RIG: exact actual skin joint support".into());}out[i][j]=weight;}
+        if (out[i].iter().sum::<f64>()-1.).abs()>p.weight_tolerance{return Err("E_RIG: actual retained partition of unity".into());}
+    }Ok(out)
+}
+fn pose_component(mesh:&Mesh,weights:&[Vec<f64>],matrices:&[M4],duals:&[Dual],p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let mut linear=Vec::new();let mut nonlinear=Vec::new();let mut maximum_difference=0f64;
+    for(i,point)in mesh.positions.iter().enumerate(){let indices=weights[i].iter().enumerate().filter(|(_,w)|**w>0.).map(|(j,_)|j).collect::<Vec<_>>();let values=indices.iter().map(|j|weights[i][*j]).collect::<Vec<_>>();
+        let(dq,lbs)=blend(&indices,&values,matrices,duals,p,b,c)?;let a=affine(dq,*point);let z=affine(lbs,*point);
+        if a.iter().chain(z.iter()).any(|v|!v.is_finite()){return Err("E_NUMERIC: actual skin deformation".into());}maximum_difference=maximum_difference.max(norm(sub(a,z)));nonlinear.push(a);linear.push(z);
+    }
+    if maximum_difference>p.maximum_skin_difference{return Err("E_UNACCEPTED: conventional exported skin differs from the native dual-quaternion pose beyond its contract".into());}
+    let mut reports=Vec::new();for(name,positions)in [("dual-quaternion",&nonlinear),("conventional-linear",&linear)]{
+        let mut min_edge=f64::INFINITY;let mut max_edge=0f64;let mut min_area=f64::INFINITY;let mut max_area=0f64;
+        for &(a,z,_)in &mesh.edges{b.charge(16,c)?;let ratio=norm(sub(positions[a],positions[z]))/norm(sub(mesh.positions[a],mesh.positions[z]));
+            min_edge=min_edge.min(ratio);max_edge=max_edge.max(ratio);if !ratio.is_finite()||ratio<p.minimum_edge_ratio||ratio>p.maximum_edge_ratio{return Err("E_UNACCEPTED: actual heldout skin edge distortion".into());}}
+        for face in &mesh.faces{b.charge(32,c)?;let area=norm(cross(sub(positions[face[1]],positions[face[0]]),sub(positions[face[2]],positions[face[0]])));
+            let source=norm(cross(sub(mesh.positions[face[1]],mesh.positions[face[0]]),sub(mesh.positions[face[2]],mesh.positions[face[0]])));let ratio=area/source;
+            min_area=min_area.min(ratio);max_area=max_area.max(ratio);if !ratio.is_finite()||area<=p.minimum_area||ratio<p.minimum_area_ratio||ratio>p.maximum_area_ratio{return Err("E_UNACCEPTED: actual heldout skin face distortion".into());}}
+        let tree=crate::native_geometry::Bvh::build(mesh.faces.len(),8,|i|Ok(mesh.faces[i].map(|j|positions[j])),b,c)?;
+        let result=tree.surface_intersections(&mesh.faces,p.pairs,1,b,c);b.release(tree.resident_bytes());let(tested,findings)=result?;
+        if !findings.is_empty(){return Err("E_UNACCEPTED: actual heldout skin self-intersection".into());}
+        reports.push(json!({"mode":name,"minimumEdgeRatio":min_edge,"maximumEdgeRatio":max_edge,"minimumAreaRatio":min_area,"maximumAreaRatio":max_area,"intersectionPairs":tested,"selfIntersection":false}));
+    }
+    Ok(json!({"maximumDualLinearDifference":maximum_difference,"deformations":reports,"vertices":mesh.positions.len(),"faces":mesh.faces.len()}))
+}
+
+pub fn execute(asset:&Value,requirements:&Value,policy:&Value,fit:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let p=Policy::read(policy)?;let source=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    let baseline=b.live_bytes;b.reserve(p.workspace(source)?)?;let result=(||->Result<Value>{
+        b.charge(source.checked_add(1).ok_or("E_LIMIT: native rig source work")?,c)?;let mut output=asset.clone();
+        let components=array(&output["components"])?;if components.len()>p.components{return Err("E_LIMIT: complete rig components".into());}
+        if array(&output["joints"])?.is_empty(){if !array(&requirements["components"])?.is_empty()||!array(&requirements["jointAnchors"])?.is_empty()||!array(&requirements["poses"])?.is_empty(){return Err("E_RIG: rig obligations require actual joints".into());}
+            return Ok(json!({"asset":output,"state":"not-applicable","reason":"independent-unrigged-asset","canonicalWrite":false}));}
+        let anchor=if fit&&!array(&requirements["jointAnchors"])?.is_empty(){anchor_joints(&mut output,requirements,&p,b,c)?}else{Value::Null};
+        let joints=array(&output["joints"])?.clone();if joints.len()>p.joints{return Err("E_LIMIT: actual native joint palette".into());}
+        let mut joint_ids=BTreeSet::new();for joint in &joints{if !joint_ids.insert(joint["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_RIG: stable native joint identity")?){return Err("E_RIG: duplicate joint identity".into());}}
+        let bind=worlds(&joints,&joints,&p,b,c)?;let inverses=array(&output["inverse_bind_matrices"])?;if inverses.len()!=joints.len(){return Err("E_RIG: complete actual inverse-bind matrices".into());}
+        let inverses=inverses.iter().map(|v|read_matrix(v,&p)).collect::<Result<Vec<_>>>()?;
+        for(world,inverse)in bind.iter().zip(&inverses){let composed=m4(*world,*inverse);let identity=identity4();if (0..4).any(|i|(0..4).any(|j|(composed[i][j]-identity[i][j]).abs()>p.matrix_tolerance)){return Err("E_RIG: rest hierarchy and inverse bind disagree".into());}}
+        let rows=array(&requirements["components"])?;let mut reports=Vec::new();let mut meshes=Vec::new();let mut skin=Vec::new();
+        let components=output["components"].as_array_mut().ok_or("E_TYPE: actual editable rig components")?;
+        if rows.len()!=components.len(){return Err("E_RIG: every component requires an explicit rig applicability declaration".into());}
+        for component in components.iter_mut(){let selected=rows.iter().filter(|row|row["component"]==component["id"]).collect::<Vec<_>>();if selected.len()!=1{return Err("E_SCOPE: unique actual rig component requirement".into());}let requirement=selected[0];
+            if requirement["mode"]=="rigid-independent"{if !array(&component["weights"])?.is_empty()||!array(&component["joint_indices"])?.is_empty(){return Err("E_RIG: independent rigid component contains unexpected body skin".into());}reports.push(json!({"component":component["id"],"state":"rigid-independent"}));meshes.push(None);skin.push(None);continue;}
+            if requirement["mode"]!="articulated"{return Err("E_TYPE: explicit articulated or rigid-independent component mode".into());}
+            let m=mesh(component,&p,b,c)?;let(w,witness)=if fit{weights(&m,requirement,joints.len(),&p,b,c)?}else{(retained_weights(component,m.positions.len(),joints.len(),&p)?,Value::Null)};
+            if fit{let ids=w.iter().map(|row|row.iter().enumerate().filter(|(_,v)|**v>0.).map(|(j,_)|j).collect::<Vec<_>>()).collect::<Vec<_>>();let values=w.iter().map(|row|row.iter().filter(|v|**v>0.).copied().collect::<Vec<_>>()).collect::<Vec<_>>();component["joint_indices"]=json!(ids);component["weights"]=json!(values);}
+            reports.push(json!({"component":component["id"],"acquisition":witness}));meshes.push(Some(m));skin.push(Some(w));
+        }
+        let poses=array(&requirements["poses"])?;if poses.is_empty()||poses.len()>p.poses{return Err("E_EVIDENCE: articulated acquisition requires its bounded independent pose bank".into());}
+        let mut pose_ids=BTreeSet::new();let mut pose_reports=Vec::new();for pose in poses{
+            let id=pose["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: heldout pose identity")?;
+            if !pose_ids.insert(id)||pose["partition"]!="heldout"||pose["independent"]!=true||array(&pose["evidence"])?.is_empty(){return Err("E_EVIDENCE: independent heldout pose source and partition required".into());}
+            let world=worlds(&joints,array(&pose["joints"])?,&p,b,c)?;let matrices=world.iter().zip(&inverses).map(|(w,i)|m4(*w,*i)).collect::<Vec<_>>();
+            let duals=matrices.iter().map(|m|polar_dual(*m,&p,b,c)).collect::<Result<Vec<_>>>()?;let mut checked=Vec::new();
+            for(i,(m,w))in meshes.iter().zip(&skin).enumerate(){if let(Some(m),Some(w))=(m,w){checked.push(json!({"component":components[i]["id"],"observation":pose_component(m,w,&matrices,&duals,&p,b,c)?}));}}
+            pose_reports.push(json!({"pose":id,"evidence":pose["evidence"],"components":checked,"usedForFitting":false}));
+        }
+        let witness=json!({"anchors":anchor,"components":reports,"poses":pose_reports,"independentEmpiricalAcceptance":"pending","acquisitionPerformed":fit});
+        output["rigAcquisition"]=witness.clone();Ok(json!({"asset":output,"state":"native-rig-predicates-satisfied","witness":witness,"canonicalWrite":false}))
+    })();b.live_bytes=baseline;if let Ok(value)=&result{let size=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.reserve(size)?;b.charge(size.div_ceil(16)+1,c)?;}result
+}

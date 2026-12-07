@@ -53,6 +53,16 @@ def reconstruction_policy(value, derivative):
                 fail("invalid_motion_acquisition", "Native periodic fitting needs its actual bounded search/alignment extent", field=field)
         if not 0 < finite(policy["minimumPeriod"]) < finite(policy["maximumPeriod"]) or policy["periodGrid"] < 2:
             fail("invalid_motion_acquisition", "Native periodic fitting requires an ordered observed period search domain")
+    if derivative == "K05" and policy.get("acoustics") is not None:
+        acoustic=policy["acoustics"]
+        for field in ("maximumObservations","maximumPartials","maximumSamples","maximumSourceBytes","maximumIterations","minimumFitWorks","minimumSelectionWorks"):
+            if type(acoustic.get(field)) is not int or acoustic[field]<=0:
+                fail("invalid_acoustic_acquisition","Actual acoustic fit needs positive original-source, topology and work bounds",field=field)
+        for field in ("rankTolerance","lossTolerance","maximumSelectionRms","maximumSelectionAmplitudeRms"):
+            if finite(acoustic[field])<=0:
+                fail("invalid_acoustic_acquisition","Acoustic identification requires finite positive independent numerical tolerances",field=field)
+        if acoustic["rankTolerance"]>=1:
+            fail("invalid_acoustic_acquisition","The acoustic rank tolerance must distinguish actual positive pivots")
     return policy
 
 
@@ -200,10 +210,13 @@ def compile_reconstruction(namespace, plan, operations):
     functions=common_functions(policy,derivative)
     if derivative == "K04":
         from ..knowledge_style_native_fit import style_functions
+        from ..knowledge_style_native_evidence import style_source_functions
         functions.update(style_functions(policy))
+        functions.update(style_source_functions(namespace,plan,operations))
     elif derivative == "K05":
-        from ..knowledge_music_native_fit import music_functions
+        from ..knowledge_music_native_fit import music_functions, music_source_functions
         functions.update(music_functions(policy))
+        functions.update(music_source_functions(namespace,plan,operations))
     elif derivative == "K06":
         from ..knowledge_motion_native_fit import motion_functions
         functions.update(motion_functions(policy))
@@ -214,7 +227,8 @@ def compile_reconstruction(namespace, plan, operations):
         ("uniqueRoots",Require(Q("eq",Len(Unique(V("roots"))),Len(V("roots"))),C(True),"distinct-native-reconstruction-roots")),
         ("packages",Flat(Map(V("sources"),Call("fit.packages",V("item"))))),
         ("scopeRoots",Unique(Flat(Map(V("sources"),Call("fit.source-roots",V("item")))))),
-        ("rows",Call("fit.rows",V("packages"),V("scopeRoots"))),
+        ("rows",Map(Call("fit.rows",V("packages"),V("scopeRoots")),Call("music.prepare-source",V("item")))
+            if derivative=="K05" and policy.get("acoustics") is not None else Call("fit.rows",V("packages"),V("scopeRoots"))),
         ("systems",Unique(Map(V("rows"),G(V("item"),"/system")))),
         ("bounded",Require(Q("le",Len(V("systems")),C(policy["maximumSystems"])),C(True),"bounded-native-reconstruction-systems")),
         ("results",Map(V("systems"),Call("fit.system",V("system"),Filter(V("rows"),Q("eq",G(V("item"),"/system"),V("system")))),"system")),

@@ -15,6 +15,35 @@ fn same_source(before:&std::fs::Metadata,after:&std::fs::Metadata)->Result<bool>
     Ok(true)
 }
 
+fn original_receipt(q:&Value,bytes:u64,mime:&str)->Result<Option<Value>>{
+    let Some(receipt)=q.get("sourceReceipt")else{return Ok(None)};
+    if receipt["contract"]!="asterion.nexus-corpus/1"||receipt["sourceKind"]!="NEXUS"||
+        receipt["claimsCanonicalTruth"]!=false||receipt["originalBytes"]!=bytes||receipt["mime"]!=mime||
+        receipt["originalSha256"]!=q["expectedSha256"]{
+        return Err("E_INTEGRITY: exact Nexus original receipt and admitted bytes differ".into());
+    }
+    for field in ["assetId","assetRevision","metadataRevision","providerPackage","snapshotId","snapshotRevision","taxonomyRevision","purpose"]{
+        let value=operative::field(receipt,field)?;
+        if value.is_empty()||value.len()>8192{return Err("E_TYPE: bounded original source identity".into());}
+    }
+    decode_hex::<32>(operative::field(receipt,"providerSigner")?)?;
+    decode_hex::<32>(operative::field(receipt,"originalSha256")?)?;
+    for field in ["canonicalAssociations","observations","ratings","corrections","sourceGroups"]{
+        if !receipt[field].is_array(){return Err("E_TYPE: separate canonical metadata and source observations required".into());}
+    }
+    if receipt["sourceGroups"].as_array().is_none_or(Vec::is_empty)||!receipt["metadata"].is_object(){
+        return Err("E_EVIDENCE: original media lineage and metadata required".into());
+    }
+    original_live(Some(receipt))?;Ok(Some(receipt.clone()))
+}
+fn original_live(receipt:Option<&Value>)->Result<()>{
+    if let Some(receipt)=receipt{
+        let expiry=receipt["expiresAtEpochMs"].as_u64().ok_or("E_AUTHORITY: original grant expiry")?;
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
+        if now>=expiry as u128{return Err("E_REVOKED: Nexus original read grant expired during preparation".into());}
+    }Ok(())
+}
+
 impl NativeSession{
     pub(super) fn import_resource(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         let path=Path::new(operative::field(q,"path")?);let mime=operative::field(q,"mime")?;
@@ -24,6 +53,10 @@ impl NativeSession{
         if !admitted.contains(&mime){return Err("E_TYPE: conventional input media type".into());}
         budget.charge(1,0)?;
         let mut input=std::fs::File::open(path)?;let before=input.metadata()?;let expected=before.len();
+        if q.get("expectedBytes").is_some_and(|bytes|bytes.as_u64()!=Some(expected)){
+            return Err("E_INTEGRITY: selected original descriptor extent differs from its grant".into());
+        }
+        let original=original_receipt(q,expected,mime)?;
         let maximum=q["maximumBytes"].as_u64().unwrap_or(8u64<<30);
         if !before.is_file()||expected>maximum||expected>budget.limits.read_bytes.saturating_sub(budget.read_bytes){
             return Err("E_RESOURCE_EXHAUSTED: selected original type/extent/read grant".into());
@@ -53,6 +86,7 @@ impl NativeSession{
         let mut chunks=Vec::new();chunks.try_reserve_exact(usize::try_from(chunks_count)?)?;
         let mut hash=Sha256::new();let mut size=0u64;let mut block=vec![0u8;usize::try_from(block_bytes)?];
         while size<expected{
+            original_live(original.as_ref())?;
             let count=usize::try_from((expected-size).min(block_bytes))?;
             writer.budget().charge((count as u64).div_ceil(16)+1,count as u64)?;
             input.read_exact(&mut block[..count])?;hash.update(&block[..count]);
@@ -63,9 +97,13 @@ impl NativeSession{
         if input.read(&mut extra)?!=0||!same_source(&before,&input.metadata()?)?{return Err("E_CONFLICT: selected original changed while captured".into());}
         drop(block);drop(input);
         let sha256=format!("{:x}",hash.finalize());
+        original_live(original.as_ref())?;
         if q.get("expectedSha256").is_some_and(|expected|expected!=&sha256){return Err("E_INTEGRITY: incoming evidence digest changed".into());}
+        let provenance=if let Some(receipt)=&original{json!({"kind":"nexus_original","sourceDigest":sha256,"receipt":receipt,
+            "authorityStatus":"transport-bound observation; canonical claims require the pinned canonical authority","claimsCanonicalTruth":false})}
+            else{json!({"kind":"host_selected_input","sourceDigest":sha256,"claimsCanonicalTruth":false})};
         let record=json!({"id":id.to_string(),"kind":"Object","type":"native:resource","payload":{"mime":mime,"size":size,"sha256":sha256,"chunks":chunks,
-            "filename":q["filename"],"epistemic":"observed","provenance":{"kind":"host_selected_input","sourceDigest":sha256,"claimsCanonicalTruth":false}}});
+            "filename":q["filename"],"epistemic":"observed","provenance":provenance}});
         let native=native_value(&record)?;let bytes=cbor::encode(&native,Default::default())?;
         let digest=writer.put(ChunkKind::OBJECT,&bytes)?;drop(bytes);drop(native);drop(record);
         let index=MerkleMap{root:None}.insert(&mut writer,&id.key(),digest)?;
@@ -100,5 +138,28 @@ impl NativeSession{
         self.trust=Arc::new(trust);self.dependencies.insert(namespace.to_string(),source.clone());
         self.pinned_sources.insert((namespace.to_string(),revision.to_string()),source);self.dependency_paths.insert(namespace.to_string(),file);
         self.incoming.push(directory);result["budget"]=budget.receipt();Ok(result)
+    }
+
+    /// Explicit end of a temporary preparation lifetime. Authoritative files
+    /// and retained task copies are never eligible. A host invokes this only
+    /// after a prepared observation or task has captured its required closure.
+    pub(super) fn release_input(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let namespace=operative::field(q,"namespace")?;let revision=operative::field(q,"revision")?;
+        NamespaceId::from_str(namespace)?;Digest::from_str(revision)?;b.charge(1,0)?;
+        if namespace==self.source.namespace()||self.registered_views.contains_key(namespace){return Err("E_PERMISSION: only temporary original input may be released".into());}
+        let Some(path)=self.dependency_paths.get(namespace).cloned()else{
+            return Ok(json!({"released":true,"namespace":namespace,"revision":revision,"alreadyAbsent":true}));
+        };
+        let position=self.incoming.iter().position(|directory|path.parent()==Some(directory.path()))
+            .ok_or("E_PERMISSION: input is not an owned temporary preparation file")?;
+        let reader=self.dependencies.get(namespace).ok_or("E_INTEGRITY: temporary input registry")?;
+        if reader.revision().to_string()!=revision||reader.manifest().manifest.profile.is_some(){return Err("E_STALE: temporary input revision changed".into());}
+        if Arc::strong_count(reader)>2{return Err("E_PENDING: temporary input still has a live native reader; retry after its operation ends".into());}
+        self.clips.lock().map_err(|_|"E_INTERNAL: original input clip registry")?.retain(|(_,_,owner,pin),_|owner!=namespace||pin!=revision);
+        self.leases.lock().map_err(|_|"E_INTERNAL: original input handle registry")?.invalidate_handles()?;
+        self.pinned_sources.remove(&(namespace.to_owned(),revision.to_owned()));self.dependencies.remove(namespace);self.dependency_paths.remove(namespace);
+        let owner=NamespaceId::from_str(namespace)?;Arc::make_mut(&mut self.trust).keys.remove(&owner);
+        self.incoming.remove(position).close()?;
+        Ok(json!({"released":true,"namespace":namespace,"revision":revision,"canonicalWrite":false,"originalLibraryBytesDeleted":false}))
     }
 }

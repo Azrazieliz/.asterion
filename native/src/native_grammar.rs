@@ -175,7 +175,29 @@ pub fn realize(grammar:&Value,tree:&Value,events:&Value,budget:&mut Budget,cance
     if expected_events.len()!=array(events)?.len()||actual_events!=expected_events{return Err("E_SCOPE: semantic tree must retain every actual planned event anchor".into());}
     let mut lexicon=BTreeMap::new();
     for item in array(&grammar["lexemes"])?{
-        budget.charge(1,cancel)?;let forms=array(&item["forms"])?;
+        budget.charge(1,cancel)?;let mut forms=array(&item["forms"])?.clone();
+        // A newly admitted lexical identity can use an existing productive
+        // paradigm directly. No language-model or receiver parameter is fitted.
+        if grammar["morphology"]["schema"]=="asterion.morphology/1"&&!item["lemma"].is_null(){
+            let mut requested=BTreeSet::new();
+            for rule in array(&grammar["morphology"]["rules"])?{
+                budget.charge(1,cancel)?;
+                if rule["category"]!=item["category"]||rule["language"]!=item["language"]{continue;}
+                let key=crate::operative::digest("morphological-features",&rule["features"])?;
+                if !requested.insert(key){continue;}
+                let request=json!({"lemma":item["lemma"],"category":item["category"],"language":item["language"],"features":rule["features"]});
+                let realization=super::linguistic_acquisition::apply_morphology(&grammar["morphology"],&request,budget,cancel)?;
+                // Ambiguous productive evidence never silently replaces an
+                // attested form. Alternatives remain available to an explicit
+                // owned linguistic decision rather than arbitrary ordering.
+                if realization["state"]!="realized"{continue;}
+                let text=&realization["alternatives"][0]["text"];
+                if forms.iter().any(|form|form["features"]==rule["features"]){continue;}
+                let form=json!({"id":crate::operative::digest("productive-lexical-form",&json!({"lexeme":item["id"],"request":request,"text":text,"revision":grammar["morphology"]["revision"]}))?,
+                    "features":rule["features"],"text":text,"cost":0,"morphologyRevision":grammar["morphology"]["revision"]});
+                budget.reserve(crate::native_program::value_bytes(&form,budget.max_bytes,0)?)?;forms.push(form);
+            }
+        }
         if forms.is_empty()||lexicon.insert(string(&item["id"])?,forms).is_some(){return Err("E_SCOPE: unique acquired lexical paradigms".into());}
     }
     let mut rules=Vec::new();let mut rule_ids=BTreeSet::new();
@@ -189,7 +211,7 @@ pub fn realize(grammar:&Value,tree:&Value,events:&Value,budget:&mut Budget,cance
     for node in &nodes{
         let child_order:Vec<_>=node.children.values().copied().collect();
         let dimensions:Vec<_>=child_order.iter().map(|i|charts[*i].len()).collect();
-        let forms=node.lexeme.map(|id|lexicon.get(id).copied().ok_or("E_SCOPE: unknown acquired lexical paradigm")).transpose()?.map_or(&[][..],|v|v.as_slice());
+        let forms=node.lexeme.map(|id|lexicon.get(id).ok_or("E_SCOPE: unknown acquired lexical paradigm")).transpose()?.map_or(&[][..],|v|v.as_slice());
         let mut frontier=BTreeMap::new();
         for rule in rules.iter().filter(|r|r.category==node.category){
             budget.charge(1,cancel)?;
