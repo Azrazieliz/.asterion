@@ -40,7 +40,7 @@ impl Tally{
         if let Some(configuration)=&session.task_runtime{self.value(configuration)?;}
         if self.unique(1,&session.generated)?{self.values(&session.generated)?;}
         if self.unique(2,&session.artifacts)?{self.tree(session.artifacts.len(),128)?;
-            for(key,bytes)in session.artifacts.iter(){self.add(key.capacity()as u64)?;self.add(bytes.capacity()as u64)?;}}
+            for(key,bytes)in session.artifacts.iter(){self.add(key.capacity()as u64)?;self.add(bytes.resident_bytes()?)?;}}
         if self.unique(3,&session.leases)?{self.add(session.leases.lock().map_err(|_|"E_INTERNAL: retained lease accounting")?.resident_bytes()?)?;}
         if self.unique(4,&session.clips)?{let clips=session.clips.lock().map_err(|_|"E_INTERNAL: retained clip accounting")?;self.tree(clips.len(),384)?;
             for((caller,caller_revision,namespace,revision),value)in clips.iter(){for key in [caller,caller_revision,namespace,revision]{self.add(key.capacity()as u64)?;}self.value(value)?;}}

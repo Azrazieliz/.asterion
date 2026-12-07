@@ -874,7 +874,27 @@ fn character_voice_admission(view: &View<'_>, p: &mut Projection<'_, '_>, failur
     if public.is_some() && (!realization || identity["voice"]["publicOperation"].as_str() != public) {
         failure(p, failures, &[("role", "character.voice.mechanisms"), ("code", "E_UNBOUND_VOCAL_IDENTITY")])?;
     }
-    let complete = sample_count > 0 && realization;
+    let mut incomplete_regimes = 0usize;
+    if let Some(regimes) = identity["voice"]["coverage"]["regimes"].as_array() {
+        for regime in regimes {
+            p.budget.charge(1, 0)?;
+            if matches!(regime["state"].as_str(), Some("missing-independent-aligned-evidence" | "unsupported-acoustic-fit")) {
+                let register = regime["register"].as_str().filter(|value| !value.is_empty()).ok_or("E_TYPE: actual incomplete vocal register")?;
+                let state = regime["state"].as_str().ok_or("E_TYPE: actual vocal acquisition state")?;
+                incomplete_regimes = incomplete_regimes.checked_add(1).ok_or("E_LIMIT: vocal register count")?;
+                failure(p, incomplete, &[("role", "character.voice.regime"), ("register", register), ("state", state), ("code", "E_VOCAL_OBLIGATION_INCOMPLETE")])?;
+                let mut retained = false;
+                if let Some(rows) = recorded["missingObligations"].as_array() {
+                    for row in rows {
+                        p.budget.charge(1, 0)?;
+                        if row["role"] == "character.voice.regime" && row["register"].as_str() == Some(register) && row["state"].as_str() == Some(state) { retained = true; }
+                    }
+                }
+                if declared && !retained { failure(p, failures, &[("role", "character.voice"), ("code", "E_UNRECORDED_VOCAL_REGIME")])?; }
+            }
+        }
+    }
+    let complete = sample_count > 0 && realization && incomplete_regimes == 0;
     if declared {
         let scope = recorded["scope"] == "currently-retained-authorized-knowledge" && recorded["canonicalIdentity"].is_string()
             && recorded["canonicalIdentity"] == identity["canonicalForm"];
@@ -889,6 +909,11 @@ fn character_voice_admission(view: &View<'_>, p: &mut Projection<'_, '_>, failur
             || recorded["constructionComplete"].as_bool() != Some(complete) || recorded["identityMechanism"].as_str() != public {
             failure(p, failures, &[("role", "character.voice"), ("code", "E_INCONSISTENT_VOCAL_AVAILABILITY")])?;
         }
+        let expected_missing = incomplete_regimes.checked_add(if sample_count == 0 { 1 } else { 0 }).and_then(|value| value.checked_add(if realization { 0 } else { 1 }))
+            .ok_or("E_LIMIT: actual vocal missing obligations")?;
+        if recorded["missingObligations"].as_array().map(Vec::len) != Some(expected_missing) {
+            failure(p, failures, &[("role", "character.voice"), ("code", "E_INCONSISTENT_VOCAL_OBLIGATIONS")])?;
+        }
     } else if !complete {
         // Historical complete packs remain readable. A newly partial pack must
         // explicitly retain the missing state; empty roles alone prove nothing.
@@ -902,6 +927,7 @@ fn character_voice_admission(view: &View<'_>, p: &mut Projection<'_, '_>, failur
     put!(p, &mut result, "playbackAvailable", p.scalar(Value::Bool(sample_count > 0))?);
     put!(p, &mut result, "identityRealizationAvailable", p.scalar(Value::Bool(realization))?);
     put!(p, &mut result, "constructionComplete", p.scalar(Value::Bool(complete))?);
+    put!(p, &mut result, "incompleteRegimes", p.scalar(Value::from(incomplete_regimes as u64))?);
     put!(p, &mut result, "independentVocalAcceptance", p.string(if complete { "required" } else { "incomplete" })?);
     p.put_copy(&mut result, "canonicalIdentity", &identity["canonicalForm"])?;
     p.drop_value(identities)?; p.drop_value(samples)?; p.drop_value(mechanisms)?;

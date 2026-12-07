@@ -12,8 +12,13 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_action_forms.rs"]mod action_forms;
 #[path="native_task_cache.rs"]mod task_cache;
 #[path="native_memory.rs"]mod memory;
+#[path="native_registration.rs"]mod registration;
+#[path="native_input_store.rs"]pub(super) mod input_store;
+#[path="native_input.rs"]mod input;
 #[path="native_callbacks.rs"]mod callbacks;
 #[path="native_production.rs"]mod production;
+#[path="native_resource_buffer.rs"]mod resource_buffer;
+use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_snapshot.rs"]mod scoped_snapshot;
 #[path="native_conformance.rs"]mod conformance;
 #[path="native_semantic_conformance.rs"]mod semantic_conformance;
@@ -24,11 +29,14 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_canonical_session.rs"]mod canonical_session;
 #[path="native_nexus_receipt.rs"]mod nexus_receipt;
 #[path="native_experience.rs"]mod experience;
+#[path="native_direct_experience.rs"]mod direct_experience;
 #[path="native_experience_publish.rs"]mod experience_publish;
 #[path="native_learning_cycle.rs"]mod learning_cycle;
 #[path="native_manifest_metadata.rs"]mod manifest_metadata;
 #[path="native_acquisition.rs"]mod acquisition;
 #[path="native_acquisition_storage.rs"]mod acquisition_storage;
+#[path="native_acquisition_corpus.rs"]mod acquisition_corpus;
+#[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
 
 pub(crate) fn protect_operational_memory(previous:Option<&Value>,next:&Value)->Result<()>{
     experience::protect_generic_change(previous,next)
@@ -265,7 +273,7 @@ pub struct NativeSession {
     pinned_sources:BTreeMap<(String,String),Arc<Reader>>,
     staged:BTreeMap<String,Value>,resolved:BTreeMap<String,Value>,
     leases:Arc<Mutex<operative::leases::LeaseBook>>,
-    generated:Arc<BTreeMap<String,Value>>,artifacts:Arc<BTreeMap<String,Vec<u8>>>,
+    generated:Arc<BTreeMap<String,Value>>,artifacts:Arc<BTreeMap<String,NativeBuffer>>,
     clips:Arc<Mutex<BTreeMap<(String,String,String,String),Value>>>,
     incoming:Vec<tempfile::TempDir>,live_clock:bool,
     registered_views:BTreeMap<String,Box<NativeSession>>,
@@ -276,11 +284,19 @@ pub struct NativeSession {
     external_memory:Arc<std::sync::atomic::AtomicU64>,
 }
 impl NativeSession {
+    fn opening_limits(options:&Value)->Result<Limits>{
+        if let Some(value)=options.get("budget"){Ok(serde_json::from_value::<Limits>(value.clone())?)}
+        else{let mut limits=Limits::default();limits.work=100_000_000;Ok(limits)}
+    }
     pub fn open(path:&Path,options:&Value)->Result<Self>{
-        let host_limits=options.get("budget").map(|value|serde_json::from_value::<Limits>(value.clone())).transpose()?.unwrap_or_else(||{
-            let mut limits=Limits::default();limits.work=100_000_000;limits
-        });
-        let cancelled=AtomicBool::new(false);let mut opening=Budget::new(host_limits.clone(),&cancelled);
+        let cancelled=AtomicBool::new(false);let mut opening=Budget::new(Self::opening_limits(options)?,&cancelled);
+        Self::open_metered(path,options,&mut opening)
+    }
+    /// A nested host opening spends the caller's existing meter. Registration
+    /// must not obtain a fresh read/work grant by opening another native view.
+    pub(super) fn open_metered(path:&Path,options:&Value,opening:&mut Budget<'_>)->Result<Self>{
+        opening.check()?;
+        let host_limits=Self::opening_limits(options)?.intersection(&opening.limits);
         let mut retained=crate::native_program::value_bytes(options,host_limits.memory_bytes,0)?.checked_mul(3).and_then(|bytes|bytes.checked_add(65536))
             .filter(|bytes|*bytes<=host_limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: native opening options and trust retention")?;
         let trust=if options["trustedKeys"].is_object(){crate::native_construct::trust(options)?}else{TrustedKeys::default()};
@@ -292,7 +308,7 @@ impl NativeSession {
             let _:operative::tasks::Resources=serde_json::from_value(configuration["resources"].clone())?;
             Some(configuration.clone())
         }else{None};
-        let mut reader=memory::open_reader(path,options["revision"].as_str(),inspect,&trust,retained,&mut opening)?;
+        let mut reader=memory::open_reader(path,options["revision"].as_str(),inspect,&trust,retained,opening)?;
         let publication=if options["publication"].is_object(){
             if inspect{return Err("E_AUTHORITY: untrusted inspection cannot claim a coherent published vector".into());}
             let journal=PathBuf::from(operative::field(&options["publication"],"journal")?);
@@ -302,9 +318,9 @@ impl NativeSession {
                 .ok_or("E_RESOURCE_EXHAUSTED: opening publication metadata")?;
             let participant=operative::field(&options["publication"],"participant")?.to_owned();
             let joint=(||->Result<(operative::transactions::HeadVector,Option<Value>)>{
-                let local=operative::transactions::Journal::open_readonly(&journal)?.current_bounded(&mut opening)?;
+                let local=operative::transactions::Journal::open_readonly(&journal)?.current_bounded(opening)?;
                 if let Some(configuration)=options["publication"].get("coherence"){
-                    let state=crate::native_transactions::coherent_session_state(configuration,&trust,&participant,&journal,&mut opening)?;
+                    let state=crate::native_transactions::coherent_session_state(configuration,&trust,&participant,&journal,opening)?;
                     if state["status"]!="coherent_current"{return Err("E_PENDING: unresolved joint current publication".into());}
                     let vector=serde_json::from_value(state["participants"][&participant]["vector"].clone())?;
                     if vector!=local{return Err("E_CONFLICT: publication vector advanced during native session opening".into());}
@@ -324,14 +340,15 @@ impl NativeSession {
             if options["revision"].as_str().is_some_and(|pin|pin!=revision){return Err("E_STALE: historical pin differs from the requested current commit epoch".into());}
             if reader.revision().to_string()!=*revision{
                 let occupied=retained.checked_add(reader.resident_bytes()?).ok_or("E_LIMIT: opening pinned metadata")?;
-                reader=memory::open_reader(path,Some(revision),false,&trust,occupied,&mut opening)?;
+                reader=memory::open_reader(path,Some(revision),false,&trust,occupied,opening)?;
             }
             Some(PublicationSnapshot{journal,participant,vector,coherence})
         }else{None};
         retained=retained.checked_add(reader.resident_bytes()?).ok_or("E_LIMIT: opened source metadata")?;
         let signing=if options["edit"]==true {
             if let Some(path)=options["signingKeyFile"].as_str(){
-                let mut raw=Vec::new();std::fs::File::open(path)?.take(65).read_to_end(&mut raw)?;
+                opening.charge(6_400_000,33)?;
+                let mut raw=Vec::new();std::fs::File::open(path)?.take(33).read_to_end(&mut raw)?;
                 if raw.len()!=32{return Err("E_AUTHORITY: signing key must be 32 raw bytes".into());}
                 let key=ed25519_dalek::SigningKey::from_bytes(raw.as_slice().try_into()?);raw.fill(0);
                 if !trust.keys.get(&reader.manifest().manifest.namespace).is_some_and(|keys|keys.contains(&key.verifying_key().to_bytes())) {
@@ -343,7 +360,7 @@ impl NativeSession {
         if let Some(paths)=options["dependencies"].as_array(){
             for entry in paths {
                 let path=entry.as_str().or_else(||entry["path"].as_str()).ok_or("E_TYPE: dependency file path")?;
-                let mut r=memory::open_reader(Path::new(path),entry["revision"].as_str(),false,&trust,retained,&mut opening)?;
+                let mut r=memory::open_reader(Path::new(path),entry["revision"].as_str(),false,&trust,retained,opening)?;
                 let namespace=r.manifest().manifest.namespace.to_string();
                 let published=publication.as_ref().and_then(|state|state.published(&namespace));
                 if publication.as_ref().and_then(|state|state.coherence.as_ref()).is_some()&&published.is_none()&&entry["revision"].as_str().is_none(){
@@ -352,7 +369,7 @@ impl NativeSession {
                 let exact=entry["revision"].as_str().or(published);
                 if let Some(exact)=exact{if r.revision().to_string()!=exact{
                     let occupied=retained.checked_add(r.resident_bytes()?).ok_or("E_LIMIT: opening dependency metadata")?;
-                    r=memory::open_reader(Path::new(path),Some(exact),false,&trust,occupied,&mut opening)?;
+                    r=memory::open_reader(Path::new(path),Some(exact),false,&trust,occupied,opening)?;
                 }}
                 if published.is_some_and(|pin|pin!=r.revision().to_string()){return Err("E_STALE: dependency pin differs from common commit epoch".into());}
                 dependency_paths.insert(namespace.clone(),PathBuf::from(path));
@@ -575,10 +592,9 @@ impl NativeSession {
     }
     pub fn resource_bounded(&self,id:&str,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
         b.check()?;
-        let length=end.checked_sub(start).filter(|length|*length<=b.limits.output_bytes&&*length<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: native resource range output")?;
+        end.checked_sub(start).filter(|length|*length<=b.limits.output_bytes&&*length<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: native resource range output")?;
         if let Some(bytes)=self.artifacts.get(id){
-            if end>bytes.len()as u64{return Err("E_RANGE: retained resource".into());}b.charge(length.div_ceil(64)+1,0)?;
-            return Ok(bytes[usize::try_from(start)?..usize::try_from(end)?].to_vec());
+            return bytes.read(start,end,b);
         }
         if self.output_only{return Err("E_PERMISSION: retained output view does not grant source-file reads".into());}
         let resource=self.resource_info_bounded(id,b)?;read_resource(&self.source,&resource,start,end,b)
@@ -642,7 +658,7 @@ impl NativeSession {
         // not an already clipped foreign invocation. Their own typed target
         // CAS, authority and transaction guards remain in the native handler.
         let receiver_operation=matches!(method.as_str(),"clipIssue"|"clipAttach"|"clipDetach"|"clipRevoke"|"nativeRegisterConstructed"|"nativeImport"|
-            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance");
+            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance"|"nativeAcquisition");
         let selected_revision=if !receiver_operation&&self.foreign_request(&q){
             q["revision"].as_str().ok_or("E_STALE: foreign request needs an exact revision")?
         }else{self.source.revision()};
@@ -654,6 +670,7 @@ impl NativeSession {
             "nativeConformance"=>self.conformance(&q,&mut b,cancel.clone()),
             "nativeExperience"=>self.experience(&q,&mut b,cancel.clone()),
             "nativeLearningCycle"=>self.learning_cycle(&q,&mut b,cancel.clone()),
+            "nativeAcquisition"=>self.corpus_acquisition(&q,&mut b,cancel.clone()),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
             "nativeTask"=>{
@@ -687,7 +704,7 @@ impl NativeSession {
                 if !foreign&&q["operation"]=="resourceInfo"{
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
                     Ok(json!({"info":self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?,"namespace":self.source.namespace(),"revision":self.source.revision()}))
-                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata")){
+                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata"|"acquisitionCorpus")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
                     let projection=operative::Projection::new(&self.snapshot(&cancel)?)?;operative::query(&projection,&q,&self.lease(),self.now,&mut b)
@@ -710,8 +727,8 @@ impl NativeSession {
                 let mut request=q.clone();request["operation"]=json!("readResource");
                 self.query_metered(&request,&mut b,cancel.clone())
             }
-            "nativeImport"=>self.import_resource(&q,&cancel),
-            "nativeRegisterConstructed"=>self.register_constructed(&q,cancel),
+            "nativeImport"=>self.import_resource(&q,&mut b,&cancel),
+            "nativeRegisterConstructed"=>self.register_constructed(&q,&mut b,cancel),
             "nativeVerify"=>{
                 let mut results=Vec::new();for item in q["predicates"].as_array().ok_or("E_TYPE: exact predicates")?{
                     let truth=operative::contracts::predicate(&item["predicate"],&q["state"],&mut b)?;
@@ -821,64 +838,7 @@ impl NativeSession {
         NativeRouter{sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
             caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
-            consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,staged_reads:None,acquisition_scope:None,acquisition_storage:None}
-    }
-    fn import_resource(&mut self,q:&Value,cancel:&AtomicBool)->Result<Value>{
-        use std::io::Read;use sha2::Digest as _;use ed25519_dalek::Signer;
-        use neutral::identity::{Genesis,RevisionManifest};
-        // This is a host request, with no corresponding file-owned import.
-        // Incoming conventional media becomes real immutable native bytes in
-        // a temporary neutral file and is granted only to this receiver/task.
-        let path=Path::new(operative::field(q,"path")?);let mime=operative::field(q,"mime")?;
-        let admitted=["image/png","image/apng","image/jpeg","image/webp","image/gif","image/tiff","model/gltf-binary",
-            "audio/wav","audio/flac","audio/ogg","audio/mpeg","video/mp4","video/webm","application/zip","text/plain",
-            "application/pdf","application/octet-stream","application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
-        if !admitted.contains(&mime){return Err("E_TYPE: conventional input media type".into());}
-        let mut input=std::fs::File::open(path)?;let expected=input.metadata()?.len();
-        let maximum=q["maximumBytes"].as_u64().unwrap_or(8u64<<30);if expected>maximum{return Err("E_RESOURCE_EXHAUSTED: incoming media grant".into());}
-        let directory=tempfile::tempdir()?;let file=directory.path().join("input.asterion");
-        let namespace=NamespaceId::mint()?;let id=SemanticId::mint(namespace)?;
-        let mut seed=[0u8;32];getrandom::fill(&mut seed).map_err(|e|format!("E_ENTROPY: {e}"))?;
-        let signing=ed25519_dalek::SigningKey::from_bytes(&seed);seed.fill(0);
-        let mut trust=self.trust.as_ref().clone();trust.keys.entry(namespace).or_default().insert(signing.verifying_key().to_bytes());
-        let mut writer=Writer::create(&file,ReadLimits::default())?;
-        let genesis=Genesis::bind(namespace,"host-selected input evidence",&signing)?;
-        let genesis=writer.put(ChunkKind::AUTHORITY,&genesis.bytes()?)?;
-        let mut manifest=RevisionManifest::new(namespace,genesis,None)?;
-        let mut chunks=Vec::new();let mut hash=sha2::Sha256::new();let mut size=0u64;let mut block=vec![0u8;4<<20];
-        loop{
-            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native input materialization".into());}
-            let count=input.read(&mut block)?;if count==0{break;}size=size.checked_add(count as u64).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: source grew beyond input grant")?;
-            hash.update(&block[..count]);let digest=writer.put(ChunkKind::NATIVE,&block[..count])?;
-            chunks.push(json!({"chunk":digest.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":count}));
-        }
-        if size!=expected{return Err("E_CONFLICT: incoming source changed extent while captured".into());}
-        let sha256=format!("{:x}",hash.finalize());
-        if q.get("expectedSha256").is_some_and(|expected|expected!=&sha256){return Err("E_INTEGRITY: incoming evidence digest changed".into());}
-        let record=json!({"id":id.to_string(),"kind":"Object","type":"native:resource","payload":{"mime":mime,"size":size,"sha256":sha256,"chunks":chunks,
-            "filename":q["filename"],"epistemic":"observed","provenance":{"kind":"host_selected_input","sourceDigest":sha256,"claimsCanonicalTruth":false}}});
-        let digest=writer.put(ChunkKind::OBJECT,&cbor::encode(&native_value(&record)?,Default::default())?)?;
-        let index=MerkleMap{root:None}.insert(&mut writer,&id.key(),digest)?;
-        manifest.semantic_roots.insert("objects".into(),index.root.ok_or("E_INTERNAL: input index")?);
-        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,0),&signing)?;
-        let revision=signed.manifest.digest()?;writer.commit(signed,|m|trust.authorize(m),cancel)?;drop(writer);
-        let source=Arc::new(Reader::open(&file,ReadLimits::default(),|m|trust.authorize(m))?);
-        let lease=operative::leases::Lease{id:format!("input:{}",id.local.iter().map(|b|format!("{b:02x}")).collect::<String>()),namespace:namespace.to_string(),
-            revision:revision.to_string(),caller:self.source.namespace().into(),purpose:q["purpose"].as_str().unwrap_or("host-selected production input").into(),
-            operations:BTreeSet::from(["query".into()]),selectors:vec![operative::leases::Selector{object:id.to_string(),path:String::new()}],effects:BTreeSet::new(),
-            not_before:self.now,expires:u64::MAX,cost:u64::MAX,retention:BTreeSet::from(["local".into(),"export".into()]),delegate:false,epoch:0,parent:None,issuer:namespace.to_string()};
-        let fingerprint=operative::digest("lease-authority",&lease.body()?)?;
-        let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
-        let proof=json!({"publicKey":hex(&signing.verifying_key().to_bytes()),"signature":hex(&signing.sign(fingerprint.as_bytes()).to_bytes())});
-        let policy=json!({"title":q["filename"],"object":id.to_string(),"purpose":lease.purpose,"activeLease":lease.id,"leases":[{"lease":lease,"proof":proof}],"bindings":{}});
-        self.trust=Arc::new(trust);self.dependencies.insert(namespace.to_string(),source.clone());self.pinned_sources.insert((namespace.to_string(),source.revision().to_string()),source.clone());
-        self.dependency_paths.insert(namespace.to_string(),file);
-        self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.insert((self.source.namespace().into(),self.source.revision().into(),namespace.to_string(),revision.to_string()),policy);
-        self.incoming.push(directory);
-        Ok(json!({"namespace":namespace.to_string(),"revision":revision.to_string(),"object":id.to_string(),"resource":id.to_string(),"mime":mime,"size":size,"sha256":sha256,
-            "native_type":"native:resource","lease":lease.id,"lease_epoch":lease.epoch,
-            "generation":self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation(),"selector":"",
-            "filename":q["filename"],"manifestChunk":source.manifest().chunk_digest()?.to_string(),"state":"observed_input","receiverUnchanged":true}))
+            consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,staged_reads:None,acquisition_scope:None,acquisition_storage:None,acquisition_context:None}
     }
     fn issue_clip(&self,q:&Value)->Result<Value>{
         use ed25519_dalek::Signer;
@@ -892,46 +852,6 @@ impl NativeSession {
         let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
         Ok(json!({"lease":lease,"proof":{"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(fingerprint.as_bytes()).to_bytes())},
             "manifestChunk":self.source.reader.manifest().chunk_digest()?.to_string(),"receiverUnchanged":true}))
-    }
-    fn register_constructed(&mut self,q:&Value,cancel:Arc<AtomicBool>)->Result<Value>{
-        use ed25519_dalek::Signer;
-        if q["registrationGrant"]!=true||q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host construction registration grant".into());}
-        let namespace=operative::field(q,"namespace")?.to_owned();let revision=operative::field(q,"revision")?.to_owned();
-        let owner=NamespaceId::from_str(&namespace)?;let mut trust=self.trust.as_ref().clone();
-        let supplied=crate::native_construct::trust(q)?;
-        for(namespace,keys)in supplied.keys{trust.keys.entry(namespace).or_default().extend(keys);}
-        trust.revoked.extend(supplied.revoked);
-        for(namespace,epoch)in supplied.minimum_epoch{let minimum=trust.minimum_epoch.entry(namespace).or_default();*minimum=(*minimum).max(epoch);}
-        let reader=Arc::new(Reader::open_revision(operative::field(q,"path")?,ReadLimits::default(),Digest::from_str(&revision)?,|m|trust.authorize(m))?);
-        if reader.manifest().manifest.namespace!=owner||q["manifestChunk"]!=reader.manifest().chunk_digest()?.to_string(){return Err("E_STALE: constructed file identity or manifest changed".into());}
-        let object=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: target profile export")?.object.to_string();
-        reader.verify_closure(false,&cancel)?;
-        let mut secret=Vec::new();std::fs::File::open(operative::field(q,"signingKeyFile")?)?.take(33).read_to_end(&mut secret)?;
-        if secret.len()!=32{return Err("E_AUTHORITY: registration signing key extent".into());}
-        let key=ed25519_dalek::SigningKey::from_bytes(secret.as_slice().try_into()?);secret.fill(0);
-        if !trust.keys.get(&owner).is_some_and(|keys|keys.contains(&key.verifying_key().to_bytes()))||trust.revoked.contains(&key.verifying_key().to_bytes()){
-            return Err("E_AUTHORITY: constructed file owner grant".into());
-        }
-        let lease_id=format!("constructed-{}-{}",namespace,revision);
-        let lease=operative::leases::Lease{id:lease_id.clone(),namespace:namespace.clone(),revision:revision.clone(),caller:self.source.namespace().into(),
-            purpose:"inspect the independently constructed file".into(),operations:BTreeSet::from(["query".into()]),
-            selectors:vec![operative::leases::Selector{object:"*".into(),path:String::new()}],effects:BTreeSet::new(),
-            not_before:self.now,expires:q["registrationExpires"].as_u64().unwrap_or(u64::MAX),cost:q["registrationCost"].as_u64().unwrap_or(u64::MAX),
-            retention:BTreeSet::from(["local".into()]),delegate:false,epoch:trust.minimum_epoch.get(&owner).copied().unwrap_or(0),parent:None,issuer:namespace.clone()};
-        let fingerprint=operative::digest("lease-authority",&lease.body()?)?;
-        let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
-        let proof=json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(fingerprint.as_bytes()).to_bytes())});
-        self.trust=Arc::new(trust);self.dependencies.insert(namespace.clone(),reader.clone());self.pinned_sources.insert((namespace.clone(),revision.clone()),reader.clone());
-        self.dependency_paths.insert(namespace.clone(),PathBuf::from(operative::field(q,"path")?));
-        let attached=self.attach_clip(&json!({"namespace":namespace,"revision":revision,"manifestChunk":reader.manifest().chunk_digest()?.to_string(),
-            "policy":{"title":q["title"],"object":object,"purpose":lease.purpose,"activeLease":lease_id,"leases":[{"lease":lease,"proof":proof}],"bindings":{}}}),cancel)?;
-        let mut options=q.clone();options["compute"]=json!(self.compute);options["revision"]=json!(revision);
-        options["observedTime"]=json!(self.now);
-        let target=Self::open(Path::new(operative::field(q,"path")?),&options)?;
-        self.registered_views.insert(namespace.clone(),Box::new(target));
-        Ok(json!({"namespace":namespace,"revision":revision,"object":object,"native_type":"asterion.profile","selector":"",
-            "lease":lease.id,"lease_epoch":lease.epoch,"generation":self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation(),
-            "manifestChunk":reader.manifest().chunk_digest()?.to_string(),"receiverUnchanged":true,"registration":attached,"hostView":true}))
     }
     pub fn render_object(&self,q:&Value,width:u32,height:u32,cancel:&AtomicBool)->Result<crate::scene::Frame>{
         if q["outputView"]==true&&!self.output_only{
@@ -1382,9 +1302,10 @@ struct NativeRouter {
     // clips and nested unrelated invocations cannot manufacture this scope.
     acquisition_scope:Option<(String,String,String)>,
     acquisition_storage:Option<Arc<acquisition_storage::Storage>>,
+    acquisition_context:Option<Arc<crate::owned_training::AcquisitionContext>>,
 }
 #[derive(Clone)]
-struct TaskObjects{records:Arc<BTreeMap<String,Value>>,buffers:Arc<BTreeMap<String,Vec<u8>>>}
+struct TaskObjects{records:Arc<BTreeMap<String,Value>>,buffers:Arc<BTreeMap<String,NativeBuffer>>}
 struct RuntimeSnapshot<'a>{source:&'a PackageSnapshot,transient:Option<&'a TaskObjects>}
 impl Snapshot for RuntimeSnapshot<'_>{
     fn namespace(&self)->&str{self.source.namespace()}fn revision(&self)->&str{self.source.revision()}
@@ -1594,6 +1515,9 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 else if q["operation"]=="experience"{
                     experience::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
                 }
+                else if q["operation"]=="acquisitionCorpus"{
+                    acquisition_corpus::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
+                }
                 else if q["operation"]=="manifestMetadata"{
                     manifest_metadata::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
                 }
@@ -1611,8 +1535,8 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         if start>end||end>size||end-start>1<<20{return Err("E_RANGE: native resource slice".into());}
                         if (end-start).checked_mul(96).is_none_or(|extent|extent>b.limits.memory_bytes/2){return Err("E_RESOURCE_EXHAUSTED: native resource JSON projection".into());}
                         if let Some(bytes)=transient.and_then(|objects|objects.buffers.get(id)){
-                            if bytes.len()as u64!=size{return Err("E_INTEGRITY: retained native resource extent".into());}
-                            b.charge(end-start,0)?;let bytes=&bytes[usize::try_from(start)?..usize::try_from(end)?];
+                            if bytes.len()!=size{return Err("E_INTEGRITY: retained native resource extent".into());}
+                            let bytes=bytes.read(start,end,&mut b)?;
                             json!({"bytes":bytes,"resource":id,"revision":snapshot.revision(),"namespace":snapshot.namespace(),"start":start,"end":end,"sha256":info["sha256"],"mime":info["mime"],"state":"retained-native-production"})
                         }else{
                         let output=read_resource(&snapshot,info,start,end,&mut b)?;
@@ -1644,7 +1568,8 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     let acquisition=self.acquisition_scope.as_ref().is_some_and(|(namespace,revision,mechanism)|
                         namespace==&self.root&&revision==&self.root_revision&&mechanism==&mechanism_id);
                     let storage=if acquisition{self.acquisition_storage.as_deref().map(|storage|storage as &dyn crate::owned_training::CheckpointStorage)}else{None};
-                    crate::native_kernels::request(&q,&snapshot,&mechanism_id,&mut b,acquisition,storage)?
+                    let context=if acquisition{self.acquisition_context.as_deref()}else{None};
+                    crate::native_kernels::request(&q,&snapshot,&mechanism_id,&mut b,acquisition,storage,context,self.task_read.as_deref())?
                 }
             },
             _=>return Err("E_PERMISSION: native call kind".into()),

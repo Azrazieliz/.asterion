@@ -1,0 +1,62 @@
+"""Actual conventional animation selection with explicit GIF approximations."""
+from __future__ import annotations
+
+from copy import deepcopy
+from .contracts import OwnedFault
+from .production_native import native_invocation
+from .resolver_native import const, var, get, bind, compare, branch, require
+
+
+FORMATS = ("apng", "gif", "ugoira", "mov")
+
+
+def format_control():
+    return {"id": "outputFormat", "label": "Output format", "type": "choice", "default": "apng",
+        "options": [{"value": name, "label": {"apng": "APNG", "gif": "GIF", "ugoira": "Ugoira", "mov": "Video (MOV)"}[name]} for name in FORMATS]}
+
+
+def gif_policy(policy):
+    """Admit actual file-owned choices; do not infer quality from encoding."""
+    if not isinstance(policy, dict) or policy.get("schema") != "asterion.gif-export/1":
+        raise OwnedFault("invalid_resource_profile", "GIF needs the actual file-owned palette, alpha and timing policy")
+    if policy.get("palette") not in ("exact", "median-cut") or type(policy.get("maximumColors")) is not int or not 2 <= policy["maximumColors"] <= 256:
+        raise OwnedFault("invalid_resource_profile", "GIF palette must fit its conventional color table")
+    if type(policy.get("maximumSquaredColorError")) is not int or not 0 <= policy["maximumSquaredColorError"] <= 3 * 255 * 255:
+        raise OwnedFault("invalid_resource_profile", "GIF palette approximation needs an explicit actual error bound")
+    alpha = policy.get("alpha", {})
+    if not isinstance(alpha, dict):
+        raise OwnedFault("invalid_resource_profile", "GIF alpha conversion must be an explicit native policy")
+    if alpha.get("mode") == "threshold":
+        if type(alpha.get("threshold")) is not int or not 1 <= alpha["threshold"] <= 255:
+            raise OwnedFault("invalid_resource_profile", "GIF partial-alpha conversion needs its actual threshold")
+    elif alpha.get("mode") == "matte":
+        colors = alpha.get("color")
+        if not isinstance(colors, list) or len(colors) != 3 or any(type(c) is not int or not 0 <= c <= 255 for c in colors):
+            raise OwnedFault("invalid_resource_profile", "GIF matte must contain three explicit color octets")
+    elif alpha.get("mode") != "binary":
+        raise OwnedFault("invalid_resource_profile", "GIF alpha conversion must be explicit")
+    timing = policy.get("timing", {})
+    if not isinstance(timing, dict):
+        raise OwnedFault("invalid_resource_profile", "GIF timing must be an explicit native policy")
+    if timing.get("mode") == "cumulative-round":
+        error = timing.get("maximumBoundaryError", {})
+        if type(error.get("numerator")) is not int or error["numerator"] < 0 or type(error.get("denominator")) is not int or error["denominator"] <= 0:
+            raise OwnedFault("invalid_resource_profile", "GIF clock rounding needs its actual rational error bound")
+    elif timing.get("mode") != "exact":
+        raise OwnedFault("invalid_resource_profile", "GIF timing must be exact or explicitly bounded cumulative rounding")
+    return deepcopy(policy)
+
+
+def selected_export(namespace, entries, inputs, media, durations, *, spatial=False):
+    """Evaluate only the selected codec; its constraints cannot block another."""
+    from .resolver_native import record
+    keys = {name: "spatial_" + name if spatial else "export" if name == "apng" else "export_" + name for name in FORMATS}
+    if not set(keys.values()) <= entries.keys():
+        raise OwnedFault("incomplete_plan", "Animation lacks an actual conventional export operation")
+    invoke = lambda name: get(native_invocation(namespace, entries[keys[name]], record(media=media, durations=durations)), "/result")
+    selected = var("selected_animation_format")
+    result = invoke("mov")
+    for name in reversed(FORMATS[:-1]):
+        result = branch(compare("eq", selected, const(name)), invoke(name), result)
+    return bind([("selected_animation_format", require(compare("in", get(inputs, "/outputFormat", "apng"), const(list(FORMATS))),
+        get(inputs, "/outputFormat", "apng"), "actual-selected-conventional-animation-format"))], result)

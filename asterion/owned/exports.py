@@ -125,6 +125,12 @@ def ugoira(path, frames, durations):
     return publish_bytes(path, data.getvalue(), "application/zip", frames=timing)
 
 
+def gif(path, frames, durations, *, policy, budget, plays=0):
+    from .gif_export import encode
+    with encode(frames, durations, policy=policy, budget=budget, plays=plays) as (data, metadata):
+        return publish_bytes(path, data, "image/gif", conventionalEncoding=metadata)
+
+
 def video(path, frames, durations, *, codec="libx264", pixel_format="yuv420p", container_format="mp4"):
     try:
         import av

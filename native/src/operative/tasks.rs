@@ -12,6 +12,9 @@ use sha2::{Digest as HashDigest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},path::{Path,PathBuf},str::FromStr,
     sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::Instant};
 #[path="tasks_vfs.rs"]mod bounded_store;
+#[path="tasks_stream.rs"]mod stream;
+pub use stream::StreamedOutput;
+pub(crate) use stream::{TaskOutputWriter,HistoricalBuffer};
 
 const FORMAT:&str="asterion.task/1";
 const CHECKPOINT:&str="asterion.task-checkpoint/1";
@@ -145,7 +148,10 @@ impl StageCall{
         stream.counter=stream.counter.checked_add(1).ok_or("E_LIMIT: task operation random counter")?;Ok(streams)
     }
 }
-pub struct OwnedBytes{pub name:String,pub role:String,pub media_type:String,pub bytes:Vec<u8>,pub receipt:Value}
+pub struct OwnedBytes{pub name:String,pub role:String,pub media_type:String,pub bytes:Vec<u8>,pub stream:Option<Arc<StreamedOutput>>,pub receipt:Value}
+impl OwnedBytes{
+    pub(crate) fn extent(&self)->Result<u64>{if let Some(stream)=&self.stream{if !self.bytes.is_empty(){return Err("E_TYPE: competing inline and streamed task bytes".into());}Ok(stream.bytes())}else{Ok(self.bytes.len()as u64)}}
+}
 /// Host-selected immutable original input. The journal captures it in bounded
 /// chunks during submission; no source path is exposed to file-owned code.
 pub struct SourceFile{pub name:String,pub role:String,pub media_type:String,pub path:PathBuf,pub bytes:u64,pub receipt:Value}
@@ -164,7 +170,8 @@ impl StageOutcome{
         for value in [&self.native_state,&self.continuation,&self.receipt]{r.value(value)?;}r.streams(&self.streams)?;
         for id in &self.retained_artifacts{r.add(256)?;r.text(id)?;}
         r.add((self.outputs.capacity()as u64).checked_mul(std::mem::size_of::<OwnedBytes>()as u64).ok_or("E_LIMIT: retained task outputs")?)?;
-        for output in &self.outputs{for text in [&output.name,&output.role,&output.media_type]{r.text(text)?;}r.add(output.bytes.capacity()as u64)?;r.value(&output.receipt)?;}Ok(r.0)
+        for output in &self.outputs{for text in [&output.name,&output.role,&output.media_type]{r.text(text)?;}r.add(output.bytes.capacity()as u64)?;
+            if let Some(stream)=&output.stream{r.add(stream.resident_bytes()?)?;}r.value(&output.receipt)?;}Ok(r.0)
     }
 }
 #[derive(Clone,Debug,Serialize,Deserialize)]
@@ -210,6 +217,10 @@ fn storage_busy(error:&(dyn std::error::Error+'static))->bool{
 }
 fn space(db:&Connection,additional:u64,policy:&Policy)->Result<()>{let current:u64=db.query_row("SELECT value FROM statistics WHERE key='bytes'",[],|r|r.get(0))?;
     if current.checked_add(additional).is_none_or(|next|next>policy.max_store_bytes){return Err("E_RESOURCE_EXHAUSTED: durable task storage grant".into());}Ok(())}
+fn retain_output(bytes:u64,b:&mut Budget<'_>)->Result<()>{
+    b.check()?;b.output_bytes=b.output_bytes.checked_add(bytes).filter(|used|*used<=b.limits.output_bytes)
+        .ok_or("E_RESOURCE_EXHAUSTED: newly retained task payload bytes exceed the caller grant")?;Ok(())
+}
 fn record_size(value:&Value,b:&mut Budget<'_>,maximum:u64)->Result<Vec<u8>>{
     let owned=crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?;let(native,encoded)=crate::native_program::canonical_extent(value,b.limits.memory_bytes,0)?;
     if encoded>maximum||owned.checked_add(native.checked_mul(2).ok_or("E_LIMIT: task metadata")?).and_then(|n|n.checked_add(encoded.checked_mul(2)?)).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: durable task metadata memory".into());}
@@ -237,7 +248,8 @@ fn put_blob(db:&Connection,kind:u16,bytes:&[u8],policy:&Policy,b:&mut Budget<'_>
     if let Some((old_kind,old_size))=found{if old_kind!=kind||old_size!=bytes.len()as u64{return Err("E_INTEGRITY: task blob identity".into());}
         b.charge(old_size.div_ceil(32)+1,old_size)?;let prior:Vec<u8>=db.query_row("SELECT payload FROM blobs WHERE digest=?1",[&digest],|r|r.get(0))?;
         if prior!=bytes{return Err("E_INTEGRITY: existing immutable task blob differs".into());}}
-    else{space(db,bytes.len()as u64,policy)?;db.execute("INSERT INTO blobs(digest,kind,bytes,payload) VALUES(?1,?2,?3,?4)",params![digest,kind,bytes.len()as u64,bytes])?;
+    else{space(db,bytes.len()as u64,policy)?;retain_output(bytes.len()as u64,b)?;
+        db.execute("INSERT INTO blobs(digest,kind,bytes,payload) VALUES(?1,?2,?3,?4)",params![digest,kind,bytes.len()as u64,bytes])?;
         db.execute("UPDATE statistics SET value=value+?1 WHERE key='bytes'",[bytes.len()as u64])?;}
     Ok(BlobRef{digest,bytes:bytes.len()as u64,kind})
 }
@@ -247,7 +259,8 @@ fn put_record(db:&Connection,value:&Value,policy:&Policy,b:&mut Budget<'_>)->Res
     if let Some(size)=prior{if size!=bytes.len()as u64{return Err("E_INTEGRITY: task record extent".into());}
         b.charge(size.div_ceil(32)+1,size)?;let prior:Vec<u8>=db.query_row("SELECT payload FROM records WHERE digest=?1",[&digest],|r|r.get(0))?;
         if prior!=bytes{return Err("E_INTEGRITY: existing immutable task record differs".into());}}
-    else{space(db,bytes.len()as u64,policy)?;db.execute("INSERT INTO records(digest,bytes,payload) VALUES(?1,?2,?3)",params![digest,bytes.len()as u64,bytes])?;
+    else{space(db,bytes.len()as u64,policy)?;retain_output(bytes.len()as u64,b)?;
+        db.execute("INSERT INTO records(digest,bytes,payload) VALUES(?1,?2,?3)",params![digest,bytes.len()as u64,bytes])?;
         db.execute("UPDATE statistics SET value=value+?1 WHERE key='bytes'",[bytes.len()as u64])?;}Ok(digest)
 }
 fn read_record(db:&Connection,id:&str,policy:&Policy,b:&mut Budget<'_>)->Result<Value>{
@@ -511,8 +524,10 @@ impl Journal{
             return Err("E_CAPABILITY: mechanism did not declare file-owned stage continuation".into());
         }
         if outcome.retained_artifacts.iter().any(|id|!call.artifacts.contains_key(id)){return Err("E_PERMISSION: checkpoint retains an undeclared artifact".into());}
-        let output_bytes=outcome.outputs.iter().try_fold(0u64,|sum,value|sum.checked_add(value.bytes.len()as u64).ok_or("E_LIMIT: task output extent"))?;
-        if output_bytes>call.resources.output_bytes||output_bytes>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: stage output reservation".into());}
+        let output_bytes=outcome.outputs.iter().try_fold(0u64,|sum,value|->Result<u64>{sum.checked_add(value.extent()?).ok_or_else(||"E_LIMIT: task output extent".into())})?;
+        let inline_bytes=outcome.outputs.iter().try_fold(0u64,|sum,value|sum.checked_add(value.bytes.len()as u64).ok_or("E_LIMIT: inline task output extent"))?;
+        if output_bytes>call.resources.output_bytes||inline_bytes>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: stage output reservation".into());}
+        for output in &outcome.outputs{if let Some(stream)=&output.stream{stream.authorize(call,&output.receipt)?;}}
         a.outcome(call,&outcome,b)?;
         self.write(b,|db,policy,root,b|{
             let current=Self::lease_state(db,root,lease)?;
@@ -526,13 +541,19 @@ impl Journal{
             for artifact in &outcome.outputs{
                 if artifact.name.is_empty()||artifact.name.len()>4096||artifact.role.is_empty()||artifact.media_type.is_empty()||!names.insert(&artifact.name){return Err("E_TYPE: unique bounded stage output identities and roles".into());}
                 let receipt=put_record(db,&artifact.receipt,policy,b)?;let mut chunks=Vec::new();
-                for bytes in artifact.bytes.chunks(BLOB_BYTES){chunks.push(put_blob(db,ChunkKind::NATIVE.0,bytes,policy,b)?);}
-                let record=Artifact{name:artifact.name.clone(),role:artifact.role.clone(),media_type:artifact.media_type.clone(),bytes:artifact.bytes.len()as u64,
-                    sha256:format!("{:x}",Sha256::digest(&artifact.bytes)),chunks,receipt};
+                let sha256=if let Some(stream)=&artifact.stream{
+                    // Import only the authenticated codec's immutable spool.
+                    // Every actual byte is hashed again inside this transaction;
+                    // a failed check rolls back both references and publication.
+                    stream.visit(b,|bytes,b|{chunks.push(put_blob(db,ChunkKind::NATIVE.0,bytes,policy,b)?);Ok(())})?;
+                    stream.sha256().to_owned()
+                }else{for bytes in artifact.bytes.chunks(BLOB_BYTES){chunks.push(put_blob(db,ChunkKind::NATIVE.0,bytes,policy,b)?);}format!("{:x}",Sha256::digest(&artifact.bytes))};
+                let record=Artifact{name:artifact.name.clone(),role:artifact.role.clone(),media_type:artifact.media_type.clone(),bytes:artifact.extent()?,sha256,chunks,receipt};
                 artifact_records.push(put_record(db,&serde_json::to_value(record)?,policy,b)?);
             }
             let receipt=put_record(db,&json!({"task":current.id,"spec":current.spec,"stage":call.stage,"idempotenceKey":call.idempotence_key,"fence":call.fence,
                 "actual":outcome.receipt,"timing":timing,"work":outcome.work,"readBytes":outcome.read_bytes,"outputBytes":output_bytes,"pure":outcome.pure,
+                "persistence":{"work":b.work,"readBytes":b.read_bytes,"streamedBytesRehashedBeforePublication":true},
                 "nativeSourcePins":call.spec.pins,"dependencies":call.dependency_fingerprints,"acceptance":"owned operation receipts; scheduler does not certify product quality"}),policy,b)?;
             let cp=Checkpoint{protocol:CHECKPOINT.into(),task_spec:current.spec.clone(),stage:call.stage,previous:Some(current.checkpoint.clone()),phase:outcome.phase,
                 native_state:outcome.native_state,continuation:outcome.continuation,streams:outcome.streams,dependency_fingerprints:resolved,artifacts:artifact_records,
@@ -647,6 +668,12 @@ impl Journal{
     }
     pub fn read_artifact_at(&self,task:&str,stage:Option<u64>,record:&str,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
         let artifact=self.artifact_info(task,stage,record,b)?;
+        self.read_captured_artifact(&artifact,start,end,b)
+    }
+    /// Only an already authenticated host capability may skip re-decoding the
+    /// complete checkpoint for each bounded byte range. Raw blob reads still
+    /// verify every touched immutable chunk against its captured digest.
+    fn read_captured_artifact(&self,artifact:&Artifact,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
         if start>end||end>artifact.bytes||end-start>b.limits.output_bytes||end-start>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: artifact range".into());}
         let mut bytes=Vec::with_capacity(usize::try_from(end-start)?);let mut offset=0u64;
         for chunk in &artifact.chunks{let next=offset.checked_add(chunk.bytes).ok_or("E_LIMIT: artifact layout")?;
@@ -715,10 +742,10 @@ impl Journal{
 /// the same immutable checkpoint and execution fence; another stage cannot use
 /// an old binding to read or promote buffers under a fresh task context.
 #[derive(Clone)]
-pub struct TaskReadBinding{root:PathBuf,policy:Policy,task:String,checkpoint:String,stage:u64,fence:u64,claim:String,artifacts:Arc<BTreeMap<String,Artifact>>}
+pub struct TaskReadBinding{root:PathBuf,policy:Policy,task:String,checkpoint:String,stage:u64,fence:u64,claim:String,artifacts:Arc<BTreeMap<String,Artifact>>,outputs:Arc<stream::OutputSet>}
 impl TaskReadBinding{
     pub fn for_call(root:PathBuf,policy:Policy,call:&StageCall)->Self{Self{root,policy,task:call.spec.id.clone(),checkpoint:call.checkpoint_digest.clone(),stage:call.prior.stage,
-        fence:call.fence,claim:call.idempotence_key.clone(),artifacts:Arc::new(call.artifacts.clone())}}
+        fence:call.fence,claim:call.idempotence_key.clone(),artifacts:Arc::new(call.artifacts.clone()),outputs:Arc::new(stream::OutputSet::new(call))}}
     pub fn for_call_bounded(root:PathBuf,policy:Policy,call:&StageCall,maximum:u64)->Result<Self>{
         let mut retained=Retained(std::mem::size_of::<Self>()as u64+4096);
         for text in [&call.spec.id,&call.checkpoint_digest,&call.idempotence_key]{retained.text(text)?;}
@@ -727,7 +754,10 @@ impl TaskReadBinding{
     }
     pub fn resident_bytes(&self)->Result<u64>{let mut r=Retained(std::mem::size_of::<Self>()as u64+4096);
         r.add(self.root.as_os_str().as_encoded_bytes().len()as u64)?;for text in [&self.task,&self.checkpoint,&self.claim]{r.text(text)?;}
-        for(id,artifact)in self.artifacts.iter(){r.add(256)?;r.text(id)?;r.artifact(artifact)?;}Ok(r.0)
+        for(id,artifact)in self.artifacts.iter(){r.add(256)?;r.text(id)?;r.artifact(artifact)?;}
+        // The small host-only stream catalog can grow during a nested codec
+        // invocation. Reserve its complete admitted ceiling before execution.
+        r.add(self.outputs.reserved_bytes())?;Ok(r.0)
     }
     pub fn describe(&self)->Value{json!({"protocol":"asterion.task-read/1","task":self.task,"checkpoint":self.checkpoint,"stage":self.stage,
         "artifacts":self.artifacts.iter().map(|(id,artifact)|json!({"artifact":id,"task":self.task,"checkpoint":self.checkpoint,"stage":self.stage,
@@ -760,10 +790,9 @@ impl TaskReadBinding{
         self.live(&journal)?;b.output(&value)?;Ok(value)
     }
     pub fn read(&self,artifact:&str,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
-        if !self.artifacts.contains_key(artifact){return Err("E_PERMISSION: task buffer not in retained continuation closure".into());}
+        let captured=self.artifacts.get(artifact).ok_or("E_PERMISSION: task buffer not in retained continuation closure")?;
         let journal=Journal::open(&self.root,self.policy.clone(),false,b)?;self.live(&journal)?;
-        let(pin,_)=journal.historical_checkpoint(&self.task,Some(self.stage),b)?;if pin!=self.checkpoint{return Err("E_INTEGRITY: task buffer checkpoint changed".into());}
-        let bytes=journal.read_artifact_at(&self.task,Some(self.stage),artifact,start,end,b)?;self.live(&journal)?;Ok(bytes)
+        let bytes=journal.read_captured_artifact(captured,start,end,b)?;self.live(&journal)?;Ok(bytes)
     }
     pub fn request(&self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
         self.authorize(q)?;let artifact=super::field(q,"artifact")?;

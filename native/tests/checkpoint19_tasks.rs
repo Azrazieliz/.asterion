@@ -23,7 +23,7 @@ fn task(id:&str,priority:i32)->TaskSpec{
         resources:Resources{work:100_000,memory_bytes:32<<20,read_bytes:1<<20,output_bytes:1<<20,wall_nanos:1_000_000_000,cpu_nanos:1_000_000_000},continuation_protocol:Some("asterion.continuation/1".into()),rebase:None}
 }
 fn outcome(call:&StageCall,status:StageStatus,data:&[u8])->Result<StageOutcome>{Ok(StageOutcome{status,phase:"owned boundary".into(),native_state:json!({"stage":call.stage,"actualState":[0.125,0.5]}),continuation:if status==StageStatus::Completed{Value::Null}else{json!({"next":"owned phase","cursor":7})},
-    streams:call.advanced_streams("root")?,outputs:vec![OwnedBytes{name:"state".into(),role:"native-working-buffer".into(),media_type:"application/octet-stream".into(),bytes:data.to_vec(),receipt:json!({"owned":"exact unit bytes"})}],
+    streams:call.advanced_streams("root")?,outputs:vec![OwnedBytes{name:"state".into(),role:"native-working-buffer".into(),media_type:"application/octet-stream".into(),bytes:data.to_vec(),stream:None,receipt:json!({"owned":"exact unit bytes"})}],
     retained_artifacts:BTreeSet::new(),receipt:json!({"unitBoundary":true}),pure:true,work:32,read_bytes:0})}
 fn timing()->Timing{Timing{wall_nanos:1,thread_cpu_nanos:1,process_cpu_nanos:1,process_cpu_is_shared:true}}
 

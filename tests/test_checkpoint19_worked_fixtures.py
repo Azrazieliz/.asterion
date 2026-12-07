@@ -1,0 +1,86 @@
+"""Future independent worked-reference regressions; never product acceptance.
+
+No product or test runs in the source-only phase. The arithmetic comparisons
+below deliberately use separately written known answers/counterexamples rather
+than a candidate's own successful status or the instrument's expected output.
+"""
+from copy import deepcopy
+from fractions import Fraction
+
+import pytest
+
+from asterion.owned.checkpoint19_worked_fixtures import (REQUIRED_OBSERVATIONS, numerical_references,
+    compile_worked_fixture, require_complete_worked_observations)
+from asterion.owned.contracts import OwnedFault
+
+
+def compile_fixture(identity, selectors=None):
+    names=numerical_references(identity)
+    return compile_worked_fixture(identity,selectors=selectors or {name:"/native_state/steps/actual/result/"+name for name in names},
+        tolerances={name:1e-10 for name in names},export_policy={},max_input_bytes=32<<20,maximum_elements=10000,maximum_checks=100)
+
+
+def test_weighted_contact_cost_uses_the_declared_half_quadratic_objective():
+    reference=numerical_references("D17")
+    assert reference["weighted_contact_solution_metres"]==pytest.approx([.028,.018],abs=1e-15)
+    assert reference["weighted_change_cost"]==pytest.approx([.00004],abs=1e-15)
+    assert reference["weighted_change_cost"]!=pytest.approx([.00008],abs=1e-15)
+
+
+def test_near_singular_position_truth_cannot_be_replaced_by_a_small_residual():
+    actual=[0.,0.]
+    reference=numerical_references("D18")["near_singular_solution_metres"]
+    assert reference==[.1,.1]
+    assert max(abs(value-observed) for value,observed in zip(reference,actual))>.0001
+    # Exact rational subtraction proves the second equation's independent
+    # displacement despite its misleadingly tiny raw residual at zero.
+    assert Fraction(1,10**9)/Fraction(1,10**8)==Fraction(1,10)
+
+
+def test_ferry_window_and_exact_flow_coordinate_are_independently_derived():
+    assert numerical_references("D13")["engineer_timeline_minutes"]==[972,976,977,984,990]
+    assert numerical_references("D13")["changed_clue_earliest_finish_minutes"]==[995]
+    assert numerical_references("D26")["flow_training_coordinate_velocity"]==[.05,1.]
+
+
+def test_animation_reference_does_not_duplicate_the_endpoint():
+    reference=numerical_references("D24")
+    assert reference["period_frame_count"]==[6,120]
+    assert len(reference["frame_milliseconds"])==120
+    assert sum(reference["frame_milliseconds"])==6000
+    assert reference["protected_pixel_rgba"]==[28,44,72,255]
+
+
+@pytest.mark.parametrize("identity",sorted(REQUIRED_OBSERVATIONS))
+def test_each_worked_trace_rejects_expected_input_as_an_actual_product_observation(identity):
+    names=numerical_references(identity)
+    for selected in ("/truth/worked/"+identity,"/request/expected","/native_state/steps/actual/observation/workAccounting"):
+        with pytest.raises(OwnedFault):compile_fixture(identity,{name:selected for name in names})
+    compiled=compile_fixture(identity)
+    assert compiled["fixtureExecuted"] is False
+    assert set(compiled["requiredIndependentObservations"])==set(REQUIRED_OBSERVATIONS[identity])
+    # Passing every scalar still supplies no actual native behavior, evidence,
+    # media, authority, target device or independent human quality observation.
+    review=require_complete_worked_observations(identity,{})
+    assert review["exactComplete"] is False and review["missing"]
+
+
+def test_candidate_success_metadata_cannot_satisfy_a_worked_trace():
+    rows={name:{"complete":True,"passed":True,"quality":1.0,"verdict":"true"} for name in REQUIRED_OBSERVATIONS["D01"]}
+    review=require_complete_worked_observations("D01",rows)
+    assert set(review["missing"])==set(REQUIRED_OBSERVATIONS["D01"])
+    assert review["exactComplete"] is False
+
+
+def test_exact_false_and_unknown_do_not_become_empirical_success():
+    # Authored receipt-shaped values test reducer semantics only. An actual
+    # release run separately verifies exact owned instrument pins and invokes
+    # them through NativeIndependentInstrument; these are not execution proof.
+    rows={name:{"kind":"exact","verdict":"true","receipt":{"scope":"unit-counterexample"},"inputDigest":"unit-input",
+        "instrumentOwner":"unit-independent-owner","instrumentRevision":"unit-independent-revision"}
+        for name in REQUIRED_OBSERVATIONS["D18"]}
+    rows["rank_drop_rejection"]["verdict"]="unknown"
+    rows["guarded_fallback"]["verdict"]="false"
+    review=require_complete_worked_observations("D18",rows)
+    assert review["exactComplete"] is False
+    assert {row["verdict"] for row in review["rejected"]}=={"false","unknown"}

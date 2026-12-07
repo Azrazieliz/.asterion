@@ -16,6 +16,7 @@ import uuid
 from .contracts import OwnedFault, canonical, digest
 from .bundle import read_record, hashlib_file, source_closure
 from .portable import lower, lower_decoder, lower_context, lower_flow, lower_tokenizer
+from .resolver_native import native_role
 
 
 def construct_digest(kind, data):
@@ -359,10 +360,25 @@ class OwnedNeutralMaterializer:
         for descriptor in native.get("native_codecs", ()):
             operations[descriptor["operation"]] = mechanism(descriptor["program"], descriptor["kernel"],
                 descriptor["contract"], descriptor["max_input_bytes"])
-        if native.get("independent_measurements"):
+        independent_measurements=list(native.get("independent_measurements",()))
+        if native.get("worked_fixtures"):
+            from .checkpoint19_worked_fixtures import compile_worked_fixture
+            worked=native["data"].setdefault("workedFixtureInstruments",{})
+            for descriptor in native["worked_fixtures"]:
+                compiled=compile_worked_fixture(**descriptor)
+                identity=compiled["fixture"]
+                if identity in worked:
+                    raise OwnedFault("identity_collision","Worked fixture already has an independently owned instrument set")
+                independent_measurements.extend(compiled["independent_measurements"])
+                worked[identity]={"specificationSha256":compiled["specificationSha256"],
+                    "metrics":[item["specification"]["metric"] for item in compiled["independent_measurements"]],
+                    "protectedTruthDigest":compiled["protectedTruthDigest"],
+                    "requiredIndependentObservations":compiled["requiredIndependentObservations"],
+                    "scope":"worked equations only; complete independent scenario and quality observations required"}
+        if independent_measurements:
             from .independent_metrics import compile_instrument
             measured = native["data"].setdefault("independentMeasurementOperations", {})
-            for descriptor in native["independent_measurements"]:
+            for descriptor in independent_measurements:
                 compiled = compile_instrument(descriptor)
                 name, metric = compiled["operation"], compiled["metric"]
                 if name in operations or metric in measured:
@@ -407,6 +423,42 @@ class OwnedNeutralMaterializer:
                     records["mechanisms"][identity]["payload"]["requestDefaults"] = descriptor.get("request_defaults", {})
                     if descriptor.get("request_contract") is not None:
                         records["mechanisms"][identity]["payload"]["requestContract"] = descriptor["request_contract"]
+        if item.derivative == "E09":
+            from .preparation_native import source_program, native_record_program, preparation_contract, tokenizer_from_context
+            prepared = native["data"].setdefault("nativePreparationOperations", {})
+            for descriptor in native.get("production_plans", ()):
+                if descriptor.get("kind") != "native-source-observation":
+                    continue
+                name = "acquire/prepare/" + descriptor["operation"]
+                if name in operations:
+                    raise OwnedFault("identity_collision", "The actual native source-preparation export already exists")
+                extra = {}
+                if descriptor["modality"] == "text":
+                    context_id = operations[descriptor["entries"]["context"]]
+                    context_program = records["objects"][records["mechanisms"][context_id]["payload"]["program"]]["payload"]
+                    token_capacity = context_program["encoder"]["inputs"]["tokens"]["shape"][1]
+                    tokenizer = tokenizer_from_context(context_program, maximum_tokens=token_capacity)
+                    token_contract = {**preparation_contract(name + "/tokens"),
+                        "inputs": {"text": native_role("asterion:actual-source-text", "native:text")},
+                        "outputs": {key: native_role("asterion:actual-source-" + key, "native:record") for key in ("tokens", "mask", "tokenCount")}}
+                    token_id = mechanism(tokenizer, "sequence.encode", token_contract, descriptor["max_input_bytes"])
+                    extra = {"tokenizer_operation": token_id, "token_capacity": token_capacity,
+                             "tokenizer": digest(context_program["tokenizer"])}
+                contract_ = preparation_contract(name)
+                program = source_program(self.namespace, descriptor, operations, **extra)
+                identity = mechanism(program, "native.program", contract_, descriptor["max_input_bytes"])
+                operations[name] = identity
+                prepared[name] = {"mechanism": identity, "modality": descriptor["modality"], "canonicalWrite": False}
+                operation_exports[name] = {"object": identity, "contract": contract_, "policy": descriptor["export_policy"],
+                    "closureRoots": [{"table": "mechanisms", "id": identity}]}
+            if prepared:
+                name = "acquire/prepare/native-record"
+                contract_ = preparation_contract(name)
+                identity = mechanism(native_record_program(), "native.program", contract_, 4 << 20)
+                operations[name] = identity
+                prepared[name] = {"mechanism": identity, "modality": "native-record", "canonicalWrite": False}
+                operation_exports[name] = {"object": identity, "contract": contract_, "policy": native["profile_export"]["policy"],
+                    "closureRoots": [{"table": "mechanisms", "id": identity}]}
         for descriptor in native.get("studies", ()):
             from ..knowledge_providers import native_study
             names = descriptor["operations"]
@@ -460,7 +512,7 @@ class OwnedNeutralMaterializer:
         # All actual acquired graphs, including the owned request interpreter,
         # retain a separately granted native fitting route in the same file.
         # Construction emits source only; ordinary invocation remains pure.
-        from .portable_acquisition import compile_acquisition
+        from .portable_acquisition import compile_acquisition, compile_architecture_acquisition
         acquisition = compile_acquisition(records, model_cache, numerical_policy=native.get("acquisition_policy"))
         if acquisition is not None:
             name = acquisition["operation"]
@@ -476,6 +528,20 @@ class OwnedNeutralMaterializer:
                 "graphs": sorted(acquisition["program"]["graphs"]), "parameters": sorted(acquisition["program"]["parameters"]),
                 "canonicalWrite": False, "independentReleaseRequired": True}
             exports[name] = {"object": identity, "contract": acquisition["contract"], "policy": deepcopy(export_descriptor["policy"]),
+                "closureRoots": [{"table": "mechanisms", "id": identity}]}
+        structural = compile_architecture_acquisition(native.get("production_plans", ()), numerical_policy=native.get("acquisition_policy")) if item.derivative == "E09" else None
+        if structural is not None:
+            name = structural["operation"]
+            if name in operations or name in exports:
+                raise OwnedFault("identity_collision", "The file already defines its native architecture-acquisition operation")
+            identity = mechanism(structural["program"], "tensor.acquire", structural["contract"], structural["maximumInputBytes"])
+            body = records["mechanisms"][identity]["payload"]
+            body.update(acquisitionGrantRequired=True, effects=["candidate:parameters"])
+            operations[name] = identity
+            native["data"].setdefault("nativeAcquisitionOperations", {})[name] = {"mechanism": identity, "program": body["program"],
+                "source": "owned-architecture-corpus", "derivatives": structural["program"]["derivatives"],
+                "canonicalWrite": False, "independentReleaseRequired": True}
+            exports[name] = {"object": identity, "contract": structural["contract"], "policy": deepcopy(export_descriptor["policy"]),
                 "closureRoots": [{"table": "mechanisms", "id": identity}]}
         # The writer builds the closure only after all new records have actual
         # hashes, recursively including the profile's operation/program roots.

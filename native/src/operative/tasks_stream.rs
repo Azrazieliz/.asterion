@@ -1,0 +1,241 @@
+//! Actual task-local codec output without retaining the complete byte stream
+//! in a Wasm reply or JSON tree. Only this host module can mint a spool handle;
+//! the existing journal transaction admits its bytes and final hash later.
+use super::*;
+use std::sync::atomic::AtomicU64;
+
+/// A completed checkpoint's immutable byte source. Its private journal path
+/// is supplied only by the opening host. A serialized descriptor grants no
+/// access by itself; reopening requires that same authorized journal.
+#[derive(Clone,Debug)]
+pub(crate) struct HistoricalBuffer{root:PathBuf,policy:Policy,task:String,stage:u64,checkpoint:String,id:String,artifact:Artifact}
+impl HistoricalBuffer{
+    pub(crate) fn capture(journal:&Journal,task:&str,stage:u64,id:&str,b:&mut Budget<'_>)->Result<Self>{
+        let(checkpoint,_)=journal.historical_checkpoint(task,Some(stage),b)?;let artifact=journal.artifact_info(task,Some(stage),id,b)?;
+        Ok(Self{root:journal.root.clone(),policy:journal.policy.clone(),task:task.into(),stage,checkpoint,id:id.into(),artifact})
+    }
+    pub(crate) fn descriptor(&self)->Value{json!({"taskCheckpointBuffer":{"task":self.task,"stage":self.stage,"checkpoint":self.checkpoint,
+        "artifact":self.id,"name":self.artifact.name,"bytes":self.artifact.bytes,"sha256":self.artifact.sha256,"mediaType":self.artifact.media_type}})}
+    pub(crate) fn reopen(journal:&Journal,value:&Value,b:&mut Budget<'_>)->Result<Self>{
+        let q=&value["taskCheckpointBuffer"];let buffer=Self::capture(journal,super::super::field(q,"task")?,q["stage"].as_u64().ok_or("E_TYPE: captured artifact stage")?,super::super::field(q,"artifact")?,b)?;
+        if buffer.descriptor()!=*value{return Err("E_INTEGRITY: captured byte source differs from the authorized immutable checkpoint".into());}Ok(buffer)
+    }
+    pub(crate) fn bytes(&self)->u64{self.artifact.bytes}
+    pub(crate) fn sha256(&self)->&str{&self.artifact.sha256}
+    pub(crate) fn resident_bytes(&self)->Result<u64>{let mut count=Retained(4096+self.root.as_os_str().as_encoded_bytes().len()as u64);
+        for value in [&self.task,&self.checkpoint,&self.id]{count.text(value)?;}count.artifact(&self.artifact)?;Ok(count.0)
+    }
+    pub(crate) fn read(&self,start:u64,end:u64,b:&mut Budget<'_>)->Result<Vec<u8>>{
+        let journal=Journal::open(&self.root,self.policy.clone(),false,b)?;
+        b.charge(1,0)?;let pin:String=journal.db.query_row("SELECT checkpoint FROM checkpoints WHERE task=?1 AND stage=?2",params![self.task,self.stage],|row|row.get(0))?;
+        if pin!=self.checkpoint{return Err("E_INTEGRITY: retained production checkpoint changed".into());}
+        journal.read_captured_artifact(&self.artifact,start,end,b)
+    }
+    pub(crate) fn verify(&self,b:&mut Budget<'_>)->Result<()>{let mut hash=Sha256::new();let mut offset=0;
+        while offset<self.bytes(){let end=offset.saturating_add(BLOB_BYTES as u64).min(self.bytes());let bytes=self.read(offset,end,b)?;b.charge(bytes.len()as u64/16+1,0)?;hash.update(&bytes);offset=end;}
+        if format!("{:x}",hash.finalize())!=self.sha256(){return Err("E_INTEGRITY: actual recovered production content hash".into());}Ok(())
+    }
+}
+
+pub(super) struct OutputSet{
+    namespace:String,revision:String,maximum:u64,metadata_limit:u64,written:AtomicU64,
+    values:Mutex<BTreeMap<String,Arc<StreamedOutput>>>,
+}
+impl OutputSet{
+    pub(super) fn new(call:&StageCall)->Self{Self{namespace:call.spec.entry.namespace.clone(),revision:call.spec.entry.revision.clone(),
+        maximum:call.resources.output_bytes,metadata_limit:call.resources.memory_bytes/32,written:AtomicU64::new(0),values:Mutex::new(BTreeMap::new())}}
+    pub(super) fn resident_bytes(&self)->Result<u64>{let values=self.values.lock().map_err(|_|"E_INTERNAL: actual task stream registry")?;
+        let mut bytes=4096u64;for(key,value)in values.iter(){bytes=bytes.checked_add(value.resident_bytes()?+key.len()as u64+256).ok_or("E_LIMIT: streamed output metadata")?;}Ok(bytes)
+    }
+    pub(super) fn reserved_bytes(&self)->u64{self.metadata_limit}
+    fn charge(&self,bytes:u64)->Result<()>{self.written.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|sum|*sum<=self.maximum))
+        .map_err(|_|"E_RESOURCE_EXHAUSTED: aggregate actual task output bytes")?;Ok(())}
+}
+
+/// No public constructor or filesystem accessor is provided. A caller cannot
+/// substitute a descriptor, path or receipt for the actual host-produced file.
+pub struct StreamedOutput{
+    file:Mutex<bounded_store::StageFile>,reference:Value,task:String,checkpoint:String,claim:String,fence:u64,
+    namespace:String,revision:String,bytes:u64,sha256:String,
+}
+impl std::fmt::Debug for StreamedOutput{fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+    f.debug_struct("StreamedOutput").field("bytes",&self.bytes).field("sha256",&self.sha256).finish()}}
+impl StreamedOutput{
+    pub(crate) fn bytes(&self)->u64{self.bytes}
+    pub(crate) fn sha256(&self)->&str{&self.sha256}
+    pub(super) fn resident_bytes(&self)->Result<u64>{Ok(self.file.lock().map_err(|_|"E_INTERNAL: actual codec output")?.resident_bytes()+
+        crate::native_program::value_bytes(&self.reference,u64::MAX,0)?+self.task.len()as u64+self.checkpoint.len()as u64+self.claim.len()as u64+
+        self.namespace.len()as u64+self.revision.len()as u64+self.sha256.len()as u64+1024)}
+    pub(super) fn authorize(&self,call:&StageCall,receipt:&Value)->Result<()>{
+        if self.task!=call.spec.id||self.checkpoint!=call.checkpoint_digest||self.claim!=call.idempotence_key||self.fence!=call.fence||
+            self.namespace!=call.spec.entry.namespace||self.revision!=call.spec.entry.revision||receipt["namespace"]!=self.namespace||
+            receipt["revision"]!=self.revision||receipt["sha256"]!=self.sha256{return Err("E_PERMISSION: codec bytes belong to another live task, owner or execution fence".into());}Ok(())
+    }
+    pub(super) fn visit(&self,b:&mut Budget<'_>,mut accept:impl FnMut(&[u8],&mut Budget<'_>)->Result<()>)->Result<()>{
+        if (BLOB_BYTES as u64).checked_mul(4).is_none_or(|bytes|bytes>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: streamed persistence buffer".into());}
+        let mut file=self.file.lock().map_err(|_|"E_INTERNAL: immutable codec spool")?;
+        if file.len()?!=self.bytes{return Err("E_INTEGRITY: actual streamed output extent changed".into());}
+        let mut buffer=vec![0u8;BLOB_BYTES];let mut offset=0;let mut digest=Sha256::new();
+        while offset<self.bytes{let count=usize::try_from((self.bytes-offset).min(BLOB_BYTES as u64))?;
+            b.charge(count as u64/16+1,count as u64)?;file.read_at(offset,&mut buffer[..count])?;digest.update(&buffer[..count]);accept(&buffer[..count],b)?;offset+=count as u64;
+        }
+        if file.len()?!=self.bytes||format!("{:x}",digest.finalize())!=self.sha256{return Err("E_INTEGRITY: actual codec output hash changed before task publication".into());}Ok(())
+    }
+}
+
+pub(crate) struct TaskOutputWriter{binding:TaskReadBinding,file:bounded_store::StageFile,position:u64,length:u64}
+impl TaskOutputWriter{
+    /// The byte debit is growth, while every overwrite still spends work.
+    /// Holes are forbidden; incomplete headers stay private until finish.
+    pub(crate) fn write_at(&mut self,offset:u64,bytes:&[u8],b:&mut Budget<'_>)->Result<()>{
+        if offset>self.length{return Err("E_RANGE: sparse task output is not an actual codec stream".into());}
+        let next=offset.checked_add(bytes.len()as u64).ok_or("E_LIMIT: codec output extent")?;
+        // The filesystem quota inventory has an explicit 4096-entry ceiling.
+        // Admit that host work as well as every actual encoded byte write.
+        b.charge((bytes.len()as u64).div_ceil(16)+4097,0)?;self.binding.outputs.charge(next.saturating_sub(self.length))?;
+        self.file.write_at(offset,bytes)?;self.length=self.length.max(next);self.position=next;Ok(())
+    }
+    pub(crate) fn write(&mut self,bytes:&[u8],b:&mut Budget<'_>)->Result<()>{self.write_at(self.position,bytes,b)}
+    pub(crate) fn finish(mut self,b:&mut Budget<'_>)->Result<Value>{
+        let journal=Journal::open(&self.binding.root,self.binding.policy.clone(),false,b)?;self.binding.live(&journal)?;
+        if self.length==0||self.file.len()?!=self.length{return Err("E_INTEGRITY: complete nonempty actual codec output required".into());}
+        self.file.sync()?;
+        if BLOB_BYTES as u64>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: streamed codec hash buffer".into());}
+        let mut hash=Sha256::new();let mut offset=0u64;let mut buffer=vec![0u8;BLOB_BYTES];
+        while offset<self.length{let count=usize::try_from((self.length-offset).min(BLOB_BYTES as u64))?;b.charge(count as u64/16+1,count as u64)?;
+            self.file.read_at(offset,&mut buffer[..count])?;hash.update(&buffer[..count]);offset+=count as u64;}
+        let sha256=format!("{:x}",hash.finalize());let namespace=self.binding.outputs.namespace.clone();let revision=self.binding.outputs.revision.clone();
+        let scope=json!({"task":self.binding.task,"checkpoint":self.binding.checkpoint,"claim":self.binding.claim,"fence":self.binding.fence,
+            "namespace":namespace,"revision":revision,"bytes":self.length,"sha256":sha256});
+        let token=digest("actual-task-native-stream",&scope)?;let mut reference=scope;reference["taskStream"]=json!(token);
+        let output=Arc::new(StreamedOutput{file:Mutex::new(self.file),reference:reference.clone(),task:self.binding.task.clone(),checkpoint:self.binding.checkpoint.clone(),
+            claim:self.binding.claim.clone(),fence:self.binding.fence,namespace,revision,bytes:self.length,sha256});
+        let extra=output.resident_bytes()?.checked_add(token.len()as u64+256).ok_or("E_LIMIT: task codec index")?;
+        let current=self.binding.outputs.resident_bytes()?;
+        if current.checked_add(extra).is_none_or(|bytes|bytes>self.binding.outputs.metadata_limit){return Err("E_RESOURCE_EXHAUSTED: retained codec result index".into());}
+        self.binding.live(&journal)?;
+        let mut values=self.binding.outputs.values.lock().map_err(|_|"E_INTERNAL: task codec result registry")?;
+        if let Some(prior)=values.get(&token){if prior.reference!=reference{return Err("E_INTEGRITY: actual task output identity collision".into());}}
+        else{values.insert(token,output);}Ok(reference)
+    }
+}
+
+impl TaskReadBinding{
+    pub(crate) fn owned_by(&self,namespace:&str,revision:&str)->bool{namespace==self.outputs.namespace&&revision==self.outputs.revision}
+    pub(crate) fn actual_handle(&self,q:&Value)->Result<&Artifact>{
+        self.authorize(q)?;let artifact=super::super::field(q,"artifact")?;
+        let actual=self.artifacts.get(artifact).ok_or("E_PERMISSION: retained codec source outside captured task closure")?;
+        if q["name"]!=actual.name||q["role"]!=actual.role||q["mediaType"]!=actual.media_type||q["bytes"].as_u64()!=Some(actual.bytes)||q["sha256"]!=actual.sha256||q["readOnly"]!=true{
+            return Err("E_INTEGRITY: codec source descriptor differs from actual captured artifact".into());}Ok(actual)
+    }
+    pub(crate) fn output_writer(&self,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<TaskOutputWriter>{
+        if !self.owned_by(namespace,revision){return Err("E_PERMISSION: streamed codec output needs the actual task owner".into());}
+        let journal=Journal::open(&self.root,self.policy.clone(),false,b)?;self.live(&journal)?;
+        b.charge(4097,0)?;let file=journal.storage.stage_output()?;Ok(TaskOutputWriter{binding:self.clone(),file,position:0,length:0})
+    }
+    pub(crate) fn produced(&self,reference:&Value,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Arc<StreamedOutput>>{
+        let key=super::super::field(reference,"taskStream")?;
+        let values=self.outputs.values.lock().map_err(|_|"E_INTERNAL: actual codec output registry")?;
+        let output=values.get(key).filter(|value|value.reference==*reference&&value.namespace==namespace&&value.revision==revision)
+            .ok_or("E_EVIDENCE: output handle is not an actual codec stream from this live task owner")?.clone();drop(values);
+        let journal=Journal::open(&self.root,self.policy.clone(),false,b)?;self.live(&journal)?;Ok(output)
+    }
+    pub(crate) fn streamed_bytes(&self)->u64{self.outputs.written.load(Ordering::Acquire)}
+}
+
+#[cfg(test)]
+mod future_stream_regressions{
+    use super::*;
+    use crate::neutral::{NamespaceId,SemanticId};
+    struct Boundary;
+    impl Admission for Boundary{
+        fn validate(&self,_:&TaskSpec,_:Option<&Checkpoint>,b:&mut Budget<'_>)->Result<()>{b.charge(1,0)}
+        fn rebase(&self,_:&TaskSpec,_:&Checkpoint,_:&TaskSpec,b:&mut Budget<'_>)->Result<()>{b.charge(1,0)}
+        fn outcome(&self,_:&StageCall,_:&StageOutcome,b:&mut Budget<'_>)->Result<()>{b.charge(1,0)}
+    }
+    fn limits()->Limits{Limits{work:100_000_000,read_bytes:256<<20,output_bytes:32<<20,memory_bytes:64<<20,depth:128,branches:1_000_000}}
+    fn specification(id:&str)->TaskSpec{
+        let namespace=NamespaceId([0,0,0,0,0,0,0x40,0,0x80,0,0,0,0,0,0,1]);let semantic=SemanticId{namespace,local:[0,0,0,0,0,0,0x40,0,0x80,0,0,0,0,0,0,2]};
+        let pin=Digest::chunk(ChunkKind::NATIVE,b"future streaming arithmetic fixture").to_string();
+        TaskSpec{protocol:FORMAT.into(),id:id.into(),entry:Entry{namespace:namespace.to_string(),revision:pin.clone(),operation:"owned-unit".into(),mechanism:semantic.to_string(),body:pin.clone(),contract:pin.clone(),closure:pin.clone()},
+            request:json!({"purpose":"future actual byte streaming regression"}),context:json!({}),pins:vec![Pin{namespace:namespace.to_string(),revision:pin.clone(),manifest:pin.clone(),roots:BTreeSet::from([pin])}],
+            streams:BTreeMap::from([("root".into(),SeedStream{seed:"11".repeat(32),counter:0})]),numeric_policy:json!("strict-reference-v1"),dependencies:vec![],priority:0,
+            resources:Resources{work:100_000_000,memory_bytes:32<<20,read_bytes:128<<20,output_bytes:32<<20,wall_nanos:60_000_000_000,cpu_nanos:60_000_000_000},continuation_protocol:Some("asterion.continuation/1".into()),rebase:None}
+    }
+    fn outcome(call:&StageCall,stream:Arc<StreamedOutput>)->Result<StageOutcome>{
+        let receipt=json!({"namespace":call.spec.entry.namespace,"revision":call.spec.entry.revision,"sha256":stream.sha256()});
+        Ok(StageOutcome{status:StageStatus::Completed,phase:"complete authored stream".into(),native_state:json!({"actual":"future bytes"}),continuation:Value::Null,
+            streams:call.advanced_streams("root")?,outputs:vec![OwnedBytes{name:"authored-stream".into(),role:"native-export".into(),media_type:"application/octet-stream".into(),bytes:Vec::new(),stream:Some(stream),receipt}],
+            retained_artifacts:BTreeSet::new(),receipt:json!({"unitBoundary":"actual storage only; no native product quality claim"}),pure:true,work:32,read_bytes:0})
+    }
+    fn timing()->Timing{Timing{wall_nanos:1,thread_cpu_nanos:1,process_cpu_nanos:1,process_cpu_is_shared:true}}
+    #[test]
+    fn new_journal_payloads_spend_output_before_write_and_dedup_spends_reads_only()->Result<()>{
+        let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;let payload=b"authored future journal quota counterexample";
+        let mut denied=Budget::new(limits(),&cancel);denied.limits.output_bytes=0;
+        assert!(journal.write(&mut denied,|db,policy,_,b|put_blob(db,ChunkKind::NATIVE.0,payload,policy,b)).is_err());
+        let empty:u64=journal.db.query_row("SELECT COUNT(*) FROM blobs",[],|row|row.get(0))?;assert_eq!(empty,0);
+        let before=b.output_bytes;journal.write(&mut b,|db,policy,_,b|put_blob(db,ChunkKind::NATIVE.0,payload,policy,b))?;
+        assert_eq!(b.output_bytes-before,payload.len()as u64);let output=b.output_bytes;let reads=b.read_bytes;
+        journal.write(&mut b,|db,policy,_,b|put_blob(db,ChunkKind::NATIVE.0,payload,policy,b))?;
+        assert_eq!(b.output_bytes,output);assert!(b.read_bytes>=reads+payload.len()as u64);Ok(())
+    }
+    #[test]
+    fn actual_stream_larger_than_inline_allowance_is_published_in_verified_chunks()->Result<()>{
+        let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;journal.submit(specification("large-stream"),&Boundary,&mut b)?;
+        let lease=journal.claim_task("unit","large-stream",&Boundary,&mut b)?.lease.ok_or("actual claim")?;
+        let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&lease.call);
+        let mut writer=binding.output_writer(&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b)?;
+        let bytes=vec![0x6du8;64<<10];for _ in 0..272{writer.write(&bytes,&mut b)?;}
+        let reference=writer.finish(&mut b)?;let stream=binding.produced(&reference,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b)?;
+        let mut outcome=outcome(&lease.call,stream)?;outcome.work=b.work;outcome.read_bytes=b.read_bytes;
+        let mut persistence=Budget::new(limits(),&cancel);persistence.limits.memory_bytes=32<<20;
+        journal.complete(&lease,outcome,timing(),&Boundary,&mut persistence)?;
+        let(_,checkpoint)=journal.historical_checkpoint("large-stream",None,&mut persistence)?;
+        let actual=journal.artifact_info("large-stream",None,&checkpoint.artifacts[0],&mut persistence)?;
+        assert_eq!(actual.bytes,17<<20);assert!(actual.chunks.len()>1);assert!(binding.outputs.resident_bytes()?<64<<10);
+        assert_eq!(journal.read_artifact("large-stream",&checkpoint.artifacts[0],(17<<20)-16,17<<20,&mut persistence)?,vec![0x6d;16]);
+        assert!(binding.produced(&reference,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut persistence).is_err());Ok(())
+    }
+    #[test]
+    fn altered_bytes_forged_handle_and_wrong_owner_never_publish()->Result<()>{
+        let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;journal.submit(specification("tampered-stream"),&Boundary,&mut b)?;
+        let lease=journal.claim_task("unit","tampered-stream",&Boundary,&mut b)?.lease.ok_or("actual claim")?;
+        let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&lease.call);
+        assert!(binding.output_writer("another-owner",&lease.call.spec.entry.revision,&mut b).is_err());
+        let mut writer=binding.output_writer(&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b)?;writer.write(b"actual future byte fixture",&mut b)?;
+        let reference=writer.finish(&mut b)?;let mut forged=reference.clone();forged["sha256"]=json!("0".repeat(64));
+        assert!(binding.produced(&forged,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b).is_err());
+        let stream=binding.produced(&reference,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b)?;
+        stream.file.lock().unwrap().write_at(0,b"z")?;
+        assert!(journal.complete(&lease,outcome(&lease.call,stream)?,timing(),&Boundary,&mut b).is_err());
+        let(_,unchanged)=journal.historical_checkpoint("tampered-stream",None,&mut b)?;assert_eq!(unchanged.stage,0);assert!(unchanged.artifacts.is_empty());Ok(())
+    }
+    #[test]
+    fn real_audio_blocks_are_mastered_and_encoded_through_captured_handles()->Result<()>{
+        let directory=tempfile::tempdir()?;let inputs=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+        let mut originals=Vec::new();for(index,values)in[vec![.25,-.5],vec![1.,-.75]].into_iter().enumerate(){
+            let bytes=crate::owned_signal::blocks::float_wav(&json!({"layout":"NCT","sampleRate":48000,"bitDepth":64}),&json!({"shape":[1,1,2],"values":values}),
+                &mut crate::owned_inference::Budget::new(1<<20,100_000),&cancel)?;
+            let path=inputs.path().join(format!("original-{index}"));std::fs::write(&path,&bytes)?;
+            originals.push(SourceFile{name:format!("block-{index}"),role:"authored-audio".into(),media_type:"audio/wav".into(),path,bytes:bytes.len()as u64,receipt:json!({"actualFixture":"math only"})});
+        }
+        let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;journal.submit_with_inputs(specification("audio-stream"),&originals,&Boundary,&mut b)?;drop(inputs);
+        let lease=journal.claim_task("unit","audio-stream",&Boundary,&mut b)?.lease.ok_or("actual claim")?;
+        let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&lease.call);let description=binding.describe();
+        let mut blocks=Vec::new();for index in 0..2{let handle=description["artifacts"].as_array().unwrap().iter().find(|row|row["name"]==format!("block-{index}")).ok_or("retained source")?;
+            blocks.push(json!({"startSample":index*2,"retained":handle}));}
+        let profile=json!({"schema":"asterion.signal/1","operation":"master-blocks","numericPolicy":"strict-reference-v1","maximumBlocks":8,"maximumSamples":32,"maximumSources":4,"oversampling":4,"support":8});
+        let actual=crate::owned_signal::stream::master(&profile,&json!({"blocks":blocks,"references":[],"sampleRate":48000,"ceiling":.9}),&binding,&mut b)?;
+        let encoded=crate::owned_signal::stream::encode(&json!({"schema":"asterion.codec/1","layout":"audio-blocks","input":"media","format":"wav","sampleRate":48000,"bitDepth":24,"maximumBlocks":8,"maximumSamples":32}),
+            &json!({"media":actual["signal"]}),&binding,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b)?;
+        assert!(encoded["bytes"].get("nativeBytes").is_none());let stream=binding.produced(&encoded["bytes"],&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b)?;
+        let mut bytes=Vec::new();stream.visit(&mut b,|part,_|{bytes.extend_from_slice(part);Ok(())})?;
+        let mut reader=hound::WavReader::new(std::io::Cursor::new(bytes))?;assert_eq!(reader.duration(),4);assert_eq!(reader.spec().sample_rate,48000);
+        let decoded=reader.samples::<i32>().collect::<std::result::Result<Vec<_>,_>>()?;let gain=actual["measurement"]["masterGain"].as_f64().unwrap();
+        let expected=[.25,-.5,1.,-.75].into_iter().map(|value|crate::owned_signal::blocks::quantize(value*gain,24)).collect::<Result<Vec<_>>>()?;assert_eq!(decoded,expected);Ok(())
+    }
+}

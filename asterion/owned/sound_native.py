@@ -163,14 +163,20 @@ def sound_program(namespace,plan,operations):
             compare("eq",length(get(var("waveform"),"/signal/shape")),const(3)),compare("eq",get(var("waveform"),"/signal/shape/0"),const(1)),
             compare("in",get(var("waveform"),"/signal/shape/1"),const(list(range(1,9)))),compare("eq",get(var("waveform"),"/signal/shape/2"),call("score_samples",var("score"))) ]},const(True),"actual-independent-Artist-waveform-clock")),
     ],record(signal=get(var("waveform"),"/signal"),latent=const(None),tokens=const(None),sourceBinding=source_binding,ownedWaveform=var("waveform"),sourceResponse=var("response"))))
+    field_inputs=record(state=var("initial"),native=get(var("condition"),"/context"),native_mask=get(var("condition"),"/mask"),time=const({"shape":[1],"values":[0]}))
+    field=get(native_invocation(namespace,entries["flow"],field_inputs),"/result/outputs/state")
+    if {"flow_source","source_codec"}<=entries.keys():
+        field=branch(compare("eq",var("continuation"),const(None)),field,bind([
+            ("source_latent",get(native_invocation(namespace,entries["source_codec"],record(media=get(var("continuation"),"/source"))),"/result/outputs/latent")),
+        ],get(native_invocation(namespace,entries["flow_source"],merge(field_inputs,record(source=var("source_latent")))),"/result/outputs/state")))
     generated=bind([
         ("tokens",get(native_invocation(namespace,entries["score_tokens"],record(captured=record(score=var("score"),source=get(var("source"),"/id")))),"/result/tokens")),
         ("condition",get(native_invocation(namespace,entries["structure_context"],record(tokens=var("tokens"),native=var("context"),native_mask=var("mask"))),"/result/outputs")),
         ("initial",{"op":"random","seed":record(seed=var("seed"),source=get(var("source"),"/id")),"stream":"owned-sound-source","shape":const(plan["latent_shape"]),"distribution":"normal"}),
-        ("latent",get(native_invocation(namespace,entries["flow"],record(state=var("initial"),native=get(var("condition"),"/context"),native_mask=get(var("condition"),"/mask"),time=const({"shape":[1],"values":[0]}))),"/result/outputs/state")),
+        ("latent",field),
         ("signal",call("sound.crop",get(native_invocation(namespace,entries["codec"],record(latent=var("latent"))),"/result/outputs/media"),call("score_samples",var("score")))),
     ],record(signal=var("signal"),latent=var("latent"),tokens=var("tokens"),sourceBinding=const(None)))
-    functions["render_source"]=function(["source","score","context","mask","seed","processing","native_score","source_bindings"],bind([
+    functions["render_source"]=function(["source","score","context","mask","seed","processing","native_score","source_bindings","continuation"],bind([
         ("binding",branch(compare("in",get(var("source"),"/id"),keys(var("source_bindings"))),at(var("source_bindings"),get(var("source"),"/id")),const(None))),
         ("realized",branch(compare("eq",var("binding"),const(None)),generated,call("artist.source",var("binding"),var("native_score"),var("score"),var("source"),var("seed")))),
         ("signal",get(var("realized"),"/signal")),
@@ -192,6 +198,16 @@ def sound_program(namespace,plan,operations):
         "multichannel-sources-require-explicit-file-owned-routing")))
     functions["signal-graph.stem"]=function(["stem"],record(id=get(var("stem"),"/id"),signal=get(var("stem"),"/signal"),
         gain=get(var("stem"),"/source/gain")))
+    if plan.get("kind")=="native-long-sound-task":
+        from .sound_continuation_native import sound_task_program
+        return sound_task_program(namespace,plan,entries,functions)
+    graph_call=get(native_invocation(namespace,entries["signal_graph"],record(stems=map_(var("stems"),"stem",call("signal-graph.stem",var("stem"))),
+        graph=var("signal_graph"),minimumSamples=var("output_samples"),sampleRate=const(plan["sample_rate"]))),"/result")
+    if "signal_graph_block" in entries:
+        graph_call=branch(compare("eq",get(var("signal_graph"),"/schema"),const("asterion.signal-graph/2")),
+            get(native_invocation(namespace,entries["signal_graph_block"],record(stems=map_(var("stems"),"stem",call("signal-graph.stem",var("stem"))),
+                graph=var("signal_graph"),samples=integer("add",var("output_samples"),get(var("signal_graph"),"/tailSamples")),
+                sampleRate=const(plan["sample_rate"]),sampleOffset=const(0),state=const(None))),"/result"),graph_call)
     inputs={"op":"input","path":""}
     values=[
         ("voice_provider",branch(compare("eq",get(inputs,"/voiceProvider",None),const(None)),get(inputs,"/producer",None),get(inputs,"/voiceProvider"))),
@@ -210,7 +226,7 @@ def sound_program(namespace,plan,operations):
         ("source_bindings",branch(var("artist_score"),get(var("native_score"),"/score/arrangement/sourceOperators",{}),const({}))),
         ("source_bindings",call("sound.source-bindings",var("score"),var("source_bindings"),var("voice_provider"))),
         ("source_bindings",call("processing.roles",var("score"),var("source_bindings"))),
-        ("stems",map_(get(var("score"),"/sources"),"source",call("render_source",var("source"),var("score"),get(var("encoded"),"/context"),get(var("encoded"),"/mask"),get(inputs,"/seed"),var("processing"),var("native_score"),var("source_bindings")))),
+        ("stems",map_(get(var("score"),"/sources"),"source",call("render_source",var("source"),var("score"),get(var("encoded"),"/context"),get(var("encoded"),"/mask"),get(inputs,"/seed"),var("processing"),var("native_score"),var("source_bindings"),const(None)))),
         ("output_samples",{"op":"fold","value":var("stems"),"itemName":"stem","initial":call("score_samples",var("score")),
             "body":branch(compare("gt",get(var("stem"),"/signal/shape/2"),var("acc")),get(var("stem"),"/signal/shape/2"),var("acc"))}),
         ("output_samples",require(compare("le",var("output_samples"),const(plan["maximum_output_samples"])),var("output_samples"),"complete-acoustic-tail-resource-admission")),
@@ -218,8 +234,7 @@ def sound_program(namespace,plan,operations):
         ("mix",branch(compare("eq",var("signal_graph"),const(None)),
             get(native_invocation(namespace,entries["mix"],record(stems=map_(var("stems"),"stem",call("mix_source",var("stem"))),
                 samples=var("output_samples"),sampleRate=const(plan["sample_rate"]),channels=const(2))),"/result"),
-            get(native_invocation(namespace,entries["signal_graph"],record(stems=map_(var("stems"),"stem",call("signal-graph.stem",var("stem"))),
-                graph=var("signal_graph"),minimumSamples=var("output_samples"),sampleRate=const(plan["sample_rate"]))),"/result"))),
+            graph_call)),
         ("output_samples",get(var("mix"),"/signal/shape/2")),
         ("master",get(native_invocation(namespace,entries["master"],record(signal=get(var("mix"),"/signal"),sampleRate=const(plan["sample_rate"]),ceiling=const(plan["master_ceiling"]),
             references=map_(var("stems"),"stem",get(var("stem"),"/signal")))),"/result")),
@@ -234,7 +249,7 @@ def sound_program(namespace,plan,operations):
     ]
     retained=record(score=var("score"),scoreTokens=get(var("selected"),"/tokens"),stems=var("stems"),mix=get(var("mix"),"/signal"),
         audio=get(var("master"),"/signal"),nativeScore=get(inputs,"/nativeScore",None),voiceProvider=var("voice_provider"),nativeConditioning=get(var("construction_context"),"/retained"),
-        signalGraph=var("signal_graph"),signalGraphReceipt=get(var("mix"),"/measurement"),mastering=get(var("master"),"/measurement"),seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
+        signalGraph=var("signal_graph"),signalGraphState=get(var("mix"),"/state"),signalGraphReceipt=get(var("mix"),"/measurement"),mastering=get(var("master"),"/measurement"),seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     output=native_result("E05",namespace,plan,payload=record(sampleRate=const(plan["sample_rate"]),samples=var("output_samples"),channels=get(var("master"),"/signal/shape/1"),
         channelLayout=branch(compare("eq",var("signal_graph"),const(None)),const(["FL","FR"]),get(var("signal_graph"),"/channelLayout")),
         score=var("score"),nativeScore=get(inputs,"/nativeScore",None),stems=map_(var("stem_records"),"row",record(object=get(var("row"),"/object"),id=get(var("row"),"/stem/id")))),

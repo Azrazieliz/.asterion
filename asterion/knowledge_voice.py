@@ -17,6 +17,17 @@ def _fail(code, reason, **details):
     raise OwnedFault(code, reason, **details)
 
 
+def _missing_regimes(voice):
+    coverage = voice.get("coverage", {})
+    regimes = coverage.get("regimes", ())
+    if not isinstance(regimes, list):
+        return []
+    return [{"role":"character.voice.regime", "register":row["register"], "state":row["state"],
+        "reason":"The actual independently held-out recording support does not yet admit this vocal regime."}
+        for row in regimes if isinstance(row,dict) and row.get("register") and row.get("state") in
+            ("missing-independent-aligned-evidence","unsupported-acoustic-fit")]
+
+
 def vocal_plan(voice, canonical_identity, evidence_roots):
     """Normalize declared acquisition state before binding its actual closure.
 
@@ -51,6 +62,8 @@ def vocal_plan(voice, canonical_identity, evidence_roots):
         _fail("permission_denied", "Vocal acquisition cannot assert source evidence outside the authorized Character construction")
     content = bool(result["samples"] or result["mechanisms"])
     actual_state = "acquired" if result["samples"] and identity_operation else "partial" if content else "missing-evidence"
+    if actual_state == "acquired" and _missing_regimes(result):
+        actual_state = "partial"
     if declared == "unsupported":
         unsupported = result.get("unsupportedEvidence", ())
         if content or not result.get("reason") or not unsupported or not set(unsupported) <= set(evidence_roots):
@@ -82,9 +95,10 @@ def attributed_sample(descriptor, canonical_identity, evidence_roots):
 def vocal_availability(voice, *, sample_objects, mechanism_objects, public_operation, evidence_roots):
     """Describe actual bound content; absence never creates a completion claim."""
     samples, mechanisms = list(sample_objects), list(mechanism_objects)
-    complete = bool(samples and public_operation)
+    missing_regimes = _missing_regimes(voice)
+    complete = bool(samples and public_operation) and not missing_regimes
     state = "acquired" if complete else "partial" if samples or mechanisms else voice["state"]
-    missing = []
+    missing = list(missing_regimes)
     if not samples:
         missing.append({"role": "character.voice.samples", "state": "missing-evidence",
             "reason": "No attributed playable recordings are retained in this Character revision."})
@@ -93,6 +107,8 @@ def vocal_availability(voice, *, sample_objects, mechanism_objects, public_opera
             "reason": "No acquired Character-owned performance-to-vocal realization is available in this revision."})
     if complete:
         summary = "Attributed recordings and an owned vocal realization are available. Independent vocal quality acceptance remains required."
+    elif samples and public_operation:
+        summary = "Attributed recordings and scoped vocal realization are available. Some recorded regimes remain unsupported or incomplete."
     elif samples:
         summary = "Attributed recordings are playable. Character-specific vocal realization has not been acquired."
     elif public_operation:

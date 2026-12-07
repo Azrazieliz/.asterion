@@ -86,7 +86,7 @@ class NativeSynthesisProvider:
                  candidate_root, *, authority):
         if authority.get("executionAuthorized") is not True or authority.get("constructionGrant") is not True or authority.get("trainingAuthorized") is not True:
             raise OwnedFault("permission_denied", "New owned architecture acquisition requires separately authorized execution, construction and training")
-        if not hasattr(corpus_resolver, "for_graph"):
+        if not hasattr(corpus_resolver, "for_graph") and not hasattr(corpus_resolver, "native_evidence"):
             raise OwnedFault("unavailable_evidence", "New architecture acquisition needs the actual frozen graph-corpus preparation route")
         self.derivative, self.architecture_operation, self.construction_operation = derivative, architecture_operation, construction_operation
         self.evidence_resolver, self.corpus_resolver = evidence_resolver, corpus_resolver
@@ -96,6 +96,9 @@ class NativeSynthesisProvider:
         from .native_backend import SessionBackend
         if item.derivative != self.derivative or not isinstance(context.backend, SessionBackend):
             raise OwnedFault("incompatible_provider", "New architecture construction requires the exact pinned E09 native session")
+        if hasattr(self.corpus_resolver, "native_evidence"):
+            from .native_corpus import construct_native
+            return construct_native(self, item, context, budget)
         sources = self.evidence_resolver(item.evidence_roots, item.grant, budget)
         from .observations import observe_records
         sources, media_assets = observe_records(item, context, sources, budget, operations=self.authority.get("observationOperations"),

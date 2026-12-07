@@ -21,9 +21,9 @@ fn identifier(text:&str)->Result<()> {
 }
 fn finite(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite frozen learning measure".into())}
 
-struct Work{root:PathBuf,_lock:File,maximum:u64,storage:u64}
+pub(super) struct Work{pub(super) root:PathBuf,_lock:File,maximum:u64,pub(super) storage:u64}
 impl Work{
-    fn open(configuration:&Value,id:&str,write:bool)->Result<Self>{
+    pub(super) fn open(configuration:&Value,id:&str,write:bool)->Result<Self>{
         identifier(id)?;let root=PathBuf::from(operative::field(configuration,"journal")?).join(id);
         if write{std::fs::create_dir_all(&root)?;}
         let lock=OpenOptions::new().read(true).write(write).create(write).truncate(false).open(root.join("LOCK"))?;
@@ -32,7 +32,7 @@ impl Work{
         let storage=configuration["maximumJournalBytes"].as_u64().filter(|n|*n>=maximum).ok_or("E_RESOURCE: complete learning journal storage grant")?;
         Ok(Self{root,_lock:lock,maximum,storage})
     }
-    fn admit_growth(&self,additional:u64,b:&mut Budget<'_>)->Result<()> {
+    pub(super) fn admit_growth(&self,additional:u64,b:&mut Budget<'_>)->Result<()> {
         let mut size=0u64;let mut files=0u64;
         for entry in std::fs::read_dir(&self.root)?{
             b.charge(1,0)?;files+=1;if files>100_000{return Err("E_RESOURCE_EXHAUSTED: learning work directory entries".into());}
@@ -41,22 +41,25 @@ impl Work{
         }
         if size.checked_add(additional).is_none_or(|n|n>self.storage){return Err("E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant".into());}Ok(())
     }
-    fn load(&self,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<Value>>{
+    pub(super) fn load(&self,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<Value>>{
         let pointer=self.root.join("CURRENT");if !pointer.exists(){return Ok(None);}
         let pointer=operative::transactions::read_json_bounded(&pointer,4096,b)?;let pin=operative::field(&pointer,"state")?;Digest::from_str(pin)?;
         let envelope=operative::transactions::read_json_bounded(&self.root.join(format!("state-{pin}.json")),self.maximum,b)?;
+        let extent=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
+        b.charge(extent.checked_mul(4).and_then(|n|n.checked_add(6_400_000)).ok_or("E_LIMIT: signed checkpoint admission work")?,0)?;
         if operative::digest("learning-cycle-envelope",&envelope)?!=pin||envelope["body"]["owner"]!=owner{
             return Err("E_INTEGRITY: learning checkpoint authority or content changed".into());
         }
         verify_statement(trust,owner,"learning-cycle-state",&envelope["body"],&envelope["proof"])?;
         Ok(Some(envelope["body"].clone()))
     }
-    fn save(&self,state:&mut Value,key:&ed25519_dalek::SigningKey,_configuration:&Value,b:&mut Budget<'_>)->Result<()> {
+    pub(super) fn save(&self,state:&mut Value,key:&ed25519_dalek::SigningKey,_configuration:&Value,b:&mut Budget<'_>)->Result<()> {
         b.check()?;
         let held=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
         if held>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: full learning checkpoint and signed encoding workspace".into());}
         let sequence=state["sequence"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: learning checkpoint sequence")?;
         state["sequence"]=json!(sequence);state["lastResources"]=b.receipt();
+        b.charge(6_400_000,0)?;
         let signature=proof(key,"learning-cycle-state",state)?;
         let envelope=json!({"body":&*state,"proof":signature});
         let memory=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
@@ -66,9 +69,11 @@ impl Work{
         b.charge((bytes.len()as u64).checked_mul(4).ok_or("E_LIMIT: signed checkpoint work")?,0)?;
         self.admit_growth((bytes.len()as u64).checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: immutable checkpoint staging extent")?,b)?;
         let digest=operative::digest("learning-cycle-envelope",&envelope)?;
+        let pointer=operative::canonical(&json!({"state":digest}))?;
+        input_store::retain_output(b,(bytes.len()as u64).checked_add(pointer.len()as u64).ok_or("E_LIMIT: actual retained signed checkpoint bytes")?)?;
         operative::durable::create_immutable(&self.root.join(format!("state-{digest}.json")),&bytes)?;
         let temporary=self.root.join(format!("pointer-{sequence}-{digest}.pending"));
-        operative::durable::create_immutable(&temporary,&operative::canonical(&json!({"state":digest}))?)?;
+        operative::durable::create_immutable(&temporary,&pointer)?;
         operative::durable::replace(&temporary,&self.root.join("CURRENT"))?;Ok(())
     }
 }

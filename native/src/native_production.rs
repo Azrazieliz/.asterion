@@ -6,11 +6,11 @@ use sha2::{Digest as HashDigest,Sha256};
 
 type Pin=(String,String);
 struct Target{
-    reader:Arc<Reader>,objects:Arc<BTreeMap<String,Value>>,artifacts:Arc<BTreeMap<String,Vec<u8>>>,
+    reader:Arc<Reader>,objects:Arc<BTreeMap<String,Value>>,artifacts:Arc<BTreeMap<String,NativeBuffer>>,
 }
 struct Preparation<'a,'b,'c>{
     session:&'a NativeSession,invocation:&'a Value,budget:&'b mut Budget<'c>,
-    maximum:u64,retained:u64,targets:BTreeMap<Pin,Target>,modes:BTreeSet<String>,
+    maximum:u64,retained:u64,targets:BTreeMap<Pin,Target>,modes:BTreeSet<String>,restored:Option<&'a RestoredBuffers>,
 }
 impl Preparation<'_,'_,'_>{
     fn admit(&self,bytes:u64)->Result<()>{
@@ -35,11 +35,11 @@ impl Preparation<'_,'_,'_>{
         // live copy up front; the old visible map remains intact until commit.
         let mut copy=16384u64.checked_add((key.0.len()+key.1.len())as u64).ok_or("E_LIMIT: retained target metadata")?;
         for(id,value)in objects.iter(){copy=copy.checked_add(self.extent(value)?).and_then(|bytes|bytes.checked_add(id.len()as u64+256)).ok_or("E_LIMIT: retained object copy")?;}
-        for(id,bytes)in artifacts.iter(){copy=copy.checked_add(bytes.capacity()as u64).and_then(|bytes|bytes.checked_add(id.len()as u64+256)).ok_or("E_LIMIT: retained artifact copy")?;}
+        for(id,bytes)in artifacts.iter(){copy=copy.checked_add(bytes.resident_bytes()?).and_then(|bytes|bytes.checked_add(id.len()as u64+256)).ok_or("E_LIMIT: retained artifact copy")?;}
         self.retain(copy)?;self.budget.charge(copy.div_ceil(64)+1,0)?;
         self.targets.insert(key.clone(),Target{reader,objects,artifacts});Ok(())
     }
-    fn remember(&mut self,key:&Pin,id:&str,value:Value,bytes:Option<Vec<u8>>)->Result<()>{
+    fn remember(&mut self,key:&Pin,id:&str,value:Value,bytes:Option<NativeBuffer>)->Result<()>{
         let target=self.targets.get(key).ok_or("E_INTERNAL: prepared target missing")?;
         let snapshot=PackageSnapshot::new(target.reader.clone());
         let original=self.budget.limits.memory_bytes;
@@ -52,7 +52,7 @@ impl Preparation<'_,'_,'_>{
             let scratch=self.extent(previous)?;self.admit(scratch)?;
             let mut semantic=previous.clone();if let Some(payload)=semantic["payload"].as_object_mut(){payload.remove("consumption");payload.remove("outputRights");}
             if semantic!=value{return Err("E_CONFLICT: output cannot replace retained construction state".into());}
-            if let Some(bytes)=&bytes{if target.artifacts.get(id)!=Some(bytes){return Err("E_CONFLICT: retained artifact bytes differ".into());}}
+            if let Some(bytes)=&bytes{if !target.artifacts.get(id).map(|prior|prior.same(bytes,self.budget)).transpose()?.unwrap_or(false){return Err("E_CONFLICT: retained artifact bytes differ".into());}}
             return Ok(());
         }
         let dependencies=&self.invocation["dependencies"];
@@ -87,8 +87,6 @@ impl Preparation<'_,'_,'_>{
             self.budget.check()?;let id=operative::field(artifact,"id")?;let native_id:SemanticId=id.parse()?;
             if native_id.namespace.to_string()!=key.0{return Err("E_AUTHORITY: output namespace".into());}
             if !ids.insert(id.to_owned()){return Err("E_ID: duplicate output identity".into());}
-            let projected=artifact["bytes"].get("nativeBytes").unwrap_or(&artifact["bytes"]);
-            let octets=projected.as_array().ok_or("E_TYPE: actual produced native bytes")?;
             // The retained resource, the returned handle and serde's assembly
             // temporaries coexist. Admit their actual variable-size fields
             // before any of those copies are constructed.
@@ -96,14 +94,21 @@ impl Preparation<'_,'_,'_>{
             let metadata=self.extent(&artifact["construction"])?.checked_add(self.extent(&artifact["filename"])?).and_then(|bytes|bytes.checked_add(mime_extent))
                 .and_then(|bytes|bytes.checked_mul(3)).and_then(|bytes|bytes.checked_add(12288+id.len()as u64*4))
                 .ok_or("E_LIMIT: produced artifact metadata")?;
-            self.retain((octets.len()as u64).checked_add(metadata).ok_or("E_LIMIT: produced artifact extent")?)?;
-            self.budget.charge(octets.len()as u64+1,0)?;
-            let mut data=Vec::new();data.try_reserve_exact(octets.len())?;let mut hash=Sha256::new();
-            for block in octets.chunks(65536){self.budget.check()?;let start=data.len();
-                for value in block{data.push(u8::try_from(value.as_u64().ok_or("E_TYPE: produced octet")?)?);}
-                hash.update(&data[start..]);
-            }
-            let digest=format!("{:x}",hash.finalize());
+            let retained=self.restored.and_then(|values|values.get(&(key.0.clone(),key.1.clone(),id.into()))).cloned();
+            let(data,digest)=if let Some(NativeBuffer::Checkpoint(buffer))=retained{
+                if buffer.descriptor()!=artifact["bytes"]{return Err("E_EVIDENCE: restored production descriptor has no exact host-created byte capability".into());}
+                self.retain(buffer.resident_bytes()?.checked_add(metadata).ok_or("E_LIMIT: retained byte source metadata")?)?;
+                let digest=buffer.sha256().to_owned();(NativeBuffer::Checkpoint(buffer),digest)
+            }else{
+                let projected=artifact["bytes"].get("nativeBytes").unwrap_or(&artifact["bytes"]);
+                let octets=projected.as_array().ok_or("E_TYPE: actual produced native bytes")?;
+                self.retain((octets.len()as u64).checked_add(metadata).ok_or("E_LIMIT: produced artifact extent")?)?;
+                self.budget.charge(octets.len()as u64+1,0)?;
+                let mut data=Vec::new();data.try_reserve_exact(octets.len())?;let mut hash=Sha256::new();
+                for block in octets.chunks(65536){self.budget.check()?;let start=data.len();
+                    for value in block{data.push(u8::try_from(value.as_u64().ok_or("E_TYPE: produced octet")?)?);}hash.update(&data[start..]);}
+                (NativeBuffer::Inline(data),format!("{:x}",hash.finalize()))
+            };
             if artifact.get("sha256").is_some_and(|value|value!=&digest){return Err("E_INTEGRITY: actual production export bytes".into());}
             let mime=operative::field(artifact,"mime")?;
             let value=json!({"id":id,"kind":"Object","type":"native:resource","payload":{"mime":mime,"size":data.len(),"sha256":digest,
@@ -154,6 +159,16 @@ impl Preparation<'_,'_,'_>{
 
 impl NativeSession{
     pub(super) fn accept_production_metered(&mut self,invocation:&Value,budget:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
+        self.accept_production_resources_metered(invocation,None,budget,cancel)
+    }
+    pub(super) fn accept_restored_production_metered(&mut self,restored:&RestoredProduction,budget:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
+        let mut bytes=4096u64;for((namespace,revision,id),buffer)in &restored.buffers{bytes=bytes.checked_add(buffer.resident_bytes()?)
+            .and_then(|n|n.checked_add((namespace.len()+revision.len()+id.len())as u64+512)).ok_or("E_LIMIT: authenticated retained byte capability map")?;}
+        let _buffers=self.reserve_external(bytes)?;
+        let mut result=self.accept_production_resources_metered(&restored.invocation,Some(&restored.buffers),budget,cancel)?;
+        if let Some(checkpoint)=restored.invocation.get("taskCheckpoint"){result["taskCheckpoint"]=checkpoint.clone();}Ok(result)
+    }
+    fn accept_production_resources_metered(&mut self,invocation:&Value,restored:Option<&RestoredBuffers>,budget:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         self.check_output_retention(&invocation["dependencies"],"local",cancel)?;
         let input=crate::native_program::value_bytes(invocation,self.available_memory()?.min(budget.limits.memory_bytes),0)?;
         let _input=self.reserve_external(input)?;
@@ -169,7 +184,7 @@ impl NativeSession{
         }
         let original_memory=budget.limits.memory_bytes;budget.limits.memory_bytes=maximum;
         let prepared=(||->Result<_>{
-            let mut preparation=Preparation{session:self,invocation,budget:&mut *budget,maximum,retained:0,targets:BTreeMap::new(),modes};
+            let mut preparation=Preparation{session:self,invocation,budget:&mut *budget,maximum,retained:0,targets:BTreeMap::new(),modes,restored};
             let mut output=preparation.stage(invocation,0,false)?;
             output["retentionAccounting"]=json!({"scope":"invocation-and-retention-before-return-encoding","observed":preparation.budget.receipt()});
             preparation.budget.output(&output)?;

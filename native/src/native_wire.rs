@@ -79,7 +79,7 @@ impl NativeSession{
         Ok(result)
     }
     pub(super) fn invoke_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
-        self.invoke_scoped_metered(q,budget,cancel,None)
+        self.invoke_scoped_metered(q,budget,cancel,None,None)
     }
     pub(super) fn invoke_acquisition_wire(&self,q:&Value,mechanism:&str,storage:Arc<acquisition_storage::Storage>,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let granted=self.task_runtime.as_ref().and_then(|runtime|runtime.get("evolution")).is_some_and(|runtime|
@@ -87,15 +87,24 @@ impl NativeSession{
         if !granted||!self.edit||self.signing.is_none()||self.output_only||self.foreign_request(q){
             return Err("E_PERMISSION: actual host-granted acquisition of this independently owned file required".into());
         }
-        self.invoke_scoped_metered(q,budget,cancel,Some((mechanism,storage)))
+        self.invoke_scoped_metered(q,budget,cancel,Some((mechanism,storage)),None)
     }
-    fn invoke_scoped_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>,acquisition:Option<(&str,Arc<acquisition_storage::Storage>)>)->Result<Value>{
+    pub(super) fn invoke_architecture_wire(&self,q:&Value,mechanism:&str,storage:Arc<acquisition_storage::Storage>,context:Arc<crate::owned_training::AcquisitionContext>,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let granted=self.task_runtime.as_ref().and_then(|runtime|runtime.get("acquisition")).is_some_and(|runtime|
+            runtime["executionAuthorized"]==true&&runtime["acquisitionAuthorized"]==true&&runtime["constructionGrant"]==true);
+        if !granted||!self.compute||!self.edit||self.signing.is_none()||self.output_only||self.foreign_request(q){
+            return Err("E_PERMISSION: actual host-granted native corpus acquisition and construction required".into());
+        }
+        self.invoke_scoped_metered(q,budget,cancel,Some((mechanism,storage)),Some(context))
+    }
+    fn invoke_scoped_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>,acquisition:Option<(&str,Arc<acquisition_storage::Storage>)>,context:Option<Arc<crate::owned_training::AcquisitionContext>>)->Result<Value>{
         if !self.compute||self.source.reader.authority()!=AuthorityState::Authorized{return Err("E_PERMISSION: trusted native execution grant required".into());}
         let(mut router,_context)=self.host_router(q,budget,cancel.clone())?;
         if let Some((mechanism,storage))=&acquisition{
             router.acquisition_scope=Some((self.source.namespace().into(),self.source.revision().into(),(*mechanism).into()));
             let retained=router.resources.output_bytes/2;router.resources.output_bytes-=retained;
             storage.grant(router.reads.clone(),retained)?;router.acquisition_storage=Some(storage.clone());
+            router.acquisition_context=context;
         }
         let read_start=router.reads.used();let work=router.resources.work.min(q["maximumWork"].as_u64().unwrap_or(u64::MAX));let memory=router.resources.memory_bytes;
         let(mut result,used)=if self.foreign_request(q){router.call_value_bounded(1,q,work,memory,&cancel)?}else{

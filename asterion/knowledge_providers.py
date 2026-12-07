@@ -3040,7 +3040,7 @@ class E09KnowledgeAcquirer:
 class KnowledgeProvider:
     """Construct an independent K01–K07 native file through ordinary E09 work."""
     def __init__(self, derivative, evidence_resolver, *, acquirer=None, namespace_resolver=None, representation_producers=None,
-                 resolver=None, representation_resolver=None, model_resolver=None, evidence_observer=None):
+                 resolver=None, representation_resolver=None, model_resolver=None, evidence_observer=None, vocal_acquirer=None):
         if derivative not in KNOWLEDGE:
             fail("invalid_provider", "Unknown Knowledge derivative")
         self.derivative, self.evidence_resolver = derivative, evidence_resolver
@@ -3051,6 +3051,7 @@ class KnowledgeProvider:
         self.representation_resolver = representation_resolver
         self.model_resolver = model_resolver
         self.evidence_observer = evidence_observer
+        self.vocal_acquirer = vocal_acquirer
 
     def _checked_representation(self, descriptor, item, context, budget, *, retained=None):
         descriptor = deepcopy(descriptor)
@@ -3376,8 +3377,10 @@ class KnowledgeProvider:
                 representations[f"{kind}/{name}/3d"] = three_id
                 representations[f"{kind}/{name}"] = assembly.object(f"character/{kind}/{name}", "character:independent-asset", asset, role="character." + kind)
         from .knowledge_voice import vocal_plan, attributed_sample, vocal_availability, compile_vocal_status
+        from .knowledge_vocal_construction import acquire_character_voice
         vocal_evidence = set(item.evidence_roots) | (set(assembly.retained.manifest["evidenceRoots"]) if assembly.retained is not None else set())
-        voice = vocal_plan(character["voice"], item.identity, vocal_evidence)
+        acquired_voice = acquire_character_voice(self, assembly, character["voice"], descriptors, item, evidence, context, budget)
+        voice = vocal_plan(acquired_voice, item.identity, vocal_evidence)
         if assembly.has_operation("character.voice") or assembly.has_operation("character.voice.status"):
             fail("unbound_vocal_identity", "Public Character voice operations are bound only from its actual acquired identity and retained acquisition state")
         sample_objects, mechanism_objects = [], []
@@ -3413,7 +3416,7 @@ class KnowledgeProvider:
             mechanism_objects.append(public_operation)
             assembly.content["character.voice.mechanisms"].append(public_operation)
         voice["availability"] = vocal_availability(voice, sample_objects=sample_objects, mechanism_objects=mechanism_objects,
-            public_operation=public_operation, evidence_roots=item.evidence_roots)
+            public_operation=public_operation, evidence_roots=sorted(vocal_evidence))
         profile_id = assembly.identity("asterion.profile")
         voice["statusOperation"] = assembly.program("character.voice.status", compile_vocal_status(profile_id),
             ordinary_contract("character", "voice-status", [], ["availability"]), dependencies=[profile_id])
@@ -3527,6 +3530,8 @@ class KnowledgeProvider:
             if rule_name in specification["rules"] and specification["rules"][rule_name] != rule:
                 fail("native_reconciliation_collision", "The acquired reconciliation graph already assigns a different native shape rule")
             specification["rules"][rule_name] = rule
+        from .knowledge_character_studies import install_studies
+        install_studies(assembly, character, representations, feature_ids, vocal_evidence)
         profile_id = assembly.identity("asterion.profile")
         assembly.program("character.correspondence", compile_correspondence(character, profile_id),
                          ordinary_contract("character", "correspondence", ["feature", "representation"],

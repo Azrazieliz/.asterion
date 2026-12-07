@@ -148,6 +148,7 @@ pub(crate) fn conventional_wave_mask(channels:usize)->Result<u32>{
     channels.checked_sub(1).and_then(|i|MASKS.get(i)).copied().ok_or_else(||"E_CAPABILITY: conventional audio channel layout".into())
 }
 fn wav(program:&Value,value:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    if program["sampleFormat"]=="float64"{return crate::owned_signal::blocks::float_wav(program,value,b,c);}
     let dimensions=shape(value)?;let values=value["values"].as_array().ok_or("E_TYPE: waveform samples")?;
     if byte_extent(&dimensions)?!=values.len(){return Err("E_TYPE: waveform extent".into());}
     let(channels,frames,planar)=match(program["layout"].as_str(),dimensions.as_slice()){
@@ -599,6 +600,14 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
     let format=program["format"].as_str().ok_or("E_TYPE: codec format")?;let port=program["input"].as_str().ok_or("E_TYPE: codec input port")?;
     let input=inputs.get(port).ok_or("E_TYPE: codec actual input")?;
+    if format=="gif"{
+        let(frames,width,height)=pixels(program,input,b,c)?;
+        let(bytes,metadata)=crate::owned_gif::encode(&frames,width,height,&inputs["durations"],program,b,c)?;
+        b.release(u64::try_from(byte_extent(&[frames.len(),width,height,4])?)?);
+        b.charge(u64::try_from(bytes.len())?,c)?;
+        let hash=format!("{:x}",Sha256::digest(&bytes));
+        return Ok(json!({"bytes":{"nativeBytes":bytes},"mime":"image/gif","sha256":hash,"format":"gif","metadata":metadata}));
+    }
     let(bytes,mime)=match format{
         "png"|"apng"|"ugoira"|"mov"=>{let(frames,w,h)=pixels(program,input,b,c)?;let bytes=match format{
             "png"=>{if frames.len()!=1{return Err("E_TYPE: still image frame count".into());}png(&frames[0],w,h)?},
@@ -607,8 +616,8 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             _=>movie(&frames,w,h,&inputs["durations"],b,c)?};
             b.release(u64::try_from(byte_extent(&[frames.len(),w,h,4])?)?);
             (bytes,if format=="png"{"image/png"}else if format=="apng"{"image/apng"}else if format=="mov"{"video/quicktime"}else{"application/zip"})},
-        "wav"=>(wav(program,input,b,c)?,"audio/wav"),
-        "flac"=>(flac(program,input,b,c)?,"audio/flac"),
+        "wav"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{wav(program,input,b,c)?},"audio/wav"),
+        "flac"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{flac(program,input,b,c)?},"audio/flac"),
         "glb"=>(glb(input,b,c)?,"model/gltf-binary"),
         "txt"|"markdown"=>(input.as_str().ok_or("E_TYPE: authored native text")?.as_bytes().to_vec(),if format=="txt"{"text/plain"}else{"text/markdown"}),
         _=>return Err("E_UNSUPPORTED: portable media encoder format".into()),
@@ -659,6 +668,7 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         "audio"=>audio_decode(program,inputs,bytes,b,c),
         "video"=>crate::owned_video::decode(program,inputs,&bytes,b,c),
         "wav"=>{
+            if program["sampleFormat"]=="float64"{return crate::owned_signal::blocks::decode_float_wav(bytes,b,c);}
             let mut reader=hound::WavReader::new(Cursor::new(&bytes))?;let spec=reader.spec();let frames=reader.duration()as usize;let channels=usize::from(spec.channels);
             let extent=byte_extent(&[frames,channels,4])?;b.reserve(u64::try_from(extent)?)?;
             let samples=if spec.sample_format==hound::SampleFormat::Float{reader.samples::<f32>().map(|x|Ok(x?)).collect::<Result<Vec<_>>>()?}

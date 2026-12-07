@@ -204,12 +204,40 @@ impl NativeSession{
             return Err("E_EVIDENCE: complete preassigned operational partition and source rights".into());
         }
         let bytes=crate::native_program::value_bytes(assignment,b.limits.memory_bytes,0)?;b.charge(bytes.div_ceil(16)+1,0)?;
+        if bytes>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: preassigned experience evidence and source groups".into());}
+        let evidence:BTreeMap<String,Evidence>=serde_json::from_value(assignment["evidence"].clone())?;
+        let keys=group_keys(&evidence,operative::field(assignment,"family")?)?;
+        let partition=operative::field(assignment,"partition")?;
+        let bindings=assignment["evidenceArtifacts"].as_object().ok_or("E_TYPE: actual preassigned evidence bindings")?;
+        if bindings.keys().collect::<BTreeSet<_>>()!=evidence.keys().collect::<BTreeSet<_>>(){
+            return Err("E_EVIDENCE: every assigned source needs its exact existing artifact binding".into());
+        }
+        let split=operative::evolution::Partition{construction:if partition=="construction"{evidence.keys().cloned().collect()}else{BTreeSet::new()},
+            development:if partition=="development"{evidence.keys().cloned().collect()}else{BTreeSet::new()},sealed:BTreeSet::new(),evidence,
+            evaluator_revision:"operational-feedback-only".into(),policy_revision:operative::digest("experience-policy",declared)?};
+        split.validate_bounded(b)?;
+        // Check already remembered source/family membership before the next
+        // operation executes, not after its result makes a split attractive.
+        let memory=b.limits.memory_bytes/4;let cancel=b.cancellation();
+        let store=self.source.reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
+        let index=Index::load(&store,&root["payload"]["data"]["experienceJournal"])?;
+        for key in &keys{let encoded=operative::digest("experience-source-group",&json!(key))?;
+            if let Some(hash)=index.groups.get(&store,encoded.as_bytes())?{let previous=raw_json(&store,hash)?;
+                if previous["group"]!=*key||previous["partition"]!=partition{
+                    return Err("E_EVIDENCE: a remembered source or task family cannot be reassigned before another operation".into());
+                }
+            }
+        }
+        drop(store);
         context["learning"]=assignment.clone();context["learning"]["owner"]=json!(self.source.namespace());
         context["learning"]["policyDigest"]=json!(operative::digest("experience-policy",declared)?);
         context["learning"]["assignedBeforeExecution"]=json!(true);context["learning"]["scope"]=json!("operational-feedback");Ok(())
     }
     pub(super) fn experience(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=operative::field(q,"operation")?;
+        if matches!(operation,"observe"|"observeResume"|"observeState"|"observeResult"){
+            return self.direct_experience(q,b,cancel);
+        }
         if operation=="learn"||operation=="abstract"{return self.experience_learning(q,b,cancel);}
         if !self.edit||self.output_only||self.signing.is_none()||q["publicationGrant"]!=true||q["expected"]!=self.source.revision(){
             return Err("E_PERMISSION: explicit owner memory publication under exact native revision".into());
@@ -246,6 +274,10 @@ impl NativeSession{
         let historical=PackageSnapshot::new(source);let mechanism=historical.record("mechanisms",&specification.entry.mechanism,b)?.ok_or("E_INCOMPLETE: historical task mechanism")?;
         if mechanism["payload"]["body"]["chunk"]!=specification.entry.body{return Err("E_INTEGRITY: experience owning body changed".into());}
         let receipt=journal.receipt(task,Some(after.stage),None,b)?;
+        // The journal is part of the portable signed file. Permission to keep
+        // a result inside this host's temporary task store alone does not
+        // authorize copying that result into an independently movable file.
+        self.check_output_retention(&receipt["receipt"]["actual"]["dependencies"],"export",&cancel)?;
         let evidence:BTreeMap<String,Evidence>=serde_json::from_value(learning["evidence"].clone())?;
         let keys=group_keys(&evidence,operative::field(learning,"family")?)?;
         let partition=operative::field(learning,"partition")?;

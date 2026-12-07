@@ -44,7 +44,7 @@ OPERATIONS = {
     "nativeConformance": {"evaluate"},
     "derivativeTask": {"prepare", "start", "run", "pause", "resume", "cancel", "recover", "list", "state", "result"},
     "derivativeAction": {"prepare", "invoke"},
-    "nativeExperience": {"policy", "capture", "learn", "abstract"},
+    "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
     "nativeLearningCycle": {"start", "advance", "inspect", "cancel"},
 }
 READ_ONLY = {
@@ -53,7 +53,7 @@ READ_ONLY = {
     "nativeEvolution": {"allocation", "inspect", "review"},
     "derivativeTask": {"prepare", "list", "state", "result"},
     "derivativeAction": {"prepare", "invoke"},
-    "nativeExperience": {"learn", "abstract"}, "nativeLearningCycle": {"inspect"},
+    "nativeExperience": {"learn", "abstract", "observeState"}, "nativeLearningCycle": {"inspect"},
 }
 SENSITIVE_FIELDS = frozenset(pointer[1:] for pointers in HOST_METHODS.values() for pointer in pointers if pointer.count("/") == 1) - {"namespace", "profile", "maximumCandidateBytes", "maximumEvidenceBytes"}
 CHUNK_PATH = re.compile(r"/chunks/(0|[1-9][0-9]*)/path\Z")

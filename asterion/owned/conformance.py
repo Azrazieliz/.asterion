@@ -738,6 +738,7 @@ class NativeIndependentInstrument:
 class CompleteProductPlan:
     """Freeze scope before acquisition feedback can influence held-out trials."""
     def __init__(self, plan, *, annex_clauses):
+        from .checkpoint19_worked_fixtures import REQUIRED_OBSERVATIONS, numerical_references
         self.plan = json.loads(canonical(plan))
         plan = self.plan
         if plan.get("schema") != "asterion.full-product-validation/1" or plan.get("specificationSha256") != SPECIFICATION_SHA256:
@@ -749,6 +750,9 @@ class CompleteProductPlan:
         tasks = plan.get("tasks", ())
         ids, seen_profiles, seen_fixtures, seen_annex = set(), set(), set(), set()
         coverage = {gate: set() for gate in GATES}
+        worked_coverage={fixture:set() for fixture in FIXTURES}
+        equations={fixture:{fixture+"/"+name for name in numerical_references(fixture)} for fixture in FIXTURES}
+        equation_coverage={fixture:set() for fixture in FIXTURES}
         originals, reconstructions = set(), set()
         for task in tasks:
             identity = task["identity"]
@@ -758,13 +762,31 @@ class CompleteProductPlan:
             if not isinstance(observables, list) or not observables or len(set(observables)) != len(observables) or not set(observables) <= GATE_OBSERVABLES[task["gate"]]:
                 fail("invalid_validation", "Frozen trial observations must be exact dimensions of its actual gate", task=identity)
             instruments = task.get("instruments")
-            if not isinstance(instruments, dict) or set(instruments) != set(observables):
-                fail("incomplete_validation", "Each frozen observable must select its actual independent instrument", task=identity)
+            worked_equations=task.get("workedEquations",[])
+            fixtures=task.get("fixtures",[])
+            if not isinstance(fixtures,list) or len(set(fixtures))!=len(fixtures) or not set(fixtures)<=FIXTURES:
+                fail("invalid_validation","A native trial's worked traces must belong to the controlling fixture set",task=identity)
+            allowed_equations=set().union(*(equations[fixture] for fixture in fixtures))
+            if not isinstance(worked_equations,list) or len(set(worked_equations))!=len(worked_equations) or not set(worked_equations)<=allowed_equations:
+                fail("invalid_validation","Worked arithmetic must select exact equations of this trial's declared traces",task=identity)
+            if not isinstance(instruments, dict) or set(instruments) != set(observables)|set(worked_equations):
+                fail("incomplete_validation", "Each frozen observable and worked equation must select its actual independent instrument", task=identity)
             for binding in instruments.values():
                 if not isinstance(binding, dict) or set(binding) != {"identity", "owner", "revision", "kind"} or binding["kind"] not in ("exact", "empirical"):
                     fail("invalid_validation", "Independent instrument binding needs its exact owner/revision/kind")
                 if not all(isinstance(binding[key], str) and binding[key] for key in ("identity", "owner", "revision")) or len(binding["revision"]) != 64 or any(c not in "0123456789abcdef" for c in binding["revision"]):
                     fail("invalid_validation", "Independent instrument revision is not an immutable actual pin")
+            for equation in worked_equations:
+                if instruments[equation]["identity"]!=equation or instruments[equation]["kind"]!="exact":
+                    fail("invalid_validation","A worked equation must bind its actual named independent exact instrument",task=identity,equation=equation)
+                equation_coverage[equation.split("/",1)[0]].add(equation)
+            worked_observations=task.get("workedObservations",{})
+            if not isinstance(worked_observations,dict) or not set(worked_observations)<=set(fixtures):
+                fail("invalid_validation","Worked behavioral observations must belong to this trial's declared traces",task=identity)
+            for fixture,mapping in worked_observations.items():
+                if not isinstance(mapping,dict) or not mapping or not set(mapping)<=set(REQUIRED_OBSERVATIONS[fixture]) or any(name not in observables for name in mapping.values()):
+                    fail("incomplete_validation","A worked behavior must select an actual independently measured gate observable",task=identity,fixture=fixture)
+                worked_coverage[fixture].update(mapping)
             for name in ("requestDigest", "truthDigest"):
                 value = task.get(name)
                 if not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value):
@@ -786,11 +808,19 @@ class CompleteProductPlan:
         missing = {gate: sorted(required - coverage[gate]) for gate, required in GATE_OBSERVABLES.items() if required - coverage[gate]}
         if missing or originals != PROFILES or reconstructions != PROFILES:
             fail("incomplete_validation", "Frozen tasks omit complete-product observations or one of E09's two all-sixteen tracks", missing=missing)
+        missing_worked={fixture:{"observations":sorted(set(REQUIRED_OBSERVATIONS[fixture])-worked_coverage[fixture]),
+            "equations":sorted(equations[fixture]-equation_coverage[fixture])} for fixture in FIXTURES
+            if set(REQUIRED_OBSERVATIONS[fixture])-worked_coverage[fixture] or equations[fixture]-equation_coverage[fixture]}
+        if missing_worked:
+            fail("incomplete_validation","Fixture IDs alone do not provide the complete worked native scenarios and independent equations",missing=missing_worked)
         self.identity = digest(self.plan)
 
     def reconcile_observations(self, rows):
+        from .checkpoint19_worked_fixtures import require_complete_worked_observations
         expected = {task["identity"]: task for task in self.plan["tasks"]}
         seen, failures, empirical_pending = set(), [], []
+        worked={fixture:{} for fixture in FIXTURES}
+        allocations={fixture:{} for fixture in FIXTURES}
         for row in rows:
             identity = row.get("task")
             if identity not in expected or identity in seen:
@@ -800,7 +830,7 @@ class CompleteProductPlan:
             if row.get("independent_group") != task["independent_group"] or row.get("evidence") != task["evidence"]:
                 fail("evidence_leakage", "Observed result changed the frozen grouping or source")
             observations = row.get("observations", {})
-            for observable in task["observables"]:
+            for observable in task["instruments"]:
                 actual = observations.get(observable)
                 binding = task["instruments"][observable]
                 if not actual or not actual.get("receipt") or actual.get("inputDigest") is None:
@@ -813,6 +843,16 @@ class CompleteProductPlan:
                     empirical_pending.append({"task": identity, "observable": observable, "observation": actual})
                 elif actual.get("kind") != "exact":
                     failures.append({"task": identity, "observable": observable, "reason": "unclassified_independent_observation"})
+            for fixture,mapping in task.get("workedObservations",{}).items():
+                for obligation,observable in mapping.items():
+                    actual=observations.get(observable)
+                    allocations[fixture].setdefault(obligation,[]).append({"task":identity,"observable":observable})
+                    previous=worked[fixture].get(obligation)
+                    if previous is None or not isinstance(actual,dict) or actual.get("kind")=="exact" and actual.get("verdict")!="true":
+                        worked[fixture][obligation]=actual
         failures.extend({"task": identity, "reason": "frozen_task_not_executed"} for identity in sorted(set(expected) - seen))
-        return {"plan": self.identity, "observedTasks": len(seen), "requiredTasks": len(expected), "exactComplete": not failures,
+        worked_review={fixture:{**require_complete_worked_observations(fixture,observations),"allocations":allocations[fixture]}
+            for fixture,observations in sorted(worked.items())}
+        return {"plan": self.identity, "observedTasks": len(seen), "requiredTasks": len(expected),
+                "exactComplete": not failures and all(review["exactComplete"] for review in worked_review.values()),"workedFixtures":worked_review,
                 "failures": failures, "empiricalObservations": empirical_pending, "releaseAcceptance": "requires_native_independent_policy_admission_and_owner_review"}

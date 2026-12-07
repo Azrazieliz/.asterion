@@ -148,6 +148,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
             payload=record(contract=var("contract"), program=var("program_id"), body=record(chunk=var("digest"), kind=const(6), bytes=var("size")),
                 bodySha256=var("sha256"), entry=const("run"), abi=const("asterion.native/1"), imports=const(["length", "read", "allocate", "write", "request"]),
                 numericalPolicy=const("strict-reference-v1"), mode=get(var("row"), "/mode"), effects=get(var("contract"), "/effects"),
+                nativeKernel=get(var("row"), "/kernel"),
                 origin=const("asterion-developed"), acquisitionState=branch(var("learned"), const("trained_candidate"), const("source-constructed")),
                 acquisitionGrantRequired=compare("eq", get(var("row"), "/kernel"), const("tensor.acquire")),
                 acquiredAssets=var("acquired"))),

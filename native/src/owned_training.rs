@@ -19,6 +19,23 @@ pub trait CheckpointStorage{
     fn observed_result(&self,result:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>;
 }
 
+/// A bounded admitted window of a larger immutable corpus. The host resolves
+/// only the exact stage/ordinal pairs needed by this call, from the pinned
+/// corpus and actual preparation receipts. The complete bank identity/counts
+/// stay stable across windows; changing a page never changes sampler history.
+pub struct SampleBatch{
+    pub identity:Value,
+    pub counts:BTreeMap<String,u64>,
+    pub rows:BTreeMap<(String,u64),Value>,
+}
+pub(crate) struct AcquisitionContext{
+    pub enrollment:String,
+    pub program:Value,
+    pub graphs:BTreeMap<String,Value>,
+    pub recipe:Value,
+    pub batch:SampleBatch,
+}
+
 fn field<'a>(v:&'a Value,key:&str)->Result<&'a str>{v[key].as_str().filter(|s|!s.is_empty()).ok_or_else(||format!("E_MODEL: acquisition {key}").into())}
 fn count(v:&Value,key:&str)->Result<u64>{v[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_MODEL: positive acquisition {key}").into())}
 fn bytes(n:usize,width:u64)->Result<u64>{u64::try_from(n)?.checked_mul(width).ok_or_else(||"E_LIMIT: acquisition storage extent".into())}
@@ -222,13 +239,14 @@ fn reverse(program:&Value,tape:&mut Tape,b:&mut Budget,c:&AtomicBool)->Result<()
 /// optimizer, sampler and evidence state is required on continuation; recomputing
 /// moments from descriptive counters or accepting an unrelated cursor is refused.
 pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool,
-    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>)->Result<Value>{
+    parse:&dyn Fn(&Value,&Value)->Result<Tensor>,storage:Option<&dyn CheckpointStorage>,batch:Option<&SampleBatch>)->Result<Value>{
     if program["schema"]!="asterion.native-acquisition/1"||program["origin"]!="asterion-developed"{
         return Err("E_MODEL: independently owned native acquisition program".into());
     }
     let baseline=b.live_bytes;
     let outcome=(||{
-        let recipe=&inputs["recipe"];let samples=inputs["samples"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_EVIDENCE: actual authorized numerical samples required")?;
+        let recipe=&inputs["recipe"];let samples=inputs["samples"].as_array().ok_or("E_EVIDENCE: actual numerical sample array required")?;
+        if batch.is_none()&&samples.is_empty()||batch.is_some()&&!samples.is_empty(){return Err("E_PERMISSION: one exact actual acquisition sample source required".into());}
         let stages=recipe["stages"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_MODEL: actual acquisition stages")?;
         let steps=count(recipe,"steps")?;let call_steps=count(recipe,"stepsPerCheckpoint")?;
         if call_steps>count(&program["policy"],"maximumStepsPerCall")?{return Err("E_RESOURCE: requested acquisition slice exceeds the owned policy".into());}
@@ -244,7 +262,8 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
         if !trainable.is_subset(&needed){return Err("E_MODEL: selected acquisition parameter has no selected native graph path".into());}
         let program_digest=hash_value("native-acquisition-program",program,b,c)?;
         let recipe_digest=hash_value("native-acquisition-recipe",recipe,b,c)?;
-        let sample_digest=hash_value("native-acquisition-samples",&inputs["samples"],b,c)?;
+        let bank_identity=batch.map(|bank|json!({"corpus":bank.identity,"stageCounts":bank.counts}));
+        let sample_digest=hash_value("native-acquisition-samples",bank_identity.as_ref().unwrap_or(&inputs["samples"]),b,c)?;
         let checkpoint=&inputs["checkpoint"];
         if !checkpoint.is_null()&&(checkpoint["schema"]!="asterion.native-acquisition-checkpoint/1"||checkpoint["program"]!=program_digest||
             checkpoint["recipe"]!=recipe_digest||checkpoint["samples"]!=sample_digest||checkpoint["sourceRevision"]!=inputs["revision"]){
@@ -297,20 +316,30 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
             if objective.iter().any(|row|row["output"].as_str().is_none_or(|name|graph["outputs"].get(name).is_none())){return Err("E_MODEL: objective must name an actual owned graph output".into());}
             b.reserve(bytes(samples.len(),8)?.checked_add(1024).ok_or("E_LIMIT: sampler state")?)?;
             let rows=samples.iter().enumerate().filter(|(_,sample)|sample["stage"]==name).map(|(i,_)|i).collect::<Vec<_>>();
-            if rows.is_empty(){return Err("E_EVIDENCE: a declared acquisition stage has no actual authorized sample".into());}
+            let sample_count=if let Some(bank)=batch{*bank.counts.get(name).filter(|n|**n>0).ok_or("E_EVIDENCE: actual immutable corpus stage extent")?}else{rows.len()as u64};
+            if sample_count==0{return Err("E_EVIDENCE: a declared acquisition stage has no actual authorized sample".into());}
             let weight=count(stage,"weight")?;total_weight=total_weight.checked_add(weight).ok_or("E_LIMIT: stage schedule")?;
             cursors.insert(name.to_owned(),if checkpoint.is_null(){0}else{checkpoint["cursors"][name].as_u64().ok_or("E_INTEGRITY: actual stage sample cursor")?});
-            schedule.push((total_weight,stage,graph,rows));
+            schedule.push((total_weight,stage,graph,rows,sample_count));
         }
         if samples.iter().any(|sample|sample["stage"].as_str().is_none_or(|name|!stage_names.contains(name))||sample["evidence"].as_array().is_none_or(|items|items.is_empty()||items.iter().any(|item|item.as_str().is_none()))){
             return Err("E_EVIDENCE: every numerical sample must retain its admitted actual evidence and owned stage".into());
         }
-        let last_memory=samples.iter().map(|sample|crate::native_program::value_bytes(&sample["evidence"],b.max_bytes,0)).collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0);
+        if let Some(bank)=batch{
+            if bank.counts.keys().map(String::as_str).collect::<BTreeSet<_>>()!=stage_names||bank.rows.iter().any(|((stage,index),sample)|
+                bank.counts.get(stage).is_none_or(|count|index>=count)||sample["stage"]!=*stage||sample["ordinal"]!=*index||sample["evidence"].as_array().is_none_or(|items|items.is_empty()||items.iter().any(|item|item.as_str().is_none()))){
+                return Err("E_INTEGRITY: actual bounded corpus window disagrees with its stable bank or observed sample identities".into());
+            }
+        }
+        let actual=samples.iter().chain(batch.into_iter().flat_map(|bank|bank.rows.values()));
+        let last_memory=actual.map(|sample|crate::native_program::value_bytes(&sample["evidence"],b.max_bytes,0)).collect::<Result<Vec<_>>>()?.into_iter().max().unwrap_or(0);
         b.reserve(last_memory.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained actual acquisition observation")?)?;
         let mut last=Value::Null;let mut changed=BTreeSet::new();
         for step in start..end{
-            b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows)=schedule.iter().find(|(limit,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
-            let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let sample=&samples[rows[usize::try_from(cursor%(rows.len()as u64))?]];
+            b.charge(1,c)?;let at=step%total_weight;let(_,stage,graph,rows,count)=schedule.iter().find(|(limit,_,_,_,_)|at<*limit).ok_or("E_INVARIANT: native acquisition schedule")?;
+            let name=field(stage,"name")?;let cursor=*cursors.get(name).ok_or("E_INVARIANT: stage cursor")?;let ordinal=cursor%*count;
+            let sample=if let Some(bank)=batch{bank.rows.get(&(name.to_owned(),ordinal)).ok_or("E_PENDING: the exact next immutable corpus sample is not admitted in this bounded window")?}
+                else{&samples[rows[usize::try_from(ordinal)?]]};
             let frame=b.live_bytes;let mut retained_growth=0u64;
             let result=(||->Result<Value>{
                 let mut data=BTreeMap::new();for(input,location)in stage["inputs"].as_object().ok_or("E_MODEL: stage input bindings")?{
@@ -364,7 +393,7 @@ pub fn acquire(program:&Value,graphs:&BTreeMap<String,Value>,inputs:&Value,sourc
                     objectives.insert(objective_digest.clone());parameter.acquisition["objectives"]=json!(objectives);
                     retained_growth=retained_growth.checked_add(crate::native_program::value_bytes(&parameter.acquisition,b.max_bytes,0)?.saturating_sub(lineage_before)).ok_or("E_LIMIT: retained acquisition lineage")?;changed.insert(name);
                 }
-                Ok(json!({"step":step+1,"stage":name,"sample":rows[usize::try_from(cursor%(rows.len()as u64))?],"evidence":sample["evidence"],"loss":loss,"gradientNorm":norm,"objective":objective_digest}))
+                Ok(json!({"step":step+1,"stage":name,"sample":ordinal,"evidence":sample["evidence"],"loss":loss,"gradientNorm":norm,"objective":objective_digest}))
             })();b.live_bytes=frame;b.reserve(retained_growth)?;last=result?;cursors.insert(name.to_owned(),cursor.checked_add(1).ok_or("E_LIMIT: acquisition evidence cursor")?);
         }
         let complete=end==steps;
@@ -441,11 +470,11 @@ mod tests{
     #[test]
     fn native_acquisition_continuation_preserves_actual_parameters_moments_and_sampling(){
         let c=AtomicBool::new(false);let(program,graphs,mut input)=acquisition_fixture(2);let original=input.clone();
-        let mut b=Budget::new(1<<26,1<<28);let first=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None).unwrap();
+        let mut b=Budget::new(1<<26,1<<28);let first=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,None).unwrap();
         assert_eq!(first["complete"],false);assert_eq!(first["checkpoint"]["step"],2);assert_eq!(first["accepted"],false);
         assert_eq!(input,original);input["checkpoint"]=first["checkpoint"].clone();
-        let mut b=Budget::new(1<<26,1<<28);let continued=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None).unwrap();
-        let(program,graphs,input)=acquisition_fixture(4);let mut b=Budget::new(1<<26,1<<28);let uninterrupted=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None).unwrap();
+        let mut b=Budget::new(1<<26,1<<28);let continued=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,None).unwrap();
+        let(program,graphs,input)=acquisition_fixture(4);let mut b=Budget::new(1<<26,1<<28);let uninterrupted=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,None).unwrap();
         assert_eq!(continued["checkpoint"]["parameters"],uninterrupted["checkpoint"]["parameters"]);
         assert_eq!(continued["checkpoint"]["cursors"],uninterrupted["checkpoint"]["cursors"]);
         assert_eq!(continued["complete"],true);assert_eq!(continued["canonicalWrite"],false);
@@ -455,11 +484,32 @@ mod tests{
     #[test]
     fn altered_evidence_cannot_resume_and_cancellation_releases_the_admitted_working_set(){
         let c=AtomicBool::new(false);let(program,graphs,mut input)=acquisition_fixture(2);let mut b=Budget::new(1<<26,1<<28);
-        let first=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None).unwrap();input["checkpoint"]=first["checkpoint"].clone();
+        let first=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,None).unwrap();input["checkpoint"]=first["checkpoint"].clone();
         input["samples"][0]["fields"]["target"]["values"][0]=json!(9.0);
-        assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None).is_err());
+        assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,None).is_err());
         let cancelled=AtomicBool::new(true);let mut b=Budget::new(1<<26,1<<28);b.reserve(64).unwrap();
-        assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&cancelled,&parse,None).unwrap_err().to_string().starts_with("E_CANCELLED"));
+        assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&cancelled,&parse,None,None).unwrap_err().to_string().starts_with("E_CANCELLED"));
         assert_eq!(b.live_bytes,64);
+    }
+    #[test]
+    fn bounded_immutable_corpus_windows_match_full_evidence_and_pin_the_complete_sampler(){
+        let c=AtomicBool::new(false);let(program,graphs,mut input)=acquisition_fixture(2);
+        let mut samples=Vec::new();for ordinal in 0..3{let mut sample=input["samples"][0].clone();sample["ordinal"]=json!(ordinal);
+            sample["fields"]["target"]["values"][0]=json!(1.5+ordinal as f64/4.0);sample["evidence"]=json!([format!("observed-{ordinal}")]);samples.push(sample);}
+        input["samples"]=json!([]);
+        let identity=json!({"namespace":"fixture-native-owner","revision":"immutable-source-corpus"});let counts=BTreeMap::from([("actual-fit".to_owned(),3)]);
+        let first_bank=SampleBatch{identity:identity.clone(),counts:counts.clone(),rows:BTreeMap::from([
+            (("actual-fit".into(),0),samples[0].clone()),(("actual-fit".into(),1),samples[1].clone())])};
+        let mut b=Budget::new(1<<26,1<<28);let first=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&first_bank)).unwrap();
+        input["checkpoint"]=first["checkpoint"].clone();
+        let mut next=SampleBatch{identity,counts,rows:BTreeMap::from([(("actual-fit".into(),2),samples[2].clone()),(("actual-fit".into(),0),samples[0].clone())])};
+        let mut b=Budget::new(1<<26,1<<28);let resumed=acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&next)).unwrap();
+        let(program,graphs,mut complete)=acquisition_fixture(4);complete["samples"]=json!(samples);
+        let mut b=Budget::new(1<<26,1<<28);let full=acquire(&program,&graphs,&complete,&Parents,&mut b,&c,&parse,None,None).unwrap();
+        assert_eq!(resumed["checkpoint"]["parameters"],full["checkpoint"]["parameters"]);assert_eq!(resumed["checkpoint"]["cursors"],full["checkpoint"]["cursors"]);
+        next.counts.insert("actual-fit".into(),4);let mut b=Budget::new(1<<26,1<<28);
+        assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&next)).unwrap_err().to_string().starts_with("E_STALE"));
+        next.counts.insert("actual-fit".into(),3);next.rows.remove(&("actual-fit".into(),2));let mut b=Budget::new(1<<26,1<<28);
+        assert!(acquire(&program,&graphs,&input,&Parents,&mut b,&c,&parse,None,Some(&next)).unwrap_err().to_string().starts_with("E_PENDING"));
     }
 }

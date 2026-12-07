@@ -1,0 +1,305 @@
+"""Authenticated long-form Sound construction and continuous acoustic output.
+
+An acquired full-form mechanism owns global event/form decisions. Exact native
+windows consume those decisions and earlier audio; the same causal processor
+state crosses every window. Durable artifacts are actual lossless WAVE blocks,
+and final mastering/export operates on their complete contiguous stream.
+"""
+from __future__ import annotations
+
+import math
+from .contracts import OwnedFault
+from .resolver import object_schema
+from ..knowledge_providers import C,V,I,G,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Entries,Obj
+from .production_native import native_invocation,native_result
+
+
+def long_form_profile(value,window_samples):
+    counts=("maximumSamples","maximumBlocks","maximumSources","maximumEvents","maximumSections","maximumRecurrences",
+        "maximumRelationEvents","maximumContextEvents","maximumLabelBytes","prefixSamples","boundarySamples","formTokenCapacity")
+    controls=("boundaryTolerance","maximumBoundaryCorrection","maximumBoundaryEnergyRatio","minimumBoundaryReferenceEnergy")
+    if not isinstance(value,dict) or set(value)!=set(counts)|set(controls)|{"formDecodePolicy"} or any(type(value[name]) is not int or value[name]<=0 for name in counts):
+        raise OwnedFault("invalid_resource_profile","Long Sound needs its complete actual temporal, retained-state and construction limits")
+    if any(type(value[name]) not in (int,float) or not math.isfinite(value[name]) or value[name]<=0 for name in controls):
+        raise OwnedFault("invalid_resource_profile","Acoustic continuation needs actual finite positive boundary admission policy")
+    if not isinstance(value["formDecodePolicy"],str) or not value["formDecodePolicy"] or value["prefixSamples"]<2 or value["boundarySamples"]<4 or window_samples-value["prefixSamples"]<max(value["prefixSamples"],value["boundarySamples"]):
+        raise OwnedFault("invalid_resource_profile","Actual prior context and acoustic boundary extent must fit the owned inference window")
+    return dict(value)
+
+
+def long_form_schema(profile,window_samples,causal_graph):
+    from .sound import structure_schema
+    from .signal_graph_native import graph_schema
+    p=long_form_profile(profile,window_samples)
+    schema=structure_schema(maximum_events=p["maximumEvents"],maximum_sections=p["maximumSections"],maximum_sources=p["maximumSources"],
+        text_bytes=p["maximumLabelBytes"],maximum_graph_nodes=causal_graph["maximumNodes"],maximum_graph_edges=causal_graph["maximumEdges"],causal_graph=causal_graph)
+    schema["properties"]["signalGraph"]=graph_schema(maximum_nodes=causal_graph["maximumNodes"],maximum_edges=causal_graph["maximumEdges"],text_bytes=p["maximumLabelBytes"],policy=causal_graph)
+    label={"type":"string","minLength":1,"maxLength":p["maximumLabelBytes"]};real={"type":"number","maxDigits":24}
+    events={"type":"array","items":label,"minItems":2,"maxItems":p["maximumRelationEvents"]}
+    relation=object_schema({"id":label,"sourceSection":label,"targetSection":label,"sourceEvents":events,"targetEvents":events,
+        "transposeSemitones":real,"inversion":{"type":"boolean"},"timeRatio":{**real,"exclusiveMinimum":0},
+        "pitchToleranceSemitones":{**real,"exclusiveMinimum":0},"timingToleranceSamples":{"type":"integer","minimum":0,"maximum":p["maximumSamples"]}})
+    schema["properties"]["recurrences"]={"type":"array","items":relation,"maxItems":p["maximumRecurrences"]}
+    schema["required"].append("recurrences")
+    return schema
+
+
+def _replace_inputs(value,replacement):
+    if isinstance(value,list):return [_replace_inputs(item,replacement) for item in value]
+    if not isinstance(value,dict) or value.get("op")=="const":return value
+    if value.get("op")=="input":return G(replacement,value["path"]) if value.get("path") else replacement
+    return {key:_replace_inputs(item,replacement) for key,item in value.items()}
+
+
+def temporal_functions(functions,p,plan):
+    rate=plan["sample_rate"];prefix=p["prefixSamples"];window=plan["samples"]
+    call=lambda name,*args:Call("long-sound."+name,*args)
+    define=lambda name,args,body:functions.update({"long-sound."+name:{"parameters":args,"body":body}})
+    rat=lambda x:{"op":"rational","value":x}
+    add=lambda a,b:{"op":"rational","value":a,"offset":b}
+    neg=lambda x:{"op":"rational","value":x,"scale":C(-1)}
+    subtract=lambda a,b:add(a,neg(b))
+    scale=lambda a,b:{"op":"rational","value":a,"scale":b}
+    maximum=lambda a,b:T(Q("gt",a,b),a,b)
+    minimum=lambda a,b:T(Q("lt",a,b),a,b)
+    seconds=lambda n:rat(R(numerator=n,denominator=C(rate)))
+    define("sample-clock",["time"],L([("clock",scale(V("time"),C(rate)))],Require(Q("eq",G(V("clock"),"/denominator"),C(1)),G(V("clock"),"/numerator"),"exact-owned-global-audio-sample-clock")))
+    define("event-end",["event"],add(G(V("event"),"/start"),G(V("event"),"/duration")))
+    define("index",["rows"],Obj(Map(V("rows"),List(G(V("item"),"/id"),V("item")))))
+    event_pair=L([("left",At(V("events"),At(G(V("relation"),"/sourceEvents"),V("index")))),
+        ("right",At(V("events"),At(G(V("relation"),"/targetEvents"),V("index")))),
+        ("expected",A("mul",G(V("source_anchor"),"/frequency_hz"),A("pow",C(2.),A("div",G(V("relation"),"/transposeSemitones"),C(12.))),
+            A("pow",A("div",G(V("left"),"/frequency_hz"),G(V("source_anchor"),"/frequency_hz")),T(G(V("relation"),"/inversion"),C(-1.),C(1.))))),
+        ("pitchError",A("abs",A("mul",C(12./math.log(2)),A("log",A("div",G(V("right"),"/frequency_hz"),V("expected")))))),
+        ("onsetError",scale(subtract(subtract(G(V("right"),"/start"),G(V("target_anchor"),"/start")),
+            scale(subtract(G(V("left"),"/start"),G(V("source_anchor"),"/start")),G(V("relation"),"/timeRatio"))),C(rate))),
+        ("durationError",scale(subtract(G(V("right"),"/duration"),scale(G(V("left"),"/duration"),G(V("relation"),"/timeRatio"))),C(rate)))],
+        Both(Q("ge",rat(G(V("left"),"/start")),rat(G(V("source_section"),"/start"))),Q("le",call("event-end",V("left")),call("event-end",V("source_section"))),
+            Q("ge",rat(G(V("right"),"/start")),rat(G(V("target_section"),"/start"))),Q("le",call("event-end",V("right")),call("event-end",V("target_section"))),
+            Q("le",V("pitchError"),G(V("relation"),"/pitchToleranceSemitones")),
+            Q("le",V("onsetError"),rat(G(V("relation"),"/timingToleranceSamples"))),Q("ge",V("onsetError"),neg(G(V("relation"),"/timingToleranceSamples"))),
+            Q("le",V("durationError"),rat(G(V("relation"),"/timingToleranceSamples"))),Q("ge",V("durationError"),neg(G(V("relation"),"/timingToleranceSamples")))))
+    recurrence=L([("source_anchor",At(V("events"),G(V("relation"),"/sourceEvents/0"))),("target_anchor",At(V("events"),G(V("relation"),"/targetEvents/0"))),
+        ("source_section",At(V("sections"),G(V("relation"),"/sourceSection"))),("target_section",At(V("sections"),G(V("relation"),"/targetSection")))],
+        Require(Both(Q("ge",Len(G(V("relation"),"/sourceEvents")),C(2)),Q("le",Len(G(V("relation"),"/sourceEvents")),C(p["maximumRelationEvents"])),
+            Q("eq",Len(G(V("relation"),"/sourceEvents")),Len(G(V("relation"),"/targetEvents"))),Q("gt",G(V("relation"),"/timeRatio"),C(0.)),
+            *[Q("eq",Len({"op":"unique","value":G(V("relation"),"/"+field)}),Len(G(V("relation"),"/"+field))) for field in ("sourceEvents","targetEvents")],
+            Q("gt",G(V("relation"),"/pitchToleranceSemitones"),C(0.)),Q("ge",G(V("relation"),"/timingToleranceSamples"),C(0)),
+            Q("eq",Len(Filter(Range(C(0),Len(G(V("relation"),"/sourceEvents"))),event_pair,"index")),Len(G(V("relation"),"/sourceEvents")))),
+            R(id=G(V("relation"),"/id"),actualEventRelation=C(True),scope=C("native-score-only; independent-audible-correspondence-pending")),"actual-long-span-motif-transformation-conflict"))
+    define("admit",["score"],L([("formEnd",Fold(G(V("score"),"/sections"),seconds(C(0)),call("event-end",V("item")))),
+        ("formSamples",call("sample-clock",V("formEnd"))),("tail",G(V("score"),"/renderExtent/tailSamples",C(0))),
+        ("samples",Z("add",V("formSamples"),V("tail"))),
+        ("score",Merge(V("score"),R(renderExtent=R(sampleRate=C(rate),formSamples=V("formSamples"),tailSamples=V("tail"),sampleCount=V("samples"))))),
+        ("score",Call("score_clock",V("score"))),("events",call("index",G(V("score"),"/events"))),("sections",call("index",G(V("score"),"/sections"))),
+        ("recurrences",G(V("score"),"/recurrences",C([]))),
+        ("bounds",Require(Both(Q("gt",V("samples"),C(0)),Q("le",V("samples"),C(p["maximumSamples"])),
+            Q("le",Len(G(V("score"),"/sources")),C(p["maximumSources"])),Q("le",Len(G(V("score"),"/events")),C(p["maximumEvents"])),
+            Q("le",Len(G(V("score"),"/sections")),C(p["maximumSections"])),Q("le",Len(V("recurrences")),C(p["maximumRecurrences"])),
+            Q("eq",Len({"op":"unique","value":Map(V("recurrences"),G(V("item"),"/id"))}),Len(V("recurrences"))),
+            Q("eq",G(V("score"),"/signalGraph/schema"),C("asterion.signal-graph/2")),Q("eq",G(V("score"),"/signalGraph/sampleRate"),C(rate)),
+            Q("ge",G(V("score"),"/signalGraph/tailSamples"),C(0)),Q("le",Z("add",V("samples"),G(V("score"),"/signalGraph/tailSamples")),C(p["maximumSamples"]))),C(True),"complete-owned-form-and-causal-production-resource-scope")),
+        ("relations",Map(V("recurrences"),recurrence,"relation"))],Merge(V("score"),R(recurrenceVerification=V("relations")))))
+    clipped=L([("left",maximum(rat(G(V("event"),"/start")),V("begin"))),("right",minimum(call("event-end",V("event")),V("end")))],
+        Merge(V("event"),R(start=subtract(V("left"),V("begin")),duration=subtract(V("right"),V("left")),globalEvent=V("event"),
+            causes=T(Q("le",rat(G(V("event"),"/start")),V("begin")),C([]),Filter(G(V("event"),"/causes"),Q("in",V("item"),V("event_ids")))))))
+    define("window",["score","offset","samples"],L([
+        ("begin",seconds(Z("sub",V("offset"),C(prefix)))),("end",seconds(Z("add",V("offset"),V("samples")))),
+        ("events",Filter(G(V("score"),"/events"),Both(Q("lt",rat(G(V("item"),"/start")),V("end")),Q("gt",call("event-end",V("item")),V("begin"))))),
+        ("event_ids",Map(V("events"),G(V("item"),"/id"))),
+        ("sections",Filter(G(V("score"),"/sections"),Both(Q("lt",rat(G(V("item"),"/start")),V("end")),Q("gt",call("event-end",V("item")),V("begin"))))),
+        ("section_ids",Map(V("sections"),G(V("item"),"/id"))),
+        ("relations",Filter(G(V("score"),"/recurrences",C([])),Either(Q("in",G(V("item"),"/sourceSection"),V("section_ids")),Q("in",G(V("item"),"/targetSection"),V("section_ids"))))),
+        ("related_ids",{"op":"unique","value":Fold(V("relations"),V("event_ids"),Concat(V("acc"),G(V("item"),"/sourceEvents"),G(V("item"),"/targetEvents")))}),
+        ("related",Filter(G(V("score"),"/events"),Q("in",G(V("item"),"/id"),V("related_ids")))),
+        ("related",Require(Q("le",Len(V("related")),C(p["maximumContextEvents"])),V("related"),"actual-long-range-event-cut-needs-more-context-resource")),
+        ("windowSamples",Z("add",C(prefix),V("samples")))],R(sources=G(V("score"),"/sources"),events=Map(V("events"),clipped,"event"),
+            sections=List(R(id=C("derived-audio-window"),start=seconds(C(0)),duration=seconds(V("windowSamples")),purpose=G(V("score"),"/intent"),
+                meter_numerator=C(1),meter_denominator=C(4),tempo_bpm=C(60),tonal_context=C("exact-source-sections-retained-in-continuation-context"),motif_relations=C([]))),
+            intent=G(V("score"),"/intent"),renderExtent=R(sampleRate=C(rate),formSamples=V("windowSamples"),tailSamples=C(0),sampleCount=V("windowSamples")),
+            continuationContext=R(globalSampleOffset=V("offset"),sourceSections=V("sections"),relations=V("relations"),literalRelatedEvents=V("related"),
+                form=Map(G(V("score"),"/sections"),R(id=G(V("item"),"/id"),start=G(V("item"),"/start"),duration=G(V("item"),"/duration"),purpose=G(V("item"),"/purpose"))),
+                canonicalScoreChanged=C(False),derivedTemporalView=C(True)))))
+    define("slice",["signal","start","samples"],Require(Both(Q("ge",V("start"),C(0)),Q("gt",V("samples"),C(0)),
+        Q("le",Z("add",V("start"),V("samples")),G(V("signal"),"/shape/2"))),R(shape=List(C(1),G(V("signal"),"/shape/1"),V("samples")),dtype=C("float64"),
+            values=Fold(Range(C(0),G(V("signal"),"/shape/1")),C([]),Concat(V("acc"),Map(Range(C(0),V("samples")),
+                At(G(V("signal"),"/values"),Z("add",Z("mul",V("channel"),G(V("signal"),"/shape/2")),Z("add",V("start"),V("item")))))),"channel")),"actual-bounded-audio-window"))
+    define("zeros",["channels","samples"],R(shape=List(C(1),V("channels"),V("samples")),dtype=C("float64"),values=Map(Range(C(0),Z("mul",V("channels"),V("samples"))),C(0.))))
+    define("conditioning",["previous"],T(Q("eq",V("previous"),C(None)),call("zeros",C(plan["channels"]),C(window)),
+        R(shape=C([1,plan["channels"],window]),dtype=C("float64"),values=Fold(Range(C(0),C(plan["channels"])),C([]),Concat(V("acc"),
+            Map(Range(C(0),C(window)),T(Q("lt",V("item"),C(prefix)),At(G(V("previous"),"/values"),Z("add",Z("mul",V("channel"),C(prefix)),V("item"))),C(0.)))),"channel"))))
+    tail_sample=L([("at",Z("add",Z("sub",G(V("signal"),"/shape/2"),C(prefix)),V("sample")))],
+        T(Q("ge",V("at"),C(0)),At(G(V("signal"),"/values"),Z("add",Z("mul",V("channel"),G(V("signal"),"/shape/2")),V("at"))),
+            T(Q("eq",V("previous"),C(None)),C(0.),At(G(V("previous"),"/values"),Z("add",Z("mul",V("channel"),C(prefix)),Z("add",C(prefix),V("at")))))))
+    define("tail",["signal","previous"],R(shape=List(C(1),G(V("signal"),"/shape/1"),C(prefix)),dtype=C("float64"),
+        values=Fold(Range(C(0),G(V("signal"),"/shape/1")),C([]),Concat(V("acc"),Map(Range(C(0),C(prefix)),tail_sample,"sample")),"channel")))
+
+
+def boundary_functions(functions,p):
+    call=lambda name,*args:Call("long-sound."+name,*args)
+    define=lambda name,args,body:functions.update({"long-sound."+name:{"parameters":args,"body":body}})
+    sample=lambda signal,index:At(G(signal,"/values"),Z("add",Z("mul",V("channel"),G(signal,"/shape/2")),index))
+    # Four exact discrete endpoint constraints give one cubic correction. Its
+    # first two samples continue the actual previous difference; its last two
+    # return to the generated source. Short final blocks retain explicit order.
+    x=V("sample");n=V("count")
+    cubic=A("add",A("mul",V("delta0"),A("div",A("mul",A("sub",x,C(1)),A("sub",x,A("sub",n,C(2))),A("sub",x,A("sub",n,C(1)))),
+        A("mul",C(-1.),A("sub",n,C(2)),A("sub",n,C(1))))),
+        A("mul",V("delta1"),A("div",A("mul",x,A("sub",x,A("sub",n,C(2))),A("sub",x,A("sub",n,C(1)))),A("mul",A("sub",n,C(3)),A("sub",n,C(2))))))
+    quadratic=A("add",A("mul",V("delta0"),C(.5),A("sub",x,C(1)),A("sub",x,C(2))),A("mul",V("delta1"),x,A("sub",C(2),x)))
+    correction=T(Q("ge",x,n),C(0.),T(Q("ge",n,C(4)),cubic,T(Q("eq",n,C(3)),quadratic,T(Q("eq",x,C(0)),V("delta0"),V("delta1")))))
+    row=L([("last",sample(V("previous"),Z("sub",G(V("previous"),"/shape/2"),C(1)))),
+        ("prior",sample(V("previous"),Z("sub",G(V("previous"),"/shape/2"),C(2)))),("slope",A("sub",V("last"),V("prior"))),
+        ("delta0",A("sub",A("add",V("last"),V("slope")),sample(V("signal"),C(0)))),
+        ("delta1",T(Q("gt",G(V("signal"),"/shape/2"),C(1)),A("sub",A("add",V("last"),A("mul",C(2.),V("slope"))),sample(V("signal"),C(1))),C(0.)))],
+        Map(Range(C(0),G(V("signal"),"/shape/2")),correction,"sample"))
+    define("boundary",["signal","previous","foreign"],T(Q("eq",V("previous"),C(None)),R(signal=V("signal"),audit=R(correction=C("initial-window"))),L([
+        ("clock",Require(Both(Q("eq",G(V("signal"),"/shape/1"),G(V("previous"),"/shape/1")),Q("ge",G(V("previous"),"/shape/2"),C(2))),C(True),"actual-acoustic-continuation-channel-and-history-domain")),
+        ("count",T(Q("lt",G(V("signal"),"/shape/2"),C(p["boundarySamples"])),G(V("signal"),"/shape/2"),C(p["boundarySamples"]))),
+        ("corrections",Fold(Range(C(0),G(V("signal"),"/shape/1")),C([]),Concat(V("acc"),row),"channel")),
+        ("maximum",Fold(V("corrections"),C(0.),A("max",V("acc"),A("abs",V("item"))))),
+        ("energy",G({"op":"numeric.sum","values":Map(V("corrections"),A("mul",V("item"),V("item")))},"/value")),
+        ("reference",A("max",C(p["minimumBoundaryReferenceEnergy"]),G({"op":"numeric.sum","values":Map(G(V("signal"),"/values"),A("mul",V("item"),V("item")))},"/value"))),
+        ("admit",Require(T(V("foreign"),Q("le",V("maximum"),C(p["boundaryTolerance"])),Both(Q("le",V("maximum"),C(p["maximumBoundaryCorrection"])),
+            Q("le",A("div",V("energy"),V("reference")),C(p["maximumBoundaryEnergyRatio"])))),C(True),"actual-acoustic-boundary-conflict-needs-owned-repair-or-more-context"))],
+        R(signal=T(V("foreign"),V("signal"),Merge(V("signal"),R(values=Map(Range(C(0),Len(G(V("signal"),"/values"))),
+            A("add",At(G(V("signal"),"/values"),V("item")),At(V("corrections"),V("item"))))))),
+            audit=R(method=T(V("foreign"),C("source-authority-preserved; measured-boundary-only"),C("localized-discrete-cubic-continuation")),maximumCorrection=V("maximum"),
+                relativeCorrectionEnergy=A("div",V("energy"),V("reference")),samples=V("count"),independentAudibleContinuity=C("pending"))))))
+
+
+def sound_task_program(namespace,plan,entries,functions):
+    from .sound_native import structural_functions,artist_functions
+    from .construction_native import condition_bindings
+    p=long_form_profile(plan["long_form"],plan["samples"]);hop=plan["samples"]-p["prefixSamples"]
+    required={"long_form","source_codec","flow_source","signal_graph_block","chunk_export","block_master","blocks_wav","blocks_flac"}
+    if not required<=entries.keys() or not plan.get("mechanism_identity"):
+        raise OwnedFault("incomplete_plan","Long Sound must own actual global planning, waveform continuation, continuous processing and complete output paths")
+    functions=dict(functions)
+    functions.update(structural_functions({**plan,"samples":p["maximumSamples"],"maximum_output_samples":p["maximumSamples"]}))
+    functions.update(artist_functions(namespace,{**plan,"maximum_output_samples":p["maximumSamples"]}))
+    temporal_functions(functions,p,plan);boundary_functions(functions,p)
+    call=lambda name,*args:Call("long-sound."+name,*args)
+    define=lambda name,args,body:functions.update({"long-sound."+name:{"parameters":args,"body":body}})
+    invoke=lambda name,inputs:G(native_invocation(namespace,entries[name],inputs),"/result")
+    context=V("taskContext");captured=I("/request")
+    defaults={name:T(Q("eq",G(captured,"/"+name,C(None)),C(None)),C(value),G(captured,"/"+name)) for name,value in plan["request_defaults"].items()}
+    define("request",[],Merge(captured,R(**defaults)));request=call("request")
+    first=Q("eq",G(context,"/checkpoint/stage"),C(0));prior=G(context,"/continuation")
+    scope={"op":"digest","domain":"owned-E05-authenticated-long-sound/v1","value":R(request=request,entry=G(context,"/entry"),context=G(context,"/context"),
+        pins=G(context,"/pins"),dependencies=G(context,"/dependencyFingerprints"),numericPolicy=G(context,"/numericPolicy"))}
+    source_score=G(V("request"),"/nativeScore",C(None))
+    proposal=T(V("artist"),Call("artist.realize-score",V("nativeScore"),G(V("item"),"/value")),G(V("item"),"/value"))
+    define("initialize",["request"],L([
+        ("request",Require(Both(Q("eq",Len(Entries(G(V("request"),"/processing",C({})))),C(0)),
+            Q("eq",Len(G(V("request"),"/nativeInputs/source",C([]))),C(0))),V("request"),"long-production-uses-its-actual-causal-graph-and-native-score; independent-raw-evidence-needs-acquisition-first")),
+        ("nativeScore",source_score),("voiceProvider",T(Q("eq",G(V("request"),"/voiceProvider",C(None)),C(None)),G(V("request"),"/producer",C(None)),G(V("request"),"/voiceProvider"))),
+        ("encoded",invoke("context",R(captured_context=R(instruction=G(V("request"),"/instruction"),voiceRequested=Q("ne",V("voiceProvider"),C(None)),purpose=C("complete-long-form-native-sound"))))),
+        *condition_bindings(R(nativeConstruction=V("nativeScore"))),
+        ("artist",T(Q("eq",V("nativeScore"),C(None)),C(False),Q("in",C("ticksPerBeat"),{"op":"keys","value":G(V("nativeScore"),"/score")}))),
+        ("decoded",T(Either(Q("eq",V("nativeScore"),C(None)),V("artist")),invoke("long_form",R(context_tensor=G(V("encoded"),"/context"),context_mask=G(V("encoded"),"/mask"))),
+            R(complete=C(True),values=List(R(value=G(V("nativeScore"),"/score"),tokens=C(None)))))),
+        ("complete",Require(G(V("decoded"),"/complete"),C(True),"complete-owned-long-form-search-required")),
+        ("trials",Map(G(V("decoded"),"/values"),R(proposal=V("item"),trial={"op":"attempt","value":call("admit",proposal)}))),
+        ("values",Map(Filter(V("trials"),G(V("item"),"/trial/accepted")),Merge(G(V("item"),"/proposal"),R(value=G(V("item"),"/trial/value"))))),
+        ("selected",Call("choose",R(complete=C(True),values=V("values")),G(V("request"),"/seed"),G(V("request"),"/deterministic",C(False)))),
+        ("score",G(V("selected"),"/value")),("samples",Call("score_samples",V("score"))),
+        ("total",Z("add",V("samples"),G(V("score"),"/signalGraph/tailSamples"))),
+        ("blockCount",Z("add",Z("div",Z("add",V("samples"),C(hop-1)),C(hop)),Z("div",Z("add",G(V("score"),"/signalGraph/tailSamples"),C(hop-1)),C(hop)))),
+        ("admission",Require(Q("le",V("blockCount"),C(p["maximumBlocks"])),C(True),"complete-long-form-retained-block-budget")),
+        ("bindings",T(V("artist"),G(V("nativeScore"),"/score/arrangement/sourceOperators",C({})),C({}))),
+        ("bindings",Call("sound.source-bindings",V("score"),V("bindings"),V("voiceProvider"))),
+        ("bindings",Call("processing.roles",V("score"),V("bindings")))],
+        R(schema=C("asterion.long-sound-state/1"),score=V("score"),selected=V("selected"),rejected=Filter(V("trials"),{"op":"not","value":G(V("item"),"/trial/accepted")}),
+            nativeScore=V("nativeScore"),voiceProvider=V("voiceProvider"),bindings=V("bindings"),context=G(V("encoded"),"/context"),mask=G(V("encoded"),"/mask"),
+            sourceConditioning=G(V("construction_context"),"/retained"),samples=V("samples"),totalSamples=V("total"),offset=C(0),graphState=C(None),previous=C({}),chunks=C([]),artifacts=C([]))))
+    state=V("state")
+    previous=T(Q("in",G(V("source"),"/id"),{"op":"keys","value":G(state,"/previous")}),At(G(state,"/previous"),G(V("source"),"/id")),C(None))
+    render=L([("previous",previous),("foreign",Q("in",G(V("source"),"/id"),{"op":"keys","value":G(state,"/bindings")})),
+        ("realized",T(V("tail"),C(None),Call("render_source",V("source"),V("window"),G(state,"/context"),G(state,"/mask"),V("seed"),C({}),G(state,"/nativeScore"),G(state,"/bindings"),
+            T(V("foreign"),C(None),R(source=call("conditioning",V("previous"))))))),
+        ("signal",T(V("tail"),call("zeros",T(Q("eq",V("previous"),C(None)),C(plan["channels"]),G(V("previous"),"/shape/1")),V("count")),
+            call("slice",G(V("realized"),"/signal"),C(p["prefixSamples"]),V("count")))),
+        ("boundary",T(V("tail"),R(signal=V("signal"),audit=R(method=C("declared-zero-excitation-response-tail"))),call("boundary",V("signal"),V("previous"),V("foreign"))))],
+        R(id=G(V("source"),"/id"),source=V("source"),signal=G(V("boundary"),"/signal"),gain=G(V("source"),"/gain"),
+            previous=call("tail",G(V("boundary"),"/signal"),V("previous")),boundary=G(V("boundary"),"/audit"),
+            sourceInvocation=T(Either(V("tail"),{"op":"not","value":V("foreign")}),C(None),R(binding=G(V("realized"),"/nativeSource/sourceBinding"),
+                receipt=G(V("realized"),"/nativeSource/sourceResponse/receipt"),resultDigest={"op":"digest","domain":"owned-long-sound-source-result/v1","value":G(V("realized"),"/nativeSource/sourceResponse/result")}))))
+    artifact=L([("encoded",invoke("chunk_export",R(media=V("signal")))),
+        ("id",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),startSample=G(state,"/offset"),role=V("role"))))],
+        R(id=V("id"),bytes=G(V("encoded"),"/bytes"),mime=G(V("encoded"),"/mime"),sha256=G(V("encoded"),"/sha256"),filename=C("Asterion-retained-audio-block.wav"),
+            construction=V("scope"),sourceRole=V("role"),startSample=G(state,"/offset"),sampleCount=V("count")))
+    define("artifact",["signal","role","state","scope","count"],artifact)
+    define("step",["state","scope","seed"],L([
+        ("tail",Q("ge",G(state,"/offset"),G(state,"/samples"))),
+        ("remaining",Z("sub",T(V("tail"),G(state,"/totalSamples"),G(state,"/samples")),G(state,"/offset"))),
+        ("count",T(Q("lt",V("remaining"),C(hop)),V("remaining"),C(hop))),
+        ("window",T(V("tail"),C(None),call("window",G(state,"/score"),G(state,"/offset"),V("count")))),
+        ("stems",Map(G(state,"/score/sources"),render,"source")),
+        ("mix",invoke("signal_graph_block",R(stems=Map(V("stems"),R(id=G(V("item"),"/id"),signal=G(V("item"),"/signal"),gain=G(V("item"),"/gain"))),
+            graph=G(state,"/score/signalGraph"),samples=V("count"),sampleRate=C(plan["sample_rate"]),sampleOffset=G(state,"/offset"),state=G(state,"/graphState")))),
+        ("mixArtifact",call("artifact",G(V("mix"),"/signal"),C("complete-mix"),state,V("scope"),V("count"))),
+        ("stemArtifacts",Map(V("stems"),call("artifact",G(V("item"),"/signal"),G(V("item"),"/id"),state,V("scope"),V("count"))))],
+        Merge(state,R(offset=Z("add",G(state,"/offset"),V("count")),graphState=G(V("mix"),"/state"),
+            previous=Obj(Map(V("stems"),List(G(V("item"),"/id"),G(V("item"),"/previous")))),
+            artifacts=Concat(G(state,"/artifacts"),List(V("mixArtifact")),V("stemArtifacts")),
+            chunks=Concat(G(state,"/chunks"),List(R(startSample=G(state,"/offset"),samples=V("count"),mix=G(V("mixArtifact"),"/id"),
+                stems=Obj(Map(V("stemArtifacts"),List(G(V("item"),"/sourceRole"),G(V("item"),"/id")))),
+                acousticBoundaries=Map(V("stems"),R(source=G(V("item"),"/id"),audit=G(V("item"),"/boundary"),sourceInvocation=G(V("item"),"/sourceInvocation"))),
+                processingReceipt=G(V("mix"),"/measurement"))))))))
+    describe=G(context,"/artifacts/artifacts")
+    function_describe=G(V("context"),"/artifacts/artifacts")
+    define("read-block",["state","id","context"],L([
+        ("matches",Filter(G(state,"/artifacts"),Q("eq",G(V("item"),"/id"),V("id")))),
+        ("retained",At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),"exact-owned-retained-audio-identity"),C(0))),
+        ("handles",Filter(function_describe,Both(Q("eq",G(V("item"),"/name"),G(V("retained"),"/taskArtifactName")),
+            Q("eq",G(V("item"),"/sha256"),G(V("retained"),"/sha256")),Q("eq",G(V("item"),"/bytes"),G(V("retained"),"/size"))))),
+        ("handle",At(Require(Q("eq",Len(V("handles")),C(1)),V("handles"),"journal-authenticated-exact-audio-block"),C(0)))],V("handle")))
+    define("blocks",["state","source","context"],Map(G(state,"/chunks"),R(startSample=G(V("chunk"),"/startSample"),
+        retained=call("read-block",state,T(Q("eq",V("source"),C(None)),G(V("chunk"),"/mix"),At(G(V("chunk"),"/stems"),V("source"))),V("context"))),"chunk"))
+    retained=R(score=G(state,"/score"),nativeScore=G(state,"/nativeScore"),sourceConditioning=G(state,"/sourceConditioning"),selected=G(state,"/selected"),
+        chunks=G(state,"/chunks"),graphState=G(state,"/graphState"),mastering=G(V("master"),"/measurement"),
+        totalSamples=G(state,"/totalSamples"),sameTimeOrigin=C(True),empiricalAcceptance=C("pending"),canonicalAcceptance=C(False))
+    final=native_result("E05",namespace,plan,payload=R(sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
+        channelLayout=G(state,"/score/signalGraph/channelLayout"),score=G(state,"/score"),complete=C(True)),construction=retained,
+        encoded=V("wav"),format_="wav",medium="media:audio",alternate_exports=(("flac",V("flac")),))
+    final=_replace_inputs(final,request)
+    stem_final=L([("signal",R(schema=C("asterion.audio-blocks/1"),sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
+        channels=G(At(G(state,"/previous"),G(V("source"),"/id")),"/shape/1"),gain=G(V("master"),"/measurement/masterGain"),blocks=G(V("source"),"/blocks"))),
+        ("encoded",invoke("blocks_wav",R(media=V("signal")))),
+        ("object",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),role=C("complete-stem"),source=G(V("source"),"/id")))),
+        ("resource",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),role=C("complete-stem-bytes"),source=G(V("source"),"/id"))))],
+        R(artifact=R(id=V("resource"),bytes=G(V("encoded"),"/bytes"),mime=G(V("encoded"),"/mime"),sha256=G(V("encoded"),"/sha256"),
+            filename=Concat(C("Asterion-stem-"),G(V("source"),"/id"),C(".wav")),construction=G(V("result"),"/construction")),
+            object=R(id=V("object"),kind=C("Object"),type=C("media:audio"),payload=R(title=G(V("source"),"/id"),role=C("executable.results"),resource=V("resource"),mime=C("audio/wav"),
+                sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),sourceRole=G(V("source"),"/id"),construction=G(V("result"),"/construction"),
+                exports=List(R(format=C("wav"),resource=V("resource"),filename=C("Asterion-complete-stem.wav")))))))
+    define("finish",["state","scope","context"],L([
+        ("blocks",call("blocks",state,C(None),V("context"))),
+        ("sources",Map(G(state,"/score/sources"),R(id=G(V("item"),"/id"),blocks=call("blocks",state,G(V("item"),"/id"),V("context"))))),
+        ("master",invoke("block_master",R(blocks=V("blocks"),references=V("sources"),sampleRate=C(plan["sample_rate"]),ceiling=C(plan["master_ceiling"])))),
+        ("wav",invoke("blocks_wav",R(media=G(V("master"),"/signal")))),("flac",invoke("blocks_flac",R(media=G(V("master"),"/signal")))),
+        ("result",final),("stems",Map(V("sources"),stem_final,"source"))],Merge(V("result"),R(
+            artifacts=Concat(G(V("result"),"/artifacts"),Map(V("stems"),G(V("item"),"/artifact")),G(state,"/artifacts")),
+            objects=Concat(G(V("result"),"/objects"),Map(V("stems"),G(V("item"),"/object"))),
+            outputs=Concat(G(V("result"),"/outputs"),Map(V("stems"),G(V("item"),"/object/id")))))))
+    retained_ids=Map(describe,G(V("item"),"/artifact"))
+    completed=Both({"op":"not","value":first},Q("eq",G(V("state"),"/offset"),G(V("state"),"/totalSamples")))
+    progress=R(state=C("incomplete-long-sound-candidate"),sampleOffset=G(V("next"),"/offset"),totalSamples=G(V("next"),"/totalSamples"),
+        artifacts=G(V("next"),"/artifacts"),objects=C([]),outputs=C([]),globalForm=G(V("next"),"/score/sections"),independentAcceptance=C("pending"))
+    stage=L([("scope",scope),
+        ("prior",T(first,C(None),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.long-sound-continuation/1")),Q("eq",G(prior,"/scope"),V("scope")),
+            Q("eq",G(prior,"/sound/schema"),C("asterion.long-sound-state/1"))),G(prior,"/sound"),"authenticated-long-sound-state-and-dependency-scope"))),
+        ("state",T(first,call("initialize",request),V("prior"))),
+        ("complete",completed),
+        ("next",T(Either(first,V("complete")),V("state"),call("step",V("state"),V("scope"),I("/operationSeed")))),
+        ("result",T(V("complete"),call("finish",V("state"),V("scope"),context),progress))],
+        R(protocol=C("asterion.continuation/1"),status=T(V("complete"),C("completed"),C("yielded")),
+            phase=T(V("complete"),C("complete-mastered-long-sound-candidate"),T(first,C("retained-complete-form"),C("retained-continuous-acoustic-window"))),
+            nativeState=V("result"),continuation=T(V("complete"),C(None),R(schema=C("asterion.long-sound-continuation/1"),scope=V("scope"),sound=V("next"))),retainedArtifacts=retained_ids))
+    authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),Q("eq",G(context,"/authenticated"),C(True)),
+        Q("eq",G(context,"/entry/mechanism"),C(plan["mechanism_identity"])),Q("eq",G(context,"/entry/namespace"),C(namespace)),
+        Q("eq",G(context,"/entry/revision"),G(captured,"/revision")),Q("eq",G(context,"/request"),captured),Q("eq",G(context,"/context"),I("/context")),
+        *[Q("eq",G(context,"/task/"+name),I("/task/"+name)) for name in ("id","stage","idempotenceKey")])
+    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,
+        "body":L([("taskContext",{"op":"native.query","request":C({"operation":"taskContext"})})],Require(authentic,stage,"live-host-authenticated-long-sound-task"))}

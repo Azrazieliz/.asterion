@@ -86,7 +86,7 @@ impl NativeRouter{
             if !operative::sandbox::IMPORTS.contains(&name){return Err("E_PERMISSION: undeclared ABI import".into());}
             Ok(name.to_owned())
         }).collect::<Result<BTreeSet<String>>>()?;
-        let seed=seed.map(|seed|serde_json::from_value::<[u8;32]>(seed.clone())).transpose()?.unwrap_or([0;32]);
+        let seed=direct_experience::decode_seed(seed)?;
         let remaining_work=maximum_work.checked_sub(budget.work).filter(|work|*work>=2).ok_or("E_RESOURCE_EXHAUSTED: invocation execution grant after actual admission")?;
         let total_memory=usize::try_from(module_working)?;
         let runtime_reservation=body.bytes.len().checked_mul(8).and_then(|bytes|bytes.checked_add(128<<10)).ok_or("E_RESOURCE_EXHAUSTED: portable runtime reservation")?;
@@ -97,7 +97,8 @@ impl NativeRouter{
         let mut path=self.path.clone();path.push(call_id);
         let calls=NativeRouter{sources:self.sources.clone(),root:namespace.into(),root_revision:revision.into(),path,now:self.now,caller:self.caller.clone(),
             trust:self.trust.clone(),leases:self.leases.clone(),clips:self.clips.clone(),mechanism:Some(id.clone()),cancel:cancel.clone(),continuations:self.continuations.clone(),live_clock:self.live_clock,
-            consumption:self.consumption.clone(),transients:self.transients.clone(),resources:self.resources.clone(),reads:self.reads.clone(),task_read:self.task_read.clone(),staged_reads:self.staged_reads.clone(),acquisition_scope:self.acquisition_scope.clone(),acquisition_storage:self.acquisition_storage.clone()};
+            consumption:self.consumption.clone(),transients:self.transients.clone(),resources:self.resources.clone(),reads:self.reads.clone(),
+            task_read:self.task_read.as_ref().filter(|binding|binding.owned_by(namespace,revision)).cloned(),staged_reads:self.staged_reads.clone(),acquisition_scope:self.acquisition_scope.clone(),acquisition_storage:self.acquisition_storage.clone(),acquisition_context:self.acquisition_context.clone()};
         use sha2::Digest as _;
         let hash=format!("{:x}",sha2::Sha256::digest(&body.bytes));
         let mut result=operative::sandbox::invoke(&body.bytes,&hash,mechanism["entry"].as_str().unwrap_or("invoke"),vec![input],policy,Box::new(calls),cancel.clone())?;

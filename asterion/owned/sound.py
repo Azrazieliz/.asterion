@@ -54,7 +54,7 @@ def signal_graph_schema(*, maximum_nodes, maximum_edges, text_bytes=4096):
 
 
 def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_bytes=4096,
-                     maximum_graph_nodes=None, maximum_graph_edges=None):
+                     maximum_graph_nodes=None, maximum_graph_edges=None,causal_graph=None):
     label = {"type": "string", "minLength": 1, "maxLength": text_bytes}
     number = {"type": "number", "maxDigits": 20}
     positive = {**number, "minimum": 0}
@@ -80,6 +80,10 @@ def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_
     graph_nodes = maximum_events if maximum_graph_nodes is None else maximum_graph_nodes
     graph_edges = maximum_events + maximum_sources if maximum_graph_edges is None else maximum_graph_edges
     schema["properties"]["signalGraph"] = signal_graph_schema(maximum_nodes=graph_nodes, maximum_edges=graph_edges, text_bytes=text_bytes)
+    if causal_graph is not None:
+        from .signal_graph_native import graph_schema
+        schema["properties"]["signalGraph"]={"oneOf":[schema["properties"]["signalGraph"],graph_schema(
+            maximum_nodes=graph_nodes,maximum_edges=graph_edges,text_bytes=text_bytes,policy=causal_graph)]}
     return schema
 
 

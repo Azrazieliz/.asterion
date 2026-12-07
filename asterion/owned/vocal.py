@@ -14,6 +14,7 @@ def performance_record(pronunciation, performance, *, sample_rate, sample_count,
     import numpy as np
     duration = performance["duration"].detach().double().cpu().numpy()[0]
     hz = performance["hz"].detach().double().cpu().numpy()[0]
+    voiced_values = performance["voiced"].detach().double().cpu().numpy()[0]
     effort_values = performance["effort"].detach().double().cpu().numpy()[0]
     register_values = performance["register_logits"].detach().double().cpu().numpy()[0].argmax(-1)
     if any(str(int(index)) not in registers for index in register_values):
@@ -40,7 +41,7 @@ def performance_record(pronunciation, performance, *, sample_rate, sample_count,
     else:
         segments = timeline["segments"]
     inventory = pronunciation["inventory"]
-    units, pitch, effort, register = [], [], [], []
+    units, pitch, voicing, effort, register = [], [], [], [], []
     for index, segment in enumerate(segments):
         unit = pronunciation["units"][segment["phone_index"]]
         phoneme = inventory[str(unit["phone"])]
@@ -48,12 +49,13 @@ def performance_record(pronunciation, performance, *, sample_rate, sample_count,
             "language": phoneme["language"], "startSample": segment["start_sample"], "endSample": segment["end_sample"],
             "literalSpan": [unit["start"], unit["end"]], "boundary": unit["boundary"], "stress": unit["stress"]})
         pitch.append({"sample": segment["start_sample"], "valueHz": float(hz[index])})
+        voicing.append({"sample": segment["start_sample"], "value": float(voiced_values[index])})
         effort.append({"sample": segment["start_sample"], "value": segment["effort"]})
         register.append({"sample": segment["start_sample"], "value": segment["register"]})
     if not units or units[-1]["endSample"] > sample_count:
         raise OwnedFault("invalid_performance", "Typed vocal intervals do not fit their retained clock")
     return {"sampleRate": sample_rate, "sampleCount": sample_count, "units": units, "pitch": pitch,
-            "effort": effort, "register": register, "mode": mode, "acousticHopSamples": hop,
+            "voicing": voicing, "effort": effort, "register": register, "mode": mode, "acousticHopSamples": hop,
             "clock": {"timeUnit": "s", "sampleRate": sample_rate, "origin": {"numerator": 0, "denominator": 1}},
             "pronunciation": pronunciation, "nativeTimeline": timeline, "canonicalIdentity": None}
 

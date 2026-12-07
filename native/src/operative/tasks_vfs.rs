@@ -12,7 +12,7 @@ use super::{contended,Budget,Result};
 use fs2::FileExt;
 use rusqlite::{ffi,Connection,OpenFlags};
 use sha2::{Digest,Sha256};
-use std::{ffi::{CStr,CString,c_char,c_int,c_void},fs::{File,OpenOptions},io::{Read,Write},path::{Path,PathBuf},ptr,
+use std::{ffi::{CStr,CString,c_char,c_int,c_void},fs::{File,OpenOptions},io::{Read,Write,Seek,SeekFrom},path::{Path,PathBuf},ptr,
     sync::{Arc,atomic::{AtomicU64,Ordering}}};
 
 const POLICY:&str="storage.quota";
@@ -123,6 +123,16 @@ impl Registration{
         Ok(Connection::open_with_flags_and_vfs(self.state.quota.root.join("tasks.sqlite3"),flags,name)?)}
     pub fn main_limit(&self)->u64{self.state.quota.main_limit}
     pub fn root(&self)->&Path{&self.state.quota.root}
+    /// Host-created candidate bytes share the journal's exact physical quota
+    /// and temporary-file recovery namespace. No path reaches owned code.
+    pub(super) fn stage_output(&self)->Result<StageFile>{
+        let quota=self.state.quota.clone();let _growth=quota.lock()?;
+        let path=quota.root.join(format!("{TEMP_PREFIX}output-{}-{}",std::process::id(),sequence()?));
+        if !quota.admitted(&path,0)?{return Err("E_RESOURCE_EXHAUSTED: task output staging store".into());}
+        let file=OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
+        if let Err(error)=FileExt::try_lock_exclusive(&file){let _=std::fs::remove_file(&path);return Err(error.into());}
+        Ok(StageFile{file,path,quota,_registration:self._lease.try_clone()?})
+    }
     pub fn describe(&self)->Result<serde_json::Value>{let _lock=self.state.quota.lock()?;let(extent,main)=usage(self.root())?;
         Ok(serde_json::json!({"managedFileBytes":extent,"maximumManagedFileBytes":self.state.quota.maximum,"mainFileBytes":main,
             "maximumMainFileBytes":self.main_limit(),"checkpointReserveBytes":self.main_limit().saturating_sub(main),"measure":"sum of regular-file byte extents; host filesystem overhead is separate"}))}
@@ -137,6 +147,28 @@ impl Registration{
     }
 }
 impl Drop for Registration{fn drop(&mut self){unsafe{ffi::sqlite3_vfs_unregister(&mut *self.vfs);}}}
+
+/// A private, leased file whose extending writes use the same cross-process
+/// quota lock as SQLite. Closing it deletes uncheckpointed bytes. After a
+/// crash the existing recover_temporary path proves its lease absent first.
+pub(super) struct StageFile{file:File,path:PathBuf,quota:Arc<Quota>,_registration:File}
+impl StageFile{
+    pub(super) fn len(&self)->Result<u64>{Ok(self.file.metadata()?.len())}
+    pub(super) fn write_at(&mut self,start:u64,bytes:&[u8])->Result<()>{
+        let next=start.checked_add(bytes.len()as u64).ok_or("E_LIMIT: streamed candidate extent")?;
+        let _growth=self.quota.lock()?;
+        if !self.quota.admitted(&self.path,next)?{return Err("E_RESOURCE_EXHAUSTED: actual task spool and database recovery reserve".into());}
+        self.file.seek(SeekFrom::Start(start))?;self.file.write_all(bytes)?;Ok(())
+    }
+    pub(super) fn read_at(&mut self,start:u64,bytes:&mut[u8])->Result<()>{
+        if start.checked_add(bytes.len()as u64).is_none_or(|end|end>self.file.metadata().map(|m|m.len()).unwrap_or(0)){
+            return Err("E_RANGE: actual staged output slice".into());}
+        self.file.seek(SeekFrom::Start(start))?;self.file.read_exact(bytes)?;Ok(())
+    }
+    pub(super) fn sync(&self)->Result<()>{self.file.sync_all()?;Ok(())}
+    pub(super) fn resident_bytes(&self)->u64{4096+self.path.as_os_str().as_encoded_bytes().len()as u64}
+}
+impl Drop for StageFile{fn drop(&mut self){let _=std::fs::remove_file(&self.path);}}
 
 #[repr(C)]
 struct FileHeader{base:ffi::sqlite3_file,context:*mut FileContext}

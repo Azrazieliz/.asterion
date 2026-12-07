@@ -64,11 +64,72 @@ def get_object(session,revision,identity,kind="objects"):
 def register(case,session):
     info=session.request({"method":"capabilities"})
     constructed=case["constructed"]
-    result=session.request({**case["construction"],"method":"nativeRegisterConstructed","registrationGrant":True,
+    opening={name:case["construction"][name] for name in ("construct","edit","signingKeyFile","trustedKeys","revokedKeys","minimumEpochs","budget","observedTime")
+        if name in case["construction"]}
+    result=session.request({**opening,"method":"nativeRegisterConstructed","registrationGrant":True,
         **{name:constructed[name] for name in ("namespace","revision","object","manifestChunk","path")},
         "expected":info["revision"],"registrationExpires":case["registrationExpires"],"registrationCost":case["registrationCost"]})
     assert result["receiverUnchanged"] is True
     return result
+
+
+def test_registration_observes_complete_bytes_inside_its_actual_caller_grant(actual_collection_case):
+    case=actual_collection_case
+    with case["library"].open(case["taxonomyCopy"],**case["taxonomyOptions"]) as session:
+        baseline=session.request({"method":"capabilities"})
+        handle=register(case,session)
+        assert handle["closureObservation"]["complete"] is True
+        assert handle["closureObservation"]["rawBytes"]>0
+        assert handle["budget"]["readBytes"]>=handle["closureObservation"]["rawBytes"]
+        assert handle["budget"]["work"]>0 and handle["budget"]["outputBytes"]>0
+        assert session.request({"method":"capabilities"})["revision"]==baseline["revision"]
+        # A registered query is an actual read of the independently owned file,
+        # not a copy of the descriptive registration result.
+        queried=session.request({"method":"nativeQuery","operation":"get","kind":"objects","id":handle["object"],
+            "namespace":handle["namespace"],"revision":handle["revision"],"expected":handle["revision"],"limit":1,
+            "lease":handle["lease"],"lease_epoch":handle["lease_epoch"],"generation":handle["generation"],"selector":"","hostView":False})
+        assert queried["complete"] is True and queried["records"][0]["id"]==handle["object"]
+
+
+@pytest.mark.parametrize("dimension",["work","read_bytes","output_bytes"])
+def test_denied_registration_never_admits_a_query_grant_or_changes_receiver(actual_collection_case,dimension):
+    case=actual_collection_case
+    with case["library"].open(case["taxonomyCopy"],**case["taxonomyOptions"]) as session:
+        baseline=session.request({"method":"capabilities"})
+        original_limits=case["construction"].get("budget",case["taxonomyOptions"].get("budget"))
+        assert original_limits is not None, "Frozen acceptance authority must capture its complete native limits"
+        denied={**case,"construction":{**case["construction"],"budget":{**original_limits,dimension:1}}}
+        with pytest.raises(Fault) as failure:register(denied,session)
+        assert failure.value.code=="E_RESOURCE_EXHAUSTED"
+        assert session.request({"method":"capabilities"})["revision"]==baseline["revision"]
+        target=case["constructed"]
+        with pytest.raises(Fault) as unavailable:
+            session.request({"method":"nativeQuery","operation":"get","kind":"objects","id":target["object"],
+                "namespace":target["namespace"],"revision":target["revision"],"expected":target["revision"],"limit":1,"hostView":False})
+        assert unavailable.value.code in {"E_PERMISSION","E_DEPENDENCY","E_UNAVAILABLE"}
+
+
+def test_original_capture_meters_real_storage_without_expanding_it_into_the_reply(actual_collection_case):
+    case=actual_collection_case
+    original=Path(case["taxonomyCopy"]).parent/"authored-input-counterexample.bin"
+    # Created only when this future regression is explicitly executed. These
+    # bytes exercise streaming/deduplication, not acquired product competence.
+    raw=bytes(range(256))*1024
+    original.write_bytes(raw)
+    source_hash=sha256(raw).hexdigest()
+    limits=case["taxonomyOptions"]["budget"]
+    assert limits["output_bytes"]>len(raw)+65536
+    with case["library"].open(case["taxonomyCopy"],**case["taxonomyOptions"]) as session:
+        baseline=session.request({"method":"capabilities"})
+        imported=session.request({"method":"nativeImport","path":str(original),"mime":"application/octet-stream",
+            "filename":original.name,"maximumBytes":len(raw),"expectedSha256":source_hash,"budget":limits,"maximumReplyBytes":16384})
+        assert imported["sha256"]==source_hash and imported["size"]==len(raw)
+        assert imported["budget"]["readBytes"]>=2*len(raw)
+        assert imported["budget"]["outputBytes"]>=imported["retainedNativeBytes"]>len(raw)
+        assert len(canonical(imported))<16384<imported["retainedNativeBytes"]
+        observed=b"".join(session.stream(imported["object"],imported["revision"],handle=imported))
+        assert observed==raw and sha256(original.read_bytes()).hexdigest()==source_hash
+        assert session.request({"method":"capabilities"})["revision"]==baseline["revision"]
 
 
 def propose(case,session,character):

@@ -37,6 +37,7 @@ class TrainingPlan:
     requires_native_construction: bool = False
     owned_assets: dict = field(default_factory=dict)
     observation_modality: str = ""
+    audio_prefix_samples: int = 0
 
     def __post_init__(self):
         if self.objective not in ("codec", "flow", "sequence", "geometry", "perception", "edit-localization", "voice-performance", "voice-alignment", "speech-transcription", "writing-entailment", "creator"):
@@ -47,12 +48,14 @@ class TrainingPlan:
             raise OwnedFault("invalid_training_plan", "Invalid optimization policy")
         if self.dtype not in ("float32", "bfloat16"):
             raise OwnedFault("invalid_training_plan", "Unsupported acquisition dtype")
-        if self.sequence_root not in ("", "structure", "program", "observation", "frontend", "planner", "revision", "semantic_parser", "entailment", "linguistic", "knowledge", "native_structure", "reference_observation", "analytic_drawing", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "artwork_plan", "transcription", "radiance_scene"):
+        if self.sequence_root not in ("", "structure", "long_form", "program", "observation", "frontend", "planner", "revision", "semantic_parser", "entailment", "linguistic", "knowledge", "native_structure", "reference_observation", "analytic_drawing", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "artwork_plan", "transcription", "radiance_scene"):
             raise OwnedFault("invalid_training_plan", "Sequence acquisition target is not an owned native component")
         if self.media_root not in ("", "audio", "waveform", "surface_texture"):
             raise OwnedFault("invalid_training_plan", "Media acquisition target is not an owned component")
         if self.observation_modality not in ("", "image", "audio", "video", "geometry", "text") or self.observation_modality and self.sequence_root != "observation":
             raise OwnedFault("invalid_training_plan", "Actual source observation acquisition must select its owned modality/sequence path")
+        if type(self.audio_prefix_samples) is not int or self.audio_prefix_samples<0 or self.audio_prefix_samples and (self.objective!="flow" or self.media_root!="audio" or self.audio_prefix_samples<2):
+            raise OwnedFault("invalid_training_plan","Acoustic continuation acquisition needs an actual positive prior-audio prefix and the owned audio field")
 
 
 def spectral_loss(actual, expected):
@@ -258,6 +261,10 @@ def loss_for(model, sample, plan, generator):
     if plan.objective == "flow":
         flow = getattr(model, plan.media_root) if plan.media_root else getattr(model, "audio", getattr(model, "waveform", model))
         media = sample["media"]
+        if plan.audio_prefix_samples:
+            prefix=plan.audio_prefix_samples;previous=sample.get("source")
+            if model.spec.profile!="E05" or previous is None or media.ndim!=3 or previous.shape!=media.shape or prefix+2>media.shape[-1] or not torch.equal(previous[...,:prefix],media[...,:prefix]) or torch.count_nonzero(previous[...,prefix:]).item()!=0:
+                raise OwnedFault("invalid_target","Continuation supervision must expose only the actual prior audio and retain its exact aligned target prefix")
         # Detached targets prevent the velocity loss collapsing the codec.
         latent = flow.codec.encode(media)
         target = latent.detach()
@@ -277,6 +284,11 @@ def loss_for(model, sample, plan, generator):
         loss = F.mse_loss(predicted, target - noise)
         reconstructed = flow.codec.decode(latent, media.shape[2:])
         loss = loss + plan.codec_weight * reconstruction_loss(reconstructed, media, flow.dimensions)
+        if plan.audio_prefix_samples:
+            estimate=flow.codec.decode(state+(1-broadcast)*predicted,media.shape[2:])
+            prefix=plan.audio_prefix_samples
+            loss=loss+plan.locality_weight*F.l1_loss(estimate[...,:prefix],media[...,:prefix])
+            loss=loss+plan.temporal_weight*F.l1_loss(estimate[...,prefix-2:prefix+2].diff(dim=-1),media[...,prefix-2:prefix+2].diff(dim=-1))
         if "protected" in sample:
             protection = sample["protected"]
             if protection.shape != reconstructed.shape and protection.shape != reconstructed[:, :1].shape:
@@ -468,7 +480,7 @@ REQUIRED_ACQUISITION_COMPONENTS = {
     "E02": frozenset({"codec", "realistic-image-flow", "native-conditioning", "radiometric-construction", "edit-localization"}),
     "E03": frozenset({"geometry", "native-surface", "reference-reconstruction", "reference-correspondence", "surface-codec", "surface-flow", "native-conditioning"}),
     "E04": frozenset({"temporal-codec", "temporal-flow", "spatial-motion", "spatial-construction", "artwork-correspondence", "native-conditioning", "edit-localization"}),
-    "E05": frozenset({"sound-structure", "audio-codec", "audio-flow", "native-conditioning"}),
+    "E05": frozenset({"sound-structure", "long-form-sound", "audio-codec", "audio-flow", "audio-continuation", "native-conditioning"}),
     "E06": frozenset({"phonology", "singing-score", "singing-alignment", "vocal-identity-construction", "speech-transcription", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
     "E07": frozenset({"discourse-plan", "discourse-revision", "language-realization", "document-revision", "semantic-repair", "duplex-semantic-parser", "semantic-entailment"}),
     "E08": frozenset({"perception", "native-observation", "native-conditioning", "observation-correction"}),
@@ -514,6 +526,7 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             "analytic-drawing": ("sequence", "analytic_drawing", ""),
             "surface-flow": ("flow", "", "surface_texture"), "temporal-codec": ("codec", "", ""),
             "temporal-flow": ("flow", "", ""), "sound-structure": ("sequence", "structure", ""),
+            "long-form-sound": ("sequence", "long_form", ""), "audio-continuation": ("flow", "", "audio"),
             "spatial-motion": ("sequence", "spatial_plan", ""),
             "spatial-construction": ("sequence", "spatial_scene", ""),
             "artwork-correspondence": ("sequence", "artwork_plan", ""),
@@ -541,6 +554,8 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             raise OwnedFault("invalid_acquisition", "Stage does not optimize the required actual owned component", component=component, expected=expected)
         if component.startswith("source-") and plan.observation_modality != component.removeprefix("source-"):
             raise OwnedFault("invalid_acquisition", "Raw evidence acquisition stage selects a different actual owned perceptual path")
+        if component=="audio-continuation" and plan.audio_prefix_samples<2:
+            raise OwnedFault("invalid_acquisition","The continuation component must actually optimize known-prefix acoustic conditioning")
         component_assets = {**assets, "acquisition_components": [*completed, component], "quality_state": "unvalidated"}
         plan = replace(plan, owned_assets=component_assets, requires_native_construction=component == "native-conditioning" or architecture.profile=="E08" and component in ("native-observation","observation-correction") or plan.requires_native_construction)
         trainer = Trainer(model, architecture, plan, corpus, budget, grants=grants, expected_corpus=pin,

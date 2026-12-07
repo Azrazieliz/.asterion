@@ -122,7 +122,11 @@ impl NativeSession{
         }
         self.source=PackageSnapshot::new(Arc::new(opened));self.scene_cache=Default::default();self.media_cache=Default::default();self.view_state["selected"]=Value::Null;
         self.resolved.clear();self.staged.clear();self.continuations.lock().map_err(|_|"E_INTERNAL: experience continuation invalidation")?.clear();
-        self.leases.lock().map_err(|_|"E_INTERNAL: experience lease invalidation")?.invalidate_handles()?;
+        // This narrow publisher proved that only memory/policy changed and
+        // pinned the previous immutable Reader. Keep already authorized
+        // historical result views usable. New receiver calls still require
+        // exact current revision/clip keys; general operative edits retain
+        // their ordinary handle invalidation and revalidation behavior.
         let result=json!({"status":"committed","namespace":namespace.to_string(),"revision":revision.to_string(),"published":true,"experience":receipt,
             "memoryAdmission":admission,"budget":b.receipt()});b.output(&result)?;Ok(result)
     }

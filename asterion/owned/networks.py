@@ -373,6 +373,7 @@ class SoundModel(nn.Module):
         super().__init__()
         self.spec = spec
         self.structure = NativeSequence(spec)
+        self.long_form = NativeSequence(spec)
         self.audio = MediaFlow(spec, dimensions=1, channels=spec.input_channels)
         self.score_context = nn.Linear(spec.width, spec.context_width)
 

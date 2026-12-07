@@ -24,6 +24,7 @@ from .independent_package import IndependentPackageReader, Limits as ReaderLimit
 from .ownership import MemoryOwner, inventory
 from .package_observation import native_deadline, observe_three_readers, ReaderGrant
 from .experiment_authority import ExperimentCapability, HOST_METHODS, SENSITIVE_FIELDS, operation_capability
+from .native_backend import _native_grant
 
 
 def fail(code, message, **details):
@@ -342,10 +343,11 @@ class NativeExperimentSession:
         request_size = sum(inventory(call).values())
         # The C call's output bytes and Python's decoded tree coexist. The
         # complete configured worst case is admitted before crossing the ABI.
-        output_limit = min(self.grant.output_bytes, max(0, (available - request_size * 3 - 65536) // 96))
-        if output_limit <= 0:
+        output_limit = min(self.grant.output_bytes, self.budget.max_outputs - self.budget.output_bytes)
+        reply_limit = min(output_limit, max(0, (available - request_size * 3 - 65536) // 96))
+        if reply_limit <= 0:
             fail("resource_exhausted", "No complete native response/JSON workspace remains")
-        bridge = output_limit * 96 + request_size * 3 + 65536
+        bridge = reply_limit * 96 + request_size * 3 + 65536
         native_memory = self._native_reservations[role]
         if native_memory < 65536 or remaining_work <= 0:
             fail("resource_exhausted", "Native call, retained observations and host projection exceed the trial grant")
@@ -355,74 +357,93 @@ class NativeExperimentSession:
             if not isinstance(selected, dict) or set(selected) != set(limits) or any(type(value) is not int or value < 0 for value in selected.values()):
                 fail("invalid_budget", "A shortened native trial budget must give every exact resource dimension")
             limits = {key: min(value, selected[key]) for key, value in limits.items()}
+        if limits["work"] <= 0 or limits["output_bytes"] <= 0:
+            fail("resource_exhausted", "No execution or retained-output allowance remains")
         call["budget"] = limits
+        # A retained conventional artifact or candidate container spends the
+        # output allowance while remaining on the bounded native store. Only
+        # the actual reply enters the C buffer and Python projection.
+        reply_limit = min(reply_limit, limits["output_bytes"])
+        call["maximumReplyBytes"] = reply_limit
         if isinstance(call.get("params"), dict):
             call["params"].pop("budget", None)
         session = self.sessions[role]
         self.budget.charge(reserve=bridge)
         retained_bridge = bridge
-        attempted, accounted = False, False
         try:
             start = time.monotonic_ns()
-            with native_deadline(session, deadline, self.budget.cancelled):
-                attempted = True
-                result = session.request(call)
+            # Debit before crossing the effectful ABI. Interrupted calls and
+            # malformed/missing receipts retain their admitted work/output
+            # ceiling, including when cancellation remains asserted.
+            with _native_grant(self.budget, limits) as debit:
+                granted = debit["limits"]
+                call["budget"] = granted
+                call["maximumReplyBytes"] = min(reply_limit, granted["output_bytes"])
+                with native_deadline(session, deadline, self.budget.cancelled):
+                    result = session.request(call)
+                if not isinstance(result, dict):
+                    fail("invalid_receipt", "Native experiment returned no named result envelope")
+                reply_bytes = len(canonical(result))
+                if reply_bytes > call["maximumReplyBytes"]:
+                    fail("invalid_receipt", "Actual native reply exceeds its separately admitted transfer extent")
+                receipt = result.get("receipt", {})
+                observed = result.get("budget", {})
+                if not isinstance(receipt, dict) or not isinstance(observed, dict):
+                    fail("invalid_receipt", "Native accounting must be an actual named receipt")
+                if any(name in observed and (type(observed[name]) is not int or observed[name] < 0)
+                       for name in ("work", "outputBytes")):
+                    fail("invalid_receipt", "Native resource counters must be nonnegative integers")
+                if type(observed.get("work")) is int:
+                    work = observed["work"]
+                    accounting = "actual_native_budget"
+                elif type(receipt.get("fuel")) is int and type(receipt.get("hostWork")) is int:
+                    work = receipt["fuel"] + receipt["hostWork"]
+                    accounting = "actual_native_receipt"
+                else:
+                    work = granted["work"]
+                    accounting = "reserved_unreported_ceiling"
+                if type(observed.get("outputBytes")) is int:
+                    output = max(reply_bytes, observed["outputBytes"])
+                    output_accounting = "actual_native_budget"
+                else:
+                    output = granted["output_bytes"]
+                    output_accounting = "reserved_unreported_ceiling"
+                if not 0 <= work <= granted["work"] or not 0 <= output <= granted["output_bytes"]:
+                    fail("invalid_receipt", "Native resource observation exceeds its actual granted ceiling")
+                debit["work"], debit["output"] = work, output
             elapsed = time.monotonic_ns() - start
             extent = sum(inventory(result).values())
             if extent > bridge:
                 fail("resource_exhausted", "Actual native response escaped its admitted Python projection")
-            # Exact execution counters are observed only when supplied by the
-            # existing native boundary. Wall time is independently measured.
-            receipt = result.get("receipt", {}) if isinstance(result, dict) else {}
-            observed = result.get("budget", {}) if isinstance(result, dict) else {}
-            if type(observed.get("work")) is int:
-                work = observed["work"]
-                accounting = "actual_native_budget"
-            elif type(receipt.get("fuel")) is int and type(receipt.get("hostWork")) is int:
-                work = receipt["fuel"] + receipt["hostWork"]
-                accounting = "actual_native_receipt"
-            else:
-                # Reserve the ceiling for an unreported operation, rather
-                # than inventing a zero-cost measured native observation.
-                work = limits["work"]
-                accounting = "reserved_unreported_ceiling"
-            if not 0 <= work <= limits["work"]:
-                fail("invalid_receipt", "Native work observation exceeds its actual granted ceiling")
-            self.budget.charge(work=work)
-            accounted = True
             observation = {"operation": method, "requestDigest": digest(request), "resultDigest": digest(result),
                 "wallNanoseconds": elapsed, "nativeReceipt": receipt, "nativeBudget": observed,
-                "workAccounting": accounting}
+                "workAccounting": accounting, "outputAccounting": output_accounting,
+                "replyBytes": reply_bytes, "chargedOutputBytes": output}
             if binding is not None:
                 observation["hostBinding"] = binding
                 observation["nativeOperation"] = request.get("operation")
             own_construct = method in {"nativeConstruct", "nativePublishCandidate"} and call.get("path") == str(self.paths[role])
-            own_memory = method in {"nativeExperience", "nativeLearningCycle"} and result.get("published") is True
+            memory_publication = result.get("operationalMemory", {}).get("publication", {})
+            own_memory = (method in {"nativeExperience", "nativeLearningCycle"} and result.get("published") is True) or memory_publication.get("published") is True
             if method in {"conversationCommit", "nativeCommitPatch"} or own_construct or own_memory:
                 # Both actual owner-commit boundaries return the committed
                 # immutable revision. Do not start an unbudgeted second call
                 # after publication merely to reconstruct that observation.
-                if (method in {"conversationCommit", "nativeCommitPatch"} and result.get("status") != "committed") or result.get("namespace", self.files[role].namespace) != self.files[role].namespace:
+                publication = memory_publication if memory_publication.get("published") is True else result
+                if (method in {"conversationCommit", "nativeCommitPatch"} and publication.get("status") != "committed") or publication.get("namespace", self.files[role].namespace) != self.files[role].namespace:
                     fail("invalid_publication", "Actual native owner publication returned another identity/status")
-                revision = result.get("revision")
+                revision = publication.get("revision")
                 if not isinstance(revision, str) or len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
                     fail("invalid_publication", "Actual fixture publication returned no immutable revision")
                 observation["previousRevision"], observation["publishedRevision"] = self.revisions[role], revision
                 self.revisions[role] = revision
                 self.options[role]["revision"] = revision
-                if own_construct or result.get("sessionState") == "reopen-required":
+                if own_construct or publication.get("sessionState") == "reopen-required":
                     self._reopen_required.add(role)
             call = None
             owner.claim({"result": result, "observation": observation}, credit=retained_bridge)
             retained_bridge = 0
             return result, observation
-        except BaseException:
-            if attempted and not accounted and not self.budget.cancelled():
-                # The C error buffer has no execution counters. Reserve the
-                # actual attempted call's entire admitted work ceiling rather
-                # than letting failed experiments erase their consumed work.
-                self.budget.charge(work=limits["work"])
-            raise
         finally:
             if retained_bridge:
                 self.budget.release(retained_bridge)

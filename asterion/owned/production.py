@@ -257,6 +257,7 @@ class ProductionSession:
             from .motion import produce_spatial
             native = produce_spatial(self.model, self.tokenizer, request["native_scene"], context,
                 assets=self.assets, request=request, budget=self.context.budget, native_mask=self._context_mask)
+            native["gif_export_policy"] = request.get("gif_export_policy", self.assets.get("gif_export_policy"))
             return ProductionResult("E04", native)
         count, height, width = request["frames"], request["height"], request["width"]
         durations = [Fraction(x) for x in request["durations"]]
@@ -285,6 +286,7 @@ class ProductionSession:
         return ProductionResult("E04", {"frames": frames, "durations": durations, "latent": latent,
                                          "regions": request.get("regions", {}), "native_2d": True,
                                          "source_revision": request.get("source_revision"),
+                                         "gif_export_policy": request.get("gif_export_policy", self.assets.get("gif_export_policy")),
                                          "locality":None if source_pixels is None else locality,
                                          "completion_status": "generated_not_observed"})
 
@@ -787,6 +789,9 @@ class ProductionSession:
         elif result.profile == "E04":
             if format == "glb" and "scene" in state:
                 receipt = exports.glb(destination, state["scene"])
+            elif format == "gif":
+                receipt = exports.gif(destination, state["frames"], state["durations"],
+                    policy=state.get("gif_export_policy"), budget=self.context.budget)
             elif format in ("mp4", "webm", "mov"):
                 codec, pixels = {"mp4": ("libx264", "yuv420p"), "webm": ("libvpx", "yuv420p"), "mov": ("png", "rgba")}[format]
                 receipt = exports.video(destination, state["frames"], state["durations"], codec=codec, pixel_format=pixels, container_format=format)

@@ -259,6 +259,7 @@ def performance_functions(plan):
         ("segments", get(var("timeline"), "/segments")),
     ], record(sampleRate=const(plan["sample_rate"]), sampleCount=get(var("timeline"), "/samples"), units=unit_records,
         pitch=map_(var("segments"), "segment", record(sample=get(var("segment"), "/start_sample"), valueHz=at(get(var("performance"), "/hz/values"), var("index")))),
+        voicing=map_(var("segments"), "segment", record(sample=get(var("segment"), "/start_sample"), value=at(get(var("performance"), "/voiced/values"), var("index")))),
         effort=map_(var("segments"), "segment", record(sample=get(var("segment"), "/start_sample"), value=get(var("segment"), "/effort"))),
         register=map_(var("segments"), "segment", record(sample=get(var("segment"), "/start_sample"), value=get(var("segment"), "/register"))),
         mode=var("mode"), clock=record(timeUnit=const("s"), sampleRate=const(plan["sample_rate"]), sampleCount=get(var("timeline"), "/samples")),

@@ -1,0 +1,65 @@
+"""Future source fixtures only; native acquisition is separately authorized."""
+import copy
+import itertools
+import pytest
+from asterion.owned.contracts import OwnedFault
+from asterion.owned.native_corpus import corpus_pages
+from asterion.owned.portable_acquisition import compile_architecture_acquisition
+
+
+def source_sample():
+    return {"partition": "construction", "rightsReceipt": "actual-source-grant", "groups": ["actual-source-group"],
+        "canonicalAssetId": "existing-owner-media-identity", "ownerCorrections": {"state": "approved", "selection": "retained"},
+        "sources": {"image": {"kind": "original-media", "resource": {"namespace": "owner", "revision": "pin", "object": "owner:actual-source"},
+                              "sha256": "a" * 64, "bytes": 4, "mime": "image/png"}},
+        "preparations": [{"operation": "acquire/prepare/observe/image/actual", "source": "image", "selection": {"window": 0}, "fields": {"media": "/media"}}]}
+
+
+def test_native_corpus_pages_preserve_existing_identity_corrections_and_bounded_streaming():
+    names = ("owner:" + str(index) for index in itertools.count())
+    sample = source_sample()
+    original = copy.deepcopy(sample)
+    seen = []
+    def sources():
+        for index in range(5):
+            seen.append(index)
+            yield sample
+    pages = corpus_pages("owner", "owner:corpus", sources(), count=5, page_size=2, mint_identity=lambda: next(names))
+    first = next(pages)
+    assert seen == [0, 1]
+    assert len(first["payload"]["rows"]) == 2
+    assert first["payload"]["rows"][1]["canonicalAssetId"] == original["canonicalAssetId"]
+    assert first["payload"]["rows"][1]["ownerCorrections"] == original["ownerCorrections"]
+    rest = list(pages)
+    assert rest[-1]["type"] == "acquisition:corpus"
+    assert rest[-1]["payload"]["count"] == 5
+    assert len(rest[-1]["payload"]["pages"]) == 3
+    assert sample == original
+
+
+def test_interrupted_or_overlong_source_enumeration_cannot_emit_a_complete_corpus_header():
+    for actual in (1, 3):
+        names = ("owner:" + str(index) for index in itertools.count())
+        emitted = []
+        with pytest.raises(OwnedFault):
+            for record in corpus_pages("owner", "owner:corpus", (source_sample() for _ in range(actual)), count=2, page_size=1, mint_identity=lambda: next(names)):
+                emitted.append(record)
+        assert all(record["type"] != "acquisition:corpus" for record in emitted)
+
+
+def test_independent_sealed_truth_cannot_enter_native_training_index():
+    sample = source_sample()
+    sample["partition"] = "sealed"
+    with pytest.raises(OwnedFault):
+        list(corpus_pages("owner", "owner:corpus", [sample], count=1, page_size=1, mint_identity=lambda: "owner:page"))
+
+
+def test_native_topology_acquisition_enrolls_only_actual_owned_architecture_providers():
+    assert compile_architecture_acquisition([]) is None
+    limits = {"maximum_nodes": 128, "maximum_parameters": 32, "maximum_tensor_elements": 4096, "maximum_total_elements": 32768}
+    actual = compile_architecture_acquisition([{"kind": "native-architecture-synthesis", "operation": "construct/architecture/E07/actual",
+                                               "derivative": "E07", "architecture_limits": limits}])
+    assert actual["program"]["architectureProviders"] == {"E07": ["construct/architecture/E07/actual"]}
+    assert actual["program"]["derivatives"] == ["E07"]
+    assert actual["contract"]["effects"] == ["candidate:parameters"]
+    assert "parameters" not in actual["program"]

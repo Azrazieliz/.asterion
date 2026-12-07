@@ -174,6 +174,9 @@ pub(crate) fn request_encoded(id:u64,bytes:&[u8],transfer_copies:u64)->Result<Ve
     if !(1..=4).contains(&transfer_copies){return Err("E_INTERNAL: host response transfer allowance".into());}
     let host=get(id)?;let mut state=host.state.lock().map_err(|_|"E_INTERNAL")?;host.cancel.store(false,Ordering::Relaxed);
     let limits=parse_limits(&state)?;let q=parse_json(bytes,limits.clone(),&host.cancel)?;
+    let reply_maximum=match q.get("maximumReplyBytes"){
+        Some(value)=>Some(value.as_u64().filter(|bytes|*bytes>0).ok_or("E_TYPE: positive host reply transfer grant")?),None=>None,
+    };
     if bytes.len()>4<<20&&!matches!(q["method"].as_str(),Some("nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask")){
         return Err("E_LIMIT: ordinary native request".into());
     }
@@ -185,7 +188,8 @@ pub(crate) fn request_encoded(id:u64,bytes:&[u8],transfer_copies:u64)->Result<Ve
     let available=available.checked_sub(tree).and_then(|size|size.checked_sub(4096)).ok_or("E_RESOURCE_EXHAUSTED: host response tree and serialization scratch")?;
     let requested=q.get("budget").filter(|value|!value.is_null()).map(|value|serde_json::from_value::<crate::operative::Limits>(value.clone())).transpose()?;
     let maximum=available/transfer_copies;
-    let maximum=maximum.min(requested.as_ref().map_or(limits.output_bytes,|grant|grant.output_bytes.min(limits.output_bytes)));
+    let maximum=maximum.min(requested.as_ref().map_or(limits.output_bytes,|grant|grant.output_bytes.min(limits.output_bytes)))
+        .min(reply_maximum.unwrap_or(u64::MAX));
     struct Count<'a>{bytes:u64,maximum:u64,cancel:&'a AtomicBool}
     impl std::io::Write for Count<'_>{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{

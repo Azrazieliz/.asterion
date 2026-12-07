@@ -96,7 +96,9 @@ impl ParameterSource for NativeParameters<'_>{
         Tensor::new(dimensions,values)
     }
 }
-pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Budget<'_>,acquisition_authorized:bool,acquisition_storage:Option<&dyn crate::owned_training::CheckpointStorage>)->Result<Value>{
+pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Budget<'_>,acquisition_authorized:bool,
+    acquisition_storage:Option<&dyn crate::owned_training::CheckpointStorage>,acquisition_context:Option<&crate::owned_training::AcquisitionContext>,
+    task:Option<&operative::tasks::TaskReadBinding>)->Result<Value>{
     budget.check()?;
     let mechanism=source.record("mechanisms",mechanism_id,budget)?.ok_or("E_INCOMPLETE: invoking mechanism")?;
     let body=mechanism.get("payload").ok_or("E_TYPE: mechanism payload")?;
@@ -113,10 +115,38 @@ pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Bu
     let mut numeric=owned_inference::Budget::new(compute_memory,remaining);
     let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:budget.limits.read_bytes.saturating_sub(budget.read_bytes),reads:budget.read_meter()};
     let cancelled=budget.cancellation();
+    if q["kernel"]=="media.encode"&&program["format"]=="wav"&&program["sampleFormat"]=="float64"&&task.is_some(){
+        let task=task.ok_or("E_PERMISSION: actual retained waveform task capability")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_signal::stream::retain_float(program,&q["inputs"],task,source.namespace(),source.revision(),budget);budget.limits.memory_bytes=memory;
+        let result=result?;budget.output(&result)?;return Ok(result);
+    }
+    if q["kernel"]=="signal.program"&&program["operation"]=="master-blocks"&&q["inputs"]["blocks"][0].get("retained").is_some(){
+        let task=task.ok_or("E_PERMISSION: complete-stream mastering requires the live captured task artifact capability")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_signal::stream::master(program,&q["inputs"],task,budget);budget.limits.memory_bytes=memory;
+        let result=result?;budget.output(&result)?;return Ok(result);
+    }
+    if q["kernel"]=="media.encode"&&program["layout"]=="audio-blocks"&&q["inputs"]["media"]["blocks"][0].get("retained").is_some(){
+        let task=task.ok_or("E_PERMISSION: complete-stream encoding requires the live captured task artifact capability")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=crate::owned_signal::stream::encode(program,&q["inputs"],task,source.namespace(),source.revision(),budget);budget.limits.memory_bytes=memory;
+        let result=result?;budget.output(&result)?;return Ok(result);
+    }
     if q["kernel"]=="tensor.acquire"{
         if !acquisition_authorized||acquisition_storage.is_none()||body["acquisitionGrantRequired"]!=true||program["schema"]!="asterion.native-acquisition/1"{
             return Err("E_PERMISSION: exact host-granted owned parameter acquisition required".into());
         }
+        if program["source"]=="owned-architecture-corpus"{
+            let context=acquisition_context.ok_or("E_PERMISSION: actual owned proposal and immutable corpus admission required")?;
+            if context.enrollment!=operative::digest("native-acquisition-enrollment",program)?||context.recipe!=q["inputs"]["recipe"]||
+                context.program["source"]!="owned-architecture-corpus"||context.program["architecture"]["source"]["revision"]!=source.revision(){
+                return Err("E_INTEGRITY: actual native architecture admission changed before numerical execution".into());
+            }
+            let value=crate::owned_training::acquire(&context.program,&context.graphs,&q["inputs"],&parameters,&mut numeric,cancelled,&tensor_for,acquisition_storage,Some(&context.batch))?;
+            budget.charge(numeric.work,0)?;budget.observed_precharged_reads(parameters.read_bytes.get())?;budget.output(&value)?;return Ok(value);
+        }
+        if acquisition_context.is_some()||program["source"]!="authenticated-operational-episodes"{return Err("E_PERMISSION: exact owned acquisition source mode".into());}
         let mut graphs=BTreeMap::new();
         let selected=q["inputs"]["recipe"]["stages"].as_array().ok_or("E_MODEL: actual selected acquisition stages")?.iter()
             .map(|stage|operative::field(stage,"graph").map(str::to_owned)).collect::<Result<std::collections::BTreeSet<_>>>()?;
@@ -143,7 +173,7 @@ pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Bu
             graphs.insert(name,graph);
         }
         numeric.max_work=budget.limits.work.saturating_sub(budget.work);
-        let value=crate::owned_training::acquire(program,&graphs,&q["inputs"],&parameters,&mut numeric,cancelled,&tensor_for,acquisition_storage)?;
+        let value=crate::owned_training::acquire(program,&graphs,&q["inputs"],&parameters,&mut numeric,cancelled,&tensor_for,acquisition_storage,None)?;
         budget.charge(numeric.work,0)?;budget.observed_precharged_reads(parameters.read_bytes.get())?;budget.output(&value)?;return Ok(value);
     }
     if q["kernel"]=="media.render"{

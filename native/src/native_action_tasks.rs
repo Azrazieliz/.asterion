@@ -23,7 +23,7 @@ fn progress(journal:&Journal,id:&str,b:&mut Budget<'_>)->Result<Value>{
 }
 
 impl NativeSession{
-    fn task_source_inputs(&self,b:&mut Budget<'_>)->Result<(Value,Vec<SourceFile>)>{
+    pub(super) fn task_source_inputs(&self,b:&mut Budget<'_>)->Result<(Value,Vec<SourceFile>)>{
         let mut descriptors=Vec::new();let mut files=Vec::new();
         for((namespace,revision),reader)in &self.pinned_sources{
             let Some(path)=self.dependency_paths.get(namespace)else{continue};
@@ -38,8 +38,8 @@ impl NativeSession{
         }
         Ok((json!(descriptors),files))
     }
-    fn restore_task_sources(&mut self,journal:&Journal,spec:&TaskSpec,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<()>{
-        if spec.context["schema"]!="asterion.action-task-context/1"||spec.context["caller"]!=self.caller||spec.context["receiver"]["namespace"]!=self.source.namespace()||
+    pub(super) fn restore_task_sources(&mut self,journal:&Journal,spec:&TaskSpec,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<()>{
+        if !matches!(spec.context["schema"].as_str(),Some("asterion.action-task-context/1"|"asterion.direct-invocation-context/1"))||spec.context["caller"]!=self.caller||spec.context["receiver"]["namespace"]!=self.source.namespace()||
             spec.context["receiver"]["revision"]!=self.source.revision(){return Err("E_PERMISSION: original task input restoration scope".into());}
         let(_,initial)=journal.historical_checkpoint(&spec.id,Some(0),b)?;
         for descriptor in spec.context["inputFiles"].as_array().into_iter().flatten(){
@@ -77,7 +77,7 @@ impl NativeSession{
         }
         Ok(())
     }
-    fn capture_task_inputs(&self,request:&Value,b:&mut Budget<'_>)->Result<Value>{
+    pub(super) fn capture_task_inputs(&self,request:&Value,b:&mut Budget<'_>)->Result<Value>{
         fn references(value:&Value,ids:&mut BTreeSet<String>,b:&mut Budget<'_>,depth:u32)->Result<()>{
             b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: selected task input reference depth".into());}
             match value{Value::String(text)=>{b.charge((text.len()as u64).div_ceil(32)+1,0)?;if SemanticId::from_str(text).is_ok(){ids.insert(text.clone());}},
@@ -91,11 +91,11 @@ impl NativeSession{
                 self.retained_output_right(&id,&record["payload"],"local")?;
                 self.check_output_retention(&record["payload"]["consumption"],"local",b.cancellation())?;
                 let bytes=self.artifacts.get(&id);
-                let extent=crate::native_program::value_bytes(record,b.limits.memory_bytes,0)?.checked_add(bytes.map_or(0,|data|data.len()as u64).checked_mul(64).ok_or("E_LIMIT: captured input bytes")?)
+                let extent=crate::native_program::value_bytes(record,b.limits.memory_bytes,0)?.checked_add(bytes.map(|data|data.captured_extent()).transpose()?.unwrap_or(0))
                     .and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained input closure extent")?;
                 held=held.checked_add(extent).filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: durable original input closure requires its complete byte grant")?;
                 b.charge(extent.div_ceil(16)+1,0)?;references(record,&mut pending,b,0)?;records.insert(id.clone(),record.clone());
-                if let Some(bytes)=bytes{buffers.insert(id,json!({"nativeBytes":bytes}));}
+                if let Some(bytes)=bytes{buffers.insert(id,bytes.descriptor());}
             }
         }
         Ok(json!({"schema":"asterion.task-inputs/1","namespace":self.source.namespace(),"revision":self.source.revision(),"records":records,"buffers":buffers,
@@ -252,6 +252,10 @@ impl NativeSession{
         }
     }
     fn restore_action_task(&mut self,journal:&Journal,spec:&TaskSpec,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
+        let restored=self.restore_task_invocation(journal,spec,q,b,cancel)?;
+        self.accept_restored_production_metered(&restored,b,cancel)
+    }
+    pub(super) fn restore_task_invocation(&self,journal:&Journal,spec:&TaskSpec,q:&Value,b:&mut Budget<'_>,_cancel:&AtomicBool)->Result<RestoredProduction>{
         let state=journal.state(&spec.id,b)?;
         if state["task"]["status"]!="completed"{return Err("E_STATE: only completed immutable task outputs can enter a native result view".into());}
         let stage=q["stage"].as_u64();let(checkpoint_pin,mut checkpoint)=journal.historical_checkpoint(&spec.id,stage,b)?;
@@ -265,20 +269,20 @@ impl NativeSession{
         let mut artifacts=BTreeMap::new();
         for id in &checkpoint.artifacts{let actual=journal.artifact_info(&spec.id,Some(checkpoint.stage),id,b)?;
             if artifacts.insert(actual.name.clone(),(id.clone(),actual)).is_some(){return Err("E_IDENTITY: duplicate retained task artifact name".into());}}
-        let mut restore=Restore{journal,task:&spec.id,stage:checkpoint.stage,artifacts:&artifacts,budget:b,held:0,productions:Vec::new(),dependencies:Vec::new()};
+        let mut restore=Restore{journal,task:&spec.id,stage:checkpoint.stage,artifacts:&artifacts,budget:b,held:0,productions:Vec::new(),dependencies:Vec::new(),buffers:BTreeMap::new()};
         restore.state(&mut checkpoint.native_state,&spec.entry.namespace,&spec.entry.revision,&spec.entry.mechanism,
             &operative::digest("native-production-receipt",&invocation["receipt"])?,0)?;
         for dependency in invocation["dependencies"].as_array().into_iter().flatten(){if !restore.dependencies.contains(dependency){restore.dependencies.push(dependency.clone());}}
-        invocation["productions"]=json!(std::mem::take(&mut restore.productions));invocation["dependencies"]=json!(std::mem::take(&mut restore.dependencies));drop(restore);
+        invocation["productions"]=json!(std::mem::take(&mut restore.productions));invocation["dependencies"]=json!(std::mem::take(&mut restore.dependencies));
+        let buffers=std::mem::take(&mut restore.buffers);drop(restore);
         invocation["result"]=checkpoint.native_state;
-        let mut result=self.accept_production_metered(&invocation,b,cancel)?;
-        result["taskCheckpoint"]=json!({"task":spec.id,"checkpoint":checkpoint_pin,"stage":checkpoint.stage,"recoveredActualBytes":true,"newExecution":false});
-        Ok(result)
+        invocation["taskCheckpoint"]=json!({"task":spec.id,"checkpoint":checkpoint_pin,"stage":checkpoint.stage,"recoveredActualBytes":true,"newExecution":false});
+        Ok(RestoredProduction{invocation,buffers})
     }
 }
 
 struct Restore<'a,'b,'c>{journal:&'a Journal,task:&'a str,stage:u64,artifacts:&'a BTreeMap<String,(String,Artifact)>,
-    budget:&'b mut Budget<'c>,held:u64,productions:Vec<Value>,dependencies:Vec<Value>}
+    budget:&'b mut Budget<'c>,held:u64,productions:Vec<Value>,dependencies:Vec<Value>,buffers:RestoredBuffers}
 impl Restore<'_,'_,'_>{
     fn state(&mut self,state:&mut Value,namespace:&str,revision:&str,mechanism:&str,receipt:&str,depth:u32)->Result<()>{
         self.budget.charge(1,0)?;if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: recovered output depth".into());}
@@ -297,17 +301,17 @@ impl Restore<'_,'_,'_>{
                 artifact["mime"]!=actual.media_type||artifact["sha256"]!=actual.sha256||artifact["size"].as_u64()!=Some(actual.bytes){return Err("E_INTEGRITY: retained artifact metadata differs from actual bytes".into());}
             let authority=self.journal.receipt(self.task,Some(self.stage),Some(record),self.budget)?;
             let authority=&authority["receipt"];
-            if authority["namespace"]!=namespace||authority["revision"]!=revision||authority["mechanism"]!=mechanism||authority["executionReceipt"]!=receipt||
+            let original_mechanism=artifact["originMechanism"].as_str().unwrap_or(mechanism);let original_receipt=artifact["originReceipt"].as_str().unwrap_or(receipt);
+            if authority["namespace"]!=namespace||authority["revision"]!=revision||authority["mechanism"]!=original_mechanism||authority["executionReceipt"]!=original_receipt||
                 authority["artifact"]!=artifact["id"]||authority["sha256"]!=actual.sha256||authority["construction"]!=artifact["construction"]{return Err("E_EVIDENCE: durable artifact producer authority mismatch".into());}
-            let projected=actual.bytes.checked_mul(48).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: restored artifact projection")?;
+            let buffer=operative::tasks::HistoricalBuffer::capture(self.journal,self.task,self.stage,record,self.budget)?;
+            let projected=buffer.resident_bytes()?.checked_add(8192).ok_or("E_LIMIT: restored artifact projection")?;
             self.held=self.held.checked_add(projected).filter(|n|*n<=self.budget.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: recovered output bytes and descriptors")?;
-            let mut octets=Vec::new();octets.try_reserve_exact(usize::try_from(actual.bytes)?)?;let mut digest=Sha256::new();let mut offset=0;
-            while offset<actual.bytes{let end=offset.saturating_add(65536).min(actual.bytes);let block=self.journal.read_artifact_at(self.task,Some(self.stage),record,offset,end,self.budget)?;
-                digest.update(&block);self.budget.charge(block.len()as u64+1,0)?;octets.extend(block.into_iter().map(|byte|json!(byte)));offset=end;}
-            if format!("{:x}",digest.finalize())!=actual.sha256{return Err("E_INTEGRITY: recovered output content hash".into());}
+            buffer.verify(self.budget)?;let descriptor=buffer.descriptor();
+            self.buffers.insert((namespace.into(),revision.into(),operative::field(artifact,"id")?.into()),NativeBuffer::Checkpoint(Arc::new(buffer)));
             let fields=artifact.as_object_mut().ok_or("E_TYPE: retained artifact")?;
-            for name in ["taskArtifactName","retainedBytes","namespace","revision","size"]{fields.remove(name);}
-            fields.insert("bytes".into(),json!({"nativeBytes":octets}));
+            for name in ["taskArtifactName","retainedBytes","namespace","revision","size","originMechanism","originReceipt"]{fields.remove(name);}
+            fields.insert("bytes".into(),descriptor);
         }}
         match state{Value::Object(fields)=>for(name,value)in fields{if name!="artifacts"{self.state(value,namespace,revision,mechanism,receipt,depth+1)?;}},
             Value::Array(values)=>for value in values{self.state(value,namespace,revision,mechanism,receipt,depth+1)?;},_=>{}}

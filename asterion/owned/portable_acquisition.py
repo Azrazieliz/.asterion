@@ -184,3 +184,33 @@ def compile_acquisition(records, models, *, numerical_policy=None):
             "lineageBindings": [lineage[key] for key in sorted(lineage)],
             "stateBindings": [states[key] for key in sorted(states)], "policy": actual_policy,
             "initialCompetence": "retained-actual-acquired-parents", "releaseAuthority": "independent-evolution-gates"}}
+
+
+def compile_architecture_acquisition(plans, *, numerical_policy=None):
+    """Enroll genuine E09 topology acquisition beside its actual constructors.
+
+    The private host capability binds an observed owned architecture result and
+    an immutable source-corpus window. Ordinary invocation cannot pass a graph
+    or fabricate a new numerical acquisition context through arguments.
+    """
+    selected = [plan for plan in plans if plan.get("kind") == "native-architecture-synthesis"]
+    if not selected:
+        return None
+    limits, providers = {}, {}
+    for plan in selected:
+        providers.setdefault(plan["derivative"], []).append(plan["operation"])
+        for key, value in plan["architecture_limits"].items():
+            if type(value) is not int or value <= 0:
+                fail("An owned architecture provider has no actual bounded native topology policy")
+            limits[key] = max(limits.get(key, 0), value)
+    operative = policy(numerical_policy)
+    boundary = contract()
+    boundary.update(id="asterion.acquire.architecture/1", applicability="separately-authorized-owned-architecture-and-corpus-acquisition",
+        reference_checks=["actual-owned-architecture-proposal", "complete-native-type-algebra", "immutable-corpus-and-permissions",
+            "actual-raw-source-preparation", "bounded-native-adjoints", "exact-optimizer-and-sampler-continuation", "independent-product-admission"])
+    return {"operation": "asterion.acquire.architecture", "contract": boundary,
+        "maximumInputBytes": operative["maximumInputBytes"], "program": {"schema": "asterion.native-acquisition/1",
+            "origin": "asterion-developed", "source": "owned-architecture-corpus", "derivatives": sorted(providers),
+            "architectureProviders": {key: sorted(value) for key, value in providers.items()},
+            "architectureLimits": limits, "policy": operative, "canonicalWrite": False,
+            "releaseAuthority": "independent-product-admission"}}

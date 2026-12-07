@@ -130,17 +130,17 @@ class ExecutableNativeConstructor:
             outputs={"image":["pixels","sourceSha256","native"],"wav":["audio","sampleRate","sourceSha256"],
                 "audio":["audio","sampleRate","sourceSha256","native"],
                 "video":["frames","positions","durations","sourceSha256","native"],
-                "text":["text"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format"]
+                "text":["text"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_=="gif" else [])]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
-                "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","ugoira","mov") else [input_],
+                "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","gif","ugoira","mov") else [input_],
                     outputs,nullable=("track","schedule") if kernel=="media.decode" and format_=="video" else ("track",) if kernel=="media.decode" and format_=="audio" else ())})
             return name
 
-        def signal(name,operation,inputs,**settings):
+        def signal(name,operation,inputs,*,nullable=(),**settings):
             codecs.append({"operation":name,"program":{"schema":"asterion.signal/1","operation":operation,
                 "numericPolicy":"strict-reference-v1",**settings},"kernel":"signal.program","max_input_bytes":maximum_input,
-                "contract":contract(name,inputs,["signal","sampleRate","clock","state","measurement"])})
+                "contract":contract(name,inputs,["signal","sampleRate","clock","state","measurement"],nullable=nullable)})
             return name
 
         def flow(name, profile, native_count, *, root="", source=False):
@@ -164,6 +164,7 @@ class ExecutableNativeConstructor:
             entries.append(context_descriptor)
             operation="produce/"+label
             document_task_operation=None
+            sound_task_operation=None
             native_entries={"context":context_entry}
             defaults={"namespace":assembly.namespace,"task":{},"selection":None,"deterministic":False,"nativeInputs":{}}
             if item.derivative in ("E01","E02","E03","E04"):
@@ -176,7 +177,7 @@ class ExecutableNativeConstructor:
                 defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
-                defaults.update(nativeArtwork=None, motionSources=[])
+                defaults.update(nativeArtwork=None, motionSources=[], outputFormat="apng")
             elif item.derivative=="E05":
                 defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None)
             elif item.derivative=="E06":
@@ -253,7 +254,10 @@ class ExecutableNativeConstructor:
                                     ["native","protectedFeatures","receiverModified"],nullable=["seed"])}],
                             "parameterControls":[],"inputDefaults":drawing_defaults,"nativeStateRetained":True},role="executable.production")
                     if item.derivative=="E04":
-                        controls=[{"id":"duration","label":"Duration","type":"number","minimum":0.001,"units":"seconds","default":profile["duration"]}]
+                        from .animation_exports import format_control, gif_policy
+                        gif=gif_policy(profile["gif"])
+                        controls=[{"id":"duration","label":"Duration","type":"number","minimum":0.001,"units":"seconds","default":profile["duration"]},format_control()]
+                        native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",plays=0,gifPolicy=gif)
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit")
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
                         from .artwork_motion_native import artwork_schema
@@ -294,8 +298,8 @@ class ExecutableNativeConstructor:
                             "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
                             "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
                         native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb")
-                        for name in ("apng","ugoira","mov"):
-                            native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0)
+                        for name in ("apng","gif","ugoira","mov"):
+                            native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,**({"gifPolicy":gif} if name=="gif" else {}))
                         spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
                         spatial_operation="produce/spatial/"+label
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
@@ -361,7 +365,8 @@ class ExecutableNativeConstructor:
                         contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                     plan.update(kind="native-score-audio",structure_capacity=profile["token_capacity"],samples=extent[0],sample_rate=spec.sample_rate,
                         channels=spec.input_channels,master_ceiling=profile["master_ceiling"],maximum_output_samples=profile["maximum_output_samples"])
-                    native_entries["structure"]=decoder(prefix+"structure",structure_schema(**assets["sound_structure_limits"]),"structure",profile,native_capacity)
+                    native_entries["structure"]=decoder(prefix+"structure",structure_schema(**{**assets["sound_structure_limits"],
+                        **({"causal_graph":profile["causal_graph"]} if profile.get("causal_graph") is not None else {})}),"structure",profile,native_capacity)
                     native_entries["structure_context"]=tensor(prefix+"score-context","sound.context",{"tokens":[1,profile["token_capacity"]],"native":[1,native_capacity,spec.context_width],"native_mask":[1,1,1,native_capacity]},outputs=["context","mask"])
                     native_entries["flow"]=flow(prefix+"flow",profile,native_capacity+profile["token_capacity"],root=root)
                     native_entries["export"]=codec(prefix+"wav","wav",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,bitDepth=24)
@@ -378,6 +383,12 @@ class ExecutableNativeConstructor:
                     native_entries["signal_graph"]=signal(prefix+"signal-graph","graph",["stems","graph","minimumSamples","sampleRate"],
                         maximumNodes=max(graph_nodes,graph_limits["maximum_sources"]),maximumEdges=graph_edges,
                         maximumSamples=profile["maximum_output_samples"])
+                    if profile.get("causal_graph") is not None:
+                        from .signal_graph_native import graph_policy
+                        causal=graph_policy(profile["causal_graph"])
+                        plan["causal_graph"]=causal
+                        native_entries["signal_graph_block"]=signal(prefix+"signal-graph-block","graph-block",
+                            ["stems","graph","samples","sampleRate","sampleOffset","state"],nullable=["state"],**causal)
                     native_entries["master"]=signal(prefix+"master","master-gain",["signal","sampleRate","ceiling","references"],
                         support=profile["reconstruction_support"],oversampling=profile["peak_oversampling"])
                     native_entries["gain"]=signal(prefix+"gain","gain",["signal","sampleRate","gain"])
@@ -387,6 +398,31 @@ class ExecutableNativeConstructor:
                     native_entries["impulse_decode"]=codec(prefix+"impulse-audio","audio",kernel="media.decode",**profile["source_audio"])
                     native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
                         bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])
+                    if profile.get("long_form") is not None:
+                        from .sound_continuation_native import long_form_profile,long_form_schema
+                        long_sound=long_form_profile(profile["long_form"],extent[0])
+                        if "causal_graph" not in plan or plan["causal_graph"]["maximumTotalSamples"]<long_sound["maximumSamples"] or plan["causal_graph"]["maximumSamples"]<extent[0]-long_sound["prefixSamples"]:
+                            raise OwnedFault("invalid_resource_profile","Long Sound must retain one actual continuous graph clock and sufficient block resources")
+                        provenance=assets["long_form_sound_acquisition"]
+                        if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
+                            raise OwnedFault("unacquired_long_form","Complete musical form and acoustic continuation require actual authorized acquisition evidence")
+                        native_entries["long_form"]=decoder(prefix+"long-form",long_form_schema(long_sound,extent[0],plan["causal_graph"]),"long_form",
+                            {**profile,"token_capacity":long_sound["formTokenCapacity"],"decode_policy":long_sound["formDecodePolicy"]},native_capacity)
+                        native_entries["source_codec"]=tensor(prefix+"source-audio-context","codec.encode",{"media":[1,spec.input_channels,*extent]},root="audio",outputs=["latent"])
+                        native_entries["flow_source"]=flow(prefix+"flow-continuation",profile,native_capacity+profile["token_capacity"],root="audio",source=True)
+                        native_entries["chunk_export"]=codec(prefix+"retained-float64-wave","wav",layout="NCT",sampleRate=spec.sample_rate,bitDepth=64,sampleFormat="float64")
+                        native_entries["block_master"]=signal(prefix+"complete-stream-master","master-blocks",["blocks","references","sampleRate","ceiling"],
+                            maximumBlocks=long_sound["maximumBlocks"],maximumSamples=long_sound["maximumSamples"],maximumSources=long_sound["maximumSources"],
+                            support=profile["reconstruction_support"],oversampling=profile["peak_oversampling"])
+                        for format_ in ("wav","flac"):
+                            native_entries["blocks_"+format_]=codec(prefix+"complete-stream-"+format_,format_,layout="audio-blocks",sampleRate=spec.sample_rate,bitDepth=24,
+                                maximumBlocks=long_sound["maximumBlocks"],maximumSamples=long_sound["maximumSamples"],
+                                **({"blockSize":profile["flac_block_size"],"predictorOrder":profile["flac_predictor_order"]} if format_=="flac" else {}))
+                        sound_task_operation="produce/long-sound-task/"+label
+                        plans.append({**plan,"operation":sound_task_operation,"kind":"native-long-sound-task","long_form":long_sound,"acquisition":provenance,
+                            "mode":"creative","continuation_protocol":"asterion.continuation/1","request_contract":plan["contract"],"request_defaults":defaults,"input_defaults":{},
+                            "contract":contract(sound_task_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
                 else:
                     capacity=profile["phone_capacity"]
                     plan.update(kind="native-phonology-voice",phone_capacity=capacity,samples=extent[0],sample_rate=spec.sample_rate,
@@ -568,6 +604,18 @@ class ExecutableNativeConstructor:
                         ["observations","source","sourceRevision","state","sourceBytesPreserved","completeSourceCoverage","canonicalWrite","receiverAdaptation"],
                         nullable=("deterministic","track","schedule","embeddedImage")))
                     plans.append(observation_plan)
+                from ..knowledge_vocal_acquisition import acquisition_policy as vocal_policy, acquisition_contract as vocal_contract
+                vocal = vocal_policy(assets["vocal_identity_acquisition"])
+                if not set(vocal["calibration"]["evidence"]) <= set(item.evidence_roots):
+                    raise OwnedFault("permission_denied", "Vocal fitting calibration is outside the actual E09 acquisition evidence")
+                vocal_entries = {
+                    "decode":prefix+"source-audio",
+                    "resample":signal(prefix+"vocal-resample", "resample", ["signal","sourceRate","sampleRate"], support=vocal["resampleSupport"]),
+                    "encode":codec(prefix+"vocal-recording", "wav", layout="NCT", sampleDomain="signed-unit", sampleRate=vocal["sampleRate"], bitDepth=24),
+                }
+                plans.append({**plan,"operation":"acquire/vocal-identity/"+label,"kind":"native-vocal-acquisition",
+                    "entries":vocal_entries,"vocal_policy":vocal,"profile_object":assembly.identity("asterion.profile"),
+                    "mode":"deterministic","input_defaults":{},"contract":vocal_contract()})
                 for derivative in (f"K{i:02}" for i in range(1,8)):
                     name=prefix+derivative+"-construction"
                     decoder(name,native_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
@@ -611,6 +659,11 @@ class ExecutableNativeConstructor:
                     production_actions["composeDocument"]={"operation":document_task_operation,"taskOperation":document_task_operation,
                         "mode":"creative","continuationProtocol":"asterion.continuation/1"}
                     production_labels["composeDocument"]="Create long document"
+                if sound_task_operation is not None:
+                    assembly.object("production/long-sound/"+label,"owned:production-interface",{
+                        "title":"Complete Sound production","description":"Construct the complete form, continue actual source audio and processing state, and produce mastered audio with aligned components.",
+                        "actions":{"produce":{"operation":sound_task_operation,"taskOperation":sound_task_operation,"mode":"creative","continuationProtocol":"asterion.continuation/1"}},
+                        "actionLabels":{"produce":"Create long sound"},"inputSlots":[],"parameterControls":[],"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
                 source_required=item.derivative=="E08"
                 mime=["image/png","image/jpeg","image/webp"] if item.derivative in ("E01","E02","E03","E04","E08") else ["audio/wav","audio/flac","audio/mpeg"] if item.derivative in ("E05","E06") else ["text/plain","text/markdown"] if item.derivative=="E07" else ["text/plain","text/markdown","application/json"]
                 slots=[{"id":"source","label":"Source evidence" if source_required else "Source or reference","acceptedMimeTypes":mime,
@@ -676,6 +729,7 @@ class ExecutableNativeConstructor:
             assembly.data["observationOperations"] = {modality:[plan["operation"] for plan in plans
                 if plan.get("kind") == "native-source-observation" and plan["modality"] == modality]
                 for modality in ("image","audio","video","geometry","text")}
+            assembly.data["vocalAcquisitionOperations"] = [plan["operation"] for plan in plans if plan.get("kind") == "native-vocal-acquisition"]
         resolver_native={"namespace":assembly.namespace,"records":assembly.records,"content":assembly.content,
                          "data":assembly.data,"operations":assembly.operations}
         resolver=self.resolver(item,resolver_native,context) if callable(self.resolver) else deepcopy(self.resolver)
@@ -688,8 +742,10 @@ class ExecutableNativeConstructor:
             "native_entries":entries,"native_codecs":codecs,"production_plans":plans,"studies":studies,"resolver":resolver,
             "profile_export":{"contract":contract("profile",[],["native"]),"policy":policy},"identities":assembly.identities,
             "independent_measurements":deepcopy(configuration.get("independent_measurements",[])),
+            "worked_fixtures":deepcopy(configuration.get("worked_fixtures",[])),
             "conformance_suites":deepcopy(configuration.get("conformance_suites",[])),
             "uncertainty":[{"scope":"empirical product quality","status":"unverified"}]}
         if item.derivative == "E09":
+            result["profile_id"] = assembly.identity("asterion.profile")
             result["provider_models"] = deepcopy(configuration["provider_models"])
         return result

@@ -126,7 +126,8 @@ impl NativeSession{
             "creative":creative,"seed":seed,"selection":context["selection"],"task":context["task"]});
         for key in ["lease","lease_epoch","generation"]{if let Some(value)=q.get(key){invocation[key]=value.clone();}}
         let mut result=self.derivative_invoke(&invocation,b,cancel)?;
-        result["actionResult"]=json!({"context":context,"operation":operation,"canonicalPublication":false});
+        result["actionResult"]=json!({"context":context,"operation":operation,
+            "canonicalPublication":result["operationalMemory"]["publication"]["published"]==true,"operativeContentChanged":false});
         b.output(&result)?;Ok(result)
     }
     pub(super) fn derivative_invoke(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -156,6 +157,12 @@ impl NativeSession{
         invocation["inputs"]=Value::Object(contract.inputs.keys().map(|name|(name.clone(),supplied.remove(name).unwrap_or(Value::Null))).collect());
         operative::contracts::require_all(&contract.preconditions,&invocation["inputs"],b)?;
         let binding_accounting=b.receipt();
+        if self.direct_experience_enabled(&invocation){
+            let binding=json!({"contract":contract.id,"roles":contract.inputs.keys().collect::<Vec<_>>(),"namespace":namespace,"revision":revision,
+                "seed":invocation["seed"],"inputsDigest":operative::digest("derivative-bound-native-input",&invocation["inputs"])? ,"accounting":binding_accounting});
+            let mut retained=self.observe_direct_invocation(&invocation,b,cancel)?;
+            retained["inputBinding"]=binding;return Ok(retained);
+        }
         let mut result=self.invoke_metered(&invocation,b,cancel.clone())?;
         result["hostInputBinding"]=json!({"contract":contract.id,"roles":contract.inputs.keys().collect::<Vec<_>>(),"namespace":namespace,"revision":revision,
             "seed":invocation["seed"],"inputsDigest":operative::digest("derivative-bound-native-input",&invocation["inputs"])? ,"accounting":binding_accounting});

@@ -247,6 +247,15 @@ class FileCreatorRuntime:
                 raise OwnedFault("stale_receipt","Knowledge source perception operations changed within the captured producer context")
             return observe_records(item,context,records,budget,operations=self.observation_operations,
                 execution_authorized=self.authority.get("executionAuthorized"))
+        self.vocal_acquisition_operation=deepcopy(self.authority.get("vocalAcquisitionOperation"))
+        if self.vocal_acquisition_operation is not None and not isinstance(self.vocal_acquisition_operation,str):
+            raise OwnedFault("invalid_scope","Vocal acquisition selection must name one actual owned native operation")
+        def acquire_vocal(item,context,request,budget):
+            from .vocal_acquisition import acquire_vocal_identity
+            if self.authority.get("vocalAcquisitionOperation")!=self.vocal_acquisition_operation:
+                raise OwnedFault("stale_receipt","Vocal acquisition operation changed within its captured constructor context")
+            return acquire_vocal_identity(item,context,request,budget,operation=self.vocal_acquisition_operation,
+                execution_authorized=self.authority.get("executionAuthorized"))
         assets=bundle.manifest["owned_assets"]
         tokenizer=ByteTokenizer(assets["tokenizer"]["merges"])
         acquirer=E09KnowledgeAcquirer(bundle,tokenizer,DecodePolicy(**assets["knowledge_decode_policy"]),
@@ -255,7 +264,8 @@ class FileCreatorRuntime:
         for derivative in (f"K{i:02}" for i in range(1,8)):
             self.providers[derivative]=KnowledgeProvider(derivative,evidence_resolver,acquirer=acquirer,
                 resolver=resolver_factory,representation_producers=representation_producers.get(derivative,{}),
-                representation_resolver=representation_resolver,model_resolver=resolve_model,evidence_observer=observe_evidence)
+                representation_resolver=representation_resolver,model_resolver=resolve_model,evidence_observer=observe_evidence,
+                vocal_acquirer=acquire_vocal)
         constructor=ExecutableNativeConstructor(resolver=resolver_factory,evidence_resolver=evidence_resolver)
         for derivative in (f"E{i:02}" for i in range(1,10)):
             self.providers[derivative]=OwnedModelProvider(derivative,corpus_resolver,Path(candidate_root)/derivative,constructor)

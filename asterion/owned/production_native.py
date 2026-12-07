@@ -107,8 +107,9 @@ def native_result(profile, namespace, plan, *, payload, construction, encoded=No
     exports = const([])
     if encoded is not None:
         values.append(("artifact_id", call("identity", const(namespace), get(inputs, "/seed"), record(scope=var("identity_scope"), role=const("artifact")))))
-        filename = const(plan.get("filename", "Asterion-output." + format_))
-        exports = array(record(format=const(format_), resource=var("artifact_id"), filename=filename))
+        dynamic_format = isinstance(format_, dict)
+        filename = concat(const("Asterion-output."), format_) if dynamic_format else const(plan.get("filename", "Asterion-output." + format_))
+        exports = array(record(format=format_ if dynamic_format else const(format_), resource=var("artifact_id"), filename=filename))
         payload = merge(payload, record(resource=var("artifact_id"), mime=get(encoded, "/mime")))
         artifacts = array(record(id=var("artifact_id"), bytes=get(encoded, "/bytes"), mime=get(encoded, "/mime"),
                                  sha256=get(encoded, "/sha256"), filename=filename, construction=var("construction_id")))
@@ -369,10 +370,13 @@ def visual_program(profile, namespace, plan, operations):
         values.append(("durations", map_({"op": "range", "start": const(0), "end": const(plan["extent"][0])}, "frame",
             {"op": "rational", "value": get(inputs, "/duration"), "scale": const({"numerator": 1, "denominator": plan["extent"][0]})})))
         export_inputs = record(media=var("media"), durations=var("durations"))
+        from .animation_exports import selected_export
+        encoded_output = selected_export(namespace, entries, inputs, var("media"), var("durations"))
     else:
         export_inputs = record(media=var("media"))
+        encoded_output = get(native_invocation(namespace, entries["export"], export_inputs), "/result")
     values.extend([
-        ("encoded_output", get(native_invocation(namespace, entries["export"], export_inputs), "/result")),
+        ("encoded_output", encoded_output),
         ("identity_scope", record(operation=const(plan["operation"]), revision=get(inputs, "/revision"),
                                   input=inputs, extent=const(plan["extent"]))),
         ("artifact_id", call("identity", const(namespace), var("seed"), record(scope=var("identity_scope"), role=const("artifact")))),
@@ -385,17 +389,11 @@ def visual_program(profile, namespace, plan, operations):
         numericPolicy=const("strict-reference-v1"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0]),
-            motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render")))
-        if not {"export_ugoira","export_mov"}<=entries.keys():
-            raise OwnedFault("incomplete_plan","Native 2D animation lacks complete independent archive/video export mechanisms")
-        values.extend([
-            ("encoded_ugoira",get(native_invocation(namespace,entries["export_ugoira"],export_inputs),"/result")),
-            ("encoded_mov",get(native_invocation(namespace,entries["export_mov"],export_inputs),"/result")),
-        ])
+            motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),
+            exportFormat=get(var("encoded_output"), "/format"), conventionalEncoding=get(var("encoded_output"), "/metadata", None)))
         body=bind(values,native_result(profile,namespace,plan,payload=record(width=const(plan["extent"][-1]),height=const(plan["extent"][-2]),
             frameCount=const(plan["extent"][0]),source=var("source_state"),native2D=const(True),durations=var("durations")),
-            construction=metadata,encoded=var("encoded_output"),format_="apng",medium="media:animation",
-            alternate_exports=(("ugoira",var("encoded_ugoira")),("mov",var("encoded_mov")))))
+            construction=metadata,encoded=var("encoded_output"),format_=get(var("encoded_output"), "/format"),medium="media:animation"))
         return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}
     extension = "apng" if profile == "E04" else "png"
     filename = const(plan.get("filename", "Asterion-output." + extension))
@@ -414,6 +412,11 @@ def visual_program(profile, namespace, plan, operations):
 
 
 def _compile_production(profile, namespace, plan, operations):
+    if plan.get("kind") == "native-vocal-acquisition":
+        from ..knowledge_vocal_acquisition import compile_vocal_acquisition
+        entries = {name:operations[operation] for name,operation in plan["entries"].items()}
+        return compile_vocal_acquisition(namespace, plan["profile_object"], plan["vocal_policy"],
+            decode_operation=entries["decode"], resample_operation=entries["resample"], encode_operation=entries["encode"])
     if plan.get("kind") == "native-source-observation":
         from .observation_native import observation_program
         return observation_program(namespace, plan, operations)
@@ -434,7 +437,7 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-analytic-drawing":
         from .illustration_native import drawing_program
         return drawing_program(namespace,plan,operations)
-    if plan.get("kind") == "native-score-audio":
+    if plan.get("kind") in ("native-score-audio","native-long-sound-task"):
         from .sound_native import sound_program
         return sound_program(namespace, plan, operations)
     if plan.get("kind") == "native-discourse-document":

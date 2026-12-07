@@ -388,7 +388,8 @@ class NativeCharacterCollection:
             "grants":sorted(runtime.context.grants),"offers":[{**asdict(offer),"effects":sorted(offer.effects)} for offer in runtime.context.offers],
             "handles":[asdict(handle) for handle in runtime.context.handles],
             "knowledgeModels":deepcopy(runtime.knowledge_model_context),
-            "observationOperations":deepcopy(runtime.observation_operations)}
+            "observationOperations":deepcopy(runtime.observation_operations),
+            "vocalAcquisitionOperation":deepcopy(runtime.vocal_acquisition_operation)}
         if "producer" in self.policy and self.policy["producer"]!=actual_provider:
             raise OwnedFault("stale_receipt","Collection policy names a different actual acquired producer/context")
         self.policy["producer"]=actual_provider
@@ -605,7 +606,7 @@ class NativeCharacterCollection:
             with self.resources.native_call({**self.native_limits,"output_bytes":output}) as debit:
                 limits=debit["limits"]
                 result=session.request({**request,"expected":expected,"hostView":False,"budget":limits})
-                receipt=result.get("receipt",result.get("budget",{}))
+                receipt=result.get("budget",result.get("receipt",{}))
                 if "work" in receipt:debit["work"]=receipt["work"]
                 elif "fuel" in receipt and "hostWork" in receipt:debit["work"]=receipt["fuel"]+receipt["hostWork"]
                 debit["output"]=max(len(canonical(result)),receipt.get("outputBytes",0))

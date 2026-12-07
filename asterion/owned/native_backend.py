@@ -170,7 +170,11 @@ def metered_host_call(call,request,budget):
             raise OwnedFault("resource_exhausted","No admitted space/work remains for an actual native call and reply")
         budget.charge(reserve=reply_bytes*80+65536)
         limits["memory_bytes"]=min(limits["memory_bytes"],budget.max_bytes-budget.reservations)
-        limits["output_bytes"]=reply_bytes
+        # Retained files/parameter spans spend the output grant without
+        # becoming a JSON-sized host reply. Admit and enforce the actual wire
+        # reply separately so a large bounded stream does not require an
+        # eighty-fold in-memory copy of its retained bytes.
+        encoded["maximumReplyBytes"]=reply_bytes
         limits["branches"]=min(limits["branches"],limits["work"])
         with _native_grant(budget,limits) as debit:
             encoded["budget"]=debit["limits"]
@@ -178,6 +182,8 @@ def metered_host_call(call,request,budget):
                 encoded["maximumWork"]=min(encoded["maximumWork"],debit["limits"]["work"])
             result=call(encoded)
             size=len(canonical(result))
+            if size>reply_bytes:
+                raise OwnedFault("invalid_receipt","Actual native reply exceeded its independently admitted transfer extent")
             # A host Budget receipt includes the wire/authority work around
             # the VM. The inner VM receipt remains its actual execution proof
             # but is not the complete resource debit for this host operation.
