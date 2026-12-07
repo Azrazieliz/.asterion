@@ -177,7 +177,7 @@ class ExecutableNativeConstructor:
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
             elif item.derivative=="E05":
-                defaults.update(processing={},nativeScore=None)
+                defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None)
             elif item.derivative=="E06":
                 defaults.update(transcript=None,voiceIdentity=None,score=None,preserveTiming=True)
             elif item.derivative=="E07":
@@ -316,6 +316,8 @@ class ExecutableNativeConstructor:
                             "parameterControls":[{"id":"exposure","label":"Display exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
                             "inputDefaults":physical_defaults,"nativeStateRetained":True},role="executable.production")
                 elif item.derivative=="E05":
+                    context_descriptor.update(input_name="captured_context",text_only=False,
+                        contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                     plan.update(kind="native-score-audio",structure_capacity=profile["token_capacity"],samples=extent[0],sample_rate=spec.sample_rate,
                         channels=spec.input_channels,master_ceiling=profile["master_ceiling"],maximum_output_samples=profile["maximum_output_samples"])
                     native_entries["structure"]=decoder(prefix+"structure",structure_schema(**assets["sound_structure_limits"]),"structure",profile,native_capacity)
@@ -378,6 +380,7 @@ class ExecutableNativeConstructor:
                         "transcription",{**profile,"decode_policy":"speech_transcription_decode"},speech_frames)
                     plan["speech_context_capacity"]=speech_frames
                     native_entries["resample"]=signal(prefix+"resample","resample",["signal","sourceRate","sampleRate"],support=profile["reconstruction_support"])
+                    native_entries["source_mix"]=signal(prefix+"source-mix","mix",["stems","sampleRate","samples","channels"])
                     native_entries["waveguide"]=signal(prefix+"waveguide","waveguide",["sampleRate","samples","delaysSamples","frames","noise","state"],solveTolerance=profile["waveguide_solve_tolerance"])
                     native_entries["export"]=codec(prefix+"wav","wav",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,bitDepth=24)
                     native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
@@ -545,6 +548,16 @@ class ExecutableNativeConstructor:
                 plan=None
             if plan is not None:
                 plans.append(plan)
+                if item.derivative=="E06":
+                    from .sound_voice_native import limits as sound_source_limits
+                    source_operation="realize/sound/"+label
+                    source_contract=contract(source_operation,["performance"],["waveform"])
+                    source_contract["inputs"]["performance"].update(semantic_id="asterion:sound/source-performance",native_type="asterion:sound-source-performance")
+                    source_contract["outputs"]["waveform"].update(semantic_id="asterion:sound/source-waveform",native_type="asterion:sound-source-waveform")
+                    plans.append({**plan,"operation":source_operation,"kind":"native-sound-voice","input_defaults":{},"production_operation":operation,
+                        "sound_source_limits":sound_source_limits(profile.get("sound_source",{
+                            "maximum_passages":profile["phone_capacity"],"maximum_events":profile["phone_capacity"],
+                            "maximum_text_bytes":profile["maximum_transcript_characters"]*4,"maximum_output_samples":extent[0]})),"contract":source_contract})
                 production_actions={"produce":{"operation":operation,"mode":"creative"}}
                 production_labels={"produce":configuration["action_label"]}
                 if document_task_operation is not None:
@@ -563,6 +576,11 @@ class ExecutableNativeConstructor:
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
                     "parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
+                if item.derivative=="E05":
+                    assembly.object("production/vocal/"+label,"owned:production-interface",{
+                        "title":"Sound with Voice","description":"Compose actual musical or spoken passages and realize their precise events through the selected Voice file.",
+                        "actions":production_actions,"actionLabels":{"produce":"Create sound with Voice"},"inputSlots":slots,
+                        "producerRole":"asterion:sound/source-performance","parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
         if item.derivative=="E09":
             assembly.object("production/creator","owned:production-interface",{"title":TITLES[item.derivative],"description":configuration["purpose"],
                 "actions":{plan["operation"]:{"operation":plan["operation"],"mode":"deterministic"} for plan in plans},

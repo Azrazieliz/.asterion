@@ -68,16 +68,21 @@ impl NativeSession{
     pub(super) fn query_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let(mut router,_context)=self.host_router(q,budget,cancel.clone())?;
         let read_start=router.reads.used();let work=router.resources.work;let memory=router.resources.memory_bytes;
-        let(result,used)=router.call_value_bounded(0,q,work,memory,&cancel)?;
+        let(mut result,used)=router.call_value_bounded(0,q,work,memory,&cancel)?;
         let reads=router.reads.used().checked_sub(read_start).ok_or("E_INVARIANT: native router read observation")?;
         budget.charge(used,0)?;Self::settle_router_reads(budget,reads)?;
-        budget.output(&result)?;Ok(result)
+        budget.output(&result)?;
+        // Host accounting includes wire, authority and recursive query work.
+        // The inner router strips these counters before a file-owned query can
+        // observe them, preserving cache-independent computational semantics.
+        result.as_object_mut().ok_or("E_TYPE: native host query result")?.insert("budget".into(),budget.receipt());
+        Ok(result)
     }
     pub(super) fn invoke_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if !self.compute||self.source.reader.authority()!=AuthorityState::Authorized{return Err("E_PERMISSION: trusted native execution grant required".into());}
         let(mut router,_context)=self.host_router(q,budget,cancel.clone())?;
         let read_start=router.reads.used();let work=router.resources.work.min(q["maximumWork"].as_u64().unwrap_or(u64::MAX));let memory=router.resources.memory_bytes;
-        let(result,used)=if self.foreign_request(q){router.call_value_bounded(1,q,work,memory,&cancel)?}else{
+        let(mut result,used)=if self.foreign_request(q){router.call_value_bounded(1,q,work,memory,&cancel)?}else{
             if q.get("revision").is_some_and(|revision|revision!=self.source.revision()&&revision!="self"){return Err("E_STALE: invocation source pin".into());}
             let result=router.invoke(self.source.namespace(),self.source.revision(),operative::field(q,"operation")?,&q["inputs"],q.get("seed"),cancel.clone(),work,memory)?;
             let used=result["receipt"]["fuel"].as_u64().ok_or("E_EVIDENCE: actual execution fuel")?
@@ -86,6 +91,8 @@ impl NativeSession{
         };
         let reads=router.reads.used().checked_sub(read_start).ok_or("E_INVARIANT: native invocation read observation")?;
         budget.charge(used,0)?;Self::settle_router_reads(budget,reads)?;
-        budget.output(&result)?;Ok(result)
+        budget.output(&result)?;
+        result.as_object_mut().ok_or("E_TYPE: native host invocation result")?.insert("budget".into(),budget.receipt());
+        Ok(result)
     }
 }

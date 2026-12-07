@@ -28,8 +28,8 @@ import stat
 import threading
 import uuid
 
-from .contracts import Budget, NativeContext, OwnedFault, canonical, digest
-from .creator import CollectionJobs, WorkItem
+from .contracts import Budget, NativeContext, NativeHandle, OwnedFault, canonical, digest
+from .creator import CollectionJobs, WorkItem, construction_status, published_status
 from .collection_resources import CollectionPage,CollectionResources
 
 
@@ -303,14 +303,14 @@ class CollectionTargetStore:
             **{name:self.authority[name] for name in ("revokedKeys","minimumEpochs") if name in self.authority}}}
 
     def checkpoint(self,item,phase,prepared,budget):
-        if phase not in ("prepared","admitted","published") or prepared.get("work_item")!=asdict(item):
+        if phase not in ("prepared","admitted","published","reused") or prepared.get("work_item")!=asdict(item):
             raise OwnedFault("invalid_checkpoint","Collection publication checkpoint differs from its exact WorkItem")
         target=self.by_namespace(item.authority)
         # Reserve the bounded serialization and SQLite binding copies before
         # writing a real candidate descriptor, never a fake completion marker.
         budget.charge(reserve=self.maximum_record*8)
         try:
-            if phase in ("admitted","published"):
+            if phase in ("admitted","published","reused"):
                 # The actual private candidate now owns the full compiled
                 # closure. Keep its exact reviewed byte identity and witness;
                 # avoid retaining another full model/media copy per entry.
@@ -332,26 +332,42 @@ class CollectionTargetStore:
             budget.release(self.maximum_record*8)
 
     @contextmanager
-    def recovery(self,item,budget):
+    def historical_admission(self,work_digest,target,budget):
+        """Authenticate a retained owner checkpoint without changing its scope."""
         from .independent_package import Allocation,verify_signature
+        _revision(work_digest)
         with Allocation(budget) as allocation:
             with self.jobs._connect() as db:
-                size=db.execute("SELECT length(record) FROM collection_publications WHERE work_digest=?",(digest(asdict(item)),)).fetchone()
+                size=db.execute("SELECT length(record) FROM collection_publications WHERE work_digest=?",(work_digest,)).fetchone()
                 if size is not None:
                     if size[0]>self.maximum_record:
                         raise OwnedFault("resource_exhausted","Resumed collection checkpoint exceeds its admitted extent")
                     allocation.reserve(size[0]*80+65536)
-                    row=db.execute("SELECT * FROM collection_publications WHERE work_digest=?",(digest(asdict(item)),)).fetchone()
+                    row=db.execute("SELECT * FROM collection_publications WHERE work_digest=?",(work_digest,)).fetchone()
             if size is None:
                 yield None
                 return
-            target=self.by_namespace(item.authority)
-            if row["namespace"]!=item.authority or row["public_key"]!=target["public_key"]:
+            if row["namespace"]!=target["namespace"] or row["public_key"]!=target["public_key"]:
                 raise OwnedFault("invalid_checkpoint","Collection checkpoint has no actual frozen target owner")
             verify_signature(bytes.fromhex(row["public_key"]),bytes.fromhex(row["signature"]),
                 b"ASTERION/collection-host-checkpoint/v1\0"+row["record"],budget)
             record=json.loads(row["record"])
-            if record["schema"]!="asterion.collection-publication/1" or record["scope"]!=self.scope or record["policyDigest"]!=self.policy_digest or record["workDigest"]!=digest(asdict(item)) or record["phase"]!=row["phase"]:
+            work=record["prepared"]["work_item"]
+            source=work["objective"]["collectionSource"]
+            if record["schema"]!="asterion.collection-publication/1" or record["workDigest"]!=work_digest or digest(work)!=work_digest or \
+                    work["authority"]!=target["namespace"] or work["derivative"]!="K01" or record["phase"]!=row["phase"] or \
+                    record["scope"]!=self.jobs.scope(source["namespace"],source["revision"]) or record["policyDigest"]!=source["policyDigest"]:
+                raise OwnedFault("invalid_checkpoint","Retained owner signature does not bind its actual historical collection input")
+            yield record
+
+    @contextmanager
+    def recovery(self,item,budget):
+        target=self.by_namespace(item.authority)
+        with self.historical_admission(digest(asdict(item)),target,budget) as record:
+            if record is None:
+                yield None
+                return
+            if record["scope"]!=self.scope or record["policyDigest"]!=self.policy_digest:
                 raise OwnedFault("invalid_checkpoint","Signed collection checkpoint belongs to a different actual task")
             if record["prepared"]["work_item"]!=asdict(item):
                 raise OwnedFault("invalid_checkpoint","Signed collection checkpoint changed its work input")
@@ -370,7 +386,9 @@ class NativeCharacterCollection:
         actual_provider={"namespace":runtime.context.backend.namespace,"revision":runtime.context.backend.revision,"ownedModelRevision":runtime.bundle.revision,
             "pins":{namespace:pin if isinstance(pin,str) else sorted(pin) for namespace,pin in runtime.context.pins.items()},
             "grants":sorted(runtime.context.grants),"offers":[{**asdict(offer),"effects":sorted(offer.effects)} for offer in runtime.context.offers],
-            "handles":[asdict(handle) for handle in runtime.context.handles]}
+            "handles":[asdict(handle) for handle in runtime.context.handles],
+            "knowledgeModels":deepcopy(runtime.knowledge_model_context),
+            "observationOperations":deepcopy(runtime.observation_operations)}
         if "producer" in self.policy and self.policy["producer"]!=actual_provider:
             raise OwnedFault("stale_receipt","Collection policy names a different actual acquired producer/context")
         self.policy["producer"]=actual_provider
@@ -478,14 +496,17 @@ class NativeCharacterCollection:
                 identity=_node_text(_node_field(record,"payload","data","character","identity","canonicalForm"))
                 ids=_node_field(record,"payload","data","constructionIdentityMap",optional=True)
                 source=_node_field(record,"payload","data","collectionSource",optional=True)
+                incomplete=_node_field(record,"payload","data","character","voice","availability","missingObligations",optional=True)
                 identities={} if ids is None else _project(ids,reader.budget,allocation)
                 provenance=None if source is None else _project(source,reader.budget,allocation)
+                incomplete_capabilities=[] if incomplete is None else _project(incomplete,reader.budget,allocation)
                 if any(not isinstance(label,str) or _semantic(value,target["namespace"])!=value for label,value in identities.items()):
                     raise OwnedFault("invalid_identity","Actual Character construction identity map contains a foreign authority")
                 closure=reader.closure(roots=[exported[1],exported[2]]) if complete_closure else None
                 result={"namespace":target["namespace"],"revision":info["revision"].hex(),"object":object_,
                     "manifestChunk":reader.selected.commit.manifest_digest.hex(),"canonicalIdentity":identity,"identities":identities,
                     "collectionSource":provenance,"closure":closure,"sourceSignatureVerified":True,
+                    "incompleteCapabilities":incomplete_capabilities,
                     "observation":"independent-native-bytes","empiricalQualityRevalidated":False}
                 reader.unchanged_source()
                 # Only small identity/provenance values leave the inspection
@@ -532,9 +553,15 @@ class NativeCharacterCollection:
             raise OwnedFault("unavailable_evidence","Canonical identity currently has no authorized reconstruction evidence",identity=entry["identity"])
         source={**self.taxonomy,"entryObject":entry["object"],"entryRevision":entry["revision"],"identity":entry["identity"],
             "entryDigest":digest(entry),"policyDigest":self.store.policy_digest,"evidenceRoots":roots}
+        describe=getattr(self.runtime.evidence_resolver,"describe",None)
+        if callable(describe):
+            with self._inspection_budget() as budget:
+                source["evidencePins"]=describe(roots,self.policy["grant"],budget)
         objective=deepcopy(self.policy["objective"])
         objective.update(namespace=target["namespace"],collectionSource=source,canonicalEntry=deepcopy(entry),
             identities={} if existing is None else existing["identities"])
+        if existing is not None:
+            objective["retainedCharacter"]={key:existing[key] for key in ("namespace","revision","object","manifestChunk","collectionSource")}
         if existing is not None and not existing["identities"]:
             declared=self.authority.get("targets",{}).get(entry["identity"],{}).get("identities")
             if not declared:
@@ -612,6 +639,9 @@ class NativeCharacterCollection:
         return actual
 
     def associate(self,job,result):
+        if result.get("status")=="up_to_date":
+            from .collection_reuse import RetainedCharacterAdmission
+            return RetainedCharacterAdmission(self).confirm(job,result)
         item=WorkItem(**json.loads(job["work"]))
         source=json.loads(job["source"])
         if result.get("work_item")!=asdict(item) or result.get("verification",{}).get("independent") is not True:
@@ -726,14 +756,63 @@ class NativeCharacterCollection:
                     collection.store.checkpoint(item,phase,prepared,context.budget)
                 with collection.store.recovery(item,context.budget) as recovery:
                     if recovery is None:
-                        return runtime.construct(item,context=context,session=session,publication=publication,checkpoint=checkpoint)
-                    return collection._resume(item,recovery,context,session,publication,checkpoint)
+                        from .collection_reuse import RetainedCharacterAdmission
+                        before=runtime.bundle.parameter_digest(budget=context.budget)
+                        try:
+                            retained=RetainedCharacterAdmission(collection).attempt(item,context,checkpoint)
+                        finally:
+                            if runtime.bundle.parameter_digest(budget=context.budget)!=before:
+                                raise OwnedFault("receiver_adaptation","Retained Character admission changed the independent File Creator")
+                        if retained is not None:return retained
+                        current=collection._retained_context(item,context,session)
+                        return runtime.construct(item,context=current,session=session,publication=publication,checkpoint=checkpoint)
+                    if recovery["phase"]=="reused":
+                        from .collection_reuse import RetainedCharacterAdmission
+                        return RetainedCharacterAdmission(collection).restore(item,recovery,context.budget)
+                    current=collection._retained_context(item,context,session)
+                    return collection._resume(item,recovery,current,session,publication,checkpoint)
             def cancel(self):session.cancel()
             def close(self):
                 with collection.lock:collection.sessions.discard(session)
                 try:session.close()
                 finally:budget.close()
         return Worker()
+
+    def _retained_context(self,item,context,session):
+        """Admit actual previous Knowledge for incremental reconstruction.
+
+        The existing host owns this target and grants a query-only native clip.
+        The constructor gets no path, key, write authority or fabricated source
+        record. Its target CAS remains the same captured independent revision.
+        """
+        from .native_backend import metered_host_call
+        previous=item.objective.get("retainedCharacter")
+        if previous is None:return context
+        if previous["namespace"]!=item.authority or previous["revision"]!=item.expected_revision:
+            raise OwnedFault("stale_receipt","Existing Knowledge reconstruction changed its captured target authority or parent revision")
+        target=self.store.by_namespace(item.authority)
+        actual=self.observe_character(target)
+        if any(previous[key]!=actual[key] for key in ("namespace","revision","object","manifestChunk")):
+            raise OwnedFault("stale_receipt","Existing Knowledge changed before its read-only construction clip was admitted")
+        request={"method":"nativeRegisterConstructed","expected":context.backend.revision,"consumerRevision":context.backend.revision,
+            "registrationGrant":True,"construct":True,"edit":True,"path":target["path"],"namespace":actual["namespace"],
+            "revision":actual["revision"],"manifestChunk":actual["manifestChunk"],"signingKeyFile":target["key_path"],
+            "trustedKeys":self.store.trust(target),"registrationExpires":self.authority["registrationExpires"],
+            "registrationCost":self.authority["registrationCost"],"title":item.identity,"budget":self.native_limits,
+            **{name:self.authority[name] for name in ("revokedKeys","minimumEpochs") if name in self.authority}}
+        registered=metered_host_call(session.request,request,context.budget)
+        if any(registered.get(key)!=actual[key] for key in ("namespace","revision","object","manifestChunk")) or registered.get("receiverUnchanged") is not True:
+            raise OwnedFault("invalid_binding","Read-only previous Knowledge registration changed its exact source or receiver")
+        handle=NativeHandle(namespace=actual["namespace"],revision=actual["revision"],object_id=actual["object"],
+            role="retained-knowledge",representation="native",lease=registered["lease"],lease_epoch=registered["lease_epoch"],
+            generation=registered["generation"],selector=registered["selector"])
+        pins=dict(context.pins)
+        prior=pins.get(actual["namespace"])
+        if prior is not None and not context.is_pinned(actual["namespace"],actual["revision"]):
+            raise OwnedFault("conflicting_context","Previous Knowledge cannot replace another captured source revision")
+        if prior is None:pins[actual["namespace"]]=actual["revision"]
+        handles=tuple(source for source in context.handles if source.role!="retained-knowledge")+(handle,)
+        return replace(context,pins=pins,handles=handles)
 
     def _actual_published(self,item,prepared):
         target=self.store.by_namespace(item.authority)
@@ -804,8 +883,9 @@ class NativeCharacterCollection:
                 published["independentReview"]=verification
                 checkpoint("published",{**prepared,"published":published})
             metadata=prepared["candidateMetadata"]
-            return {"status":"operationally_complete_with_uncertainty" if metadata["uncertainty"] else "operationally_complete",
+            return {"status":construction_status(metadata["uncertainty"]),
                 "file":published,"targetFile":published["targetFile"],"verification":verification,"work_item":asdict(item),
+                "admittedObligations":list(item.obligations),
                 "uncertainty":metadata["uncertainty"],"evidence":metadata["evidence"],"identities":metadata["identities"],
                 "resumedFromActualCandidate":True}
         finally:
@@ -816,6 +896,7 @@ class NativeCharacterCollection:
         """Re-read frozen native bytes; journal statuses are not the witness."""
         from .independent_package import Allocation
         totals={"associated":0,"unassociated":0,"conflict":0,"blocked":0}
+        incomplete_knowledge=0
         # One bounded independent K07 reader is retained; each K01 reader is
         # opened and closed independently, so 50,000 targets never stay live.
         with self._reader(self.taxonomy_file,trust=self.authority["taxonomyOptions"]["trustedKeys"]) as taxonomy:
@@ -842,15 +923,20 @@ class NativeCharacterCollection:
                                 maintenance={} if maintained is None else _project(maintained,taxonomy.budget,allocation)
                                 uncertainty=_node_field(record,"payload","uncertainty",optional=True)
                                 actual_uncertainty=[] if uncertainty is None else _project(uncertainty,taxonomy.budget,allocation)
-                                if row["status"].startswith("operationally_complete") or row["status"]=="up_to_date":
+                                if published_status(row["status"]):
                                     if constructed is None or association!={key:constructed["targetFile"][key] for key in ("namespace","revision","object","manifestChunk")}:
                                         observed={"state":"conflict","reason":"actual-association-differs-from-published-target","actual":association}
                                     else:
                                         target=self.store.by_namespace(association["namespace"])
                                         actual=self.observe_character(target,revision=association["revision"],complete_closure=True)
+                                        if actual["incompleteCapabilities"]:incomplete_knowledge+=1
                                         item=WorkItem(**retained.enter_context(self.jobs.decoded(row["work"]))) if row["work"] else None
                                         correct=actual["canonicalIdentity"]==row["identity"] and all(actual[key]==association[key] for key in ("namespace","revision","object","manifestChunk"))
-                                        if item is not None:
+                                        if item is not None and constructed.get("status")=="up_to_date":
+                                            from .collection_reuse import RetainedCharacterAdmission
+                                            current={**_project(_node_field(record,"payload"),taxonomy.budget,allocation),"object":source["object"]}
+                                            correct=correct and RetainedCharacterAdmission(self).sweep(item,constructed,current,actual,taxonomy.budget)
+                                        elif item is not None:
                                             correct=correct and maintenance.get("source")==item.objective["collectionSource"] and maintenance.get("workDigest")==digest(asdict(item))
                                             correct=correct and actual["collectionSource"]==item.objective["collectionSource"] and actual_uncertainty==constructed.get("uncertainty",[])
                                         observed={"state":"associated" if correct else "conflict","actual":association,"character":actual,
@@ -870,6 +956,7 @@ class NativeCharacterCollection:
                         after=row["identity"]
                 taxonomy.unchanged_source()
             return {"taxonomy":{"namespace":self.taxonomy["namespace"],"revision":final_revision},"counts":totals,
+                "incompleteKnowledge":incomplete_knowledge,
                 "semanticTables":tables,"completeTraversal":True,"allAssociated":totals["conflict"]==totals["blocked"]==totals["unassociated"]==0,
                 "observation":"independent-native-association-sweep","empiricalProductAcceptance":False}
 
@@ -880,7 +967,7 @@ class NativeCharacterCollection:
         if self.cancelled():
             return {"state":"paused","source":self.taxonomy,"status":status,"scope":self.store.scope,"publishedTargetsRetained":True}
         sweep=self.sweep()
-        return {"state":"maintained" if sweep["allAssociated"] else "incomplete-with-per-entry-status","source":self.taxonomy,
+        return {"state":"maintained" if sweep["allAssociated"] and not sweep["incompleteKnowledge"] else "incomplete-with-per-entry-status","source":self.taxonomy,
             "status":status,"scope":self.store.scope,"associationSweep":sweep,"empiricalProductAcceptance":False}
 
     def close(self):

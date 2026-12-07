@@ -9,6 +9,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_edit.rs"]mod edit;
 #[path="native_task_stage.rs"]mod task_stage;
 #[path="native_action_tasks.rs"]mod action_tasks;
+#[path="native_action_forms.rs"]mod action_forms;
 #[path="native_task_cache.rs"]mod task_cache;
 #[path="native_memory.rs"]mod memory;
 #[path="native_callbacks.rs"]mod callbacks;
@@ -20,6 +21,15 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_graph.rs"]mod graph;
 #[path="native_staged_reads.rs"]mod staged_reads;
 #[path="native_canonical_session.rs"]mod canonical_session;
+#[path="native_nexus_receipt.rs"]mod nexus_receipt;
+#[path="native_experience.rs"]mod experience;
+#[path="native_experience_publish.rs"]mod experience_publish;
+#[path="native_learning_cycle.rs"]mod learning_cycle;
+#[path="native_manifest_metadata.rs"]mod manifest_metadata;
+
+pub(crate) fn protect_operational_memory(previous:Option<&Value>,next:&Value)->Result<()>{
+    experience::protect_generic_change(previous,next)
+}
 
 pub(crate) fn decode_hex<const N:usize>(text:&str)->Result<[u8;N]> {
     if text.len()!=N*2{return Err("E_TYPE: key/digest extent".into());}
@@ -445,7 +455,7 @@ impl NativeSession {
                 let Some(record)=pinned.record("mechanisms",&export.object.to_string(),&mut budget)?else{continue;};
                 let mut contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
                 if contract.owner_revision=="self"{contract.owner_revision=revision.clone();}
-                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"))
+                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"))
                     .map(|(name,role)|(name.clone(),role.semantic_id.clone())).collect::<Vec<_>>();
                 if roles.is_empty(){continue;}
                 let binding=router.bind_foreign(&namespace,&revision,operation,&lease,&mut budget);
@@ -638,7 +648,10 @@ impl NativeSession {
         }
         let mut b=Budget::new(self.limits_for(&q)?,&cancel);
         match method.as_str(){
+            "nativeExperience"=>self.experience(&q,&mut b,cancel.clone()),
+            "nativeLearningCycle"=>self.learning_cycle(&q,&mut b,cancel.clone()),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
+            "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
             "nativeTask"=>{
                 let mut host=q.clone();host["budget"]=serde_json::to_value(self.limits_for(&q)?)?;
                 if host["operation"]=="run"{
@@ -664,12 +677,13 @@ impl NativeSession {
             "inspect"|"packages"=>Ok(json!({"revision":self.source.revision(),"namespace":self.source.namespace(),
                 "profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
                 "discovery":projection(&self.source.reader.manifest().manifest.discovery)?,"viewState":self.view_state})),
+            "nativeNexusReceipt"=>self.nexus_receipt(&q,&mut b),
             "nativeQuery"|"query"=>{
                 let foreign=self.foreign_request(&q);
                 if !foreign&&q["operation"]=="resourceInfo"{
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
                     Ok(json!({"info":self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?,"namespace":self.source.namespace(),"revision":self.source.revision()}))
-                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog")){
+                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog"|"experience"|"manifestMetadata")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
                     let projection=operative::Projection::new(&self.snapshot(&cancel)?)?;operative::query(&projection,&q,&self.lease(),self.now,&mut b)
@@ -751,41 +765,7 @@ impl NativeSession {
             }
             "derivativeProfiles"=>crate::derivatives::request(&Value::Null,&q),
             "nativeInvoke"=>self.invoke_metered(&q,&mut b,cancel.clone()),
-            "derivativeInvoke"=>{
-                let mut invocation=q.clone();
-                if invocation.get("seed").is_none_or(Value::is_null){
-                    if let Some(seed)=q["inputs"].get("seed").filter(|value|!value.is_null()){invocation["seed"]=seed.clone();}
-                }
-                if q["creative"]==true&&invocation.get("seed").is_none_or(Value::is_null){
-                    let mut seed=[0u8;32];getrandom::fill(&mut seed).map_err(|e|format!("E_ENTROPY: {e}"))?;
-                    invocation["seed"]=json!(seed);
-                }
-                // The human surface carries selections and controls alongside
-                // inputs. Only the actual file's declared roles cross its
-                // native call boundary; host UI state is not an extra role.
-                let namespace=q["namespace"].as_str().unwrap_or(self.source.namespace());
-                let revision=q["revision"].as_str().unwrap_or(self.source.revision());
-                let source=self.source_at(namespace,revision)?;
-                let operation=operative::field(&q,"operation")?;
-                let export=source.manifest().manifest.exports.get(operation);
-                let id=export.map(|value|value.object.to_string()).unwrap_or_else(||operation.to_owned());
-                let snapshot=PackageSnapshot::new(source.clone());
-                let record=snapshot.record("mechanisms",&id,&mut b)?.ok_or("E_UNAVAILABLE: derivative operation")?;
-                let contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
-                let mut supplied=invocation.get("inputs").and_then(Value::as_object).cloned().ok_or("E_TYPE: derivative named inputs")?;
-                for(name,value)in [("namespace",json!(namespace)),("revision",json!(revision)),("seed",invocation["seed"].clone()),
-                    ("task",q["task"].clone()),("selection",q["selection"].clone())]{
-                    if contract.inputs.contains_key(name)&&supplied.get(name).is_none_or(Value::is_null){supplied.insert(name.into(),value);}
-                }
-                let roles=contract.inputs.keys().map(|name|(name.clone(),supplied.remove(name).unwrap_or(Value::Null))).collect::<serde_json::Map<_,_>>();
-                invocation["inputs"]=Value::Object(roles);
-                operative::contracts::require_all(&contract.preconditions,&invocation["inputs"],&mut b)?;
-                let binding_accounting=b.receipt();
-                let mut result=self.invoke_metered(&invocation,&mut b,cancel.clone())?;
-                result["hostInputBinding"]=json!({"contract":contract.id,"roles":contract.inputs.keys().collect::<Vec<_>>(),"namespace":namespace,"revision":revision,
-                    "seed":invocation["seed"],"inputsDigest":operative::digest("derivative-bound-native-input",&invocation["inputs"])? ,"accounting":binding_accounting});
-                let mut retained=self.accept_production_metered(&result,&mut b,&cancel)?;retained["inputBinding"]=result["hostInputBinding"].clone();Ok(retained)
-            },
+            "derivativeInvoke"=>self.derivative_invoke(&q,&mut b,cancel.clone()),
             "conversationResolve"|"contextCommand"=>self.resolve(&q,&mut b,cancel.clone()),
             "conversationCommit"=>self.commit_conversation(&q,&mut b,cancel.clone()),
             "nativeStagePatch"=>{
@@ -811,6 +791,7 @@ impl NativeSession {
             "viewOperation"=>{
                 let operation=crate::neutral_view::request_bounded(self,&q,&mut b)?;
                 if operation["operationRequest"]["method"]=="derivativeTask"{return self.action_task(&operation["operationRequest"],&mut b,cancel.clone());}
+                if operation["operationRequest"]["method"]=="derivativeAction"{return self.action_form(&operation["operationRequest"],&mut b,cancel.clone());}
                 let result=self.invoke_metered(&operation["operationRequest"],&mut b,cancel.clone())?;self.accept_production_metered(&result,&mut b,&cancel)
             }
             "sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
@@ -1323,6 +1304,7 @@ impl NativeSession {
         }
         self.pinned_sources.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
         let opened=memory::open_reader(&self.path,Some(&revision.to_string()),false,&self.trust,0,budget)?;
+        opened.inherit_semantic_admission(&self.source.reader)?;
         if opened.resident_bytes()?.checked_add(self.resident_bytes()?).and_then(|bytes|bytes.checked_add(self.external_memory.load(Ordering::Acquire)))
             .is_none_or(|bytes|bytes>self.host_limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: committed revision needs a fresh bounded session to inspect its head".into());}
         self.source=PackageSnapshot::new(Arc::new(opened));
@@ -1600,6 +1582,12 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 }
                 else if q["operation"]=="canonicalCatalog"{
                     crate::canonical_catalog::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
+                }
+                else if q["operation"]=="experience"{
+                    experience::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
+                }
+                else if q["operation"]=="manifestMetadata"{
+                    manifest_metadata::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
                 }
                 else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo")){
                     lease.check(snapshot.namespace(),snapshot.revision(),"query",self.now)?;

@@ -9,7 +9,7 @@ Nothing executes or opens a product file on import.
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
 from types import MappingProxyType
@@ -23,6 +23,7 @@ from .conformance import Artifact, ActualArtifacts, reserved
 from .independent_package import IndependentPackageReader, Limits as ReaderLimits
 from .ownership import MemoryOwner, inventory
 from .package_observation import native_deadline, observe_three_readers, ReaderGrant
+from .experiment_authority import ExperimentCapability, HOST_METHODS, SENSITIVE_FIELDS, operation_capability
 
 
 def fail(code, message, **details):
@@ -37,7 +38,7 @@ INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "q
 EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand"})
 OWNER_EFFECTS = frozenset({"conversationCommit", "nativeStagePatch", "nativeCommitPatch", "clipIssue", "clipAttach", "clipRevoke", "clipDetach"})
 HOST_FIELDS = frozenset({"path", "journal", "directory", "outputPath", "signingKeyFile", "trustedKeys", "revokedKeys",
-    "minimumEpochs", "dependencies", "publication", "inspectUntrusted", "compute", "edit", "construct"})
+    "minimumEpochs", "dependencies", "publication", "inspectUntrusted", "compute", "edit", "construct"}) | SENSITIVE_FIELDS
 
 
 def exact_pointer(value, pointer):
@@ -122,6 +123,7 @@ class ExperimentFile:
     options: dict
     writable_root: Path | None = None
     allowed_effects: frozenset[str] = frozenset()
+    operation_capabilities: dict[str, ExperimentCapability] = field(default_factory=dict)
 
     def validate(self):
         path = self.path.resolve(strict=True)
@@ -136,6 +138,13 @@ class ExperimentFile:
                 fail("permission_denied", "Mutation experiments must use a host-created disposable fixture copy")
             if self.options.get("edit") is not True:
                 fail("permission_denied", "Fixture mutation requires the independent owner's actual native edit grant")
+        for identity, capability in self.operation_capabilities.items():
+            if not isinstance(identity, str) or not identity or not isinstance(capability, ExperimentCapability):
+                fail("invalid_experiment", "Each host operation needs a distinct exact capability")
+            capability.validate(self.writable_root)
+            if capability.method in {"nativeExperience", "nativeLearningCycle"} and capability.mutates:
+                if self.options.get("edit") is not True or not path.is_relative_to(self.writable_root.resolve(strict=True)):
+                    fail("permission_denied", "Owned memory and promotion trials require a disposable writable owner file")
         return path
 
 
@@ -228,11 +237,15 @@ class NativeExperimentSession:
         if any(not isinstance(file, ExperimentFile) for file in files.values()):
             fail("invalid_experiment", "Trial files must be separate host-granted exact bindings")
         self.library = library
-        self.files = MappingProxyType({role: replace(file, options=deepcopy(file.options)) for role, file in files.items()})
+        self.files = MappingProxyType({role: replace(file, options=deepcopy(file.options),
+            operation_capabilities={name: replace(capability, bindings=deepcopy(capability.bindings))
+                for name, capability in file.operation_capabilities.items()}) for role, file in files.items()})
         self.primary, self.grant, self.budget = primary, grant, budget
         self.phase_grants = frozenset(phase_grants)
         self.reader_configuration = reader_configuration
         self.sessions, self.options, self.paths = {}, {}, {}
+        self._capability_uses = {role: {} for role in self.files}
+        self._reopen_required = set()
         self.revisions = {role: file.revision for role, file in self.files.items()}
         self.artifact_roots = tuple(Path(root).resolve(strict=True) for root in artifact_roots)
         self.capture_root = None if capture_root is None else Path(capture_root).resolve(strict=True)
@@ -282,6 +295,7 @@ class NativeExperimentSession:
             raise
         self.sessions[role] = session
         self._native_reservations[role] = memory
+        self._reopen_required.discard(role)
         return observed
 
     def _close_file(self, role):
@@ -309,18 +323,23 @@ class NativeExperimentSession:
         self.close()
 
     def _invoke(self, role, request, deadline, owner):
+        if role in self._reopen_required:
+            fail("stale_receipt", "An actual publication requires the explicit native reopen step before further use", file=role)
         method = request.get("method")
         if not isinstance(request.get("params", {}), dict):
             fail("invalid_experiment", "Native request parameters must be a named record")
-        if method not in INSPECTION | EXECUTION | OWNER_EFFECTS:
+        if method not in INSPECTION | EXECUTION | OWNER_EFFECTS | HOST_METHODS.keys():
             fail("invalid_experiment", "A frozen native sequence cannot create a new host capability", method=method)
-        if set(request) & HOST_FIELDS or set(request.get("params", {})) & HOST_FIELDS:
+        forbidden = HOST_FIELDS - {"dependencies"} if method in {"nativeConstruct", "nativeStageCandidate"} else HOST_FIELDS
+        if set(request) & forbidden or set(request.get("params", {})) & forbidden:
             fail("permission_denied", "Trial input cannot replace host paths, sources or authority")
         if method in OWNER_EFFECTS and method not in self.files[role].allowed_effects:
             fail("permission_denied", "This native owner effect is not granted on the disposable trial file", method=method)
+        call, binding = operation_capability(request, self.files[role].operation_capabilities,
+            self._capability_uses[role], self.files[role].writable_root)
         remaining_work = min(self.grant.work, self.budget.max_work - self.budget.work)
         available = self.budget.max_bytes - self.budget.reservations
-        request_size = sum(inventory(request).values())
+        request_size = sum(inventory(call).values())
         # The C call's output bytes and Python's decoded tree coexist. The
         # complete configured worst case is admitted before crossing the ABI.
         output_limit = min(self.grant.output_bytes, max(0, (available - request_size * 3 - 65536) // 96))
@@ -336,7 +355,6 @@ class NativeExperimentSession:
             if not isinstance(selected, dict) or set(selected) != set(limits) or any(type(value) is not int or value < 0 for value in selected.values()):
                 fail("invalid_budget", "A shortened native trial budget must give every exact resource dimension")
             limits = {key: min(value, selected[key]) for key, value in limits.items()}
-        call = deepcopy(request)
         call["budget"] = limits
         if isinstance(call.get("params"), dict):
             call["params"].pop("budget", None)
@@ -357,12 +375,12 @@ class NativeExperimentSession:
             # existing native boundary. Wall time is independently measured.
             receipt = result.get("receipt", {}) if isinstance(result, dict) else {}
             observed = result.get("budget", {}) if isinstance(result, dict) else {}
-            if type(receipt.get("fuel")) is int and type(receipt.get("hostWork")) is int:
-                work = receipt["fuel"] + receipt["hostWork"]
-                accounting = "actual_native_receipt"
-            elif type(observed.get("work")) is int:
+            if type(observed.get("work")) is int:
                 work = observed["work"]
                 accounting = "actual_native_budget"
+            elif type(receipt.get("fuel")) is int and type(receipt.get("hostWork")) is int:
+                work = receipt["fuel"] + receipt["hostWork"]
+                accounting = "actual_native_receipt"
             else:
                 # Reserve the ceiling for an unreported operation, rather
                 # than inventing a zero-cost measured native observation.
@@ -375,11 +393,16 @@ class NativeExperimentSession:
             observation = {"operation": method, "requestDigest": digest(request), "resultDigest": digest(result),
                 "wallNanoseconds": elapsed, "nativeReceipt": receipt, "nativeBudget": observed,
                 "workAccounting": accounting}
-            if method in {"conversationCommit", "nativeCommitPatch"}:
+            if binding is not None:
+                observation["hostBinding"] = binding
+                observation["nativeOperation"] = request.get("operation")
+            own_construct = method in {"nativeConstruct", "nativePublishCandidate"} and call.get("path") == str(self.paths[role])
+            own_memory = method in {"nativeExperience", "nativeLearningCycle"} and result.get("published") is True
+            if method in {"conversationCommit", "nativeCommitPatch"} or own_construct or own_memory:
                 # Both actual owner-commit boundaries return the committed
                 # immutable revision. Do not start an unbudgeted second call
                 # after publication merely to reconstruct that observation.
-                if result.get("status") != "committed" or result.get("namespace", self.files[role].namespace) != self.files[role].namespace:
+                if (method in {"conversationCommit", "nativeCommitPatch"} and result.get("status") != "committed") or result.get("namespace", self.files[role].namespace) != self.files[role].namespace:
                     fail("invalid_publication", "Actual native owner publication returned another identity/status")
                 revision = result.get("revision")
                 if not isinstance(revision, str) or len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
@@ -387,6 +410,8 @@ class NativeExperimentSession:
                 observation["previousRevision"], observation["publishedRevision"] = self.revisions[role], revision
                 self.revisions[role] = revision
                 self.options[role]["revision"] = revision
+                if own_construct or result.get("sessionState") == "reopen-required":
+                    self._reopen_required.add(role)
             call = None
             owner.claim({"result": result, "observation": observation}, credit=retained_bridge)
             retained_bridge = 0

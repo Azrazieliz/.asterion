@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import unittest
 import uuid
 
-from asterion.knowledge_providers import Assembly, KnowledgeProvider, Program, R, I, ordinary_contract, compile_style, digest, validate_native_candidate
+from asterion.knowledge_providers import Assembly, KnowledgeProvider, AcquiredModelResolver, E09KnowledgeAcquirer, Program, R, I, ordinary_contract, compile_style, digest, validate_native_candidate
 from asterion.knowledge_style_acquisition import acquire_style_rules
 from asterion.knowledge_style_evidence import extract_style_evidence, correction_scope
 from asterion.native_host import NativeLibrary
@@ -85,7 +85,143 @@ def authored_acquisition():
     return style, evidence
 
 
+def automatic_alignment(name="fit-a"):
+    plan, evidence = paired_sources(name, "fit", 0.5)
+    neutral, target, declaration = [row["native"] for row in evidence]
+    for source in (neutral, target):
+        measured = {"features": {"light": "/illumination"}} if source is neutral else {"color": "/paint"}
+        source["roleAnnotation"] = {"schema": "asterion.native-style-roles/1",
+            "source": {key: source[key] for key in ("identity", "revision")}, "relations": [],
+            "features": [{"id": "actual-surface", "role": "surface", "type": "native-region", "side": "not-applicable",
+                "state": "observed-inferred", "evidence": [name + ("/neutral" if source is neutral else "/target")],
+                "uncertainty": {"sigma": 0.25, "calibration": "independent-source-coordinate-calibration"}, "measurements": measured}]}
+    declaration.clear()
+    declaration.update(schema="asterion.style-alignment/1", independent=True, verifierRevision="independent-neutral-scope-instrument",
+        evidence=[name + "/neutral", name + "/target"], neutral={key: neutral[key] for key in ("identity", "revision")},
+        target={key: target[key] for key in ("identity", "revision")}, controlState=deepcopy(neutral["controlState"]),
+        attribution="approved-neutral-comparison", requiredFeatures=["actual-surface"],
+        policy={"maximumFeatures": 8, "maximumRelations": 8, "maximumPairs": 8, "maximumAnnotationBytes": 65536})
+    plan["alignment"] = plan.pop("correspondence")
+    return plan, evidence
+
+
 class StyleActualEvidenceTests(unittest.TestCase):
+    def test_automatic_correspondence_uses_actual_role_observations_without_a_pair_table(self):
+        style, _ = authored_acquisition()
+        plan, evidence = automatic_alignment()
+        style["measurementPlans"] = {"fit-a": plan}
+        with extract_style_evidence(style, evidence, context=None, budget=budget(), identity=native_identity) as measured:
+            self.assertEqual(len(measured["observations"]), 1)
+            row = measured["observations"][0]
+            for value, expected in zip(row["target"], (0.2, 0.35, 0.5)):
+                self.assertAlmostEqual(value, expected)
+            self.assertAlmostEqual(row["sigma"], (2 * 0.25 ** 2) ** 0.5)
+            observed = measured["objects"][row["measurementProvenance"]["nativeObject"]]
+            self.assertTrue(observed["derivation"]["nativeRoles"]["inferred"])
+            self.assertEqual(observed["derivation"]["nativeRoles"]["target"], "actual-surface")
+            self.assertFalse(observed["derivation"]["sourceAuthoritative"])
+
+    def test_automatic_alignment_preserves_hidden_and_symmetric_role_uncertainty(self):
+        for state in ("occluded", "symmetric"):
+            style, _ = authored_acquisition()
+            plan, evidence = automatic_alignment()
+            style["measurementPlans"] = {"fit-a": plan}
+            target = evidence[1]["native"]["roleAnnotation"]
+            if state == "occluded":
+                target["features"][0]["state"] = "occluded"
+            else:
+                target["features"].append({**deepcopy(target["features"][0]), "id": "indistinguishable-native-region"})
+            grant = budget()
+            with self.assertRaises(OwnedFault) as raised:
+                with extract_style_evidence(style, evidence, context=None, budget=grant, identity=native_identity):
+                    self.fail("Unresolved actual role evidence was made into a fitting target")
+            self.assertEqual(raised.exception.code, "unresolved_style_alignment")
+            self.assertTrue(raised.exception.details["unresolved"])
+            self.assertEqual(grant.reservations, 0)
+
+    def test_actual_native_relation_context_can_disambiguate_repeated_roles(self):
+        style, _ = authored_acquisition()
+        plan, evidence = automatic_alignment()
+        style["measurementPlans"] = {"fit-a": plan}
+        for record in evidence[:2]:
+            annotation = record["native"]["roleAnnotation"]
+            annotation["features"].append({**deepcopy(annotation["features"][0]), "id": "adjacent-edge", "role": "edge", "type": "native-curve"})
+            annotation["relations"].append({"id": "actual-boundary", "type": "bounded-by", "state": "observed-inferred",
+                "ports": {"region": "actual-surface", "boundary": "adjacent-edge"}})
+        target = evidence[1]["native"]["roleAnnotation"]
+        target["features"].append({**deepcopy(target["features"][0]), "id": "unrelated-surface"})
+        with extract_style_evidence(style, evidence, context=None, budget=budget(), identity=native_identity) as measured:
+            row = measured["observations"][0]
+            observed = measured["objects"][row["measurementProvenance"]["nativeObject"]]
+            self.assertEqual(observed["derivation"]["nativeRoles"]["target"], "actual-surface")
+
+    def test_acquirer_cannot_treat_unobserved_original_media_metadata_as_native_knowledge(self):
+        acquirer = E09KnowledgeAcquirer(SimpleNamespace(), None, None, schemas={"K04": {}})
+        item = SimpleNamespace(derivative="K04")
+        with self.assertRaises(OwnedFault) as raised:
+            acquirer(item, [{"root": "actual-original", "mime": "image/png", "sha256": "a" * 64}], None, budget())
+        self.assertEqual(raised.exception.code, "unobserved_knowledge_source")
+
+    def test_model_catalog_is_authorized_frozen_and_has_no_host_paths(self):
+        calls = []
+        models = {"actual-owned-style": {"owned_model": "/host-authorized-models/actual", "revision": "a" * 64, "profile": "E09",
+            "tokenizer": {"merges": []}, "entries": [{"operation": "style.actual", "entry": "sequence.decode", "root": "program",
+                "path": "/host-private-file", "contract": ordinary_contract("style", "law", ["native", "protectedFeatures"], ["native"])}]}}
+        resolver = AcquiredModelResolver(models, lambda grant, record, purpose: calls.append((grant, purpose)))
+        frozen = resolver.context_descriptor()
+        models["actual-owned-style"]["revision"] = "b" * 64
+        model_catalog = resolver.catalog(SimpleNamespace(grant="actual-construction-capability"), budget())
+        self.assertEqual(resolver.context_descriptor(), frozen)
+        self.assertEqual(calls, [("actual-construction-capability", "knowledge-owned-intelligence")])
+        self.assertEqual(model_catalog["models"][0]["revision"], "a" * 64)
+        self.assertNotIn("owned_model", model_catalog["models"][0])
+        self.assertNotIn("path", model_catalog["models"][0]["entries"][0])
+        self.assertTrue(model_catalog["acquisitionVerificationRequired"])
+
+    def test_selected_observed_original_reaches_independently_owned_resource_bytes(self):
+        # A future byte-copy regression, not generated artwork or a corpus.
+        with tempfile.TemporaryDirectory() as directory:
+            raw = b"authored original-byte lineage counterexample"
+            path = Path(directory) / "original.txt"
+            path.write_bytes(raw)
+            root = sha256(raw).hexdigest()
+            namespace = str(uuid.uuid4())
+            item = WorkItem("authored-observation-transfer", "K07", "original", None, (root,), namespace,
+                "actual-granted-fixture-source", ("independent-byte-lineage",), {"export_policy": {}}, 7)
+            source = {"root": root, "path": str(path), "bytes": len(raw), "sha256": root, "mime": "text/plain"}
+            name = "evidence:" + root
+            observed = {"origin": "observed-input", "state": "materialized-evidence", "claimsCanonicalTruth": False,
+                "evidence": [root], "resource": {"namespace": namespace, "revision": "retained-source-revision", "object": "actual-original-object"},
+                "descriptor": {"bytes": len(raw), "sha256": root, "mime": "text/plain"}}
+            assembly = Assembly(item, budget(), namespace, source_records=[source], observed_media_assets={name: observed})
+            identity = assembly.asset("source-evidence", {"observedMedia": name})
+            payload = assembly.records["objects"][identity]["payload"]
+            resource = assembly.records["objects"][payload["resource"]]["payload"]
+            self.assertEqual(resource["sha256"], root)
+            self.assertEqual(bytes(assembly.chunks[0]["bytes"]), raw)
+            self.assertNotEqual(payload["resource"], observed["resource"]["object"])
+            self.assertFalse(payload["provenance"]["observedMedia"]["claimsIndependentConstruction"])
+            with self.assertRaises(OwnedFault) as raised:
+                assembly.asset("forged-source", {"observedMedia": name, "path": "/caller-selected-ungranted-file"})
+            self.assertEqual(raised.exception.code, "permission_denied")
+
+    def test_perception_cannot_mutate_original_path_or_nested_authority(self):
+        for field in ("path", "rights", "source"):
+            original = {"root": "actual-root", "sha256": "a" * 64, "revision": "exact-source-revision",
+                "source": {"asset": "approved-original"}, "rights": {"scope": "knowledge-construction"},
+                "path": "/authorized/original", "bytes": 12, "mime": "image/png"}
+            def observe(item, records, context, grant):
+                if field == "path":
+                    records[0][field] = "/ungranted/other"
+                else:
+                    records[0][field][next(iter(records[0][field]))] = "changed-after-authorization"
+                return records, {}
+            provider = KnowledgeProvider("K04", lambda roots, grant, budget: [original], evidence_observer=observe)
+            item = SimpleNamespace(derivative="K04", evidence_roots=("actual-root",), grant="scope")
+            with self.assertRaises(OwnedFault) as raised:
+                provider.construct(item, None, budget())
+            self.assertEqual(raised.exception.code, "stale_receipt")
+
     def test_native_measurement_extraction_leaves_test_work_unopened_and_fits_real_response(self):
         style, evidence = authored_acquisition()
         grant = budget()

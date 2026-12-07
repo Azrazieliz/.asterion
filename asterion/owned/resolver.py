@@ -201,7 +201,8 @@ def infer_knowledge(bundle, context, request, schema, tokenizer, policy, *, nati
     if bundle.model.spec.profile != "E09":
         raise OwnedFault("incompatible_provider", "Knowledge induction needs actual E09 acquired reasoning")
     evidence = {"derivative": request["derivative"], "identity": request["identity"], "mode": request["mode"],
-                "evidence": request["evidence"], "objective": request["objective"], "seed": request["seed"]}
+                "evidence": request["evidence"], "objective": request["objective"], "seed": request["seed"],
+                "model_catalog": request.get("model_catalog")}
     tokens = tokenizer.encode(canonical(evidence).decode("utf-8"), bos=True, eos=True)
     with torch.inference_mode():
         encoded = bundle.model.intent(torch.tensor([tokens], dtype=torch.long))

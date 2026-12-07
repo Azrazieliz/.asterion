@@ -1,0 +1,325 @@
+//! Native, restartable learning orchestration over existing owned mechanisms,
+//! independent evaluator authority and ordinary candidate publication. Private
+//! host state is a work checkpoint; accepted knowledge remains in .asterion.
+use super::*;
+use ed25519_dalek::Signer;
+use fs2::FileExt;
+use std::fs::{File,OpenOptions};
+
+#[path="native_learning_observation.rs"]mod observation;
+#[path="native_learning_candidate.rs"]mod candidate;
+
+fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
+fn proof(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value)->Result<Value>{
+    let digest=operative::digest(domain,body)?;
+    Ok(json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())}))
+}
+fn identifier(text:&str)->Result<()> {
+    if text.is_empty()||text.len()>128||!text.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')){
+        return Err("E_IDENTITY: bounded learning cycle identity".into());
+    }Ok(())
+}
+fn finite(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite frozen learning measure".into())}
+
+struct Work{root:PathBuf,_lock:File,maximum:u64,storage:u64}
+impl Work{
+    fn open(configuration:&Value,id:&str,write:bool)->Result<Self>{
+        identifier(id)?;let root=PathBuf::from(operative::field(configuration,"journal")?).join(id);
+        if write{std::fs::create_dir_all(&root)?;}
+        let lock=OpenOptions::new().read(true).write(write).create(write).truncate(false).open(root.join("LOCK"))?;
+        if write{FileExt::try_lock_exclusive(&lock)?;}else{FileExt::try_lock_shared(&lock)?;}
+        let maximum=configuration["maximumStateBytes"].as_u64().filter(|v|*v>0&&*v<=64<<20).ok_or("E_RESOURCE: actual learning checkpoint extent")?;
+        let storage=configuration["maximumJournalBytes"].as_u64().filter(|n|*n>=maximum).ok_or("E_RESOURCE: complete learning journal storage grant")?;
+        Ok(Self{root,_lock:lock,maximum,storage})
+    }
+    fn admit_growth(&self,additional:u64,b:&mut Budget<'_>)->Result<()> {
+        let mut size=0u64;let mut files=0u64;
+        for entry in std::fs::read_dir(&self.root)?{
+            b.charge(1,0)?;files+=1;if files>100_000{return Err("E_RESOURCE_EXHAUSTED: learning work directory entries".into());}
+            let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected learning work subdirectory, symlink or special file".into());}
+            size=size.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: learning work storage")?;
+        }
+        if size.checked_add(additional).is_none_or(|n|n>self.storage){return Err("E_RESOURCE_EXHAUSTED: actual retained learning work exceeds storage grant".into());}Ok(())
+    }
+    fn load(&self,owner:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let pointer=self.root.join("CURRENT");if !pointer.exists(){return Ok(None);}
+        let pointer=operative::transactions::read_json_bounded(&pointer,4096,b)?;let pin=operative::field(&pointer,"state")?;Digest::from_str(pin)?;
+        let envelope=operative::transactions::read_json_bounded(&self.root.join(format!("state-{pin}.json")),self.maximum,b)?;
+        if operative::digest("learning-cycle-envelope",&envelope)?!=pin||envelope["body"]["owner"]!=owner{
+            return Err("E_INTEGRITY: learning checkpoint authority or content changed".into());
+        }
+        verify_statement(trust,owner,"learning-cycle-state",&envelope["body"],&envelope["proof"])?;
+        Ok(Some(envelope["body"].clone()))
+    }
+    fn save(&self,state:&mut Value,key:&ed25519_dalek::SigningKey,_configuration:&Value,b:&mut Budget<'_>)->Result<()> {
+        b.check()?;
+        let held=crate::native_program::value_bytes(state,b.limits.memory_bytes,0)?;
+        if held>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: full learning checkpoint and signed encoding workspace".into());}
+        let sequence=state["sequence"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: learning checkpoint sequence")?;
+        state["sequence"]=json!(sequence);state["lastResources"]=b.receipt();
+        let signature=proof(key,"learning-cycle-state",state)?;
+        let envelope=json!({"body":&*state,"proof":signature});
+        let memory=crate::native_program::value_bytes(&envelope,b.limits.memory_bytes,0)?;
+        if memory>b.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: signed learning checkpoint retention".into());}
+        let bytes=operative::canonical(&envelope)?;
+        if bytes.len()as u64>self.maximum{return Err("E_RESOURCE_EXHAUSTED: signed learning checkpoint size".into());}
+        b.charge((bytes.len()as u64).checked_mul(4).ok_or("E_LIMIT: signed checkpoint work")?,0)?;
+        self.admit_growth((bytes.len()as u64).checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: immutable checkpoint staging extent")?,b)?;
+        let digest=operative::digest("learning-cycle-envelope",&envelope)?;
+        operative::durable::create_immutable(&self.root.join(format!("state-{digest}.json")),&bytes)?;
+        let temporary=self.root.join(format!("pointer-{sequence}-{digest}.pending"));
+        operative::durable::create_immutable(&temporary,&operative::canonical(&json!({"state":digest}))?)?;
+        operative::durable::replace(&temporary,&self.root.join("CURRENT"))?;Ok(())
+    }
+}
+
+fn summary(state:&Value)->Value{
+    let published=state["phase"]=="published"&&state["publication"]["published"]==true;
+    json!({"protocol":"asterion.learning-cycle/1","cycle":state["id"],"owner":state["owner"],"baseline":state["baseline"],
+        "namespace":if published{&state["publication"]["namespace"]}else{&state["owner"]},
+        "revision":if published{&state["publication"]["revision"]}else{&state["baseline"]},"published":published,
+        "sessionState":state["publication"]["sessionState"],
+        "phase":state["phase"],"sequence":state["sequence"],"candidate":state["candidate"]["revision"],
+        "developmentCases":state["developmentResults"].as_array().map(Vec::len).unwrap_or(0),
+        "sealedCases":state["sealedResults"].as_array().map(Vec::len).unwrap_or(0),"developmentDecision":state["developmentDecision"],
+        "independentReview":state["review"],"publication":state["publication"],"pending":state["pending"],
+        "sealedDetailsExposed":false,"competencePromoted":published})
+}
+fn summary_bounded(state:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let mut result=summary(state);b.output(&result)?;result["budget"]=b.receipt();Ok(result)
+}
+
+/// Bind only exact observed values in a frozen native plan. This is data
+/// selection, not generated prose or a request for candidate-supplied scores.
+fn bind(value:&Value,observed:&Value,b:&mut Budget<'_>,depth:u32)->Result<Value>{
+    b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: learning input binding depth".into());}
+    if let Some(fields)=value.as_object(){
+        if fields.len()==1&&fields.contains_key("$observed"){
+            let pointer=operative::field(value,"$observed")?;
+            let actual=observed.pointer(pointer).ok_or("E_EVIDENCE: frozen learning input refers to an absent actual observation")?;
+            let size=crate::native_program::value_bytes(actual,b.limits.memory_bytes,0)?;b.charge(size.div_ceil(16)+1,0)?;return Ok(actual.clone());
+        }
+        return Ok(Value::Object(fields.iter().map(|(key,value)|Ok((key.clone(),bind(value,observed,b,depth+1)?))).collect::<Result<_>>()?));
+    }
+    if let Some(values)=value.as_array(){return Ok(Value::Array(values.iter().map(|value|bind(value,observed,b,depth+1)).collect::<Result<_>>()?));}
+    Ok(value.clone())
+}
+
+impl NativeSession{
+    fn cycle_configuration(&self)->Result<Value>{
+        let configuration=self.task_runtime.as_ref().and_then(|v|v.get("evolution")).ok_or("E_PERMISSION: no host-granted native evolution runtime")?;
+        if configuration["executionAuthorized"]!=true||configuration["evolutionGrant"]!=true||!self.compute||!self.edit||self.signing.is_none()||self.output_only{
+            return Err("E_PERMISSION: separately authorized native learning execution and owner capability required".into());
+        }
+        Ok(configuration.clone())
+    }
+    fn cycle_limits(&self,configuration:&Value,b:&Budget<'_>)->Result<Limits>{
+        let mut limits:Limits=serde_json::from_value(configuration["perCallBudget"].clone())?;
+        limits=limits.intersection(&b.limits);
+        limits.work=limits.work.min(b.limits.work.saturating_sub(b.work)/2);
+        limits.read_bytes=limits.read_bytes.min(b.limits.read_bytes.saturating_sub(b.read_bytes)/2);
+        limits.output_bytes=limits.output_bytes.min(b.limits.output_bytes.saturating_sub(b.output_bytes)/2);
+        limits.memory_bytes=limits.memory_bytes.min(self.available_memory()?/2).min(b.limits.memory_bytes/3);
+        limits.branches=limits.branches.min(b.limits.branches.saturating_sub(b.branches)/2);
+        if limits.work==0||limits.read_bytes==0||limits.output_bytes==0||limits.memory_bytes<1<<20{return Err("E_RESOURCE_EXHAUSTED: next learning phase has no admitted slice".into());}
+        Ok(limits)
+    }
+    fn cycle_child(&self,path:&Path,revision:&str,configuration:&Value,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation)>{
+        let limits=self.cycle_limits(configuration,b)?;let reservation=self.reserve_external(limits.memory_bytes)?;
+        let options=json!({"compute":true,"edit":false,"caller":"asterion-independent-learning-observer","revision":revision,"budget":limits,
+            "trustedKeys":self.trust.keys.iter().map(|(namespace,keys)|(namespace.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
+            "revokedKeys":self.trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>(),
+            "minimumEpochs":self.trust.minimum_epoch.iter().map(|(namespace,epoch)|(namespace.to_string(),*epoch)).collect::<BTreeMap<_,_>>()});
+        b.check()?;let session=NativeSession::open(path,&options)?;b.check()?;
+        let reads=session.source.reader.recovery().metadata_read_bytes;b.charge(reads.div_ceil(32)+1,reads)?;
+        if session.source.revision()!=revision{return Err("E_STALE: learning child opened another pinned revision".into());}
+        Ok((session,reservation))
+    }
+    fn cycle_plan(&self,configuration:&Value,b:&mut Budget<'_>)->Result<(Value,String)>{
+        let evaluator=&configuration["evaluator"];
+        let(session,_memory)=self.cycle_child(Path::new(operative::field(evaluator,"file")?),operative::field(evaluator,"revision")?,configuration,b)?;
+        if session.source.namespace()==self.source.namespace()||session.source.namespace()!=operative::field(evaluator,"namespace")?{
+            return Err("E_EVALUATION: learning plan must be independently owned".into());
+        }
+        let row=session.source.record("objects",operative::field(evaluator,"planObject")?,b)?.ok_or("E_UNAVAILABLE: actual frozen learning plan")?;
+        if row["type"]!="evolution:plan"||row["payload"]["schema"]!="asterion.learning-plan/1"||row["payload"]["ownerNamespace"]!=self.source.namespace(){
+            return Err("E_EVALUATION: frozen learning plan scope or native type".into());
+        }
+        let plan=row["payload"].clone();let digest=operative::digest("owned-learning-plan",&plan)?;
+        if configuration["approvedPlanDigest"]!=digest{return Err("E_PERMISSION: owner has not granted this exact independent learning policy".into());}
+        if plan["evaluatorNamespace"]!=evaluator["namespace"]||plan["development"]["cases"].as_array().is_none_or(Vec::is_empty)||plan["sealed"]["cases"].as_array().is_none_or(Vec::is_empty)||
+            plan["releasePolicy"]["evaluator_revision"]!=evaluator["revision"]||plan["scope"]!=configuration["authorizedScope"]{
+            return Err("E_EVALUATION: complete development/protected plan and exact owner scope required".into());
+        }
+        let partition:operative::evolution::Partition=serde_json::from_value(plan["partition"].clone())?;partition.validate_bounded(b)?;
+        let release:operative::evolution::ReleasePolicy=serde_json::from_value(plan["releasePolicy"].clone())?;
+        let scope:BTreeSet<String>=serde_json::from_value(plan["scope"].clone())?;
+        if serde_json::to_value(&release)?!=plan["releasePolicy"]||serde_json::to_value(&partition)?!=plan["partition"]||serde_json::to_value(&scope)?!=plan["scope"]||
+            partition.evaluator_revision!=operative::field(evaluator,"revision")?||partition.policy_revision!=operative::digest("release-policy",&plan["releasePolicy"])?||scope.is_empty()||!scope.is_subset(&release.authorized_scope){
+            return Err("E_EVALUATION: frozen policy, partition and owner scope must use their exact canonical representations".into());
+        }
+        verify_statement(&self.trust,session.source.namespace(),"release-policy",&plan["releasePolicy"],&plan["policyProof"])?;
+        verify_statement(&self.trust,session.source.namespace(),"evidence-partition",&plan["partition"],&plan["partitionProof"])?;
+        let mut cases=BTreeSet::new();
+        for(group,allowed)in [("development",&partition.development),("sealed",&partition.sealed)]{
+            for case in plan[group]["cases"].as_array().ok_or("E_TYPE: actual independent cases")?{
+                b.charge(1,0)?;
+                if !cases.insert(operative::field(case,"id")?.to_owned())||!allowed.contains(operative::field(case,"evidenceId")?)||
+                    case["independentGroup"].as_str().is_none_or(str::is_empty)||case["scorerOperation"].as_str().is_none_or(str::is_empty)||
+                    case["family"].as_str().is_none_or(str::is_empty)||case["metrics"].as_array().is_none_or(Vec::is_empty){
+                    return Err("E_EVIDENCE: actual non-overlapping case allocation and scorer binding required".into());
+                }
+                observation::metrics(case,&case["metrics"],false)?;
+                for metric in case["metrics"].as_array().ok_or("E_TYPE: frozen case metrics")?{
+                    if !release.metrics.iter().any(|rule|Some(rule.id.as_str())==metric["metric"].as_str()&&metric["stratum"].as_str().is_some_and(|stratum|rule.strata.contains(stratum))){
+                        return Err("E_EVALUATION: frozen case metric escapes the independent release policy".into());
+                    }
+                }
+            }
+        }
+        for key in ["descriptionWeight","workWeight","lossWeight","minimumGain","minimumLossGain"]{
+            if finite(&plan["development"][key])?<0.0{return Err("E_EVALUATION: negative frozen development criterion".into());}
+        }
+        Ok((plan,digest))
+    }
+    fn cycle_authority(&self,configuration:&Value,plan:&Value,state:&Value,operation:&str,b:&mut Budget<'_>,extra:Value)->Result<Value>{
+        let mut request=configuration["evaluationAuthority"].clone();
+        if !request.is_object(){return Err("E_PERMISSION: actual independent evaluation capability absent".into());}
+        let limits=self.cycle_limits(configuration,b)?;let _memory=self.reserve_external(limits.memory_bytes)?;
+        request["operation"]=json!(operation);request["evaluationGrant"]=json!(true);request["executionAuthorized"]=json!(true);
+        request["evaluatorNamespace"]=configuration["evaluator"]["namespace"].clone();request["evaluatorFile"]=configuration["evaluator"]["file"].clone();
+        request["policy"]=plan["releasePolicy"].clone();request["policyProof"]=plan["policyProof"].clone();request["partition"]=plan["partition"].clone();
+        request["partitionProof"]=plan["partitionProof"].clone();request["scope"]=plan["scope"].clone();request["allocation"]=state["id"].clone();
+        request["target"]=json!({"namespace":state["owner"],"candidate":state["candidate"]["revision"],"baseline":state["baseline"],
+            "candidateFile":state["candidate"]["candidateFile"],"baselineFile":self.path});
+        request["trustedKeys"]=json!(self.trust.keys.iter().map(|(namespace,keys)|(namespace.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>());
+        request["revokedKeys"]=json!(self.trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>());
+        request["minimumEpochs"]=json!(self.trust.minimum_epoch.iter().map(|(namespace,epoch)|(namespace.to_string(),*epoch)).collect::<BTreeMap<_,_>>());
+        request["budget"]=serde_json::to_value(&limits)?;
+        for(key,value)in extra.as_object().ok_or("E_TYPE: exact evaluator request additions")?{request[key]=value.clone();}
+        // Existing authority handlers do not all issue total operation receipts.
+        // Reserve their complete admitted slice rather than inventing zero work.
+        b.charge(limits.work,limits.read_bytes)?;
+        let result=crate::native_evolution::request(&request,b.cancellation())?;b.output(&result)?;Ok(result)
+    }
+    pub(super) fn learning_cycle(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let configuration=self.cycle_configuration()?;let operation=operative::field(q,"operation")?;
+        if !matches!(operation,"start"|"advance"|"inspect"|"cancel"){return Err("E_UNSUPPORTED: native learning cycle operation".into());}
+        let id=operative::field(q,"cycle")?;let work=Work::open(&configuration,id,operation!="inspect")?;
+        let current=work.load(self.source.namespace(),&self.trust,b)?;
+        if operation=="inspect"{let state=current.ok_or("E_UNAVAILABLE: actual learning cycle")?;return summary_bounded(&state,b);}
+        let key=self.signing.as_ref().ok_or("E_AUTHORITY: owner learning signature")?.clone();
+        let mut state=if operation=="start"{
+            let(plan,plan_digest)=self.cycle_plan(&configuration,b)?;
+            let episodes=q["episodes"].as_array().filter(|v|!v.is_empty()&&v.len()<=64).ok_or("E_LIMIT: exact bounded episode input set")?;
+            let request=json!({"owner":self.source.namespace(),"baseline":self.source.revision(),"episodes":episodes,"plan":plan_digest});
+            if let Some(current)=current{
+                if current["requestDigest"]!=operative::digest("learning-cycle-request",&request)?{return Err("E_CONFLICT: learning cycle identity reused for another trial".into());}
+                return summary_bounded(&current,b);
+            }
+            let mut families=BTreeSet::new();let mut groups=BTreeSet::new();
+            for episode in episodes{
+                let exact=experience::query(&self.source.reader,&json!({"revision":self.source.revision(),"mode":"get","episode":episode}),&self.lease(),self.now,b)?;
+                let rows=exact["episodes"].as_array().filter(|v|v.len()==1).ok_or("E_UNAVAILABLE: actual remembered episode")?;
+                let statistics=&rows[0]["payload"]["statistics"];
+                if statistics["learningAllowed"]!=true||statistics["sealedTruth"]!=false{return Err("E_PERMISSION: this operational memory is not granted for learning".into());}
+                families.insert(operative::field(&statistics["taskSpecification"]["context"]["learning"],"family")?.to_owned());
+                for group in statistics["groups"].as_array().ok_or("E_EVIDENCE: actual episode provenance groups")?{groups.insert(group.as_str().ok_or("E_TYPE: episode group")?.to_owned());}
+            }
+            let partition:operative::evolution::Partition=serde_json::from_value(plan["partition"].clone())?;
+            for id in &partition.sealed{
+                if !observation::source_groups(&partition,id,b)?.is_disjoint(&groups){return Err("E_EVIDENCE: remembered operational experience overlaps protected evaluation sources or subjects".into());}
+            }
+            json!({"schema":"asterion.learning-cycle/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),
+                "requestDigest":operative::digest("learning-cycle-request",&request)?,"planDigest":plan_digest,"plan":plan,"episodes":episodes,
+                "episodeFamilies":families,"episodeGroups":groups,"phase":"induction","sequence":0,"developmentResults":[],"sealedResults":[],
+                "publicationParent":self.publication.as_ref().map(|publication|&publication.vector),
+                "protectedTruth":"independent evaluator only","canonicalPublication":false})
+        }else{current.ok_or("E_UNAVAILABLE: actual learning cycle")?};
+        let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: retained native learning cycle state")?;
+        let _state=self.reserve_external(retained)?;
+        b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(retained).filter(|n|*n>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: learning state and phase working set")?;
+        if operation=="cancel"{
+            if state["phase"]=="published"{return Err("E_STATE: published learning uses explicit guarded rollback, not cancellation".into());}
+            state["phase"]=json!("cancelled");state["pending"]=json!("retained previous operational revision");
+        }else if operation=="advance"{
+            if matches!(state["phase"].as_str(),Some("published"|"rejected"|"cancelled")){return summary_bounded(&state,b);}
+            if state["baseline"]!=self.source.revision()&&state["candidate"]["revision"]!=self.source.revision(){return Err("E_REBASE_REQUIRED: learning owner revision changed".into());}
+            let(plan,pin)=self.cycle_plan(&configuration,b)?;if pin!=state["planDigest"]||plan!=state["plan"]{return Err("E_REBASE_REQUIRED: frozen independent plan changed".into());}
+            self.advance_learning(&work,&configuration,&plan,&mut state,b,cancel)?;
+        }
+        work.save(&mut state,&key,&configuration,b)?;
+        summary_bounded(&state,b)
+    }
+    fn advance_learning(&mut self,work:&Work,configuration:&Value,plan:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<()> {
+        state["pending"]=Value::Null;
+        match operative::field(state,"phase")?{
+            "induction"=>{
+                let provider=&plan["provider"];
+                let proposed=self.experience_learning(&json!({"operation":"learn","expected":state["baseline"],"episodes":state["episodes"],
+                    "providerOperation":provider["operation"],"derivative":provider["derivative"],"route":provider["route"],"objective":provider["objective"],"seed":provider["seed"]}),b,cancel)?;
+                state["proposal"]=proposed["proposal"].clone();
+                state["routes"]=json!({"selected":provider["route"],"sourceEpisodes":state["episodes"],"outcome":"candidate-only"});
+                state["phase"]=json!(if state["proposal"]["result"]["nativeCandidate"].is_object(){"materialization"}else{"owned-acquisition"});
+            }
+            "owned-acquisition"=>{
+                let acquisition=&plan["acquisition"];
+                let Some(operation)=acquisition["operation"].as_str()else{state["pending"]=json!("Actual owned acquisition operation is required for this proposed architecture; initialized parameters cannot advance.");return Ok(())};
+                let export=self.source.reader.manifest().manifest.exports.get(operation).ok_or("E_UNAVAILABLE: actual owned acquisition export")?;
+                let mechanism=self.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: owned acquisition mechanism")?;
+                if mechanism["payload"]["acquisitionGrantRequired"]!=true{return Err("E_PERMISSION: explicit acquisition capability boundary required".into());}
+                if configuration["acquisitionAuthorized"]!=true{state["pending"]=json!("Future acquisition requires its separately granted execution authority.");return Ok(())}
+                let public=json!({"proposal":state["proposal"],"owner":state["owner"],"baseline":state["baseline"],"episodes":state["episodes"]});
+                let inputs=bind(&acquisition["inputs"],&public,b,0)?;
+                let outcome=self.invoke_metered(&json!({"operation":operation,"revision":state["baseline"],"inputs":inputs,"seed":acquisition["seed"]}),b,cancel)?;
+                if outcome["result"]["sourceRevision"]!=state["baseline"]||outcome["result"]["canonicalWrite"]!=false||
+                    outcome["result"]["acquisitionPerformed"]!=true||!outcome["result"]["nativeCandidate"].is_object(){
+                    return Err("E_INCOMPLETE: actual acquisition did not materialize an owned callable candidate".into());
+                }
+                state["acquisition"]=outcome.clone();state["proposal"]=outcome;state["phase"]=json!("materialization");
+            }
+            "materialization"=>{self.learning_materialize(work,configuration,plan,state,b,&cancel)?;state["phase"]=json!("development");}
+            "development"=>{
+                let index=state["developmentResults"].as_array().ok_or("E_TYPE: development observations")?.len();
+                let cases=plan["development"]["cases"].as_array().ok_or("E_TYPE: frozen development cases")?;
+                if let Some(case)=cases.get(index){let observed=self.learning_case(configuration,plan,state,case,false,b,cancel)?;
+                    state["developmentResults"].as_array_mut().ok_or("E_TYPE")?.push(observed);
+                }else{let decision=self.learning_development(configuration,plan,state,b)?;
+                    state["phase"]=json!(if decision["accepted"]==true{"protected-allocation"}else{"rejected"});state["developmentDecision"]=decision;}
+            }
+            "protected-allocation"=>{
+                let existing=self.cycle_authority(configuration,plan,state,"allocation",b,json!({}))?;
+                if existing["found"]==true{
+                    if existing["allocation"]["candidate"]!=state["candidate"]["revision"]||existing["allocation"]["baseline"]!=state["baseline"]{
+                        return Err("E_EVALUATION: retained allocation belongs to another adaptive candidate".into());}
+                    state["allocation"]=existing;
+                }else{
+                    let mut groups=serde_json::Map::new();let mut ids=BTreeSet::new();
+                    for case in plan["sealed"]["cases"].as_array().ok_or("E_TYPE: protected cases")?{
+                        let evidence=operative::field(case,"evidenceId")?;let group=operative::field(case,"independentGroup")?;
+                        if groups.insert(evidence.into(),json!(group)).is_some_and(|old|old!=group){return Err("E_EVIDENCE: one protected source cannot be split into independent groups".into());}ids.insert(evidence);
+                    }
+                    state["allocation"]=self.cycle_authority(configuration,plan,state,"allocate",b,json!({"evidenceIds":ids,"independentGroups":groups}))?;
+                }
+                state["phase"]=json!("protected-evaluation");
+            }
+            "protected-evaluation"=>{
+                let index=state["sealedResults"].as_array().ok_or("E_TYPE: protected observations")?.len();
+                let cases=plan["sealed"]["cases"].as_array().ok_or("E_TYPE: protected cases")?;
+                if let Some(case)=cases.get(index){let observed=self.learning_case(configuration,plan,state,case,true,b,cancel)?;
+                    state["sealedResults"].as_array_mut().ok_or("E_TYPE")?.push(observed);
+                }else{state["phase"]=json!("independent-review");}
+            }
+            "independent-review"=>{
+                let batch=observation::batch(plan,state)?;
+                let signed=self.cycle_authority(configuration,plan,state,"signBatch",b,json!({"batch":batch}))?;
+                let mut batch=batch;batch["signature"]=signed["proof"].clone();
+                let review=self.cycle_authority(configuration,plan,state,"evaluate",b,json!({"batch":batch}))?;
+                state["phase"]=json!(if review["review"]["body"]["decision"]["status"]=="eligible_for_authorized_atomic_promotion"{"promotion"}else{"rejected"});
+                state["review"]=review;
+            }
+            "promotion"=>{self.learning_promote(work,configuration,plan,state,b,&cancel)?;}
+            other=>return Err(format!("E_STATE: unknown retained learning phase {other}").into()),
+        }Ok(())
+    }
+}

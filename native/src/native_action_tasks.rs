@@ -204,6 +204,7 @@ impl NativeSession{
                 .filter(|((receiver,revision,_,_),_)|receiver==self.source.namespace()&&revision==self.source.revision())
                 .map(|((_,_,namespace,revision),policy)|Ok(json!({"namespace":namespace,"revision":revision,"manifestChunk":self.source_at(namespace,revision)?.manifest().chunk_digest()?.to_string(),"policy":policy})))
                 .collect::<Result<Vec<_>>>()?);
+            self.bind_experience_assignment(&mut context,&host,b)?;
             let source_export=&source.reader.manifest().manifest.exports[&name];
             let entry=Entry{namespace:source.namespace().into(),revision:source.revision().into(),operation:name,mechanism:source_export.object.to_string(),
                 body:operative::field(&payload["body"],"chunk")?.into(),contract:source_export.contract.to_string(),closure:source_export.closure.to_string()};

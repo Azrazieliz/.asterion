@@ -955,6 +955,10 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
                 return Ok(json!({"operationRequest":{"method":"derivativeTask","operation":"prepare","object":id,"action":name,
                     "namespace":snapshot["namespace"],"revision":snapshot["revision"],"expected":snapshot["revision"]},"declaration":binding["declaration"]}));
             }
+            if card["native"]["inputSlots"].is_array()||card["native"]["parameterControls"].is_array()||card["native"]["producerRole"].is_string(){
+                return Ok(json!({"operationRequest":{"method":"derivativeAction","operation":"prepare","object":id,"action":name,
+                    "namespace":snapshot["namespace"],"revision":snapshot["revision"],"expected":snapshot["revision"]},"declaration":binding["declaration"]}));
+            }
             Ok(json!({"operationRequest":{"method":"nativeInvoke","operation":binding["operation"],"inputs":binding["binding"]["inputs"],"expected":snapshot["revision"]},"declaration":binding["declaration"]}))},
         _=>Err("E_OPERATION: native view method".into()),
     }

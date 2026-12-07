@@ -178,7 +178,10 @@ def metered_host_call(call,request,budget):
                 encoded["maximumWork"]=min(encoded["maximumWork"],debit["limits"]["work"])
             result=call(encoded)
             size=len(canonical(result))
-            receipt=result.get("receipt",result.get("budget",{}))
+            # A host Budget receipt includes the wire/authority work around
+            # the VM. The inner VM receipt remains its actual execution proof
+            # but is not the complete resource debit for this host operation.
+            receipt=result.get("budget",result.get("receipt",{}))
             if "work" in receipt:debit["work"]=receipt["work"]
             elif "fuel" in receipt and "hostWork" in receipt:
                 debit["work"]=receipt["fuel"]+receipt["hostWork"]

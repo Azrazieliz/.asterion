@@ -143,6 +143,14 @@ class NativeConstructionProvider:
         fields = {"namespace", "identities", "profile_contract", "export_policy", "goals", "constraints", "nativeInputs", "existingFile", "immutableEvidence", "repair", "original", "collectionSource"}
         if set(objective) - fields:
             raise OwnedFault("permission_denied", "A file-owned constructor receives only its declared native objective, never host authority paths", fields=sorted(set(objective)-fields))
+        retained=[handle for handle in context.handles if handle.role=="retained-knowledge"]
+        if retained:
+            if len(retained)!=1 or (retained[0].namespace,retained[0].revision)!=(item.authority,item.expected_revision) or not context.is_pinned(item.authority,item.expected_revision):
+                raise OwnedFault("stale_receipt","Portable reconstruction has no exact independently retained parent Knowledge")
+            handle=retained[0]
+            objective["existingFile"]={"namespace":handle.namespace,"revision":handle.revision,"object":handle.object_id,
+                "lease":handle.lease,"lease_epoch":handle.lease_epoch,"generation":handle.generation,"selector":handle.selector,
+                "scope":"read-only-retained-knowledge","canonicalWrite":False}
         evidence = self.evidence_resolver(item.evidence_roots, item.grant, budget) if self.source_records is None else self.source_records
         from .observations import observe_records
         evidence, media_assets = observe_records(item, context, evidence, budget, operations=self.authority.get("observationOperations"),

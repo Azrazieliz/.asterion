@@ -113,13 +113,15 @@ impl NativeSession{
                 let old=map.get(&store,&id.key())?;
                 let native=match old{Some(hash)=>{let chunk=store.get(hash)?;
                     let decoded=cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/4)?)?;
-                    if manifest.profile==Some(Profile::Knowledge(7))&&table=="objects"{
+                    if table=="objects"{
                         let prior=projection(&decoded)?;
-                        crate::canonical_series::protect_generic_change(Some(&prior),record)?;
+                        if manifest.profile==Some(Profile::Knowledge(7)){crate::canonical_series::protect_generic_change(Some(&prior),record)?;}
+                        super::protect_operational_memory(Some(&prior),record)?;
                     }
                     merge_native(&decoded,record)?},None=>{
-                    if manifest.profile==Some(Profile::Knowledge(7))&&table=="objects"{
-                        crate::canonical_series::protect_generic_change(None,record)?;
+                    if table=="objects"{
+                        if manifest.profile==Some(Profile::Knowledge(7)){crate::canonical_series::protect_generic_change(None,record)?;}
+                        super::protect_operational_memory(None,record)?;
                     }
                     native_value(record)?
                 }};

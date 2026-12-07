@@ -64,6 +64,8 @@ def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_
     source = object_schema({"id": label, "kind": label, "description": label,
                             "position": vector, "pan": {**number, "minimum": -1, "maximum": 1},
                             "gain": array(control, maximum_events, 1)})
+    from .sound_voice import vocal_schema
+    source["properties"]["vocal"]={"oneOf":[{"type":"null"},vocal_schema(maximum_events=maximum_events,maximum_sections=maximum_sections,text_bytes=text_bytes)]}
     event = object_schema({"id": label, "source": label, "kind": {"enum": ["note", "acoustic-event", "continuing-texture", "rest"]},
         "start": positive, "duration": positive, "frequency_hz": {"oneOf": [{"type": "null"}, positive]},
         "amplitude": positive, "articulation": label, "causes": array(label, maximum_events),

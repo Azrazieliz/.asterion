@@ -311,6 +311,7 @@ fn card(view: &View<'_>, id: &str, role: &str, medium: &str, p: &mut Projection<
         }
         p.drop_value(voices)?; p.put(&mut out, "voiceSamples", samples)?;
         put!(p, &mut out, "voiceMechanisms", role_refs(view, "character.voice.mechanisms", p)?);
+        if let Some(availability) = native["voice"].get("availability") { p.put_copy(&mut out, "voiceAvailability", availability)?; }
     }
     if medium == "independent-asset" {
         for (dimension, field, medium) in [("2d", "illustration", "illustration"), ("3d", "mesh", "mesh")] {
@@ -831,13 +832,90 @@ fn native_content(view: &View<'_>, value: &Value, medium: &str, p: &mut Projecti
     Ok(super::has_native_content(view.snapshot, value, medium))
 }
 
+fn character_voice_admission(view: &View<'_>, p: &mut Projection<'_, '_>, failures: &mut Value, incomplete: &mut Value,
+    inspected: &mut BTreeSet<String>) -> Result<Value> {
+    let identities = role_refs(view, "character.identity", p)?;
+    let samples = role_refs(view, "character.voice.samples", p)?;
+    let mechanisms = role_refs(view, "character.voice.mechanisms", p)?;
+    let identity = match identities.as_array().and_then(|rows| rows.first()).and_then(Value::as_str) {
+        Some(id) => match view.object(id, p) { Ok(value) => body(value), Err(error) if fatal(error.as_ref()) => return Err(error), Err(_) => &Value::Null },
+        None => &Value::Null,
+    };
+    let recorded = &identity["voice"]["availability"];
+    let declared = recorded["schema"] == "asterion.character-vocal-availability/1";
+    let sample_count = samples.as_array().ok_or("E_TYPE: Character voice samples")?.len();
+    for reference in samples.as_array().ok_or("E_TYPE: Character voice samples")? {
+        let id = reference.as_str().ok_or("E_TYPE: Character voice sample identity")?;
+        if !inspected.contains(id) { p.reserve(MAP_ENTRY.checked_add(id.len() as u64).ok_or("E_LIMIT: inspected vocal object")?)?; inspected.insert(id.to_owned()); }
+        let sample = match view.object(id, p) {
+            Ok(value) => body(value), Err(error) if fatal(error.as_ref()) => return Err(error),
+            Err(_) => { failure(p, failures, &[("object", id), ("code", "E_VOICE_SAMPLE_UNAVAILABLE")])?; continue; },
+        };
+        if !sample["mime"].as_str().is_some_and(|mime| mime.starts_with("audio/")) || !native_content(view, sample, "audio", p)? {
+            failure(p, failures, &[("object", id), ("code", "E_VOICE_SAMPLE_UNPLAYABLE")])?;
+        }
+        if declared && (sample["attribution"]["canonicalIdentity"].as_str().or_else(|| sample["attribution"]["character"].as_str()) != identity["canonicalForm"].as_str()
+            || !sample["evidence"].as_array().is_some_and(|rows| !rows.is_empty()) || (sample["source"].is_null() && sample["provenance"].is_null())) {
+            failure(p, failures, &[("object", id), ("code", "E_VOICE_ATTRIBUTION_UNAVAILABLE")])?;
+        }
+    }
+    for reference in mechanisms.as_array().ok_or("E_TYPE: Character vocal mechanisms")? {
+        p.budget.charge(1, 0)?;
+        let id = reference.as_str().ok_or("E_TYPE: Character vocal mechanism identity")?;
+        if !inspected.contains(id) { p.reserve(MAP_ENTRY.checked_add(id.len() as u64).ok_or("E_LIMIT: inspected vocal mechanism")?)?; inspected.insert(id.to_owned()); }
+        if view.snapshot["mechanisms"].get(id).or_else(|| view.snapshot["objects"].get(id)).is_none() {
+            if view.snapshot.get("projection").is_some() { return Err("E_SCOPE_UNLOADED: Character vocal mechanism needed for admission".into()); }
+            failure(p, failures, &[("object", id), ("code", "E_VOCAL_MECHANISM_UNAVAILABLE")])?;
+        }
+    }
+    let public = view.snapshot["operations"]["character.voice"].as_str();
+    let public_present = public.is_some_and(|id| view.snapshot["mechanisms"].get(id).or_else(|| view.snapshot["objects"].get(id)).is_some());
+    let realization = public_present && mechanisms.as_array().is_some_and(|rows| rows.iter().any(|id| id.as_str() == public));
+    if public.is_some() && (!realization || identity["voice"]["publicOperation"].as_str() != public) {
+        failure(p, failures, &[("role", "character.voice.mechanisms"), ("code", "E_UNBOUND_VOCAL_IDENTITY")])?;
+    }
+    let complete = sample_count > 0 && realization;
+    if declared {
+        let scope = recorded["scope"] == "currently-retained-authorized-knowledge" && recorded["canonicalIdentity"].is_string()
+            && recorded["canonicalIdentity"] == identity["canonicalForm"];
+        let state = recorded["state"].as_str();
+        let state_valid = if complete { state == Some("acquired") } else if sample_count > 0 || !mechanisms.as_array().is_some_and(|rows| rows.is_empty()) {
+            state == Some("partial")
+        } else { matches!(state, Some("missing-evidence" | "unsupported")) };
+        let unsupported_scoped = state != Some("unsupported") || (recorded["unsupportedEvidence"].as_array().is_some_and(|rows| !rows.is_empty()) && recorded["reason"].is_string());
+        let refs = p.equal(&recorded["sampleObjects"], &samples)? && p.equal(&recorded["mechanismObjects"], &mechanisms)?;
+        if !scope || !state_valid || !unsupported_scoped || !refs || recorded["sampleCount"].as_u64() != Some(sample_count as u64)
+            || recorded["playbackAvailable"].as_bool() != Some(sample_count > 0) || recorded["identityRealizationAvailable"].as_bool() != Some(realization)
+            || recorded["constructionComplete"].as_bool() != Some(complete) || recorded["identityMechanism"].as_str() != public {
+            failure(p, failures, &[("role", "character.voice"), ("code", "E_INCONSISTENT_VOCAL_AVAILABILITY")])?;
+        }
+    } else if !complete {
+        // Historical complete packs remain readable. A newly partial pack must
+        // explicitly retain the missing state; empty roles alone prove nothing.
+        failure(p, failures, &[("role", "character.voice"), ("code", "E_VOCAL_AVAILABILITY_UNRECORDED")])?;
+    }
+    if sample_count == 0 { failure(p, incomplete, &[("role", "character.voice.samples"), ("state", "missing-evidence"), ("code", "E_VOCAL_OBLIGATION_INCOMPLETE")])?; }
+    if !realization { failure(p, incomplete, &[("role", "character.voice.mechanisms"), ("state", "not-acquired"), ("code", "E_VOCAL_OBLIGATION_INCOMPLETE")])?; }
+    let mut result = p.object()?;
+    put!(p, &mut result, "scope", p.string("actual-retained-content-and-bindings")?);
+    put!(p, &mut result, "sampleCount", p.scalar(Value::from(sample_count as u64))?);
+    put!(p, &mut result, "playbackAvailable", p.scalar(Value::Bool(sample_count > 0))?);
+    put!(p, &mut result, "identityRealizationAvailable", p.scalar(Value::Bool(realization))?);
+    put!(p, &mut result, "constructionComplete", p.scalar(Value::Bool(complete))?);
+    put!(p, &mut result, "independentVocalAcceptance", p.string(if complete { "required" } else { "incomplete" })?);
+    p.put_copy(&mut result, "canonicalIdentity", &identity["canonicalForm"])?;
+    p.drop_value(identities)?; p.drop_value(samples)?; p.drop_value(mechanisms)?;
+    Ok(result)
+}
+
 /// Structural source admission remains explicitly separate from the future
 /// independent behavior, quality and owner UX evidence. This path shares the
 /// caller's real work/memory/cancellation grant rather than starting a budget.
 pub fn validate_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'_>) -> Result<Value> {
     guard(snapshot, request)?; let mut p = Projection::new(budget)?;
     let view = View::prepare(snapshot, request, &mut p)?; let id = profile_id(snapshot)?;
-    let mut failures = p.array()?; let mut inspected = BTreeSet::<String>::new(); p.reserve(MAP_BASE)?;
+    let mut failures = p.array()?; let mut incomplete = p.array()?; let mut vocal_availability = None;
+    let mut inspected = BTreeSet::<String>::new(); p.reserve(MAP_BASE)?;
     for section in schema(id)?.1 {
         for slot in section.slots {
             let references = role_refs(&view, slot.id, &mut p)?;
@@ -912,13 +990,7 @@ pub fn validate_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'
         }
     }
     if id == "K01" {
-        for role in ["character.voice.samples", "character.voice.mechanisms"] {
-            let references = role_refs(&view, role, &mut p)?;
-            if references.as_array().is_some_and(|a| a.is_empty()) && snapshot["applicability"][role]["status"] != "inapplicable" {
-                failure(&mut p, &mut failures, &[("role", role), ("code", "E_VOICE_CONTENT_UNAVAILABLE")])?;
-            }
-            p.drop_value(references)?;
-        }
+        vocal_availability = Some(character_voice_admission(&view, &mut p, &mut failures, &mut incomplete, &mut inspected)?);
     }
     if id == "K07" {
         let taxonomy = domain(snapshot, "taxonomy");
@@ -946,6 +1018,8 @@ pub fn validate_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'
     put!(&mut p, &mut out, "scope", p.string("content-and-native-action-bindings")?);
     put!(&mut p, &mut out, "state", p.string(if complete { "structurally-admissible" } else { "incomplete" })?);
     p.put(&mut out, "failures", failures)?;
+    p.put(&mut out, "incompleteCapabilities", incomplete)?;
+    if let Some(availability) = vocal_availability { p.put(&mut out, "vocalAvailability", availability)?; }
     let mut inspected_out = p.array()?; for id in &inspected { push!(&mut p, &mut inspected_out, p.string(id)?); }
     p.put(&mut out, "inspectedObjects", inspected_out)?;
     let mut resources = p.object()?; for (id, count) in independent { put!(&mut p, &mut resources, id, p.scalar(Value::from(count))?); }
@@ -954,6 +1028,7 @@ pub fn validate_bounded(snapshot: &Value, request: &Value, budget: &mut Budget<'
     for obligation in ["actual-behavior-witnesses", "native-operation-and-output-quality", "populated-device-ux-and-owner-acceptance"] {
         push!(&mut p, &mut remaining, p.string(obligation)?);
     }
+    if id == "K01" { push!(&mut p, &mut remaining, p.string("independent-Character-vocal-evidence-coverage-and-quality")?); }
     p.put(&mut out, "remainingAdmission", remaining)?;
     for key in ["implementationComplete", "runtimeVerified"] { put!(&mut p, &mut out, key, p.scalar(Value::Bool(false))?); }
     if let Some(projection) = snapshot.get("projection") { p.put_copy(&mut out, "projection", projection)?; }

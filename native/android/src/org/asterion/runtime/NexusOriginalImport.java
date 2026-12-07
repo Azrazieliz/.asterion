@@ -30,7 +30,7 @@ final class NexusOriginalImport {
         if(!valid)throw new IOException(message);
     }
 
-    private static String signer(Context context,String pkg) throws Exception {
+    static String signer(Context context,String pkg) throws Exception {
         PackageManager manager=context.getPackageManager();
         PackageInfo info;
         Signature[] signatures;

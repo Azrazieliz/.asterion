@@ -42,9 +42,21 @@ pub fn publish_local(journal:&Journal,participant:&str,parent:HeadVector,namespa
 pub fn publish_local_bounded(journal:&Journal,participant:&str,parent:HeadVector,namespace:&str,revision:&str,
     files:BTreeMap<String,PathBuf>,trust:TrustedKeys,key:&ed25519_dalek::SigningKey,
     writes:BTreeSet<String>,budget:&mut Budget<'_>)->Result<HeadVector>{
+    publish_local_witnessed_bounded(journal,participant,parent,namespace,revision,files,trust,key,writes,
+        BTreeSet::new(),BTreeSet::new(),Vec::new(),budget)
+}
+/// Same publication/CAS machinery with actual independently signed witness
+/// chunks. The supplied checks are evaluated by PackageAdmission during
+/// prepare and again during the durable decision, never trusted as metadata.
+pub fn publish_local_witnessed_bounded(journal:&Journal,participant:&str,parent:HeadVector,namespace:&str,revision:&str,
+    files:BTreeMap<String,PathBuf>,trust:TrustedKeys,key:&ed25519_dalek::SigningKey,writes:BTreeSet<String>,
+    witnesses:BTreeSet<String>,independent_evaluators:BTreeSet<String>,obligations:Vec<Value>,budget:&mut Budget<'_>)->Result<HeadVector>{
     use ed25519_dalek::Signer;
     if writes.is_empty(){return Err("E_TYPE: empty canonical publication".into());}
-    let admission=PackageAdmission{files,trust,participant:participant.into(),coordinators:BTreeSet::from([namespace.into()]),independent_evaluators:BTreeSet::new()};
+    if !witnesses.is_empty()&&(independent_evaluators.is_empty()||obligations.is_empty()){
+        return Err("E_EVALUATION: witnessed publication requires granted independent authorities and actual predicates".into());
+    }
+    let admission=PackageAdmission{files,trust,participant:participant.into(),coordinators:BTreeSet::from([namespace.into()]),independent_evaluators};
     let source=admission.reader(namespace,revision,budget)?;
     let mut reads=Vec::new();
     for(name,old)in &parent.heads{
@@ -56,8 +68,9 @@ pub fn publish_local_bounded(journal:&Journal,participant:&str,parent:HeadVector
     }
     let id=operative::digest("local-publication",&json!({"participant":participant,"parent":parent,"namespace":namespace,"revision":revision}))?;
     let mut proposal=Proposal{id:id.clone(),parent,heads:BTreeMap::from([(namespace.into(),revision.into())]),reads,
-        writes:BTreeMap::from([(namespace.into(),writes)]),obligations:Vec::new(),witnesses:BTreeSet::new(),authority:Value::Null,
+        writes:BTreeMap::from([(namespace.into(),writes)]),obligations,witnesses:witnesses.clone(),authority:Value::Null,
         retention_roots:source.manifest().manifest.required_roots(true).into_iter().map(|root|root.to_string()).collect(),coordinator:Some(namespace.into())};
+    proposal.retention_roots.extend(witnesses);
     drop(source);
     let sign=|domain:&str,body:&Value|->Result<Value>{
         let digest=operative::digest(domain,body)?;let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();

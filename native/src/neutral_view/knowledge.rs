@@ -112,6 +112,13 @@ pub(super) fn draw(snapshot:&Value,card:&Value,f:&mut Frame,width:f32,offset:f32
         if let Some(values)=card[key].as_array(){if !values.is_empty(){layout.heading(title,0)?;layout.value(&card[key],1)?;}}
     }
     for(key,title)in [("palette","Native palette"),("legend","Representation legend")]{if !card[key].is_null(){layout.heading(title,0)?;layout.value(body(&card[key]),1)?;}}
+    if let Some(availability)=card.get("voiceAvailability"){
+        layout.heading("Voice",0)?;
+        if let Some(summary)=availability["summary"].as_str(){layout.prose(summary,0,INK)?;}
+        if availability["constructionComplete"]!=true{
+            layout.heading("Remaining vocal evidence",1)?;layout.value(&availability["missingObligations"],2)?;
+        }
+    }
     for sample in card["voiceSamples"].as_array().into_iter().flatten(){
         let id=sample["id"].as_str().ok_or("E_TYPE: attributed recording object")?;let mut q=action(snapshot,"mediaSelect");q["object"]=json!(id);q["playing"]=json!(true);
         let r=[0.,layout.y,width,34.];if r[1]+r[3]>=0.&&r[1]<layout.frame.pixels.height()as f32{layout.button(r,sample["title"].as_str().unwrap_or("Play attributed voice"),q)?;}layout.y+=42.;

@@ -554,7 +554,15 @@ function textView(card) {
 async function identity(card, expanded) {
   const box = el("div", null, "card-body"), list = el("dl", null, "identity-data"); for (const key of ["name", "species", "transformation", "series", "personality", "lore", "powers", "status", "taxonomy"]) if (card.native[key] !== undefined) list.append(el("dt", words(key)), el("dd", display(card.native[key]))); box.append(list);
   const voice = el("section", null, "voice"); voice.append(el("h3", "Voice")); for (const sample of card.voiceSamples || []) { for (const item of items(sample)) { const audio = el("audio"); audio.controls = true; audio.preload = "metadata"; audio.src = mediaURL(item, sample); voice.append(audio); retain(() => audio.pause(), expanded, card.viewScope); } voice.append(el("p", display(sample.native.attribution || sample.native.source || sample.title))); }
-  if (!card.voiceSamples?.length) voice.append(el("p", card.native.voiceStatus || "Attributed voice samples are unavailable.", "copy")); box.append(voice); return box;
+  const availability = card.voiceAvailability || card.native.voice?.availability;
+  if (availability?.summary) voice.append(el("p", availability.summary, "copy"));
+  else if (!card.voiceSamples?.length) voice.append(el("p", card.native.voiceStatus || "Attributed voice samples are unavailable.", "copy"));
+  if (availability?.missingObligations?.length) {
+    const remaining = el("ul"); remaining.setAttribute("aria-label", "Remaining vocal evidence");
+    for (const obligation of availability.missingObligations) remaining.append(el("li", obligation.reason || display(obligation.state)));
+    voice.append(remaining);
+  }
+  box.append(voice); return box;
 }
 async function resolveCard(value, owner) {
   const object = typeof value === "string" ? value : value?.object;

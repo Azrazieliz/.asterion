@@ -80,7 +80,8 @@ public final class PackageView extends View implements AutoCloseable {
                         editor=reply.optJSONObject("editorPrompt");
                         if(reply.has("resolution")||(("committed".equals(reply.optString("status"))||"awaiting-joint-publication".equals(reply.optString("status")))&&reply.has("contextId")))conversation=reply;
                         nativeMenu=reply.optJSONObject("nativeMenu");nativeSearch=reply.optJSONObject("nativeSearchPrompt");
-                        taskPrompt=reply.optJSONObject("taskPrompt");if("asterion.action-task/1".equals(reply.optString("protocol")))taskReply=reply;
+                        taskPrompt=reply.optJSONObject("taskPrompt");if(taskPrompt==null)taskPrompt=reply.optJSONObject("actionPrompt");
+                        if("asterion.action-task/1".equals(reply.optString("protocol")))taskReply=reply;
                     }
                 }
                 final JSONObject selectedContext=selection,commandContext=prompt,editorContext=editor,conversationReply=conversation,menuContext=nativeMenu,searchContext=nativeSearch;
@@ -133,11 +134,13 @@ public final class PackageView extends View implements AutoCloseable {
     private void editTask(JSONObject descriptor){
         if(closed)return;
         try{
+            final boolean single="single".equals(descriptor.optString("execution"));
             android.widget.LinearLayout form=new android.widget.LinearLayout(getContext());form.setOrientation(1);
             android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(form);
             EditText instruction=new EditText(getContext());instruction.setMinLines(3);instruction.setContentDescription("Production request");
             instruction.setHint(descriptor.optString("instructionPlaceholder","Describe the result you want."));form.addView(instruction);
             JSONObject inputs=descriptor.optJSONObject("inputDefaults")==null?new JSONObject():new JSONObject(descriptor.getJSONObject("inputDefaults").toString());
+            if(inputs.has("instruction")&&!inputs.isNull("instruction"))instruction.setText(inputs.getString("instruction"));
             JSONObject originals=new JSONObject();JSONArray slots=descriptor.optJSONArray("inputSlots");
             if(slots!=null)for(int i=0;i<slots.length();i++){
                 final JSONObject slot=slots.getJSONObject(i);final String id=slot.getString("id");final android.widget.TextView selection=new android.widget.TextView(getContext());
@@ -179,8 +182,10 @@ public final class PackageView extends View implements AutoCloseable {
                 if(labels.isEmpty())labels.add("Attach a compatible executable to this file");
                 producers.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));producers.setContentDescription("Actual native construction executable");form.addView(producers);
             }
-            AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle(descriptor.optString("title","Production request")).setView(scroll)
-                .setNegativeButton("Close",null).setNeutralButton("Retained tasks",(d,w)->showRetainedTasks(descriptor.optString("object",null),null)).setPositiveButton("Start",null).create();
+            AlertDialog.Builder builder=new AlertDialog.Builder(getContext()).setTitle(descriptor.optString("title","Production request")).setView(scroll)
+                .setNegativeButton("Close",null).setPositiveButton("Start",null);
+            if(!single)builder.setNeutralButton("Retained tasks",(d,w)->showRetainedTasks(descriptor.optString("object",null),null));
+            AlertDialog dialog=builder.create();
             dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
                 if(slots!=null)for(int i=0;i<slots.length();i++){JSONObject slot=slots.getJSONObject(i);if(slot.optBoolean("required")&&(originals.optJSONArray(slot.getString("id"))==null||originals.getJSONArray(slot.getString("id")).length()==0))throw new IOException("Choose "+slot.optString("label",slot.getString("id")));}
                 if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);Object value;
@@ -200,12 +205,26 @@ public final class PackageView extends View implements AutoCloseable {
                         if(name.equals("nativeInputs"))values.put(name,originals);else if(inputs.has(name))values.put(name,inputs.get(name));else if(defaults!=null&&defaults.has(name))values.put(name,defaults.get(name));else values.put(name,JSONObject.NULL);}
                     producer.put("inputs",values);inputs.put("producer",producer);
                 }
-                JSONObject request=new JSONObject().put("method","derivativeTask").put("operation","start").put("namespace",descriptor.getString("namespace"))
+                JSONObject request=new JSONObject().put("method",single?"derivativeAction":"derivativeTask").put("operation",single?"invoke":"start").put("namespace",descriptor.getString("namespace"))
                     .put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision")).put("object",descriptor.getString("object")).put("action",descriptor.getString("action"))
                     .put("selection",descriptor.opt("selection")).put("inputs",inputs);
-                dialog.dismiss();render(request.toString());
+                dialog.dismiss();if(single)runAction(request);else render(request.toString());
             }catch(Exception e){taskError(e);}}));dialog.show();
         }catch(Exception e){taskError(e);}
+    }
+    private void runAction(JSONObject request){
+        if(closed)return;
+        AlertDialog progress=new AlertDialog.Builder(getContext()).setTitle("Creating native output")
+            .setMessage("The selected file is carrying out its production request.").setCancelable(false)
+            .setNegativeButton("Cancel",(dialog,which)->file.cancel()).create();progress.show();
+        worker.execute(()->{try{
+            JSONObject output=new JSONObject(file.request(request.toString()));
+            post(()->{progress.dismiss();if(closed)return;
+                JSONArray produced=output.optJSONArray("outputs");
+                if(produced!=null&&produced.length()>0)showTaskOutputs(output);
+                else{Toast.makeText(getContext(),"Native action completed.",Toast.LENGTH_SHORT).show();refresh();}
+            });
+        }catch(Exception error){post(()->{progress.dismiss();if(!closed){taskError(error);refresh();}});}});
     }
     private void taskError(Exception error){if(!closed)Toast.makeText(getContext(),String.valueOf(error.getMessage()),Toast.LENGTH_LONG).show();}
     public void showRetainedTasks(){showRetainedTasks(null,null);}

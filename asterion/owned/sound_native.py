@@ -119,12 +119,13 @@ def artist_functions(namespace,plan):
 
 def sound_program(namespace,plan,operations):
     from .construction_native import native_functions, condition_bindings
+    from .sound_voice_native import binding_functions
     entries={key:operations[name] for key,name in plan["entries"].items()}
     required={"context","structure","score_tokens","structure_context","flow","codec","export","export_flac","mix","master","gain","filter","convolve","resample","impulse_decode","signal_graph"}
     if not required<=entries.keys():raise OwnedFault("incomplete_plan","Sound requires actual owned score, stem and analytic production closures")
     if type(plan["channels"]) is not int or not 1<=plan["channels"]<=8:
         raise OwnedFault("incompatible_plan","Sound source profile needs an admitted 1–8 channel conventional output domain")
-    functions={**uuid_functions(),**value_functions(),**resource_functions(),**structural_functions(plan),**artist_functions(namespace,plan),**native_functions(namespace,plan,entries)}
+    functions={**uuid_functions(),**value_functions(),**resource_functions(),**structural_functions(plan),**artist_functions(namespace,plan),**native_functions(namespace,plan,entries),**binding_functions()}
     zero_state=array(map_({"op":"range","start":const(0),"end":get(var("state"),"/signal/shape/1")},"channel",const(0.)),
         map_({"op":"range","start":const(0),"end":get(var("state"),"/signal/shape/1")},"channel",const(0.)))
     functions["effect"]=function(["state","effect"],branch(compare("eq",get(var("effect"),"/operation"),const("gain")),
@@ -153,7 +154,8 @@ def sound_program(namespace,plan,operations):
     external={"op":"native.invoke","request":scoped_request(source_binding,operation=get(source_binding,"/operation"),
         lease=get(source_binding,"/lease"),lease_epoch=get(source_binding,"/lease_epoch"),generation=get(source_binding,"/generation"),
         inputs={"op":"object","entries":array(array(get(source_binding,"/performanceRole"),record(score=var("native_score"),realization=var("score"),source=var("source"),
-            sampleRate=const(plan["sample_rate"]),sampleCount=call("score_samples",var("score")),seed=var("seed"))))})}
+            sampleRate=const(plan["sample_rate"]),sampleCount=call("score_samples",var("score")),seed=var("seed"),
+            receiverRevision=get(source_binding,"/revision"),voiceIdentity=get(source_binding,"/voiceIdentity",None),deterministic=get(source_binding,"/deterministic",False))))})}
     functions["artist.source"]=function(["binding","native_score","score","source","seed"],bind([
         ("response",external),("waveform",at(get(var("response"),"/result"),get(source_binding,"/signalRole"))),
         ("clock",require({"op":"and","items":[compare("eq",get(var("waveform"),"/sampleRate"),const(plan["sample_rate"])),
@@ -192,7 +194,9 @@ def sound_program(namespace,plan,operations):
         gain=get(var("stem"),"/source/gain")))
     inputs={"op":"input","path":""}
     values=[
-        ("encoded",get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction"))),"/result")),
+        ("voice_provider",branch(compare("eq",get(inputs,"/voiceProvider",None),const(None)),get(inputs,"/producer",None),get(inputs,"/voiceProvider"))),
+        ("encoded",get(native_invocation(namespace,entries["context"],record(captured_context=record(instruction=get(inputs,"/instruction"),
+            voiceRequested=compare("ne",var("voice_provider"),const(None))))),"/result")),
         *condition_bindings(record(nativeConstruction=get(inputs,"/nativeScore",None))),
         ("native_score",get(inputs,"/nativeScore",None)),
         ("artist_score",branch(compare("eq",var("native_score"),const(None)),const(False),compare("in",const("ticksPerBeat"),keys(get(var("native_score"),"/score"))))),
@@ -204,6 +208,7 @@ def sound_program(namespace,plan,operations):
         ("score",call("score_clock",branch(var("artist_score"),call("artist.realize-score",var("native_score"),get(var("selected"),"/value")),get(var("selected"),"/value")))),
         ("processing",branch(var("artist_score"),call("artist.processing",var("native_score"),var("score"),get(inputs,"/processing",{})),call("processing.roles",var("score"),get(inputs,"/processing",{})))),
         ("source_bindings",branch(var("artist_score"),get(var("native_score"),"/score/arrangement/sourceOperators",{}),const({}))),
+        ("source_bindings",call("sound.source-bindings",var("score"),var("source_bindings"),var("voice_provider"))),
         ("source_bindings",call("processing.roles",var("score"),var("source_bindings"))),
         ("stems",map_(get(var("score"),"/sources"),"source",call("render_source",var("source"),var("score"),get(var("encoded"),"/context"),get(var("encoded"),"/mask"),get(inputs,"/seed"),var("processing"),var("native_score"),var("source_bindings")))),
         ("output_samples",{"op":"fold","value":var("stems"),"itemName":"stem","initial":call("score_samples",var("score")),
@@ -228,7 +233,7 @@ def sound_program(namespace,plan,operations):
         ],record(object=var("object"),resource=var("resource"),stem=merge(var("stem"),record(encoded=var("encoded_stem"),exportGain=get(var("master"),"/measurement/masterGain"))))))),
     ]
     retained=record(score=var("score"),scoreTokens=get(var("selected"),"/tokens"),stems=var("stems"),mix=get(var("mix"),"/signal"),
-        audio=get(var("master"),"/signal"),nativeScore=get(inputs,"/nativeScore",None),nativeConditioning=get(var("construction_context"),"/retained"),
+        audio=get(var("master"),"/signal"),nativeScore=get(inputs,"/nativeScore",None),voiceProvider=var("voice_provider"),nativeConditioning=get(var("construction_context"),"/retained"),
         signalGraph=var("signal_graph"),signalGraphReceipt=get(var("mix"),"/measurement"),mastering=get(var("master"),"/measurement"),seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     output=native_result("E05",namespace,plan,payload=record(sampleRate=const(plan["sample_rate"]),samples=var("output_samples"),channels=get(var("master"),"/signal/shape/1"),
         channelLayout=branch(compare("eq",var("signal_graph"),const(None)),const(["FL","FR"]),get(var("signal_graph"),"/channelLayout")),

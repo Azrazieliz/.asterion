@@ -1,0 +1,110 @@
+//! Ordinary derivative actions use the same signed declarations and retained
+//! native results as the web host. A form does not grant compute, foreign
+//! access or canonical effects; those remain the opening host's capabilities.
+use super::*;
+
+impl NativeSession{
+    fn action_record(&self,source:&PackageSnapshot,kind:&str,id:&str,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        if source.namespace()==self.source.namespace()&&source.revision()==self.source.revision(){
+            return source.record(kind,id,b)?.ok_or_else(||"E_REFERENT: native action declaration".into());
+        }
+        let mut request=json!({"namespace":source.namespace(),"revision":source.revision(),"operation":"get","kind":kind,"id":id});
+        for key in ["lease","lease_epoch","generation"]{if let Some(value)=q.get(key){request[key]=value.clone();}}
+        let result=self.query_metered(&request,b,cancel.clone())?;
+        let records=result["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_PERMISSION: native action declaration is not readable in this scope")?;
+        Ok(records[0].clone())
+    }
+    fn ordinary_action_binding(&self,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(PackageSnapshot,Value,Value,Value,String)>{
+        let namespace=q["namespace"].as_str().unwrap_or(self.source.namespace());
+        let revision=q["revision"].as_str().unwrap_or(self.source.revision());
+        let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
+        let object=self.action_record(&source,"objects",operative::field(q,"object")?,q,b,cancel)?;
+        let action=object["payload"]["actions"].get(operative::field(q,"action")?).ok_or("E_REFERENT: actual native action")?.clone();
+        let operation=action["operation"].as_str().or_else(||action.as_str()).ok_or("E_TYPE: actual action operation")?.to_owned();
+        let export=source.reader.manifest().manifest.exports.get(&operation).ok_or("E_CAPABILITY: derivative action needs its actual exported mechanism")?;
+        let mechanism=self.action_record(&source,"mechanisms",&export.object.to_string(),q,b,cancel)?;
+        if action["taskOperation"].is_string()||mechanism["payload"]["continuationProtocol"]=="asterion.continuation/1"{
+            return Err("E_CAPABILITY: resumable action uses its authenticated task interface".into());
+        }
+        let extent=crate::native_program::value_bytes(&object,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(&mechanism,b.limits.memory_bytes,0)?)
+            .filter(|value|*value<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: ordinary action declaration retention")?;
+        b.charge(extent.div_ceil(32)+1,0)?;Ok((source,object,action,mechanism,operation))
+    }
+    pub(super) fn action_form(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let(source,object,action,mechanism,operation)=self.ordinary_action_binding(q,b,&cancel)?;
+        let declared=crate::native_program::value_bytes(&object,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(&mechanism,b.limits.memory_bytes,0)?)
+            .and_then(|value|value.checked_mul(2)).ok_or("E_LIMIT: retained action declarations")?;
+        let _declared=self.reserve_external(declared)?;
+        let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+        // Production and contextual computation cannot acquire owner mutation
+        // powers through a button or user-supplied action name.
+        if !contract.effects.is_empty(){return Err("E_PERMISSION: owner changes require their canonical conversation/transaction path".into());}
+        let payload=&object["payload"];let mut supplied=serde_json::Map::new();
+        for defaults in [&mechanism["payload"]["inputDefaults"],&payload["inputDefaults"],&action["inputs"]]{
+            if let Some(fields)=defaults.as_object(){for(name,value)in fields{supplied.insert(name.clone(),value.clone());}}
+        }
+        if q["operation"]=="prepare"{
+            let offers=if payload["producerRole"].is_string(){self.contextual_clips_metered(&cancel,b)?.into_iter()
+                .flat_map(|clip|clip["offers"].as_array().cloned().unwrap_or_default()).filter(|offer|offer["semanticRole"]==payload["producerRole"]&&offer["bindingStatus"]=="bound").collect::<Vec<_>>()}else{Vec::new()};
+            let result=json!({"actionPrompt":{"execution":"single","namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
+                "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":supplied,"contract":contract,
+                "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,
+                "selection":self.view_state["selected"]}});
+            b.output(&result)?;return Ok(result);
+        }
+        if q["operation"]!="invoke"{return Err("E_OPERATION: ordinary derivative action".into());}
+        let actual=q["inputs"].as_object().ok_or("E_TYPE: ordinary action named inputs")?;
+        for(name,value)in actual{supplied.insert(name.clone(),value.clone());}
+        // Signed action bindings select fixed identities/versions. Form edits
+        // supply controls but cannot silently retarget those fixed inputs.
+        if let Some(fixed)=action["inputs"].as_object(){for(name,value)in fixed{
+            if actual.get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: input conflicts with the signed action binding".into());}
+            supplied.insert(name.clone(),value.clone());
+        }}
+        let creative=action["mode"]=="creative"||mechanism["payload"]["mode"]=="creative";
+        let context=json!({"schema":"asterion.action-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
+            "owner":{"namespace":source.namespace(),"revision":source.revision()},"object":q["object"],"action":q["action"],
+            "selection":q.get("selection").unwrap_or(&self.view_state["selected"]),"task":q["task"]});
+        let seed=if let Some(seed)=supplied.get("seed").filter(|value|!value.is_null()){seed.clone()}else if creative{
+            let mut bytes=[0u8;32];getrandom::fill(&mut bytes).map_err(|error|format!("E_ENTROPY: {error}"))?;json!(bytes)
+        }else{json!(operative::digest("native-ordinary-action-seed",&json!({"inputs":supplied,"context":context}))?)};
+        let mut invocation=json!({"namespace":source.namespace(),"revision":source.revision(),"operation":operation,"inputs":supplied,
+            "creative":creative,"seed":seed,"selection":context["selection"],"task":context["task"]});
+        for key in ["lease","lease_epoch","generation"]{if let Some(value)=q.get(key){invocation[key]=value.clone();}}
+        let mut result=self.derivative_invoke(&invocation,b,cancel)?;
+        result["actionResult"]=json!({"context":context,"operation":operation,"canonicalPublication":false});
+        b.output(&result)?;Ok(result)
+    }
+    pub(super) fn derivative_invoke(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let extent=crate::native_program::value_bytes(q,b.limits.memory_bytes,0)?.checked_mul(2).and_then(|value|value.checked_add(8192)).ok_or("E_LIMIT: actual derivative input binding")?;
+        let _inputs=self.reserve_external(extent)?;b.charge(extent.div_ceil(32)+1,0)?;
+        let mut invocation=q.clone();
+        if invocation.get("seed").is_none_or(Value::is_null){
+            if let Some(seed)=q["inputs"].get("seed").filter(|value|!value.is_null()){invocation["seed"]=seed.clone();}
+        }
+        if q["creative"]==true&&invocation.get("seed").is_none_or(Value::is_null){
+            let mut seed=[0u8;32];getrandom::fill(&mut seed).map_err(|error|format!("E_ENTROPY: {error}"))?;invocation["seed"]=json!(seed);
+        }
+        let namespace=q["namespace"].as_str().unwrap_or(self.source.namespace()).to_owned();
+        let revision=q["revision"].as_str().unwrap_or(self.source.revision()).to_owned();
+        let source=self.source_at(&namespace,&revision)?;
+        let operation=operative::field(q,"operation")?;
+        let export=source.manifest().manifest.exports.get(operation);
+        let id=export.map(|value|value.object.to_string()).unwrap_or_else(||operation.to_owned());
+        let snapshot=PackageSnapshot::new(source);
+        let record=snapshot.record("mechanisms",&id,b)?.ok_or("E_UNAVAILABLE: derivative operation")?;
+        let contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
+        let mut supplied=invocation.get("inputs").and_then(Value::as_object).cloned().ok_or("E_TYPE: derivative named inputs")?;
+        for(name,value)in [("namespace",json!(namespace)),("revision",json!(revision)),("seed",invocation["seed"].clone()),
+            ("task",q["task"].clone()),("selection",q["selection"].clone())]{
+            if contract.inputs.contains_key(name)&&supplied.get(name).is_none_or(Value::is_null){supplied.insert(name.into(),value);}
+        }
+        invocation["inputs"]=Value::Object(contract.inputs.keys().map(|name|(name.clone(),supplied.remove(name).unwrap_or(Value::Null))).collect());
+        operative::contracts::require_all(&contract.preconditions,&invocation["inputs"],b)?;
+        let binding_accounting=b.receipt();
+        let mut result=self.invoke_metered(&invocation,b,cancel.clone())?;
+        result["hostInputBinding"]=json!({"contract":contract.id,"roles":contract.inputs.keys().collect::<Vec<_>>(),"namespace":namespace,"revision":revision,
+            "seed":invocation["seed"],"inputsDigest":operative::digest("derivative-bound-native-input",&invocation["inputs"])? ,"accounting":binding_accounting});
+        let mut retained=self.accept_production_metered(&result,b,&cancel)?;retained["inputBinding"]=result["hostInputBinding"].clone();Ok(retained)
+    }
+}

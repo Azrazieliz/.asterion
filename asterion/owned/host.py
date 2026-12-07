@@ -8,6 +8,7 @@ the complete provider source are pinned in the E09 owned source closure.
 from __future__ import annotations
 
 from dataclasses import asdict
+from copy import deepcopy
 from pathlib import Path
 from hashlib import sha256
 
@@ -35,8 +36,7 @@ class NativeIndependentVerifier:
         if plan_handle.namespace!=self.offer.owner or plan_handle.revision!=self.offer.revision:
             raise OwnedFault("circular_evaluation", "Construction task plan is not owned by the independent pinned verifier")
 
-    def _execute(self,item,prepared,budget):
-        from .native_backend import metered_host_call
+    def _frozen_plan(self,item):
         page=self.context.query(self.plan_handle,{"operation":"get","kind":"objects","pointer":"/payload"})
         if not page.get("complete") or len(page.get("records",()))!=1:
             raise OwnedFault("unavailable_verifier", "Independent frozen construction task plan is unavailable")
@@ -44,6 +44,11 @@ class NativeIndependentVerifier:
         plan=row["value"] if "value" in row else row["payload"]
         if plan["verifier"]!=self.revision or not plan.get("tasks") or not set(item.obligations)<=set(plan["obligations"]):
             raise OwnedFault("incomplete_verifier", "Frozen independent plan does not cover every required construction obligation")
+        return plan
+
+    def _execute(self,item,prepared,budget,*,plan=None,retained=None):
+        from .native_backend import metered_host_call
+        plan=self._frozen_plan(item) if plan is None else plan
         actual=prepared["candidate"]
         identity=(actual["namespace"],actual["revision"])
         observed=[]
@@ -55,6 +60,19 @@ class NativeIndependentVerifier:
                 **({"budget":self.options["budget"]} if "budget" in self.options else {})},budget)
             if closure.get("complete") is not True:
                 raise OwnedFault("corrupt_closure", "Actual private candidate closure is incomplete")
+            profile=None
+            if retained is not None:
+                # The actual exported native profile is observed in the same
+                # read-only session as the frozen tests. It is not reconstructed
+                # from a host checkpoint which may have discarded its bodies.
+                page=metered_host_call(session.request,{"method":"nativeQuery","operation":"get","kind":"objects",
+                    "id":actual["object"],"namespace":identity[0],"revision":identity[1],"expected":identity[1],
+                    "pointer":"","limit":1,**({"budget":self.options["budget"]} if "budget" in self.options else {})},budget)
+                if page.get("complete") is not True or page.get("revision")!=identity[1] or len(page.get("records",()))!=1:
+                    raise OwnedFault("invalid_verifier","Retained Character profile was not observed through its actual signed native record")
+                profile=page["records"][0]
+                if profile.get("id")!=actual["object"] or profile.get("type")!="asterion:profile":
+                    raise OwnedFault("invalid_verifier","Retained candidate observation selected another actual native Object")
             seen=set()
             for task in plan["tasks"]:
                 if task["id"] in seen or task["derivative"]!=item.derivative:
@@ -75,8 +93,21 @@ class NativeIndependentVerifier:
                     memory=min(memory,host_limits["memory_bytes"])
                 output=min(budget.max_outputs-budget.output_bytes,host_limits["output_bytes"]) if host_limits else budget.max_outputs-budget.output_bytes
                 read=min(memory,host_limits["read_bytes"]) if host_limits else memory
+                inputs=deepcopy(task["inputs"])
+                captured={"objective":item.objective,"identity":item.identity,"obligations":list(item.obligations),"retained":retained}
+                for role,pointer in task.get("inputBindings",{}).items():
+                    if not isinstance(role,str) or not role or role=="revision" or not isinstance(pointer,str) or not pointer.startswith("/"):
+                        raise OwnedFault("invalid_verifier","Frozen construction task has an invalid captured-input binding")
+                    value=captured
+                    try:
+                        for component in pointer[1:].split("/"):
+                            component=component.replace("~1","/").replace("~0","~")
+                            value=value[int(component)] if isinstance(value,list) else value[component]
+                    except (KeyError,IndexError,ValueError,TypeError) as error:
+                        raise OwnedFault("unavailable_verifier","Actual current construction input required by the frozen task is unavailable") from error
+                    inputs[role]=deepcopy(value)
                 request={"method":"nativeInvoke","namespace":identity[0],"revision":identity[1],"expected":identity[1],"hostView":False,
-                    "operation":task["operation"],"inputs":{**task["inputs"],"revision":identity[1]},"seed":task["seed"],
+                    "operation":task["operation"],"inputs":{**inputs,"revision":identity[1]},"seed":task["seed"],
                     "maximumWork":work,"budget":{"work":work,"memory_bytes":memory,"read_bytes":read,"output_bytes":output,
                         "depth":depth,"branches":branches}}
                 try:
@@ -85,12 +116,44 @@ class NativeIndependentVerifier:
                 except Exception as failure:
                     if budget.cancelled():
                         raise OwnedFault("cancelled", "Independent construction evaluation was cancelled") from failure
+                    if getattr(failure,"code","") in ("cancelled","resource_exhausted","resumable_pause","E_CANCELLED","E_LIMIT","E_RESOURCE_EXHAUSTED"):
+                        raise
                     observed.append({"task":task["id"],"completed":False,"error":{"code":getattr(failure,"code","native_failure"),"message":str(failure)}})
             final=session.request({"method":"capabilities"})
             if (final.get("namespace"),final.get("revision"))!=identity:
                 raise OwnedFault("receiver_adaptation", "Independent verification changed its immutable candidate")
         return {"plan":{"namespace":self.plan_handle.namespace,"revision":self.plan_handle.revision,"object":self.plan_handle.object_id},
-                "observations":observed,"closure":closure,"candidateRevision":identity[1],"candidateSha256":actual["candidateSha256"]}
+                "observations":observed,"closure":closure,"candidateRevision":identity[1],"candidateSha256":actual["candidateSha256"],
+                **({"nativeProfile":profile,"currentWorkDigest":digest(asdict(item))} if retained is not None else {})}
+
+    def verify_existing(self,item,actual,observation,budget):
+        """Re-admit real retained knowledge under the current frozen obligations.
+
+        An unchanged-target optimization never reuses a prior quality verdict.
+        The independent verifier must explicitly support this actual byte and
+        task observation protocol, and bind its fresh result to current work.
+        Older verification plans simply leave reconstruction necessary.
+        """
+        plan=self._frozen_plan(item)
+        policy=plan.get("retainedCandidatePolicy")
+        if not isinstance(policy,dict) or policy.get("schema")!="asterion.retained-candidate-verification/1" or any(
+                policy.get(name) is not True for name in ("currentCanonicalContext","currentEvidence","actualNativeTasks")):
+            raise OwnedFault("unavailable_retained_verifier","The actual frozen verifier has no independently admitted retained-candidate route")
+        work_digest=digest(asdict(item))
+        public={key:actual[key] for key in ("namespace","revision","object","manifestChunk","candidateSha256")}
+        identity=digest({"schema":"asterion.retained-candidate/1","candidate":public,"workDigest":work_digest,"observation":observation})
+        execution=self._execute(item,{"candidate":actual},budget,plan=plan,retained=observation)
+        request={"derivative":item.derivative,"identity":item.identity,"mode":item.mode,"expectedRevision":item.expected_revision,
+            "authority":item.authority,"obligations":list(item.obligations),"evidence":list(item.evidence_roots),"objective":deepcopy(item.objective),
+            "candidateKind":"retained-independent-native","retainedNative":public,"currentSourceObservation":observation,
+            "execution":execution,"candidateDigest":identity,"candidateRevision":actual["revision"],
+            "candidateSha256":actual["candidateSha256"],"currentWorkDigest":work_digest}
+        result=self.context.invoke(self.contract,{self.request_role:request})[self.result_role]
+        if result.get("verifier")!=self.revision or result.get("independent") is not True or result.get("candidateDigest")!=identity or \
+                result.get("candidateRevision")!=actual["revision"] or result.get("candidateSha256")!=actual["candidateSha256"] or \
+                result.get("currentWorkDigest")!=work_digest or result.get("retainedCandidateProtocol")!=policy["schema"]:
+            raise OwnedFault("invalid_verifier","Fresh retained-candidate admission does not bind the actual bytes and current canonical/evidence request")
+        return result
 
     def verify(self, item, candidate, budget):
         # Host paths and signing controls are not passed into another file.
@@ -119,6 +182,7 @@ class NativeIndependentVerifier:
                 chunks.append({"kind":descriptor["kind"],"bytes":list(raw),"sha256":descriptor["expectedSha256"]})
             request={"derivative":item.derivative,"identity":item.identity,"mode":item.mode,"expectedRevision":item.expected_revision,
                 "authority":item.authority,"obligations":list(item.obligations),"evidence":list(item.evidence_roots),
+                "objective":deepcopy(item.objective),
                 "native":{key:native[key] for key in ("namespace","profile","records","exports","ownedRoots","evidenceRoots","dependencies")},
                 "chunks":chunks,"execution":execution,"modelRevision":candidate.get("owned_model_revision"),"candidateDigest":prepared["candidateDigest"],
                 "candidateRevision":prepared["candidate"]["revision"],"candidateSha256":prepared["candidate"]["candidateSha256"]}
@@ -135,8 +199,9 @@ class FileCreatorRuntime:
     def __init__(self, bundle, context, *, native_library, native_session, authority, evidence_resolver,
                  corpus_resolver, candidate_root, resolver_factory, representation_producers,
                  representation_resolver, publication_resolver, association_committer, verifier_factory,
-                 worker_context_factory=None):
-        from ..knowledge_providers import E09KnowledgeAcquirer, KnowledgeProvider
+                 worker_context_factory=None, model_resolver=None):
+        from ..knowledge_providers import AcquiredModelResolver, E09KnowledgeAcquirer, KnowledgeProvider
+        from .observations import observe_records
         if bundle.model.spec.profile!="E09":
             raise OwnedFault("incompatible_provider", "Ordinary File Creator needs its acquired E09 owned intelligence")
         if authority.get("executionAuthorized") is not True or authority.get("constructionGrant") is not True:
@@ -151,14 +216,46 @@ class FileCreatorRuntime:
         self.evidence_resolver=evidence_resolver
         self.corpus_resolver=corpus_resolver
         self.candidate_root=Path(candidate_root).resolve()
+        if model_resolver is None:
+            registry=self.authority.get("knowledgeModelRegistry",{})
+            if not isinstance(registry,dict):
+                raise OwnedFault("invalid_model_registry","Knowledge model authority must supply an immutable registry of actual acquired models")
+            authorize=getattr(evidence_resolver,"authorize",None)
+            if not callable(authorize):
+                if registry:
+                    raise OwnedFault("permission_denied","Knowledge model selection requires an actual host grant validator")
+                def authorize(*_):
+                    raise OwnedFault("permission_denied","No host model registry authority was admitted")
+            model_resolver=AcquiredModelResolver(registry,authorize,
+                maximum_manifest_bytes=self.authority.get("maximumModelManifestBytes",8<<20))
+        if not callable(model_resolver) or not callable(getattr(model_resolver,"catalog",None)) or not callable(getattr(model_resolver,"context_descriptor",None)):
+            raise OwnedFault("incompatible_provider","Knowledge models require authorized selection, an exact public catalog and an immutable registry context")
+        self.model_resolver=model_resolver
+        self.knowledge_model_context=deepcopy(model_resolver.context_descriptor())
+        def registry_unchanged():
+            if model_resolver.context_descriptor()!=self.knowledge_model_context:
+                raise OwnedFault("stale_receipt","Knowledge construction model registry changed within its captured producer context")
+        def model_catalog(item,budget):
+            registry_unchanged()
+            return model_resolver.catalog(item,budget)
+        def resolve_model(specification,item,context,budget):
+            registry_unchanged()
+            return model_resolver(specification,item,context,budget)
+        self.observation_operations=deepcopy(self.authority.get("observationOperations"))
+        def observe_evidence(item,records,context,budget):
+            if self.authority.get("observationOperations")!=self.observation_operations:
+                raise OwnedFault("stale_receipt","Knowledge source perception operations changed within the captured producer context")
+            return observe_records(item,context,records,budget,operations=self.observation_operations,
+                execution_authorized=self.authority.get("executionAuthorized"))
         assets=bundle.manifest["owned_assets"]
         tokenizer=ByteTokenizer(assets["tokenizer"]["merges"])
-        acquirer=E09KnowledgeAcquirer(bundle,tokenizer,DecodePolicy(**assets["knowledge_decode_policy"]),decode_limits=assets["knowledge_decode_limits"])
+        acquirer=E09KnowledgeAcquirer(bundle,tokenizer,DecodePolicy(**assets["knowledge_decode_policy"]),
+            decode_limits=assets["knowledge_decode_limits"],model_catalog=model_catalog)
         self.providers={}
         for derivative in (f"K{i:02}" for i in range(1,8)):
             self.providers[derivative]=KnowledgeProvider(derivative,evidence_resolver,acquirer=acquirer,
                 resolver=resolver_factory,representation_producers=representation_producers.get(derivative,{}),
-                representation_resolver=representation_resolver)
+                representation_resolver=representation_resolver,model_resolver=resolve_model,evidence_observer=observe_evidence)
         constructor=ExecutableNativeConstructor(resolver=resolver_factory,evidence_resolver=evidence_resolver)
         for derivative in (f"E{i:02}" for i in range(1,10)):
             self.providers[derivative]=OwnedModelProvider(derivative,corpus_resolver,Path(candidate_root)/derivative,constructor)

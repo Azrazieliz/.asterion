@@ -2,7 +2,7 @@
 //! Candidate mechanisms have no import for this authority, its signing key,
 //! protected evidence, publication policy or ledger directory.
 use crate::{native_construct,native_session::{verify_statement,decode_hex},
-    neutral::{identity::{Digest,NamespaceId,TrustedKeys},container::{Reader,ReadLimits}},
+    neutral::{self,identity::{NamespaceId,TrustedKeys},container::{Reader,ReadLimits}},
     operative::{self,Budget,Limits,evolution::{self,Partition,ReleasePolicy,EvaluationBatch,SealedLedger}},Result};
 use ed25519_dalek::{Signer,SigningKey};
 use fs2::FileExt;
@@ -25,12 +25,13 @@ struct Allocation{
 struct State{epoch:u64,sealed:SealedLedger,allocations:BTreeMap<String,Allocation>,previous:Option<String>}
 struct Authority{root:PathBuf,lock:File,namespace:String,trust:TrustedKeys,key:Option<SigningKey>}
 impl Authority{
-    fn open(q:&Value,write:bool)->Result<Self>{
+    fn open(q:&Value,write:bool,budget:&mut Budget<'_>)->Result<Self>{
+        budget.charge(1,0)?;
         let namespace=operative::field(q,"evaluatorNamespace")?.to_owned();let parsed=NamespaceId::from_str(&namespace)?;
         let root=PathBuf::from(operative::field(q,"ledger")?);let trust=native_construct::trust(q)?;
         let key=if write{
             if q["evaluationGrant"]!=true||q["executionAuthorized"]!=true{return Err("E_PERMISSION: separately authorized evaluation phase and evaluator capability required".into());}
-            let mut raw=Vec::new();File::open(operative::field(q,"signingKeyFile")?)?.take(33).read_to_end(&mut raw)?;
+            budget.charge(33,33)?;let mut raw=Vec::new();File::open(operative::field(q,"signingKeyFile")?)?.take(33).read_to_end(&mut raw)?;
             if raw.len()!=32{return Err("E_AUTHORITY: evaluator key extent".into());}
             let key=SigningKey::from_bytes(raw.as_slice().try_into()?);raw.fill(0);
             if !trust.keys.get(&parsed).is_some_and(|keys|keys.contains(&key.verifying_key().to_bytes()))||trust.revoked.contains(&key.verifying_key().to_bytes()){
@@ -42,7 +43,7 @@ impl Authority{
         Ok(Self{root,lock,namespace,trust,key})
     }
     fn exclusive<T>(&self,action:impl FnOnce()->Result<T>)->Result<T>{
-        FileExt::lock_exclusive(&self.lock)?;let result=action();let unlock=FileExt::unlock(&self.lock);
+        FileExt::try_lock_exclusive(&self.lock)?;let result=action();let unlock=FileExt::unlock(&self.lock);
         match result{Ok(value)=>{unlock?;Ok(value)},Err(error)=>Err(error)}
     }
     fn envelope(&self,domain:&str,body:&Value)->Result<Value>{
@@ -59,45 +60,47 @@ impl Authority{
         verify_statement(&self.trust,&self.namespace,domain,&envelope["body"],&envelope["proof"])?;
         Ok(envelope["body"].clone())
     }
-    fn read(path:&Path,maximum:u64)->Result<Value>{
-        let mut bytes=Vec::new();File::open(path)?.take(maximum+1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64>maximum{return Err("E_RESOURCE_EXHAUSTED: evaluation record extent".into());}
-        let value:Value=serde_json::from_slice(&bytes)?;
-        if operative::canonical(&value)?!=bytes{return Err("E_INTEGRITY: evaluation canonical encoding".into());}Ok(value)
+    fn new_file(&self,name:&str,value:&Value,budget:&mut Budget<'_>)->Result<()> {
+        let held=crate::native_program::value_bytes(value,budget.limits.memory_bytes,0)?;
+        if held>budget.limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: evaluator record encoding and retained ledger memory".into());}
+        budget.charge(held.checked_mul(4).ok_or("E_LIMIT: evaluator record encoding")?,0)?;
+        let path=self.root.join(name);
+        if path.exists(){
+            let previous=operative::transactions::read_json_bounded(&path,64<<20,budget)?;
+            if previous!=*value{return Err("E_CONFLICT: independent immutable evaluator record differs".into());}return Ok(());
+        }
+        // Retained authority outputs use the same admitted output allowance.
+        budget.output(value)?;let bytes=operative::canonical(value)?;operative::durable::create_immutable(&path,&bytes)
     }
-    fn new_file(&self,name:&str,value:&Value)->Result<()> {
-        let bytes=operative::canonical(value)?;let path=self.root.join(name);
-        operative::durable::create_immutable(&path,&bytes)
-    }
-    fn load(&self)->Result<(State,Option<String>)>{
+    fn load(&self,budget:&mut Budget<'_>)->Result<(State,Option<String>)>{
         let pointer=self.root.join("CURRENT");
         match std::fs::metadata(&pointer){
             Err(error)if error.kind()==std::io::ErrorKind::NotFound=>return Ok((State::default(),None)),
             Err(error)=>return Err(error.into()),_=>{}
         }
-        let pointer=Self::read(&pointer,4096)?;let digest=operative::field(&pointer,"state")?;decode_hex::<32>(digest)?;
-        let envelope=Self::read(&self.root.join(format!("state-{digest}.json")),64<<20)?;
+        let pointer=operative::transactions::read_json_bounded(&pointer,4096,budget)?;let digest=operative::field(&pointer,"state")?;decode_hex::<32>(digest)?;
+        let envelope=operative::transactions::read_json_bounded(&self.root.join(format!("state-{digest}.json")),64<<20,budget)?;
         if operative::digest("evaluator-state-envelope",&envelope)?!=digest{return Err("E_INTEGRITY: evaluator state pointer".into());}
         Ok((serde_json::from_value(self.verify(&envelope,"evaluator-state")?)?,Some(digest.into())))
     }
-    fn store(&self,state:&mut State,parent:Option<String>)->Result<String>{
+    fn store(&self,state:&mut State,parent:Option<String>,budget:&mut Budget<'_>)->Result<String>{
         state.epoch=state.epoch.checked_add(1).ok_or("E_LIMIT: evaluator ledger epoch")?;state.previous=parent;
         let envelope=self.envelope("evaluator-state",&serde_json::to_value(&state)?)?;
         let digest=operative::digest("evaluator-state-envelope",&envelope)?;
-        self.new_file(&format!("state-{digest}.json"),&envelope)?;
+        self.new_file(&format!("state-{digest}.json"),&envelope,budget)?;
         let pending=self.root.join(format!("pointer-{digest}.pending"));
-        self.new_file(&format!("pointer-{digest}.pending"),&json!({"state":digest}))?;
+        self.new_file(&format!("pointer-{digest}.pending"),&json!({"state":digest}),budget)?;
         operative::durable::replace(&pending,&self.root.join("CURRENT"))?;Ok(digest)
     }
-    fn record(&self,domain:&str,body:&Value)->Result<(String,Value)>{
+    fn record(&self,domain:&str,body:&Value,budget:&mut Budget<'_>)->Result<(String,Value)>{
         let envelope=self.envelope(domain,body)?;let digest=operative::digest("evaluator-record",&envelope)?;
-        self.new_file(&format!("record-{digest}.json"),&envelope)?;Ok((digest,envelope))
+        self.new_file(&format!("record-{digest}.json"),&envelope,budget)?;Ok((digest,envelope))
     }
-    fn retained(&self,digest:&str,domain:&str)->Result<Value>{
-        Ok(self.retained_envelope(digest,domain)?["body"].clone())
+    fn retained(&self,digest:&str,domain:&str,budget:&mut Budget<'_>)->Result<Value>{
+        Ok(self.retained_envelope(digest,domain,budget)?["body"].clone())
     }
-    fn retained_envelope(&self,digest:&str,domain:&str)->Result<Value>{
-        decode_hex::<32>(digest)?;let envelope=Self::read(&self.root.join(format!("record-{digest}.json")),64<<20)?;
+    fn retained_envelope(&self,digest:&str,domain:&str,budget:&mut Budget<'_>)->Result<Value>{
+        decode_hex::<32>(digest)?;let envelope=operative::transactions::read_json_bounded(&self.root.join(format!("record-{digest}.json")),64<<20,budget)?;
         if operative::digest("evaluator-record",&envelope)?!=digest{return Err("E_INTEGRITY: evaluator record content".into());}
         self.verify(&envelope,domain)?;Ok(envelope)
     }
@@ -117,27 +120,45 @@ fn validate_release(policy:&ReleasePolicy)->Result<()>{
     }
     if !shares.is_finite()||shares>1.{return Err("E_EVALUATION: family error shares exceed frozen allowance".into());}Ok(())
 }
-fn target(q:&Value,authority:&Authority,cancel:&AtomicBool)->Result<(String,String,String)>{
+fn pinned_source(path:&str,revision:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Reader>{
+    let memory=b.limits.memory_bytes/4;if memory<1<<20{return Err("E_RESOURCE_EXHAUSTED: independent source opening memory".into());}
+    let mut limits=ReadLimits::default();limits.live_decode_bytes=limits.live_decode_bytes.min(memory);
+    limits.directory_entries=limits.directory_entries.min(usize::try_from(memory/512)?);
+    limits.directory_bytes=limits.directory_bytes.min(memory/4);limits.raw_record_bytes=limits.raw_record_bytes.min(memory/2);
+    limits.stored_record_bytes=limits.stored_record_bytes.min(memory/2);limits.recovery_scan_bytes=limits.recovery_scan_bytes.min(memory/4);
+    let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes).min(b.limits.work.saturating_sub(b.work).saturating_sub(1).saturating_mul(32));
+    let reader=Reader::open_revision_bounded(path,limits,revision.parse()?,|manifest|trust.authorize(manifest),maximum,b.cancellation())?;
+    let actual=reader.recovery().metadata_read_bytes;b.charge(actual.div_ceil(32)+1,actual)?;Ok(reader)
+}
+fn complete_source(reader:&Reader,b:&mut Budget<'_>)->Result<()> {
+    let memory=b.limits.memory_bytes/4;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);
+    let nodes=usize::try_from(b.limits.work.saturating_sub(b.work))?;let cancel=b.cancellation();let depth=b.limits.depth as usize;
+    let checked=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
+    for table in ["objects","assertions","relations","mechanisms"]{reader.verify_semantic_index(table,&checked,nodes,usize::try_from(memory)?,cancel)?;}
+    neutral::closure::plan(&checked,&reader.manifest().manifest.required_roots(true),neutral::closure::Limits{
+        chunks:usize::try_from(memory/1024)?.min(1_000_000),bytes:maximum,depth,memory_bytes:memory,include_replay:true,include_optional:false},cancel)?;Ok(())
+}
+fn target(q:&Value,authority:&Authority,budget:&mut Budget<'_>)->Result<(String,String,String)>{
     let namespace=operative::field(&q["target"],"namespace")?;
     if namespace==authority.namespace{return Err("E_EVALUATION: candidate cannot be its own evaluator".into());}
     let candidate=operative::field(&q["target"],"candidate")?;let baseline=operative::field(&q["target"],"baseline")?;
     if candidate==baseline{return Err("E_EVALUATION: identical candidate and baseline".into());}
     let mut profile=None;
     for(key,revision)in [("candidateFile",candidate),("baselineFile",baseline)]{
-        let reader=Reader::open_revision(operative::field(&q["target"],key)?,ReadLimits::default(),Digest::from_str(revision)?,|m|authority.trust.authorize(m))?;
+        let reader=pinned_source(operative::field(&q["target"],key)?,revision,&authority.trust,budget)?;
         if reader.manifest().manifest.namespace.to_string()!=namespace{return Err("E_AUTHORITY: evaluation target changed independent owner".into());}
         if let Some(expected)=profile{if reader.manifest().manifest.profile!=expected{return Err("E_TYPE: target derivative changed during evolution".into());}}
-        profile=Some(reader.manifest().manifest.profile);reader.verify_closure(true,cancel)?;
+        profile=Some(reader.manifest().manifest.profile);complete_source(&reader,budget)?;
     }
     Ok((namespace.into(),candidate.into(),baseline.into()))
 }
-fn frozen_sources(q:&Value,authority:&Authority,policy:&ReleasePolicy,target_namespace:&str,cancel:&AtomicBool)->Result<()>{
-    let evaluator=Reader::open_revision(operative::field(q,"evaluatorFile")?,ReadLimits::default(),Digest::from_str(&policy.evaluator_revision)?,|m|authority.trust.authorize(m))?;
+fn frozen_sources(q:&Value,authority:&Authority,policy:&ReleasePolicy,target_namespace:&str,budget:&mut Budget<'_>)->Result<()>{
+    let evaluator=pinned_source(operative::field(q,"evaluatorFile")?,&policy.evaluator_revision,&authority.trust,budget)?;
     if evaluator.manifest().manifest.namespace.to_string()!=authority.namespace{return Err("E_AUTHORITY: frozen evaluator is not owned by the independent authority".into());}
-    evaluator.verify_closure(true,cancel)?;
-    let truth=Reader::open_revision(operative::field(q,"truthFile")?,ReadLimits::default(),Digest::from_str(&policy.truth_revision)?,|m|authority.trust.authorize(m))?;
+    complete_source(&evaluator,budget)?;drop(evaluator);
+    let truth=pinned_source(operative::field(q,"truthFile")?,&policy.truth_revision,&authority.trust,budget)?;
     if truth.manifest().manifest.namespace.to_string()==target_namespace{return Err("E_EVALUATION: candidate-owned truth cannot certify its own evolution".into());}
-    truth.verify_closure(true,cancel)?;Ok(())
+    complete_source(&truth,budget)?;Ok(())
 }
 fn evidence_groups(q:&Value,partition:&Partition,budget:&mut Budget<'_>)->Result<(BTreeSet<String>,BTreeSet<String>,BTreeSet<String>)>{
     let ids:BTreeSet<String>=serde_json::from_value(q["evidenceIds"].clone())?;
@@ -149,6 +170,7 @@ fn evidence_groups(q:&Value,partition:&Partition,budget:&mut Budget<'_>)->Result
     for id in &ids{
         budget.charge(1,0)?;
         let evidence=&partition.evidence[id];let group=declared.get(id).and_then(Value::as_str).filter(|group|!group.is_empty()).ok_or("E_EVIDENCE: missing independent group")?;
+        if evidence.rights["evaluate"]!=true{return Err("E_PERMISSION: protected source is not granted for independent evaluation".into());}
         groups.insert(group.to_owned());
         let mut frontier=evidence.derived_from.clone();frontier.insert(id.clone());let mut seen=BTreeSet::new();
         while let Some(ancestor)=frontier.pop_first(){
@@ -165,14 +187,13 @@ fn evidence_groups(q:&Value,partition:&Partition,budget:&mut Budget<'_>)->Result
         }
         decode_hex::<32>(&evidence.source_digest)?;
         let path=sources.get(id).and_then(Value::as_str).ok_or("E_UNAVAILABLE: sealed source path is not granted")?;
-        let mut file=File::open(path)?;let mut digest=Sha256::new();let mut block=[0u8;65536];
-        loop{
-            budget.check()?;
-            let count=file.read(&mut block)?;if count==0{break;}
-            total=total.checked_add(count as u64).filter(|sum|*sum<=maximum).ok_or("E_RESOURCE_EXHAUSTED: authorized sealed source extent")?;
-            budget.charge(count as u64,count as u64)?;
-            digest.update(&block[..count]);
+        let mut file=File::open(path)?;let mut digest=Sha256::new();let mut block=[0u8;65536];let size=file.metadata()?.len();
+        total=total.checked_add(size).filter(|sum|*sum<=maximum).ok_or("E_RESOURCE_EXHAUSTED: authorized sealed source extent")?;
+        let mut read=0u64;while read<size{
+            let count=usize::try_from((size-read).min(block.len()as u64))?;budget.charge(count as u64,count as u64)?;
+            file.read_exact(&mut block[..count])?;digest.update(&block[..count]);read+=count as u64;
         }
+        budget.charge(1,1)?;let mut extra=[0u8;1];if file.read(&mut extra)?!=0{return Err("E_INTEGRITY: protected source grew during admission".into());}
         if format!("{:x}",digest.finalize())!=evidence.source_digest{return Err("E_INTEGRITY: sealed evidence changed bytes".into());}
     }
     Ok((ids,groups,retired_keys))
@@ -184,10 +205,16 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
     let request_bytes=crate::native_program::value_bytes(q,budget.limits.memory_bytes,0)?;
     if request_bytes>budget.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: independent evaluation request memory".into());}
     budget.limits.memory_bytes-=request_bytes;
-    let authority=Authority::open(q,!matches!(operation,"inspect"|"review"))?;
-    authority.exclusive(||{
-        let(mut state,parent)=authority.load()?;
+    if operation=="allocation"&&!Path::new(operative::field(q,"ledger")?).exists(){return Ok(json!({"found":false,"budget":budget.receipt()}));}
+    let authority=Authority::open(q,!matches!(operation,"inspect"|"review"|"allocation"),&mut budget)?;
+    let mut result=authority.exclusive(||{
+        let(mut state,parent)=authority.load(&mut budget)?;
         match operation{
+            "allocation"=>{
+                let id=operative::field(q,"allocation")?;
+                Ok(match state.allocations.get(id){Some(allocation)=>json!({"found":true,"allocation":allocation,"stateDigest":parent}),
+                    None=>json!({"found":false})})
+            }
             "inspect"=>Ok(json!({"epoch":state.epoch,"authority":authority.namespace,
                 "allocations":state.allocations.values().map(|a|json!({"id":a.id,"release":a.release,"trial":a.trial,"state":a.state,"candidate":a.candidate,"baseline":a.baseline,"review":a.review_digest})).collect::<Vec<_>>(),
                 "sealedGroupsRetired":state.sealed.retired.len()})),
@@ -199,8 +226,8 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
                 if partition.evaluator_revision!=policy.evaluator_revision||partition.policy_revision!=policy_digest{return Err("E_EVALUATION: frozen partition policy/evaluator changed".into());}
                 let partition_value=serde_json::to_value(&partition)?;
                 verify_statement(&authority.trust,&authority.namespace,"evidence-partition",&partition_value,&q["partitionProof"])?;
-                let(namespace,candidate,baseline)=target(q,&authority,cancel)?;
-                frozen_sources(q,&authority,&policy,&namespace,cancel)?;
+                let(namespace,candidate,baseline)=target(q,&authority,&mut budget)?;
+                frozen_sources(q,&authority,&policy,&namespace,&mut budget)?;
                 let scope:BTreeSet<String>=serde_json::from_value(q["scope"].clone())?;
                 if scope.is_empty()||!scope.is_subset(&policy.authorized_scope){return Err("E_PERMISSION: evaluation scope outside frozen release".into());}
                 let id=operative::field(q,"allocation")?.to_owned();
@@ -210,7 +237,7 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
                 let allocation=Allocation{id:id.clone(),release:policy.id.clone(),trial,weight,policy,policy_digest,partition_digest:operative::digest("evidence-partition",&partition_value)?,
                     namespace,candidate,baseline,scope,independent_groups,evidence_ids,state:"allocated".into(),batch_digest:None,review_digest:None};
                 let receipt=authority.envelope("sealed-allocation",&serde_json::to_value(&allocation)?)?;
-                state.allocations.insert(id,allocation);authority.store(&mut state,parent)?;
+                state.allocations.insert(id,allocation);authority.store(&mut state,parent,&mut budget)?;
                 // This boundary is granted only to the independent evaluator.
                 // Candidate-facing Evolution views use aggregate `inspect`.
                 Ok(receipt)
@@ -232,13 +259,13 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
                 }
                 let batch_digest=operative::digest("evaluation-batch",&body)?;
                 if allocation.batch_digest.as_ref().is_some_and(|digest|digest!=&batch_digest){return Err("E_EVALUATION: consumed allocation cannot accept another adaptive trial".into());}
-                if let Some(review)=&allocation.review_digest{return Ok(json!({"review":authority.retained_envelope(review,"independent-review")?,"reviewDigest":review,"published":false}));}
+                if let Some(review)=&allocation.review_digest{return Ok(json!({"review":authority.retained_envelope(review,"independent-review",&mut budget)?,"reviewDigest":review,"published":false}));}
                 let next_parent=if allocation.state=="allocated"{
                     // Retire before admission. Crash/retry can finish exactly
                     // this signed batch, but never inspect a second candidate.
                     state.sealed.retire(&allocation.id)?;allocation.state="consumed".into();allocation.batch_digest=Some(batch_digest.clone());
-                    authority.record("private-evaluation-batch",&serde_json::to_value(&batch)?)?;
-                    state.allocations.insert(allocation.id.clone(),allocation.clone());Some(authority.store(&mut state,parent)?)
+                    authority.record("private-evaluation-batch",&serde_json::to_value(&batch)?,&mut budget)?;
+                    state.allocations.insert(allocation.id.clone(),allocation.clone());Some(authority.store(&mut state,parent,&mut budget)?)
                 }else{parent};
                 if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: evaluation allocation retired; exact batch can resume".into());}
                 let decision=evolution::admit_bounded(&allocation.policy,&batch,allocation.weight,&allocation.scope,&mut budget,|_|Ok(()))?;
@@ -247,20 +274,20 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
                     "evaluatorRevision":allocation.policy.evaluator_revision,"truthRevision":allocation.policy.truth_revision,
                     "allocation":allocation.id,"trial":allocation.trial,"familyAlphaWeight":allocation.weight,"batchDigest":batch_digest,
                     "decision":decision,"published":false,"retiredToDevelopment":true});
-                let(digest,envelope)=authority.record("independent-review",&review)?;
+                let(digest,envelope)=authority.record("independent-review",&review,&mut budget)?;
                 allocation.review_digest=Some(digest.clone());allocation.state="reviewed".into();state.allocations.insert(allocation.id.clone(),allocation);
-                authority.store(&mut state,next_parent)?;
+                authority.store(&mut state,next_parent,&mut budget)?;
                 Ok(json!({"review":envelope,"reviewDigest":digest,"published":false}))
             }
             "review"=>{
                 let id=operative::field(q,"allocation")?;let allocation=state.allocations.get(id).ok_or("E_EVALUATION: allocation missing")?;
                 let digest=allocation.review_digest.as_ref().ok_or("E_PENDING: independent review not complete")?;
-                Ok(json!({"review":authority.retained_envelope(digest,"independent-review")?,"reviewDigest":digest,"published":false}))
+                Ok(json!({"review":authority.retained_envelope(digest,"independent-review",&mut budget)?,"reviewDigest":digest,"published":false}))
             }
             "promotionWitness"=>{
                 let id=operative::field(q,"allocation")?;let allocation=state.allocations.get(id).ok_or("E_EVALUATION: allocation missing")?;
                 let digest=allocation.review_digest.as_ref().ok_or("E_PENDING: independent review required")?;
-                let review=authority.retained(digest,"independent-review")?;
+                let review=authority.retained(digest,"independent-review",&mut budget)?;
                 if review["decision"]["status"]!="eligible_for_authorized_atomic_promotion"{return Err("E_EVALUATION: retain previous operational revision".into());}
                 let grant=&q["ownerGrant"];
                 verify_statement(&authority.trust,&allocation.namespace,"evolution-publication-grant",&grant["body"],&grant["proof"])?;
@@ -285,5 +312,6 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
             }
             _=>Err("E_UNSUPPORTED: independent evolution authority operation".into()),
         }
-    })
+    })?;
+    budget.output(&result)?;result["budget"]=budget.receipt();Ok(result)
 }

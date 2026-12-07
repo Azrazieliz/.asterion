@@ -9,6 +9,7 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},io::{Read,Seek,SeekFrom},path::{Path,PathBuf},str::FromStr,
     sync::atomic::{AtomicBool,Ordering}};
 use sha2::{Digest as HashDigest,Sha256};
+use ed25519_dalek::SigningKey;
 
 fn table_kind(table:&str)->Result<ChunkKind>{match table{
     "objects"=>Ok(ChunkKind::OBJECT),"assertions"=>Ok(ChunkKind::ASSERTION),
@@ -190,6 +191,10 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
         };
         let mut manifest=existing.as_ref().map(|r|r.manifest().manifest.clone()).unwrap_or(RevisionManifest::new(namespace,genesis,Some(profile))?);
         manifest.parents=expected.into_iter().collect();
+        // A new signed revision does not inherit acceptance of its parent.
+        // The parent manifest and its evidence remain retained in history;
+        // current receipts must be supplied and independently bound afresh.
+        manifest.validation_receipts.clear();
         for descriptor in q["chunks"].as_array().ok_or("E_TYPE: actual native chunk inputs")?{
             if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native materialization".into());}
             let chunk_kind=ChunkKind(u16::try_from(descriptor["kind"].as_u64().ok_or("E_TYPE: chunk kind")?)?);
@@ -279,11 +284,12 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
                     let chunk=writer.get(hash)?;let old=projection(&cbor::decode(&chunk.bytes,Default::default())?)?;
                     crate::canonical_catalog::preserve_semantic_identity(Some(&old),record)?;
                 }
-                if profile==Profile::Knowledge(7)&&table=="objects"&&!canonical_records.contains_key(id){
+                if table=="objects"&&!canonical_records.contains_key(id){
                     let old=index.get(&writer,&semantic.key())?.map(|hash|->Result<Value>{
                         let chunk=writer.get(hash)?;projection(&cbor::decode(&chunk.bytes,Default::default())?)
                     }).transpose()?;
-                    crate::canonical_series::protect_generic_change(old.as_ref(),record)?;
+                    if profile==Profile::Knowledge(7){crate::canonical_series::protect_generic_change(old.as_ref(),record)?;}
+                    crate::native_session::protect_operational_memory(old.as_ref(),record)?;
                 }
                 let bytes=cbor::encode(&native_value(record)?,Default::default())?;let hash=writer.put(table_kind(table)?,&bytes)?;
                 if let Some(old)=old_hash{canonical_replacements.insert(old,ChunkRef{digest:hash,kind:table_kind(table)?,raw_bytes:bytes.len()as u64});}
@@ -345,7 +351,13 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
             crate::canonical_catalog::refresh_changed_closures(&mut writer,&mut manifest,&canonical_replacements,old_hash)?;
         }
         manifest.owned_roots.extend(roots(&q["ownedRoots"])?);manifest.evidence_roots.extend(roots(&q["evidenceRoots"])?);
-        manifest.validation_receipts.extend(roots(&q["validationReceipts"])?);
+        if !roots(&q["validationReceipts"])?.is_empty(){
+            // This constructor has no existing independent candidate-binding
+            // verifier for arbitrary receipt hashes. Actual protected review
+            // is retained by the evolution authority and its witnessed
+            // publication transaction; hashes alone cannot claim acceptance.
+            return Err("E_EVALUATION: raw validation receipt roots have no admitted exact-candidate verification path".into());
+        }
         if let Some(dependencies)=q["dependencies"].as_array(){
             manifest.dependencies=dependencies.iter().map(|d|Ok(DependencyPin{namespace:operative::field(d,"namespace")?.parse()?,revision:operative::field(d,"revision")?.parse()?,
                 manifest_chunk:operative::field(d,"manifestChunk")?.parse()?,class:DependencyClass::from_code(d["class"].as_u64().ok_or("E_TYPE: dependency class")?)?,policy:native_value(&d["policy"])?})).collect::<Result<_>>()?;
@@ -423,6 +435,13 @@ fn file_hash(path:&Path,maximum:u64,cancel:&AtomicBool)->Result<(String,u64)>{
 /// This function does not move the final target or claim empirical acceptance.
 pub fn stage_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host candidate construction grant".into());}
+    let mut raw=Vec::new();std::fs::File::open(operative::field(q,"signingKeyFile")?)?.take(33).read_to_end(&mut raw)?;
+    if raw.len()!=32{return Err("E_AUTHORITY: private signing capability extent".into());}
+    let key=SigningKey::from_bytes(raw.as_slice().try_into()?);raw.fill(0);
+    stage_candidate_owned(q,cancel,&key)
+}
+pub(crate) fn stage_candidate_owned(q:&Value,cancel:&AtomicBool,key:&SigningKey)->Result<Value>{
+    if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host candidate construction grant".into());}
     let staging=Path::new(operative::field(q,"stagingPath")?);let target=Path::new(operative::field(q,"path")?);
     if staging==target||staging.exists(){return Err("E_CONFLICT: candidate staging must be a separate unused destination".into());}
     let trust=trust(q)?;
@@ -433,7 +452,7 @@ pub fn stage_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
         Writer::materialize(&reader,staging,ReadLimits::default(),true,|m|trust.authorize(m),cancel)?;
     }
     let mut request=q.clone();request["path"]=json!(staging);
-    let mut result=construct(&request,cancel)?;
+    let mut result=construct_owned(&request,cancel,key)?;
     let maximum=q["maximumCandidateBytes"].as_u64().unwrap_or(ReadLimits::default().closure_bytes);
     let(hash,bytes)=file_hash(staging,maximum,cancel)?;
     result["candidateFile"]=json!(staging);result["candidateSha256"]=json!(hash);result["candidateBytes"]=json!(bytes);

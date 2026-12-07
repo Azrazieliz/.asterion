@@ -26,6 +26,17 @@ from .contracts import Architecture, Budget, OwnedFault, canonical, digest
 DERIVATIVES = frozenset([f"K{i:02}" for i in range(1, 8)] + [f"E{i:02}" for i in range(1, 10)])
 
 
+def construction_status(uncertainty):
+    """Keep a retained, usable scope distinct from complete Knowledge."""
+    if any(isinstance(row,dict) and row.get("missingObligations") for row in uncertainty):
+        return "operationally_partial"
+    return "operationally_complete_with_uncertainty" if uncertainty else "operationally_complete"
+
+
+def published_status(status):
+    return status in ("operationally_complete","operationally_complete_with_uncertainty","operationally_partial","up_to_date")
+
+
 @dataclass(frozen=True)
 class NativeType:
     name: str
@@ -276,9 +287,10 @@ class Creator:
                     return {"status": "incomplete_candidate", "candidate": candidate, "verification": verification,
                             "missing": ["materialized_closure_or_native_profile"]}
                 published = self.materializer.commit(staged, item.expected_revision, item.authority, item.grant)
-                return {"status": "operationally_complete_with_uncertainty" if candidate.get("uncertainty") else "operationally_complete",
+                return {"status": construction_status(candidate.get("uncertainty",[])),
                         "file": published, "targetFile": published["targetFile"],
                         "verification": verification, "work_item": asdict(item),
+                        "admittedObligations":list(item.obligations),
                         "uncertainty": candidate.get("uncertainty", []), "evidence": candidate.get("evidence", list(item.evidence_roots)),
                         "identities": candidate.get("native", {}).get("identities", {})}
             if attempts >= item.objective.get("repair_budget", 0) or not verification.get("counterexamples"):
@@ -612,7 +624,7 @@ class CollectionJobs:
             return True
 
     def retain_constructed(self, job, result):
-        if not result.get("status","").startswith("operationally_complete") or not result.get("targetFile"):
+        if not published_status(result.get("status","")) or not result.get("targetFile"):
             raise OwnedFault("invalid_publication", "Only actual independently admitted publication enters association recovery")
         with self._record(result,output=True) as encoded:
             with self._connect(additional=len(encoded)*8+8192) as db:
@@ -653,7 +665,7 @@ class CollectionJobs:
                         result=retained.enter_context(self.decoded(job["constructed"]))
                     else:
                         result = creator.construct(item)
-                    if result["status"].startswith("operationally_complete"):
+                    if published_status(result["status"]):
                         self.require_owned(job,now())
                         self.retain_constructed(job,result)
                         if cancelled() or stop.is_set():

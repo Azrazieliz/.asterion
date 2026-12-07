@@ -86,7 +86,7 @@ def native_study(study, records, *, mechanisms=()):
         if identity not in objects:
             fail("unavailable_study_artifact", "Study references an absent independently retained native object", object=identity)
         payload = objects[identity].get("payload", {})
-        if not any(payload.get(key) for key in ("resource", "paths", "layers", "vertices", "frames", "samples", "blocks", "text", "targetFile", "observations")):
+        if not any(payload.get(key) for key in ("resource", "paths", "layers", "regions", "vertices", "controls", "events", "drivers", "frames", "samples", "blocks", "text", "targetFile", "observations")):
             fail("unmaterialized_study", "Study artifact contains no actual native content", object=identity)
     for mechanism in mechanisms:
         if mechanism not in declared or not declared[mechanism].get("payload", {}).get("program"):
@@ -111,6 +111,39 @@ class FileEvidenceResolver:
         self.manifests = dict(manifests)
         self.authorize = authorize
         self.maximum_bytes = maximum_bytes
+
+    def describe(self, roots, grant, budget):
+        """Return authorized immutable input pins without reading source bytes.
+
+        Source/provenance paths belong to their original canonical authority;
+        the top-level local resolver paths and host access capabilities are
+        excluded. A pin is input identity, never an observation, current byte
+        check or acceptance witness. Normal resolution still verifies bytes.
+        """
+        host_only = {"path", "native", "text", "raw", "bytesData", "hostPath", "localPath", "cachePath",
+            "fileDescriptor", "stream", "streamHandle", "accessToken", "headers", "credentials", "credentialRef",
+            "signedUrl", "temporaryUrl", "downloadUrl"}
+        rows, seen = [], set()
+        for root in roots:
+            budget.charge(work=1)
+            if not isinstance(root, str) or not root or root in seen or root not in self.manifests:
+                fail("unavailable_evidence", "An input descriptor needs unique exact authorized source roots", root=root)
+            seen.add(root)
+        for root in sorted(seen):
+            record = self.manifests[root]
+            self.authorize(grant, record, "knowledge-construction")
+            source_pin(record)
+            if record.get("root", root) != root or not isinstance(record.get("sha256"), str) \
+                    or not re.fullmatch(r"[0-9a-f]{64}", record["sha256"]) or type(record.get("bytes")) is not int \
+                    or not 0 <= record["bytes"] <= self.maximum_bytes or not isinstance(record.get("mime"), str) \
+                    or "/" not in record["mime"] or any(character.isspace() for character in record["mime"]):
+                fail("invalid_evidence", "An input descriptor must retain the actual root, content hash, bounded extent and MIME")
+            manifest = {key: deepcopy(value) for key, value in record.items() if key not in host_only and key != "root"}
+            row = {"root": root, "manifest": manifest, "revision": digest(manifest),
+                "scope": "authorized-input-metadata-only", "byteVerificationRequired": True}
+            budget.charge(output=len(canonical(row)))
+            rows.append(row)
+        return rows
 
     def __call__(self, roots, grant, budget):
         output = []
@@ -149,8 +182,44 @@ class AcquiredModelResolver:
     the model into the independent target file's portable closure.
     """
     def __init__(self, models, authorize, *, maximum_manifest_bytes=8 << 20):
-        self.models, self.authorize = dict(models), authorize
+        self.models, self.authorize = deepcopy(dict(models)), authorize
         self.maximum_manifest_bytes = maximum_manifest_bytes
+
+    def context_descriptor(self):
+        """Immutable registry identity for captured execution/recovery context."""
+        models = [{"model": model, "revision": admitted["revision"], "profile": admitted["profile"],
+            "entriesDigest": digest(admitted["entries"]) if "entries" in admitted else None,
+            "tokenizerDigest": digest(admitted["tokenizer"]) if "tokenizer" in admitted else None}
+            for model, admitted in sorted(self.models.items())]
+        return {"schema": "asterion.knowledge-model-registry/1", "models": models, "revision": digest(models)}
+
+    def catalog(self, item, budget):
+        """Expose exact authorized registry selectors without host filesystem authority.
+
+        These are the registry's actual offered model revisions and optional
+        entry declarations. The normal resolver still verifies acquired state,
+        complete lineage and immutable manifest bytes when a closure is selected.
+        Catalog membership alone never proves competence or quality acceptance.
+        """
+        rows = []
+        entry_fields = {"operation", "entry", "root", "contract", "native_adapter", "encode_context", "schema", "schema_input",
+            "policy", "token_capacity", "context_capacity", "input_name", "text_only", "input_shapes", "output_extent",
+            "steps", "maximum_steps", "max_input_bytes", "public", "export_policy"}
+        for model, admitted in sorted(self.models.items()):
+            budget.charge(work=1)
+            self.authorize(item.grant, admitted, "knowledge-owned-intelligence")
+            if not isinstance(model, str) or not model or admitted.get("profile") not in {f"E{index:02}" for index in range(1, 10)} \
+                    or not isinstance(admitted.get("revision"), str) or not re.fullmatch(r"[0-9a-f]{64}", admitted["revision"]):
+                fail("invalid_model_registry", "The authorized model catalog must retain actual immutable registry identities, profiles and revisions")
+            row = {"model": model, "revision": admitted["revision"], "profile": admitted["profile"]}
+            if admitted.get("entries") is not None:
+                if not isinstance(admitted["entries"], (list, tuple)):
+                    fail("invalid_model_registry", "Actual native entry descriptors must be declared by the authorized registry")
+                row["entries"] = [{key: deepcopy(entry[key]) for key in entry_fields if key in entry} for entry in admitted["entries"]]
+            budget.charge(output=len(canonical(row)))
+            rows.append(row)
+        return {"schema": "asterion.knowledge-model-catalog/1", "models": rows, "revision": digest(rows),
+            "scope": "authorized-immutable-registry-selectors", "acquisitionVerificationRequired": True}
 
     def __call__(self, specification, item, context, budget):
         model = specification.get("model")
@@ -295,7 +364,7 @@ def pools_for_taxonomy(taxonomy):
 
 
 class Assembly:
-    def __init__(self, item, budget, namespace):
+    def __init__(self, item, budget, namespace, *, source_records=(), observed_media_assets=None):
         parsed = uuid.UUID(namespace)
         if parsed.version != 4:
             fail("invalid_namespace", "A Knowledge file requires an independently allocated UUIDv4 namespace")
@@ -312,6 +381,8 @@ class Assembly:
         self.native_bindings = []
         self.chunks, self.owned_roots, self.exports = [], set(), {}
         self.uncertainty, self.dependencies = [], []
+        self.source_records = {record["root"]: record for record in source_records}
+        self.observed_media_assets = {} if observed_media_assets is None else observed_media_assets
 
     def identity(self, label):
         if label not in self.identities:
@@ -369,6 +440,30 @@ class Assembly:
 
     def asset(self, label, descriptor, *, role=None):
         """Copy actual bytes or actual native buffers into this independent file."""
+        if "observedMedia" in descriptor:
+            name = descriptor["observedMedia"]
+            actual = self.observed_media_assets.get(name)
+            if actual is None or actual.get("origin") != "observed-input" or actual.get("state") != "materialized-evidence" \
+                    or actual.get("claimsCanonicalTruth") is not False or any(field in descriptor for field in ("path", "bytesData")):
+                fail("permission_denied", "An observed representation must select an actual admitted original media resource without adding host authority")
+            roots, original = actual["evidence"], actual["descriptor"]
+            if not roots or not set(roots) <= set(self.item.evidence_roots):
+                fail("permission_denied", "Observed media cannot widen the independent file's authorized evidence")
+            matches = [record for root, record in self.source_records.items() if root in roots and record.get("sha256") == original["sha256"]
+                and record.get("bytes") == original["bytes"] and record.get("mime") == original["mime"] and record.get("path")]
+            if len(matches) != 1:
+                fail("unavailable_representation", "The observed media has no unique actual authorized original source to copy")
+            source = matches[0]
+            # The path is minted here from the already authorized source
+            # resolver, never from a generated descriptor. The ordinary copy
+            # below rechecks all original bytes before owning their chunks.
+            for field in ("mime", "sha256", "bytes"):
+                if field in descriptor and descriptor[field] != source[field]:
+                    fail("stale_receipt", "Observed representation metadata differs from its actual source", field=field)
+            descriptor = {**descriptor, **{key: source[key] for key in ("path", "mime", "sha256", "bytes")}, "evidence": list(roots),
+                "provenance": {"declared": deepcopy(descriptor.get("provenance")),
+                    "observedMedia": {"name": name, "source": deepcopy(actual["resource"]), "sha256": source["sha256"],
+                        "mode": "copied-original-evidence", "claimsIndependentConstruction": False, "claimsCanonicalTruth": False}}}
         payload = deepcopy(descriptor.get("native", {}))
         evidence = descriptor.get("evidence", ())
         if descriptor.get("path"):
@@ -2850,8 +2945,8 @@ def validate_native_candidate(request, value, context):
                     fail("unbound_character_graph", "Character relation does not bind actual typed native participants")
             if any(not feature.get("native") or not feature.get("role") for feature in features.values()):
                 fail("unmaterialized_character", "Character features must carry actual native role knowledge")
-            if not knowledge["voice"].get("samples") or not knowledge["voice"].get("mechanisms"):
-                fail("unacquired_voice", "Character has no actual playable examples and owned vocal intelligence")
+            from .knowledge_voice import vocal_plan
+            knowledge["voice"] = vocal_plan(knowledge["voice"], request["identity"], roots)
         elif profile == "K02":
             validate_taxonomy(knowledge["taxonomy"])
             for entry in keyed(knowledge["taxonomy"]["entries"]).values():
@@ -2901,17 +2996,21 @@ def validate_native_candidate(request, value, context):
 
 class E09KnowledgeAcquirer:
     """Bind the actual owned E09 inference path to bounded native record schemas."""
-    def __init__(self, bundle, tokenizer, policy, schemas=None, validator=None, *, decode_limits=None):
+    def __init__(self, bundle, tokenizer, policy, schemas=None, validator=None, *, decode_limits=None, model_catalog=None):
         self.bundle, self.tokenizer, self.policy = bundle, tokenizer, policy
         self.schemas = dict(schemas) if schemas is not None else {derivative: native_candidate_schema(derivative, **(decode_limits or {})) for derivative in sorted(KNOWLEDGE)}
         self.validator = validator or validate_native_candidate
+        self.model_catalog = model_catalog
 
     def __call__(self, item, evidence, context, budget):
         from .owned.resolver import infer_knowledge
         if item.derivative not in self.schemas:
             fail("unavailable_contract", "The owned acquirer lacks this derivative's native decoding contract", derivative=item.derivative)
+        if any(record.get("native") is None and "text" not in record for record in evidence):
+            fail("unobserved_knowledge_source", "Ordinary native reconstruction needs actual owned observations of its original media before knowledge induction")
         request = {"derivative": item.derivative, "identity": item.identity, "mode": item.mode,
-                   "evidence": evidence, "objective": dict(item.objective), "seed": item.seed}
+                   "evidence": evidence, "objective": dict(item.objective), "seed": item.seed,
+                   "model_catalog": self.model_catalog(item, budget) if self.model_catalog is not None else None}
         result = infer_knowledge(self.bundle, context, request, self.schemas[item.derivative], self.tokenizer,
                                  self.policy, native_validator=self.validator)
         return result["operational_native_state"]
@@ -2920,7 +3019,7 @@ class E09KnowledgeAcquirer:
 class KnowledgeProvider:
     """Construct an independent K01–K07 native file through ordinary E09 work."""
     def __init__(self, derivative, evidence_resolver, *, acquirer=None, namespace_resolver=None, representation_producers=None,
-                 resolver=None, representation_resolver=None, model_resolver=None):
+                 resolver=None, representation_resolver=None, model_resolver=None, evidence_observer=None):
         if derivative not in KNOWLEDGE:
             fail("invalid_provider", "Unknown Knowledge derivative")
         self.derivative, self.evidence_resolver = derivative, evidence_resolver
@@ -2930,6 +3029,7 @@ class KnowledgeProvider:
         self.resolver = resolver
         self.representation_resolver = representation_resolver
         self.model_resolver = model_resolver
+        self.evidence_observer = evidence_observer
 
     def _checked_representation(self, descriptor, item, context, budget):
         descriptor = deepcopy(descriptor)
@@ -3090,8 +3190,26 @@ class KnowledgeProvider:
         if item.derivative != self.derivative:
             fail("invalid_provider", "Knowledge provider and WorkItem derivative differ")
         evidence = self.evidence_resolver(item.evidence_roots, item.grant, budget)
+        media_assets = {}
+        if self.evidence_observer is not None:
+            def source_authority(records):
+                # The observer may append actual perception, never mutate the
+                # resolver's path/rights or other exact source authority. Hash
+                # before calling it so an in-place nested mutation cannot also
+                # change the supposedly frozen comparison value.
+                return {record["root"]: digest({key: record.get(key) for key in
+                    ("sha256", "revision", "source", "rights", "rights_receipt", "path", "bytes", "mime", "provenance")})
+                    for record in records}
+            source_pins = source_authority(evidence)
+            if len(source_pins) != len(evidence):
+                fail("conflicting_evidence", "Knowledge construction source roots must be unique before actual perception")
+            evidence, media_assets = self.evidence_observer(item, evidence, context, budget)
+            if len(evidence) != len(source_pins) or source_authority(evidence) != source_pins:
+                fail("stale_receipt", "Owned source perception changed the exact authorized construction evidence")
         proposal = self._proposal(item, evidence, context, budget)
-        assembly = Assembly(item, budget, self.namespace_resolver(item))
+        assembly = Assembly(item, budget, self.namespace_resolver(item), source_records=evidence, observed_media_assets=media_assets)
+        if media_assets:
+            assembly.data["observedMediaAssets"] = deepcopy(media_assets)
         assembly.uncertainty.extend(deepcopy(proposal.get("uncertainty", ())))
         assembly.uncertainty.extend({"assertion": row["id"], "state": row["status"], "evidence": row.get("evidence", [])}
                                     for row in proposal.get("assertions", ()) if row["status"] in ("unknown", "conflicted"))
@@ -3215,28 +3333,53 @@ class KnowledgeProvider:
                 representations[f"{kind}/{name}/2d"] = two_id
                 representations[f"{kind}/{name}/3d"] = three_id
                 representations[f"{kind}/{name}"] = assembly.object(f"character/{kind}/{name}", "character:independent-asset", asset, role="character." + kind)
-        voice = character["voice"]
-        if not voice.get("samples") or not voice.get("mechanisms"):
-            fail("unacquired_voice", "Character identity requires actual playable voice and owned reusable vocal intelligence")
+        from .knowledge_voice import vocal_plan, attributed_sample, vocal_availability, compile_vocal_status
+        voice = vocal_plan(character["voice"], item.identity, item.evidence_roots)
+        if assembly.has_operation("character.voice") or assembly.has_operation("character.voice.status"):
+            fail("unbound_vocal_identity", "Public Character voice operations are bound only from its actual acquired identity and retained acquisition state")
+        sample_objects, mechanism_objects = [], []
+        assembly.content.setdefault("character.voice.samples", [])
+        assembly.content.setdefault("character.voice.mechanisms", [])
         for name in voice["samples"]:
             descriptor = self._represent("voice/" + name, descriptors, item, character, context, budget)
-            if not descriptor.get("mime", "").startswith("audio/"):
-                fail("invalid_voice_sample", "Character voice example is not independently playable audio")
-            assembly.asset("character/voice/" + name, descriptor, role="character.voice.samples")
+            sample = assembly.asset("character/voice/" + name, descriptor, role="character.voice.samples")
+            attributed_sample(assembly.records["objects"][sample]["payload"], item.identity, item.evidence_roots)
+            sample_objects.append(sample)
+            representations["voice/" + name] = sample
         for name in voice["mechanisms"]:
             if not assembly.has_operation(name):
                 fail("unacquired_voice", "Character lacks actual owned vocal mechanism", operation=name)
-            assembly.content.setdefault("character.voice.mechanisms", []).append(assembly.operation(name))
+            mechanism = assembly.operation(name)
+            mechanism_objects.append(mechanism)
+            assembly.content["character.voice.mechanisms"].append(mechanism)
         identity_operation = voice.get("identityOperation")
-        if not identity_operation or not assembly.has_operation(identity_operation) or identity_operation == "character.voice":
-            fail("unacquired_vocal_identity", "Character must own its actual native performance-to-vocal realization intelligence")
-        vocal_contract = assembly.operation_contract(identity_operation)
-        if set(vocal_contract["inputs"]) != {"performance"} or set(vocal_contract["outputs"]) != {"vocalState"}:
-            fail("incompatible_vocal_contract", "Character identity intelligence must consume native performance and return actual vocal state")
-        assembly.program("character.voice", compile_character_voice(assembly.operation(identity_operation)), character_voice_contract())
-        voice["publicOperation"] = assembly.operation("character.voice")
-        assembly.content.setdefault("character.voice.mechanisms", []).append(voice["publicOperation"])
+        public_operation = None
+        if identity_operation is not None:
+            vocal_contract = assembly.operation_contract(identity_operation)
+            if set(vocal_contract["inputs"]) != {"performance"} or set(vocal_contract["outputs"]) != {"vocalState"}:
+                fail("incompatible_vocal_contract", "Character identity intelligence must consume native performance and return actual vocal state")
+            expected = character_voice_contract()
+            for direction, role in (("inputs", "performance"), ("outputs", "vocalState")):
+                if any(vocal_contract[direction][role].get(field) != expected[direction][role].get(field)
+                        for field in ("semantic_id", "native_type", "schema_revision", "shape", "unit", "frame", "orientation")):
+                    fail("incompatible_vocal_contract", "The acquired identity's actual native role meanings differ from the Character vocal contract", role=role)
+            assembly.program("character.voice", compile_character_voice(assembly.operation(identity_operation)), character_voice_contract(),
+                dependencies=[assembly.operation(identity_operation)])
+            public_operation = voice["publicOperation"] = assembly.operation("character.voice")
+            mechanism_objects.append(public_operation)
+            assembly.content["character.voice.mechanisms"].append(public_operation)
+        voice["availability"] = vocal_availability(voice, sample_objects=sample_objects, mechanism_objects=mechanism_objects,
+            public_operation=public_operation, evidence_roots=item.evidence_roots)
+        profile_id = assembly.identity("asterion.profile")
+        voice["statusOperation"] = assembly.program("character.voice.status", compile_vocal_status(profile_id),
+            ordinary_contract("character", "voice-status", [], ["availability"]), dependencies=[profile_id])
+        if voice["availability"]["missingObligations"]:
+            assembly.uncertainty.append({"scope": "character.voice", "canonicalIdentity": item.identity,
+                "state": voice["availability"]["state"], "missingObligations": deepcopy(voice["availability"]["missingObligations"]),
+                "evidenceScope": list(item.evidence_roots), "independentVocalAcceptance": "incomplete"})
+        character["voice"] = voice
         identity["voice"] = voice
+        identity["voiceStatus"] = voice["availability"]["summary"]
         identity["representations"] = representations
         assembly.object("character/identity", "character:identity", identity, role="character.identity", evidence=item.evidence_roots, binding="/identity")
         for edge in character["correspondences"]:

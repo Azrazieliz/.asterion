@@ -1,0 +1,118 @@
+"""Deferred exact Sound/Voice authority checks, not musical quality evidence.
+
+No fixture has been executed in the source-only phase. The native cases use
+the actual portable interpreter after a separately authorized native build.
+"""
+from copy import deepcopy
+from pathlib import Path
+import os
+import tempfile
+import unittest
+import uuid
+
+from asterion.native_host import NativeLibrary
+from asterion.knowledge_providers import Assembly, Program, ordinary_contract
+from asterion.owned.contracts import Budget, OwnedFault
+from asterion.owned.creator import WorkItem
+from asterion.owned.resolver_native import call, const, record
+from asterion.owned.sound_voice import prepare_passages, source_bindings
+from asterion.owned.sound_voice_native import source_functions, binding_functions
+
+
+LIMITS={"maximum_passages":4,"maximum_events":8,"maximum_text_bytes":128,"maximum_output_samples":19200}
+
+
+def performance():
+    passages=[{"id":"line","text":"雪a","instruction":"Perform the exact line.","mode":"singing","events":["n1","n2"],
+        "lyrics":[{"event":"n1","text_start":0,"text_end":1,"effort":.4,"register":"head","dynamics":.5},
+                  {"event":"n2","text_start":1,"text_end":2,"effort":.5,"register":"head","dynamics":.6}]}]
+    source={"id":"lead","vocal":{"passages":passages}}
+    events=[{"id":"n1","source":"lead","kind":"note","start":{"numerator":1,"denominator":10},
+        "duration":{"numerator":1,"denominator":10},"frequency_hz":220},
+        {"id":"n2","source":"lead","kind":"note","start":{"numerator":1,"denominator":5},
+        "duration":{"numerator":1,"denominator":10},"frequency_hz":330},
+        {"id":"gap","source":"lead","kind":"rest","start":0,"duration":{"numerator":1,"denominator":10}},
+        {"id":"drum","source":"percussion","kind":"acoustic-event","start":0,"duration":{"numerator":1,"denominator":10}}]
+    return {"source":source,"realization":{"sources":[source,{"id":"percussion"}],"events":events},
+        "sampleRate":48000,"sampleCount":19200}
+
+
+class SoundVoiceAuthority(unittest.TestCase):
+    def prepare(self,value):
+        return prepare_passages(value,**LIMITS,budget=Budget(1<<20,100_000,1<<20))
+
+    def test_exact_native_notes_and_unicode_lyrics_remain_source_authority(self):
+        value=performance();original=deepcopy(value);result=self.prepare(value)
+        self.assertEqual(value,original)
+        self.assertEqual((result[0]["startSample"],result[0]["endSample"]),(4800,14400))
+        self.assertEqual(result[0]["text"],"雪a")
+        self.assertEqual(result[0]["score"]["notes"][0]["start"],{"numerator":0,"denominator":1})
+        self.assertEqual([note["frequency_hz"] for note in result[0]["score"]["notes"]],[220,330])
+        self.assertEqual(result[0]["sourceEvents"],["n1","n2"])
+
+    def test_omitted_duplicated_or_foreign_events_never_become_complete(self):
+        changes=[lambda value:value["source"]["vocal"]["passages"][0].update(events=["n1"]),
+            lambda value:value["source"]["vocal"]["passages"][0].update(events=["n1","n1"]),
+            lambda value:value["source"]["vocal"]["passages"][0].update(events=["n1","drum"]),
+            lambda value:value["realization"]["events"].append(deepcopy(value["realization"]["events"][0]))]
+        for change in changes:
+            value=performance();change(value)
+            with self.assertRaises(OwnedFault):self.prepare(value)
+
+    def test_foreign_source_substitution_and_fractional_sample_boundaries_fail(self):
+        value=performance();value["source"]=deepcopy(value["source"]);value["source"]["vocal"]["passages"][0]["text"]="changed"
+        with self.assertRaises(OwnedFault):self.prepare(value)
+        value=performance();value["realization"]["events"][0]["start"]={"numerator":1,"denominator":7}
+        with self.assertRaises(OwnedFault):self.prepare(value)
+
+    def test_actual_artist_operator_is_never_silently_overwritten(self):
+        prior={"namespace":"artist-source","revision":"original","operation":"perform","performanceRole":"performance","signalRole":"waveform"}
+        voice={"namespace":"voice-file","revision":"selected","operation":"realize/sound/actual","constructionRole":"performance"}
+        with self.assertRaises(OwnedFault):source_bindings(performance()["realization"],{"lead":prior},voice)
+        result=source_bindings(performance()["realization"],{},voice)
+        self.assertEqual(result["lead"]["performanceRole"],"performance")
+        self.assertEqual(result["lead"]["revision"],"selected")
+        self.assertNotIn("percussion",result)
+        self.assertEqual(source_bindings(performance()["realization"],{"lead":prior},None),{"lead":prior})
+
+
+class NativeSoundVoiceAuthority(SoundVoiceAuthority):
+    def setUp(self):
+        self.assertIn("ASTERION_NATIVE_LIBRARY",os.environ,
+            "An explicitly authorized environment must supply the independently built native library.")
+        self.library=NativeLibrary(os.environ["ASTERION_NATIVE_LIBRARY"])
+        self.directory=tempfile.TemporaryDirectory();self.addCleanup(self.directory.cleanup);self.root=Path(self.directory.name)
+        self.namespace=str(uuid.uuid4());self.key=self.root/"test-key"
+        # Published Ed25519 test vector, never an owner credential.
+        self.key.write_bytes(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
+        self.trust={self.namespace:["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
+
+    def evaluate(self,expression):
+        item=WorkItem("authored-sound-voice-authority","E06","original",None,(),self.namespace,"test",
+            ("native-semantic-invariant",),{"export_policy":{},"maximum_input_bytes":32<<20},1)
+        assembly=Assembly(item,Budget(512<<20,1_000_000_000,512<<20),self.namespace)
+        assembly.program("regression",Program(record(value=expression),{**source_functions(LIMITS),**binding_functions()}),
+            ordinary_contract("regression","sound-source",[],["value"]))
+        native=assembly.finish();path=self.root/(str(uuid.uuid4())+".asterion")
+        self.library.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.namespace,"profile":"E06",
+            "signingKeyFile":str(self.key),"trustedKeys":self.trust,"records":native["records"],"chunks":native["chunks"],
+            "exports":native["exports"],"ownedRoots":native["ownedRoots"],"evidenceRoots":[],"validationReceipts":[]})
+        with self.library.open(path,trustedKeys=self.trust,compute=True) as session:
+            return session.request({"method":"nativeInvoke","operation":"regression","inputs":{}})["result"]["value"]
+
+    def prepare(self,value):
+        try:return self.evaluate(call("source.passages",const(value)))
+        except Exception as error:raise OwnedFault("native_rejection",str(error)) from error
+
+    def test_actual_native_controller_matches_independent_clock_reference(self):
+        value=performance()
+        expected=prepare_passages(value,**LIMITS,budget=Budget(1<<20,100_000,1<<20))
+        self.assertEqual(self.prepare(value),expected)
+
+    def test_native_binding_preserves_artist_conflict_and_exact_voice_scope(self):
+        score=performance()["realization"]
+        voice={"namespace":"voice","revision":"pinned","operation":"realize/sound/actual","constructionRole":"performance"}
+        actual=self.evaluate(call("sound.source-bindings",const(score),const({}),const(voice)))
+        self.assertEqual(actual,source_bindings(score,{},voice))
+        with self.assertRaises(Exception):
+            self.evaluate(call("sound.source-bindings",const(score),const({"lead":{**voice,"revision":"different"}}),const(voice)))

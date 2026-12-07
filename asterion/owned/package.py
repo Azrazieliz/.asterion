@@ -508,6 +508,8 @@ class OwnedNeutralMaterializer:
             "evidence":candidate.get("evidence",list(item.evidence_roots)),"uncertainty":candidate.get("uncertainty",[]),
             "identities":candidate.get("native",{}).get("identities",{}),"status":candidate.get("status"),
             "construction":candidate.get("native",{}).get("construction"),"repair_attempts":candidate.get("repair_attempts",0)}
+        from .creator import construction_status
+        prepared["candidateMetadata"]["publicationStatus"]=construction_status(candidate.get("uncertainty",[]))
         if self.checkpoint is not None:
             self.checkpoint("prepared",prepared)
         return prepared

@@ -230,7 +230,10 @@ def extract_style_evidence(style, evidence, *, context, budget, identity):
                 fail("invalid_style_partition", "Every actual source work needs its fixed independent acquisition partition")
             if partitions.setdefault(work, partition) != partition:
                 fail("style_source_leakage", "One source work cannot cross actual Style acquisition partitions", sourceWork=work)
-            roots = list(dict.fromkeys(binding["evidence"] for binding in (plan["neutral"], plan["target"], plan["correspondence"])))
+            if ("correspondence" in plan) == ("alignment" in plan):
+                fail("ambiguous_style_alignment", "A measurement plan selects one retained correspondence or one actual automatic alignment declaration")
+            correspondence_binding = plan.get("correspondence", plan.get("alignment"))
+            roots = list(dict.fromkeys(binding["evidence"] for binding in (plan["neutral"], plan["target"], correspondence_binding)))
             if any(root not in sources for root in roots):
                 fail("unavailable_style_evidence", "An extraction plan lacks actual authorized source evidence")
             if partition == "test":
@@ -239,13 +242,22 @@ def extract_style_evidence(style, evidence, *, context, budget, identity):
                 if len(rows) > maximum_rows:
                     fail("resource_exhausted", "Style evidence exceeds its admitted observation extent")
                 continue
-            neutral, target, correspondence = read(plan["neutral"]), read(plan["target"]), read(plan["correspondence"])
+            neutral, target = read(plan["neutral"]), read(plan["target"])
             for source in (neutral, target):
                 if source.get("schema") != "asterion.style-source/1" or any(not source.get(key) for key in
                         ("identity", "revision", "sourceWork", "frame", "units", "roleAnnotation", "controlState")) or not isinstance(source.get("native"), dict):
                     fail("unaligned_style_source", "The actual source lacks its operative data and independently established neutral/role/control scope")
             if target["sourceWork"] != work or neutral["frame"] != target["frame"] or neutral["units"] != target["units"]:
                 fail("unaligned_style_source", "Paired native sources disagree with their actual work, frame or unit scope")
+            if "alignment" in plan:
+                from .knowledge_style_correspondence import align_style_sources
+                declaration = read(plan["alignment"])
+                # The computed correspondence remains retained until all its
+                # measured Objects have been transferred to the assembly.
+                reserve((len(canonical(neutral["roleAnnotation"])) + len(canonical(target["roleAnnotation"]))) * 96 + maximum_pairs * 8192)
+                correspondence = align_style_sources(neutral, target, declaration, plan["kind"], budget)
+            else:
+                correspondence = read(plan["correspondence"])
             if correspondence.get("schema") != "asterion.style-correspondence/1" or any(correspondence.get(name) != {key: source[key] for key in ("identity", "revision")}
                     for name, source in (("neutral", neutral), ("target", target))):
                 fail("unbound_style_correspondence", "The independently retained correspondence does not bind both actual source revisions")
@@ -318,7 +330,8 @@ def extract_style_evidence(style, evidence, *, context, budget, identity):
                 observed = {"schema": "asterion.style-measurement/1", "sourceWork": work, "extractorRevision": extractor_revision,
                     "sourceRoots": roots, "observation": {key: deepcopy(row[key]) for key in OBSERVATION_FIELDS if key in row},
                     "derivation": {"plan": plan_id, "pair": pair["id"], "kind": kind, "neutral": correspondence["neutral"],
-                        "target": correspondence["target"], "correspondenceDigest": digest(correspondence), "sourceAuthoritative": False}}
+                        "target": correspondence["target"], "correspondenceDigest": digest(correspondence),
+                        "nativeRoles": deepcopy(pair.get("nativeCorrespondence")), "sourceAuthoritative": False}}
                 objects[native_id] = observed
                 additions.setdefault(source_root, {})[native_id] = observed
                 rows.append(row)
@@ -349,7 +362,7 @@ def proposed_style_bindings(candidate):
             fail("unacquired_style_operator", "A proposed callable Style program has no actual body")
         retain(specification["name"], specification["contract"])
     for model in candidate.get("owned_models", ()):
-        if not (model.get("owned_model") or model.get("model")) or not model.get("revision"):
+        if not model.get("model") or "owned_model" in model or not model.get("revision"):
             fail("unacquired_style_operator", "A proposed learned Style closure must select an actual immutable model-registry revision")
         for entry in model.get("entries", ()):
             adapter = entry.get("native_adapter")

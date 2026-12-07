@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 from torch.nn import functional as F
 
-from .contracts import NativeContext, OwnedFault, digest
+from .contracts import NativeContext, OwnedFault, digest, canonical
 from .tokenization import ByteTokenizer
 from . import exports
 
@@ -106,7 +106,12 @@ class ProductionSession:
     def __exit__(self,*failure):self.close()
 
     def _context(self, request):
-        tokens = self.tokenizer.encode(request.get("brief", ""), bos=True, eos=True)
+        intent=request.get("brief", "")
+        if self.spec.profile=="E05":
+            provider=request.get("voiceProvider")
+            if provider is None:provider=request.get("producer")
+            intent=canonical({"instruction":intent,"voiceRequested":provider is not None}).decode()
+        tokens = self.tokenizer.encode(intent, bos=True, eos=True)
         with torch.no_grad():
             context = self.model.intent(torch.tensor([tokens], device=self.device, dtype=torch.long))
         self._context_mask = torch.ones((1, 1, 1, context.shape[1]), device=self.device, dtype=torch.bool)
@@ -402,6 +407,11 @@ class ProductionSession:
         processing=sound.processing_chains(request.get("nativeScore"),arrangement["score"],request.get("source_processing",request.get("processing",{})),sample_rate=self.spec.sample_rate)
         native_score=request.get("nativeScore")
         source_bindings={} if native_score is None else native_score["score"].get("arrangement",{}).get("sourceOperators",{})
+        from .sound_voice import source_bindings as bind_voice_sources
+        voice_provider=request.get("voiceProvider")
+        if voice_provider is None:voice_provider=request.get("producer")
+        source_bindings=bind_voice_sources(arrangement["score"],source_bindings,voice_provider)
+        state["voiceProvider"]=voice_provider
         if not set(source_bindings)<={source["id"] for source in arrangement["score"]["sources"]}:
             raise OwnedFault("invalid_native_scope","Artist source operator does not bind an actual realized source role")
         state["native_sources"]={}
@@ -415,7 +425,8 @@ class ProductionSession:
                 if len(offers)!=1:
                     raise OwnedFault("unavailable_binding","Artist source realization needs its actual pinned scoped native offer")
                 performance={"score":native_score,"realization":arrangement["score"],"source":component,"sampleRate":self.spec.sample_rate,
-                    "sampleCount":request["samples"],"seed":request["seed"]}
+                    "sampleCount":request["samples"],"seed":request["seed"],"receiverRevision":binding["revision"],
+                    "voiceIdentity":binding.get("voiceIdentity"),"deterministic":binding.get("deterministic",False)}
                 waveform=self.context.invoke_offer(offers[0],{binding["performanceRole"]:performance})[binding["signalRole"]]
                 signal=waveform["signal"]
                 if isinstance(signal,dict):
