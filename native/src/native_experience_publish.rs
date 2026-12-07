@@ -86,7 +86,8 @@ impl NativeSession{
         crate::canonical_catalog::refresh_changed_closures(&mut store,&mut manifest,&replacements,prior)?;drop(store);
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: retained file-owner signing capability")?;
         let epoch=self.source.reader.manifest().signatures.iter().map(|signature|signature.scope.epoch).max().unwrap_or(0);
-        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,epoch),key)?;self.trust.authorize(&signed)?;
+        let signed=crate::native_storage::sign(manifest,AuthorityScope::publication(namespace,epoch),key,b)?;
+        crate::native_storage::authorize(&signed,&self.trust,b)?;
         let revision=signed.manifest.digest()?;
         let admission=json!({"protocol":"asterion.experience-admission/1","baseline":expected,"candidate":revision.to_string(),"writes":writes,
             "operativeContentUnchanged":true,"learnedCompetencePromoted":false,"sealedTruthConsumed":false,"experience":receipt});
@@ -100,7 +101,7 @@ impl NativeSession{
         });
         b.charge(writer.directory_resident_bytes()?.checked_mul(4).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: memory locator publication work")?,0)?;
         let checking_memory=b.limits.memory_bytes;
-        writer.commit_checked(signed,|m|self.trust.authorize(m),cancel,|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(checking_memory/2)})?;
+        crate::native_storage::commit(&mut writer,signed,&self.trust,b,checking_memory,u64::MAX)?;
         drop(writer);drop(writer_memory);
         if let Some(result)=joint{b.output(&result)?;return Ok(result);}
         if let Some(publication)=&mut self.publication{

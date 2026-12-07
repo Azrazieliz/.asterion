@@ -520,6 +520,12 @@ class GeometryModel(nn.Module):
             self.reference_stages.append(nn.Sequential(nn.Conv2d(incoming,width,3,stride=2,padding=1),ResidualConv(2,width)))
             incoming=width
         self.reference_projection=nn.Conv2d(incoming,spec.context_width,1)
+        incoming=6
+        self.depth_stages=nn.ModuleList()
+        for width in spec.codec_widths:
+            self.depth_stages.append(nn.Sequential(nn.Conv2d(incoming,width,3,stride=2,padding=1),ResidualConv(2,width)))
+            incoming=width
+        self.depth_projection=nn.Conv2d(incoming,spec.context_width,1)
         self.surface_texture = MediaFlow(spec, dimensions=2, channels=4)
 
     def reference_context(self, image):
@@ -547,6 +553,31 @@ class GeometryModel(nn.Module):
         if valid is None:
             valid=torch.ones((batch,views),device=native.device,dtype=torch.bool)
         mask=valid.bool()[:,:,None].expand(batch,views,length).reshape(batch,1,1,views*length)
+        return torch.cat((native,fields.flatten(1,2)),1),torch.cat((native_mask,mask),-1)
+
+    def depth_context(self, image):
+        """Owned calibrated numeric-depth perception over actual raster fields."""
+        state=image
+        for stage in self.depth_stages:
+            state=stage(state)
+        state=self.depth_projection(state)
+        height,width=state.shape[-2:]
+        y=positions(height,self.spec.context_width,state.device,state.dtype)
+        x=positions(width,self.spec.context_width,state.device,state.dtype)
+        position=(y[:,None]+x[None])/math.sqrt(2.)
+        return state.flatten(2).transpose(1,2)+position.reshape(1,height*width,self.spec.context_width)
+
+    def depth_observation_context(self, images, native, native_mask, valid):
+        if images.ndim!=5 or images.shape[2]!=6 or valid.shape!=images.shape[:2]:
+            raise OwnedFault("invalid_observation","Depth acquisition requires actual batch/view/six-channel raster state and preassigned source visibility")
+        batch,views,channels,height,width=images.shape
+        fields=self.depth_context(images.reshape(batch*views,channels,height,width))
+        count=fields.shape[1]
+        fields=fields.reshape(batch,views,count,self.spec.context_width)
+        fields=fields+positions(views,self.spec.context_width,fields.device,fields.dtype)[None,:,None]
+        if native_mask is None:
+            native_mask=torch.ones((batch,1,1,native.shape[1]),device=native.device,dtype=torch.bool)
+        mask=valid.bool()[:,:,None].expand(batch,views,count).reshape(batch,1,1,views*count)
         return torch.cat((native,fields.flatten(1,2)),1),torch.cat((native_mask,mask),-1)
 
     def forward(self, tokens, native, vertices=None, joints=None, native_mask=None):

@@ -42,34 +42,14 @@ impl<'a,'b> InputWriter<'a,'b>{
         self.maximum_file_bytes=maximum;Ok(self)
     }
     pub(super) fn budget(&mut self)->&mut Budget<'b>{self.budget.get_mut()}
+    pub(super) fn plan(&self,roots:&BTreeSet<Digest>,policy:neutral::closure::Limits,cancel:&AtomicBool)->Result<neutral::closure::Materialization>{
+        neutral::closure::plan_metered(self,roots,policy,cancel,&|work|self.budget.borrow_mut().charge(work,0))
+    }
     pub(super) fn finish(self,manifest:SignedManifest,trust:&TrustedKeys,cancel:&AtomicBool)->Result<Arc<Reader>>{
-        let Self{mut writer,path,budget,memory,entries,initial_bytes,maximum_file_bytes}=self;let budget=budget.into_inner();
-        let manifest_memory=(manifest.manifest.required_roots(false).len()as u64).checked_mul(512)
-            .and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: input manifest roots")?;
-        if manifest_memory>memory/4{return Err("E_RESOURCE_EXHAUSTED: input signed manifest workspace".into());}
-        budget.charge(6_400_000u64.checked_mul(manifest.signatures.len()as u64+1).ok_or("E_LIMIT: input signatures")?,0)?;
-        let manifest_bytes=manifest.bytes()?.len()as u64;
-        // A locator entry stores a fixed digest and bounded integer fields.
-        // Reserve its worst canonical extent before writing, then settle the
-        // actual physical suffix; denied admission never publishes a footer.
-        let reserved=entries.checked_add(1).and_then(|count|count.checked_mul(192))
-            .and_then(|bytes|bytes.checked_add(manifest_bytes))
-            .and_then(|bytes|bytes.checked_add(2*neutral::container::RECORD_BYTES+neutral::container::TRAILER_BYTES+4096))
-            .ok_or("E_LIMIT: input commit envelope")?;
-        if reserved>memory/2{return Err("E_RESOURCE_EXHAUSTED: native input locator workspace".into());}
-        if initial_bytes.checked_add(writer.staged_bytes()).and_then(|bytes|bytes.checked_add(reserved)).is_none_or(|bytes|bytes>maximum_file_bytes){
-            return Err("E_RESOURCE_EXHAUSTED: native commit envelope exceeds the actual file's physical storage grant".into());
-        }
-        retain_output(budget,reserved)?;let before=writer.staged_bytes();
-        let committed=writer.commit_checked(manifest,|signed|trust.authorize(signed),cancel,|reference|{
-            let crypto=if reference.kind==ChunkKind::MANIFEST{6_400_000}else if reference.kind==ChunkKind::AUTHORITY{100_000}else{0};
-            budget.charge(reference.raw_bytes.div_ceil(16).checked_add(crypto+1).ok_or("E_LIMIT: input closure work")?,reference.raw_bytes)?;
-            Ok(memory/2)
-        })?;
-        let actual=committed.committed_end.checked_sub(initial_bytes.checked_add(before).ok_or("E_LIMIT: input commit prefix")?)
-            .filter(|actual|*actual<=reserved).ok_or("E_INVARIANT: native input commit exceeded its admitted physical extent")?;
-        budget.output_bytes-=reserved-actual;
-        let revision=writer.head().ok_or("E_INCOMPLETE: actual native input head")?.manifest.digest()?.to_string();
+        let Self{mut writer,path,budget,memory,maximum_file_bytes,..}=self;let budget=budget.into_inner();
+        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native input publication".into());}
+        crate::native_storage::commit(&mut writer,manifest,trust,budget,memory,maximum_file_bytes)?;
+        let revision=crate::native_storage::revision(&writer.head().ok_or("E_INCOMPLETE: actual native input head")?.manifest,budget)?.to_string();
         drop(writer);
         let saved=budget.limits.memory_bytes;budget.limits.memory_bytes=saved.min(memory);
         let opened=memory::open_reader(&path,Some(&revision),false,trust,0,budget);
@@ -79,13 +59,13 @@ impl<'a,'b> InputWriter<'a,'b>{
 impl ChunkRead for InputWriter<'_,'_>{
     fn get(&self,hash:Digest)->Result<neutral::Chunk>{
         let mut budget=self.budget.borrow_mut();let reference=self.writer.reference(hash)?;
-        budget.charge(reference.raw_bytes.div_ceil(16)+1,reference.raw_bytes)?;
+        budget.charge(reference.raw_bytes.div_ceil(16)+1,self.writer.read_reservation(hash)?)?;
         self.writer.get_bounded(hash,self.memory/4,budget.cancellation())
     }
     fn get_bounded(&self,hash:Digest,memory:u64,cancel:&AtomicBool)->Result<neutral::Chunk>{
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native input staged read".into());}
         let mut budget=self.budget.borrow_mut();let reference=self.writer.reference(hash)?;
-        budget.charge(reference.raw_bytes.div_ceil(16)+1,reference.raw_bytes)?;
+        budget.charge(reference.raw_bytes.div_ceil(16)+1,self.writer.read_reservation(hash)?)?;
         self.writer.get_bounded(hash,self.memory.min(memory)/4,budget.cancellation())
     }
 }
@@ -98,7 +78,7 @@ impl ChunkWrite for InputWriter<'_,'_>{
         if let Ok(reference)=self.writer.reference(digest){
             // Writer verifies actual existing bytes before reuse. This read is
             // charged even though no second physical payload is retained.
-            budget.charge(reference.raw_bytes.div_ceil(16)+1,reference.raw_bytes)?;
+            budget.charge(reference.raw_bytes.div_ceil(16)+1,self.writer.read_reservation(digest)?)?;
         }else{
             let entries=self.entries.checked_add(1).ok_or("E_LIMIT: input directory entries")?;
             if entries.checked_mul(512).and_then(|bytes|bytes.checked_add(65536)).is_none_or(|bytes|bytes>self.memory/4){

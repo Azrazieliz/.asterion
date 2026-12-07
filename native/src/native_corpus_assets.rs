@@ -19,8 +19,10 @@ impl ChunkWrite for Store<'_,'_>{
 }
 impl Store<'_,'_>{
     fn finish(mut self,manifest:SignedManifest,trust:&TrustedKeys,cancel:&AtomicBool)->Result<Arc<Reader>>{
+        let encoded={let memory=self.inner.budget().limits.memory_bytes;let cell=std::cell::RefCell::new(self.inner.budget());
+            let charge=|work|cell.borrow_mut().charge(work,0);manifest.workspace_bytes(memory/16,&charge)?;manifest.bytes_metered(&charge)?};
         let growth=self.puts.checked_add(1).and_then(|n|n.checked_mul(192)).and_then(|n|n.checked_add(8192))
-            .and_then(|n|manifest.bytes().ok().and_then(|v|n.checked_add(v.len()as u64))).ok_or("E_LIMIT: private input commit storage")?;
+            .and_then(|n|n.checked_add(encoded.len()as u64)).ok_or("E_LIMIT: private input commit storage")?;drop(encoded);
         self.work.admit_growth(growth,self.inner.budget())?;self.inner.finish(manifest,trust,cancel)
     }
 }
@@ -141,8 +143,8 @@ impl NativeSession{
             let temporary=temporary.into_temp_path();std::fs::remove_file(&temporary)?;
             work.admit_growth(neutral::container::HEADER_BYTES,b)?;
             let inner=input_store::InputWriter::create(&temporary,b,maximum)?;let mut store=Store{inner,work,puts:0};
-            let genesis=Genesis::bind(namespace,"temporary actual owned acquisition input",&key)?;
-            let genesis=store.put(ChunkKind::AUTHORITY,&genesis.bytes()?)?;let mut manifest=RevisionManifest::new(namespace,genesis,None)?;
+            let genesis=crate::native_storage::genesis(namespace,"temporary actual owned acquisition input",&key,store.inner.budget())?;
+            let genesis=store.put(ChunkKind::AUTHORITY,&genesis)?;let mut manifest=RevisionManifest::new(namespace,genesis,None)?;
             let mut index=MerkleMap{root:None};let mut resources=serde_json::Map::new();
             for(name,(descriptor,acquisition))in &descriptors{
                 store.inner.budget().branch()?;let mut complete=Sha256::new();let mut extent=0u64;
@@ -171,7 +173,8 @@ impl NativeSession{
             }
             manifest.semantic_roots.insert("objects".into(),index.root.ok_or("E_INCOMPLETE: actual acquired native inputs")?);
             manifest.discovery=native_value(&json!({"acquisitionInput":{"model":model,"producer":self.source.namespace(),"revision":self.source.revision(),"resources":resources}}))?;
-            let manifest=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,0),&key)?;let reader=store.finish(manifest,&trust,cancel)?;
+            let manifest=crate::native_storage::sign(manifest,AuthorityScope::publication(namespace,0),&key,store.inner.budget())?;
+            let reader=store.finish(manifest,&trust,cancel)?;
             b.check()?;std::fs::hard_link(&temporary,&path)?;operative::durable::sync_directory(&work.root)?;reader
         };
         let metadata=projection(&reader.manifest().manifest.discovery)?;

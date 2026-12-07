@@ -694,9 +694,9 @@ impl NativeSession {
                 if !self.edit{return Err("E_PERMISSION: host session has no construction/publication authority".into());}
                 let mut host=q.clone();host["budget"]=serde_json::to_value(self.limits_for(&q)?)?;
                 match method.as_str(){
-                    "nativeConstruct"=>crate::native_construct::construct(&host,&cancel),
-                    "nativeStageCandidate"=>crate::native_construct::stage_candidate(&host,&cancel),
-                    "nativePublishCandidate"=>crate::native_construct::publish_candidate(&host,&cancel),
+                    "nativeConstruct"=>crate::native_construct::construct_metered(&host,&cancel,&mut b),
+                    "nativeStageCandidate"=>crate::native_construct::stage_candidate_metered(&host,&cancel,&mut b),
+                    "nativePublishCandidate"=>crate::native_construct::publish_candidate_metered(&host,&cancel,&mut b),
                     "nativeTransaction"=>crate::native_transactions::request(&host,&cancel),
                     _=>crate::native_evolution::request(&host,&cancel),
                 }
@@ -1247,9 +1247,7 @@ impl NativeSession {
         }else{None};
         let checking_memory=budget.limits.memory_bytes;
         budget.charge(writer.directory_resident_bytes()?.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: native publication locator work")?,0)?;
-        writer.commit_checked(signed,|m|self.trust.authorize(m),cancel,|reference|{
-            budget.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(checking_memory/2)
-        })?;drop(writer);drop(writer_memory);
+        crate::native_storage::commit(&mut writer,signed,&self.trust,budget,checking_memory,u64::MAX)?;drop(writer);drop(writer_memory);
         if let Some(candidate)=joint_candidate{budget.output(&candidate)?;return Ok(candidate);}
         if let Some(publication)=&mut self.publication{
             let mut files=self.dependency_paths.clone();files.insert(self.source.namespace().into(),self.path.clone());

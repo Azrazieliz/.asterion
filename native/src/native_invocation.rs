@@ -69,8 +69,7 @@ impl NativeRouter{
         budget.limits.memory_bytes=module_working;
         if let Some(export)=export{
             let roots=BTreeSet::from([export.closure]);let maximum_read=budget.limits.read_bytes.saturating_sub(budget.read_bytes);
-            let checked=source.checked(|reference|{budget.charge(reference.raw_bytes.div_ceil(16)+1,reference.raw_bytes)?;Ok(module_working)},&cancel);
-            neutral::closure::plan(&checked,&roots,neutral::closure::Limits{bytes:maximum_read,memory_bytes:module_working,..Default::default()},&cancel)?;
+            crate::native_storage::plan(&source,&roots,neutral::closure::Limits{bytes:maximum_read,memory_bytes:module_working,..Default::default()},budget)?;
         }
         // The JSON input remains borrowed. Admit the native conversion tree,
         // CBOR encoder scratch and resulting byte buffer before conversion.

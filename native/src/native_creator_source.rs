@@ -127,6 +127,7 @@ impl NativeSession{
     }
 
     pub(super) fn creator_source(&mut self,work:&Work,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        self.creator_capture_retained_voice(configuration,state,b,cancel)?;
         let request=state["request"].clone();let target=target(configuration,&request)?;let derivative=operative::field(&request,"derivative")?;
         let mut native=if let Some(job)=request["acquisitionJob"].as_str(){
             let outcome=self.corpus_acquisition(&json!({"operation":"candidate","job":job}),b,cancel.clone())?;
@@ -152,7 +153,8 @@ impl NativeSession{
             let observed=state["sourceEvidence"].clone();let media=state["mediaAssets"].clone();
             let inputs=json!({"evidence":observed,"objective":request["objective"],"seed":request["seed"],"revision":self.source.revision(),"deterministic":true,"mediaAssets":media,
                 "acquiredAssets":{},"acquiredGraphs":{},"fittedKnowledge":state["fitting"].get("fittedKnowledge").cloned().unwrap_or(json!({})),
-                "reconstruction":state.get("fitting").filter(|value|value.is_object()).cloned().unwrap_or(json!({}))});
+                "reconstruction":state.get("fitting").filter(|value|value.is_object()).cloned().unwrap_or(json!({})),
+                "retainedVocalKnowledge":state["retainedVocalKnowledge"]});
             let retained=crate::native_program::value_bytes(&inputs,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: actual full-file constructor input retention")?;
             let _inputs=self.reserve_external(retained)?;let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"inputs":inputs,"seed":request["seed"]}),b,cancel.clone())?;
             self.check_output_retention(&output["dependencies"],"export",cancel)?;
@@ -166,6 +168,13 @@ impl NativeSession{
         };
         if native["namespace"]!=target["namespace"]||native["derivative"]!=derivative||native["portableClosure"]!=true||native["assetTransfers"].as_array().is_none_or(|rows|!rows.is_empty()){
             return Err("E_INCOMPLETE: actual complete independent derivative closure has not been materialized from its source assets".into());
+        }
+        let actual_retention=&state["retainedVocalKnowledge"];
+        if actual_retention.as_object().is_some_and(|fields|!fields.is_empty())&&native["construction"]["retainedVocalKnowledge"]!=*actual_retention{
+            return Err("E_PENDING: the actual full-file provider must bind the exact signed prior vocal closure before Character enrichment".into());
+        }
+        if native["construction"].get("retainedVocalKnowledge").is_some_and(|retained|retained!=actual_retention){
+            return Err("E_INTEGRITY: a generated proposal cannot introduce or change historical vocal retention".into());
         }
         if native.get("evidenceRoots").is_none(){native["evidenceRoots"]=json!([]);}
         state["native"]=native;Ok(())

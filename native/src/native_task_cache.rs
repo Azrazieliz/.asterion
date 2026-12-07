@@ -84,8 +84,7 @@ impl NativeSession{
         if body.kind!=ChunkKind::NATIVE||!request_free(&body.bytes,b)?{return Ok(None);}
         let body_hash=format!("{:x}",Sha256::digest(&body.bytes));drop(body);
         let memory=b.limits.memory_bytes/4;let available=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();
-        let checked=source.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
-        neutral::closure::plan(&checked,&BTreeSet::from([export.closure]),neutral::closure::Limits{bytes:available,memory_bytes:memory,include_replay:true,..Default::default()},cancel)?;drop(checked);
+        crate::native_storage::plan(&source,&BTreeSet::from([export.closure]),neutral::closure::Limits{bytes:available,memory_bytes:memory,include_replay:true,..Default::default()},b)?;
         if contract.owner_revision=="self"{contract.owner_revision=source.revision().to_string();}
         operative::contracts::require_all(&contract.preconditions,inputs,b)?;
         let context=json!({"task":call.spec.id,"stage":call.stage,"checkpoint":call.checkpoint_digest,"idempotenceKey":call.idempotence_key,

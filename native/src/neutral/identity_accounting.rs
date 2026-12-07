@@ -38,6 +38,12 @@ impl RevisionManifest{
     pub fn digest_metered(&self,charge:&Work<'_>)->Result<Digest>{self.debit_canonical(charge)?;self.digest()}
 }
 impl ScopedSignature{
+    pub fn sign_metered(digest:Digest,scope:AuthorityScope,key:&SigningKey,charge:&Work<'_>)->Result<Self>{
+        charge(512)?;bytes(scope.purpose.len(),charge)?;
+        for _ in &scope.propositions{charge(256)?;}
+        debit_value(&scope.applicability,charge,0)?;
+        charge(SIGNATURE_WORK)?;Self::sign(digest,scope,key)
+    }
     pub fn verify_metered(&self,digest:Digest,charge:&Work<'_>)->Result<()>{
         charge(512)?;bytes(self.scope.purpose.len(),charge)?;
         for _ in &self.scope.propositions{charge(256)?;}
@@ -46,6 +52,15 @@ impl ScopedSignature{
     }
 }
 impl Genesis{
+    pub fn bind_metered(namespace:NamespaceId,owner:&str,key:&SigningKey,charge:&Work<'_>)->Result<Self>{
+        namespace.validate()?;
+        if owner.is_empty()||owner.len()>4096{return Err("E_AUTHORITY: owner identity extent".into());}
+        bytes(owner.len(),charge)?;charge(SIGNATURE_WORK)?;Self::bind(namespace,owner,key)
+    }
+    pub fn bytes_metered(&self,charge:&Work<'_>)->Result<Vec<u8>>{
+        self.verify_metered(charge)?;bytes(self.owner.len()+256,charge)?;
+        cbor::encode(&Value::Array(vec![self.body(),Value::Bytes(self.signature.to_vec())]),Limits::default())
+    }
     pub fn verify_metered(&self,charge:&Work<'_>)->Result<()>{
         self.namespace.validate()?;
         if self.owner.is_empty()||self.owner.len()>4096{return Err("E_AUTHORITY: owner identity extent".into());}
@@ -63,6 +78,47 @@ impl Genesis{
     }
 }
 impl SignedManifest{
+    /// Bound live typed state before creating the canonical encoding copies.
+    /// The traversal borrows policy/discovery values and cannot allocate an
+    /// unbounded manifest just to find out how large that manifest was.
+    pub fn workspace_bytes(&self,maximum:u64,charge:&Work<'_>)->Result<u64>{
+        self.manifest.debit_canonical(charge)?;
+        let mut total=8192u64;
+        let mut add=|bytes:u64|->Result<()>{total=total.checked_add(bytes).filter(|n|*n<=maximum)
+            .ok_or("E_RESOURCE_EXHAUSTED: signed manifest workspace")?;Ok(())};
+        add((self.manifest.parents.len()as u64).checked_mul(128).ok_or("E_LIMIT: manifest parents")?)?;
+        for(name,_)in &self.manifest.semantic_roots{add(name.len()as u64+512)?;}
+        for roots in [&self.manifest.owned_roots,&self.manifest.evidence_roots,&self.manifest.validation_receipts]{
+            add((roots.len()as u64).checked_mul(256).ok_or("E_LIMIT: manifest roots")?)?;
+        }
+        for dependency in &self.manifest.dependencies{add(1024)?;add(cbor::value_bytes(&dependency.policy,maximum)?)?;}
+        for(name,export)in &self.manifest.exports{add(name.len()as u64+1024)?;add(cbor::value_bytes(&export.policy,maximum)?)?;}
+        add(cbor::value_bytes(&self.manifest.discovery,maximum)?)?;
+        for proof in &self.signatures{charge(1024)?;add(1024+proof.scope.purpose.len()as u64)?;
+            add((proof.scope.propositions.len()as u64).checked_mul(256).ok_or("E_LIMIT: publication signature scope")?)?;
+            add(cbor::value_bytes(&proof.scope.applicability,maximum)?)?;
+        }
+        drop(add);Ok(total)
+    }
+    pub fn sign_metered(manifest:RevisionManifest,scope:AuthorityScope,key:&SigningKey,charge:&Work<'_>)->Result<Self>{
+        if scope.namespace!=manifest.namespace||scope.purpose!="revision.publish"||!scope.propositions.is_empty(){
+            return Err("E_AUTHORITY: revision publication scope".into());}
+        let signature=ScopedSignature::sign_metered(manifest.digest_metered(charge)?,scope,key,charge)?;
+        Ok(Self{manifest,signatures:vec![signature]})
+    }
+    pub fn bytes_metered(&self,charge:&Work<'_>)->Result<Vec<u8>>{
+        self.verify_origin_metered(charge)?;self.manifest.debit_canonical(charge)?;
+        for proof in &self.signatures{charge(1024)?;bytes(proof.scope.purpose.len(),charge)?;
+            for _ in &proof.scope.propositions{charge(256)?;}
+            debit_value(&proof.scope.applicability,charge,0)?;
+        }
+        let mut signatures=self.signatures.iter().collect::<Vec<_>>();signatures.sort_by_key(|proof|proof.key);
+        cbor::encode(&Value::map([(0,Value::text("asterion.signed-revision/1")),(1,self.manifest.value()?),
+            (2,Value::Array(signatures.into_iter().map(ScopedSignature::value).collect::<Result<_>>()?))]),Limits::default())
+    }
+    pub fn chunk_digest_metered(&self,charge:&Work<'_>)->Result<Digest>{
+        let encoded=self.bytes_metered(charge)?;bytes(encoded.len(),charge)?;Ok(Digest::chunk(ChunkKind::MANIFEST,&encoded))
+    }
     pub fn verify_origin_metered(&self,charge:&Work<'_>)->Result<()>{
         if self.signatures.is_empty()||self.signatures.len()>64{return Err("E_AUTHORITY: revision signature count".into());}
         let digest=self.manifest.digest_metered(charge)?;let mut seen=BTreeSet::new();

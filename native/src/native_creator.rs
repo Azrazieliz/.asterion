@@ -10,6 +10,7 @@ use super::learning_cycle::Work;
 #[path="native_creator_successor.rs"]mod successor;
 #[path="native_creator_action.rs"]mod action;
 #[path="native_creator_retained.rs"]mod retained;
+#[path="native_creator_voice.rs"]mod voice;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
 fn target<'a>(configuration:&'a Value,request:&Value)->Result<&'a Value>{

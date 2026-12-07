@@ -89,8 +89,8 @@ impl NativeSession{
         crate::canonical_catalog::refresh_changed_closures(&mut store,&mut manifest,&replacements,previous_profile)?;drop(store);
         let epoch=self.source.reader.manifest().signatures.iter().map(|signature|signature.scope.epoch).max().unwrap_or(0);
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: retained owner signing capability")?;
-        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,epoch),key)?;self.trust.authorize(&signed)?;
-        let revision=signed.manifest.digest()?;
+        let signed=crate::native_storage::sign(manifest,AuthorityScope::publication(namespace,epoch),key,budget)?;
+        crate::native_storage::authorize(&signed,&self.trust,budget)?;let revision=crate::native_storage::revision(&signed.manifest,budget)?;
         let admission=json!({"protocol":"asterion.canonical-maintenance/1","namespace":namespace.to_string(),"baseline":expected,"candidate":revision.to_string(),
             "actionDigest":operative::digest("canonical-owner-action",action)?,"writes":writes,"canonicalReceipt":receipt,
             "identityChecks":"external-and-internal","referentialIntegrityChecked":true,"publication":"guarded-native-head","empiricalReleaseVerified":false});
@@ -106,9 +106,7 @@ impl NativeSession{
         });
         budget.charge(writer.directory_resident_bytes()?.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: canonical locator publication work")?,0)?;
         let checking_memory=budget.limits.memory_bytes;
-        writer.commit_checked(signed,|m|self.trust.authorize(m),cancel,|reference|{
-            budget.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(checking_memory/2)
-        })?;drop(writer);drop(writer_memory);
+        crate::native_storage::commit(&mut writer,signed,&self.trust,budget,checking_memory,u64::MAX)?;drop(writer);drop(writer_memory);
         if let Some(candidate)=joint_candidate{budget.output(&candidate)?;return Ok(candidate);}
         if let Some(publication)=&mut self.publication{
             let mut files=self.dependency_paths.clone();files.insert(namespace.to_string(),self.path.clone());

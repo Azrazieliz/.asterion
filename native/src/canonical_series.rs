@@ -16,27 +16,7 @@ const MAX_SOURCE:u64=64<<20;
 const MAX_SERIES:usize=200_000;
 const MAX_ALIASES:usize=4096;
 
-pub(crate) struct Store<'a,'b,'c>{pub writer:&'a mut Writer,pub budget:RefCell<&'b mut Budget<'c>>}
-impl ChunkRead for Store<'_,'_,'_>{
-    fn get(&self,hash:Digest)->Result<Chunk>{
-        let reference=self.writer.reference(hash)?;let mut budget=self.budget.borrow_mut();
-        budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
-        self.writer.get_bounded(hash,budget.limits.memory_bytes/8,budget.cancellation())
-    }
-    fn get_bounded(&self,hash:Digest,memory:u64,cancel:&AtomicBool)->Result<Chunk>{
-        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: canonical series read".into());}
-        let reference=self.writer.reference(hash)?;let mut budget=self.budget.borrow_mut();
-        budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
-        self.writer.get_bounded(hash,memory.min(budget.limits.memory_bytes/8),budget.cancellation())
-    }
-}
-impl ChunkWrite for Store<'_,'_,'_>{
-    fn put(&mut self,kind:ChunkKind,bytes:&[u8])->Result<Digest>{
-        let mut budget=self.budget.borrow_mut();
-        if bytes.len()as u64>budget.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: canonical series index chunk".into());}
-        budget.charge((bytes.len()as u64).div_ceil(64)+1,0)?;self.writer.put(kind,bytes)
-    }
-}
+pub(crate) use crate::native_storage::Store;
 #[derive(Default)]
 struct Index{ids:MerkleMap,names:MerkleMap,branches:MerkleMap,base:u64,count:u64,source:Value}
 pub(crate) fn normalize(text:&str)->Result<String>{

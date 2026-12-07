@@ -2,7 +2,7 @@
 //! The file-owned producer supplies semantic state and bytes. Destinations,
 //! keys, CAS and storage grants come only from the opening host capability.
 use super::*;
-use neutral::identity::{DependencyPin,DependencyClass,Export,Genesis,RevisionManifest};
+use neutral::identity::{DependencyPin,DependencyClass,Export,RevisionManifest};
 use neutral::closure::{Closure,Edge};
 use sha2::{Digest as HashDigest,Sha256};
 use std::io::{Read,Seek,SeekFrom,Write};
@@ -29,7 +29,7 @@ fn discard_interrupted_staging(work:&Work,pin:&str,b:&mut Budget<'_>)->Result<()
 fn kind(table:&str)->Result<ChunkKind>{match table{
     "objects"=>Ok(ChunkKind::OBJECT),"assertions"=>Ok(ChunkKind::ASSERTION),
     "relations"=>Ok(ChunkKind::RELATION),"mechanisms"=>Ok(ChunkKind::MECHANISM),_=>Err("E_TYPE: actual native foundation table".into())}}
-fn references(value:&Value,pending:&mut BTreeSet<String>,remaining:&mut usize)->Result<()>{
+pub(super) fn references(value:&Value,pending:&mut BTreeSet<String>,remaining:&mut usize)->Result<()>{
     *remaining=remaining.checked_sub(1).ok_or("E_RESOURCE_EXHAUSTED: actual construction reference scan")?;
     match value{
         Value::String(value)=>{if SemanticId::from_str(value).is_ok(){pending.insert(value.clone());}},
@@ -57,7 +57,7 @@ fn references(value:&Value,pending:&mut BTreeSet<String>,remaining:&mut usize)->
         assert!(digest_locked_file(&mut file,size-1,&mut budget).is_err());
     }
 }
-fn record(store:&impl ChunkRead,manifest:&RevisionManifest,id:&str,memory:u64)->Result<(String,Value,Digest)>{
+pub(super) fn record(store:&impl ChunkRead,manifest:&RevisionManifest,id:&str,memory:u64)->Result<(String,Value,Digest)>{
     let semantic=SemanticId::from_str(id)?;
     if semantic.namespace!=manifest.namespace{return Err("E_SCOPE: actual candidate record owner".into());}
     let mut found=None;
@@ -157,7 +157,7 @@ fn chunk_bytes(descriptor:&Value,work:&Work,maximum:u64,b:&mut Budget<'_>)->Resu
 /// Build the same four typed semantic maps used by ordinary construction.
 /// InputWriter meters every Merkle, closure, signature and physical write.
 fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManifest,native:&Value,target:&Value,
-    binding:&Value,key:&ed25519_dalek::SigningKey,old:Option<&RevisionManifest>,memory:u64)->Result<SignedManifest>{
+    binding:&Value,key:&ed25519_dalek::SigningKey,old:Option<&RevisionManifest>,memory:u64,cancel:&AtomicBool)->Result<SignedManifest>{
     let namespace=manifest.namespace;let profile=manifest.profile.ok_or("E_TYPE: actual derivative profile")?;
     manifest.parents=target["expectedRevision"].as_str().map(Digest::from_str).transpose()?.into_iter().collect();
     manifest.validation_receipts.clear();
@@ -259,6 +259,7 @@ fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManife
             }else{manifest.dependencies.push(pin);}
         }
     }
+    if let Some(previous)=old{voice::verify_retention(writer,previous,&manifest,native,target,memory,cancel)?;}
     let mut discovery=if native["discovery"].is_object(){native["discovery"].clone()}else{json!({})};
     discovery["nativeCreatorBinding"]=binding.clone();manifest.discovery=native_value(&discovery)?;
     let(_,root,_)=record(writer,&manifest,profile_id,memory/4)?;let body=&root["payload"];
@@ -278,8 +279,7 @@ fn build(writer:&mut input_store::InputWriter<'_,'_>,mut manifest:RevisionManife
     writer.budget().charge(retained,0)?;
     let admission=crate::derivatives::validate(&snapshot,&json!({"method":"derivativeValidate"}))?;
     if admission["state"]!="structurally-admissible"{return Err(format!("E_INCOMPLETE: actual constructed profile {admission}").into());}
-    writer.budget().charge(6_400_000,0)?;
-    SignedManifest::sign(manifest,AuthorityScope::publication(namespace,target["authorityEpoch"].as_u64().unwrap_or(0)),key)
+    crate::native_storage::sign(manifest,AuthorityScope::publication(namespace,target["authorityEpoch"].as_u64().unwrap_or(0)),key,writer.budget())
 }
 
 impl NativeSession{
@@ -353,8 +353,8 @@ impl NativeSession{
                 let mut writer=(if let Some(expected)=target["expectedRevision"].as_str(){input_store::InputWriter::append(&temporary,b,memory,expected.parse()?,&self.trust)?}
                     else{input_store::InputWriter::create(&temporary,b,memory)?}).limit_physical_bytes(maximum)?;
                 let manifest=if let Some(existing)=&existing{existing.clone()}else{
-                    writer.budget().charge(6_400_000,0)?;let genesis=Genesis::bind(namespace,target["ownerLabel"].as_str().unwrap_or("independent constructed file"),&key)?;
-                    let genesis=writer.put(ChunkKind::AUTHORITY,&genesis.bytes()?)?;RevisionManifest::new(namespace,genesis,Some(profile))?
+                    let genesis=crate::native_storage::genesis(namespace,target["ownerLabel"].as_str().unwrap_or("independent constructed file"),&key,writer.budget())?;
+                    let genesis=writer.put(ChunkKind::AUTHORITY,&genesis)?;RevisionManifest::new(namespace,genesis,Some(profile))?
                 };
                 for descriptor in native["chunks"].as_array().ok_or("E_TYPE: actual owned closure bytes")?{
                     let kind=ChunkKind(u16::try_from(descriptor["kind"].as_u64().ok_or("E_TYPE: actual constructed chunk kind")?)?);
@@ -368,7 +368,7 @@ impl NativeSession{
                         return Err("E_INTEGRITY: emitted operative chunk content identity".into());
                     }
                 }
-                let signed=build(&mut writer,manifest,native,target,&binding,&key,existing.as_ref(),memory)?;
+                let signed=build(&mut writer,manifest,native,target,&binding,&key,existing.as_ref(),memory,cancel)?;
                 let reader=writer.finish(signed,&self.trust,cancel)?;
                 if reader.commit().committed_end>maximum{return Err("E_RESOURCE_EXHAUSTED: actual materialized candidate exceeds target extent".into());}
                 Ok(reader)

@@ -175,6 +175,7 @@ class ExecutableNativeConstructor:
                 defaults["referenceCameras"]=[]
                 defaults["surfaceFit"]=None
                 defaults["surfaceConstruction"]=None
+                defaults["solidReconstruction"]=None
                 defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
@@ -512,6 +513,7 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E03":
                 from .geometry_reference_native import reference_policy
                 from .geometry_surface_native import surface_policy,surface_schema
+                from .geometry_poisson_native import poisson_policy,solid_schema
                 plan["kind"]="native-editable-surface"
                 references=profile["references"]
                 reference_extent=references["extent"]
@@ -520,17 +522,26 @@ class ExecutableNativeConstructor:
                 if not set(reference_acquisition["calibration"]["evidence"])<=actual.keys():
                     raise OwnedFault("unavailable_calibration","3D correspondence/camera calibration refers to unavailable authorized evidence")
                 preparation=surface_policy(profile["surface_preparation"])
-                plan.update(reference_profile=references,reference_context_count=reference_count,reference_acquisition=reference_acquisition,surface_preparation=preparation)
+                solid=poisson_policy(profile["solid_reconstruction"])
+                depth_conditioning=profile["depth_conditioning"]
+                depth_extent=depth_conditioning.get("extent") if isinstance(depth_conditioning,dict) else None
+                if not isinstance(depth_extent,list) or len(depth_extent)!=2 or any(type(n) is not int or n<=0 for n in depth_extent) or math.prod(depth_extent)>solid["maximumDepthPixels"]:
+                    raise OwnedFault("invalid_resource_profile","Actual depth perception requires its bounded acquired raster extent")
+                depth_count=math.prod(math.ceil(n/(2**len(spec.codec_widths))) for n in depth_extent)
+                plan.update(reference_profile=references,reference_context_count=reference_count,reference_acquisition=reference_acquisition,surface_preparation=preparation,
+                    solid_reconstruction=solid,depth_conditioning=depth_conditioning,depth_context_count=depth_count)
                 native_entries["reference_decode"]=codec(prefix+"reference-image","image",kernel="media.decode",
                     conditioningExtent=[reference_extent[1],reference_extent[0]],conditioningChannels=spec.input_channels)
                 native_entries["reference_fields"]=tensor(prefix+"reference-fields","geometry.reference-context",
                     {"media":[1,spec.input_channels,*reference_extent]},outputs=["context"])
-                native_entries["structure"]=decoder(prefix+"surface",surface_schema(spatial_schema(profile["surface_limits"]),preparation,profile["surface_limits"]),"native_structure",profile,
-                    native_capacity+references["maximum_views"]*reference_count)
+                native_entries["structure"]=decoder(prefix+"surface",solid_schema(surface_schema(spatial_schema(profile["surface_limits"]),preparation,profile["surface_limits"]),solid),"native_structure",profile,
+                    native_capacity+references["maximum_views"]*reference_count+solid["maximumSources"]*depth_count)
                 native_entries["reference_observation"]=decoder(prefix+"reference-correspondence",{"type":"null"},"reference_observation",{**profile,"decode_policy":reference_acquisition["decode_policy"]},
                     native_capacity+references["maximum_views"]*reference_count,dynamic_schema="value_schema")
                 native_entries["export"]=codec(prefix+"glb","glb")
                 native_entries["export_decode"]=codec(prefix+"inspect-glb","glb",kernel="media.decode")
+                native_entries["depth_decode"]=codec(prefix+"original-depth","json",kernel="media.decode",maximumBytes=profile["maximum_source_bytes"])
+                native_entries["depth_fields"]=tensor(prefix+"depth-fields","geometry.depth-context",{"media":[1,6,*depth_extent]},outputs=["context"])
             elif item.derivative=="E07":
                 from .document_continuation_native import document_limits, outline_schema
                 from .document_exports import format_control as document_format_control
@@ -704,10 +715,10 @@ class ExecutableNativeConstructor:
                     decoder(name,file_candidate_schema(derivative,**profile["candidate_limits"]),"program",profile,context_capacity,captured=True)
                     operation = "construct/file/" + derivative + "/" + label
                     plans.append({**plan,"operation":operation,"kind":"native-neutral-file","derivative":derivative,
-                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{}},
+                        "entries":{"construction":name},"mode":"deterministic","input_defaults":{"deterministic":True,"acquiredAssets":{},"acquiredGraphs":{},"mediaAssets":{},"fittedKnowledge":{},"reconstruction":{},"retainedVocalKnowledge":{}},
                         "mechanism_max_input_bytes":profile["maximum_constructed_input_bytes"],
-                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction"],
-                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction"))})
+                        "contract":contract(operation,["evidence","objective","seed","revision","deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge"],
+                            ["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],nullable=("deterministic","acquiredAssets","acquiredGraphs","mediaAssets","fittedKnowledge","reconstruction","retainedVocalKnowledge"))})
                 plan=None
             if plan is not None:
                 plans.append(plan)
@@ -737,6 +748,8 @@ class ExecutableNativeConstructor:
                 slots=[{"id":"source","label":"Source evidence" if source_required else "Source or reference","acceptedMimeTypes":mime,
                     "extensions":[],"required":source_required,"multiple":item.derivative=="E03","maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}]
                 if item.derivative=="E03":
+                    from .geometry_poisson_native import depth_slot
+                    slots.append(depth_slot(profile["maximum_source_bytes"]))
                     slots.append({"id":"geometry","label":"Existing editable geometry","acceptedMimeTypes":["model/gltf-binary"],
                         "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]})
                 if item.derivative=="E04":

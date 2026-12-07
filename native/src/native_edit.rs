@@ -21,19 +21,12 @@ impl ChunkRead for MeteredWriter<'_,'_,'_>{
 impl ChunkWrite for MeteredWriter<'_,'_,'_>{
     fn put(&mut self,kind:ChunkKind,bytes:&[u8])->Result<Digest>{
         if bytes.len()as u64>self.memory/2{return Err("E_RESOURCE_EXHAUSTED: staged native chunk encoding".into());}
-        self.budget.borrow_mut().charge((bytes.len()as u64).div_ceil(64)+1,0)?;self.writer.put(kind,bytes)
+        crate::native_storage::put(self.writer,kind,bytes,self.budget.get_mut())
     }
 }
 
 pub(super) fn read_limits(memory:u64)->Result<ReadLimits>{
-    if memory<1<<20{return Err("E_RESOURCE_EXHAUSTED: bounded native source memory".into());}
-    let mut limits=ReadLimits::default();
-    limits.live_decode_bytes=limits.live_decode_bytes.min(memory/2);
-    limits.raw_record_bytes=limits.raw_record_bytes.min(memory/8);
-    limits.stored_record_bytes=limits.stored_record_bytes.min(memory/8);
-    limits.directory_bytes=limits.directory_bytes.min(memory/8);
-    limits.directory_entries=limits.directory_entries.min(usize::try_from(memory/1024)?);
-    Ok(limits)
+    crate::native_storage::limits(memory)
 }
 
 /// A normalization for comparing actual native records, independent of the
@@ -137,8 +130,8 @@ impl NativeSession{
         crate::canonical_catalog::synchronize_candidate_indexes(&mut store,&self.source.reader.manifest().manifest,&mut manifest,&mut writes,memory)?;
         crate::native_construct::refresh_closures(&mut store,&mut manifest,cancel)?;
         let epoch=self.source.reader.manifest().signatures.iter().map(|proof|proof.scope.epoch).max().unwrap_or(0);
-        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(self.source.reader.manifest().manifest.namespace,epoch),key)?;
-        self.trust.authorize(&signed)?;Ok((signed,writes))
+        let signed=crate::native_storage::sign(manifest,AuthorityScope::publication(self.source.reader.manifest().manifest.namespace,epoch),key,store.budget.get_mut())?;
+        crate::native_storage::authorize(&signed,&self.trust,store.budget.get_mut())?;Ok((signed,writes))
     }
 
     pub(super) fn validate_staged_behavior(&self,before:&Value,candidate:&Value,affected:&BTreeSet<String>,required:&BTreeSet<String>,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -157,9 +150,7 @@ impl NativeSession{
         let metadata=writer.directory_resident_bytes()?;
         budget.charge(metadata.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: private locator publication work")?,0)?;
         let checking_memory=memory.checked_sub(metadata).filter(|bytes|*bytes>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: private writer and closure-check workspace")?;
-        writer.commit_checked(signed,|manifest|self.trust.authorize(manifest),&cancel,|reference|{
-            budget.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(checking_memory/2)
-        })?;
+        crate::native_storage::commit(&mut writer,signed,&self.trust,budget,checking_memory,u64::MAX)?;
         let reader=crate::native_open::read_private(writer,&self.trust,budget)?;
         drop(writer_reservation);
         let resident=reader.resident_bytes()?;

@@ -59,8 +59,7 @@ impl Admission for NativeAdmission{
                 let memory=b.limits.memory_bytes.checked_sub(reader.resident_bytes()?).ok_or("E_RESOURCE_EXHAUSTED: task source metadata")?/4;
                 let policy=neutral::closure::Limits{chunks:usize::try_from(memory/4096)?.min(1_000_000),bytes:b.limits.read_bytes.saturating_sub(b.read_bytes),depth:b.limits.depth as usize,
                     include_replay:true,include_optional:false,memory_bytes:memory};let cancel=b.cancellation();
-                let store=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
-                neutral::closure::plan(&store,&roots,policy,cancel)?;drop(store);
+                crate::native_storage::plan(&reader,&roots,policy,b)?;
                 if self.verified.borrow().len()as u64*256>b.limits.memory_bytes/32{return Err("E_RESOURCE_EXHAUSTED: task admission cache".into());}self.verified.borrow_mut().insert(scope);
             }
         }

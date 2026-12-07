@@ -90,11 +90,10 @@ impl NativeSession{
             return Err("E_INTEGRITY: staged candidate changed an undeclared ownership, evidence or dependency root".into());
         }
         let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);
-        {let checked=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
-            neutral::closure::plan(&checked,&manifest.required_roots(true),neutral::closure::Limits{bytes:maximum,memory_bytes:memory,include_replay:true,..Default::default()},cancel)?;}
+        crate::native_storage::plan(&reader,&manifest.required_roots(true),neutral::closure::Limits{bytes:maximum,memory_bytes:memory,include_replay:true,..Default::default()},b)?;
         let(hash,bytes)=file_digest(path,request["maximumCandidateBytes"].as_u64().ok_or("E_RESOURCE: candidate extent")?,b)?;
         Ok(json!({"candidateFile":path,"candidateSha256":hash,"candidateBytes":bytes,"namespace":manifest.namespace.to_string(),"revision":reader.revision().to_string(),
-            "manifestChunk":reader.manifest().chunk_digest()?.to_string(),"object":manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual candidate profile")?.object.to_string(),
+            "manifestChunk":reader.commit().manifest_digest.to_string(),"object":manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual candidate profile")?.object.to_string(),
             "profile":manifest.profile.ok_or("E_TYPE: candidate profile")?.to_string(),"state":"private_unpublished_candidate","published":false,"nativeProfileValid":true,
             "closureVerified":true,"empiricalReleaseVerified":false,"observedWrites":actual_writes}))
     }
@@ -233,8 +232,8 @@ impl NativeSession{
             let bytes=operative::canonical(&envelope)?;work.admit_growth((bytes.len()as u64).checked_mul(2).ok_or("E_LIMIT: materialization intent storage")?,b)?;
             b.charge(bytes.len()as u64,0)?;operative::durable::create_immutable(&intent_path,&bytes)?;
         }
-        // This legacy writer does not return a total-operation receipt yet.
-        // Charge its entire explicit admitted slice; never infer zero work.
+        // Workspace storage and actual construction use the same caller's
+        // cumulative grant, including failed/recovered attempts.
         work.admit_growth(maximum.checked_mul(2).ok_or("E_LIMIT: candidate staging storage")?,b)?;
         if stage.exists(){
             match memory::open_reader(&stage,None,false,&self.trust,0,b){
@@ -253,11 +252,10 @@ impl NativeSession{
             let retained=memory::open_reader(&stage,None,false,&self.trust,0,b)?;
             if retained.revision()==self.source.reader.revision(){
                 drop(retained);let mut resumed=request.clone();resumed["path"]=json!(stage);
-                b.charge(limits.work,limits.read_bytes)?;crate::native_construct::construct_owned(&resumed,cancel,self.signing.as_ref().ok_or("E_AUTHORITY: retained owner signer")?)?;
+                crate::native_construct::construct_owned_metered(&resumed,cancel,self.signing.as_ref().ok_or("E_AUTHORITY: retained owner signer")?,b)?;
             }
         }else{
-            b.charge(limits.work,limits.read_bytes)?;
-            crate::native_construct::stage_candidate_owned(&request,cancel,self.signing.as_ref().ok_or("E_AUTHORITY: retained owner signer")?)?;
+            crate::native_construct::stage_candidate_owned_metered(&request,cancel,self.signing.as_ref().ok_or("E_AUTHORITY: retained owner signer")?,b)?;
         }
         let candidate=self.learning_inspect_candidate(&stage,&request,b)?;
         if candidate["state"]!="private_unpublished_candidate"||candidate["published"]!=false||candidate["namespace"]!=self.source.namespace()||candidate["revision"]==state["baseline"]{
@@ -288,20 +286,17 @@ impl NativeSession{
         writer.inherit_semantic_admission(&self.source.reader)?;
         let available=memory.checked_sub(ceiling).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: branch closure copying")?;
         let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);
-        let materialized={let checked=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(available/2)},cancel);
-            neutral::closure::plan(&checked,&reader.manifest().manifest.required_roots(true),neutral::closure::Limits{
-                bytes:maximum,memory_bytes:available/2,include_replay:true,..Default::default()},cancel)?};
+        let materialized=crate::native_storage::plan(&reader,&reader.manifest().manifest.required_roots(true),neutral::closure::Limits{
+            bytes:maximum,memory_bytes:available/2,include_replay:true,..Default::default()},b)?;
         for(reference,extent)in &materialized.chunks{
             b.charge(extent.raw_bytes.div_ceil(16)+1,extent.raw_bytes)?;let bytes=reader.get_bounded(*reference,available/2,cancel)?;extent.verify(&bytes)?;
-            b.charge(extent.raw_bytes.div_ceil(16)+1,0)?;if writer.put(bytes.kind,&bytes.bytes)?!=*reference{return Err("E_INTEGRITY: reviewed branch changed during native copy".into());}
+            if crate::native_storage::put(&mut writer,bytes.kind,&bytes.bytes,b)?!=*reference{return Err("E_INTEGRITY: reviewed branch changed during native copy".into());}
         }
         drop(materialized);
         let encoded=cbor::encode(&native_value(witness)?,Default::default())?;b.charge(encoded.len()as u64,0)?;
-        let witness_digest=writer.put(ChunkKind::NATIVE,&encoded)?;
+        let witness_digest=crate::native_storage::put(&mut writer,ChunkKind::NATIVE,&encoded,b)?;
         b.charge(writer.directory_resident_bytes()?.checked_mul(4).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: branch locator publication")?,0)?;
-        writer.commit_checked(reader.manifest().clone(),|manifest|self.trust.authorize(manifest),cancel,|reference|{
-            b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(available/2)
-        })?;
+        crate::native_storage::commit(&mut writer,reader.manifest().clone(),&self.trust,b,available,u64::MAX)?;
         Ok(witness_digest.to_string())
     }
 
@@ -372,7 +367,7 @@ impl NativeSession{
             let mut request=json!({"construct":true,"edit":true,"publicationGrant":true,"candidateFile":candidate["candidateFile"],"path":self.path,
                 "namespace":owner,"revision":revision,"manifestChunk":candidate["manifestChunk"],"candidateSha256":path_hash,
                 "expectedRevision":baseline,"maximumCandidateBytes":maximum,"review":witness,"budget":limits});self.learning_trust(&mut request);
-            b.charge(limits.work,limits.read_bytes)?;crate::native_construct::publish_candidate(&request,cancel)?
+            crate::native_construct::publish_candidate_metered(&request,cancel,b)?
         }};
         state["phase"]=json!("published");state["canonicalPublication"]=json!(true);state["publication"]=published;
         self.pinned_sources.insert((owner.clone(),baseline),self.source.reader.clone());

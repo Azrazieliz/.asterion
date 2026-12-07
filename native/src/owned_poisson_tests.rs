@@ -1,0 +1,92 @@
+//! Future numerical/source regression fixtures. They are source only in this
+//! phase: no tests, generated assets or demonstration files have been run.
+use super::*;
+fn policy()->Value{json!({"maximumSources":16,"maximumDepthPixels":65536,"maximumSamples":4096,"maximumComponents":4,
+    "maximumCells":8192,"maximumNodes":65536,"maximumTetrahedra":200000,"maximumNonzeros":4000000,"maximumStencil":256,
+    "maximumVertices":65536,"maximumFaces":131072,"maximumPairChecks":10000000,"maximumSupportLeaves":512,"maximumFreeCells":8192,
+    "maximumDepth":5,"minimumDepth":2,"maximumBalancePasses":16,"maximumIterations":1024,"maximumLevels":6,"smoothingSweeps":3,"coarseSweeps":48,
+    "maximumLabelBytes":256,"holdoutStride":3,"minimumFittingSamples":16,"minimumHeldoutSamples":0,"isovalue":0.5,"screeningWeight":200.,
+    "normalSupportScale":2.,"resolutionSigmaScale":2.,"normalFieldScale":1.,"relativeResidualTolerance":1e-9,"absoluteResidualTolerance":1e-10,
+    "maximumFitPotentialRms":0.1,"maximumHeldoutPotentialRms":1.,"minimumConfidence":0.5,"minimumFacingCosine":0.05,"maximumRelativeDepthJump":0.5,
+    "minimumPositiveDepth":1e-8,"minimumDoubleArea":1e-14,"cameraRankTolerance":1e-12,"barycentricTolerance":1e-10,"freeSpaceSigmaMargin":3.,
+    "maximumNormalizedSigma":0.1,"minimumIsovalueSeparation":1e-12,"minimumComponentVolume":1e-8})}
+fn budget()->Budget{Budget::new(8<<30,10_000_000_000)}
+fn samples()->Vec<Sample>{(0..192).map(|i|{let z=1.-2.*(i as f64+0.5)/192.;let phi=i as f64*std::f64::consts::PI*(3.-5f64.sqrt());let r=(1.-z*z).sqrt();let normal=[r*phi.cos(),r*phi.sin(),z];
+    Sample{point:add([0.5;3],scale(normal,0.27)),normal,area:4.*std::f64::consts::PI*0.27f64.powi(2)/192.,sigma:0.001,weight:1.,source:i%6,pixel:i,heldout:i%12==11}}).collect()}
+
+#[test]
+fn actual_adaptive_partition_has_shared_faces_and_preserves_the_full_cube()->Result<()>{
+    let mut p=Policy::read(&policy())?;p.minimum_depth=1;let mut rows=samples();for row in &mut rows{row.sigma=if row.point[0]>0.5{0.005}else{0.2};}
+    let cancel=AtomicBool::new(false);let mut b=budget();let tree=tree::Tree::build(&rows,0.04,&p,&mut b,&cancel)?;let grid=tree::Grid::build(&tree,&p,&mut b,&cancel)?;
+    assert!(tree.leaves.iter().map(|i|tree.cells[*i].depth).collect::<BTreeSet<_>>().len()>1);
+    let mut faces=BTreeMap::<[usize;3],usize>::new();let mut volume=0.;for tet in &grid.tetrahedra{volume+=tet.volume;for opposite in 0..4{let mut face=[0;3];let mut at=0;for i in 0..4{if i!=opposite{face[at]=tet.nodes[i];at+=1;}}face.sort_unstable();*faces.entry(face).or_default()+=1;}}
+    assert!((volume-1.).abs()<1e-10);for(face,count)in faces{assert!(count==1||count==2);if count==1{assert!((0..3).any(|axis|face.iter().all(|i|grid.keys[*i][axis]==0)||face.iter().all(|i|grid.keys[*i][axis]==grid.extent)));}}
+    for sample in &rows{let(element,phi)=grid.locate(&tree,sample.point,p.barycentric,&mut b,&cancel)?;let reconstructed=(0..4).fold([0.;3],|v,i|add(v,scale(grid.points[grid.tetrahedra[element].nodes[i]],phi[i])));
+        assert!(norm(sub(reconstructed,sample.point))<1e-10);}
+    Ok(())
+}
+
+#[test]
+fn actual_weighted_screened_solve_and_heldout_noninterference_are_checked()->Result<()>{
+    let p=Policy::read(&policy())?;let rows=samples();let cancel=AtomicBool::new(false);let mut b=budget();let tree=tree::Tree::build(&rows,0.125,&p,&mut b,&cancel)?;
+    let grid=tree::Grid::build(&tree,&p,&mut b,&cancel)?;let actual=solve::solve(&tree,&grid,&rows,0.125,&p,&mut b,&cancel)?;
+    assert!(actual.report["relativeResidual"].as_f64().unwrap()<=p.residual);assert!(actual.report["gradientEnergy"].as_f64().unwrap().is_finite());
+    assert!(actual.report["screeningEnergy"].as_f64().unwrap().is_finite());assert_eq!(actual.report["heldoutUsedForFitOrSpatialRefinement"],false);
+    assert!(actual.values.iter().any(|v|*v>p.iso));for(i,fixed)in grid.fixed.iter().enumerate(){if *fixed{assert_eq!(actual.values[i],0.);}}
+    let mut changed=rows.clone();for row in changed.iter_mut().filter(|r|r.heldout){row.point=add([0.5;3],scale(sub(row.point,[0.5;3]),0.9));row.sigma*=7.;row.normal=scale(row.normal,-1.);row.weight*=0.8;}
+    let other_tree=tree::Tree::build(&changed,0.125,&p,&mut b,&cancel)?;assert_eq!(tree.leaves,other_tree.leaves);
+    let other=solve::solve(&other_tree,&grid,&changed,0.125,&p,&mut b,&cancel)?;assert_eq!(actual.values,other.values);
+    assert_ne!(actual.report["heldout"],other.report["heldout"]);Ok(())
+}
+
+#[test]
+fn real_linear_isosurface_is_closed_editable_and_near_its_independent_radial_truth()->Result<()>{
+    let p=Policy::read(&policy())?;let samples=samples();let cancel=AtomicBool::new(false);let mut b=budget();let tree=tree::Tree::build(&samples,0.125,&p,&mut b,&cancel)?;
+    let grid=tree::Grid::build(&tree,&p,&mut b,&cancel)?;let values=grid.points.iter().map(|v|0.5+(0.271-norm(sub(*v,[0.5;3])))*2.).collect();
+    let solution=solve::Solution{values,report:json!({"scope":"analytic independent extraction fixture; not a fitted evidence receipt"})};
+    let evidence=Evidence{samples,rays:vec![],reports:vec![]};let domain=Domain{origin:[-1.;3],size:2.};
+    let original=json!({"id":"test-solid","material":0});let output=extract::surface(&tree,&grid,&solution,&evidence,domain,&original,"solid",&p,&mut b,&cancel)?;
+    let vertices=array(&output["component"]["vertices"])?;let faces=array(&output["component"]["triangles"])?;assert!(!vertices.is_empty()&&!faces.is_empty());
+    for vertex in vertices{let radius=norm(vector::<3>(vertex)?);assert!((radius-0.542).abs()<0.15);}
+    assert_eq!(output["report"]["closedOrientedEdgeIncidence"],true);assert_eq!(output["report"]["independentAcceptance"],"pending");
+    // A purported free-space segment passing through this actual solid must
+    // fail even though no observed ray was used to construct the field.
+    let ray=Ray{origin:[0.1,0.5,0.5],end:[0.9,0.5,0.5],source:0,pixel:0,heldout:true};
+    let contradictory=Evidence{samples:vec![],rays:vec![ray],reports:vec![]};
+    assert!(extract::surface(&tree,&grid,&solution,&contradictory,domain,&original,"solid",&p,&mut b,&cancel).is_err());Ok(())
+}
+
+#[test]
+fn original_depth_pixels_are_backprojected_and_their_real_normal_uncertainty_retained()->Result<()>{
+    let p=Policy::read(&policy())?;let mut depths=vec![0.8;49];depths[0]=0.7;let source=json!({"handle":{"object":"original-depth"},"sha256":"a".repeat(64),"value":{
+        "schema":"asterion.depth-observations/1","depthConvention":"projective-denominator","imageOrigin":"top-left-pixel-centers","lengthUnit":"m","frame":"world",
+        "sourceGroup":"independent-physical-acquisition","measurementState":"source-asserted-measured","width":7,"height":7,
+        "projection":[[4.,0.,3.,0.],[0.,4.,3.,0.],[0.,0.,1.,0.]],"calibration":{"scope":"mathematical source fixture"},
+        "depth":depths,"sigma":vec![0.001;49],"valid":vec![true;49],"confidence":vec![1.;49],"freeDepth":vec![Value::Null;49]}});
+    let rows=evidence(&json!([0]),&json!([source]),Domain{origin:[-1.;3],size:2.},&p,&mut budget(),&AtomicBool::new(false))?;
+    let measured=rows.samples.iter().find(|s|s.pixel==25).unwrap();assert!(norm(sub(measured.point,[0.6,0.5,0.9]))<1e-12);assert!(measured.normal[2]< -0.99);
+    assert_eq!(rows.reports[0]["state"],"source-asserted-measured");assert!(rows.reports[0]["sourceAuthority"].as_str().unwrap().contains("not a canonical fact"));Ok(())
+}
+
+#[test]
+fn cancellation_and_real_field_resolution_limits_are_not_successful_outputs(){
+    let p=Policy::read(&policy()).unwrap();let source=samples();assert!(tree::Tree::build(&source,0.125,&p,&mut budget(),&AtomicBool::new(true)).is_err());
+    let mut small=p;small.cells=1;assert!(tree::Tree::build(&source,0.125,&small,&mut budget(),&AtomicBool::new(false)).is_err());
+}
+
+#[test]
+fn actual_depth_raster_features_exclude_heldout_values_before_owned_perception()->Result<()>{
+    let source=json!({"sha256":"c".repeat(64),"value":{"schema":"asterion.depth-observations/1","depthConvention":"projective-denominator",
+        "frame":"world","sourceGroup":"numeric-source-fixture","measurementState":"source-asserted-measured","width":6,"height":6,
+        "projection":[[4.,0.,2.5,0.],[0.,4.,2.5,0.],[0.,0.,1.,0.]],"depth":vec![2.;36],"sigma":vec![0.02;36],
+        "confidence":vec![0.75;36],"valid":vec![true;36],"freeDepth":vec![Value::Null;36]}});
+    let mut sources=json!([source,source,{"value":{"withheld":"numeric source not exposed to the proposal"}}]);let profile=json!({"extent":[3,3]});
+    let a=conditioning(&sources,&profile,&policy(),&mut budget(),&AtomicBool::new(false))?;
+    assert_eq!(a["views"][0]["pixels"]["shape"],json!([1,6,3,3]));assert_eq!(a["views"][2]["active"],false);
+    assert_eq!(a["metadata"][2],json!({"index":2,"partition":"heldout"}));
+    for value in array(&a["views"][0]["pixels"]["values"])?[..9].iter(){assert_eq!(*value,1.);}
+    sources[2]=json!({"value":{"depth":vec![9000000.;256],"projection":"unavailable to the fit proposal"}});
+    let z=conditioning(&sources,&profile,&policy(),&mut budget(),&AtomicBool::new(false))?;assert_eq!(a,z);
+    sources[0]["value"]["depth"][0]=json!(1.);
+    let changed=conditioning(&sources,&profile,&policy(),&mut budget(),&AtomicBool::new(false))?;assert_ne!(a["views"][0]["pixels"],changed["views"][0]["pixels"]);Ok(())
+}

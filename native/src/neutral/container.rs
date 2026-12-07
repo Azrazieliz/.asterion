@@ -121,12 +121,12 @@ impl<F:FnMut(ChunkRef)->Result<u64>> ChunkRead for CheckedRead<'_,F>{
 }
 
 struct CheckedWriterRead<'a,F>{writer:&'a Writer,charge:RefCell<F>,cancel:&'a AtomicBool}
-impl<F:FnMut(ChunkRef)->Result<u64>> ChunkRead for CheckedWriterRead<'_,F>{
+impl<F:FnMut(ChunkRef,u64)->Result<u64>> ChunkRead for CheckedWriterRead<'_,F>{
     fn get(&self,digest:Digest)->Result<Chunk>{self.get_bounded(digest,u64::MAX,self.cancel)}
     fn get_bounded(&self,digest:Digest,maximum:u64,cancel:&AtomicBool)->Result<Chunk>{
         if self.cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native publication read".into());}
         let reference=self.writer.reference(digest)?;
-        let memory=(self.charge.borrow_mut())(reference)?;
+        let memory=(self.charge.borrow_mut())(reference,self.writer.read_reservation(digest)?)?;
         self.writer.get_bounded(digest,memory.min(maximum),cancel)
     }
 }
@@ -795,6 +795,13 @@ impl Writer {
         let entry=self.directory.get(&digest).ok_or("E_UNAVAILABLE: native staged chunk")?;
         Ok(ChunkRef{digest,kind:entry.kind,raw_bytes:entry.raw_bytes})
     }
+    /// Reserve physical record bytes as well as decoded bytes. This includes
+    /// the record envelope and compressed payload even when it expands badly.
+    pub fn read_reservation(&self,digest:Digest)->Result<u64>{
+        let location=self.directory.get(&digest).ok_or("E_UNAVAILABLE: staged native chunk")?;
+        Ok(location.raw_bytes.max(location.length))
+    }
+    pub fn physical_bytes(&self)->u64{self.end}
     pub fn commit(&mut self, manifest: SignedManifest, authorize: impl Fn(&SignedManifest) -> Result<()>, cancel: &AtomicBool) -> Result<Commit> {
         let memory=self.limits.live_decode_bytes;
         self.commit_checked(manifest,authorize,cancel,|_|Ok(memory))
@@ -803,20 +810,24 @@ impl Writer {
     /// before it is performed. This does not substitute metadata assertions
     /// for the ordinary complete publication checks.
     pub fn commit_checked(&mut self, manifest:SignedManifest,authorize:impl Fn(&SignedManifest)->Result<()>,cancel:&AtomicBool,
-        charge:impl FnMut(ChunkRef)->Result<u64>)->Result<Commit>{
+        mut charge:impl FnMut(ChunkRef)->Result<u64>)->Result<Commit>{
+        self.commit_metered(manifest,authorize,cancel,|reference,_|charge(reference),&|_|Ok(()))
+    }
+    pub fn commit_metered(&mut self,manifest:SignedManifest,authorize:impl Fn(&SignedManifest)->Result<()>,cancel:&AtomicBool,
+        charge:impl FnMut(ChunkRef,u64)->Result<u64>,work:&dyn Fn(u64)->Result<()>)->Result<Commit>{
         if self.publication_uncertain { return Err("E_RECOVERY: reopen the writer after an interrupted publication".into()); }
         if cancel.load(Ordering::Acquire) { return Err("E_CANCELLED: native publication".into()); }
-        manifest.verify_origin()?; authorize(&manifest)?;
+        manifest.verify_origin_metered(work)?; authorize(&manifest)?;
         if let Some(previous) = &self.head {
             if manifest.manifest.namespace != previous.manifest.namespace || manifest.manifest.genesis != previous.manifest.genesis ||
-                !manifest.manifest.parents.contains(&self.logical_parent.unwrap_or(previous.manifest.digest()?)) {
+                !manifest.manifest.parents.contains(&self.logical_parent.unwrap_or(previous.manifest.digest_metered(work)?)) {
                 return Err("E_CONFLICT: revision does not extend expected namespace head".into());
             }
         }
         let checked=CheckedWriterRead{writer:self,charge:RefCell::new(charge),cancel};
         let genesis_chunk = checked.get(manifest.manifest.genesis)?;
         if genesis_chunk.kind != ChunkKind::AUTHORITY { return Err("E_AUTHORITY: genesis type".into()); }
-        if Genesis::from_bytes(&genesis_chunk.bytes)?.namespace != manifest.manifest.namespace { return Err("E_AUTHORITY: genesis namespace".into()); }
+        if Genesis::from_bytes_metered(&genesis_chunk.bytes,work)?.namespace != manifest.manifest.namespace { return Err("E_AUTHORITY: genesis namespace".into()); }
         let mut admitted=BTreeMap::new();
         for(table,root)in &manifest.manifest.semantic_roots{
             let map=super::merkle::MerkleMap{root:Some(*root)};
@@ -831,12 +842,14 @@ impl Writer {
                 map.verify(&checked,self.limits.directory_entries,cancel)?;
             }
         }
-        closure::plan(&checked, &manifest.manifest.required_roots(false), closure::Limits {
+        closure::plan_metered(&checked, &manifest.manifest.required_roots(false), closure::Limits {
             chunks: self.limits.directory_entries, bytes: self.limits.closure_bytes,
             memory_bytes:self.limits.live_decode_bytes.saturating_sub((self.directory.len()as u64).saturating_mul(256).saturating_add(4096)),..closure::Limits::default()
-        }, cancel)?;
+        }, cancel,work)?;
         drop(checked);
-        let signed_bytes = manifest.bytes()?;
+        let signed_bytes = manifest.bytes_metered(work)?;
+        work((signed_bytes.len()as u64).checked_mul(4).and_then(|n|n.checked_add((self.directory.len()as u64).checked_mul(1024)?))
+            .and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: native publication encoding work")?)?;
         let manifest_ref = self.put_chunk(ChunkKind::MANIFEST, &signed_bytes, Codec::Raw)?;
         let locator_bytes = locator_bytes(&self.directory,self.limits)?;
         let (locator_digest, location) = self.write_record(ChunkKind::LOCATOR, &locator_bytes, Codec::Raw, true)?;

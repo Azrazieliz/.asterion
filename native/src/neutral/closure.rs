@@ -100,9 +100,13 @@ fn references(value: &Value, out: &mut Vec<ChunkRef>, remaining: &mut usize) -> 
 }
 
 pub(crate) fn dependencies(chunk: &Chunk, policy: Limits) -> Result<Vec<(Digest, Option<ChunkRef>)>> {
+    dependencies_metered(chunk,policy,&|_|Ok(()))
+}
+fn dependencies_metered(chunk:&Chunk,policy:Limits,charge:&dyn Fn(u64)->Result<()>)->Result<Vec<(Digest,Option<ChunkRef>)>>{
     if chunk.kind == ChunkKind::NATIVE { return Ok(Vec::new()); }
+    charge((chunk.bytes.len()as u64).checked_mul(32).and_then(|n|n.checked_add(256)).ok_or("E_LIMIT: closure dependency work")?)?;
     if chunk.kind == ChunkKind::MANIFEST {
-        let manifest = SignedManifest::from_bytes_bounded(&chunk.bytes,policy.memory_bytes)?;
+        let manifest = SignedManifest::from_bytes_metered(&chunk.bytes,policy.memory_bytes,charge)?;
         let mut roots = manifest.manifest.required_roots(policy.include_replay);
         if policy.include_optional { roots.extend(manifest.manifest.dependencies.iter().map(|d| d.manifest_chunk)); }
         return Ok(roots.into_iter().map(|digest| (digest, None)).collect());
@@ -132,11 +136,20 @@ pub struct Materialization {
 /// Verify all and only reachable declared dependencies. Chunks are released
 /// between visits; the plan retains hashes/extents, never entire model weights.
 pub fn plan(store: &impl ChunkRead, roots: &BTreeSet<Digest>, limits: Limits, cancel: &AtomicBool) -> Result<Materialization> {
+    plan_metered(store,roots,limits,cancel,&|_|Ok(()))
+}
+/// Dependency traversal includes canonical decoding and every historical
+/// manifest signature. Byte reads and this work callback share the caller's
+/// budget; a rejected signature reservation cannot be hidden by a cached root.
+pub fn plan_metered(store:&impl ChunkRead,roots:&BTreeSet<Digest>,limits:Limits,cancel:&AtomicBool,
+    charge:&dyn Fn(u64)->Result<()>)->Result<Materialization>{
+    charge((roots.len()as u64).checked_mul(256).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: closure root work")?)?;
     let pending_item=std::mem::size_of::<(Digest,Option<ChunkRef>,usize)>()as u64;
     if (roots.len()as u64).checked_mul(256+pending_item).and_then(|n|n.checked_add(4096)).is_none_or(|n|n>limits.memory_bytes){return Err("E_LIMIT: closure roots memory".into());}
     let mut result = Materialization { roots: roots.clone(), chunks: BTreeMap::new(), total_bytes: 0 };
     let mut pending = roots.iter().rev().map(|d| (*d, None, 0usize)).collect::<Vec<_>>();
     while let Some((digest, expected, depth)) = pending.pop() {
+        charge(256)?;
         if cancel.load(Ordering::Acquire) { return Err("E_CANCELLED: native materialization".into()); }
         if depth > limits.depth { return Err("E_LIMIT: native closure depth".into()); }
         if let Some(known) = result.chunks.get(&digest) {
@@ -147,11 +160,12 @@ pub fn plan(store: &impl ChunkRead, roots: &BTreeSet<Digest>, limits: Limits, ca
         let metadata=(result.chunks.len()as u64).checked_add(roots.len()as u64).and_then(|n|n.checked_mul(256)).and_then(|n|n.checked_add((pending.capacity()as u64).checked_mul(pending_item)?)).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: closure metadata extent")?;
         let remaining=limits.memory_bytes.checked_sub(metadata).ok_or("E_LIMIT: closure retained metadata memory")?;
         let chunk = store.get_bounded(digest,remaining,cancel)?;
+        charge((chunk.bytes.len()as u64).checked_mul(2).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: closure hash work")?)?;
         let reference = ChunkRef::from_chunk(&chunk);
         if reference.digest != digest || expected.is_some_and(|r| r != reference) { return Err("E_INTEGRITY: closure member".into()); }
         result.total_bytes = result.total_bytes.checked_add(reference.raw_bytes).filter(|n| *n <= limits.bytes).ok_or("E_LIMIT: materialized closure bytes")?;
         let scratch=remaining.checked_sub(chunk.bytes.capacity()as u64).ok_or("E_LIMIT: closure decoded member memory")?;
-        let children = dependencies(&chunk, Limits{memory_bytes:scratch,..limits})?;
+        let children = dependencies_metered(&chunk, Limits{memory_bytes:scratch,..limits},charge)?;
         if pending.len().checked_add(children.len()).is_none_or(|n| n > limits.chunks.saturating_mul(8)) {
             return Err("E_LIMIT: closure frontier".into());
         }

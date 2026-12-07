@@ -47,9 +47,8 @@ impl NativeSession{
         let signing=ed25519_dalek::SigningKey::from_bytes(&seed);seed.fill(0);
         let mut trust=self.trust.as_ref().clone();trust.keys.entry(namespace).or_default().insert(signing.verifying_key().to_bytes());
         let mut writer=input_store::InputWriter::create(&file,budget,working)?;
-        writer.budget().charge(6_400_000,0)?;
-        let genesis=Genesis::bind(namespace,"host-selected input evidence",&signing)?;
-        let genesis=writer.put(ChunkKind::AUTHORITY,&genesis.bytes()?)?;
+        let genesis=crate::native_storage::genesis(namespace,"host-selected input evidence",&signing,writer.budget())?;
+        let genesis=writer.put(ChunkKind::AUTHORITY,&genesis)?;
         let mut manifest=RevisionManifest::new(namespace,genesis,None)?;
         let mut chunks=Vec::new();chunks.try_reserve_exact(usize::try_from(chunks_count)?)?;
         let mut hash=Sha256::new();let mut size=0u64;let mut block=vec![0u8;usize::try_from(block_bytes)?];
@@ -71,9 +70,8 @@ impl NativeSession{
         let digest=writer.put(ChunkKind::OBJECT,&bytes)?;drop(bytes);drop(native);drop(record);
         let index=MerkleMap{root:None}.insert(&mut writer,&id.key(),digest)?;
         manifest.semantic_roots.insert("objects".into(),index.root.ok_or("E_INTERNAL: input index")?);
-        writer.budget().charge(6_400_000,0)?;
-        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,0),&signing)?;
-        let revision=signed.manifest.digest()?;
+        let signed=crate::native_storage::sign(manifest,AuthorityScope::publication(namespace,0),&signing,writer.budget())?;
+        let revision=crate::native_storage::revision(&signed.manifest,writer.budget())?;
         let source=writer.finish(signed,&trust,cancel)?;
         budget.charge(6_400_000,0)?;
         let lease=operative::leases::Lease{id:format!("input:{}",id.local.iter().map(|byte|format!("{byte:02x}")).collect::<String>()),namespace:namespace.to_string(),

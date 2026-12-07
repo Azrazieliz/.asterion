@@ -138,8 +138,9 @@ fn complete_source(reader:&Reader,b:&mut Budget<'_>)->Result<()> {
     let nodes=usize::try_from(b.limits.work.saturating_sub(b.work))?;let cancel=b.cancellation();let depth=b.limits.depth as usize;
     let checked=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
     for table in ["objects","assertions","relations","mechanisms"]{reader.verify_semantic_index(table,&checked,nodes,usize::try_from(memory)?,cancel)?;}
-    neutral::closure::plan(&checked,&reader.manifest().manifest.required_roots(true),neutral::closure::Limits{
-        chunks:usize::try_from(memory/1024)?.min(1_000_000),bytes:maximum,depth,memory_bytes:memory,include_replay:true,include_optional:false},cancel)?;Ok(())
+    drop(checked);
+    crate::native_storage::plan(reader,&reader.manifest().manifest.required_roots(true),neutral::closure::Limits{
+        chunks:usize::try_from(memory/1024)?.min(1_000_000),bytes:maximum,depth,memory_bytes:memory,include_replay:true,include_optional:false},b)?;Ok(())
 }
 fn target(q:&Value,authority:&Authority,budget:&mut Budget<'_>)->Result<(String,String,String)>{
     let namespace=operative::field(&q["target"],"namespace")?;

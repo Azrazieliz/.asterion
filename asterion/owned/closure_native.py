@@ -70,12 +70,15 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
         merge(const(asset_catalog), incoming), "new-acquisition-does-not-rewrite-earlier-owned-catalog"))
     functions["closure.media-catalog"] = function([], get(invocation_inputs, "/mediaAssets", {}))
     functions["closure.fit-catalog"] = function([], get(invocation_inputs, "/fittedKnowledge", {}))
+    functions["closure.retained-voice"] = function([], get(invocation_inputs, "/retainedVocalKnowledge", {}))
     functions["closure.fit-resources"] = function([],object_(flat(map_(keys(call("closure.fit-catalog")),"fit",
         map_(get(at(call("closure.fit-catalog"),var("fit")),"/resources",[]),"resource",record(
             name=concat(var("fit"),const("/"),get(var("resource"),"/name")),resource=var("resource"),fit=var("fit"))))),
         "row",get(var("row"),"/name"),var("row")))
     functions["closure.fit-resource-id"] = function(["name","kind"],{"op":"identity",
-        "namespace":get(invocation_inputs,"/objective/namespace"),"seed":record(name=var("name"),kind=var("kind")),"stream":"E09-fitted-native-resource"})
+        "namespace":get(invocation_inputs,"/objective/namespace"),"seed":branch(compare("gt",length(call("closure.retained-voice")),const(0)),
+            record(name=var("name"),kind=var("kind"),retainedRevision=get(call("closure.retained-voice"),"/source/revision")),
+            record(name=var("name"),kind=var("kind"))),"stream":"E09-fitted-native-resource"})
     characters = {character: ord(character) for character in "0123456789abcdef-:"}
     functions["closure.ascii-id"] = function(["identity"], require(compare("eq", length(var("identity")), const(73)),
         record(nativeBytes=map_({"op": "text.chars", "value": var("identity")}, "character", at(const(characters), var("character")))), "actual-neutral-semantic-id"))
@@ -119,12 +122,28 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
     functions["closure.resource-fits"]=function(["value"],branch(fitted_resource_ref,array(get(value,"/nativeFitResource")),
         branch(is_array,flat(map_(value,"child",call("closure.resource-fits",var("child")))),
         branch(is_object,flat(map_({"op":"entries","value":value},"pair",call("closure.resource-fits",at(var("pair"),const(1))))),const([])))))
+    # These records construct an executable AST, not a textual fallback claim.
+    # The attempted new fit is pure and catches only native predicate failures.
+    # A resource, cancellation, authority or runtime error never selects the
+    # old law. It remains callable with the exact original native performance.
+    fallback_ast = record(op=const("get"),path=const("/result"),value=record(op=const("native.invoke"),request=record(
+        op=const("record"),fields=record(operation=record(op=const("const"),value=get(var("retained"),"/publicOperation")),
+            revision=const(const("self")),inputs=const(record(performance={"op":"input","path":"/performance"}))))))
+    retained_body=record(op=const("let"),bindings=array(record(name=const("retainedVoiceAttempt"),
+        value=record(op=const("attempt"),value=get(var("fit"),"/program/body")))),body=record(op=const("if"),
+            condition=const(get(var("retainedVoiceAttempt"),"/accepted")),then=const(get(var("retainedVoiceAttempt"),"/value")),
+            **{"else":fallback_ast}))
     functions["closure.fit-program"] = function(["row"],bind([("program",get(var("row"),"/program"))],
         branch(compare("eq",keys(var("program")),const(["nativeFitProgram"])),bind([
             ("fit",at(call("closure.fit-catalog"),get(var("program"),"/nativeFitProgram"))),
+            ("retained",call("closure.retained-voice")),
             ("contract",require(and_(compare("eq",get(var("row"),"/kernel"),const("native.program")),
                 compare("eq",get(var("row"),"/contract"),get(var("fit"),"/contract"))),const(True),"exact-owned-fitted-program-contract")),
-        ],get(var("fit"),"/program")),var("program"))))
+        ],branch(and_(compare("eq",get(var("program"),"/nativeFitProgram"),const("character.vocalIdentity")),
+            compare("ne",get(var("retained"),"/publicOperation",None),const(None))),
+            require(compare("eq",get(var("fit"),"/contract"),get(var("retained"),"/publicContract")),
+                merge(get(var("fit"),"/program"),record(body=retained_body,retainedVocalBinding=get(var("retained"),"/bindingDigest"))),
+                "same-native-performance-meaning-for-retained-vocal-continuation"),get(var("fit"),"/program"))),var("program"))))
     functions["closure.fit-resource"] = function(["name"],bind([
         ("sample",get(at(call("closure.fit-resources"),var("name")),"/resource")),("bytes",get(var("sample"),"/bytes")),
         ("size",{"op":"bytes.length","bytes":var("bytes")}),("sha",{"op":"bytes.sha256","bytes":var("bytes")}),
@@ -175,7 +194,10 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
         type=get(var("row"), "/type"), payload=call("closure.bind-value", get(var("row"), "/payload"), var("ids"))))
     functions["closure.mechanism"] = function(["row", "ids", "target_namespace", "seed", "source_revision"], bind([
         ("id", at(var("ids"), get(var("row"), "/key"))),
-        ("program_id", {"op": "identity", "namespace": var("target_namespace"), "seed": record(seed=var("seed"), key=get(var("row"), "/key")), "stream": "E09-owned-program"}),
+        ("program_id", {"op": "identity", "namespace": var("target_namespace"), "seed": branch(and_(
+            compare("eq",get(var("row"),"/program",{}),const({"nativeFitProgram":"character.vocalIdentity"})),
+            compare("gt",length(call("closure.retained-voice")),const(0))),record(seed=var("seed"),key=get(var("row"),"/key"),mechanism=var("id")),
+            record(seed=var("seed"), key=get(var("row"), "/key"))), "stream": "E09-owned-program"}),
         ("source_program",call("closure.fit-program",var("row"))),
         ("assets", {"op": "unique", "value": call("closure.assets", var("source_program"))}),
         ("acquired", map_(var("assets"), "asset", call("closure.asset", var("asset"), var("source_revision")))),
@@ -226,9 +248,17 @@ def full_file_program(namespace, plan, operations):
         rows[name] = map_(get(proposal, "/" + name), "row", call("closure.record", var("row"), const(kind), var("ids")))
     values = [
         ("target_namespace", get(inputs, "/objective/namespace")),
+        ("retained_voice",call("closure.retained-voice")),
+        ("retained_scope",require(branch(compare("gt",length(var("retained_voice")),const(0)),and_(const(derivative=="K01"),
+            compare("eq",get(var("retained_voice"),"/schema"),const("asterion.retained-vocal-knowledge/1")),
+            compare("eq",get(var("retained_voice"),"/source/namespace"),var("target_namespace")),
+            compare("eq",get(var("retained_voice"),"/canonicalIdentity"),get(inputs,"/objective/identity")),
+            compare("eq",get(var("retained_voice"),"/claimsNewAcquisition"),const(False)),
+            compare("eq",get(var("retained_voice"),"/currentIndependentAcceptance"),const("required")),
+            compare("eq",get(var("retained_voice"),"/closure/complete"),const(True))),const(True)),const(True),"actual-retained-Character-vocal-owner-scope")),
         ("decoded", get(native_invocation(namespace, decoder, record(captured_context=record(task=inputs,
             availableAssets=call("closure.catalog"), availableResources=call("closure.media-catalog"),
-            fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),
+            fittedKnowledge=call("closure.fit-catalog"),fittedResources=call("closure.fit-resources"),retainedVocalKnowledge=var("retained_voice"),
             nativeKernels=const(list(KERNELS)), semanticReferences=const({"local":"nativeRef","ownedParameter":"ownedAsset","nativeResource":"nativeResource","fittedKnowledge":"nativeFit","fittedProgram":"nativeFitProgram","fittedResource":"nativeFitResource","owner":"nativeOwner","profile":"$profile"})))), "/result")),
         ("choice", call("choose", var("decoded"), get(inputs, "/seed"), get(inputs, "/deterministic", True))),
         ("proposal", call("tree.decode", get(var("choice"), "/value"))),
@@ -266,9 +296,16 @@ def full_file_program(namespace, plan, operations):
         ("unique", require(and_(compare("eq", length(var("keys")), length({"op": "unique", "value": var("keys")})),
             {"op":"not", "value":compare("in", const("$profile"), var("keys"))}), const(True), "unique-constructed-semantic-keys")),
         ("known", get(inputs, "/objective/identities", {})),
-        ("profile_id", branch(compare("in", const("$profile"), keys(var("known"))), at(var("known"), const("$profile")),
-            {"op": "identity", "namespace": var("target_namespace"), "seed": get(inputs, "/seed"), "stream": "E09-owned-profile"})),
-        ("ids", object_(var("keys"), "key", var("key"), branch(compare("in", var("key"), keys(var("known"))), at(var("known"), var("key")), identity))),
+        ("retained_identity_keys",map_({"op":"filter","value":get(proposal,"/objects"),"itemName":"row","body":compare("eq",get(var("row"),"/type"),const("character:identity"))},"row",get(var("row"),"/key"))),
+        ("vocal_fit_keys",map_({"op":"filter","value":get(proposal,"/mechanisms"),"itemName":"row","body":compare("eq",get(var("row"),"/program"),const({"nativeFitProgram":"character.vocalIdentity"}))},"row",get(var("row"),"/key"))),
+        ("profile_id", branch(compare("gt",length(var("retained_voice")),const(0)),get(var("retained_voice"),"/source/profile"),
+            branch(compare("in", const("$profile"), keys(var("known"))), at(var("known"), const("$profile")),
+                {"op": "identity", "namespace": var("target_namespace"), "seed": get(inputs, "/seed"), "stream": "E09-owned-profile"}))),
+        ("ids", object_(var("keys"), "key", var("key"), branch(and_(compare("gt",length(var("retained_voice")),const(0)),compare("in",var("key"),var("retained_identity_keys"))),
+            get(var("retained_voice"),"/source/identityObject"),branch(and_(compare("gt",length(var("retained_voice")),const(0)),compare("in",var("key"),var("vocal_fit_keys"))),
+                {"op":"identity","namespace":var("target_namespace"),"seed":record(seed=get(inputs,"/seed"),key=var("key"),retainedRevision=get(var("retained_voice"),"/source/revision"),
+                    fit={"op":"digest","domain":"native-vocal-fit-identity","value":get(at(var("fit_catalog"),const("character.vocalIdentity")),"/value")}),"stream":"E09-enriched-vocal-mechanism"},
+                branch(compare("in", var("key"), keys(var("known"))), at(var("known"), var("key")), identity))))),
         ("ids", merge(var("ids"), record(**{"$profile":var("profile_id")}))),
         ("owned", require(all_({"op": "entries", "value": var("ids")}, "pair", compare("eq", {"op": "text.slice", "value": at(var("pair"), const(1)), "start": const(0), "end": const(37)},
             concat(var("target_namespace"), const(":")))), const(True), "independent-target-semantic-authority")),
@@ -288,8 +325,8 @@ def full_file_program(namespace, plan, operations):
             state=get(var("reconstruction"),"/state"),sourceRevision=get(inputs,"/revision"),evidence=get(var("reconstruction"),"/evidence"),
             uncertainty=var("fit_uncertainty"),sourceScopes=object_(keys(var("fit_catalog")),"name",var("name"),get(at(var("fit_catalog"),var("name")),"/sourceScope")),
             independentlyAccepted=const(False))),const({})))),
-        *([("character",branch(compare("gt",length(var("reconstruction")),const(0)),call("closure.character-voice",var("objects"),var("content"),var("operations"),
-            var("data"),var("fit_catalog"),get(proposal,"/mechanisms"),var("ids")),record(objects=var("objects"),content=var("content"),operations=var("operations"),data=var("data"),uncertainty=const([])))),
+        *([("character",branch(or_(compare("gt",length(var("reconstruction")),const(0)),compare("gt",length(var("retained_voice")),const(0))),call("closure.character-voice",var("objects"),var("content"),var("operations"),
+            var("data"),var("fit_catalog"),get(proposal,"/mechanisms"),var("ids"),var("retained_voice")),record(objects=var("objects"),content=var("content"),operations=var("operations"),data=var("data"),uncertainty=const([])))),
             ("objects",get(var("character"),"/objects")),("content",get(var("character"),"/content")),("operations",get(var("character"),"/operations")),
             ("data",get(var("character"),"/data")),("fit_uncertainty",concat(var("fit_uncertainty"),get(var("character"),"/uncertainty")))] if derivative == "K01" else []),
         ("data", merge(var("data"),record(constructionIdentityMap=var("ids")),
@@ -304,9 +341,14 @@ def full_file_program(namespace, plan, operations):
                 {"op":"not","value":compare("in",const("character.voice"),keys(var("exports")))},
                 branch(compare("in",const("character.voice"),keys(var("exports"))),compare("eq",get(var("exports"),"/character.voice/object"),var("vocal_export")),const(True))),
                 const(True),"actual-Character-vocal-export-binding")),
-            ("exports",merge(var("exports"),branch(and_(compare("gt",length(var("reconstruction")),const(0)),compare("ne",var("vocal_export"),const(None))),
+            ("exports",branch(compare("eq",var("vocal_export"),get(var("retained_voice"),"/publicOperation",None)),
+                object_({"op":"filter","value":{"op":"entries","value":var("exports")},"itemName":"pair","body":compare("ne",at(var("pair"),const(0)),const("character.voice"))},
+                    "pair",at(var("pair"),const(0)),at(var("pair"),const(1))),var("exports"))),
+            ("exports",merge(var("exports"),branch(and_(compare("gt",length(var("reconstruction")),const(0)),compare("ne",var("vocal_export"),const(None)),
+                compare("ne",var("vocal_export"),get(var("retained_voice"),"/publicOperation",None))),
                 record(**{"character.voice":record(object=var("vocal_export"),contract=get(at(var("fit_catalog"),const("character.vocalIdentity")),"/contract"),
-                    policy=get(inputs,"/objective/export_policy"),closureRoots=array(record(table=const("mechanisms"),id=var("vocal_export"))))}),const({}))))] if derivative == "K01" else []),
+                    policy=branch(compare("ne",get(var("retained_voice"),"/publicOperation",None),const(None)),get(var("retained_voice"),"/exports/character.voice/policy"),get(inputs,"/objective/export_policy")),
+                    closureRoots=array(record(table=const("mechanisms"),id=var("vocal_export"))))}),const({}))))] if derivative == "K01" else []),
         ("resolver", require(const(derivative == "K07") if derivative == "K07" else compare("in", const("asterion.request.resolve"), keys(var("exports"))), const(True), "actual-human-request-resolver-closure")),
         ("exports", merge(var("exports"), record(**{"asterion.profile": record(object=var("profile_id"), contract=get(inputs, "/objective/profile_contract"),
             policy=get(inputs, "/objective/export_policy"), closureRoots=concat(array(record(table=const("objects"), id=var("profile_id"))),
@@ -318,9 +360,10 @@ def full_file_program(namespace, plan, operations):
         chunks=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/chunk")),map_(var("fit_resources"),"item",get(var("item"),"/chunk"))),
         ownedRoots=concat(map_(var("mechanisms"), "mechanism", get(var("mechanism"), "/ownedRoot")),
             flat(map_(var("assets"), "asset", map_(get(var("asset"), "/descriptor/chunks"), "chunk", get(var("chunk"), "/chunk")))),
-            map_(var("fit_resources"),"item",get(var("item"),"/ownedRoot"))),
+            map_(var("fit_resources"),"item",get(var("item"),"/ownedRoot")),get(var("retained_voice"),"/closureRoots",[])),
         assetTransfers=var("assets"), uncertainty=concat(get(proposal, "/uncertainty"),var("fit_uncertainty")), evidence=get(inputs, "/evidence"),
         discovery=get(proposal, "/discovery"), construction=record(proposal=proposal, provider=const(namespace), sourceRevision=get(inputs, "/revision"), seed=get(inputs, "/seed"),
+            retainedVocalKnowledge=var("retained_voice"),
             reconstruction=record(fittedKnowledge=var("fit_catalog"),uses=map_(var("fit_uses"),"use",record(
                 mechanism=at(var("ids"),get(var("use"),"/key")),fits=get(var("use"),"/fits"))),
                 resourceUses=map_(var("used_fit_resources"),"name",record(name=var("name"),object=call("closure.fit-resource-id",var("name"),const("asset")))),

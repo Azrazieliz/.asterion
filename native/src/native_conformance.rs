@@ -24,10 +24,11 @@ fn validate_pins(manifest:&RevisionManifest,store:&impl ChunkRead,budget:&RefCel
         let remaining=maximum.checked_sub(metadata).ok_or("E_RESOURCE_EXHAUSTED: exact foreign pin observation")?;
         let chunk=store.get_bounded(pin.manifest_chunk,remaining/3,cancel)?;
         if chunk.kind!=ChunkKind::MANIFEST{return Err("E_INTEGRITY: pinned manifest has another chunk kind".into());}
-        let observed=SignedManifest::from_bytes_bounded(&chunk.bytes,remaining/3)?;
-        if observed.manifest.namespace!=pin.namespace||observed.manifest.digest()?!=pin.revision{return Err("E_INTEGRITY: exact dependency namespace/revision differs from actual bytes".into());}
+        let charge=|work|budget.borrow_mut().charge(work,0);
+        let observed=SignedManifest::from_bytes_metered(&chunk.bytes,remaining/3,&charge)?;
+        if observed.manifest.namespace!=pin.namespace||observed.manifest.digest_metered(&charge)?!=pin.revision{return Err("E_INTEGRITY: exact dependency namespace/revision differs from actual bytes".into());}
         let genesis=store.get_bounded(observed.manifest.genesis,remaining/3,cancel)?;
-        if genesis.kind!=ChunkKind::AUTHORITY||genesis.bytes.len()>16<<10||Genesis::from_bytes(&genesis.bytes)?.namespace!=pin.namespace{
+        if genesis.kind!=ChunkKind::AUTHORITY||genesis.bytes.len()>16<<10||Genesis::from_bytes_metered(&genesis.bytes,&charge)?.namespace!=pin.namespace{
             return Err("E_INTEGRITY: dependency namespace genesis differs from actual bytes".into());
         }
         pins.insert(pin.manifest_chunk,(pin.namespace,pin.revision));
@@ -54,14 +55,14 @@ impl NativeSession{
             include_replay:replay,include_optional:optional,memory_bytes:maximum};
         let shared=RefCell::new(budget);let read_memory=Cell::new(maximum);
         let checked=reader.checked(|reference|{
-            // Charge source bytes and conservative native decode/crypto work
-            // before the checked reader allocates or reads the record.
-            let crypto=if reference.kind==ChunkKind::MANIFEST{6_400_000}else if reference.kind==ChunkKind::AUTHORITY{100_000}else{0};
+            // Read/hash admission is separate from metered canonical parsing
+            // and the exact signature count in the materialization traversal.
             let work=reference.raw_bytes.checked_mul(if reference.kind==ChunkKind::NATIVE{1}else{8})
-                .and_then(|work|work.checked_add(crypto+64)).ok_or("E_LIMIT: actual observation work")?;
-            let mut grant=shared.borrow_mut();grant.charge(work,reference.raw_bytes)?;Ok(grant.limits.memory_bytes.min(read_memory.get()))
+                .and_then(|work|work.checked_add(64)).ok_or("E_LIMIT: actual observation work")?;
+            let physical=reader.inventory().get(&reference.digest).ok_or("E_UNAVAILABLE: observed native record")?.length;
+            let mut grant=shared.borrow_mut();grant.charge(work,reference.raw_bytes.max(physical))?;Ok(grant.limits.memory_bytes.min(read_memory.get()))
         },cancel);
-        let plan=closure::plan(&checked,&roots,policy,cancel)?;
+        let plan=closure::plan_metered(&checked,&roots,policy,cancel,&|work|shared.borrow_mut().charge(work,0))?;
         let plan_memory=(plan.chunks.len()as u64).checked_add(plan.roots.len()as u64).and_then(|n|n.checked_mul(256)).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: retained closure observation")?;
         let working=maximum.checked_sub(plan_memory).filter(|n|*n>=65536).ok_or("E_RESOURCE_EXHAUSTED: closure observation and native checks")?;
         read_memory.set(working);
@@ -75,9 +76,9 @@ impl NativeSession{
         for(digest,reference)in &plan.chunks{
             if reference.kind!=ChunkKind::MANIFEST{continue;}
             let chunk=checked.get_bounded(*digest,working/4,cancel)?;
-            let observed=SignedManifest::from_bytes_bounded(&chunk.bytes,working/4)?;
+            let observed=SignedManifest::from_bytes_metered(&chunk.bytes,working/4,&|work|shared.borrow_mut().charge(work,0))?;
             let genesis=checked.get_bounded(observed.manifest.genesis,working/4,cancel)?;
-            if genesis.kind!=ChunkKind::AUTHORITY||genesis.bytes.len()>16<<10||Genesis::from_bytes(&genesis.bytes)?.namespace!=observed.manifest.namespace{
+            if genesis.kind!=ChunkKind::AUTHORITY||genesis.bytes.len()>16<<10||Genesis::from_bytes_metered(&genesis.bytes,&|work|shared.borrow_mut().charge(work,0))?.namespace!=observed.manifest.namespace{
                 return Err("E_INTEGRITY: reachable manifest namespace genesis differs from actual bytes".into());
             }
             drop(genesis);

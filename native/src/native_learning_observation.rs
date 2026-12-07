@@ -42,9 +42,8 @@ fn description(reader:&Reader,operations:&Value,weights:&Value,b:&mut Budget<'_>
         roots.insert(reader.manifest().manifest.exports.get(name).ok_or("E_INCOMPLETE: candidate lost a described exported mechanism")?.closure);
     }
     let memory=b.limits.memory_bytes/4;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();
-    let store=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory/2)},cancel);
-    let materialized=neutral::closure::plan(&store,&roots,neutral::closure::Limits{chunks:usize::try_from(memory/512)?.min(1_000_000),
-        bytes:maximum,depth:128,include_replay:false,include_optional:false,memory_bytes:memory},cancel)?;
+    let materialized=crate::native_storage::plan(reader,&roots,neutral::closure::Limits{chunks:usize::try_from(memory/512)?.min(1_000_000),
+        bytes:maximum,depth:128,include_replay:false,include_optional:false,memory_bytes:memory},b)?;
     let mut bytes=0u64;let mut weighted=0.0;let mut by_kind=BTreeMap::<String,u64>::new();
     for reference in materialized.chunks.values(){
         bytes=bytes.checked_add(reference.raw_bytes).ok_or("E_LIMIT: actual description bytes")?;

@@ -10,6 +10,8 @@ use std::{collections::{BTreeMap,BTreeSet},io::{Read,Seek,SeekFrom},path::{Path,
     sync::atomic::{AtomicBool,Ordering}};
 use sha2::{Digest as HashDigest,Sha256};
 use ed25519_dalek::SigningKey;
+use std::cell::RefCell;
+#[path="native_construct_budget.rs"]mod accounting;
 
 fn table_kind(table:&str)->Result<ChunkKind>{match table{
     "objects"=>Ok(ChunkKind::OBJECT),"assertions"=>Ok(ChunkKind::ASSERTION),
@@ -33,7 +35,7 @@ fn semantic_references(v:&Value,out:&mut BTreeSet<String>){match v{
     Value::String(s)=>{if SemanticId::from_str(s).is_ok(){out.insert(s.clone());}},
     Value::Array(a)=>for x in a{semantic_references(x,out);},
     Value::Object(o)=>for x in o.values(){semantic_references(x,out);},_=>{}}}
-fn stored_record(store:&impl ChunkRead,manifest:&RevisionManifest,id:&str)->Result<(String,Value,Digest)>{
+fn stored_record(store:&impl ChunkRead,manifest:&RevisionManifest,id:&str,memory:u64)->Result<(String,Value,Digest)>{
     let semantic=SemanticId::from_str(id)?;
     if semantic.namespace!=manifest.namespace{return Err("E_SCOPE: foreign canonical record lookup".into());}
     let mut found=None;
@@ -41,7 +43,7 @@ fn stored_record(store:&impl ChunkRead,manifest:&RevisionManifest,id:&str)->Resu
         if let Some(hash)=(MerkleMap{root:Some(*root)}).get(store,&semantic.key())?{
             if found.is_some(){return Err("E_IDENTITY: semantic ID occurs in multiple foundation tables".into());}
             let chunk=store.get(hash)?;if chunk.kind!=table_kind(table)?{return Err("E_INTEGRITY: stored semantic record kind".into());}
-            let value=projection(&cbor::decode(&chunk.bytes,Default::default())?)?;
+            let value=projection(&cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/4)?)?)?;
             if value["id"]!=id{return Err("E_INTEGRITY: stored semantic identity".into());}
             found=Some((table.clone(),value,hash));
         }
@@ -74,15 +76,19 @@ pub(crate) fn refresh_closures(store:&mut impl ChunkWrite,manifest:&mut Revision
         export.closure=store.put(ChunkKind::CLOSURE,&Closure{operation:name.clone(),roots:edges}.bytes()?)?;
     }Ok(())
 }
-fn source_chunk(q:&Value,limits:ReadLimits)->Result<Vec<u8>>{
+fn source_chunk(q:&Value,limits:ReadLimits,budget:&mut operative::Budget<'_>)->Result<Vec<u8>>{
     let data=if let Some(path)=q["path"].as_str(){
         let mut f=std::fs::File::open(path)?;let offset=q["offset"].as_u64().unwrap_or(0);
         let length=q["length"].as_u64().unwrap_or(f.metadata()?.len().checked_sub(offset).ok_or("E_RANGE: chunk source")?);
         if length>limits.raw_record_bytes{return Err("E_LIMIT: source chunk admission".into());}
+        budget.charge(length.checked_mul(2).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: source chunk work")?,length)?;
         f.seek(SeekFrom::Start(offset))?;let mut data=Vec::with_capacity(usize::try_from(length)?);
         f.take(length).read_to_end(&mut data)?;
         if data.len() as u64!=length{return Err("E_IO: truncated native source chunk".into());}data
     }else{
+        let length=q["bytes"].as_array().ok_or("E_TYPE: inline source bytes")?.len()as u64;
+        if length>limits.raw_record_bytes{return Err("E_LIMIT: inline native chunk".into());}
+        budget.charge(length.checked_mul(4).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: inline source work")?,0)?;
         let data=serde_json::from_value::<Vec<u8>>(q["bytes"].clone())?;
         if data.len() as u64>limits.raw_record_bytes{return Err("E_LIMIT: inline native chunk".into());}data
     };
@@ -135,9 +141,9 @@ fn nexus_evidence(writer:&mut Writer,descriptor:&Value,namespace:NamespaceId,bud
         let count=(size-offset).min(block_size);budget.charge(count.div_ceil(64)+1,count)?;
         let bytes=&mut block[..usize::try_from(count)?];input.read_exact(bytes)?;
         fresh(descriptor)?;budget.check()?;digest.update(&*bytes);
-        let reference=writer.put_chunk(ChunkKind::NATIVE,bytes,Codec::Raw)?;
-        roots.insert(reference.digest);
-        chunks.push(json!({"chunk":reference.digest.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":count}));
+        let digest=crate::native_storage::put(writer,ChunkKind::NATIVE,bytes,budget)?;
+        roots.insert(digest);
+        chunks.push(json!({"chunk":digest.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":count}));
         offset+=count;
     }
     budget.charge(1,1)?;let mut extra=[0u8;1];
@@ -154,27 +160,34 @@ fn nexus_evidence(writer:&mut Writer,descriptor:&Value,namespace:NamespaceId,bud
 }
 
 pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    let mut budget=operative::Budget::new(accounting::limits(q)?,cancel);construct_metered(q,cancel,&mut budget)
+}
+pub(crate) fn construct_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
-    let mut raw=Vec::new();std::fs::File::open(operative::field(q,"signingKeyFile")?)?.take(33).read_to_end(&mut raw)?;
-    if raw.len()!=32{return Err("E_AUTHORITY: private signing capability extent".into());}
-    let key=ed25519_dalek::SigningKey::from_bytes(raw.as_slice().try_into()?);raw.fill(0);
-    construct_owned(q,cancel,&key)
+    accounting::run(q,budget,|budget|{let key=accounting::key(q,budget)?;construct_inner(q,cancel,&key,budget)})
 }
 /// Existing native sessions already hold their owner's signing capability.
 /// Conversational canonical maintenance must not serialize that secret or
 /// create a temporary private-key file merely to use the same publication CAS.
-pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::SigningKey)->Result<Value>{
+pub(crate) fn construct_owned_metered(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
+    accounting::run(q,budget,|budget|construct_inner(q,cancel,key,budget))
+}
+fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
     let path=Path::new(operative::field(q,"path")?);let namespace=NamespaceId::from_str(operative::field(q,"namespace")?)?;
-    let profile=Profile::parse(operative::field(q,"profile")?)?;let trust=trust(q)?;let limits=ReadLimits::default();
+    let profile=Profile::parse(operative::field(q,"profile")?)?;let trust=trust(q)?;let limits=crate::native_storage::limits(budget.limits.memory_bytes)?;
     if trust.revoked.contains(&key.verifying_key().to_bytes())||!trust.keys.get(&namespace).is_some_and(|keys|keys.contains(&key.verifying_key().to_bytes())){
         return Err("E_AUTHORITY: construction signing key is not trusted".into());
     }
     let expected=q["expectedRevision"].as_str().map(Digest::from_str).transpose()?;
-    let existing=expected.map(|revision|Reader::open_revision(path,limits,revision,|m|trust.authorize(m))).transpose()?;
+    let existing=expected.map(|revision|crate::native_open::reader(path,limits,Some(revision),Some(&trust),budget)).transpose()?;
     if existing.as_ref().is_some_and(|r|r.manifest().manifest.namespace!=namespace||r.manifest().manifest.profile!=Some(profile)){
         return Err("E_AUTHORITY: update changes independent file identity/profile".into());
     }
+    let resident=existing.as_ref().map(Reader::resident_bytes).transpose()?.unwrap_or(0);
+    budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(resident).filter(|n|*n>=1<<20)
+        .ok_or("E_RESOURCE_EXHAUSTED: construction retained parent")?;
+    let memory=budget.limits.memory_bytes;let limits=crate::native_storage::limits(memory)?;
     // A create is staged in the destination directory and is exposed by a
     // create-only hard link only after its complete commit is durable.
     let staging=if expected.is_none(){
@@ -183,11 +196,13 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
         Some(parent.join(format!(".asterion-create-{}",NamespaceId::mint()?)))
     }else{None};
     let write_path=staging.as_deref().unwrap_or(path);
-    let mut writer=if let Some(expected)=expected{Writer::append(path,limits,expected,|m|trust.authorize(m))?}else{Writer::create(write_path,limits)?};
+    let mut raw_writer=if let Some(expected)=expected{crate::native_open::append(path,limits,expected,None,&trust,budget)?}else{
+        crate::native_storage::retain(budget,neutral::container::HEADER_BYTES)?;Writer::create(write_path,limits)?};
+    let mut writer=crate::native_storage::Store{writer:&mut raw_writer,budget:RefCell::new(budget)};
     let outcome=(||{
         let genesis=if let Some(existing)=&existing{existing.manifest().manifest.genesis}else{
-            let genesis=Genesis::bind(namespace,q["ownerLabel"].as_str().unwrap_or("independent file owner"),&key)?;
-            writer.put(ChunkKind::AUTHORITY,&genesis.bytes()?)?
+            let genesis=crate::native_storage::genesis(namespace,q["ownerLabel"].as_str().unwrap_or("independent file owner"),key,writer.budget.get_mut())?;
+            writer.put(ChunkKind::AUTHORITY,&genesis)?
         };
         let mut manifest=existing.as_ref().map(|r|r.manifest().manifest.clone()).unwrap_or(RevisionManifest::new(namespace,genesis,Some(profile))?);
         manifest.parents=expected.into_iter().collect();
@@ -201,8 +216,9 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
             if !matches!(chunk_kind,ChunkKind::NATIVE|ChunkKind::OBJECT|ChunkKind::ASSERTION|ChunkKind::RELATION|ChunkKind::MECHANISM|ChunkKind::AUTHORITY|ChunkKind::CLOSURE){
                 return Err("E_PERMISSION: caller cannot forge container indexes or manifests".into());
             }
-            let data=source_chunk(descriptor,limits)?;let reference=writer.put_chunk(chunk_kind,&data,Codec::Raw)?;
-            if descriptor.get("expectedDigest").is_some_and(|v|v!=reference.digest.to_string()){return Err("E_INTEGRITY: native digest mismatch".into());}
+            writer.budget.get_mut().branch()?;
+            let data=source_chunk(descriptor,limits,writer.budget.get_mut())?;let digest=writer.put(chunk_kind,&data)?;
+            if descriptor.get("expectedDigest").is_some_and(|v|v!=digest.to_string()){return Err("E_INTEGRITY: native digest mismatch".into());}
         }
         let mut canonical_records=BTreeMap::<String,Value>::new();let mut canonical_receipt=Value::Null;let mut canonical_accounting=Value::Null;
         let mut canonical_replacements=BTreeMap::<Digest,ChunkRef>::new();
@@ -220,12 +236,10 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
                 return Err("E_PERMISSION: isolated owner-authorized canonical K07 maintenance on existing revision".into());
             }
             let object=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object.to_string();
-            let(_,root,old_profile_hash)=stored_record(&writer,&manifest,&object)?;
-            let resource_limits=q.get("budget").map(|v|serde_json::from_value::<operative::Limits>(v.clone())).transpose()?.unwrap_or_default();
-            let mut budget=operative::Budget::new(resource_limits,cancel);
-            let maintenance=if q.get("canonicalMaintenance").is_some(){crate::canonical_catalog::maintain(&mut writer,&root,action,namespace,&mut budget)?}
-                else{crate::canonical_series::maintain(&mut writer,&root,action,namespace,&mut budget)?};
-            canonical_accounting=budget.receipt();
+            let(_,root,old_profile_hash)=stored_record(&writer,&manifest,&object,memory)?;
+            let maintenance=if q.get("canonicalMaintenance").is_some(){crate::canonical_catalog::maintain(writer.writer,&root,action,namespace,writer.budget.get_mut())?}
+                else{crate::canonical_series::maintain(writer.writer,&root,action,namespace,writer.budget.get_mut())?};
+            canonical_accounting=writer.budget.get_mut().receipt();
             match maintenance{
                 crate::canonical_series::Maintenance::Unchanged(mut result)=>{
                     result["revision"]=json!(expected.ok_or("E_STALE")?.to_string());result["canonicalIndexAccounting"]=canonical_accounting;return Ok(result);
@@ -238,12 +252,11 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
                 }
             }
         }
-        let mut nexus_records=BTreeMap::<String,Value>::new();let mut nexus_receipts=Vec::new();
+        let mut nexus_records=BTreeMap::<String,Value>::new();let mut nexus_receipts=Vec::new();let mut nexus_retained=0u64;
         if let Some(originals)=q.get("nexusOriginals"){
             let originals=originals.as_array().ok_or("E_TYPE: Nexus original acquisition list")?;
-            let resource_limits=q.get("budget").map(|v|serde_json::from_value::<operative::Limits>(v.clone())).transpose()?.unwrap_or_default();
-            let mut budget=operative::Budget::new(resource_limits,cancel);
             for descriptor in originals{
+                writer.budget.get_mut().branch()?;
                 let id=operative::field(descriptor,"object")?;
                 let semantic=SemanticId::from_str(id)?;
                 if semantic.namespace!=namespace||nexus_records.contains_key(id)||q["records"]["objects"].get(id).is_some(){
@@ -254,20 +267,25 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
                         return Err("E_IDENTITY: Nexus evidence acquisition may not replace an existing semantic identity".into());
                     }
                 }
-                let(id,record,roots)=nexus_evidence(&mut writer,descriptor,namespace,&mut budget,limits)?;
+                let(id,record,roots)=nexus_evidence(writer.writer,descriptor,namespace,writer.budget.get_mut(),limits)?;
+                nexus_retained=nexus_retained.checked_add(crate::native_program::value_bytes(&record,memory/8,0)?+4096)
+                    .filter(|n|*n<=memory/8).ok_or("E_RESOURCE_EXHAUSTED: Nexus evidence record retention")?;
                 manifest.evidence_roots.extend(roots);
                 nexus_receipts.push(json!({"object":id,"nexusId":record["payload"]["source"]["asset"],"sha256":record["payload"]["sha256"],
                     "bytes":record["payload"]["size"],"state":"byte-verified","trainingAdmission":"pending"}));
                 nexus_records.insert(id,record);
             }
         }
-        let mut records=BTreeMap::<String,(String,Value,Digest)>::new();
+        let mut records=BTreeMap::<String,(String,Value,Digest)>::new();let mut retained_records=0u64;
         for table in ["objects","assertions","relations","mechanisms"]{
             let values=q["records"][table].as_object().ok_or("E_TYPE: required four native record tables")?;
             let mut index=MerkleMap{root:manifest.semantic_roots.get(table).copied()};
             for (id,record) in values.iter().chain(nexus_records.iter().filter(|_|table=="objects"))
                 .chain(canonical_records.iter().filter(|_|table=="objects")){
-                if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native record construction".into());}
+                writer.budget.get_mut().branch()?;
+                let size=crate::native_program::value_bytes(record,memory/8,0)?;
+                retained_records=retained_records.checked_add(size+512).filter(|n|*n<=memory/8).ok_or("E_RESOURCE_EXHAUSTED: construction record table retention")?;
+                writer.budget.get_mut().charge(size.div_ceil(16)+1,0)?;
                 let semantic=SemanticId::from_str(id)?;
                 if semantic.namespace!=namespace||record["id"]!=*id||record["type"].as_str().is_none_or(str::is_empty)||record.get("payload").is_none(){
                     return Err("E_TYPE: native record identity/type/payload".into());
@@ -281,12 +299,12 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
                 }
                 let old_hash=if canonical_records.contains_key(id){index.get(&writer,&semantic.key())?}else{None};
                 if let Some(hash)=old_hash{
-                    let chunk=writer.get(hash)?;let old=projection(&cbor::decode(&chunk.bytes,Default::default())?)?;
+                    let chunk=writer.get(hash)?;let old=projection(&cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/8)?)?)?;
                     crate::canonical_catalog::preserve_semantic_identity(Some(&old),record)?;
                 }
                 if table=="objects"&&!canonical_records.contains_key(id){
                     let old=index.get(&writer,&semantic.key())?.map(|hash|->Result<Value>{
-                        let chunk=writer.get(hash)?;projection(&cbor::decode(&chunk.bytes,Default::default())?)
+                        let chunk=writer.get(hash)?;projection(&cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/8)?)?)
                     }).transpose()?;
                     if profile==Profile::Knowledge(7){crate::canonical_series::protect_generic_change(old.as_ref(),record)?;}
                     crate::native_session::protect_operational_memory(old.as_ref(),record)?;
@@ -302,10 +320,9 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
         if canonical_records.is_empty(){
             if let Some(existing)=&existing{
                 let mut writes=records.keys().cloned().collect::<BTreeSet<_>>();
-                let memory=q["budget"]["memory_bytes"].as_u64().unwrap_or(256<<20);
                 crate::canonical_catalog::synchronize_candidate_indexes(&mut writer,&existing.manifest().manifest,&mut manifest,&mut writes,memory)?;
                 if let Some(profile)=manifest.exports.get("asterion.profile"){
-                    let id=profile.object.to_string();if writes.contains(&id){records.insert(id.clone(),stored_record(&writer,&manifest,&id)?);}
+                    let id=profile.object.to_string();if writes.contains(&id){records.insert(id.clone(),stored_record(&writer,&manifest,&id,memory)?);}
                 }
             }
         }
@@ -313,11 +330,12 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
         // degrading their original canonical representation.
         let mut lookup=|id:&str|->Result<(String,Value,Digest)>{
             if let Some(r)=records.get(id){return Ok(r.clone());}
-            stored_record(&writer,&manifest,id)
+            stored_record(&writer,&manifest,id,memory)
         };
         let export_specs=q["exports"].as_object().ok_or("E_INCOMPLETE: native exports")?;
-        let mut pending_exports=Vec::new();
+        let mut pending_exports=Vec::new();let mut pending_export_bytes=0u64;
         for(name,descriptor)in export_specs{
+            writer.budget.borrow_mut().branch()?;
             let object=SemanticId::from_str(operative::field(descriptor,"object")?)?;
             if object.namespace!=namespace{return Err("E_AUTHORITY: foreign export".into());}
             let mut pending=BTreeSet::from([object.to_string()]);let mut seen=BTreeSet::new();let mut edges=BTreeMap::new();
@@ -326,12 +344,16 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
                 else{let reference=ChunkRef::from_value(&native_value(root)?)?;reference.verify(&writer.get(reference.digest)?)?;edges.insert(reference.digest,reference);}
             }}
             while let Some(id)=pending.pop_first(){
+                writer.budget.borrow_mut().branch()?;
                 if !seen.insert(id.clone()){continue;}
-                if seen.len()>1_000_000{return Err("E_LIMIT: semantic closure extent".into());}
+                if (seen.len()as u64+pending.len()as u64+edges.len()as u64).checked_mul(512).is_none_or(|n|n>memory/8){return Err("E_RESOURCE_EXHAUSTED: semantic closure extent".into());}
                 let semantic=SemanticId::from_str(&id)?;if semantic.namespace!=namespace{continue;}
                 let(table,value,hash)=lookup(&id)?;let chunk=writer.get(hash)?;if chunk.kind!=table_kind(&table)?{return Err("E_INTEGRITY: semantic closure kind".into());}
                 edges.insert(hash,ChunkRef::from_chunk(&chunk));semantic_references(&value,&mut pending);
             }
+            pending_export_bytes=pending_export_bytes.checked_add(crate::native_program::value_bytes(descriptor,memory/8,0)?)
+                .and_then(|n|n.checked_add((edges.len()as u64).checked_mul(256)?)).and_then(|n|n.checked_add(1024))
+                .filter(|n|*n<=memory/8).ok_or("E_RESOURCE_EXHAUSTED: pending executable closure retention")?;
             pending_exports.push((name.clone(),object,descriptor.clone(),edges.into_values().collect::<Vec<_>>()));
         }
         drop(lookup);
@@ -367,14 +389,15 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
         // An update can submit only changed records. Admission still sees the
         // complete resulting profile closure, including unchanged native
         // resources and mechanisms retained in the persistent semantic maps.
-        let mut pending=BTreeSet::from([export.object.to_string()]);let mut seen=BTreeSet::new();let mut admission_bytes=0usize;
+        let mut pending=BTreeSet::from([export.object.to_string()]);let mut seen=BTreeSet::new();
         while let Some(id)=pending.pop_first(){
-            if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native profile admission".into());}
+            writer.budget.get_mut().branch()?;
             if !seen.insert(id.clone()){continue;}
-            if seen.len()>1_000_000{return Err("E_LIMIT: profile semantic closure".into());}
+            if (seen.len()as u64+pending.len()as u64).checked_mul(512).is_none_or(|n|n>memory/8){return Err("E_RESOURCE_EXHAUSTED: profile semantic closure".into());}
             if SemanticId::from_str(&id)?.namespace!=namespace{continue;}
-            if !records.contains_key(&id){let record=stored_record(&writer,&manifest,&id)?;
-                admission_bytes=admission_bytes.checked_add(writer.get(record.2)?.bytes.len()).filter(|n|*n<=512<<20).ok_or("E_LIMIT: retained profile admission bytes")?;
+            if !records.contains_key(&id){let record=stored_record(&writer,&manifest,&id,memory)?;
+                let size=crate::native_program::value_bytes(&record.1,memory/8,0)?;
+                retained_records=retained_records.checked_add(size+512).filter(|n|*n<=memory/8).ok_or("E_RESOURCE_EXHAUSTED: retained profile admission records")?;
                 records.insert(id.clone(),record);
             }
             semantic_references(&records.get(&id).ok_or("E_INCOMPLETE: profile record")?.1,&mut pending);
@@ -389,17 +412,21 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
             else{snapshot[table][id]=record.clone();}
             if record["payload"]["chunks"].is_array()&&record["payload"]["size"].is_u64(){snapshot["resources"][id]=record["payload"].clone();}
         }
+        writer.budget.get_mut().charge(retained_records.checked_mul(32).ok_or("E_LIMIT: native structural admission work")?,0)?;
         let admission=crate::derivatives::validate(&snapshot,&json!({"method":"derivativeValidate"}))?;
         if admission["state"]!="structurally-admissible"{return Err(format!("E_INCOMPLETE: native profile {}",admission).into());}
         // Closure verification here checks real materialized bytes. It does
         // not assert production competence or substitute empirical release.
         let epoch=q["authorityEpoch"].as_u64().unwrap_or_else(||existing.as_ref().and_then(|r|r.manifest().signatures.iter().map(|s|s.scope.epoch).max()).unwrap_or(0));
-        let signed=SignedManifest::sign(manifest,AuthorityScope::publication(namespace,epoch),&key)?;trust.authorize(&signed)?;
-        neutral::closure::plan(&writer,&signed.manifest.required_roots(true),Default::default(),cancel)?;
-        let revision=signed.manifest.digest()?;
+        let signed=crate::native_storage::sign(manifest,AuthorityScope::publication(namespace,epoch),key,writer.budget.get_mut())?;
+        crate::native_storage::authorize(&signed,&trust,writer.budget.get_mut())?;
+        neutral::closure::plan_metered(&writer,&signed.manifest.required_roots(true),neutral::closure::Limits{
+            chunks:limits.directory_entries,memory_bytes:memory/2,bytes:limits.closure_bytes,include_replay:true,..Default::default()},cancel,&|work|writer.budget.borrow_mut().charge(work,0))?;
+        let revision=crate::native_storage::revision(&signed.manifest,writer.budget.get_mut())?;
         let object=signed.manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: native profile export")?.object.to_string();
-        let manifest_chunk=signed.chunk_digest()?.to_string();
-        writer.commit(signed,|m|trust.authorize(m),cancel)?;
+        let maximum=q["maximumCandidateBytes"].as_u64().unwrap_or(limits.closure_bytes);
+        let commit=crate::native_storage::commit(writer.writer,signed,&trust,writer.budget.get_mut(),memory,maximum)?;
+        let manifest_chunk=commit.manifest_digest.to_string();
         Ok(json!({"path":path,"namespace":namespace.to_string(),"revision":revision.to_string(),"profile":profile.to_string(),
             "object":object,"manifestChunk":manifest_chunk,
             "nativeProfileValid":true,"closureVerified":true,"profileAdmission":admission,
@@ -408,6 +435,7 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
             "canonicalSeriesMaintenance":if q.get("canonicalSeriesMaintenance").is_some(){canonical_receipt.clone()}else{Value::Null}}))
     })();
     drop(writer);
+    drop(raw_writer);
     match outcome{
         Ok(result)=>{
             if let Some(staging)=&staging{
@@ -422,39 +450,43 @@ pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::Si
     }
 }
 
-fn file_hash(path:&Path,maximum:u64,cancel:&AtomicBool)->Result<(String,u64)>{
-    let mut file=std::fs::File::open(path)?;let mut digest=Sha256::new();let mut total=0u64;let mut block=[0u8;65536];
-    loop{
-        if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: candidate byte verification".into());}
-        let count=file.read(&mut block)?;if count==0{break;}
-        total=total.checked_add(count as u64).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: candidate byte grant")?;
-        digest.update(&block[..count]);
-    }Ok((format!("{:x}",digest.finalize()),total))
+fn file_hash(path:&Path,maximum:u64,budget:&mut operative::Budget<'_>)->Result<(String,u64)>{
+    let mut file=std::fs::File::open(path)?;let size=file.metadata()?.len();
+    if size>maximum{return Err("E_RESOURCE_EXHAUSTED: candidate byte grant".into());}
+    let mut digest=Sha256::new();let mut total=0u64;let mut block=[0u8;65536];
+    while total<size{
+        let count=(size-total).min(block.len()as u64);budget.charge(count.checked_mul(2).ok_or("E_LIMIT: candidate hash work")?+1,count)?;
+        file.read_exact(&mut block[..usize::try_from(count)?])?;digest.update(&block[..usize::try_from(count)?]);total+=count;
+    }
+    budget.charge(1,1)?;if file.read(&mut block[..1])?!=0{return Err("E_INTEGRITY: candidate extent changed".into());}
+    Ok((format!("{:x}",digest.finalize()),total))
 }
 /// Stage a complete actual file before independent execution/quality review.
 /// This function does not move the final target or claim empirical acceptance.
 pub fn stage_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
-    if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host candidate construction grant".into());}
-    let mut raw=Vec::new();std::fs::File::open(operative::field(q,"signingKeyFile")?)?.take(33).read_to_end(&mut raw)?;
-    if raw.len()!=32{return Err("E_AUTHORITY: private signing capability extent".into());}
-    let key=SigningKey::from_bytes(raw.as_slice().try_into()?);raw.fill(0);
-    stage_candidate_owned(q,cancel,&key)
+    let mut budget=operative::Budget::new(accounting::limits(q)?,cancel);stage_candidate_metered(q,cancel,&mut budget)
 }
-pub(crate) fn stage_candidate_owned(q:&Value,cancel:&AtomicBool,key:&SigningKey)->Result<Value>{
+pub(crate) fn stage_candidate_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
+    if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host candidate construction grant".into());}
+    accounting::run(q,budget,|budget|{let key=accounting::key(q,budget)?;stage_candidate_inner(q,cancel,&key,budget)})
+}
+pub(crate) fn stage_candidate_owned_metered(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
+    accounting::run(q,budget,|budget|stage_candidate_inner(q,cancel,key,budget))
+}
+fn stage_candidate_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut operative::Budget<'_>)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: host candidate construction grant".into());}
     let staging=Path::new(operative::field(q,"stagingPath")?);let target=Path::new(operative::field(q,"path")?);
     if staging==target||staging.exists(){return Err("E_CONFLICT: candidate staging must be a separate unused destination".into());}
-    let trust=trust(q)?;
+    let trust=trust(q)?;let maximum=q["maximumCandidateBytes"].as_u64().unwrap_or(ReadLimits::default().closure_bytes);
     if let Some(expected)=q["expectedRevision"].as_str(){
         let base=Path::new(operative::field(q,"baseFile")?);
-        let reader=Reader::open_revision(base,ReadLimits::default(),expected.parse()?,|m|trust.authorize(m))?;
+        let reader=crate::native_open::reader(base,crate::native_storage::limits(budget.limits.memory_bytes)?,Some(expected.parse()?),Some(&trust),budget)?;
         if reader.manifest().manifest.namespace.to_string()!=operative::field(q,"namespace")?{return Err("E_AUTHORITY: candidate baseline namespace".into());}
-        Writer::materialize(&reader,staging,ReadLimits::default(),true,|m|trust.authorize(m),cancel)?;
+        crate::native_storage::materialize(&reader,staging,&trust,budget,maximum)?;
     }
     let mut request=q.clone();request["path"]=json!(staging);
-    let mut result=construct_owned(&request,cancel,key)?;
-    let maximum=q["maximumCandidateBytes"].as_u64().unwrap_or(ReadLimits::default().closure_bytes);
-    let(hash,bytes)=file_hash(staging,maximum,cancel)?;
+    let mut result=construct_inner(&request,cancel,key,budget)?;
+    let(hash,bytes)=file_hash(staging,maximum,budget)?;
     result["candidateFile"]=json!(staging);result["candidateSha256"]=json!(hash);result["candidateBytes"]=json!(bytes);
     result["targetPath"]=json!(target);result["state"]=json!("private_unpublished_candidate");result["published"]=json!(false);
     Ok(result)
@@ -462,6 +494,12 @@ pub(crate) fn stage_candidate_owned(q:&Value,cancel:&AtomicBool,key:&SigningKey)
 /// Publish exactly the independently inspected bytes under a stable target
 /// lock. The private candidate is retained for its review/evidence lineage.
 pub fn publish_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
+    let mut budget=operative::Budget::new(accounting::limits(q)?,cancel);publish_candidate_metered(q,cancel,&mut budget)
+}
+pub(crate) fn publish_candidate_metered(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
+    accounting::run(q,budget,|budget|publish_candidate_inner(q,cancel,budget))
+}
+fn publish_candidate_inner(q:&Value,cancel:&AtomicBool,budget:&mut operative::Budget<'_>)->Result<Value>{
     use std::io::Write;use fs2::FileExt;
     if q["construct"]!=true||q["edit"]!=true||q["publicationGrant"]!=true{return Err("E_PERMISSION: host candidate publication capability".into());}
     let source=Path::new(operative::field(q,"candidateFile")?);let target=Path::new(operative::field(q,"path")?);
@@ -470,11 +508,16 @@ pub fn publish_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
     let revision=Digest::from_str(operative::field(q,"revision")?)?;let trust=trust(q)?;
     let mut candidate=std::fs::OpenOptions::new().read(true).open(source)?;
     FileExt::try_lock_shared(&candidate)?;
-    let reader=Reader::open(source,ReadLimits::default(),|m|trust.authorize(m))?;
-    if reader.revision()!=revision||reader.manifest().manifest.namespace!=namespace||q["manifestChunk"]!=reader.manifest().chunk_digest()?.to_string(){
+    let reader=crate::native_open::reader(source,crate::native_storage::limits(budget.limits.memory_bytes)?,None,Some(&trust),budget)?;
+    if reader.revision()!=revision||reader.manifest().manifest.namespace!=namespace||q["manifestChunk"]!=reader.commit().manifest_digest.to_string(){
         return Err("E_STALE: reviewed candidate file identity changed".into());
     }
-    reader.verify_closure(true,cancel)?;
+    budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(reader.resident_bytes()?).filter(|n|*n>=1<<20)
+        .ok_or("E_RESOURCE_EXHAUSTED: publication candidate retention")?;
+    let maximum=q["maximumCandidateBytes"].as_u64().unwrap_or(ReadLimits::default().closure_bytes);
+    let closure_memory=budget.limits.memory_bytes/2;
+    crate::native_storage::plan(&reader,&reader.manifest().manifest.required_roots(true),neutral::closure::Limits{
+        bytes:maximum,memory_bytes:closure_memory,include_replay:true,..Default::default()},budget)?;
     let parent=target.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let filename=target.file_name().ok_or("E_PATH: final file name")?;
     let mut lock_name=filename.to_os_string();lock_name.push(".publication.lock");
@@ -490,10 +533,12 @@ pub fn publish_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
         Err(error)=>return Err(error.into()),
     };
     let existing=match std::fs::metadata(target){
-        Ok(_)=>Some(Reader::open(target,ReadLimits::default(),|m|trust.authorize(m))?),
+        Ok(_)=>Some(crate::native_open::reader(target,crate::native_storage::limits(budget.limits.memory_bytes)?,None,Some(&trust),budget)?),
         Err(error)if error.kind()==std::io::ErrorKind::NotFound=>None,
         Err(error)=>return Err(error.into()),
     };
+    budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(existing.as_ref().map(Reader::resident_bytes).transpose()?.unwrap_or(0))
+        .filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: publication target retention")?;
     match (expected,&existing){
         (None,None)=>{},
         (Some(old),Some(existing))if existing.revision()==old&&existing.manifest().manifest.namespace==namespace=>{
@@ -505,18 +550,20 @@ pub fn publish_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
         _=>return Err("E_CONFLICT: target changed before candidate publication".into()),
     }
     let mut staged=tempfile::NamedTempFile::new_in(parent)?;let mut hash=Sha256::new();let mut block=[0u8;65536];let mut bytes=0u64;
-    let maximum=q["maximumCandidateBytes"].as_u64().unwrap_or(ReadLimits::default().closure_bytes);
-    loop{
+    let extent=candidate.metadata()?.len();if extent>maximum{return Err("E_RESOURCE_EXHAUSTED: candidate publication bytes".into());}
+    while bytes<extent{
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: candidate publication".into());}
-        let count=candidate.read(&mut block)?;if count==0{break;}
-        bytes=bytes.checked_add(count as u64).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: candidate publication bytes")?;
-        staged.write_all(&block[..count])?;hash.update(&block[..count]);
+        let count=(extent-bytes).min(block.len()as u64);
+        budget.charge(count.checked_mul(2).ok_or("E_LIMIT: publication copy work")?+1,count)?;crate::native_storage::retain(budget,count)?;
+        let count=usize::try_from(count)?;candidate.read_exact(&mut block[..count])?;
+        staged.write_all(&block[..count])?;hash.update(&block[..count]);bytes+=count as u64;
     }
+    budget.charge(1,1)?;if candidate.read(&mut block[..1])?!=0{return Err("E_INTEGRITY: publication candidate extent changed".into());}
     let digest=format!("{:x}",hash.finalize());
     if digest!=operative::field(q,"candidateSha256")?{return Err("E_INTEGRITY: independently reviewed candidate bytes changed".into());}
     staged.as_file().sync_all()?;
     if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: candidate publication promotion revoked".into());}
-    trust.authorize(reader.manifest())?;
+    crate::native_storage::authorize(reader.manifest(),&trust,budget)?;
     if existing.is_some(){
         let (file,temporary)=staged.keep()?;drop(file);let outcome=operative::durable::replace(&temporary,target);
         if outcome.is_err(){let _=std::fs::remove_file(&temporary);}outcome?;
@@ -524,6 +571,6 @@ pub fn publish_candidate(q:&Value,cancel:&AtomicBool)->Result<Value>{
     drop(target_lock);
     let object=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: candidate profile")?.object.to_string();
     Ok(json!({"path":target,"namespace":namespace.to_string(),"revision":revision.to_string(),"object":object,
-        "manifestChunk":reader.manifest().chunk_digest()?.to_string(),"sha256":digest,"bytes":bytes,"published":true,
+        "manifestChunk":reader.commit().manifest_digest.to_string(),"sha256":digest,"bytes":bytes,"published":true,
         "byteIdenticalToReviewedCandidate":true,"empiricalReleaseVerified":false,"review":q["review"]}))
 }

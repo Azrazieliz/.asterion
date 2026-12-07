@@ -257,6 +257,17 @@ def loss_for(model, sample, plan, generator):
         native, native_mask = model.artwork_context(sample["media"], native, native_mask)
     if model.spec.profile == "E03" and "reference_images" in sample:
         native,native_mask=model.observation_context(sample["reference_images"],native,native_mask,sample.get("reference_valid"))
+    if model.spec.profile == "E03" and plan.owned_assets.get("acquisition_components",[])[-1:]==["solid-depth-construction"] and "depth_images" not in sample:
+        raise OwnedFault("invalid_target","The solid-depth curriculum must actually optimize the owned numeric depth perception path")
+    if model.spec.profile == "E03" and plan.sequence_root == "native_structure" and "depth_images" in sample:
+        if "depth_valid" not in sample or "depth_heldout" not in sample:
+            raise OwnedFault("invalid_target","Actual depth acquisition requires frozen fit/held-out source assignments")
+        heldout=sample["depth_heldout"].bool()
+        if heldout.shape!=sample["depth_valid"].shape or torch.any(heldout & sample["depth_valid"].bool()) or torch.count_nonzero(sample["depth_images"][heldout]).item()!=0:
+            raise OwnedFault("evidence_leakage","Held-out depth pixels cannot enter native topology proposal conditioning")
+        if not torch.any(sample["depth_valid"].bool()) or sample["depth_images"].ndim!=5 or sample["depth_images"].shape[2]!=6 or not torch.any(sample["depth_images"][:,:,3]>0):
+            raise OwnedFault("invalid_target","Depth perception acquisition requires actual fitting-source pixels with visible numeric support")
+        native,native_mask=model.depth_observation_context(sample["depth_images"],native,native_mask,sample["depth_valid"])
     if plan.media_root == "surface_texture" and "material" in sample:
         material_context = model.material_context(sample["material"])
         native = torch.cat((native, material_context), 1)
@@ -482,7 +493,7 @@ class Trainer:
 REQUIRED_ACQUISITION_COMPONENTS = {
     "E01": frozenset({"codec", "image-flow", "analytic-drawing", "native-conditioning", "edit-localization"}),
     "E02": frozenset({"codec", "realistic-image-flow", "native-conditioning", "radiometric-construction", "radiometric-inverse", "edit-localization"}),
-    "E03": frozenset({"geometry", "native-surface", "reference-reconstruction", "reference-correspondence", "surface-codec", "surface-flow", "native-conditioning"}),
+    "E03": frozenset({"geometry", "native-surface", "solid-depth-construction", "reference-reconstruction", "reference-correspondence", "surface-codec", "surface-flow", "native-conditioning"}),
     "E04": frozenset({"temporal-codec", "temporal-flow", "spatial-motion", "spatial-construction", "artwork-correspondence", "native-conditioning", "edit-localization"}),
     "E05": frozenset({"sound-structure", "long-form-sound", "audio-codec", "audio-flow", "audio-continuation", "native-conditioning"}),
     "E06": frozenset({"phonology", "singing-score", "singing-alignment", "vocal-identity-construction", "speech-transcription", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
@@ -524,7 +535,7 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
         objectives = {
             "edit-localization": ("edit-localization", "", ""),
             "codec": ("codec", "", ""), "image-flow": ("flow", "", ""), "realistic-image-flow": ("flow", "", ""),
-            "geometry": ("geometry", "", ""), "native-surface": ("sequence", "native_structure", ""), "surface-codec": ("codec", "", "surface_texture"),
+            "geometry": ("geometry", "", ""), "native-surface": ("sequence", "native_structure", ""), "solid-depth-construction": ("sequence", "native_structure", ""), "surface-codec": ("codec", "", "surface_texture"),
             "reference-reconstruction": ("geometry", "", ""),
             "reference-correspondence": ("sequence", "reference_observation", ""),
             "analytic-drawing": ("sequence", "analytic_drawing", ""),

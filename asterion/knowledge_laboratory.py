@@ -56,13 +56,15 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
         next_mask = Z("add", G(V("current"), "/mask"), C(1))
         return changed(phase=T(Q("eq", next_mask, G(V("current"), "/subsetCount")), C("finish-candidate"), C("construct-subset")),
             current=Merge(V("current"), R(mask=next_mask, counterfactuals=Concat(G(V("current"), "/counterfactuals"), List(row)),
-                pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None), fitReceipts=C([]))))
+                pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None), fitReceipts=C([]), conceptMaterialization=C(None))))
 
     context_digest = {"op": "digest", "domain": "owned-Methodology-laboratory/v1", "value": R(
         profile=C(profile_id), methodology=C(methodology), request=I(""))}
     source_fields = ["authority", "taxonomy", "selectionPolicy", "controls", "invariants", "integration", "differentiation"]
     if methodology.get("roleFitting") is not None:
         source_fields.append("roleFitting")
+    if "specialistConstructionOperation" in methodology:
+        source_fields.append("specialistConstructionOperation")
     current_source = Both(*[Q("eq", G(V("methodology"), "/" + name), C(methodology[name])) for name in source_fields])
     initial = R(phase=C("select"), terminal=C(False), stopReason=C(None), selection=C(None), controls=C(None),
         population=C([]), validation=C(None), repair=C(0), targetIndices=C([]), candidateCursor=C(0), current=C(None),
@@ -99,7 +101,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
                 previous=G(V("prior"), "/native", C(None)),
                 counterexamples=T(Q("eq", V("prior"), C(None)), C([]), R(population=G(V("search"), "/population"), failures=G(V("search"), "/validation/failures"))),
                 mask=C(0), subsetCount=Z("shl", C(1), Len(V("bindings"))), counterfactuals=C([]),
-                pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None), fitReceipts=C([])),
+                pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None), fitReceipts=C([]), conceptMaterialization=C(None)),
             journal=journal(event("candidate-bindings-retained", index=V("candidateIndex"), bindings=V("bindings")))),
             stopped("counterfactual-enumeration-resource-capacity", current=R(index=V("candidateIndex"), bindings=V("bindings")))))
 
@@ -113,6 +115,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
         return R(mask=G(V("current"), "/mask"), active=Map(V("active"), G(V("item"), "/identity")),
             activeSlots=Map(V("active"), G(V("item"), "/slot")), seed=G(V("current"), "/seed"), native=native,
             receipt=receipt, construction=construction if construction is not None else C(None),
+            conceptMaterialization=G(V("current"), "/conceptMaterialization", C(None)),
             state=T(Q("eq", native, C(None)), C("unresolved-construction"), C("constructed")))
 
     def pending(row):
@@ -124,6 +127,12 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
                 changed(phase=C("fit-subset"), current=Merge(V("current"), R(
                     fitRequest=R(state=V("nativeContext"), native=V("native"), context=V("nativeContext")), fitting=C(None),
                     proposalReceipt=G(V("call"), "/receipt"), fitReceipts=C([]))))))
+        if "methodology.activate-concepts" in operation_ids:
+            proposal = L([("concepts", invoke("methodology.activate-concepts", R(state=V("nativeContext"))))],
+                T(G(V("concepts"), "/result/available"), L([
+                    ("nativeContext", G(V("concepts"), "/result/state")),
+                    ("current", Merge(V("current"), R(conceptMaterialization=V("concepts"))))], proposal),
+                    append_counterfactual(subset_row(C(None), G(V("concepts"), "/receipt"), construction=G(V("concepts"), "/result")))))
     else:
         proposal = L([("call", invoke("methodology.construct", R(state=V("nativeContext")))), ("native", G(V("call"), "/result/native", C(None))),
             ("row", subset_row(V("native"), G(V("call"), "/receipt"), construction=G(V("call"), "/result")))],
@@ -134,6 +143,12 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
         fit_receipts = Concat(G(V("current"), "/fitReceipts"), List(G(V("call"), "/receipt")))
         fitted_native = T(Q("eq", G(V("result"), "/native"), C(None)), C(None), Merge(G(V("result"), "/native"),
             R(jointRoleConstruction=R(result=V("result"), proposalReceipt=G(V("current"), "/proposalReceipt"), fitReceipts=V("fitReceipts")))))
+        if "methodology.activate-concepts" in operation_ids:
+            fitted_native = T(Q("eq", G(V("result"), "/native"), C(None)), C(None), Merge(fitted_native,
+                R(conceptConstruction=R(bindings=G(V("current"), "/fitRequest/state/selectedBindings"),
+                    contributions=G(V("current"), "/conceptMaterialization/result/contributions"),
+                    materializationReceipt=G(V("current"), "/conceptMaterialization/receipt"),
+                    proposalReceipt=G(V("current"), "/proposalReceipt"), fitReceipts=V("fitReceipts"), taxonomyUnchanged=C(True)))))
         fit_step = L([("call", invoke("methodology.fit-roles-stage", G(V("current"), "/fitRequest"))),
             ("result", G(V("call"), "/result")), ("fitReceipts", fit_receipts), ("active", active)],
             T(G(V("result"), "/terminal"), L([("native", fitted_native),

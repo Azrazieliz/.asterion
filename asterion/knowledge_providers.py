@@ -2750,7 +2750,7 @@ def _validate_program(program, allowed_references):
         allowed = {"input", "const", "var", "let", "if", "array", "record", "object", "entries", "get", "at", "map", "filter", "fold",
                    "call", "native.query", "native.invoke", "arithmetic", "integer", "compare", "and", "or", "not", "assert", "match", "rewrite",
                    "patch", "length", "keys", "normalize", "digest", "chunk.digest", "concat", "sort", "unique", "merge", "range", "identity", "random", "rational",
-                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "geometry.ray-query", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.reconstruct-solid", "group", "iterate", "attempt",
+                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "geometry.ray-query", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.reconstruct-solid", "geometry.depth-features", "group", "iterate", "attempt",
                    "bytes.sha256", "bytes.length", "bytes.concat", "text.length", "text.chars", "text.slice"}
         stack = [program["body"], *[function["body"] for function in program.get("functions", {}).values()]]
         while stack:
@@ -3630,6 +3630,19 @@ class KnowledgeProvider:
                 fail("unacquired_concept", "A Methodology leaf has no operative body-materialization knowledge", leaf=identity)
             if any(not assembly.has_operation(name) for name in entry["constructionOperations"]):
                 fail("unacquired_concept", "A Methodology leaf references absent owned construction intelligence", leaf=identity)
+        from .knowledge_methodology_concepts import compile_concept_materialization, compile_specialist_constructor
+        leaf_names = sorted({name for entry in method["taxonomy"]["entries"].values() for name in entry["constructionOperations"]})
+        leaf_operations = {name: (assembly.operation(name), assembly.operation_contract(name)) for name in leaf_names}
+        activation = assembly.program("methodology.activate-concepts", compile_concept_materialization(method, profile_id, leaf_operations),
+            ordinary_contract("methodology", "activate-concepts", ["state"],
+                ["state", "available", "contributions", "unavailable", "taxonomyUnchanged", "canonicalMutation"]),
+            dependencies=[profile_id, *[operation for operation, _ in leaf_operations.values()]])
+        specialist = assembly.program("methodology.specialist-construct", compile_specialist_constructor(activation, assembly.operation("methodology.construct")),
+            ordinary_contract("methodology", "specialist-construct", ["state"], ["native", "receiverModified", "concepts"]), creative=True,
+            dependencies=[profile_id, activation, assembly.operation("methodology.construct")])
+        # The existing core constructor remains independently owned. The full
+        # specialist route invokes every selected leaf before using that core.
+        method["specialistConstructionOperation"] = "methodology.specialist-construct"
         assembly.program("methodology.select", compile_selection(method), ordinary_contract("methodology", "select", ["selections", "count", "seed"],
             ["state", "candidates", "seed", "replacementAcrossCandidates", "taxonomyUnchanged", "producedArtwork", "selections"]), creative=True)
         assembly.program("methodology.controls", compile_controls(method["controls"]), ordinary_contract("methodology", "controls", ["control", "score"],
@@ -3651,6 +3664,8 @@ class KnowledgeProvider:
             ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
         operation_ids = {name: assembly.operation(name) for name in ("methodology.construct", "methodology.literal", "methodology.controls", "methodology.select",
             "methodology.validate", "methodology.integration", "methodology.population")}
+        operation_ids["methodology.construct"] = specialist
+        operation_ids["methodology.activate-concepts"] = activation
         if method.get("roleFitting") is not None:
             operation_ids["methodology.propose-native"] = assembly.operation(proposal)
             operation_ids["methodology.fit-roles-stage"] = assembly.operation("methodology.fit-roles-stage")
@@ -3676,7 +3691,7 @@ class KnowledgeProvider:
             if len(rule.get("jointConcepts", ())) > 1 and not rule.get("nonfactorizationEvidence"):
                 fail("unsupported_higher_order_claim", "Joint construction must identify its actual coupled structural witness", rule=identity)
             assembly.object("methodology/rule/" + identity, "methodology:production", {**rule,
-                "mechanism": assembly.operation("methodology.construct"), "actions": {"Construct": deepcopy(task_action)}}, role="methodology.rules",
+                "mechanism": specialist, "actions": {"Construct": deepcopy(task_action)}}, role="methodology.rules",
                 binding="/rules/" + pointer_segment(identity), preserve=["mechanism", "actions"])
         assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"], "actions": {"Apply controls": "methodology.controls"}}, role="methodology.controls", binding="/controls", target_pointer="/payload/controls")
         assembly.object("methodology/taxonomy", "methodology:taxonomy", {**method["taxonomy"], "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy", binding="/taxonomy", preserve=["actions"])

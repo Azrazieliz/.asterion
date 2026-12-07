@@ -1,0 +1,189 @@
+//! Source-bound weighted screened Poisson solid reconstruction.
+//!
+//! The file owns the component choice, source scope, numerical tolerances and
+//! uncertainty policy. This kernel back-projects actual decoded depth values,
+//! solves the stated gradient-plus-sample objective on a balanced adaptive
+//! octree and extracts an editable explicit surface. It does not infer that an
+//! external source's asserted calibration or identity is canonical truth.
+//! Mathematical objective: Kazhdan & Hoppe, Screened Poisson Surface
+//! Reconstruction, https://hhoppe.com/proj/screenedpoisson/ . The discretization
+//! here is conforming piecewise-linear tetrahedral FEM over the octree, with
+//! sparse Galerkin aggregation multigrid; no TSDF is substituted for the solve.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_poisson_tree.rs"]mod tree;
+#[path="owned_poisson_solve.rs"]mod solve;
+#[path="owned_poisson_extract.rs"]mod extract;
+#[path="owned_poisson_depth.rs"]mod depth;
+pub use depth::conditioning;
+#[cfg(test)]#[path="owned_poisson_tests.rs"]mod tests;
+type Point=[f64;3];
+fn array(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: actual Poisson evidence array".into())}
+fn real(v:&Value)->Result<f64>{let x=v.as_f64().filter(|x|x.is_finite()).ok_or("E_TYPE: finite Poisson scalar")?;
+    if v.as_i64().is_some_and(|n|x as i128!=n as i128)||v.as_u64().is_some_and(|n|x as i128!=n as i128){return Err("E_NUMERIC: inexact Poisson integer conversion".into());}Ok(x)}
+fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual Poisson extent")?)?)}
+fn positive(v:&Value)->Result<f64>{let x=real(v)?;if x<=0.{return Err("E_TYPE: positive Poisson policy".into());}Ok(x)}
+fn vector<const N:usize>(v:&Value)->Result<[f64;N]>{let row=array(v)?;if row.len()!=N{return Err("E_TYPE: Poisson vector extent".into());}let mut out=[0.;N];for(i,x)in row.iter().enumerate(){out[i]=real(x)?;}Ok(out)}
+fn add(a:Point,z:Point)->Point{std::array::from_fn(|i|a[i]+z[i])}
+fn sub(a:Point,z:Point)->Point{std::array::from_fn(|i|a[i]-z[i])}
+fn scale(a:Point,s:f64)->Point{a.map(|x|x*s)}
+fn dot(a:Point,z:Point)->f64{(0..3).map(|i|a[i]*z[i]).sum()}
+fn cross(a:Point,z:Point)->Point{[a[1]*z[2]-a[2]*z[1],a[2]*z[0]-a[0]*z[2],a[0]*z[1]-a[1]*z[0]]}
+fn norm(a:Point)->f64{a[0].hypot(a[1]).hypot(a[2])}
+fn finite(x:f64)->Result<f64>{if x.is_finite(){Ok(x)}else{Err("E_NUMERIC: screened Poisson arithmetic overflow".into())}}
+fn label(v:&Value,p:&Policy)->Result<String>{Ok(v.as_str().filter(|x|!x.is_empty()&&x.len()<=p.label_bytes).ok_or("E_TYPE: bounded actual source/component identity")?.into())}
+fn digest(v:&Value)->Result<&str>{v.as_str().filter(|s|s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))).ok_or_else(||"E_EVIDENCE: actual decoded source SHA-256".into())}
+
+#[derive(Clone)]struct Policy{
+    sources:usize,pixels:usize,samples:usize,components:usize,cells:usize,nodes:usize,tetrahedra:usize,nonzeros:usize,stencil:usize,
+    vertices:usize,faces:usize,pairs:usize,support:usize,free_cells:usize,depth:u8,minimum_depth:u8,balance:usize,
+    iterations:usize,levels:usize,smoothing:usize,coarse_sweeps:usize,label_bytes:usize,holdout_stride:usize,minimum_fit:usize,minimum_heldout:usize,
+    iso:f64,screen:f64,support_scale:f64,resolution_sigma:f64,normal_scale:f64,residual:f64,absolute_residual:f64,
+    fit_rms:f64,heldout_rms:f64,min_confidence:f64,min_normal:f64,max_depth_jump:f64,min_depth:f64,min_area:f64,
+    rank:f64,barycentric:f64,free_sigma:f64,maximum_sigma:f64,field_separation:f64,minimum_component_volume:f64,
+}
+impl Policy{
+    fn read(v:&Value)->Result<Self>{let p=Self{
+        sources:count(&v["maximumSources"])?,pixels:count(&v["maximumDepthPixels"])?,samples:count(&v["maximumSamples"])?,components:count(&v["maximumComponents"])?,
+        cells:count(&v["maximumCells"])?,nodes:count(&v["maximumNodes"])?,tetrahedra:count(&v["maximumTetrahedra"])?,nonzeros:count(&v["maximumNonzeros"])?,stencil:count(&v["maximumStencil"])?,
+        vertices:count(&v["maximumVertices"])?,faces:count(&v["maximumFaces"])?,pairs:count(&v["maximumPairChecks"])?,support:count(&v["maximumSupportLeaves"])?,free_cells:count(&v["maximumFreeCells"])?,
+        depth:u8::try_from(count(&v["maximumDepth"])?)?,minimum_depth:u8::try_from(count(&v["minimumDepth"])?)?,balance:count(&v["maximumBalancePasses"])?,
+        iterations:count(&v["maximumIterations"])?,levels:count(&v["maximumLevels"])?,smoothing:count(&v["smoothingSweeps"])?,coarse_sweeps:count(&v["coarseSweeps"])?,
+        label_bytes:count(&v["maximumLabelBytes"])?,holdout_stride:count(&v["holdoutStride"])?,minimum_fit:count(&v["minimumFittingSamples"])?,minimum_heldout:count(&v["minimumHeldoutSamples"])?,
+        iso:positive(&v["isovalue"])?,screen:positive(&v["screeningWeight"])?,support_scale:positive(&v["normalSupportScale"])?,resolution_sigma:positive(&v["resolutionSigmaScale"])?,normal_scale:positive(&v["normalFieldScale"])?,
+        residual:positive(&v["relativeResidualTolerance"])?,absolute_residual:positive(&v["absoluteResidualTolerance"])?,fit_rms:positive(&v["maximumFitPotentialRms"])?,heldout_rms:positive(&v["maximumHeldoutPotentialRms"])?,
+        min_confidence:positive(&v["minimumConfidence"])?,min_normal:positive(&v["minimumFacingCosine"])?,max_depth_jump:positive(&v["maximumRelativeDepthJump"])?,min_depth:positive(&v["minimumPositiveDepth"])?,min_area:positive(&v["minimumDoubleArea"])?,
+        rank:positive(&v["cameraRankTolerance"])?,barycentric:positive(&v["barycentricTolerance"])?,free_sigma:positive(&v["freeSpaceSigmaMargin"])?,maximum_sigma:positive(&v["maximumNormalizedSigma"])?,
+        field_separation:positive(&v["minimumIsovalueSeparation"])?,minimum_component_volume:positive(&v["minimumComponentVolume"])?,};
+        if [p.sources,p.pixels,p.samples,p.components,p.cells,p.nodes,p.tetrahedra,p.nonzeros,p.stencil,p.vertices,p.faces,p.pairs,p.support,p.free_cells,p.balance,p.iterations,p.levels,p.smoothing,p.coarse_sweeps,p.label_bytes,p.minimum_fit].contains(&0)
+            ||p.depth==0||p.depth>20||p.minimum_depth>p.depth||p.holdout_stride<2||p.iso>=1.||p.min_confidence>1.||p.min_normal>1.||p.rank>=1.||p.barycentric>=0.01||p.residual>=1.||p.field_separation>=p.iso{
+            return Err("E_TYPE: complete bounded screened Poisson policy".into());}Ok(p)
+    }
+    fn workspace(&self,input:u64)->Result<u64>{
+        let levels=u64::try_from(self.levels)?;
+        [(self.samples,4096u64),(self.cells,2048),(self.nodes,2048),(self.tetrahedra,512),(self.vertices,2048),(self.faces,1536)]
+            .into_iter().try_fold(input.checked_mul(4).ok_or("E_LIMIT: Poisson input copies")?,|a,(n,w)|a.checked_add((n as u64).checked_mul(w).ok_or("E_LIMIT: Poisson workspace")?).ok_or("E_LIMIT: Poisson workspace"))?
+            .checked_add((self.nonzeros as u64).checked_mul(128).and_then(|n|n.checked_mul(levels)).ok_or("E_LIMIT: multigrid hierarchy workspace")?)
+            .and_then(|n|n.checked_add((self.nodes as u64).checked_mul(levels)?.checked_mul(192)?)).and_then(|n|n.checked_add(4<<20)).ok_or_else(||"E_LIMIT: complete screened Poisson workspace".into())
+    }
+}
+#[derive(Clone)]struct Sample{point:Point,normal:Point,area:f64,sigma:f64,weight:f64,source:usize,pixel:usize,heldout:bool}
+#[derive(Clone)]struct Ray{origin:Point,end:Point,source:usize,pixel:usize,heldout:bool}
+struct Evidence{samples:Vec<Sample>,rays:Vec<Ray>,reports:Vec<Value>}
+#[derive(Clone,Copy)]struct Domain{origin:Point,size:f64}
+impl Domain{
+    fn read(v:&Value)->Result<Self>{let out=Self{origin:vector(&v["origin"])?,size:positive(&v["size"])?};
+        if out.origin.iter().any(|x|!(*x+out.size).is_finite()||*x+out.size==*x){return Err("E_RANGE: resolvable actual reconstruction domain".into());}Ok(out)}
+    fn local(&self,v:Point)->Point{scale(sub(v,self.origin),1./self.size)}
+    fn world(&self,v:Point)->Result<Point>{let p=add(self.origin,scale(v,self.size));if p.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: actual explicit surface coordinate".into());}Ok(p)}
+}
+fn inverse(a:[Point;3],p:&Policy)->Result<[Point;3]>{let s=a.iter().flat_map(|r|r.iter()).fold(0f64,|x,v|x.max(v.abs()));if s==0.{return Err("E_CAMERA: singular depth projection".into());}
+    let a=a.map(|r|scale(r,1./s));let determinant=dot(a[0],cross(a[1],a[2]));if !determinant.is_finite()||determinant.abs()<=p.rank{return Err("E_CAMERA: depth backprojection requires a resolved perspective camera".into());}
+    let columns=[cross(a[1],a[2]),cross(a[2],a[0]),cross(a[0],a[1])];let out=std::array::from_fn(|i|std::array::from_fn(|j|columns[j][i]/determinant/s));
+    Ok(out)
+}
+fn mul(a:[Point;3],x:Point)->Point{a.map(|r|dot(r,x))}
+
+fn evidence(selected:&Value,sources:&Value,domain:Domain,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Evidence>{
+    let selected=array(selected)?;let sources=array(sources)?;if selected.is_empty()||selected.len()>p.sources||sources.len()>p.sources{return Err("E_EVIDENCE: bounded original depth source set".into());}
+    let mut used=BTreeSet::new();let mut hashes=BTreeSet::new();let mut groups=BTreeMap::<String,bool>::new();let mut samples=Vec::new();let mut rays=Vec::new();let mut reports=Vec::new();let mut pixels_total=0usize;
+    for id in selected{b.charge(1,c)?;let id=count(id)?;if !used.insert(id){return Err("E_EVIDENCE: duplicate source in a solid fit".into());}
+        let source=sources.get(id).ok_or("E_EVIDENCE: selected actual depth source is absent")?;let hash=digest(&source["sha256"])?;
+        if !hashes.insert(hash){return Err("E_EVIDENCE: duplicated original depth bytes cannot count as independent views".into());}
+        let heldout=id%p.holdout_stride==p.holdout_stride-1;let v=&source["value"];
+        if v["schema"]!="asterion.depth-observations/1"||v["depthConvention"]!="projective-denominator"||v["imageOrigin"]!="top-left-pixel-centers"||v["lengthUnit"]!="m"{
+            return Err("E_TYPE: actual native depth, camera and coordinate convention".into());}
+        let group=label(&v["sourceGroup"],p)?;if groups.insert(group.clone(),heldout).is_some_and(|old|old!=heldout){return Err("E_EVIDENCE: one asserted acquisition group crosses fit and held-out depth partitions".into());}
+        let frame=label(&v["frame"],p)?;let state=v["measurementState"].as_str().filter(|s|matches!(*s,"source-asserted-measured"|"owned-inferred")).ok_or("E_TYPE: explicit depth uncertainty and source authority")?;
+        if v["calibration"].as_object().is_none_or(|v|v.is_empty()){return Err("E_EVIDENCE: original depth needs its actual stated camera/uncertainty calibration evidence".into());}
+        let width=count(&v["width"])?;let height=count(&v["height"])?;let n=width.checked_mul(height).ok_or("E_LIMIT: depth sample image extent")?;
+        pixels_total=pixels_total.checked_add(n).ok_or("E_LIMIT: complete selected depth extent")?;
+        if width<3||height<3||pixels_total>p.pixels{return Err("E_LIMIT: actual complete depth image bounds".into());}
+        let depth=array(&v["depth"])?;let sigma=array(&v["sigma"])?;let valid=array(&v["valid"])?;let confidence=array(&v["confidence"])?;let free=array(&v["freeDepth"])?;
+        if [depth.len(),sigma.len(),valid.len(),confidence.len(),free.len()].iter().any(|n_|*n_!=n){return Err("E_TYPE: every original depth pixel retains mask, uncertainty, confidence and free-space support".into());}
+        let projection=array(&v["projection"])?;if projection.len()!=3{return Err("E_CAMERA: actual depth projection rows".into());}let mut rows=[[0.;4];3];for(i,r)in projection.iter().enumerate(){rows[i]=vector(r)?;}
+        let camera=inverse(rows.map(|r|[r[0],r[1],r[2]]),p)?;let translation=rows.map(|r|r[3]);let origin=scale(mul(camera,translation),-1.);let local_origin=domain.local(origin);
+        let mut points=vec![None::<Point>;n];let mut uncertainties=vec![0.;n];let mut probabilities=vec![0.;n];let mut rejected=BTreeMap::<String,usize>::new();
+        for pixel in 0..n{b.charge(64,c)?;let active=valid[pixel].as_bool().ok_or("E_TYPE: actual depth observation mask")?;if !active{continue;}
+            let z=positive(&depth[pixel])?;let dz=positive(&sigma[pixel])?;let probability=real(&confidence[pixel])?;
+            if !(0. ..=1.).contains(&probability){return Err("E_TYPE: actual depth confidence range".into());}
+            if z<=p.min_depth||probability<p.min_confidence{*rejected.entry("insufficient-depth-or-confidence".into()).or_default()+=1;continue;}
+            let ray=mul(camera,[(pixel%width)as f64,(pixel/width)as f64,1.]);let point=add(origin,scale(ray,z));let point=domain.local(point);let error=norm(ray)*dz/domain.size;
+            if !error.is_finite()||error>p.maximum_sigma{*rejected.entry("uncertainty-exceeds-fit-scope".into()).or_default()+=1;continue;}
+            if point.iter().any(|x|!x.is_finite()||*x<=0.||*x>=1.){return Err("E_DOMAIN: supported depth lies outside the actual owned solid domain".into());}
+            points[pixel]=Some(point);uncertainties[pixel]=error;probabilities[pixel]=probability;
+            if !free[pixel].is_null(){let end=positive(&free[pixel])?;
+                if end>z-p.free_sigma*dz{return Err("E_EVIDENCE: free-space interval reaches the uncertain measured surface".into());}
+                let end=domain.local(add(origin,scale(ray,end)));if end.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: free-space backprojection".into());}
+                rays.push(Ray{origin:local_origin,end,source:id,pixel,heldout});if rays.len()>p.samples{return Err("E_LIMIT: actual depth free-space rays".into());}
+            }
+        }
+        let begin=samples.len();
+        for y in 1..height-1{for x in 1..width-1{b.charge(96,c)?;let i=y*width+x;
+            let Some(point)=points[i]else{continue};let neighbors=[i-1,i+1,i-width,i+width];
+            let Some(values)=neighbors.iter().map(|i|points[*i]).collect::<Option<Vec<_>>>()else{*rejected.entry("missing-normal-neighborhood".into()).or_default()+=1;continue;};
+            let center=real(&depth[i])?;if neighbors.iter().any(|j|depth[*j].as_f64().is_none_or(|z|(z-center).abs()>p.max_depth_jump*center)){
+                *rejected.entry("depth-edge-normal-uncertainty".into()).or_default()+=1;continue;}
+            let du=scale(sub(values[1],values[0]),0.5);let dv=scale(sub(values[3],values[2]),0.5);let mut normal=cross(du,dv);let area=norm(normal);
+            if !area.is_finite()||area<=p.min_area{*rejected.entry("unresolved-local-surface-area".into()).or_default()+=1;continue;}normal=scale(normal,1./area);
+            let direction=sub(local_origin,point);let distance=norm(direction);if distance==0.||!distance.is_finite(){return Err("E_CAMERA: surface at the depth camera center".into());}
+            let facing=dot(normal,scale(direction,1./distance));if facing<0.{normal=scale(normal,-1.);}if facing.abs()<p.min_normal{*rejected.entry("grazing-normal-support".into()).or_default()+=1;continue;}
+            samples.push(Sample{point,normal,area,sigma:uncertainties[i],weight:probabilities[i],source:id,pixel:i,heldout});
+            if samples.len()>p.samples{return Err("E_LIMIT: complete oriented source sample set".into());}
+        }}
+        reports.push(json!({"source":id,"handle":source["handle"],"sha256":hash,"sourceGroup":group,"frame":frame,"state":state,
+            "partition":if heldout{"heldout"}else{"fit"},"width":width,"height":height,"orientedSamples":samples.len()-begin,"rejected":rejected,
+            "camera":v["projection"],"calibrationSource":{"sha256":hash,"pointer":"/calibration"},"sourceAuthority":"asserted original depth/calibration retained; not a canonical fact"}));
+    }
+    let fitting=samples.iter().filter(|s|!s.heldout).count();if fitting<p.minimum_fit||samples.len()-fitting<p.minimum_heldout{return Err("E_EVIDENCE: actual independent depth support is below its declared requirement".into());}
+    if reports.iter().map(|r|r["frame"].as_str()).collect::<BTreeSet<_>>().len()!=1{return Err("E_FRAME: depth sources require one explicit calibrated world frame".into());}
+    Ok(Evidence{samples,rays,reports})
+}
+
+/// Every returned face is real explicit geometry. The caller subsequently
+/// executes its constrained remeshing/UV/export/independent inspection path.
+pub fn reconstruct(asset:&Value,request:&Value,sources:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(1,c)?;let p=Policy::read(policy)?;let rows=array(&request["components"])?;let originals=array(&asset["components"])?;
+    if rows.is_empty()||rows.len()>p.components||asset["lengthUnit"]!="m"{return Err("E_TYPE: explicit supported solid component request".into());}
+    let input=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?.checked_add(crate::native_program::value_bytes(sources,b.max_bytes.saturating_sub(b.live_bytes),0)?)
+        .and_then(|n|n.checked_add(crate::native_program::value_bytes(request,b.max_bytes.saturating_sub(b.live_bytes),0).ok()?)).ok_or("E_LIMIT: Poisson native source extent")?;
+    b.charge(input.checked_add(1).ok_or("E_LIMIT: Poisson source scan")?,c)?;let baseline=b.live_bytes;b.reserve(p.workspace(input)?)?;
+    let result=(||->Result<Value>{let mut output=asset.clone();let mut reports=Vec::new();let mut used=BTreeSet::new();let mut consumed=BTreeSet::new();let mut remaining=p.clone();
+        for row in rows{b.charge(1,c)?;let component=label(&row["component"],&p)?;if !used.insert(component.clone()){return Err("E_SCOPE: solid component was requested twice".into());}
+            let selected=originals.iter().enumerate().filter(|(_,v)|v["id"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if selected.len()!=1{return Err("E_SCOPE: solid replacement requires one actual named native component".into());}
+            let(index,original)=selected[0];if !array(&original["weights"])?.is_empty()||!array(&original["joint_indices"])?.is_empty(){return Err("E_UNSUPPORTED: reconstructing an already bound skin requires its explicit skin-transfer fit".into());}
+            let targets=array(&asset["surfaceConstruction"]["components"])?.iter().filter(|r|r["component"].as_str()==Some(component.as_str())).collect::<Vec<_>>();
+            if targets.len()!=1||!array(&targets[0]["protectedVertices"])?.is_empty()||!array(&targets[0]["featureEdges"])?.is_empty(){
+                return Err("E_SCOPE: protected prior points or feature loops require actual correspondence before solid topology replacement".into());}
+            let domain=Domain::read(&row["domain"])?;let target=positive(&row["targetCellSize"])?/domain.size;
+            if target<=0.||target>=1.{return Err("E_RANGE: actual solid cell scale".into());}let role=label(&row["surfaceRole"],&p)?;
+            let evidence=evidence(&row["depthSources"],sources,domain,&remaining,b,c)?;
+            for source in array(&row["depthSources"])?{consumed.insert(count(source)?);}
+            if evidence.reports[0]["frame"]!=asset["frame"]{return Err("E_FRAME: original depth and native asset frames require an explicit transformation".into());}
+            let hierarchy=tree::Tree::build(&evidence.samples,target,&remaining,b,c)?;
+            let mut grid=tree::Grid::build(&hierarchy,&remaining,b,c)?;grid.constrain_free_space(&hierarchy,&evidence.rays,&remaining,b,c)?;
+            let solution=solve::solve(&hierarchy,&grid,&evidence.samples,target,&remaining,b,c)?;
+            let extracted=extract::surface(&hierarchy,&grid,&solution,&evidence,domain,original,&role,&remaining,b,c)?;
+            remaining.cells=remaining.cells.checked_sub(hierarchy.cells.len()).ok_or("E_LIMIT: retained solid tree cells")?;
+            remaining.nodes=remaining.nodes.checked_sub(grid.points.len()).ok_or("E_LIMIT: retained solid field nodes")?;
+            remaining.tetrahedra=remaining.tetrahedra.checked_sub(grid.tetrahedra.len()).ok_or("E_LIMIT: retained solid field elements")?;
+            remaining.samples=remaining.samples.checked_sub(evidence.samples.len().max(evidence.rays.len())).ok_or("E_LIMIT: retained solid evidence rows")?;
+            remaining.vertices=remaining.vertices.checked_sub(array(&extracted["component"]["vertices"])?.len()).ok_or("E_LIMIT: retained explicit solid vertices")?;
+            remaining.faces=remaining.faces.checked_sub(array(&extracted["component"]["triangles"])?.len()).ok_or("E_LIMIT: retained explicit solid faces")?;
+            let requirements=json!({"component":component,"faceLabels":vec![role.clone();array(&extracted["component"]["triangles"])?.len()],
+                "protectedVertices":[],"featureEdges":[],"targetEdgeLength":row["targetEdgeLength"],"connectedComponents":row["connectedComponents"],"boundaryLoops":0,
+                "genusSum":row["genusSum"],"uvMode":"recover"});
+            output["components"][index]=extracted["component"].clone();
+            let requirements_rows=output["surfaceConstruction"]["components"].as_array_mut().ok_or("E_TYPE: existing operative surface requirements")?;
+            let wanted=requirements_rows.iter_mut().filter(|r|r["component"].as_str()==Some(component.as_str())).collect::<Vec<_>>();if wanted.len()!=1{return Err("E_SCOPE: reconstructed topology target must replace exactly its own component requirements".into());}
+            *wanted.into_iter().next().ok_or("E_INVARIANT: native solid requirements")?=requirements;
+            reports.push(json!({"component":component,"sources":evidence.reports,"domain":row["domain"],"targetCellSize":row["targetCellSize"],
+                "octree":hierarchy.report(),"solve":solution.report,"surface":extracted["report"],"field":solution.retained(&grid),
+                "sourceComponent":original,"sourceRequest":row,"canonicalFactsCreated":false,"independentGeometryAcceptance":"pending"}));
+        }
+        let unconsumed=(0..array(sources)?.len()).filter(|i|!consumed.contains(i)).collect::<Vec<_>>();
+        Ok(json!({"state":"reconstructed","asset":output,"components":reports,"method":"weighted-screened-poisson-conforming-FEM","unconsumedDepthSources":unconsumed,
+            "observedVersusCompleted":"actual source samples retained; all extracted surfaces are fits or constructed completions","empiricalAcceptance":"pending"}))
+    })();b.live_bytes=baseline;if let Ok(v)=&result{let n=crate::native_program::value_bytes(v,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(n.div_ceil(16)+1,c)?;b.reserve(n)?;}result
+}

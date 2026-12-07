@@ -18695,6 +18695,64 @@
       "state": "connected-source-partial-obligation",
       "runtime_verified": false,
       "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-01",
+      "state": "recovered-source-unexecuted",
+      "paths": [
+        "asterion/knowledge_laboratory.py",
+        "asterion/knowledge_methodology_archive.py",
+        "asterion/knowledge_methodology_concepts.py",
+        "asterion/knowledge_providers.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/executable_providers.py",
+        "asterion/owned/geometry_native.py",
+        "asterion/owned/geometry_poisson_native.py",
+        "asterion/owned/networks.py",
+        "asterion/owned/portable.py",
+        "asterion/owned/training.py",
+        "native/src/canonical_series.rs",
+        "native/src/lib.rs",
+        "native/src/native_canonical_session.rs",
+        "native/src/native_conformance.rs",
+        "native/src/native_construct.rs",
+        "native/src/native_construct_budget.rs",
+        "native/src/native_corpus_assets.rs",
+        "native/src/native_creator.rs",
+        "native/src/native_creator_source.rs",
+        "native/src/native_creator_store.rs",
+        "native/src/native_creator_voice.rs",
+        "native/src/native_edit.rs",
+        "native/src/native_evolution.rs",
+        "native/src/native_experience_publish.rs",
+        "native/src/native_input.rs",
+        "native/src/native_input_store.rs",
+        "native/src/native_invocation.rs",
+        "native/src/native_learning_candidate.rs",
+        "native/src/native_learning_observation.rs",
+        "native/src/native_program.rs",
+        "native/src/native_session.rs",
+        "native/src/native_storage.rs",
+        "native/src/native_task_cache.rs",
+        "native/src/native_tasks.rs",
+        "native/src/native_transactions.rs",
+        "native/src/neutral/closure.rs",
+        "native/src/neutral/container.rs",
+        "native/src/neutral/identity_accounting.rs",
+        "native/src/owned_poisson.rs",
+        "native/src/owned_poisson_depth.rs",
+        "native/src/owned_poisson_extract.rs",
+        "native/src/owned_poisson_solve.rs",
+        "native/src/owned_poisson_tests.rs",
+        "native/src/owned_poisson_tree.rs",
+        "native/src/owned_skin_math.rs",
+        "tests/test_methodology_laboratory.py",
+        "tests/test_native_poisson_production.py"
+      ],
+      "trace": "Recovered actual unpushed prior checkpoint 99a073b and its retained working-tree modifications; these source changes were absent from remote 9d1ba61. Recovery includes Methodology leaf execution and archive, screened Poisson surface, resource accounting and historical vocal closure work. Pending modules still require connected-path reconciliation.",
+      "runtime_verified": false,
+      "tests_executed": false,
+      "remaining": "Recovered drafts are not blanket completion claims; unfinished connections are continued in this session."
     }
   ],
   "owner_clarifications": [
@@ -19369,5 +19427,21 @@
       "runtime_verified": false,
       "tests_executed": false
     }
-  ]
+  ],
+  "final_owner_phone_constraints": {
+    "target": "Samsung SM-S948B Android 17 Adreno 840",
+    "system_visible_ram_bytes": 11623395328,
+    "all_production_and_initial_acquisition": "phone-native",
+    "mandatory_external_compute": false,
+    "primary_accelerators": [
+      "Qualcomm QNN/HTP inference where supported",
+      "Vulkan compute forward/backward/update/numerical work",
+      "ARM NEON CPU"
+    ],
+    "qnn_training_claimed": false,
+    "precision": "per-mechanism calibrated mixed precision with independent reference verification",
+    "external_benchmark_status": "Owner-provided Geekbench AI results are reference inference workloads, not Asterion throughput or training evidence.",
+    "code_only": true,
+    "supersedes": "All prior allowances for mandatory external initial acquisition are superseded."
+  }
 }

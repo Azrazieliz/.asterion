@@ -1,0 +1,86 @@
+"""E03-owned solid source selection and screened-Poisson construction.
+
+Depth records are actual original resources, decoded through the native JSON
+codec and pinned by their computed byte digests. A record contains its actual
+depth/mask/error/free-space arrays and calibrated projection; source assertions
+remain distinct from independent acceptance. The acquired native-structure
+mechanism chooses applicable components and scopes before numerical execution.
+"""
+from __future__ import annotations
+from copy import deepcopy
+import math
+from .contracts import OwnedFault
+from .resolver import object_schema
+from .resolver_native import const,var,record,get,at,bind,call,compare,branch,map_,require,function
+from .production_native import native_invocation,length,integer,arithmetic
+from .construction_native import range_,flat
+
+
+def poisson_policy(value):
+    counts=("maximumSources","maximumDepthPixels","maximumSamples","maximumComponents","maximumCells","maximumNodes",
+        "maximumTetrahedra","maximumNonzeros","maximumStencil","maximumVertices","maximumFaces","maximumPairChecks",
+        "maximumSupportLeaves","maximumFreeCells","maximumDepth","maximumBalancePasses","maximumIterations","maximumLevels",
+        "smoothingSweeps","coarseSweeps","maximumLabelBytes","holdoutStride","minimumFittingSamples")
+    zero_counts=("minimumDepth","minimumHeldoutSamples")
+    reals=("isovalue","screeningWeight","normalSupportScale","resolutionSigmaScale","normalFieldScale","relativeResidualTolerance",
+        "absoluteResidualTolerance","maximumFitPotentialRms","maximumHeldoutPotentialRms","minimumConfidence","minimumFacingCosine",
+        "maximumRelativeDepthJump","minimumPositiveDepth","minimumDoubleArea","cameraRankTolerance","barycentricTolerance",
+        "freeSpaceSigmaMargin","maximumNormalizedSigma","minimumIsovalueSeparation","minimumComponentVolume")
+    if not isinstance(value,dict) or set(value)!=set(counts+zero_counts+reals):
+        raise OwnedFault("invalid_resource_profile","Solid reconstruction requires the complete actual adaptive, solver, evidence and extraction bounds")
+    if any(type(value[k]) is not int or value[k]<=0 for k in counts) or any(type(value[k]) is not int or value[k]<0 for k in zero_counts):
+        raise OwnedFault("invalid_resource_profile","Actual screened-Poisson counts must be explicit bounded integers")
+    if any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or value[k]<=0 for k in reals):
+        raise OwnedFault("invalid_resource_profile","Actual screened-Poisson tolerances must be finite and positive")
+    if value["maximumDepth"]>20 or value["minimumDepth"]>value["maximumDepth"] or value["holdoutStride"]<2 or value["isovalue"]>=1 or value["minimumIsovalueSeparation"]>=value["isovalue"]:
+        raise OwnedFault("invalid_resource_profile","Adaptive solid resolution, source partition and chosen isovalue must be coherent")
+    if value["minimumConfidence"]>1 or value["minimumFacingCosine"]>1 or value["relativeResidualTolerance"]>=1 or value["cameraRankTolerance"]>=1 or value["barycentricTolerance"]>=.01:
+        raise OwnedFault("invalid_resource_profile","Actual observation and numerical acceptance domains")
+    return deepcopy(value)
+
+
+def solid_schema(base,policy):
+    p=poisson_policy(policy)
+    label={"type":"string","minLength":1,"maxLength":p["maximumLabelBytes"]}
+    count={"type":"integer","minimum":0,"maxDigits":20}
+    scalar={"type":"number","maxDigits":24}
+    positive={**scalar,"exclusiveMinimum":0}
+    array=lambda item,maximum,minimum=0:{"type":"array","items":item,"minItems":minimum,"maxItems":maximum}
+    component=object_schema({"component":label,"surfaceRole":label,
+        "depthSources":array({**count,"maximum":p["maximumSources"]-1},p["maximumSources"],1),
+        "domain":object_schema({"origin":array(scalar,3,3),"size":positive}),"targetCellSize":positive,"targetEdgeLength":positive,
+        "connectedComponents":{**count,"minimum":1},"genusSum":{"oneOf":[{"type":"null"},count]}})
+    out=deepcopy(base)
+    out["properties"]["solidReconstruction"]={"oneOf":[{"type":"null"},object_schema({"components":array(component,p["maximumComponents"],1)})]}
+    out["required"]=sorted([*out["required"],"solidReconstruction"])
+    return out
+
+
+def poisson_functions(namespace,plan,entries):
+    if not {"depth_decode","depth_fields"}<=entries.keys():
+        raise OwnedFault("incomplete_plan","Solid evidence requires its actual original-resource decoder")
+    p=poisson_policy(plan["solid_reconstruction"])
+    read=function(["handles"],bind([
+        ("bounded",require(compare("le",length(var("handles")),const(p["maximumSources"])),const(True),"actual-depth-source-count-bound")),
+    ],map_(var("handles"),"handle",bind([
+        ("raw",call("read_resource",var("handle"))),
+        ("decoded",get(native_invocation(namespace,entries["depth_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result")),
+    ],record(handle=var("handle"),sha256=get(var("decoded"),"/sourceSha256"),value=get(var("decoded"),"/value"))))))
+    count,width=plan["depth_context_count"],plan["context_width"]
+    positions=[[(math.sin if channel%2==0 else math.cos)(view*math.exp(-math.log(10000.)*(channel//2*2)/width))
+        for channel in range(width)] for view in range(p["maximumSources"])]
+    active=bind([
+        ("context",get(native_invocation(namespace,entries["depth_fields"],record(media=get(var("row"),"/pixels"))),"/result/outputs/context")),
+    ],record(values=map_(range_(const(count*width)),"element",arithmetic("add",at(get(var("context"),"/values"),var("element")),
+        at(at(const(positions),var("index")),integer("rem",var("element"),const(width))))),mask=const([1.]*count)))
+    absent=const({"values":[0.]*(count*width),"mask":[0.]*count})
+    encoded=function(["features"],bind([
+        ("rows",map_(range_(const(p["maximumSources"])),"index",bind([("row",at(get(var("features"),"/views"),var("index")))],
+            branch(get(var("row"),"/active"),active,absent)))),
+    ],record(values=flat(map_(var("rows"),"row",get(var("row"),"/values"))),mask=flat(map_(var("rows"),"row",get(var("row"),"/mask"))))))
+    return {"solid.depth-sources":read,"solid.encode-depth":encoded}
+
+
+def depth_slot(maximum_bytes):
+    return {"id":"depth","label":"Original calibrated depth observations","acceptedMimeTypes":["application/json"],
+        "extensions":[".json"],"required":False,"multiple":True,"maxBytes":maximum_bytes,"nativeRoles":["depth"]}

@@ -15,10 +15,11 @@ import uuid
 
 from asterion.knowledge_providers import (
     Assembly, Program, C, V, I, G, A, Q, R, L, T, At, List, Map, Filter,
-    Len, Merge, Both, ordinary_contract, compile_selection, compile_controls,
+    Len, Merge, Both, Fold, ordinary_contract, compile_selection, compile_controls,
     compile_methodology_validation, compile_methodology_integration, compile_methodology_population,
 )
 from asterion.knowledge_methodology import compile_role_fitting, compile_fitted_constructor
+from asterion.knowledge_methodology_concepts import compile_concept_materialization, compile_specialist_constructor
 from asterion.knowledge_laboratory import compile_laboratory, TASK_INPUTS, TASK_OUTPUTS, ROLE_OUTPUTS
 from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import Budget
@@ -50,7 +51,7 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         self.resources = {"work": 80_000_000, "read_bytes": 256 << 20, "output_bytes": 16 << 20,
             "memory_bytes": 256 << 20, "wall_nanos": 120_000_000_000, "cpu_nanos": 120_000_000_000}
 
-    def fixture(self, *, role_search=False, repair=False, assignments=8):
+    def fixture(self, *, role_search=False, repair=False, assignments=8, materialize=False, reject_leaf=False):
         item = WorkItem("authored-Laboratory-regression", "K07", "original", None, (), self.namespace,
             "local-mathematical-fixture", ("native-law-regression",), {"export_policy": {}, "maximum_input_bytes": 32 << 20}, 7)
         assembly = Assembly(item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
@@ -70,8 +71,11 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         ordinal = G(I("/state"), "/seed/candidate")
         if repair:
             ordinal = T(Q("eq", G(I("/state"), "/seed/repair"), C(0)), C(0), ordinal)
+        statistic = Len(G(I("/state"), "/selectedBindings"))
+        if materialize:
+            statistic = Fold(G(I("/state"), "/selectedBindings"), C(0.0), A("add", V("acc"), G(V("item"), "/native/fragment/materializedValue")))
         proposal = Program(R(native=R(roles=Map(G(I("/state"), "/selectedBindings"), G(V("item"), "/identity")),
-            statistic=A("pow", Len(G(I("/state"), "/selectedBindings")), C(2)), ordinal=ordinal), receiverModified=C(False)))
+            statistic=A("pow", statistic, C(2)), ordinal=ordinal), receiverModified=C(False)))
         if role_search:
             methodology["roleFitting"] = {
                 "sourceRoles": C([{"id": "support", "index": 0}, {"id": "function", "index": 1}]),
@@ -113,7 +117,34 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         assembly.program("methodology.integration", compile_methodology_integration(methodology), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"], INTEGRATION_OUTPUTS))
         assembly.program("methodology.population", compile_methodology_population(methodology), ordinary_contract("methodology", "population", ["candidates", "requested"],
             ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
+        specialist = None
+        if materialize:
+            leaves = {}
+            for name, factor in (("A", 2.), ("B", 3.)):
+                operation = "leaf/" + name
+                assembly.program(operation, Program(R(native=R(materializedValue=C(factor), role=C(name)), receiverModified=C(False))),
+                    ordinary_contract("authored-leaf", name, ["state"], ["native", "receiverModified"]))
+                validator = "leaf-check/" + name
+                assembly.program(validator, Program(R(valid=Both(C(not reject_leaf or name != "A"), Q("eq", G(I("/fragment"), "/materializedValue"), C(factor))))),
+                    ordinary_contract("authored-leaf", "check/" + name, ["fragment"], ["valid"]))
+                taxonomy["entries"][name]["constructionOperations"] = [operation, validator]
+                taxonomy["entries"][name]["constructionBindings"] = {validator: {
+                    "kind": "validate", "inputs": {"fragment": V("fragment")}, "resultPath": "/valid"}}
+                for item_ in (operation, validator):
+                    leaves[item_] = (assembly.operation(item_), assembly.operation_contract(item_))
+            activation = assembly.program("methodology.activate-concepts", compile_concept_materialization(methodology, profile, leaves),
+                ordinary_contract("methodology", "activate-concepts", ["state"], ["state", "available", "contributions", "unavailable", "taxonomyUnchanged", "canonicalMutation"]),
+                dependencies=[profile, *[operation for operation, _ in leaves.values()]])
+            specialist = assembly.program("methodology.specialist-construct", compile_specialist_constructor(activation, assembly.operation("methodology.construct")),
+                ordinary_contract("methodology", "specialist-construct", ["state"], ["native", "receiverModified", "concepts"]),
+                dependencies=[profile, activation, assembly.operation("methodology.construct")])
+            methodology["specialistConstructionOperation"] = "methodology.specialist-construct"
+            # Selection itself must freeze the same actual complete taxonomy.
+            selection_program = assembly.records["mechanisms"][assembly.operation("methodology.select")]["payload"]["program"]
+            assembly.records["objects"][selection_program]["payload"] = compile_selection(methodology)
         operations = {name: assembly.operation(name) for name in assembly.operations}
+        if specialist is not None:
+            operations["methodology.construct"] = specialist
         assembly.program("methodology.produce-task", compile_laboratory(methodology, operations, profile, laboratory),
             ordinary_contract("methodology", "laboratory-task", TASK_INPUTS, TASK_OUTPUTS, nullable=["nativeState", "continuation"]),
             dependencies=[profile, *operations.values()])
@@ -194,6 +225,44 @@ class MethodologyLaboratoryTests(unittest.TestCase):
         for artifact in result["checkpoint"]["artifacts"]:
             actual = self.library.task({**self.host, "operation": "readArtifact", "task": "laboratory", "artifact": artifact, "start": 0, "end": 2})
             self.assertEqual(actual["bytes"], [7, 11])
+
+    def test_leaf_generators_and_validators_supply_actual_joint_native_construction(self):
+        self.fixture(materialize=True)
+        self.submit()
+        result, _ = self.finish()
+        state = result["checkpoint"]["native_state"]
+        self.assertEqual(state["state"], "constructed-native-population")
+        for candidate in state["population"]:
+            self.assertEqual(candidate["native"]["statistic"], 25.)
+            materialized = candidate["native"]["conceptConstruction"]
+            self.assertEqual([row["native"]["fragment"]["materializedValue"] for row in materialized["bindings"]], [2., 3.])
+            self.assertTrue(all(len(row["contributions"]) == 2 for row in materialized["contributions"]))
+            self.assertTrue(all(step["receipt"] for row in materialized["contributions"] for step in row["contributions"]))
+            self.assertEqual(candidate["integrationEvidence"]["mixedInteraction"], 12.)
+            self.assertEqual([row["identity"] for row in candidate["bindings"]], ["A", "B"])
+
+    def test_leaf_materialization_remains_bound_to_the_authentic_resumed_role_fit(self):
+        self.fixture(materialize=True, role_search=True)
+        self.submit()
+        result, history = self.finish()
+        retained = [checkpoint["continuation"]["search"]["current"] for checkpoint in history
+            if checkpoint["phase"] == "fit-subset" and checkpoint["continuation"]]
+        self.assertTrue(retained)
+        self.assertTrue(all(row["conceptMaterialization"]["receipt"] for row in retained))
+        for candidate in result["checkpoint"]["native_state"]["population"]:
+            self.assertEqual(candidate["native"]["statistic"], 25.)
+            self.assertTrue(candidate["native"]["conceptConstruction"]["materializationReceipt"])
+            self.assertTrue(candidate["native"]["conceptConstruction"]["fitReceipts"])
+
+    def test_failed_actual_leaf_validator_cannot_be_replaced_with_a_descriptive_fragment(self):
+        self.fixture(materialize=True, reject_leaf=True)
+        self.submit()
+        result, _ = self.finish()
+        state = result["checkpoint"]["native_state"]
+        self.assertEqual(state["state"], "native-population-repair-bound")
+        self.assertEqual(state["outputs"], [])
+        self.assertTrue(all(candidate["native"] is None for candidate in state["population"]))
+        self.assertTrue(all(candidate["integrationEvidence"]["valid"] is False for candidate in state["population"]))
 
     def test_population_collision_repairs_only_affected_candidate_and_keeps_frozen_bindings(self):
         self.fixture(repair=True)

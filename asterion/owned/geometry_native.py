@@ -12,16 +12,19 @@ def surface_program(namespace,plan,operations):
     from .geometry_import import imported_geometry_functions
     from .geometry_reference_native import functions as reference_functions,reference_policy
     from .geometry_surface_native import surface_functions,surface_policy
+    from .geometry_poisson_native import poisson_functions,poisson_policy
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
     if not {"context","construction_labels","construction_fields","reference_decode","reference_fields","reference_observation","structure","export","export_decode"}<=entries.keys():
         raise OwnedFault("incomplete_plan","Spatial construction lacks independent acquired visual reconstruction and native structure mechanisms")
     functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),
-        **imported_geometry_functions(namespace,plan,entries),**reference_functions(plan["reference_acquisition"]),**surface_functions()}
+        **imported_geometry_functions(namespace,plan,entries),**reference_functions(plan["reference_acquisition"]),**surface_functions(),**poisson_functions(namespace,plan,entries)}
     acquisition=reference_policy(plan["reference_acquisition"])
     preparation=surface_policy(plan["surface_preparation"])
+    solid_policy=poisson_policy(plan["solid_reconstruction"])
     inputs={"op":"input","path":""}
     profile=plan["reference_profile"]
     views,count,width=profile["maximum_views"],plan["reference_context_count"],plan["context_width"]
+    depth_count=solid_policy["maximumSources"]*plan["depth_context_count"]
     positions=[]
     for view in range(views):
         positions.append([(math.sin if channel%2==0 else math.cos)(view*math.exp(-math.log(10000.)*(channel//2*2)/width)) for channel in range(width)])
@@ -38,20 +41,28 @@ def surface_program(namespace,plan,operations):
     values=[
         ("encoded",get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction"))),"/result")),
         ("imported_geometry",call("geometry.import",get(inputs,"/nativeInputs/geometry",[]),get(inputs,"/sourcePose"))),
+        ("depth_sources",call("solid.depth-sources",get(inputs,"/nativeInputs/depth",[]))),
+        ("depth_features",{"op":"geometry.depth-features","sources":var("depth_sources"),"profile":const(plan["depth_conditioning"]),"policy":const(solid_policy)}),
+        ("depth_context",call("solid.encode-depth",var("depth_features"))),
         ("handles",get(inputs,"/nativeInputs/source",[])),
         ("view_count",require(compare("le",length(var("handles")),const(views)),length(var("handles")),"complete-multiview-resource-profile-required")),
         ("calibration_count",require(and_(compare("le",length(get(inputs,"/referenceCameras",[])),var("view_count")),
             {"op":"or","items":[compare("eq",length(get(inputs,"/referenceCameras",[])),const(0)),compare("eq",length(get(inputs,"/referenceCameras",[])),var("view_count"))]}),const(True),"every-calibrated-source-has-one-actual-camera")),
         ("construction_context",call("construction.context",record(nativeConstruction=get(inputs,"/nativeConstruction",None),referenceCameras=get(inputs,"/referenceCameras",[]),
-            sourcePins=var("handles"),sourceGeometry=var("imported_geometry")),get(var("encoded"),"/context"),get(var("encoded"),"/mask"))),
+            sourcePins=var("handles"),sourceGeometry=var("imported_geometry"),sourceDepth=get(var("depth_features"),"/metadata")),get(var("encoded"),"/context"),get(var("encoded"),"/mask"))),
         ("references",map_(range_(const(views)),"view",branch(compare("lt",var("view"),var("view_count")),conditioned,absent))),
-        ("context",record(shape=const([1,native_count+views*count,width]),values=concat(get(var("construction_context"),"/context/values"),
-            flat(map_(var("references"),"reference",get(var("reference"),"/values")))))),
-        ("mask",record(shape=const([1,1,1,native_count+views*count]),values=concat(get(var("construction_context"),"/mask/values"),
-            flat(map_(var("references"),"reference",get(var("reference"),"/mask")))))),
+        ("context",record(shape=const([1,native_count+views*count+depth_count,width]),values=concat(get(var("construction_context"),"/context/values"),
+            flat(map_(var("references"),"reference",get(var("reference"),"/values"))),get(var("depth_context"),"/values")))),
+        ("mask",record(shape=const([1,1,1,native_count+views*count+depth_count]),values=concat(get(var("construction_context"),"/mask/values"),
+            flat(map_(var("references"),"reference",get(var("reference"),"/mask"))),get(var("depth_context"),"/mask")))),
         ("decoded",get(native_invocation(namespace,entries["structure"],record(context_tensor=var("context"),context_mask=var("mask"))),"/result")),
         ("selected",call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic"))),
         ("proposed_asset",get(var("selected"),"/value")),
+        ("solid_request",branch(compare("eq",get(inputs,"/solidReconstruction",None),const(None)),get(var("proposed_asset"),"/solidReconstruction",None),get(inputs,"/solidReconstruction"))),
+        ("solid_scope",require(branch(compare("gt",length(var("depth_sources")),const(0)),compare("ne",var("solid_request"),const(None)),const(True)),const(True),"selected-depth-requires-an-actual-supported-solid-reconstruction-scope")),
+        ("solid_reconstruction",branch(compare("eq",var("solid_request"),const(None)),const(None),
+            {"op":"geometry.reconstruct-solid","asset":var("proposed_asset"),"request":var("solid_request"),"sources":var("depth_sources"),"policy":const(solid_policy)})),
+        ("proposed_asset",branch(compare("eq",var("solid_reconstruction"),const(None)),var("proposed_asset"),require(compare("eq",get(var("solid_reconstruction"),"/state"),const("reconstructed")),get(var("solid_reconstruction"),"/asset"),"actual-explicit-screened-poisson-surface-required"))),
         ("reference_acquisition",branch(compare("eq",var("view_count"),const(0)),const(None),bind([
             ("asset_context",call("construction.context",record(nativeConstruction=var("proposed_asset"),sourcePins=var("handles")),get(var("encoded"),"/context"),get(var("encoded"),"/mask"))),
             ("reference_context",record(shape=const([1,native_count+views*count,width]),values=concat(get(var("asset_context"),"/context/values"),flat(map_(var("references"),"reference",get(var("reference"),"/values")))))),
@@ -62,12 +73,14 @@ def surface_program(namespace,plan,operations):
         ],call("reference.acquire",var("proposed_asset"),map_(range_(var("view_count")),"i",at(var("references"),var("i"))),var("observation"),get(inputs,"/referenceCameras",[]))))),
         ("cameras",branch(compare("eq",var("reference_acquisition"),const(None)),get(inputs,"/referenceCameras",[]),get(var("reference_acquisition"),"/cameras"))),
         ("fit_requested",compare("ne",get(inputs,"/surfaceFit",None),const(None))),
+        ("fit_identity_scope",require(branch({"op":"and","items":[var("fit_requested"),compare("ne",var("solid_reconstruction"),const(None))]},
+            compare("eq",get(inputs,"/surfaceFit/assetDigest",None),{"op":"digest","value":var("proposed_asset")}),const(True)),const(True),"explicit-vertex-fit-must-bind-the-actual-reconstructed-surface-digest")),
         ("automatic_fit",compare("eq",get(var("reference_acquisition"),"/state",None),const("ready-for-independent-surface-fit"))),
         ("fit_request",branch(var("fit_requested"),get(inputs,"/surfaceFit"),merge(const(acquisition["surface"]),record(observations=get(var("reference_acquisition"),"/observations",[]))))),
         ("surface_fit",branch({"op":"or","items":[var("fit_requested"),var("automatic_fit")]},
             {"op":"geometry.fit-surface","asset":var("proposed_asset"),"cameras":var("cameras"),
              "sources":map_(range_(var("view_count")),"i",get(at(var("references"),var("i")),"/reference")),"request":var("fit_request")},
-            record(state=branch(compare("eq",var("view_count"),const(0)),const("original-construction"),get(var("reference_acquisition"),"/state"))))),
+            record(state=branch(compare("eq",var("view_count"),const(0)),branch(compare("eq",var("solid_reconstruction"),const(None)),const("original-construction"),const("depth-reconstructed")),get(var("reference_acquisition"),"/state"))))),
         ("explicit_fit",require(branch(var("fit_requested"),compare("eq",get(var("surface_fit"),"/state"),const("fitted")),const(True)),const(True),"requested-independent-reprojection-fit-required-before-export")),
         ("fitted_asset",branch(compare("eq",get(var("surface_fit"),"/state"),const("fitted")),get(var("surface_fit"),"/asset"),var("proposed_asset"))),
         ("surface_requirements",call("surface.requirements",var("fitted_asset"),get(inputs,"/surfaceConstruction",None),var("fit_request"))),
@@ -81,12 +94,13 @@ def surface_program(namespace,plan,operations):
     ]
     construction=record(asset=var("asset"),tokens=get(var("selected"),"/tokens"),seed=get(inputs,"/seed"),
         referenceObservations=map_(var("references"),"reference",get(var("reference"),"/reference")),referenceCameras=var("cameras"),referenceAcquisition=var("reference_acquisition"),
-        epistemic=branch(compare("eq",var("view_count"),const(0)),const("original-construction"),const("derived-reconstruction-with-unobserved-inference")),
+        epistemic=branch(and_(compare("eq",var("view_count"),const(0)),compare("eq",var("solid_reconstruction"),const(None))),const("original-construction"),const("derived-reconstruction-with-unobserved-inference")),
         surfaceFit=record(state=get(var("surface_fit"),"/state"),fitRmsSigma=get(var("surface_fit"),"/fitRmsSigma",None),
             heldoutRmsSigma=get(var("surface_fit"),"/heldoutRmsSigma",None),fitViews=get(var("surface_fit"),"/fitViews",[]),
             heldoutViews=get(var("surface_fit"),"/heldoutViews",[]),termination=get(var("surface_fit"),"/termination",None),
             acceptedIterations=get(var("surface_fit"),"/acceptedIterations",0),request=get(inputs,"/surfaceFit",None)),
         surfaceSourceAsset=var("fitted_asset"),surfacePreparation=var("surface_preparation"),surfaceRequirements=var("surface_requirements"),exportVerification=var("export_verification"),
+        solidReconstruction=var("solid_reconstruction"),depthSources=var("depth_sources"),
         importedGeometry=var("imported_geometry"),nativeConstruction=get(var("construction_context"),"/retained"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     body=bind(values,native_result("E03",namespace,plan,payload=merge(var("asset"),record(nativeStateRetained=const(True),reconstructionStatus=get(var("surface_fit"),"/state"),
         independentGeometryVerification=const("pending"))),

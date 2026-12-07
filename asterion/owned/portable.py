@@ -407,12 +407,13 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
         batch, channels, *extent = builder.shapes[latent]
         fields = builder.transpose(builder.reshape(latent, (batch, channels, math.prod(extent))), (0, 2, 1))
         result = {"context": builder.linear(fields, "artwork_source_context")}
-    elif entry == "geometry.reference-context":
+    elif entry in ("geometry.reference-context","geometry.depth-context"):
+        stem="reference" if entry=="geometry.reference-context" else "depth"
         state="media"
         for i in range(len(spec.codec_widths)):
-            state=builder.convolution(state,f"reference_stages.{i}.0",stride=2,padding=1)
-            state=builder.residual(state,f"reference_stages.{i}.1")
-        state=builder.convolution(state,"reference_projection")
+            state=builder.convolution(state,f"{stem}_stages.{i}.0",stride=2,padding=1)
+            state=builder.residual(state,f"{stem}_stages.{i}.1")
+        state=builder.convolution(state,stem+"_projection")
         batch,channels,height,width=builder.shapes[state]
         state=builder.transpose(builder.reshape(state,(batch,channels,height*width)),(0,2,1))
         encoded=[]

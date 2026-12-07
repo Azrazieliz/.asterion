@@ -31,7 +31,7 @@ fn closure(reader:&Reader,roots:&BTreeSet<Digest>,b:&mut Budget<'_>)->Result<cra
         bytes:b.limits.read_bytes.saturating_sub(b.read_bytes),depth:(b.limits.depth as usize).min(1024),include_replay:true,include_optional:false,memory_bytes:b.limits.memory_bytes/4};
     let store=BudgetRead::new(reader,b);
     for table in ["objects","assertions","relations","mechanisms"]{store.admit(table)?;}
-    crate::neutral::closure::plan(&store,roots,policy,store.cancel)
+    crate::neutral::closure::plan_metered(&store,roots,policy,store.cancel,&|work|store.budget.borrow_mut().charge(work,0))
 }
 pub fn publish_local(journal:&Journal,participant:&str,parent:HeadVector,namespace:&str,revision:&str,
     files:BTreeMap<String,PathBuf>,trust:TrustedKeys,key:&ed25519_dalek::SigningKey,
