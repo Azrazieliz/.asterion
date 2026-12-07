@@ -14,7 +14,7 @@ from .contracts import OwnedFault
 from .resolver import object_schema
 from .resolver_native import const,var,record,get,bind,call,compare,branch,map_,filter_,concat,merge,function,require
 from .construction_native import flat
-from .production_native import length,arithmetic
+from .production_native import length,integer
 
 
 def skin_policy(value):
@@ -80,7 +80,7 @@ def skin_functions(policy,limits):
         ("components",map_(get(var("asset"),"/components"),"part",bind([
             ("count",length(get(var("part"),"/vertices"))),
             ("support",merge(const(component["properties"]["support"]),record(minItems=var("count"),maxItems=var("count"),
-                items=merge(const(component["properties"]["support"]["items"]),record(items=record(type=const("integer"),minimum=const(0),maxDigits=const(20),maximum=arithmetic("sub",var("joint_count"),const(1)))))))),
+                items=merge(const(component["properties"]["support"]["items"]),record(items=record(type=const("integer"),minimum=const(0),maxDigits=const(20),maximum=integer("sub",var("joint_count"),const(1)))))))),
         ],record(oneOf={"op":"array","items":[
             merge(const(component),record(properties=merge(const(component["properties"]),record(component=record(const=get(var("part"),"/id")),mode=record(const=const("articulated")),support=var("support"))))),
             merge(const(component),record(properties=merge(const(component["properties"]),record(component=record(const=get(var("part"),"/id")),mode=record(const=const("rigid-independent")),

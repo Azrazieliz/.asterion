@@ -194,6 +194,20 @@ impl NativeSession{
         for pin in &call.spec.pins{let source=self.source_at(&pin.namespace,&pin.revision)?;
             if source.manifest().chunk_digest()?.to_string()!=pin.manifest{return Err("E_STALE: live task manifest differs from its captured pin".into());}}
         calls.sources.retain(|pin,_|pins.contains(pin));calls.task_read=Some(Arc::new(binding.clone()));
+        // A separate, narrow host capability survives nested owned calls. It
+        // exposes no parent inputs, artifacts or task control to those files.
+        // Its full allocation/receipt-copy reservation is deducted before VM
+        // admission, including during crash recovery from the prior receipt.
+        let continuation_reservation=limits.memory_bytes/8;
+        let mut recovery_limits=limits.clone();recovery_limits.memory_bytes=limits.memory_bytes.checked_sub(retained)
+            .filter(|n|*n>=continuation_reservation).ok_or("E_RESOURCE_EXHAUSTED: mechanism continuation recovery workspace")?;
+        let mut recovery=Budget::with_reads(recovery_limits,&cancel,calls.reads.clone());
+        let continuations=Arc::new(super::mechanism_continuation::Registry::restore(host,call,continuation_reservation/3,&mut recovery)?);
+        restored_input_work=restored_input_work.checked_add(recovery.work).ok_or("E_LIMIT: input and mechanism state recovery work")?;
+        drop(recovery);
+        retained=retained.checked_add(continuation_reservation).filter(|n|*n<limits.memory_bytes)
+            .ok_or("E_RESOURCE_EXHAUSTED: retained mechanism state and task inputs")?;
+        calls.mechanism_continuations=Some(continuations.clone());
         let mut inputs=if call.spec.continuation_protocol.is_some(){json!({"protocol":"asterion.continuation/1","request":call.spec.request,"context":call.spec.context,
             "task":{"id":call.spec.id,"stage":call.stage,"idempotenceKey":call.idempotence_key},"nativeState":call.prior.native_state,"continuation":call.prior.continuation,
             "streams":call.prior.streams,"artifacts":binding.describe(),"operationSeed":seed})}else{call.spec.request.clone()};
@@ -290,6 +304,7 @@ impl NativeSession{
             continuation=fields.remove("continuation").ok_or("E_INCOMPLETE: explicit native continuation value")?;
             retained_artifacts=serde_json::from_value::<BTreeSet<String>>(fields.remove("retainedArtifacts").unwrap_or_else(||json!([])))?;
         }else{status=StageStatus::Completed;native_state=result;continuation=Value::Null;phase="computed-unaccepted-native-result".into();retained_artifacts=BTreeSet::new();}
+        invocation["mechanismContinuations"]=continuations.checkpoint(&mut post)?;
         let work=work.checked_add(post.work).ok_or("E_LIMIT: complete task work")?;
         let read_bytes=read_bytes.checked_add(post.read_bytes).ok_or("E_LIMIT: task execution and retained provenance reads")?;
         invocation["accounting"]=json!({"work":work,"readBytes":read_bytes,"nativeExecutionWork":native_work,"cacheInspectionWork":lookup_work,

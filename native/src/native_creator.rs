@@ -11,6 +11,7 @@ use super::learning_cycle::Work;
 #[path="native_creator_action.rs"]mod action;
 #[path="native_creator_retained.rs"]mod retained;
 #[path="native_creator_voice.rs"]mod voice;
+#[path="native_creator_experience.rs"]mod experience;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
 fn target<'a>(configuration:&'a Value,request:&Value)->Result<&'a Value>{
@@ -54,7 +55,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "revision":if published{&state["publication"]["revision"]}else{&state["candidate"]["revision"]},"published":published,
         "targetFile":state["targetFile"],"inspection":if state["targetFile"]["hostView"]==true{"registered"}else{"unregistered"},
         "completedTasks":state["observations"].as_array().map(Vec::len).unwrap_or(0),"verification":state["reviewSummary"],
-        "uncertainty":state["native"]["uncertainty"],"successor":state["successorSummary"],"pending":state["pending"],
+        "uncertainty":state["native"]["uncertainty"],"successor":state["successorSummary"],"pending":state["pending"],"operationalMemory":state["experienceStatus"],
         "status":if published&&state["retainedCandidate"]==true{"independently_readmitted_unchanged_file"}else if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
     if state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
@@ -125,7 +126,18 @@ impl NativeSession{
         let configuration=self.creator_configuration()?;let operation=operative::field(q,"operation")?;
         if !matches!(operation,"start"|"advance"|"inspect"|"cancel"){return Err("E_OPERATION: native File Creator work operation".into());}
         let id=operative::field(q,"job")?;let work=Work::open(&configuration,id,operation!="inspect")?;
-        let scope=authority_scope(&configuration)?;let current=work.load(self.source.namespace(),&self.trust,b)?;
+        let current=work.load(self.source.namespace(),&self.trust,b)?;
+        // Memory is appended by a separate owner session. An interrupted job
+        // always resumes its original code and parameters after actual
+        // memory-only equivalence checks, never the current model by accident.
+        let restore=self.creator_experience_pin(current.as_ref(),b)?;
+        let result=self.creator_frozen(&work,&configuration,q,current,b,cancel);
+        if let Some(source)=restore{self.source=source;}
+        result
+    }
+    fn creator_frozen(&mut self,work:&Work,configuration:&Value,q:&Value,current:Option<Value>,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let operation=operative::field(q,"operation")?;let id=operative::field(q,"job")?;
+        let scope=authority_scope(configuration)?;
         if current.as_ref().is_some_and(|state|state["schema"]!="asterion.native-creator/1"||state["scope"]!=scope||state["baseline"]!=self.source.revision()){
             return Err("E_REBASE_REQUIRED: actual Creator source, target or independent policy differs from its durable job".into());
         }
@@ -161,13 +173,15 @@ impl NativeSession{
                 return summary(&current,b);
             }
             let(plan,plan_digest)=self.creator_plan(&configuration,request,b)?;
-            json!({"schema":"asterion.native-creator/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":scope,
-                "request":request,"requestDigest":digest,"planDigest":plan_digest,"plan":plan,"phase":if target["reuseCandidate"].is_object(){"retained"}else{"construction"},"sequence":0,"observations":[],"inspection":[],"attempt":0})
+            let mut initial=json!({"schema":"asterion.native-creator/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":scope,
+                "request":request,"requestDigest":digest,"planDigest":plan_digest,"plan":plan,"phase":if target["reuseCandidate"].is_object(){"retained"}else{"construction"},"sequence":0,"observations":[],"inspection":[],"attempt":0});
+            self.creator_experience_assign(configuration,&mut initial,b)?;initial
         }else{current.ok_or("E_UNAVAILABLE: actual durable Creator job")?};
         let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual Creator state retention")?;
         let _state=self.reserve_external(retained)?;let saved=b.limits.memory_bytes;
         b.limits.memory_bytes=saved.checked_sub(retained).filter(|memory|*memory>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: actual Creator state and next bounded phase")?;
         let changed=(||->Result<()>{
+            if operation!="start"{self.creator_experience_anchor(work,configuration,&mut state,b)?;}
             self.creator_recover_publication(&configuration,&mut state,b)?;
             if operation=="cancel"{
                 // A durable publication is irreversible within this work
@@ -175,8 +189,15 @@ impl NativeSession{
                 if state["publication"]["published"]!=true{state["phase"]=json!("cancelled");}
                 else{self.creator_restore_view(&configuration,&mut state,b,&cancel)?;}
             }else if operation=="advance"&&!matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){
-                self.advance_creator(&work,&configuration,&mut state,b,&cancel)?;
+                let before=self.creator_experience_before(&state,b)?;
+                let advanced=self.advance_creator(&work,&configuration,&mut state,b,&cancel);
+                self.creator_experience_observe(configuration,&mut state,before,advanced.as_ref().err().map(|error|error.to_string()),b)?;
+                if let Err(error)=advanced{work.save(&mut state,&key,&configuration,b)?;return Err(error);}
             }
+            work.save(&mut state,&key,&configuration,b)?;
+            if state["experienceAssignment"].is_null(){return Ok(());}
+            if operation=="start"{self.creator_experience_anchor(work,configuration,&mut state,b)?;}
+            self.creator_experience_enroll(work,configuration,&mut state,b,&cancel)?;
             work.save(&mut state,&key,&configuration,b)
         })();b.limits.memory_bytes=saved;changed?;summary(&state,b)
     }

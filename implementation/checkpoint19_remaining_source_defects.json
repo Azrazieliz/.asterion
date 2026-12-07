@@ -1,0 +1,236 @@
+{
+  "schema": "asterion.remaining-source-defects/1",
+  "phase": "strictly-code-only",
+  "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+  "branch": "implementation/checkpoint19-code-only",
+  "inventory": {
+    "requirements": 102,
+    "architecture_decisions": 93,
+    "arc_int_nca": 85,
+    "selected_alternatives": 8,
+    "annex_a_clauses": 117,
+    "fixtures": 29,
+    "gates": 17
+  },
+  "complete_source_implementation": false,
+  "product_executed": false,
+  "tests_executed": false,
+  "acquisition_executed": false,
+  "status": "Active precise continuation backlog; individual controlling requirement, decision and Annex rows remain authoritative and are not discharged by this condensed list.",
+  "defects": [
+    {
+      "id": "ASRC-001",
+      "scope": "K07/F10",
+      "defect": "canonical_catalog::maintain and external staging use Writer.head(), which can be a newer physical branch than the caller logical revision; profile-only concurrent edits and supplied association fields need additional baseline/preservation guards.",
+      "paths": [
+        "native/src/canonical_catalog.rs",
+        "native/src/canonical_external.rs",
+        "native/src/canonical_series_external.rs",
+        "native/src/native_canonical_session.rs"
+      ],
+      "state": "active-implementation",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-002",
+      "scope": "E09/F19",
+      "defect": "Complete resource-exhausted phase observation recovery and exact child accounting/lease renewal in the new automatic Creator experience path.",
+      "paths": [
+        "native/src/native_creator.rs",
+        "native/src/native_creator_source.rs",
+        "native/src/native_creator_experience.rs",
+        "native/src/native_experience.rs"
+      ],
+      "state": "active-implementation",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-003",
+      "scope": "K06/E04",
+      "defect": "Acquire actual conserved-flow/event/endpoint observation maps from continuous sources and emitted solver trajectories; populate exact closure bindings without treating declarations as observed evidence.",
+      "paths": [
+        "asterion/knowledge_motion_native_fit.py",
+        "asterion/knowledge_motion_closure.py",
+        "asterion/owned/motion_verification_native.py",
+        "native/src/owned_mechanics.rs"
+      ],
+      "state": "active-implementation",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-004",
+      "scope": "E08/F06",
+      "defect": "Depth-first search and canonical scans resume, but completed ambiguity alternatives and candidate traces remain resident in task JSON. Implement durable bounded result pagination without dropping alternatives or imposing a population ceiling.",
+      "paths": [
+        "asterion/owned/identification_continuation_native.py",
+        "native/src/native_mechanism_continuation.rs",
+        "native/src/operative/tasks.rs"
+      ],
+      "state": "open",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-005",
+      "scope": "K04",
+      "defect": "Native study UI needs actual render-pass decomposition, registered matched-subject alignment and boundary-study comparisons; paired example traversal alone does not provide these operations.",
+      "paths": [
+        "native/src/neutral_view/studies.rs",
+        "native/src/neutral_view/media.rs",
+        "asterion/knowledge_style_native_evidence.py"
+      ],
+      "state": "open",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-006",
+      "scope": "K05/E07",
+      "defect": "Finish native phrase/harmony/lyric/acoustic views and synchronized editorial comparisons, including exact source selection and revision-bound counterpart maps.",
+      "paths": [
+        "native/src/neutral_view/music.rs",
+        "native/src/neutral_view/studies.rs",
+        "native/src/native_text_selection.rs"
+      ],
+      "state": "open",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-007",
+      "scope": "E01/E02",
+      "defect": "High-resolution image/transport tasks are connected; analytic geometry/paint continuation and arbitrary compressed original reference streaming are separate remaining source mechanisms.",
+      "paths": [
+        "asterion/owned/illustration_native.py",
+        "asterion/owned/visual_tiling_native.py",
+        "asterion/owned/radiance_tiling_native.py",
+        "native/src/owned_codec.rs"
+      ],
+      "state": "open",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-008",
+      "scope": "E03/E04/acceptance",
+      "defect": "Complete independently derived geometric pair/solid/contact enumeration and bindings to actual rendered surfaces; asserted collision input predicates cannot prove complete scene coverage.",
+      "paths": [
+        "native/src/native_independent_metrics.rs",
+        "native/src/owned_mechanics_collision.rs",
+        "native/src/owned_mechanics.rs"
+      ],
+      "state": "open",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-009",
+      "scope": "E05",
+      "defect": "Exact modal/rectangular-room/convolution computation is connected. General diffuse/nonrectangular acoustic fitting and broader explicitly verified stable feedback classes remain.",
+      "paths": [
+        "native/src/owned_acoustics.rs",
+        "native/src/owned_signal.rs",
+        "asterion/owned/acoustics_native.py"
+      ],
+      "state": "open",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-010",
+      "scope": "shared",
+      "defect": "Complete aggregate host/parser/codec/FFI and legacy materialization/staging/signing/closure/history accounting at actual connected call sites; preserve resource charges on errors and interruptions.",
+      "paths": [
+        "native/src/native_memory.rs",
+        "native/src/native_registration.rs",
+        "native/src/native_edit.rs",
+        "native/src/native_wire.rs",
+        "native/src/neutral/container.rs"
+      ],
+      "state": "open",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-011",
+      "scope": "shared",
+      "defect": "Complete all applicable multi-authority staged-edit/coordinator/common-vector/revocation/rollback recovery paths and independent fault fixtures, without equating a source-only static route with executed consistency.",
+      "paths": [
+        "native/src/native_edit.rs",
+        "native/src/native_transactions.rs",
+        "native/src/operative/transactions.rs"
+      ],
+      "state": "open",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-012",
+      "scope": "K01/K02/E06/E07/E09",
+      "defect": "Complete outstanding mechanism induction, decomposition and general semantic/artistic/linguistic acquisition mechanisms identified in individual requirement and Annex source_audit records. Do not equate existing provider declarations or learned topology with acquired competence.",
+      "paths": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/executable_providers.py",
+        "native/src/native_acquisition.rs",
+        "native/src/native_learning_candidate.rs"
+      ],
+      "state": "open",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-013",
+      "scope": "D01-D29/G01-G17",
+      "defect": "Complete frozen end-to-end recipes and protected evidence/process/offline/device-recovery instruments for every existing observable and stratum; already authored numerical reference instruments are not end-to-end acceptance.",
+      "paths": [
+        "asterion/owned/native_experiments.py",
+        "asterion/owned/full_product_validation.py",
+        "asterion/owned/conformance.py",
+        "native/src/native_independent_metrics.rs",
+        "native/android/tests/org/asterion/runtime"
+      ],
+      "state": "open",
+      "source_complete": false,
+      "runtime_verified": false
+    },
+    {
+      "id": "ASRC-014",
+      "scope": "phone acceleration",
+      "defect": "Require mapped/bound Vulkan buffer success before reusing pooled allocations; add in-loop NEON cancellation/deadline/thermal checks and exact host/device qualification identity receipts.",
+      "paths": [
+        "native/acceleration/driver.cpp",
+        "native/src/native_acceleration.rs",
+        "native/src/native_acceleration_android.rs"
+      ],
+      "state": "active-implementation",
+      "source_complete": false,
+      "runtime_verified": false
+    }
+  ],
+  "external_dependencies": [
+    {
+      "contract": "asterion.nexus-corpus/1",
+      "definition": "native/android/nexus-corpus-contract-v1.json",
+      "owner": "separate Nexus specialist",
+      "state": "required-partner-implementation-and-interoperability-evidence",
+      "asterion_consumer_source": "connected-unexecuted"
+    },
+    {
+      "contract": "official Qualcomm QAIRT QNN/HTP and Android NDK/Vulkan SDK linkage",
+      "state": "later-authorized-build-device-qualification",
+      "training_backend": "owned Vulkan/NEON/CPU; QNN source dispatch is inference only"
+    }
+  ],
+  "later_authorized_phases": [
+    "compilation and linkage",
+    "all authored tests",
+    "native original acquisition/conversion",
+    "competence acquisition",
+    "independent runtime/quality/identity checks",
+    "sustained device dispatch/memory/thermal/performance qualification",
+    "production acceptance"
+  ]
+}

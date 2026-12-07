@@ -620,6 +620,12 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         "wav"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{wav(program,input,b,c)?},"audio/wav"),
         "flac"=>(if program["layout"]=="audio-blocks"{crate::owned_signal::blocks::encode(program,input,b,c)?}else{flac(program,input,b,c)?},"audio/flac"),
         "glb"=>(glb(input,b,c)?,"model/gltf-binary"),
+        "json"=>{
+            let maximum=program["maximumBytes"].as_u64().ok_or("E_TYPE: exact owned JSON output byte grant")?;
+            let(native,encoded)=crate::native_program::canonical_extent(input,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            if encoded>maximum{return Err("E_RESOURCE_EXHAUSTED: actual native field document extent".into());}
+            b.reserve(native.checked_add(encoded.checked_mul(2).ok_or("E_LIMIT: actual native field serialization")?).ok_or("E_LIMIT: actual native field serialization")?)?;
+            b.charge(encoded,c)?;(crate::operative::canonical(input)?,"application/json")},
         "txt"|"markdown"=>(input.as_str().ok_or("E_TYPE: authored native text")?.as_bytes().to_vec(),if format=="txt"{"text/plain"}else{"text/markdown"}),
         "docx"=>(document::encode(program,input,b,c)?,"application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
         _=>return Err("E_UNSUPPORTED: portable media encoder format".into()),

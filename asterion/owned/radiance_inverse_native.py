@@ -187,6 +187,9 @@ def inverse_program(namespace,plan,operations):
         ("sensor",Fold(Range(C(3)),C(0.),A("add",V("acc"),A("mul",At(At(C(plan["radiometric_calibration"]["sensorToLinear"]),V("channel")),V("item")),
             At(G(V("rendered"),"/radiance/values"),Z("add",Z("mul",V("item"),C(pixels)),V("pixel")))))))],
         Call("inverse.display",A("add",At(C(plan["radiometric_calibration"]["blackOffset"]),V("channel")),A("mul",V("sensor"),G(request,"/exposure"))))) }
+    if plan.get("kind")=="native-inverse-tiled-task":
+        from .radiance_tiling_native import tiled_physical_task
+        return tiled_physical_task(namespace,plan,entries,functions,Call("inverse.prepare"),request,inverse=True)
     construction=R(inverse=G(V("fit"),"/result"),calibration=C(plan["radiometric_calibration"]),sourceCalibration=G(V("prepared"),"/calibrationDocument"),
         observations=Map(G(V("prepared"),"/observations"),R(source=G(V("item"),"/source"),sha256=G(V("item"),"/sourceSha256"),partition=G(V("item"),"/partition"),
             mask=G(V("item"),"/mask"),sourceMetadata=G(V("item"),"/sourceMetadata"))),nativeConstruction=G(V("prepared"),"/nativeConstruction"),

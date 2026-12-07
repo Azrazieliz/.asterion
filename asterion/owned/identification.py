@@ -101,9 +101,19 @@ def grounded_quantities(rows, catalog, region):
 
 
 def observed_attribute(row,source,subject,support,*,assets,families,scope):
-    calibration=require_calibration(assets.get("observation_calibration"),"observation")
-    threshold=calibration["minimum_supported_probability"]
     family=row["family"]
+    bank=assets.get("observation_calibration")
+    if isinstance(bank,dict) and isinstance(bank.get("families"),dict):
+        calibration=bank["families"].get(family)
+    else:
+        calibration=bank
+    if calibration is None or calibration.get("supportedFamilies") is not None and family not in calibration["supportedFamilies"]:
+        if family not in families or families[family].get("scope")!=scope or not set(row["values"])<=set(families[family]["terms"]):
+            raise OwnedFault("unsupported_observation","Observation differs from the actual canonical family/term/scope")
+        return {**row,"subject":subject,"source":source,"status":"deferred-review","support":{"mask":support,"probability":None,"epistemic":"inferred-observation"},
+            "calibration":None,"conflicts":[],"resolutionState":"uncalibrated-canonical-family","evidenceGroup":digest({"source":source,"subject":subject,"group":row["evidenceGroup"]})}
+    calibration=require_calibration(calibration,"observation/"+family)
+    threshold=calibration["minimum_supported_probability"]
     if not 0<threshold<1 or family not in families or families[family].get("scope")!=scope or not set(row["values"])<=set(families[family]["terms"]):
         raise OwnedFault("unsupported_observation","Observation differs from its actual selected family/term/scope/calibration")
     probability=calibrated_probability(row["probability"],calibration)
@@ -115,10 +125,6 @@ def observed_attribute(row,source,subject,support,*,assets,families,scope):
 
 
 def subject_graph(subject, source, masks, *, assets, families, budget, measurements):
-    calibration = require_calibration(assets.get("observation_calibration"), "observation")
-    threshold = calibration["minimum_supported_probability"]
-    if not 0 < threshold < 1:
-        raise OwnedFault("invalid_calibration", "Observed support threshold is not independently defined")
     region = subject["region"]
     identity = digest({"source": source, "region": region})
     nodes, edges = {}, {}

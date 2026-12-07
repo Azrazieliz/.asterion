@@ -35,7 +35,7 @@ def policy(value):
             if rule["verification"] == "host-qualified-with-boundary-reference" and not isinstance(rule.get("exactBoundaryGuards"), list):
                 fail("A qualified route needs explicit protected exact-decision boundary guards")
             for guard in rule.get("exactBoundaryGuards", []):
-                if not isinstance(guard, dict) or guard.get("tensor") != "output" and type(guard.get("input")) is not int:
+                if not isinstance(guard, dict) or not (set(guard) == {"tensor", "threshold", "referenceMargin"} and guard.get("tensor") == "output" or set(guard) == {"input", "threshold", "referenceMargin"} and type(guard.get("input")) is int and guard["input"] >= 0):
                     fail("A protected boundary must select an actual input or output tensor")
                 for key in ("threshold", "referenceMargin"):
                     if type(guard.get(key)) not in (int, float) or not math.isfinite(guard[key]):
@@ -56,7 +56,7 @@ def policy(value):
                 backend, precision = route["backend"], route["precision"]
                 if backend not in ("vulkan", "qnn-htp", "cpu-neon") or precision not in ("float32", "float16", "int8"):
                     fail("The route must identify an actual backend and numerical precision")
-                if (backend == "qnn-htp" and (phase != "forward" or precision == "float32")) or (backend != "qnn-htp" and precision != "float32"):
+                if (backend != "vulkan" and phase != "forward") or (backend == "qnn-htp" and precision == "float32") or (backend != "qnn-htp" and precision != "float32"):
                     fail("QNN inference is not QNN parameter acquisition; unsupported precision cannot silently fall back")
                 if (backend, precision) in observed:
                     fail("Repeated numerical routes are ambiguous")

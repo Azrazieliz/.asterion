@@ -1,0 +1,124 @@
+"""Owned numerical calibration acquired from actual prediction/reference files.
+
+Calibration proposals never supply their own numeric predictions or labels.
+Exact admitted native records provide both, with separately pinned producers,
+canonical family scope and disjoint original source/work partitions. The fitted
+values enter ordinary File Creator substitution and retain their evaluation.
+"""
+from __future__ import annotations
+from copy import deepcopy
+from ..knowledge_providers import C,V,I,A,Q,R,L,T,At,List,Call,Map,Filter,Len,Merge,Concat,Both,Require,Program,finite,fail
+from .knowledge_reconstruction_native import G,All,Unique,Flat
+from .production_native import scoped_request
+
+TARGETS=("mask","observation","identity","knownness","partition")
+
+def calibration_policy(value):
+    if not isinstance(value,dict):
+        fail("unacquired_calibration_policy","Recognition calibration needs its actual source and numerical acquisition policy")
+    policy=deepcopy(value)
+    for key in ("maximumSources","maximumObservations"):
+        if type(policy.get(key)) is not int or policy[key]<=0:
+            fail("invalid_calibration_policy","Calibration needs a positive bounded source activation",field=key)
+    banks=policy.get("banks")
+    if not isinstance(banks,dict) or not banks or {bank.get("target") for bank in banks.values()}!=set(TARGETS):
+        fail("incomplete_calibration_policy","Mask, canonical observations, identity, knownness and partition calibration require actual acquisition banks")
+    for name,bank in banks.items():
+        if not isinstance(name,str) or not name or not isinstance(bank,dict) or bank.get("target") not in TARGETS:
+            fail("invalid_calibration_policy","Calibration bank identity and actual mechanism target required")
+        for field in ("producerPointer","sourcePointer","labelPointer","referenceSourcePointer","workPointer","groupsPointer","rootsPointer","referenceKind"):
+            if not isinstance(bank.get(field),str) or not bank[field]:
+                fail("invalid_calibration_policy","Actual native prediction and independent reference selectors required",field=field)
+        features=bank.get("featurePointers")
+        if not isinstance(features,list) or not features or any(not isinstance(path,str) or not path.startswith("/") for path in features):
+            fail("invalid_calibration_policy","Calibration features must select actual retained numeric predictions")
+        target=bank["target"]
+        if len(features)!={"mask":1,"observation":1,"knownness":1,"identity":2,"partition":4}[target]:
+            fail("invalid_calibration_policy","Acquired likelihood features must match the existing native consumer",target=target)
+        transforms=bank.get("featureTransforms")
+        if not isinstance(transforms,list) or len(transforms)!=len(features) or any(t not in ("identity","logit-probability") for t in transforms):
+            fail("invalid_calibration_policy","Every observed numerical feature requires its explicit consumer transform")
+        if target=="observation" and (not isinstance(bank.get("family"),str) or not bank["family"] or not isinstance(bank.get("familyPointer"),str)):
+            fail("invalid_calibration_policy","Canonical attribute calibration is bound to the actual family ID")
+        if not isinstance(bank.get("consumerPolicy"),dict):
+            fail("invalid_calibration_policy","Retain the actual consumer's projection, visibility, support and comparison policy")
+        numerical=bank.get("numerical",{})
+        if numerical.get("dimensions")!=len(features):
+            fail("invalid_calibration_policy","Calibration feature shape must match its actual numerical solver")
+        for field in ("maximumObservations","dimensions","maximumDimensions","maximumIterations","maximumLineSearch","minimumAcceptedWorks"):
+            if type(numerical.get(field)) is not int or numerical[field]<=0:
+                fail("invalid_calibration_policy","Positive complete numerical calibration grant required",field=field)
+        for phase in ("fit","selection","evaluation"):
+            if type(numerical.get("minimumClassWorks",{}).get(phase)) is not int or numerical["minimumClassWorks"][phase]<=0:
+                fail("invalid_calibration_policy","Every calibration phase needs independent positive and negative source works")
+        for field in ("gradientTolerance","rankTolerance","confidenceNormalQuantile"):
+            if finite(numerical[field])<=0:
+                fail("invalid_calibration_policy","Positive numerical calibration tolerance required",field=field)
+        if numerical["rankTolerance"]>=1 or not 0<=finite(numerical["maximumAcceptedWorkError"])<1 or finite(numerical["ridge"])<0:
+            fail("invalid_calibration_policy","Calibration numerical/risk domain differs")
+        bounds=numerical.get("coefficientBounds")
+        if not isinstance(bounds,list) or len(bounds)!=len(features)+1 or any(finite(row["minimum"])>finite(row["maximum"]) for row in bounds):
+            fail("invalid_calibration_policy","Independent coefficient domains must include the intercept")
+    return policy
+
+def compile_recognition_calibration(namespace,plan,operations):
+    policy=calibration_policy(plan["calibration_policy"]);functions={}
+    def define(name,args,body):functions[name]={"parameters":args,"body":body}
+    def read(handle):
+        return L([("queried",{"op":"native.query","request":scoped_request(handle,operation=C("get"),kind=C("objects"),id=G(handle,"/object"),pointer=C(""))})],
+            Require(Both(G(V("queried"),"/complete"),Q("eq",Len(G(V("queried"),"/records")),C(1))),At(G(V("queried"),"/records"),C(0)),"actual-pinned-calibration-record"))
+    define("calibration.read",["resource"],read(V("resource")))
+    define("calibration.feature",["value","transform"],T(Q("eq",V("transform"),C("identity")),V("value"),Require(Both(Q("ge",V("value"),C(0.0)),Q("le",V("value"),C(1.0))),
+        L([("p",A("min",C(1.-1e-12),A("max",C(1e-12),V("value"))))],A("log",A("div",V("p"),A("sub",C(1.0),V("p"))))),"actual-calibrated-probability-domain")))
+    define("calibration.row",["binding","bank","source"],L([
+        ("prediction",Call("calibration.read",G(V("binding"),"/prediction"))),
+        ("reference",Call("calibration.read",G(V("binding"),"/reference"))),
+        ("predictionDigest",{"op":"digest","domain":"recognition-calibration-record","value":V("prediction")}),
+        ("referenceDigest",{"op":"digest","domain":"recognition-calibration-record","value":V("reference")}),
+        ("roots",G(V("reference"),G(V("bank"),"/rootsPointer"))),
+        ("producer",G(V("prediction"),G(V("bank"),"/producerPointer"))),
+        ("valid",Require(Both(Q("ne",G(G(V("binding"),"/prediction"),"/namespace"),G(G(V("binding"),"/reference"),"/namespace")),
+            Q("eq",G(V("reference"),"/type"),G(V("bank"),"/referenceKind")),
+            Q("eq",V("predictionDigest"),G(V("binding"),"/predictionDigest")),Q("eq",V("referenceDigest"),G(V("binding"),"/referenceDigest")),
+            Q("eq",G(V("prediction"),G(V("bank"),"/sourcePointer")),G(V("reference"),G(V("bank"),"/referenceSourcePointer"))),
+            T(Q("eq",G(V("bank"),"/target"),C("observation")),Q("eq",G(V("prediction"),G(V("bank"),"/familyPointer")),G(V("bank"),"/family")),C(True)),
+            Q("gt",Len(V("roots")),C(0)),All(V("roots"),Q("in",V("item"),G(V("source"),"/evidenceRoots",List(G(V("source"),"/root"))))),
+            Q("in",G(V("binding"),"/partition"),C(["fit","selection","evaluation"]))),C(True),"independent-actual-prediction-reference-source-binding"))],
+        R(id=G(V("binding"),"/id"),features=Map({"op":"range","start":C(0),"end":Len(G(V("bank"),"/featurePointers"))},
+                Call("calibration.feature",G(V("prediction"),At(G(V("bank"),"/featurePointers"),V("item"))),At(G(V("bank"),"/featureTransforms"),V("item")))),
+            label=G(V("reference"),G(V("bank"),"/labelPointer")),weight=C(1.0),partition=G(V("binding"),"/partition"),
+            sourceWork=G(V("reference"),G(V("bank"),"/workPointer")),sourceGroups=G(V("reference"),G(V("bank"),"/groupsPointer")),sourceRoots=V("roots"),
+            predictionSource=G(G(V("binding"),"/prediction"),"/namespace"),referenceSource=G(G(V("binding"),"/reference"),"/namespace"),producer=V("producer"))))
+    coefficients=G(G(V("fit"),"/calibration"),"/logisticCoefficients")
+    scalar=Require(Q("gt",At(coefficients,C(1)),C(0.0)),R(temperature=A("div",C(1.0),At(coefficients,C(1))),offset=A("div",At(coefficients,C(0)),At(coefficients,C(1)))),"monotone-scalar-calibration-consumer")
+    positive=G(G(V("fit"),"/calibration"),"/positiveThreshold");negative=G(G(V("fit"),"/calibration"),"/negativeThreshold")
+    parameters=T(Q("eq",V("target"),C("mask")),Merge(scalar,R(probability_threshold=positive)),
+        T(Q("eq",V("target"),C("observation")),Merge(scalar,R(minimum_supported_probability=positive,supportedFamilies=List(G(V("bank"),"/family")))),
+        T(Q("eq",V("target"),C("knownness")),Merge(scalar,R(minimum_known_probability=positive,maximum_unknown_probability=negative)),
+        T(Q("eq",V("target"),C("identity")),R(logistic_coefficients=coefficients,minimum_identity_probability=positive,maximum_unknown_probability=negative),
+            R(logistic_coefficients=coefficients,minimum_duplicate_probability=positive,maximum_distinct_probability=negative)))))
+    define("calibration.consumer",["bank","fit"],L([("target",G(V("bank"),"/target"))],Merge(G(V("bank"),"/consumerPolicy"),parameters,
+        R(revision=G(V("fit"),"/revision"),evidence=G(G(V("fit"),"/calibration"),"/evidence"),independent=G(G(V("fit"),"/calibration"),"/independent"),
+            producer=G(G(V("fit"),"/calibration"),"/producer"),independenceScope=G(G(V("fit"),"/calibration"),"/independenceScope"),
+            independentEvaluation=G(G(V("fit"),"/calibration"),"/evaluation"),numericalFit=G(G(V("fit"),"/calibration"),"/fit"),generalQualityAcceptance=C(False)))))
+    selected=Filter(G(G(V("source"),"/native",{}),"/observations",[]),Q("eq",G(G(V("item"),"/value",{}),"/kind"),C("recognition-calibration")))
+    define("calibration.sources",["source"],Flat(Map(selected,
+        Map(G(G(V("observation"),"/value"),"/bindings"),R(bank=G(V("binding"),"/bank"),source=V("source"),binding=V("binding")),"binding"),"observation")))
+    define("calibration.bank",["name","bindings"],L([
+        ("bank",At(C(policy["banks"]),V("name"))),
+        ("rows",Map(Filter(V("bindings"),Q("eq",G(V("item"),"/bank"),V("name"))),Call("calibration.row",G(V("item"),"/binding"),V("bank"),G(V("item"),"/source")))),
+        ("bounded",Require(Q("le",Len(V("rows")),C(policy["maximumObservations"])),C(True),"bounded-actual-calibration-observations")),
+        ("fit",{"op":"statistics.fit-recognition-calibration","observations":V("rows"),"policy":G(V("bank"),"/numerical")})],R(name=V("name"),target=G(V("bank"),"/target"),
+            family=G(V("bank"),"/family",None),fit=V("fit"),rows=Len(V("rows")))))
+    body=L([("bounded",Require(Q("le",Len(I("/evidence")),C(policy["maximumSources"])),C(True),"bounded-calibration-source-frontier")),
+        ("bindings",Flat(Map(I("/evidence"),Call("calibration.sources",V("item"))))),
+        ("known",Require(All(V("bindings"),Q("in",G(V("item"),"/bank"),C(list(policy["banks"])))),C(True),"actual-owned-calibration-bank")),
+        ("results",Map(C(list(policy["banks"])),Call("calibration.bank",V("item"),V("bindings")))),
+        ("complete",All(V("results"),Q("eq",G(G(V("item"),"/fit"),"/state"),C("fitted"))))],
+        R(fittedKnowledge={"op":"object","entries":Map(Filter(V("results"),Q("eq",G(G(V("item"),"/fit"),"/state"),C("fitted"))),List(
+            Concat(C("recognition.calibration/"),G(V("item"),"/name")),
+            R(schema=C("asterion.native-fitted-knowledge/1"),derivative=C("E08"),kind=C("recognition-calibration"),value=Call("calibration.consumer",At(C(policy["banks"]),G(V("item"),"/name")),G(V("item"),"/fit")),
+                target=G(V("item"),"/target"),family=G(V("item"),"/family"),independentlyAccepted=C(False))))},
+            derivative=C("E08"),evidence=Map(I("/evidence"),G(V("item"),"/root")),uncertainty=R(calibration=V("results"),generalQualityAcceptance=C("pending")),
+            state=T(V("complete"),C("fitted"),C("unresolved")),sourceRevision=I("/revision"),canonicalWrite=C(False),acquisitionPerformed=C(True)))
+    return Program(body,functions)

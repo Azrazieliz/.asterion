@@ -421,6 +421,9 @@ def visual_program(profile, namespace, plan, operations):
 
 
 def _compile_production(profile, namespace, plan, operations):
+    if plan.get("kind") == "native-recognition-calibration":
+        from .recognition_calibration_native import compile_recognition_calibration
+        return compile_recognition_calibration(namespace,plan,operations)
     if plan.get("kind") == "native-linguistic-acquisition":
         from .linguistic_acquisition_native import compile_linguistic_acquisition
         return compile_linguistic_acquisition(namespace,plan,operations)
@@ -450,14 +453,17 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-spatial-motion":
         from .motion_native import spatial_motion_program
         return spatial_motion_program(namespace, plan, operations)
-    if plan.get("kind") == "native-spectral-image":
+    if plan.get("kind") in ("native-spectral-image","native-spectral-tiled-task"):
         from .radiance_native import radiance_program
         return radiance_program(namespace, plan, operations)
-    if plan.get("kind") == "native-inverse-image":
+    if plan.get("kind") in ("native-inverse-image","native-inverse-tiled-task"):
         from .radiance_inverse_native import inverse_program
         return inverse_program(namespace,plan,operations)
     if plan.get("kind") == "native-visual-flow":
         return visual_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-tiled-image-task":
+        from .visual_tiling_native import tiled_program
+        return tiled_program(profile, namespace, plan, operations)
     if plan.get("kind") == "native-analytic-drawing":
         from .illustration_native import drawing_program
         return drawing_program(namespace,plan,operations)

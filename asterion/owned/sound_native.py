@@ -34,7 +34,10 @@ def structural_functions(plan):
         ("section_ids",map_(get(var("score"),"/sections"),"section",get(var("section"),"/id"))),
         ("unique_sections",require(compare("eq",length(var("section_ids")),length({"op":"unique","value":var("section_ids")})),const(True),"unique-form-section-identities")),
         ("form_end",{"op":"fold","value":get(var("score"),"/sections"),"itemName":"section","initial":zero,
-            "body":require({"op":"and","items":[compare("eq",rational(get(var("section"),"/start")),var("acc")),compare("gt",rational(get(var("section"),"/duration")),zero),compare("gt",rational(get(var("section"),"/tempo_bpm")),zero)]},
+            "body":require({"op":"and","items":[compare("eq",rational(get(var("section"),"/start")),var("acc")),compare("gt",rational(get(var("section"),"/duration")),zero),
+                branch(compare("eq",get(var("section"),"/tempo_bpm"),const(None)),const(True),compare("gt",rational(get(var("section"),"/tempo_bpm")),zero)),
+                branch(compare("eq",get(var("section"),"/meter_numerator"),const(None)),compare("eq",get(var("section"),"/meter_denominator"),const(None)),
+                    {"op":"and","items":[compare("gt",get(var("section"),"/meter_numerator"),const(0)),compare("gt",get(var("section"),"/meter_denominator"),const(0))]})]},
                 time_add(var("acc"),get(var("section"),"/duration")),"continuous-native-musical-form")}),
     ],require({"op":"and","items":[compare("gt",var("form_end"),zero),compare("eq",var("form_end"),rational(end))]},var("score"),"complete-source-form-within-admitted-clock")))
     functions["score_samples"]=function(["score"],bind([
@@ -126,6 +129,8 @@ def sound_program(namespace,plan,operations):
     if type(plan["channels"]) is not int or not 1<=plan["channels"]<=8:
         raise OwnedFault("incompatible_plan","Sound source profile needs an admitted 1–8 channel conventional output domain")
     functions={**uuid_functions(),**value_functions(),**resource_functions(),**structural_functions(plan),**artist_functions(namespace,plan),**native_functions(namespace,plan,entries),**binding_functions()}
+    from .acoustics_native import acoustic_functions
+    functions.update(acoustic_functions(namespace,plan,entries))
     zero_state=array(map_({"op":"range","start":const(0),"end":get(var("state"),"/signal/shape/1")},"channel",const(0.)),
         map_({"op":"range","start":const(0),"end":get(var("state"),"/signal/shape/1")},"channel",const(0.)))
     functions["effect"]=function(["state","effect"],branch(compare("eq",get(var("effect"),"/operation"),const("gain")),
@@ -179,7 +184,15 @@ def sound_program(namespace,plan,operations):
     functions["render_source"]=function(["source","score","context","mask","seed","processing","native_score","source_bindings","continuation"],bind([
         ("binding",branch(compare("in",get(var("source"),"/id"),keys(var("source_bindings"))),at(var("source_bindings"),get(var("source"),"/id")),const(None))),
         ("realized",branch(compare("eq",var("binding"),const(None)),generated,call("artist.source",var("binding"),var("native_score"),var("score"),var("source"),var("seed")))),
-        ("signal",get(var("realized"),"/signal")),
+        ("acoustic",get(var("source"),"/acoustic",None)),
+        ("physical",branch({"op":"or","items":[compare("eq",var("acoustic"),const(None)),get(var("continuation"),"/deferPhysical",False)]},
+            record(signal=get(var("realized"),"/signal"),state=const(None),measurement=const(None)),
+            call("acoustic.realize",call("acoustic.extend",call("acoustic.force-window",get(var("realized"),"/signal"),const(0),
+                branch(compare("eq",get(var("score"),"/renderExtent",None),const(None)),call("score_samples",var("score")),get(var("score"),"/renderExtent/formSamples"))),
+                branch(compare("gt",get(var("acoustic"),"/tailSamples"),get(var("score"),"/renderExtent/tailSamples",0)),
+                    integer("sub",get(var("acoustic"),"/tailSamples"),get(var("score"),"/renderExtent/tailSamples",0)),const(0))),var("acoustic"),const(None),const(0)))),
+        ("realized",merge(var("realized"),record(physicalConstruction=var("acoustic"),physicalState=get(var("physical"),"/state"),physicalMeasurement=get(var("physical"),"/measurement")))),
+        ("signal",get(var("physical"),"/signal")),
         ("effects",branch(compare("in",get(var("source"),"/id"),keys(var("processing"))),at(var("processing"),get(var("source"),"/id")),const([]))),
         ("processed",{"op":"fold","value":var("effects"),"itemName":"effect","initial":record(signal=var("signal"),state=const(None),measurement=const(None),history=const([])),
             "body":bind([("result",call("effect",var("acc"),var("effect")))],merge(var("result"),record(history=concat(get(var("acc"),"/history"),

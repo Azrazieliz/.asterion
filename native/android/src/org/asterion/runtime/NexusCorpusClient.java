@@ -156,9 +156,14 @@ public final class NexusCorpusClient implements Closeable {
             require(result.getBoolean("complete")==result.isNull("next")&&(result.getBoolean("complete")||entries.length()>0),"E_INTEGRITY: canonical cursor termination");
             // Namespace definitions, family semantics, scopes and complete
             // precedence are supplied by authority, never invented here.
-            if(result.getLong("first")==0){result.getJSONArray("namespaces");result.getJSONArray("families");result.getJSONArray("recognitionOrder");
+            if(result.getLong("first")==0){result.getJSONArray("namespaces");JSONArray familyList=result.getJSONArray("families");result.getJSONArray("recognitionOrder");
                 JSONObject semantics=result.getJSONObject("taxonomySemantics");require("asterion.canonical-taxonomy-semantics/1".equals(semantics.getString("schema")),"E_UNSUPPORTED: canonical semantics interchange");
-                semantics.getJSONObject("families");require(semantics.getJSONObject("terms").length()==0,"E_SCHEMA: canonical terms arrive only through exact entry pages");}
+                JSONObject families=semantics.getJSONObject("families");Set<String> declared=new HashSet<>();
+                for(int i=0;i<familyList.length();i++){String family=familyList.getString(i);
+                    require(!family.isEmpty()&&declared.add(family)&&families.has(family)&&families.get(family) instanceof JSONObject,
+                        "E_IDENTITY: unique canonical family IDs must have actual authority semantics");}
+                require(declared.size()==families.length(),"E_INCOMPLETE: canonical family enumeration and semantics disagree");
+                require(semantics.getJSONObject("terms").length()==0,"E_SCHEMA: canonical terms arrive only through exact entry pages");}
             return result;
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_SCHEMA: authoritative taxonomy page",error);}
     }

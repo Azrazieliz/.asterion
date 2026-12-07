@@ -118,6 +118,13 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         "mechanismDigest":operative::digest("native-acceleration-mechanism",&mechanism)?,"programDigest":operative::digest("native-acceleration-program",acquisition_context.map(|context|&context.program).unwrap_or(program))?}),now,acquisition_authorized)?;
     let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:budget.limits.read_bytes.saturating_sub(budget.read_bytes),reads:budget.read_meter()};
     let cancelled=budget.cancellation();
+    if q["kernel"]=="media.encode"&&matches!(program["layout"].as_str(),Some("native-image-tile"|"image-tiles")){
+        let task=task.ok_or("E_PERMISSION: native tiled image requires the captured authenticated task artifact capability")?;
+        let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;
+        let result=if program["layout"]=="native-image-tile"{crate::owned_image_stream::retain(program,&q["inputs"],task,source.namespace(),source.revision(),budget)}
+            else{crate::owned_image_stream::encode(program,&q["inputs"],task,source.namespace(),source.revision(),budget)};budget.limits.memory_bytes=memory;
+        let result=result?;budget.output(&result)?;return Ok(result);
+    }
     if q["kernel"]=="media.encode"&&program["format"]=="wav"&&program["sampleFormat"]=="float64"&&task.is_some(){
         let task=task.ok_or("E_PERMISSION: actual retained waveform task capability")?;
         let memory=budget.limits.memory_bytes;budget.limits.memory_bytes=compute_memory;

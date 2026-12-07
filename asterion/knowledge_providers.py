@@ -1050,6 +1050,16 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
             L([("retained", G(V("taskContext"), "/continuation"))], Require(Q("eq", G(V("retained"), "/context"), context_digest),
                 R(best=G(V("retained"), "/best"), bestFactors=G(V("retained"), "/bestFactors"), frontier=G(V("retained"), "/frontier"),
                   work=C(0), resourceBound=C(False)), "authenticated-graph-frontier-context")))
+    else:
+        # A Character called inside another file's task receives only a narrow
+        # host continuation capability. Its parent cannot supply this state or
+        # obtain the Character's other retained work. Ordinary calls receive
+        # available=false and compute a fresh bounded comparison as before.
+        initial_search = T(Both(G(V("mechanismWork"), "/available"), G(V("mechanismWork"), "/authenticated"),
+            Q("ne", G(V("mechanismWork"), "/state"), C(None))),
+            L([("retained", G(V("mechanismWork"), "/state"))], Require(Q("eq", G(V("retained"), "/context"), context_digest),
+                R(best=G(V("retained"), "/best"), bestFactors=G(V("retained"), "/bestFactors"), frontier=G(V("retained"), "/frontier"),
+                    work=C(0), resourceBound=C(False)), "host-retained-owned-graph-frontier-context")), initial_search)
     search = Fold(Range(C(0), I("/maximumSearchWork")), initial_search,
         T(Both(Q("gt", Len(G(V("search"), "/frontier")), C(0)), {"op": "not", "value": G(V("search"), "/resourceBound")}), step, V("search")), "iteration", "search")
     costs = Map(V("observations"), Concat(Map(V("candidates"), Call("graph.role-cost", At(V("observed"), C(1)), At(V("canonical"), C(1))), "canonical"),
@@ -1070,7 +1080,8 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
         resourceLimit=T(complete, C(None), T(G(V("search"), "/resourceBound"), C("frontier-capacity"), C("search-work-slice"))),
         continuation=T(complete, C(None), R(context=context_digest,
             best=G(V("search"), "/best"), bestFactors=G(V("search"), "/bestFactors"), frontier=G(V("search"), "/frontier"),
-            coverage=C("authenticated-durable-task-state" if task_operation is not None else "requires-authorized-pinned-task-state"))),
+            coverage=C("authenticated-durable-task-state") if task_operation is not None else
+                T(G(V("mechanismWork"), "/authenticated"), C("authenticated-durable-owner-mechanism-state"), C("requires-authorized-pinned-task-state")))),
         source=R(profile=C(profile_id), revision=G(V("graphPage"), "/revision"),
             projection=G(V("projected"), "/projection"), quantityPolicy=C("common-frame-evidence/v2")), receiverModified=C(False))
     graph_valid = Both(Q("ge", I("/unmatchedCost"), C(0.0)), Q("ge", I("/relationMismatchCost"), C(0.0)), Q("ge", I("/unmatchedRelationCost"), C(0.0)),
@@ -1082,6 +1093,11 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
         projection = T(Q("ne", G(I("/observed"), "/projectionPolicy", C(None)), C(None)),
             G({"op": "native.invoke", "request": R(operation=C(projection_operation), revision=C("self"),
                 inputs=R(observed=I("/observed"), policy=G(I("/observed"), "/projectionPolicy")))}, "/result"), projection)
+    mechanism_work = C({"available": False, "authenticated": False, "state": None}) if task_operation is not None else {
+        "op": "native.query", "request": R(operation=C("mechanismContinuation"), action=C("read"), context=context_digest)}
+    if task_operation is None:
+        result = L([("result", result), ("retainedWork", {"op": "native.query", "request": R(operation=C("mechanismContinuation"),
+            action=C("retain"), context=context_digest, state=G(V("result"), "/continuation"))})], V("result"))
     program = Program(L([("graphPage", {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}),
         ("canonicalGraph", Require(Q("eq", Len(G(V("graphPage"), "/records")), C(1)), G(At(G(V("graphPage"), "/records"), C(0)), "/payload/data/character/graph"), "owned-Character-graph-authority")),
         ("projected", projection), ("graph", G(V("projected"), "/graph")),
@@ -1091,7 +1107,7 @@ def compile_character_graph_match(profile_id, *, task_operation=None, projection
             ("costs", costs), ("assignment", T(Q("eq", Len(V("observations")), C(0)), R(columns=C([]), cost=C(0.0), lowerBound=C(0.0)), {"op": "linear.assign", "costs": V("costs")})),
             ("initial", initial_chosen), ("initialUnary", Map(Range(C(0), Len(V("observations"))), At(At(V("costs"), V("row")), At(G(V("assignment"), "/columns"), V("row"))), "row")),
             ("initialFactors", Concat(V("initialUnary"), Map(G(relations_for(V("initial"), Len(V("observations"))), "/details"), G(V("item"), "/cost")))),
-            ("search", search), ("bestSum", exact_sum(G(V("search"), "/bestFactors")))], result), "native-graph-role-incidence-and-resource-scope")), functions)
+            ("mechanismWork", mechanism_work), ("search", search), ("bestSum", exact_sum(G(V("search"), "/bestFactors")))], result), "native-graph-role-incidence-and-resource-scope")), functions)
     if task_operation is None:
         return program
     def task_input(value):
@@ -3411,6 +3427,7 @@ class KnowledgeProvider:
                     fail("incomplete_independent_asset", "Outfit/weapon/equipment must retain its actual independent 2D palette and legend")
                 two,two_isolation=isolate_descriptor(two,asset.get("elementIdentity"),f"{kind}/{name}/2d",budget)
                 three,three_isolation=isolate_descriptor(three,asset.get("elementIdentity"),f"{kind}/{name}/3d",budget)
+                remap_correspondences(character,f"{kind}/{name}/2d",two_isolation)
                 remap_correspondences(character,f"{kind}/{name}/3d",three_isolation)
                 asset["independentConsumption"]={"state":"actual-native-primitives-extracted","2d":two_isolation,"3d":three_isolation}
                 two_id = assembly.asset(f"character/{kind}/{name}/2d", two)

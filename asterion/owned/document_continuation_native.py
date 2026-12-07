@@ -196,7 +196,7 @@ def document_functions(bounds):
                 compare("gt", length(filter_(get(var("reading"), "/check/witnesses"), "witness", both(
                     compare("eq", get(witness, "/status"), const("supported")), compare("in", get(ref, "/id"), get(witness, "/support")),
                     branch(compare("eq", get(ref, "/table"), const("assertions")), compare("eq", get(witness, "/claim/kind"), const("state")),
-                        compare("in", get(witness, "/claim/kind"), const(["event", "causal"]))))), const(0)))))))
+                        compare("in", get(witness, "/claim/kind"), const(["event", "causal"])))))) ,const(0)))))))
     f["document.recheck"] = function(["passage", "memory"], bind([
         ("readings", map_(get(var("passage"), "/semantic/readings"), "reading", bind([
             ("checked", call("semantic.check", get(var("passage"), "/text"), get(var("reading"), "/reading"), var("memory"), get(var("passage"), "/permissions", []))),
@@ -259,7 +259,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         ("temporal", get(var("memory"), "/temporal", [])),
         ("temporal_valid", call("narrative.temporal", get(var("memory"), "/events"), var("temporal"))),
     ], record(schema=const("asterion.document-state/1"), outline=var("outline"), sourceMemory=var("source"), memory=var("memory"),
-        passages=const([]), text=const(""), cursor=const(0), pending=const([]), fulfilled=const([]), temporal=var("temporal")))))
+        passages=const([]), text=const(""), cursor=const(0), pending=const([]), fulfilled=const([]), temporal=var("temporal"))))
 
     state = var("document_state")
     unit = var("unit")

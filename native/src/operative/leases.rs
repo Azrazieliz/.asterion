@@ -167,6 +167,14 @@ impl LeaseBook {
         if !e.revoked{e.revoked=true;self.invalidate_handles()?;}Ok(())
     }
     pub fn generation(&self)->u64{self.generation}
+    /// Discard a completed private source window after its clip policy and
+    /// reader have been withdrawn. Pending reservations forbid retirement;
+    /// long corpus acquisition must not retain one lease record per old image.
+    pub fn retire_private_source(&mut self,namespace:&str,revision:&str)->Result<()> {
+        let ids=self.entries.iter().filter(|(_,entry)|entry.lease.namespace==namespace&&entry.lease.revision==revision).map(|(id,_)|id.clone()).collect::<BTreeSet<_>>();
+        if self.pending.values().any(|pending|pending.lineage.iter().any(|id|ids.contains(id))){return Err("E_PENDING: original source has an active resource reservation".into());}
+        self.entries.retain(|id,_|!ids.contains(id));Ok(())
+    }
     pub fn invalidate_handles(&mut self)->Result<()> {
         self.generation=self.generation.checked_add(1).ok_or("E_LIMIT: handle generation")?;Ok(())
     }

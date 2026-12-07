@@ -8,6 +8,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
     sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 #[path="native_edit.rs"]mod edit;
 #[path="native_task_stage.rs"]mod task_stage;
+#[path="native_mechanism_continuation.rs"]mod mechanism_continuation;
 #[path="native_action_tasks.rs"]mod action_tasks;
 #[path="native_action_forms.rs"]mod action_forms;
 #[path="native_task_cache.rs"]mod task_cache;
@@ -858,7 +859,7 @@ impl NativeSession {
         NativeRouter{sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
             caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
-            consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,staged_reads:None,acquisition_scope:None,acquisition_storage:None,acquisition_context:None}
+            consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,mechanism_continuations:None,staged_reads:None,acquisition_scope:None,acquisition_storage:None,acquisition_context:None}
     }
     fn issue_clip(&self,q:&Value)->Result<Value>{
         use ed25519_dalek::Signer;
@@ -1335,6 +1336,7 @@ struct NativeRouter {
     transients:BTreeMap<(String,String),TaskObjects>,
     resources:Limits,reads:Arc<operative::ReadMeter>,
     task_read:Option<Arc<operative::tasks::TaskReadBinding>>,
+    mechanism_continuations:Option<Arc<mechanism_continuation::Registry>>,
     // Exists only while the host validates one owner-authorized private
     // revision. It never mutates the canonical or session clip registry.
     staged_reads:Option<Arc<staged_reads::StagedReadScope>>,
@@ -1542,6 +1544,9 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                     if foreign.is_some(){return Err("E_PERMISSION: task-local artifact access is a separately bound input capability".into());}
                     let binding=self.task_read.as_ref().ok_or("E_PERMISSION: no task-local capability")?;
                     if q["operation"]=="taskContext"{binding.context(&mut b)?}else{binding.request(&q,&mut b)?}
+                }else if q["operation"]=="mechanismContinuation"{
+                    if foreign.is_some(){return Err("E_PERMISSION: mechanism continuation belongs only to the actual invoking owner".into());}
+                    self.mechanism_continuation(&q,&mut b)?
                 }else if q["operation"]=="callbackOffers"{
                     if foreign.is_some(){return Err("E_PERMISSION: callback discovery is restricted to the caller's own exports".into());}
                     self.callback_offers(&q,&mut b)?

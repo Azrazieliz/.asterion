@@ -28,10 +28,15 @@ public final class PhonePerformanceQualification {
         }
     }
     public static final class Case {
-        public final String identity,phase;public final JSONObject request;public final long units;
+        public final String identity,phase;public final JSONObject request,convergence;public final long units;
         /** phase is forward, backward, update, acquisition, or complete-pipeline. */
-        public Case(String identity,String phase,JSONObject request,long units){this.identity=identity;this.phase=phase;this.request=request;this.units=units;}
+        public Case(String identity,String phase,JSONObject request,long units){this(identity,phase,request,units,null);}
+        /** A convergence target supplies maximumLoss, minimumSteps,
+         * minimumSamples and consecutiveObservations. It does not assert that
+         * a numerical loss establishes artistic or analytical competence. */
+        public Case(String identity,String phase,JSONObject request,long units,JSONObject convergence){this.identity=identity;this.phase=phase;this.request=request;this.units=units;this.convergence=convergence;}
     }
+    private static final class Progress {JSONObject request;long lastStep=-1,samples=-1,qualifying=0;boolean complete=false,converged=false;double bestLoss=Double.POSITIVE_INFINITY;}
     /** A separately governed probe derives quality/invariants from actual output
      * bytes/state. Returning a descriptive "passed" field is not a signature. */
     public interface IndependentProbe {
@@ -77,26 +82,52 @@ public final class PhonePerformanceQualification {
         if(cases.isEmpty()||maximumInvocations<=0||minimumDurationMilliseconds<=0||verifier==null)
             throw new IOException("E_PERMISSION: explicit independent bounded qualification plan required");
         NativeAcceleration.initialize(context);long started=SystemClock.elapsedRealtimeNanos(),calls=0,samples=0;boolean durationReached=false;
+        java.util.Map<String,Progress>progress=new java.util.LinkedHashMap<>();
+        for(Case operation:cases){Progress state=new Progress();state.request=new JSONObject(operation.request.toString());if(progress.put(operation.identity,state)!=null)throw new IOException("E_IDENTITY: duplicate qualification case");
+            if(operation.convergence!=null){JSONObject goal=operation.convergence;double loss=goal.getDouble("maximumLoss");if(!Double.isFinite(loss)||goal.getLong("minimumSteps")<0||goal.getLong("minimumSamples")<0||goal.getLong("consecutiveObservations")<=0)throw new IOException("E_TYPE: explicit independently selected convergence target");}}
         try(FileOutputStream stream=new FileOutputStream(observations);Writer output=new BufferedWriter(new OutputStreamWriter(stream,java.nio.charset.StandardCharsets.UTF_8))){
             write(output,new JSONObject().put("schema","asterion.phone-qualification-observations/1").put("device",android.os.Build.MANUFACTURER+" "+android.os.Build.MODEL)
                 .put("sdk",android.os.Build.VERSION.SDK_INT).put("fingerprint",android.os.Build.FINGERPRINT).put("initialState",state(context)).put("acceptanceEstablished",false));
             while(calls<maximumInvocations){
                 for(Original original:originals){write(output,source(context,original).put("state",state(context)));samples++;}
-                for(Case operation:cases){if(calls>=maximumInvocations)break;if(Thread.currentThread().isInterrupted()){file.cancel();throw new InterruptedIOException("E_CANCELLED: actual sustained qualification");}
+                boolean active=false;
+                for(Case operation:cases){if(calls>=maximumInvocations)break;Progress trajectory=progress.get(operation.identity);if(trajectory.complete)continue;active=true;if(Thread.currentThread().isInterrupted()){file.cancel();throw new InterruptedIOException("E_CANCELLED: actual sustained qualification");}
                     if(!operation.phase.matches("forward|backward|update|acquisition|complete-pipeline")||operation.units<=0)throw new IOException("E_TYPE: actual measured operation phase/units");
-                    long begin=SystemClock.elapsedRealtimeNanos();JSONObject before=state(context);JSONObject result=new JSONObject(file.request(operation.request.toString()));long elapsed=SystemClock.elapsedRealtimeNanos()-begin;
+                    long begin=SystemClock.elapsedRealtimeNanos();JSONObject before=state(context);JSONObject result=new JSONObject(file.request(trajectory.request.toString()));long elapsed=SystemClock.elapsedRealtimeNanos()-begin;
                     JSONObject quality=verifier.inspect(operation,result);JSONArray dispatch=new JSONArray();collectDispatch(result,dispatch);
+                    JSONObject convergence=advance(operation,trajectory,result,quality);
                     write(output,new JSONObject().put("kind","native-operation").put("identity",operation.identity).put("phase",operation.phase).put("ordinal",calls)
                         .put("units",operation.units).put("wallNanoseconds",elapsed).put("unitsPerSecond",operation.units*1e9/Math.max(1,elapsed)).put("before",before).put("after",state(context))
                         .put("actualDispatch",dispatch).put("qualityAndExactInvariants",quality).put("observedLoss",find(result,"loss")).put("observedAcquisitionStep",find(result,"step"))
-                        .put("sourceRevision",find(result,"sourceRevision")).put("sampleEfficiencyEstablished",false));calls++;
+                        .put("sourceRevision",find(result,"sourceRevision")).put("convergence",convergence).put("sampleEfficiencyEstablished",trajectory.converged));calls++;
                 }
                 durationReached=(SystemClock.elapsedRealtimeNanos()-started)/1000000>=minimumDurationMilliseconds;if(durationReached)break;
+                if(!active)break;
             }
+            JSONArray trajectories=new JSONArray();for(java.util.Map.Entry<String,Progress>entry:progress.entrySet()){Progress p=entry.getValue();trajectories.put(new JSONObject().put("identity",entry.getKey()).put("lastActualStep",p.lastStep).put("actualSamplesConsumed",p.samples).put("bestObservedLoss",Double.isFinite(p.bestLoss)?p.bestLoss:JSONObject.NULL).put("convergenceTargetReached",p.converged).put("lifecycleComplete",p.complete));}
             file.retainCompiledMechanisms();JSONObject summary=new JSONObject().put("kind","summary").put("actualInvocations",calls).put("sourceWindows",samples)
                 .put("durationNanoseconds",SystemClock.elapsedRealtimeNanos()-started).put("sustainedDurationReached",durationReached).put("complete",durationReached)
-                .put("acceptanceEstablished",false).put("trainingDurationExtrapolated",false);write(output,summary);stream.getFD().sync();return summary;
+                .put("acquisitionTrajectories",trajectories).put("acceptanceEstablished",false).put("trainingDurationExtrapolated",false);write(output,summary);stream.getFD().sync();return summary;
         }
+    }
+    private static JSONObject advance(Case operation,Progress trajectory,JSONObject result,JSONObject quality)throws Exception{
+        JSONObject observation=new JSONObject().put("targetDeclared",operation.convergence!=null).put("competenceAcceptanceEstablished",false);
+        if(!"nativeAcquisition".equals(trajectory.request.optString("method")))return observation.put("actualContinuationObserved",false);
+        if(!"asterion.native-corpus-acquisition/1".equals(result.optString("protocol"))||!result.getString("job").equals(trajectory.request.getString("job")))throw new IOException("E_INTEGRITY: native acquisition trajectory identity");
+        String phase=result.getString("phase");JSONObject progress=result.optJSONObject("progress");long step=progress==null?-1:progress.optLong("step",-1);long samples=0;boolean observedSamples=false;
+        if(progress!=null){JSONObject cursors=progress.optJSONObject("sampleCursors");if(cursors!=null){observedSamples=true;java.util.Iterator<String>names=cursors.keys();while(names.hasNext()){long cursor=cursors.getLong(names.next());if(cursor<0||samples>Long.MAX_VALUE-cursor)throw new IOException("E_INTEGRITY: actual sample cursor extent");samples+=cursor;}}}
+        if(step>=0&&step<trajectory.lastStep||observedSamples&&samples<trajectory.samples)throw new IOException("E_INTEGRITY: acquisition checkpoint moved backwards");
+        Object raw=progress==null?JSONObject.NULL:find(progress.opt("last"),"loss");double loss=raw instanceof Number?((Number)raw).doubleValue():Double.NaN;
+        if(step>trajectory.lastStep&&Double.isFinite(loss)){
+            trajectory.bestLoss=Math.min(trajectory.bestLoss,loss);
+            if(operation.convergence!=null){JSONObject target=operation.convergence;boolean qualifies=loss<=target.getDouble("maximumLoss")&&step>=target.getLong("minimumSteps")&&observedSamples&&samples>=target.getLong("minimumSamples")&&quality.optBoolean("exactInvariantsSatisfied",false);
+                trajectory.qualifying=qualifies?trajectory.qualifying+1:0;trajectory.converged=trajectory.qualifying>=target.getLong("consecutiveObservations");}
+        }
+        trajectory.lastStep=Math.max(trajectory.lastStep,step);if(observedSamples)trajectory.samples=samples;
+        trajectory.complete="complete".equals(phase)||"cancelled".equals(phase)||"rejected".equals(phase);
+        if(!trajectory.complete){trajectory.request.put("operation","advance");trajectory.request.remove("request");}
+        return observation.put("actualContinuationObserved",true).put("phase",phase).put("step",step).put("samplesConsumed",observedSamples?samples:JSONObject.NULL)
+            .put("actualLoss",Double.isFinite(loss)?loss:JSONObject.NULL).put("convergenceTargetReached",trajectory.converged).put("consecutiveQualifyingObservations",trajectory.qualifying);
     }
     private static void collectDispatch(Object value,JSONArray result)throws Exception{
         if(value instanceof JSONObject){JSONObject object=(JSONObject)value;if("asterion.actual-dispatch-receipt/1".equals(object.optString("schema")))result.put(object);

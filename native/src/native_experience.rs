@@ -190,6 +190,98 @@ pub(super) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
 }
 
 impl NativeSession{
+    /// Shared admission for host-authenticated work journals whose sources
+    /// already have immutable native identities. It cannot turn a historical
+    /// source into a new partition after seeing the outcome.
+    pub(super) fn check_external_experience_assignment(&self,evidence:&BTreeMap<String,Evidence>,family:&str,partition:&str,b:&mut Budget<'_>)->Result<Value>{
+        if !matches!(partition,"construction"|"development"){return Err("E_PERMISSION: protected observations stay outside candidate learning partitions".into());}
+        let id=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual experience profile")?.object;
+        let root=self.source.record("objects",&id.to_string(),b)?.ok_or("E_INCOMPLETE: actual experience owner")?;
+        let declared=&root["payload"]["data"]["experiencePolicy"];policy(declared)?;let keys=group_keys(evidence,family)?;
+        let split=operative::evolution::Partition{construction:if partition=="construction"{evidence.keys().cloned().collect()}else{BTreeSet::new()},
+            development:if partition=="development"{evidence.keys().cloned().collect()}else{BTreeSet::new()},sealed:BTreeSet::new(),evidence:evidence.clone(),
+            evaluator_revision:"operational-feedback-only".into(),policy_revision:operative::digest("experience-policy",declared)?};split.validate_bounded(b)?;
+        let memory=b.limits.memory_bytes/4;let cancel=b.cancellation();let store=self.source.reader.checked(|reference|{
+            b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(memory)},cancel);
+        let index=Index::load(&store,&root["payload"]["data"]["experienceJournal"])?;
+        for key in &keys{let encoded=operative::digest("experience-source-group",&json!(key))?;
+            if let Some(hash)=index.groups.get(&store,encoded.as_bytes())?{let previous=raw_json(&store,hash)?;
+                if previous["group"]!=*key||previous["partition"]!=partition{return Err("E_EVIDENCE: actual remembered original/work family already belongs to another partition".into());}
+            }
+        }drop(store);Ok(declared.clone())
+    }
+
+    /// Private host path only. The caller has verified the signed initial
+    /// Creator checkpoint and captured these actual bounded phase results.
+    /// This operation has no file-program import or arbitrary UI payload.
+    pub(super) fn append_creator_experience(&mut self,assignment:&Value,event:&Value,anchor:&Value,b:&mut Budget<'_>)->Result<Value>{
+        if !self.edit||self.output_only||self.signing.is_none()||assignment["schema"]!="asterion.creator-experience-assignment/1"||
+            assignment["owner"]!=self.source.namespace()||assignment["publishMemory"]!=true||event["schema"]!="asterion.creator-experience-event/1"||
+            event["sourceAssignment"]!=*assignment||anchor["body"]["experienceAssignment"]!=*assignment||anchor["body"]["sequence"]!=1||
+            event["sealedTruth"]!=false||event["independentAcceptance"]!=false||event["sourceBytesDuplicated"]!=false{
+            return Err("E_PERMISSION: actual signed Creator event and pre-execution memory authority required".into());
+        }
+        b.charge(6_400_000,0)?;verify_statement(&self.trust,self.source.namespace(),"learning-cycle-state",&anchor["body"],&anchor["proof"])?;
+        let origin=&anchor["body"]["experienceOrigin"];let statement=&origin["statement"];
+        b.charge(6_400_000,0)?;verify_statement(&self.trust,self.source.namespace(),"creator-experience-origin",statement,&origin["proof"])?;
+        if event["anchor"]!=operative::digest("learning-cycle-envelope",anchor)?||event["key"]["anchor"]!=event["anchor"]||event["producerRevision"]!=assignment["baseline"]||
+            anchor["body"]["requestDigest"]!=assignment["requestDigest"]||anchor["body"]["baseline"]!=assignment["baseline"]||
+            statement["schema"]!="asterion.creator-experience-origin/1"||statement["assignment"]!=*assignment||statement["owner"]!=self.source.namespace()||
+            statement["job"]!=anchor["body"]["id"]||statement["baseline"]!=assignment["baseline"]||statement["requestDigest"]!=assignment["requestDigest"]{
+            return Err("E_INTEGRITY: Creator event is detached from its exact original assignment".into());
+        }
+        let evidence:BTreeMap<String,Evidence>=serde_json::from_value(assignment["evidence"].clone())?;
+        let partition=operative::field(assignment,"partition")?;let family=operative::field(assignment,"family")?;
+        let declared=self.check_external_experience_assignment(&evidence,family,partition,b)?;
+        if assignment["policyDigest"]!=operative::digest("experience-policy",&declared)?{return Err("E_PERMISSION: current owner memory policy differs from the original actual assignment".into());}
+        let actual:Experience=serde_json::from_value(event["experience"].clone())?;
+        if actual.id!=operative::digest("owned-creator-operational-episode/1",&event["key"])?||actual.before!=operative::digest("creator-experience-before",&event["before"]["native_state"])?||
+            actual.after!=operative::digest("creator-experience-after",&event["after"]["native_state"])?||actual.result["state"]!=event["after"]["native_state"]||
+            actual.evidence!=evidence.keys().cloned().collect()||event["key"]["owner"]!=assignment["owner"]||event["key"]["job"]!=anchor["body"]["id"]{
+            return Err("E_INTEGRITY: actual Creator observation identity, state or evidence changed".into());
+        }
+        let phase=operative::field(event,"phase")?;let learning=matches!(phase,"construction"|"fitting"|"assembly"|"materialization"|"retained")&&
+            assignment["requestRights"]["learn"]==true&&evidence.values().all(|row|row.rights["learn"]==true);
+        if event["learningAllowed"]!=learning{return Err("E_PERMISSION: protected Creator audit cannot become candidate learning feedback".into());}
+        // The private checkpoint also contains the independent frozen plan.
+        // Its safe, separately signed origin is the portable proof; copying
+        // the complete checkpoint would leak protected tasks into learning.
+        let keys=group_keys(&evidence,family)?;let stats=json!({"experience":actual,"creatorEvent":event,
+            "assignmentAnchor":{"checkpoint":event["anchor"],"origin":origin},
+            "before":event["before"],"after":event["after"],"partition":partition,"evidence":evidence,"groups":keys,
+            "learningAllowed":learning,"evidenceClass":if learning{"operational-feedback"}else{"protected-operational-audit"},"sealedTruth":false,"independentAcceptance":false});
+        let extent=crate::native_program::value_bytes(&stats,b.limits.memory_bytes,0)?;
+        if extent>declared["maximumEpisodeBytes"].as_u64().unwrap_or(0)||extent.checked_mul(4).is_none_or(|bytes|bytes>b.limits.memory_bytes/2){
+            return Err("E_RESOURCE_EXHAUSTED: exact portable Creator experience statistics".into());
+        }
+        let _memory=self.reserve_external(extent.checked_mul(4).ok_or("E_LIMIT: actual Creator episode encoding workspace")?)?;b.charge(extent.div_ceil(8)+1,0)?;
+        let root_id=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual Creator memory profile")?.object;
+        let root=self.source.record("objects",&root_id.to_string(),b)?.ok_or("E_INCOMPLETE: actual Creator memory owner")?;
+        let namespace=self.source.reader.manifest().manifest.namespace;let record_id=SemanticId::mint(namespace)?.to_string();let expected=self.source.revision().to_owned();
+        self.publish_experience(&json!({"expected":expected,"publicationGrant":true}),&root,b,|writer,budget|{
+            let mut store=Store{writer,budget:RefCell::new(budget)};let mut index=Index::load(&store,&root["payload"]["data"]["experienceJournal"])?;
+            if let Some(hash)=index.episodes.get(&store,actual.id.as_bytes())?{
+                let memory=store.budget.borrow().limits.memory_bytes;let old=native_record(&store,hash,memory)?;
+                if old["payload"]["statistics"]!=stats{return Err("E_CONFLICT: actual Creator episode cannot be rewritten or reassigned".into());}
+                return Ok((root.clone(),BTreeMap::new(),json!({"episode":actual.id,"object":old["id"],"unchanged":true,"published":false})));
+            }
+            remember_groups(&mut index,&mut store,&keys,partition)?;
+            let sequence=index.count.checked_add(1).ok_or("E_LIMIT: actual Creator experience sequence")?;
+            let encoded=cbor::encode(&cbor::Value::from_json(&stats)?,Default::default())?;let statistics=store.put(ChunkKind::NATIVE,&encoded)?;
+            let row=json!({"id":record_id,"kind":"Object","type":"evolution:experience","authority":namespace.to_string(),"payload":{
+                "episodeId":actual.id,"sequence":sequence,"statisticsCodec":"asterion.native-snapshot.cbor/1",
+                "statistics":{"chunk":statistics.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":encoded.len()},"retainedArtifacts":[],
+                "experienceDigest":operative::evolution::experience_key(&actual)?,"state":"remembered-not-promoted"}});
+            let hash=put_record(&mut store,&row)?;index.episodes=index.episodes.insert(&mut store,actual.id.as_bytes(),hash)?;
+            index.sequence=index.sequence.insert(&mut store,&sequence.to_be_bytes(),hash)?;index.count=sequence;
+            for source in evidence.values(){let key=format!("{}:{}",source.source_digest,actual.id);let hash=raw_put(&mut store,&json!({"episode":actual.id,"source":source.source_digest,
+                "partition":partition,"rights":source.rights,"use":"operational-memory","adapted":false}))?;index.uses=index.uses.insert(&mut store,key.as_bytes(),hash)?;}
+            let mut next=root.clone();next["payload"]["data"]["experienceJournal"]=index.value(&store)?;
+            Ok((next,BTreeMap::from([(record_id.clone(),row)]),json!({"episode":actual.id,"object":record_id,"sequence":sequence,"partition":partition,
+                "learningAllowed":learning,"retainedOriginalBytes":0,"producerRevision":assignment["baseline"],"independentAcceptance":false})))
+        })
+    }
+
     /// Only the open host configuration may assign learning use. This is
     /// captured in TaskSpec before its first stage; the file/UI cannot change
     /// the partition after observing whether its result was useful.

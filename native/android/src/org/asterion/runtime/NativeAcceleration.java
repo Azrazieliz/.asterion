@@ -48,7 +48,7 @@ public final class NativeAcceleration {
         for(String backend:new String[]{"vulkan","qnn-htp"}){
             File temporary=null;
             try {
-                byte[] body=export0(backend,MAXIMUM_CACHE_BYTES);if(body==null)return;
+                byte[] body=export0(backend,MAXIMUM_CACHE_BYTES);if(body==null)continue;
                 temporary=File.createTempFile(backend+"-",".pending",root);
                 try(FileOutputStream output=new FileOutputStream(temporary)){output.write(sha256(body));output.write(body);output.getFD().sync();}
                 Files.move(temporary.toPath(),new File(root,backend+".cache").toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
@@ -58,10 +58,18 @@ public final class NativeAcceleration {
     }
     public static void trimWorker(){trim0();}
     public static void thermalStatus(int status)throws IOException{thermal0(status);}
+    /** Independent evaluator use only. The result remains unsigned; native file
+     * programs have no access to this host method or to an evaluator's key.
+     * The evaluator signs the returned body only after collecting these actual
+     * observations itself and checking its independently selected hold-out plan. */
+    public static String prepareQualificationCandidate(String signedPlan,String actualObservations,String trustedOpeningOptions,long maximumBytes)throws IOException{
+        return assemble0(signedPlan,actualObservations,trustedOpeningOptions,System.currentTimeMillis()/1000L,maximumBytes);
+    }
     private static byte[] sha256(byte[]bytes)throws IOException{try{return MessageDigest.getInstance("SHA-256").digest(bytes);}catch(java.security.NoSuchAlgorithmException error){throw new IOException(error);}}
     private static native void initialize0(String appNativeLibraryDirectory)throws IOException;
     private static native void import0(String backend,byte[]bytes)throws IOException;
     private static native byte[] export0(String backend,long maximumBytes)throws IOException;
     private static native void thermal0(int status)throws IOException;
     private static native void trim0();
+    private static native String assemble0(String plan,String observations,String trustedOpeningOptions,long now,long maximumBytes)throws IOException;
 }

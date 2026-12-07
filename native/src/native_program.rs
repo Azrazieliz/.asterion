@@ -14,6 +14,7 @@ use sha2::{Digest,Sha256};
 #[path="native_grammar.rs"]mod grammar;
 #[path="native_acoustic_fit.rs"]mod acoustic_fit;
 #[path="native_gesture.rs"]mod gesture;
+#[path="native_recognition_calibration.rs"]mod recognition_calibration;
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
 type Scope=BTreeMap<String,Value>;
 /// Only this interpreter's explicit owned assertion can be handled by the
@@ -184,7 +185,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"signal.fit-acoustics"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
+                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -410,10 +411,27 @@ impl Machine<'_,'_,'_>{
                 self.budget.charge(extent.checked_mul(16).ok_or("E_LIMIT: random work")?,0)?;
                 let stream=name(e,"stream")?;let distribution=name(e,"distribution")?;
                 if !matches!(distribution,"normal"|"uniform"){return Err("E_TYPE: random distribution".into());}
+                let indexed=if e.get("origin").is_some()||e.get("globalShape").is_some(){
+                    let origin=self.eval(&e["origin"],scope,depth+1)?;let global=self.eval(&e["globalShape"],scope,depth+1)?;
+                    let origin=list(&origin)?.iter().map(|n|n.as_u64().ok_or("E_TYPE: exact global noise origin")).collect::<std::result::Result<Vec<_>,_>>()?;
+                    let global=list(&global)?.iter().map(|n|n.as_u64().ok_or("E_TYPE: exact global noise extent")).collect::<std::result::Result<Vec<_>,_>>()?;
+                    if origin.len()!=shape.len()||global.len()!=shape.len()||global.contains(&0)||(0..shape.len()).any(|i|origin[i].checked_add(shape[i]).is_none_or(|n|n>global[i])){
+                        return Err("E_SCOPE: actual global-coordinate random tile incidence".into());}
+                    global.iter().try_fold(1u64,|a,n|a.checked_mul(*n).ok_or("E_LIMIT: exact global noise extent"))?;
+                    Some((origin,global))
+                }else{None};
                 let mut values=Vec::with_capacity(usize::try_from(extent)?);let mut counter=0u64;
                 while values.len()<extent as usize{
                     self.budget.check()?;
+                    let(global_index,hashed_counter)=if let Some((origin,global))=&indexed{
+                        self.budget.charge(shape.len()as u64*4+1,0)?;let mut local=values.len()as u64;let mut global_index=0u64;let mut stride=1u64;
+                        for axis in (0..shape.len()).rev(){let coordinate=local%shape[axis];local/=shape[axis];global_index=global_index.checked_add((origin[axis]+coordinate).checked_mul(stride).ok_or("E_LIMIT: global noise offset")?).ok_or("E_LIMIT: global noise offset")?;stride=stride.checked_mul(global[axis]).ok_or("E_LIMIT: global noise strides")?;}
+                        (global_index,if distribution=="normal"{global_index/2}else{global_index})
+                    }else{(values.len()as u64,counter)};
                     let mut hash=Sha256::new();hash.update(b"ASTERION/owned-random/1\0");hash.update(&seed);hash.update(stream.as_bytes());hash.update(counter.to_le_bytes());
+                    // Indexed windows address the same immutable global random
+                    // field. Shared halo samples do not receive new tile noise.
+                    if indexed.is_some(){hash=Sha256::new();hash.update(b"ASTERION/owned-random/1\0");hash.update(&seed);hash.update(stream.as_bytes());hash.update(hashed_counter.to_le_bytes());}
                     counter=counter.checked_add(1).ok_or("E_LIMIT: random counter")?;
                     let raw=hash.finalize();let a=u64::from_le_bytes(raw[..8].try_into()?);let b=u64::from_le_bytes(raw[8..16].try_into()?);
                     // A 53-bit midpoint can round to one in binary64, and a
@@ -423,8 +441,8 @@ impl Machine<'_,'_,'_>{
                     if distribution=="uniform"{values.push(json!((((a>>41)as f64+0.5)/8_388_608.)as f32));}
                     else{
                         let radius=libm::sqrt(-2.*libm::log(u));let angle=std::f64::consts::TAU*v;
-                        values.push(json!((radius*libm::cos(angle))as f32));
-                        if values.len()<extent as usize{values.push(json!((radius*libm::sin(angle))as f32));}
+                        values.push(json!((radius*if indexed.is_some()&&global_index%2==1{libm::sin(angle)}else{libm::cos(angle)})as f32));
+                        if indexed.is_none()&&values.len()<extent as usize{values.push(json!((radius*libm::sin(angle))as f32));}
                     }
                 }
                 self.memory.reserve((shape.len()as u64)*VALUE_BYTES+MAP_BASE+2*MAP_ENTRY)?;
@@ -796,6 +814,15 @@ impl Machine<'_,'_,'_>{
                 self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: acoustic fit live peak")?);
                 self.budget.charge(numerical.work,0)?;result?
             }
+            "statistics.fit-recognition-calibration"=>{
+                let observations=self.eval(&e["observations"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: recognition calibration live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=recognition_calibration::fit(&observations,&policy,&mut numerical,self.budget.cancellation());
+                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: recognition calibration live peak")?);
+                self.budget.charge(numerical.work,0)?;result?
+            }
             "text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"=>{
                 let acquisition=e["op"]!="text.apply-morphology";
                 let value=self.eval(if acquisition{&e["observations"]}else{&e["morphology"]},scope,depth+1)?;
@@ -1047,6 +1074,17 @@ mod tests{
         execute(source,input,&mut budget,&mut native)
     }
     fn limits()->operative::Limits{operative::Limits{work:50_000_000,memory_bytes:8<<20,..Default::default()}}
+    #[test]
+    fn indexed_noise_uses_one_global_field_across_odd_boundaries_and_channels()->Result<()>{
+        for distribution in ["normal","uniform"]{
+            let source=program(json!({"op":"random","seed":{"op":"const","value":"authored-indexed-field"},"stream":"same-global-field","distribution":distribution,
+                "shape":{"op":"input","path":"/shape"},"origin":{"op":"input","path":"/origin"},"globalShape":{"op":"const","value":[1,2,3,7]}}));
+            let c=AtomicBool::new(false);let full=run(&source,&json!({"shape":[1,2,3,7],"origin":[0,0,0,0]}),limits(),&c)?;
+            let tile=run(&source,&json!({"shape":[1,2,2,4],"origin":[0,0,1,3]}),limits(),&c)?;
+            for channel in 0..2{for y in 0..2{for x in 0..4{assert_eq!(tile["values"][channel*8+y*4+x],full["values"][channel*21+(y+1)*7+x+3]);}}}
+            assert!(run(&source,&json!({"shape":[1,2,2,4],"origin":[0,0,2,5]}),limits(),&c).is_err());
+        }Ok(())
+    }
     #[test]
     fn text_byte_extent_is_exact_utf8_without_canonical_equivalence_and_remains_pure()->Result<()>{
         let source=program(json!({"op":"attempt","value":{"op":"text.byte-length","value":{"op":"input"}}}));

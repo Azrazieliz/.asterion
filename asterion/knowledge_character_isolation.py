@@ -65,6 +65,7 @@ def _mesh(native,owner,label,budget):
             result["morphTargets"].append(output)
     # Joints are coordinate scaffolding, never body geometry. Keep only the
     # actual influencing ancestor closure and reindex every skin row.
+    source_joints=[]
     if result.get("joints"):
         skeleton=result.get("skeleton")
         if not isinstance(skeleton,list) or not skeleton or len(result.get("weights",[]))!=len(used):
@@ -81,18 +82,18 @@ def _mesh(native,owner,label,budget):
             while joint is not None:
                 if joint in chain or type(joint) is not int or not 0<=joint<len(skeleton):fail("invalid_element_skin","Native skeleton has invalid parent incidence")
                 chain.add(joint);active.add(joint);joint=skeleton[joint].get("parent")
-        indices=sorted(active);remap={old:new for new,old in enumerate(indices)}
+        indices=sorted(active);source_joints=indices;remap={old:new for new,old in enumerate(indices)}
         result["skeleton"]=[{**deepcopy(skeleton[i]),"parent":None if skeleton[i].get("parent") is None else remap[skeleton[i]["parent"]]} for i in indices]
         result["joints"]=[[remap[i] for i,w in zip(ids,weights) if w>0] for ids,weights in zip(result["joints"],result["weights"])]
         result["weights"]=[[w for w in weights if w>0] for weights in result["weights"]]
     else:result.pop("skeleton",None)
     return result,{"kind":"actual-face-and-vertex-extraction","sourceFaces":selected,"sourceVertices":used,
-        "sourceVertexCount":len(vertices),"sourceFaceCount":len(faces),"sourceDigest":digest(native)}
+        "sourceVertexCount":len(vertices),"sourceFaceCount":len(faces),"sourceJoints":source_joints,"sourceDigest":digest(native)}
 
 
 def _drawing(native,owner,label,budget):
-    kept=[];source=[]
-    def paths(rows,path):
+    kept=[];source=[];mapping=[]
+    def paths(rows,path,target):
         if not isinstance(rows,list):fail("invalid_element_drawing","Actual illustration layer/path incidence is required")
         output=[]
         for index,row in enumerate(rows):
@@ -101,21 +102,22 @@ def _drawing(native,owner,label,budget):
             address=[*path,index]
             children=[key for key in ("paths","layers") if key in row]
             if children:
-                if row.get("resource") or row.get("commands") or len(children)!=1:fail("unresolved_element_separation","A mixed renderable group must be explicitly decomposed")
-                child=paths(row[children[0]],[*address,children[0]])
+                if row.get("resource") or row.get("commands") or row.get("clipPath") or row.get("mask") or len(children)!=1:fail("unresolved_element_separation","A mixed renderable or clipped group must be explicitly decomposed")
+                child=paths(row[children[0]],[*address,children[0]],[*target,len(output),children[0]])
                 if child:output.append({**{k:deepcopy(v) for k,v in row.items() if k not in ("paths","layers","owners")},children[0]:child})
             elif _owners([row.get("owners")],1,owner,label):
                 if row.get("clipPath") or row.get("mask") or row.get("resource"):
                     fail("unresolved_element_separation","Clipping, mask and raster dependencies must be materialized as their actual independent element primitives")
                 if not row.get("commands") and not row.get("points"):fail("unavailable_element_drawing","Native independent path has no actual drawing controls")
+                mapping.append({"source":"/"+"/".join(map(str,address)),"target":"/"+"/".join(map(str,[*target,len(output)]))})
                 output.append(deepcopy(row));source.append(address)
         return output
     result={key:deepcopy(native[key]) for key in ("width","height","dimensions","frame","units","colorSpace","viewBox") if key in native}
     for name in ("paths","layers"):
-        if name in native:result[name]=paths(native[name],[name]);kept.extend(result[name])
+        if name in native:result[name]=paths(native[name],[name],[name]);kept.extend(result[name])
     if not kept:fail("empty_element","The actual source contains no independently owned element drawing")
     result["background"]=[0.,0.,0.,0.]
-    return result,{"kind":"actual-native-path-extraction","sourcePaths":source,"sourceDigest":digest(native)}
+    return result,{"kind":"actual-native-path-extraction","sourcePaths":source,"pathMapping":mapping,"sourceDigest":digest(native)}
 
 
 def _pixels(native,owner,label,budget):
@@ -164,16 +166,73 @@ def isolate_descriptor(descriptor,owner,label,budget):
 
 
 def remap_correspondences(character,representation,witness):
+    """Keep every operational locator on the extracted actual incidence.
+
+    A displacement basis is restricted, never re-fit or guessed. Source rules
+    involving absent primitives cannot silently survive as valid independent
+    rules; an actually independent owned construction must supply them.
+    """
+    values=lambda rows:rows.values() if isinstance(rows,dict) else rows
+    if witness["kind"]=="actual-native-path-extraction":
+        mapping={row["source"]:row["target"] for row in witness["pathMapping"]}
+        def pointer(path):
+            if not isinstance(path,str) or not path.startswith(("/paths/","/layers/")):return path
+            matches=[prefix for prefix in mapping if path==prefix or path.startswith(prefix+"/")]
+            if not matches:fail("unbound_element_correspondence","A study pointer addresses a primitive outside the actual independent drawing",representation=representation,path=path)
+            prefix=max(matches,key=len);return mapping[prefix]+path[len(prefix):]
+        def walk(node):
+            if isinstance(node,list):
+                for child in node:walk(child)
+            elif isinstance(node,dict):
+                for key,child in node.items():
+                    if key in ("path","pointer"):node[key]=pointer(child)
+                    elif key not in ("sourceLocator","sourceGeometry","sourcePath"):walk(child)
+        for edge in character.get("correspondences",[]):
+            if edge.get("representation")==representation:edge["sourceLocator"]=deepcopy(edge["locator"]);walk(edge["locator"])
+        for model in values(character.get("nativeStudies",{}).get("models",{})):
+            if model.get("representation")==representation:walk(model)
+        return
     if witness["kind"]!="actual-face-and-vertex-extraction":return
     vertices={old:new for new,old in enumerate(witness["sourceVertices"])}
     faces={old:new for new,old in enumerate(witness["sourceFaces"])}
+    joints={old:new for new,old in enumerate(witness.get("sourceJoints",[]))}
+    def remap(index,lookup):
+        if type(index) is not int or index not in lookup:fail("unbound_element_correspondence","An independent item's intrinsic law addresses geometry outside its actual owned representation",representation=representation,index=index)
+        return lookup[index]
+    def locator(value):
+        key,lookup=("vertex",vertices) if value.get("kind")=="mesh-vertex" else ("triangle",faces) if value.get("kind")=="triangle-barycentric" else (None,None)
+        return {**value,key:remap(value.get(key),lookup)} if key is not None else deepcopy(value)
     for edge in character.get("correspondences",[]):
         if edge.get("representation")!=representation:continue
-        locator=edge.get("locator",{})
-        key,lookup=("vertex",vertices) if locator.get("kind")=="mesh-vertex" else ("triangle",faces) if locator.get("kind")=="triangle-barycentric" else (None,None)
-        if key is not None:
-            if locator.get(key) not in lookup:fail("unbound_element_correspondence","An independent item's correspondence points outside its actual owned geometry",representation=representation)
-            edge["sourceLocator"]=deepcopy(locator);edge["locator"]={**locator,key:lookup[locator[key]]}
+        edge["sourceLocator"]=deepcopy(edge.get("locator",{}));edge["locator"]=locator(edge["sourceLocator"])
+    changed=len(vertices)!=witness["sourceVertexCount"] or len(faces)!=witness["sourceFaceCount"]
+    for rule in values(character.get("articulation",{}).get("rules",{})):
+        if rule.get("representation")!=representation:continue
+        if rule.get("kind")=="vertex-distance":
+            for side in ("left","right"):rule[side]=locator(rule[side])
+        elif rule.get("kind")=="triangle-orientation":rule["triangles"]=[remap(index,faces) for index in rule["triangles"]]
+        elif rule.get("kind")=="signed-volume-range":rule["vertices"]=[remap(index,vertices) for index in rule["vertices"]]
+        elif rule.get("kind")=="matrix-box":rule["joint"]=remap(rule["joint"],joints)
+        elif rule.get("kind")=="owned-predicate" and changed:
+            fail("unbound_element_intrinsic_program","A source program over removed geometry needs an actual independently constructed native predicate",representation=representation)
+    for model in values(character.get("nativeShape",{}).get("models",{})):
+        if model.get("representation")!=representation:continue
+        base=model.get("baseNative")
+        if base is not None and len(base.get("vertices",[]))==witness["sourceVertexCount"]:
+            old=deepcopy(base);base["vertices"]=[deepcopy(old["vertices"][i]) for i in witness["sourceVertices"]]
+            if len(old.get("faces",[]))!=witness["sourceFaceCount"]:fail("incompatible_shape_topology","Actual corrective reference faces differ from source extraction incidence")
+            base["faces"]=[[remap(index,vertices) for index in old["faces"][face]] for face in witness["sourceFaces"]]
+            for key in ("normals","tangents","uv","joints","weights"):
+                if key in old and old[key]:base[key]=[deepcopy(old[key][i]) for i in witness["sourceVertices"]]
+            # The target's exact isolated skin and material fields are already
+            # retained by assembly. A corrective base supplies shape only.
+            for key in ("skeleton","joints","weights","faceOwnership","isolation","morphTargets","uvSets"):
+                base.pop(key,None)
+            model["baseNative"]={key:base[key] for key in ("vertices","faces","normals","tangents","uv","frame","units") if key in base}
+        for mode in values(model.get("modes",{})):
+            deltas=mode.get("deltas",[])
+            if len(deltas)==witness["sourceVertexCount"]:mode["deltas"]=[deepcopy(deltas[i]) for i in witness["sourceVertices"]]
+            elif len(deltas)!=len(vertices):fail("incompatible_shape_topology","A corrective vector has neither source nor actual isolated vertex incidence")
 
 
 def compile_element_consumption(profile_id):

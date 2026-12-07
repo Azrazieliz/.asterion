@@ -36,6 +36,7 @@ pub mod owned_surface;
 pub mod owned_poisson;
 mod owned_skin;
 mod owned_element;
+mod owned_image_stream;
 pub mod native_geometry;
 pub mod neutral_view;
 pub mod component;

@@ -1,0 +1,194 @@
+//! Durable Nexus metadata indexes and bounded live original-source windows.
+//! The Android host authenticates the explicit partner transport. This module
+//! preserves its exact observations under the acquisition owner's signature;
+//! it neither allocates canonical identities nor asserts partner availability.
+use super::*;
+
+fn declaration<'a>(configuration:&'a Value,name:&str)->Result<&'a Value>{let value=&configuration["corpora"][name];
+    if value["kind"]!="nexus-snapshot"{return Err("E_TYPE: actual Nexus corpus declaration".into());}
+    let source=&value["source"];if source["contract"]!="asterion.nexus-corpus/1"||source["sourceKind"]!="NEXUS"||source["claimsCanonicalTruth"]!=false{return Err("E_AUTHORITY: exact observed Nexus source contract".into());}
+    for key in ["providerPackage","snapshotId","snapshotRevision","taxonomyRevision","canonicalAuthority","authorityEpoch"]{if operative::field(source,key)?.is_empty(){return Err("E_IDENTITY: immutable Nexus source identity".into());}}
+    decode_hex::<32>(operative::field(source,"providerSigner")?)?;decode_hex::<32>(operative::field(source,"queryDigest")?)?;
+    if value["count"].as_u64().is_none_or(|v|v==0)||value["count"]!=source["assetCount"]||value["pageSize"].as_u64().is_none_or(|v|v==0||v>512)||value["sourceChunkBytes"].as_u64().is_none_or(|v|v<4096)||value["preparations"].as_array().is_none_or(Vec::is_empty){return Err("E_RESOURCE: exact nonempty Nexus corpus, page and source chunk layout".into());}
+    if value["rightsReceipt"].as_str().is_none_or(str::is_empty)||value["purposes"].as_array().is_none_or(|v|!v.iter().any(|v|v=="train_owned_candidate")){return Err("E_PERMISSION: native acquisition needs an explicit original-source construction grant".into());}
+    Ok(value)
+}
+fn index_identity(value:&Value)->Result<Value>{Ok(json!({"source":value["source"],"count":value["count"],"pageSize":value["pageSize"],"sourceChunkBytes":value["sourceChunkBytes"],"preparations":value["preparations"],"rightsReceipt":value["rightsReceipt"],"purposes":value["purposes"]}))}
+fn index_job(value:&Value)->Result<String>{Ok(format!("nexus-{}",operative::digest("native-nexus-index-identity",&index_identity(value)?)?))}
+fn index_payload(state:&Value)->Value{json!({"schema":"asterion.nexus-acquisition-index/1","identity":state["identity"],"count":state["count"],"pageSize":state["pageSize"],"pages":state["pages"],"complete":state["complete"],"claimsCanonicalTruth":false})}
+fn open_index(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<(Work,Value)>{let declared=declaration(configuration,name)?;let work=Work::open(configuration,&index_job(declared)?,false)?;
+    let state=work.load(session.source.namespace(),&session.trust,b)?.ok_or("E_PENDING: actual Nexus metadata index not enumerated")?;
+    if state["schema"]!="asterion.nexus-acquisition-index-state/1"||state["baseline"]!=session.source.revision()||state["identity"]!=index_identity(declared)?{return Err("E_REBASE_REQUIRED: Nexus index source, preparation recipe or owner revision changed".into());}
+    if state["complete"]!=true||state["nextOrdinal"]!=declared["count"]{return Err("E_PENDING: exact Nexus metadata index is incomplete".into());}
+    let digest=operative::digest("native-nexus-corpus-index",&index_payload(&state))?;
+    if declared.get("indexDigest").is_some_and(|expected|expected!=&digest){return Err("E_STALE: authorized Nexus corpus index digest differs".into());}Ok((work,state))
+}
+pub(super) fn info(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budget<'_>)->Result<Value>{let(_work,state)=open_index(session,configuration,name,b)?;
+    Ok(json!({"kind":"nexus-snapshot","source":state["identity"]["source"],"count":state["count"],"indexDigest":operative::digest("native-nexus-corpus-index",&index_payload(&state))?,"pageSize":state["pageSize"],"claimsCanonicalTruth":false}))
+}
+pub(super) fn sample(session:&NativeSession,configuration:&Value,name:&str,ordinal:u64,b:&mut Budget<'_>)->Result<Value>{let(work,state)=open_index(session,configuration,name,b)?;
+    let count=state["count"].as_u64().ok_or("E_INTEGRITY: Nexus index count")?;let size=state["pageSize"].as_u64().filter(|v|*v>0).ok_or("E_INTEGRITY: Nexus page size")?;if ordinal>=count{return Err("E_RANGE: exact Nexus sample ordinal".into());}
+    let page=operative::field(&json!({"value":state["pages"][usize::try_from(ordinal/size)?]}),"value")?.to_owned();Digest::from_str(&page)?;
+    let value=operative::transactions::read_json_bounded(&work.root.join(format!("corpus-page-{page}.json")),configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: exact metadata page grant")?,b)?;
+    if operative::digest("native-nexus-corpus-page",&value)?!=page||value["index"]!=state["id"]||value["first"]!=ordinal/size*size{return Err("E_INTEGRITY: signed Nexus metadata page changed".into());}
+    let rows=value["rows"].as_array().ok_or("E_INTEGRITY: actual Nexus metadata rows")?;if rows.len()as u64!=(count-ordinal/size*size).min(size){return Err("E_INTEGRITY: exact Nexus page coverage".into());}
+    let row=rows.get(usize::try_from(ordinal%size)?).ok_or("E_INCOMPLETE: actual Nexus row")?;
+    Ok(json!({"kind":"nexus-snapshot","source":state["identity"]["source"],"indexDigest":operative::digest("native-nexus-corpus-index",&index_payload(&state))?,"ordinal":ordinal,"sample":row,"sampleDigest":operative::digest("native-corpus-sample",row)?,"claimsCanonicalTruth":false}))
+}
+fn asset_receipt(source:&Value,asset:&Value)->Result<Value>{
+    for field in ["assetId","assetRevision","metadataRevision","mime"]{if operative::field(asset,field)?.is_empty(){return Err("E_TYPE: original Nexus asset identity".into());}}
+    decode_hex::<32>(operative::field(asset,"originalSha256")?)?;if asset["originalBytes"].as_u64().is_none(){return Err("E_TYPE: actual Nexus original byte extent".into());}
+    if !asset["metadata"].is_object()||asset["generatedCanonicalTruth"]==true||asset["sourceGroups"].as_array().is_none_or(Vec::is_empty){return Err("E_EVIDENCE: attributed original Nexus metadata".into());}
+    let mut result=json!({"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS","claimsCanonicalTruth":false});
+    for key in ["providerPackage","providerSigner","snapshotId","snapshotRevision","taxonomyRevision"]{result[key]=source[key].clone();}
+    for key in ["assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime","metadata","canonicalAssociations","observations","ratings","corrections","sourceGroups"]{
+        if matches!(key,"canonicalAssociations"|"observations"|"ratings"|"corrections"|"sourceGroups")&&!asset[key].is_array(){return Err("E_TYPE: canonical source associations and observations remain distinct arrays".into());}result[key]=asset[key].clone();
+    }Ok(result)
+}
+fn source_key(pin:&Value,identity:&Value)->Result<String>{operative::digest("native-nexus-original-identity",&json!({"pin":pin,"nativeIdentity":identity}))}
+fn row(declared:&Value,asset:&Value,ordinal:u64)->Result<Value>{let pin=asset_receipt(&declared["source"],asset)?;
+    let namespace=NamespaceId::mint()?;let original=SemanticId::mint(namespace)?;let metadata=SemanticId::mint(namespace)?;
+    let identity=json!({"namespace":namespace.to_string(),"object":original.to_string(),"metadata":metadata.to_string(),"chunkBytes":declared["sourceChunkBytes"]});
+    let source=json!({"pin":pin,"key":source_key(&pin,&identity)?,"nativeIdentity":identity,"sha256":pin["originalSha256"],"bytes":pin["originalBytes"],"mime":pin["mime"],"canonicalAssetId":pin["assetId"],"provenance":pin});
+    let mut sources=serde_json::Map::new();let mut original=source.clone();original["kind"]=json!("nexus-original");sources.insert("original".into(),original);
+    if declared["preparations"].as_array().ok_or("E_TYPE: declared preparation recipes")?.iter().any(|recipe|recipe["source"]=="metadata"){
+        let mut metadata=source;metadata["kind"]=json!("nexus-metadata");sources.insert("metadata".into(),metadata);}
+    for preparation in declared["preparations"].as_array().ok_or("E_TYPE: declared preparation recipes")?{if preparation["source"]!="original"&&preparation["source"]!="metadata"{return Err("E_TYPE: Nexus recipe must consume its actual original or actual paired metadata".into());}}
+    Ok(json!({"ordinal":ordinal,"partition":"construction","rightsReceipt":declared["rightsReceipt"],"groups":pin["sourceGroups"],"sources":sources,"preparations":declared["preparations"]}))
+}
+pub(super) fn resolved_sample(row:&Value,configuration:&Value)->Result<Value>{let mut actual=row.clone();let sources=actual["sources"].as_object_mut().ok_or("E_TYPE: Nexus original-source declarations")?;
+    for source in sources.values_mut(){if !matches!(source["kind"].as_str(),Some("nexus-original"|"nexus-metadata")){continue;}
+        let key=operative::field(source,"key")?;let captured=&configuration["nexusRuntimeSources"][key];
+        if captured["pin"]!=source["pin"]||captured["nativeIdentity"]!=source["nativeIdentity"]||!captured["handle"].is_object(){return Err("E_PENDING: current Nexus original window is not bound to the exact corpus source".into());}
+        let metadata=source["kind"]=="nexus-metadata";let mut handle=captured["handle"].clone();
+        if metadata{handle["object"]=captured["metadataObject"].clone();source["kind"]=json!("native-record");source["digest"]=captured["metadataDigest"].clone();}
+        else{source["kind"]=json!("original-media");}source["resource"]=handle;
+    }Ok(actual)
+}
+
+impl NativeSession{
+    pub(super) fn nexus_index(&mut self,configuration:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{let name=operative::field(q,"corpus")?;let declared=declaration(configuration,name)?;
+        let operation=operative::field(q,"operation")?;let id=index_job(declared)?;let work=Work::open(configuration,&id,operation!="index-status")?;
+        let current=work.load(self.source.namespace(),&self.trust,b)?;let existed=current.is_some();let identity=index_identity(declared)?;
+        if current.as_ref().is_some_and(|state|state["identity"]!=identity||state["baseline"]!=self.source.revision()||state["schema"]!="asterion.nexus-acquisition-index-state/1"){return Err("E_REBASE_REQUIRED: immutable Nexus index source or recipe changed".into());}
+        let mut state=if let Some(current)=current{current}else if operation=="index-start"{json!({"schema":"asterion.nexus-acquisition-index-state/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"identity":identity,"count":declared["count"],"pageSize":declared["pageSize"],"nextOrdinal":0,"pages":[],"complete":false,"sequence":0})}else{return Err("E_PENDING: start the actual Nexus metadata index first".into());};
+        if operation=="index-page"{
+            if state["complete"]==true{return Err("E_CONFLICT: sealed corpus index cannot accept more pages".into());}let first=q["first"].as_u64().ok_or("E_TYPE: exact metadata page ordinal")?;let size=declared["pageSize"].as_u64().ok_or("E_TYPE: metadata page size")?;
+            let count=declared["count"].as_u64().ok_or("E_TYPE: metadata corpus count")?;let assets=q["assets"].as_array().ok_or("E_TYPE: actual Nexus snapshot metadata rows")?;
+            if first!=state["nextOrdinal"]||first>=count||assets.len()as u64!=(count-first).min(size){return Err("E_CONFLICT: exact metadata cursor or page extent changed".into());}
+            let mut rows=Vec::new();let mut seen=BTreeSet::new();for(index,asset)in assets.iter().enumerate(){b.branch()?;if !seen.insert(operative::field(asset,"assetId")?){return Err("E_IDENTITY: duplicate actual asset within snapshot page".into());}rows.push(row(declared,asset,first+index as u64)?);}
+            let page=json!({"schema":"asterion.nexus-acquisition-page/1","index":id,"first":first,"rows":rows});let bytes=operative::canonical(&page)?;
+            if bytes.len()as u64>configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: source metadata page storage")?||bytes.len()as u64>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: reduce Nexus metadata page size before starting this index".into());}
+            b.charge(bytes.len()as u64*4+1,0)?;work.admit_growth(bytes.len()as u64,b)?;input_store::retain_output(b,bytes.len()as u64)?;
+            let digest=operative::digest("native-nexus-corpus-page",&page)?;operative::durable::create_immutable(&work.root.join(format!("corpus-page-{digest}.json")),&bytes)?;
+            state["pages"].as_array_mut().ok_or("E_INTEGRITY: metadata index page list")?.push(json!(digest));state["nextOrdinal"]=json!(first+assets.len()as u64);
+        }else if operation=="index-seal"{if state["nextOrdinal"]!=state["count"]{return Err("E_INCOMPLETE: source enumeration has not covered the exact immutable snapshot".into());}state["complete"]=json!(true);}
+        else if !matches!(operation,"index-start"|"index-status"){return Err("E_UNSUPPORTED: Nexus metadata index operation".into());}
+        if operation=="index-page"||operation=="index-seal"||operation=="index-start"&&!existed{work.save(&mut state,self.signing.as_ref().ok_or("E_AUTHORITY: actual metadata index owner")?,configuration,b)?;}
+        let result=json!({"protocol":"asterion.nexus-acquisition-index/1","corpus":name,"source":declared["source"],"nextOrdinal":state["nextOrdinal"],"count":state["count"],"pageSize":state["pageSize"],"complete":state["complete"],"indexDigest":if state["complete"]==true{Some(operative::digest("native-nexus-corpus-index",&index_payload(&state))?)}else{None},"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)
+    }
+
+    fn nexus_needed(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let profile=self.corpus_profile(b)?;let mut selected=BTreeSet::new();
+        match state["phase"].as_str(){
+            Some("proposal")=>{for row in state["request"]["evidence"].as_array().ok_or("E_TYPE: actual architecture source selections")?{selected.insert((operative::field(row,"corpus")?.to_owned(),row["ordinal"].as_u64().ok_or("E_TYPE: original source ordinal")?));}},
+            Some("acquisition")=>{let(_,enrollment)=self.corpus_enrollment(&profile,operative::field(&state["request"],"acquisitionOperation")?,b)?;let parents=self.corpus_parents(&profile,b)?;
+                let checked=crate::owned_graph::admit(&state["proposal"]["result"]["architectureProposal"],&enrollment,&configuration["graphAcquisition"],&parents,b)?;let mut counts=BTreeMap::new();let mut corpora=BTreeMap::new();
+                for stage in checked.recipe["stages"].as_array().ok_or("E_TYPE: actual acquired curriculum")?{let corpus=operative::field(stage,"corpus")?;let actual=self.corpus_info(configuration,corpus,b,cancel)?;let name=operative::field(stage,"name")?;counts.insert(name.to_owned(),actual["count"].as_u64().ok_or("E_TYPE: acquired curriculum corpus extent")?);corpora.insert(name.to_owned(),corpus.to_owned());}
+                for(stage,ordinal)in expected_window(&checked.recipe,&state["acquisitionCheckpoint"],&counts)?{selected.insert((corpora[&stage].clone(),ordinal));}},
+            Some("fitting"|"assembly")=>{return Ok(state.get("proposalOriginals").cloned().unwrap_or_else(||json!({})));},
+            _=>return Ok(json!({})),
+        }
+        let mut result=serde_json::Map::new();for(corpus,ordinal)in selected{if configuration["corpora"][&corpus]["kind"]!="nexus-snapshot"{continue;}let row=sample(self,configuration,&corpus,ordinal,b)?;
+            for source in row["sample"]["sources"].as_object().ok_or("E_TYPE: exact original requirements")?.values(){let key=operative::field(source,"key")?;
+                let requirement=json!({"key":key,"corpus":corpus,"ordinal":ordinal,"pin":source["pin"],"nativeIdentity":source["nativeIdentity"],"purpose":"train_owned_candidate"});
+                if result.insert(key.to_owned(),requirement.clone()).is_some_and(|old|old!=requirement){return Err("E_CONFLICT: actual Nexus source identity has conflicting native bindings".into());}
+            }
+        }Ok(Value::Object(result))
+    }
+    pub(super) fn nexus_requirements(&self,configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let required=self.nexus_needed(configuration,state,b,cancel)?;
+        state["requiredOriginals"]=required.clone();state["requiredOriginalsPhase"]=state["phase"].clone();state["requiredOriginalsStep"]=state["acquisitionCheckpoint"]["step"].clone();
+        let result=json!({"protocol":"asterion.nexus-acquisition-window/1","job":state["id"],"phase":state["phase"],"sources":required,"sourceRevision":self.source.revision(),"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)
+    }
+    pub(super) fn nexus_bind_original(&mut self,work:&Work,configuration:&Value,state:&mut Value,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        if state["requiredOriginalsPhase"]!=state["phase"]||state["requiredOriginalsStep"]!=state["acquisitionCheckpoint"]["step"]{return Err("E_STALE: exact source window must be selected for the current acquisition checkpoint".into());}
+        let key=operative::field(q,"key")?;let required=state["requiredOriginals"].get(key).cloned().ok_or("E_PERMISSION: original source is outside the actual next curriculum window")?;
+        if crate::native_session::input::immutable_nexus_receipt(&q["sourceReceipt"])?!=required["pin"]||q["sourceReceipt"]["purpose"]!="train_owned_candidate"{return Err("E_AUTHORITY: actual renewed Nexus original grant retargeted frozen evidence".into());}
+        let maximum=configuration["maximumOriginalCacheBytes"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: explicit bounded active-source cache grant")?;
+        let maximum_work=configuration["maximumOriginalReadWork"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: finite actual original read-work allowance")?;
+        let identity=&required["nativeIdentity"];let namespace=NamespaceId::from_str(operative::field(identity,"namespace")?)?;let object=SemanticId::from_str(operative::field(identity,"object")?)?;let metadata=SemanticId::from_str(operative::field(identity,"metadata")?)?;
+        let path=work.root.join(format!("source-{namespace}.asterion"));let bytes=required["pin"]["originalBytes"].as_u64().ok_or("E_TYPE: exact original byte extent")?;
+        if bytes>maximum{return Err("E_RESOURCE_EXHAUSTED: original source exceeds the current explicit cache grant".into());}
+        let mut current=0u64;for entry in std::fs::read_dir(&work.root)?{b.charge(1,0)?;let entry=entry?;let name=entry.file_name();if name.to_string_lossy().starts_with("source-"){if !entry.file_type()?.is_file(){return Err("E_PERMISSION: original cache contains a special file".into());}current=current.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: source cache residency")?;}}
+        let available=if path.exists(){std::fs::metadata(&path)?.len()}else{let remaining=maximum.checked_sub(current).filter(|v|*v>bytes).ok_or("E_RESOURCE_EXHAUSTED: current captured sources and next source cannot coexist in the granted cache")?;
+            let metadata=crate::native_program::value_bytes(&required["pin"],b.limits.memory_bytes,0)?;let chunk=identity["chunkBytes"].as_u64().filter(|v|*v>0).ok_or("E_TYPE: fixed original chunks")?;
+            let admitted=bytes.checked_add(bytes.div_ceil(chunk).checked_mul(8192).ok_or("E_LIMIT: original chunk directory")?).and_then(|v|v.checked_add(metadata.checked_mul(16)?)).and_then(|v|v.checked_add(262144)).ok_or("E_LIMIT: original source cache bound")?.min(remaining);
+            work.admit_growth(admitted,b)?;admitted};
+        let capture=crate::native_session::input::Capture{namespace,object,metadata,path,chunk_bytes:identity["chunkBytes"].as_u64().ok_or("E_TYPE: fixed original chunk layout")?,maximum_file_bytes:available,maximum_work,
+            expected_revision:state["capturedOriginals"][key]["handle"]["revision"].as_str().map(str::to_owned)};
+        let request=json!({"path":q["path"],"mime":required["pin"]["mime"],"filename":required["pin"]["assetId"],"maximumBytes":bytes,"expectedBytes":bytes,"expectedSha256":required["pin"]["originalSha256"],"sourceReceipt":q["sourceReceipt"],"purpose":"Nexus native acquisition original"});
+        let result=self.import_resource_capture(&request,b,cancel,Some(&capture))?;
+        let mut handle=serde_json::Map::new();for field in ["namespace","revision","object","lease","lease_epoch","generation","selector"]{handle.insert(field.to_owned(),result[field].clone());}
+        let captured=json!({"key":key,"pin":required["pin"],"nativeIdentity":identity,"handle":handle,"metadataObject":result["metadataObject"],"metadataDigest":result["metadataDigest"],"expires":result["sourceGrantExpires"],"retainedNativeBytes":result["retainedNativeBytes"]});
+        if !state["capturedOriginals"].is_object(){state["capturedOriginals"]=json!({});}state["capturedOriginals"][key]=captured.clone();
+        if let Some(assets)=state["mediaAssets"].as_object_mut(){for asset in assets.values_mut(){if asset["resource"]["namespace"]==captured["handle"]["namespace"]{let object=asset["resource"]["object"].clone();asset["resource"]=captured["handle"].clone();asset["resource"]["object"]=object;}}}
+        Ok(json!({"protocol":"asterion.nexus-acquisition-bound-original/1","job":state["id"],"key":key,"handle":captured["handle"],"expires":captured["expires"],"retainedNativeBytes":captured["retainedNativeBytes"],"canonicalWrite":false}))
+    }
+    pub(super) fn nexus_runtime_configuration(&self,configuration:&Value,state:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{let required=self.nexus_needed(configuration,state,b,cancel)?;
+        let current=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();for(key,pin)in required.as_object().ok_or("E_TYPE: exact live source window")?{
+            let captured=&state["capturedOriginals"][key];if captured["pin"]!=pin["pin"]||captured["nativeIdentity"]!=pin["nativeIdentity"]||captured["expires"].as_u64().is_none_or(|v|v<=current){return Err("E_PENDING: acquire or renew the exact Nexus source window before native continuation".into());}
+            self.source_at(operative::field(&captured["handle"],"namespace")?,operative::field(&captured["handle"],"revision")?)?;
+        }
+        let mut result=configuration.clone();result["nexusRuntimeSources"]=state.get("capturedOriginals").cloned().unwrap_or_else(||json!({}));Ok(result)
+    }
+    pub(super) fn nexus_release_window(&mut self,work:&Work,state:&mut Value,was:&str,b:&mut Budget<'_>)->Result<()> {
+        if was=="proposal"&&state["phase"]=="acquisition"{state["proposalOriginals"]=state["requiredOriginals"].clone();}
+        let preserve=if matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){BTreeSet::new()}else{state["proposalOriginals"].as_object().map(|rows|rows.keys().cloned().collect()).unwrap_or_default()};
+        let Some(captured)=state["capturedOriginals"].as_object_mut()else{return Ok(())};let mut remove=Vec::new();
+        for(key,value)in captured.iter(){b.charge(1,0)?;let namespace=operative::field(&value["handle"],"namespace")?;let revision=operative::field(&value["handle"],"revision")?;
+            let path=work.root.join(format!("source-{}.asterion",NamespaceId::from_str(namespace)?));
+            if self.dependency_paths.get(namespace).is_some_and(|actual|actual!=&path){return Err("E_INTEGRITY: actual acquisition input path changed".into());}
+            self.clips.lock().map_err(|_|"E_INTERNAL: original source clip registry")?.retain(|(_,_,owner,pin),_|owner!=namespace||pin!=revision);
+            self.leases.lock().map_err(|_|"E_INTERNAL: original source lease registry")?.retire_private_source(namespace,revision)?;
+            self.pinned_sources.remove(&(namespace.to_owned(),revision.to_owned()));self.dependencies.remove(namespace);self.dependency_paths.remove(namespace);
+            Arc::make_mut(&mut self.trust).keys.remove(&NamespaceId::from_str(namespace)?);
+            if !preserve.contains(key){if path.exists(){let metadata=std::fs::symlink_metadata(&path)?;if !metadata.file_type().is_file(){return Err("E_PERMISSION: original cache cleanup requires its regular private file".into());}std::fs::remove_file(path)?;}remove.push(key.clone());}
+        }
+        for key in remove{captured.remove(&key);}operative::durable::sync_directory(&work.root)?;Ok(())
+    }
+}
+
+#[cfg(test)]
+mod future_source_and_recovery_cases{
+    use super::*;
+    fn declared()->Value{json!({"kind":"nexus-snapshot","source":{"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS","claimsCanonicalTruth":false,
+        "providerPackage":"org.asterion.test.nexus","providerSigner":"0000000000000000000000000000000000000000000000000000000000000000","snapshotId":"held-out-fixture","snapshotRevision":"fixture-revision","taxonomyRevision":"fixture-taxonomy","canonicalAuthority":"fixture-core","authorityEpoch":"fixture-epoch","queryDigest":"1111111111111111111111111111111111111111111111111111111111111111","assetCount":1},
+        "count":1,"pageSize":1,"sourceChunkBytes":4096,"rightsReceipt":"independent-fixture-rights","purposes":["train_owned_candidate"],"preparations":[{"source":"original","operation":"owned-fixture-preparation","selection":{},"fields":{"value":"/value"}},{"source":"metadata","operation":"owned-fixture-record","selection":{},"fields":{"metadata":"/native"}}]})}
+    fn asset()->Value{json!({"assetId":"actual-fixture-asset","assetRevision":"actual-fixture-media-revision","metadataRevision":"actual-fixture-metadata-revision","originalSha256":"2222222222222222222222222222222222222222222222222222222222222222","originalBytes":17,"mime":"image/png","metadata":{"native_name":"fixture"},
+        "canonicalAssociations":[{"canonicalNamespace":"CH","canonicalId":"CH000017"},{"canonicalNamespace":"SE","canonicalId":"SE0017"}],"observations":[{"scope":"image","visible":true}],"ratings":[],"corrections":[],"sourceGroups":["fixture-source-group"]})}
+    #[test]fn renewable_grant_fields_do_not_change_actual_native_source_identity(){
+        let declaration=declared();let pin=asset_receipt(&declaration["source"],&asset()).unwrap();let mut original=pin.clone();original["expiresAtEpochMs"]=json!(1000);original["grant"]=json!("first-grant");original["uri"]=json!("content://fixture/first");
+        let mut renewed=original.clone();renewed["expiresAtEpochMs"]=json!(2000);renewed["grant"]=json!("renewed-grant");renewed["uri"]=json!("content://fixture/renewed");
+        assert_eq!(crate::native_session::input::immutable_nexus_receipt(&original).unwrap(),crate::native_session::input::immutable_nexus_receipt(&renewed).unwrap());
+        renewed["metadataRevision"]=json!("different-correction-revision");assert_ne!(crate::native_session::input::immutable_nexus_receipt(&original).unwrap(),crate::native_session::input::immutable_nexus_receipt(&renewed).unwrap());
+        assert_eq!(pin["canonicalAssociations"][0]["canonicalId"],"CH000017");assert_eq!(pin["observations"][0]["scope"],"image");
+    }
+    #[test]fn original_window_binding_rejects_retargeting_and_keeps_real_metadata_paired(){
+        let declared=declared();let sample=row(&declared,&asset(),0).unwrap();let source=&sample["sources"]["original"];let key=source["key"].as_str().unwrap();let identity=&source["nativeIdentity"];
+        let capture=json!({"pin":source["pin"],"nativeIdentity":identity,"handle":{"namespace":identity["namespace"],"revision":"pinned-native-revision","object":identity["object"],"lease":"actual-current-grant","generation":7},"metadataObject":identity["metadata"],"metadataDigest":"observed-metadata-digest"});
+        let mut configuration=json!({"nexusRuntimeSources":{}});configuration["nexusRuntimeSources"][key]=capture;
+        let resolved=resolved_sample(&sample,&configuration).unwrap();assert_eq!(resolved["sources"]["original"]["kind"],"original-media");assert_eq!(resolved["sources"]["metadata"]["kind"],"native-record");
+        assert_eq!(resolved["sources"]["metadata"]["resource"]["object"],identity["metadata"]);assert_eq!(resolved["sources"]["original"]["resource"]["lease"],"actual-current-grant");
+        configuration["nexusRuntimeSources"][key]["pin"]["assetRevision"]=json!("another-source-revision");assert!(resolved_sample(&sample,&configuration).is_err());
+    }
+    #[test]fn exact_source_cursor_and_uuid_binding_survive_signed_journal_recovery(){
+        let temporary=tempfile::tempdir().unwrap();let configuration=json!({"journal":temporary.path(),"maximumStateBytes":1<<20,"maximumJournalBytes":8<<20});
+        let owner=NamespaceId::mint().unwrap();let key=ed25519_dalek::SigningKey::from_bytes(&[31;32]);let mut trust=TrustedKeys::default();trust.keys.entry(owner).or_default().insert(key.verifying_key().to_bytes());
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits{work:100_000_000,read_bytes:8<<20,output_bytes:8<<20,memory_bytes:64<<20,branches:1000,depth:64},&cancel);
+        let sample=row(&declared(),&asset(),0).unwrap();let mut state=json!({"id":"durable-fixture","owner":owner.to_string(),"baseline":"exact-producer-fixture-revision","sequence":0,"nextOrdinal":1,"sample":sample});
+        {let work=Work::open(&configuration,"durable-fixture",true).unwrap();work.save(&mut state,&key,&configuration,&mut b).unwrap();}
+        {let work=Work::open(&configuration,"durable-fixture",false).unwrap();let restored=work.load(&owner.to_string(),&trust,&mut b).unwrap().unwrap();assert_eq!(restored["sample"],sample);assert_eq!(restored["nextOrdinal"],1);}
+        let root=temporary.path().join("durable-fixture");let pointer:Value=serde_json::from_slice(&std::fs::read(root.join("CURRENT")).unwrap()).unwrap();let path=root.join(format!("state-{}.json",pointer["state"].as_str().unwrap()));
+        let mut forged:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();forged["body"]["sample"]["sources"]["original"]["pin"]["snapshotRevision"]=json!("retargeted");std::fs::write(path,serde_json::to_vec(&forged).unwrap()).unwrap();
+        let work=Work::open(&configuration,"durable-fixture",false).unwrap();assert!(work.load(&owner.to_string(),&trust,&mut b).is_err());
+    }
+}

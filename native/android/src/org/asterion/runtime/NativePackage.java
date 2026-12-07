@@ -10,6 +10,7 @@ public final class NativePackage implements Closeable {
     static { System.loadLibrary("asterion_store"); }
     private final AtomicLong handle;
     private volatile NexusCanonicalActions canonicalActions;
+    private volatile NexusAcquisition nexusAcquisition;
     public NativePackage(File file) throws IOException { this(file, "{}"); }
     public NativePackage(File file, String hostOptionsJson) throws IOException {
         this(file.getCanonicalPath(),hostOptionsJson);
@@ -35,6 +36,13 @@ public final class NativePackage implements Closeable {
         return new NativePackage("/proc/self/fd/"+fd,wasm?"{\"wasm\":true}":"{}");
     }
     public String request(String json) throws IOException {
+        NexusAcquisition acquisition=nexusAcquisition;
+        if(acquisition!=null){try{org.json.JSONObject request=new org.json.JSONObject(json);
+            if("nativeAcquisition".equals(request.optString("method"))&&"advance".equals(request.optString("operation")))return acquisition.advance(this,json);
+        }catch(org.json.JSONException error){throw new IOException("E_SCHEMA: native request envelope",error);}}
+        return requestDirect(json);
+    }
+    String requestDirect(String json) throws IOException {
         NativeAcceleration.enterWorker();
         String result=request0(handle.get(), json);
         NexusCanonicalActions actions=canonicalActions;
@@ -44,6 +52,10 @@ public final class NativePackage implements Closeable {
      * Subsequent unambiguous canonical conversation executes the real remote
      * transaction through that provider; no second local taxonomy is edited. */
     public void bindCanonicalAuthority(NexusCanonicalActions actions){canonicalActions=actions;}
+    /** Supply the explicit partner and source-window grants once. Subsequent
+     * native acquisition continuations enumerate metadata, renew exact grants
+     * and bind the actual next originals automatically on this phone. */
+    public void bindNexusAcquisition(NexusAcquisition acquisition){nexusAcquisition=acquisition;}
     /** Persist only disposable compiled mechanisms after an authorized task;
      * invokes no model and never changes the Asterion revision. */
     public void retainCompiledMechanisms(){NativeAcceleration.saveWorkerCaches();}
@@ -91,7 +103,7 @@ public final class NativePackage implements Closeable {
     public byte[] range(String resource, long start, long end) throws IOException {
         return range0(handle.get(), resource, start, end);
     }
-    public void cancel() { cancel0(handle.get()); }
+    public void cancel() { NexusAcquisition acquisition=nexusAcquisition;if(acquisition!=null)acquisition.cancel();cancel0(handle.get()); }
     @Override public void close() { close0(handle.getAndSet(0)); }
     private static native long open0(String path, String options) throws IOException;
     private static native String request0(long handle, String request) throws IOException;

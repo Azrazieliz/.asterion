@@ -29,7 +29,26 @@ impl NativeRouter{
         let scope=json!({"caller":self.root,"consumerRevision":self.root_revision,"namespace":snapshot.namespace(),"revision":snapshot.revision(),
             "lease":lease.id,"epoch":lease.epoch,"generation":self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation()});
         let mut request=q.clone();let mut authenticated=false;
-        if let Some(token)=q["continuation"].as_str(){
+        // The source is reauthorized above on every invocation. Renewing a
+        // grant does not alter the mathematical search context. Only an exact
+        // task checkpoint may restore this work under that new live grant.
+        let mut logical=q.clone();
+        for field in ["continuation","resume","canonical","maximumSearchWork","lease","lease_epoch","generation"]{
+            logical.as_object_mut().ok_or("E_TYPE: Character comparison request")?.remove(field);
+        }
+        let durable_context=operative::digest("task-character-graph-context",&json!({"owner":self.root,"ownerRevision":self.root_revision,
+            "source":state,"request":logical}))?;
+        let durable=self.mechanism_continuation(&json!({"action":"read","context":durable_context}),b)?;
+        if durable["authenticated"]==true&&!durable["state"].is_null(){
+            let stored=&durable["state"];
+            let held=crate::native_program::value_bytes(stored,remaining,0)?;
+            remaining=remaining.checked_sub(held.checked_mul(3).ok_or("E_LIMIT: restored graph work state")?).filter(|v|*v>=65536)
+                .ok_or("E_RESOURCE_EXHAUSTED: graph recovery and matcher workspace")?;
+            b.charge(held.div_ceil(16)+1,0)?;
+            request=stored["request"].clone();request["resume"]=stored["resume"].clone();
+            if let Some(work)=q.get("maximumSearchWork"){request["maximumSearchWork"]=work.clone();}
+            authenticated=true;
+        }else if let Some(token)=q["continuation"].as_str(){
             let continuations=self.continuations.lock().map_err(|_|"E_INTERNAL: graph continuation storage")?;
             let stored=continuations.get(token).ok_or("E_CONTEXT: graph continuation unavailable")?;
             if stored["scope"]!=scope{return Err("E_PERMISSION: graph continuation scope changed".into());}
@@ -57,21 +76,32 @@ impl NativeRouter{
                 // Canonical data is re-read from the exact selected owner at
                 // every resume. It is not duplicated as receiver knowledge.
                 request.as_object_mut().ok_or("E_TYPE: graph request")?.remove("canonical");
+                if durable["authenticated"]==true{
+                    self.mechanism_continuation(&json!({"action":"retain","context":durable_context,"state":{"request":request,"resume":resume}}),b)?;
+                    result["continuation"]=json!(durable_context);
+                    result["continuationRetention"]=json!("authenticated task checkpoint under renewed live source authorization");
+                    b.output(&result)?;return Ok(result);
+                }
                 let retained=json!({"scope":scope,"namespace":snapshot.namespace(),"revision":snapshot.revision(),"request":request,"resume":resume});
                 let extent=crate::native_program::value_bytes(&retained,maximum,0)?;
                 let token=operative::digest("host-retained-graph-frontier",&retained)?;
                 let mut continuations=self.continuations.lock().map_err(|_|"E_INTERNAL: graph continuation storage")?;
                 let mut held=extent.checked_add(2048).ok_or("E_LIMIT: graph continuation map")?;
-                for(key,value)in continuations.iter(){if key!=&token{
+                for(key,value)in continuations.iter(){if key!=&token&&(!authenticated||q["continuation"].as_str()!=Some(key.as_str())){
                     held=held.checked_add(crate::native_program::value_bytes(value,maximum,0)?).and_then(|v|v.checked_add(key.capacity()as u64+256)).ok_or("E_LIMIT: actual retained graph frontier")?;
                 }}
                 // Existing retained state was already subtracted at the host
                 // boundary. This additional cap also protects recursive file
                 // calls that share the same continuation registry.
                 if held.checked_add(peak).is_none_or(|v|v>maximum){return Err("E_RESOURCE_EXHAUSTED: shared graph continuation registry and live return".into());}
+                if authenticated{if let Some(previous)=q["continuation"].as_str(){continuations.remove(previous);}}
                 continuations.insert(token.clone(),retained);result["continuation"]=json!(token);
                 result["continuationRetention"]=json!("this session under the exact source lease and revision");
             }
+        }else if durable["authenticated"]==true{
+            self.mechanism_continuation(&json!({"action":"retain","context":durable_context,"state":Value::Null}),b)?;
+        }else if authenticated{
+            if let Some(previous)=q["continuation"].as_str(){self.continuations.lock().map_err(|_|"E_INTERNAL: graph continuation release")?.remove(previous);}
         }
         b.output(&result)?;Ok(result)
     }

@@ -54,7 +54,7 @@ impl NativeSession{
                 return Err("E_INCOMPLETE: actual successor raw-source perception is absent".into());
             }}
         }
-        for derivative in ["K01","K04","K05","K06","E06","E07"]{
+        for derivative in ["K01","K04","K05","K06","E06","E07","E08"]{
             let operations=data["nativeReconstructionOperations"][derivative].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: actual successor lacks its derivative-specific native reconstruction fitter")?;
             for operation in operations{
                 let operation=operation.as_str().ok_or("E_TYPE: actual native reconstruction operation")?;

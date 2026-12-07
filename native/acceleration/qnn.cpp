@@ -28,8 +28,16 @@ static const char*operation(uint32_t op){switch(op){
     case AST_ADD:return QNN_OP_ELEMENT_WISE_ADD;case AST_SUB:return QNN_OP_ELEMENT_WISE_SUBTRACT;
     case AST_MUL:return QNN_OP_ELEMENT_WISE_MULTIPLY;case AST_DIV:return QNN_OP_ELEMENT_WISE_DIVIDE;
     case AST_RELU:return QNN_OP_RELU;case AST_SIGMOID:return QNN_OP_SIGMOID;
-    case AST_TANH:return QNN_OP_TANH;case AST_EXP:return QNN_OP_ELEMENT_WISE_EXP;
-    case AST_LOG:return QNN_OP_ELEMENT_WISE_LOG;case AST_SQRT:return QNN_OP_ELEMENT_WISE_SQUARE_ROOT;
+    case AST_TANH:return QNN_OP_TANH;
+#ifdef QNN_OP_ELEMENT_WISE_EXP
+    case AST_EXP:return QNN_OP_ELEMENT_WISE_EXP;
+#endif
+#ifdef QNN_OP_ELEMENT_WISE_LOG
+    case AST_LOG:return QNN_OP_ELEMENT_WISE_LOG;
+#endif
+#ifdef QNN_OP_ELEMENT_WISE_SQUARE_ROOT
+    case AST_SQRT:return QNN_OP_ELEMENT_WISE_SQUARE_ROOT;
+#endif
     case AST_LINEAR:case AST_MATMUL:return QNN_OP_MAT_MUL;default:throw QFailure(AST_UNSUPPORTED,"owned operation has no exact QNN lowering");}}
 struct Runtime {
     void*library=nullptr;void*rpc_library=nullptr;QNN_INTERFACE_VER_TYPE api=QNN_INTERFACE_VER_TYPE_INIT;
@@ -41,7 +49,10 @@ struct Runtime {
         using Providers=Qnn_ErrorHandle_t(*)(const QnnInterface_t***,uint32_t*);
         auto get=reinterpret_cast<Providers>(dlsym(library,"QnnInterface_getProviders"));if(!get)throw QFailure(AST_UNAVAILABLE,"QNN provider entrypoint unavailable");
         const QnnInterface_t**providers=nullptr;uint32_t count=0;qcheck(get(&providers,&count),"QnnInterface_getProviders");bool selected=false;
-        for(uint32_t i=0;i<count;++i){auto*p=providers[i];if(p&&p->backendId==QNN_BACKEND_ID_HTP&&p->apiVersion.coreApiVersion.major==QNN_API_VERSION_MAJOR&&p->apiVersion.coreApiVersion.minor>=QNN_API_VERSION_MINOR){api=p->QNN_INTERFACE_VER_NAME;selected=true;break;}}
+        // QNN explicitly permits NULL for a single-backend library. Here the
+        // only loaded library is libQnnHtp.so, so that documented case retains
+        // the HTP identity; no CPU library is loaded or probed.
+        for(uint32_t i=0;i<count;++i){auto*p=providers[i];if(p&&(p->backendId==QNN_BACKEND_ID_HTP||p->backendId==QNN_BACKEND_ID_NULL)&&p->apiVersion.coreApiVersion.major==QNN_API_VERSION_MAJOR&&p->apiVersion.coreApiVersion.minor>=QNN_API_VERSION_MINOR){api=p->QNN_INTERFACE_VER_NAME;selected=true;break;}}
         if(!selected)throw QFailure(AST_UNAVAILABLE,"no ABI-compatible HTP provider; CPU/reference providers are refused");
         if(!api.backendCreate||!api.backendFree||!api.deviceCreate||!api.deviceFree||!api.contextCreate||!api.contextFree||!api.graphExecuteAsync||!api.graphCreate||!api.graphAddNode||!api.graphFinalize||!api.tensorCreateGraphTensor||!api.backendValidateOpConfig)throw QFailure(AST_UNAVAILABLE,"required actual HTP entrypoints unavailable");
         qcheck(api.backendCreate(nullptr,nullptr,&backend),"QNN HTP backendCreate");qcheck(api.deviceCreate(nullptr,nullptr,&device),"QNN HTP deviceCreate");

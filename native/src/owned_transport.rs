@@ -257,6 +257,7 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let native=&inputs[program["sceneInput"].as_str().ok_or("E_TYPE: owned native scene role")?];if native["lengthUnit"]!="m"||native["spectralUnit"]!="per-nm"{return Err("E_TYPE: actual spatial and spectral source units".into());}
     let extent=inputs[program["extentInput"].as_str().ok_or("E_TYPE: actual extent role")?].as_array().filter(|a|a.len()==2).ok_or("E_TYPE: actual transport extent")?;
     let width=count(&extent[0])?;let height=count(&extent[1])?;if width==0||height==0||width>count(&program["maximumExtent"][0])?||height>count(&program["maximumExtent"][1])?{return Err("E_BUDGET: spectral output extent".into());}
+    let window=sampling::window(program,inputs,width,height)?;
     let samples=count(&program["samplesPerPixel"])?;let maximum_bounces=count(&program["maximumBounces"])?;let roulette=count(&program["rouletteStart"])?;let leaf=count(&program["leafTriangles"])?;let epsilon=real(&program["rayEpsilonMeters"])?;
     if samples<2||maximum_bounces==0||roulette>=maximum_bounces||leaf==0||epsilon<=0.{return Err("E_TYPE: explicit owned transport sampling/precision policy".into());}
     let triangles=native["triangles"].as_array().ok_or("E_TYPE: actual native scene triangles")?;if triangles.len()>count(&program["maximumTriangles"])?{return Err("E_BUDGET: actual triangle admission".into());}
@@ -312,7 +313,7 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
         b.charge(1,c)?;let wavelength=(rng.next(b,c)?*n as f64)as usize;
         let time=if shutter[0]==shutter[1]{shutter[0]}else{shutter[0]+(shutter[1]-shutter[0])*rng.next(b,c)?};if motion_keys!=0{scene.set_time(time,b,c)?;}
         let pose=camera_motion.as_ref().map(|track|track.sample(time,b,c)).transpose()?;
-        let ray=camera_ray(camera,pose,pixel%width,pixel/width,width,height,rng,b,c)?;let first=scene.intersect(ray,f64::INFINITY,epsilon,b,c)?;
+        let ray=camera_ray(camera,pose,window.x+pixel%width,window.y+pixel/width,window.width,window.height,rng,b,c)?;let first=scene.intersect(ray,f64::INFINITY,epsilon,b,c)?;
         let result=trace(&scene,ray,first,wavelength,&initial_media,maximum_bounces,roulette,epsilon,rng,b,c)?;
         let value=std::array::from_fn(|channel|result.radiance*response[wavelength].0[channel]*quadrature[wavelength]*n as f64);
         if value.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual sensor radiance overflow".into());}
@@ -320,7 +321,8 @@ pub fn execute(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result
     })?;
     Ok(json!({"radiance":{"shape":[1,3,height,width],"values":sampled.average},"varianceOfMean":{"shape":[1,3,height,width],"values":sampled.variance,"validWhereSampleCountAtLeast":2},
         "sampleCounts":{"shape":[height,width],"values":sampled.counts},"checkpoint":sampled.checkpoint,
-        "clock":{"samplesPerPixelLimit":samples,"seed":seed,"randomStream":"sha256-u52-open-v2","shutterSeconds":shutter,"exposure":"uniform-frozen-scene-time","normalization":"shutter-duration-average"},"transport":{"paths":sampled.paths,"stagePaths":sampled.stage_paths,"bounces":sampled.bounces,"depthLimitedPaths":sampled.depth_limited,
+        "clock":{"samplesPerPixelLimit":samples,"seed":seed,"randomStream":"sha256-u52-open-v2","shutterSeconds":shutter,"exposure":"uniform-frozen-scene-time","normalization":"shutter-duration-average",
+            "sensorWindow":{"fullExtent":[window.width,window.height],"origin":[window.x,window.y]}},"transport":{"paths":sampled.paths,"stagePaths":sampled.stage_paths,"bounces":sampled.bounces,"depthLimitedPaths":sampled.depth_limited,
             "complete":sampled.sampling_complete&&sampled.depth_limited==0,"samplingComplete":sampled.sampling_complete,"estimator":"hero-wavelength-path-transport-with-multiple-importance-sampling","finiteDepthBiasPresent":sampled.depth_limited!=0,
             "pilotPaths":sampled.pilot_paths,"adaptivePlanning":"independent-pilot-variance-and-primary-visibility; no-claimed-statistical-coverage-proof","resumed":sampled.resumed,
             "spectralQuadrature":{"wavelengthsNm":wavelengths,"weightsNm":quadrature},"materialUnits":"native-spectral-per-nm","geometry":"actual-triangles",

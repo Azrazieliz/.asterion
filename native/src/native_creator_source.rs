@@ -6,7 +6,7 @@ use super::*;
 use sha2::{Digest as HashDigest,Sha256};
 use std::io::{Read,Write};
 
-fn actual_source<'a>(configuration:&'a Value,id:&str,now:u64)->Result<&'a Value>{
+pub(super) fn actual_source<'a>(configuration:&'a Value,id:&str,now:u64)->Result<&'a Value>{
     let source=configuration["evidence"].get(id).ok_or("E_PERMISSION: actual construction source not granted")?;
     if source["purposes"].as_array().is_none_or(|purposes|!purposes.iter().any(|purpose|purpose=="construct_owned_file"))||
         source["notBefore"].as_u64().is_none_or(|time|time>now)||source["expires"].as_u64().is_none_or(|time|time<=now)||
@@ -116,7 +116,7 @@ impl NativeSession{
                     "evidence":roots,"lineage":{"rights":source["rightsReceipt"],"provenance":source["provenance"],"sourceHash":source["sha256"],"canonicalAssetId":source["canonicalAssetId"]},"claimsCanonicalTruth":false}));
                 json!({"root":source["sha256"],"sha256":source["sha256"],"mime":source["mime"],"bytes":source["bytes"],"groups":source["groups"],"rightsReceipt":source["rightsReceipt"],"provenance":source["provenance"],
                     "native":{"observations":actual["observations"],"source":actual["source"],"nativeResource":{"name":name,"descriptor":descriptor,"source":handle},
-                    "perception":{"namespace":self.source.namespace(),"revision":self.source.revision(),"operation":operation,"seed":request["seed"]},"epistemic":"inferred-from-observed-source","claimsCanonicalTruth":false},
+                    "perception":{"namespace":self.source.namespace(),"revision":self.source.revision(),"operation":operation,"mechanism":output["mechanism"],"seed":request["seed"],"receipt":output["receipt"]},"epistemic":"inferred-from-observed-source","claimsCanonicalTruth":false},
                     "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]})
             }else{return Err("E_EVIDENCE: actual original bytes or native records required; descriptions are not source observations".into());};
             let bytes=crate::native_program::value_bytes(&observation,b.limits.memory_bytes,0)?;retained=retained.checked_add(bytes).ok_or("E_LIMIT: retained construction observations")?;
@@ -164,7 +164,7 @@ impl NativeSession{
             let mut native=output["result"]["nativeCandidate"].clone();
             self.creator_reconstruction_consumed(&native,state.get("fitting"),&observed,b)?;
             self.copy_corpus_assets(work,&mut native,&media,b,cancel)?;
-            state["sourceEvidence"]=observed;state["productionReceipt"]=output["receipt"].clone();native
+            state["sourceEvidence"]=observed;state["productionReceipt"]=output["receipt"].clone();state["productionOperation"]=json!(operation);native
         };
         if native["namespace"]!=target["namespace"]||native["derivative"]!=derivative||native["portableClosure"]!=true||native["assetTransfers"].as_array().is_none_or(|rows|!rows.is_empty()){
             return Err("E_INCOMPLETE: actual complete independent derivative closure has not been materialized from its source assets".into());
@@ -181,7 +181,7 @@ impl NativeSession{
     }
 
     pub(in crate::native_session) fn creator_fit(&self,_configuration:&Value,state:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
-        let request=&state["request"];let derivative=operative::field(request,"derivative")?;let profile=self.creator_profile(b)?;
+        let request=state["request"].clone();let derivative=operative::field(&request,"derivative")?;let profile=self.creator_profile(b)?;
         let enrolled=profile["payload"]["data"]["nativeReconstructionOperations"][derivative].as_array();
         let requested=request["reconstructionOperation"].as_str();
         let operations=enrolled.into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
@@ -193,10 +193,11 @@ impl NativeSession{
         }else if operations.len()==1{Some(operations[0])}
         else if operations.is_empty(){None}
         else{return Err("E_AMBIGUOUS: multiple actual reconstruction mechanisms require an explicit enrolled selection".into());};
-        let needs_fit=request["mode"]=="reconstruction"&&matches!(derivative,"K01"|"K04"|"K05"|"K06"|"E06"|"E07");
+        let needs_fit=request["mode"]=="reconstruction"&&matches!(derivative,"K01"|"K04"|"K05"|"K06"|"E06"|"E07"|"E08");
         if operation.is_none()&&needs_fit{return Err("E_INCOMPLETE: actual derivative-specific native reconstruction mechanism is not enrolled".into());}
         if request["mode"]=="original"&&request["evidence"].as_array().is_some_and(Vec::is_empty){state["phase"]=json!("assembly");return Ok(());}
         let Some(operation)=operation else{state["phase"]=json!("assembly");return Ok(());};
+        state["fittingOperation"]=json!(operation);
         let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"seed":request["seed"],"inputs":{
             "evidence":state["sourceEvidence"],"objective":request["objective"],"seed":request["seed"],"revision":self.source.revision()}}),b,cancel.clone())?;
         self.check_output_retention(&output["dependencies"],"export",cancel)?;let result=&output["result"];

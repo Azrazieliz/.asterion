@@ -27,12 +27,12 @@ def long_form_profile(value,window_samples):
     return dict(value)
 
 
-def long_form_schema(profile,window_samples,causal_graph):
+def long_form_schema(profile,window_samples,causal_graph,physical_acoustics=None):
     from .sound import structure_schema
     from .signal_graph_native import graph_schema
     p=long_form_profile(profile,window_samples)
     schema=structure_schema(maximum_events=p["maximumEvents"],maximum_sections=p["maximumSections"],maximum_sources=p["maximumSources"],
-        text_bytes=p["maximumLabelBytes"],maximum_graph_nodes=causal_graph["maximumNodes"],maximum_graph_edges=causal_graph["maximumEdges"],causal_graph=causal_graph)
+        text_bytes=p["maximumLabelBytes"],maximum_graph_nodes=causal_graph["maximumNodes"],maximum_graph_edges=causal_graph["maximumEdges"],causal_graph=causal_graph,physical_acoustics=physical_acoustics)
     schema["properties"]["signalGraph"]=graph_schema(maximum_nodes=causal_graph["maximumNodes"],maximum_edges=causal_graph["maximumEdges"],text_bytes=p["maximumLabelBytes"],policy=causal_graph)
     label={"type":"string","minLength":1,"maxLength":p["maximumLabelBytes"]};real={"type":"number","maxDigits":24}
     events={"type":"array","items":label,"minItems":2,"maxItems":p["maximumRelationEvents"]}
@@ -88,7 +88,8 @@ def temporal_functions(functions,p,plan):
             Q("eq",Len(Filter(Range(C(0),Len(G(V("relation"),"/sourceEvents"))),event_pair,"index")),Len(G(V("relation"),"/sourceEvents")))),
             R(id=G(V("relation"),"/id"),actualEventRelation=C(True),scope=C("native-score-only; independent-audible-correspondence-pending")),"actual-long-span-motif-transformation-conflict"))
     define("admit",["score"],L([("formEnd",Fold(G(V("score"),"/sections"),seconds(C(0)),call("event-end",V("item")))),
-        ("formSamples",call("sample-clock",V("formEnd"))),("tail",G(V("score"),"/renderExtent/tailSamples",C(0))),
+        ("formSamples",call("sample-clock",V("formEnd"))),("tail",Fold(G(V("score"),"/sources"),G(V("score"),"/renderExtent/tailSamples",C(0)),
+            T(Q("gt",G(V("item"),"/acoustic/tailSamples",C(0)),V("acc")),G(V("item"),"/acoustic/tailSamples"),V("acc")))),
         ("samples",Z("add",V("formSamples"),V("tail"))),
         ("score",Merge(V("score"),R(renderExtent=R(sampleRate=C(rate),formSamples=V("formSamples"),tailSamples=V("tail"),sampleCount=V("samples"))))),
         ("score",Call("score_clock",V("score"))),("events",call("index",G(V("score"),"/events"))),("sections",call("index",G(V("score"),"/sections"))),
@@ -212,16 +213,21 @@ def sound_task_program(namespace,plan,entries,functions):
         ("bindings",Call("processing.roles",V("score"),V("bindings")))],
         R(schema=C("asterion.long-sound-state/1"),score=V("score"),selected=V("selected"),rejected=Filter(V("trials"),{"op":"not","value":G(V("item"),"/trial/accepted")}),
             nativeScore=V("nativeScore"),voiceProvider=V("voiceProvider"),bindings=V("bindings"),context=G(V("encoded"),"/context"),mask=G(V("encoded"),"/mask"),
-            sourceConditioning=G(V("construction_context"),"/retained"),samples=V("samples"),totalSamples=V("total"),offset=C(0),graphState=C(None),previous=C({}),chunks=C([]),artifacts=C([]))))
+            sourceConditioning=G(V("construction_context"),"/retained"),samples=V("samples"),totalSamples=V("total"),offset=C(0),graphState=C(None),physicalState=C({}),sourceChannels=C({}),previous=C({}),chunks=C([]),artifacts=C([]))))
     state=V("state")
     previous=T(Q("in",G(V("source"),"/id"),{"op":"keys","value":G(state,"/previous")}),At(G(state,"/previous"),G(V("source"),"/id")),C(None))
     render=L([("previous",previous),("foreign",Q("in",G(V("source"),"/id"),{"op":"keys","value":G(state,"/bindings")})),
         ("realized",T(V("tail"),C(None),Call("render_source",V("source"),V("window"),G(state,"/context"),G(state,"/mask"),V("seed"),C({}),G(state,"/nativeScore"),G(state,"/bindings"),
-            T(V("foreign"),C(None),R(source=call("conditioning",V("previous"))))))),
+            T(V("foreign"),R(deferPhysical=C(True)),R(source=call("conditioning",V("previous")),deferPhysical=C(True)))))),
         ("signal",T(V("tail"),call("zeros",T(Q("eq",V("previous"),C(None)),C(plan["channels"]),G(V("previous"),"/shape/1")),V("count")),
             call("slice",G(V("realized"),"/signal"),C(p["prefixSamples"]),V("count")))),
-        ("boundary",T(V("tail"),R(signal=V("signal"),audit=R(method=C("declared-zero-excitation-response-tail"))),call("boundary",V("signal"),V("previous"),V("foreign"))))],
-        R(id=G(V("source"),"/id"),source=V("source"),signal=G(V("boundary"),"/signal"),gain=G(V("source"),"/gain"),
+        ("boundary",T(V("tail"),R(signal=V("signal"),audit=R(method=C("declared-zero-excitation-response-tail"))),call("boundary",V("signal"),V("previous"),V("foreign")))),
+        ("physical",Call("acoustic.realize",T(Q("eq",G(V("source"),"/acoustic",C(None)),C(None)),G(V("boundary"),"/signal"),
+            Call("acoustic.force-window",G(V("boundary"),"/signal"),G(state,"/offset"),G(state,"/score/renderExtent/formSamples"))),
+            G(V("source"),"/acoustic",C(None)),T(Q("in",G(V("source"),"/id"),{"op":"keys","value":G(state,"/physicalState",C({}))}),
+                At(G(state,"/physicalState"),G(V("source"),"/id")),C(None)),G(state,"/offset")))],
+        R(id=G(V("source"),"/id"),source=V("source"),signal=G(V("physical"),"/signal"),gain=G(V("source"),"/gain"),
+            physicalState=G(V("physical"),"/state"),physicalMeasurement=G(V("physical"),"/measurement"),
             previous=call("tail",G(V("boundary"),"/signal"),V("previous")),boundary=G(V("boundary"),"/audit"),
             sourceInvocation=T(Either(V("tail"),{"op":"not","value":V("foreign")}),C(None),R(binding=G(V("realized"),"/nativeSource/sourceBinding"),
                 receipt=G(V("realized"),"/nativeSource/sourceResponse/receipt"),resultDigest={"op":"digest","domain":"owned-long-sound-source-result/v1","value":G(V("realized"),"/nativeSource/sourceResponse/result")}))))
@@ -241,11 +247,15 @@ def sound_task_program(namespace,plan,entries,functions):
         ("mixArtifact",call("artifact",G(V("mix"),"/signal"),C("complete-mix"),state,V("scope"),V("count"))),
         ("stemArtifacts",Map(V("stems"),call("artifact",G(V("item"),"/signal"),G(V("item"),"/id"),state,V("scope"),V("count"))))],
         Merge(state,R(offset=Z("add",G(state,"/offset"),V("count")),graphState=G(V("mix"),"/state"),
+            physicalState=Obj(Map(V("stems"),List(G(V("item"),"/id"),G(V("item"),"/physicalState")))),
+            sourceChannels=Obj(Map(V("stems"),List(G(V("item"),"/id"),G(V("item"),"/signal/shape/1")))),
             previous=Obj(Map(V("stems"),List(G(V("item"),"/id"),G(V("item"),"/previous")))),
             artifacts=Concat(G(state,"/artifacts"),List(V("mixArtifact")),V("stemArtifacts")),
             chunks=Concat(G(state,"/chunks"),List(R(startSample=G(state,"/offset"),samples=V("count"),mix=G(V("mixArtifact"),"/id"),
                 stems=Obj(Map(V("stemArtifacts"),List(G(V("item"),"/sourceRole"),G(V("item"),"/id")))),
-                acousticBoundaries=Map(V("stems"),R(source=G(V("item"),"/id"),audit=G(V("item"),"/boundary"),sourceInvocation=G(V("item"),"/sourceInvocation"))),
+                acousticBoundaries=Map(V("stems"),R(source=G(V("item"),"/id"),audit=G(V("item"),"/boundary"),sourceInvocation=G(V("item"),"/sourceInvocation"),
+                    physical=R(modal=G(V("item"),"/physicalMeasurement/modal",C(None)),convolution=G(V("item"),"/physicalMeasurement/convolution",C(None)),
+                        algorithmicLatencySamples=G(V("item"),"/physicalMeasurement/algorithmicLatencySamples",C(0))))),
                 processingReceipt=G(V("mix"),"/measurement"))))))))
     describe=G(context,"/artifacts/artifacts")
     function_describe=G(V("context"),"/artifacts/artifacts")
@@ -258,14 +268,14 @@ def sound_task_program(namespace,plan,entries,functions):
     define("blocks",["state","source","context"],Map(G(state,"/chunks"),R(startSample=G(V("chunk"),"/startSample"),
         retained=call("read-block",state,T(Q("eq",V("source"),C(None)),G(V("chunk"),"/mix"),At(G(V("chunk"),"/stems"),V("source"))),V("context"))),"chunk"))
     retained=R(score=G(state,"/score"),nativeScore=G(state,"/nativeScore"),sourceConditioning=G(state,"/sourceConditioning"),selected=G(state,"/selected"),
-        chunks=G(state,"/chunks"),graphState=G(state,"/graphState"),mastering=G(V("master"),"/measurement"),
+        chunks=G(state,"/chunks"),graphState=G(state,"/graphState"),physicalState=G(state,"/physicalState"),sourceChannels=G(state,"/sourceChannels"),mastering=G(V("master"),"/measurement"),
         totalSamples=G(state,"/totalSamples"),sameTimeOrigin=C(True),empiricalAcceptance=C("pending"),canonicalAcceptance=C(False))
     final=native_result("E05",namespace,plan,payload=R(sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
         channelLayout=G(state,"/score/signalGraph/channelLayout"),score=G(state,"/score"),complete=C(True)),construction=retained,
         encoded=V("wav"),format_="wav",medium="media:audio",alternate_exports=(("flac",V("flac")),))
     final=_replace_inputs(final,request)
     stem_final=L([("signal",R(schema=C("asterion.audio-blocks/1"),sampleRate=C(plan["sample_rate"]),samples=G(state,"/totalSamples"),
-        channels=G(At(G(state,"/previous"),G(V("source"),"/id")),"/shape/1"),gain=G(V("master"),"/measurement/masterGain"),blocks=G(V("source"),"/blocks"))),
+        channels=At(G(state,"/sourceChannels"),G(V("source"),"/id")),gain=G(V("master"),"/measurement/masterGain"),blocks=G(V("source"),"/blocks"))),
         ("encoded",invoke("blocks_wav",R(media=V("signal")))),
         ("object",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),role=C("complete-stem"),source=G(V("source"),"/id")))),
         ("resource",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),role=C("complete-stem-bytes"),source=G(V("source"),"/id"))))],

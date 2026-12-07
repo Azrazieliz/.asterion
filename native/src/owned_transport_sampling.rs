@@ -15,6 +15,26 @@ pub(super) struct Output{
 struct Adaptive{pilot:usize,minimum:usize,maximum:usize,absolute:f64,relative:f64,multiplier:f64,boundary:usize}
 struct Pixel{count:usize,mean:[f64;3],m2:[f64;3],counter:u64,pilot_count:usize,pilot_mean:[f64;3],pilot_m2:[f64;3],pilot_counter:u64,target:usize,first:Option<usize>,boundary:bool}
 impl Pixel{fn new()->Self{Self{count:0,mean:[0.;3],m2:[0.;3],counter:0,pilot_count:0,pilot_mean:[0.;3],pilot_m2:[0.;3],pilot_counter:0,target:0,first:None,boundary:false}}}
+pub(super) struct Window{pub width:usize,pub height:usize,pub x:usize,pub y:usize}
+impl Window{fn index(&self,local:usize,width:usize)->Result<usize>{
+    self.y.checked_add(local/width).and_then(|y|y.checked_mul(self.width)).and_then(|row|self.x.checked_add(local%width).and_then(|x|row.checked_add(x)))
+        .ok_or_else(||"E_LIMIT: actual global sensor sample identity".into())
+}}
+pub(super) fn window(program:&Value,inputs:&Value,width:usize,height:usize)->Result<Window>{
+    let Some(role)=program.get("rasterWindowInput")else{return Ok(Window{width,height,x:0,y:0});};
+    let role=role.as_str().ok_or("E_TYPE: actual sensor window role")?;
+    if ["sceneInput","cameraInput","extentInput","checkpointInput"].iter().any(|key|program[*key].as_str()==Some(role))||role=="seed"{
+        return Err("E_TYPE: sensor window cannot replace another physical input".into());}
+    let value=&inputs[role];let extent=value["fullExtent"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: complete global sensor extent")?;
+    let origin=value["origin"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: exact sensor subframe origin")?;
+    let result=Window{width:count(&extent[0])?,height:count(&extent[1])?,x:count(&origin[0])?,y:count(&origin[1])?};
+    if result.width==0||result.height==0||result.x>=result.width||result.y>=result.height||result.width.checked_mul(result.height).is_none_or(|pixels|pixels>count(&program["maximumRasterPixels"]).unwrap_or(0))
+        ||result.x.checked_add(width).is_none()||result.y.checked_add(height).is_none(){return Err("E_RESOURCE_EXHAUSTED: exact complete sensor or tile subframe extent".into());}
+    // Trailing tiles may extend past the requested sensor. Their padding is
+    // discarded at final coverage assembly; interior rays retain the original
+    // sensor's principal point, field of view and per-pixel random stream.
+    result.index(width.checked_mul(height).and_then(|n|n.checked_sub(1)).ok_or("E_LIMIT: sensor tile extent")?,width)?;Ok(result)
+}
 fn adaptive(program:&Value,samples:usize)->Result<Option<Adaptive>>{
     let Some(value)=program.get("adaptive")else{return Ok(None);};let policy=Adaptive{pilot:count(&value["pilotSamples"])?,minimum:count(&value["minimumSamples"])?,maximum:count(&value["maximumSamples"])?,
         absolute:real(&value["absoluteError"])?,relative:real(&value["relativeError"])?,multiplier:real(&value["errorMultiplier"])?,boundary:count(&value["boundaryMinimumSamples"])?};
@@ -30,6 +50,7 @@ fn digest_piece(hash:&mut Sha256,value:&Value,b:&mut Budget,c:&AtomicBool)->Resu
 fn binding(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     let mut hash=Sha256::new();hash.update(b"asterion-owned-radiometric-checkpoint-binding-v1\0");digest_piece(&mut hash,program,b,c)?;
     for role in["sceneInput","cameraInput","extentInput"]{let key=program[role].as_str().ok_or("E_TYPE: physical checkpoint source role")?;digest_piece(&mut hash,&inputs[key],b,c)?;}
+    if let Some(role)=program.get("rasterWindowInput"){digest_piece(&mut hash,&inputs[role.as_str().ok_or("E_TYPE: actual sensor window role")?],b,c)?;}
     digest_piece(&mut hash,&inputs["seed"],b,c)?;Ok(format!("{:x}",hash.finalize()))
 }
 fn rng(seed:[u8;32],pixel:usize,pilot:bool,counter:u64)->Rng{let mut hash=Sha256::new();hash.update(seed);hash.update((pixel as u64).to_le_bytes());if pilot{hash.update(b"independent-adaptive-pilot-v1");}Rng{seed:hash.finalize().into(),counter}}
@@ -50,7 +71,7 @@ fn triple(source:&Value,index:usize)->Result<[f64;3]>{let row=source.as_array().
 fn item<'a>(source:&'a Value,key:&str,index:usize)->Result<&'a Value>{source[key].as_array().and_then(|v|v.get(index)).ok_or_else(||"E_TYPE: complete checkpoint pixel column".into())}
 pub(super) fn run(program:&Value,inputs:&Value,width:usize,height:usize,samples:usize,seed:[u8;32],b:&mut Budget,c:&AtomicBool,
     mut sample:impl FnMut(usize,&mut Rng,&mut Budget,&AtomicBool)->Result<Sample>)->Result<Output>{
-    let policy=adaptive(program,samples)?;let role=program.get("checkpointInput").map(|v|v.as_str().ok_or("E_TYPE: native checkpoint input role")).transpose()?;
+    let policy=adaptive(program,samples)?;let window=window(program,inputs,width,height)?;let role=program.get("checkpointInput").map(|v|v.as_str().ok_or("E_TYPE: native checkpoint input role")).transpose()?;
     let stage_limit=program.get("maximumSamplesPerStage").map(count).transpose()?;
     if stage_limit.is_some()!=role.is_some()||stage_limit==Some(0){return Err("E_TYPE: bounded radiometric stages require an explicit checkpoint role and positive sample extent".into());}
     if role.is_some_and(|role|role=="seed"||["sceneInput","cameraInput","extentInput"].iter().any(|key|program[*key].as_str()==Some(role))){return Err("E_TYPE: checkpoint role must not replace an actual physical input".into());}
@@ -89,9 +110,9 @@ pub(super) fn run(program:&Value,inputs:&Value,width:usize,height:usize,samples:
     let tile=if let Some(tile)=program.get("tileExtent"){let values=tile.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual radiometric tile extent")?;[count(&values[0])?,count(&values[1])?]}else{[width,height]};
     if tile.contains(&0){return Err("E_TYPE: positive radiometric tile extent".into());}let mut stage_paths=0u64;
     'tiles:for ty in(0..height).step_by(tile[1]){for tx in(0..width).step_by(tile[0]){for y in ty..height.min(ty.saturating_add(tile[1])){for x in tx..width.min(tx.saturating_add(tile[0])){
-        let index=y*width+x;let pixel=&mut states[index];b.charge(1,c)?;
+        let index=y*width+x;let global_index=window.index(index,width)?;let pixel=&mut states[index];b.charge(1,c)?;
         if let Some(policy)=&policy{while pixel.pilot_count<policy.pilot{
-            if stage_limit.is_some_and(|limit|stage_paths>=limit as u64){break 'tiles;}let mut random=rng(seed,index,true,pixel.pilot_counter);let value=sample(index,&mut random,b,c)?;
+            if stage_limit.is_some_and(|limit|stage_paths>=limit as u64){break 'tiles;}let mut random=rng(seed,global_index,true,pixel.pilot_counter);let value=sample(index,&mut random,b,c)?;
             if pixel.pilot_count==0{pixel.first=value.primary;}else if pixel.first!=value.primary{pixel.boundary=true;}
             pixel.pilot_count+=1;pixel.pilot_counter=random.counter;moments(&mut pixel.pilot_mean,&mut pixel.pilot_m2,pixel.pilot_count,value.value)?;
             paths=paths.checked_add(1).ok_or("E_LIMIT: actual path count")?;pilot_paths=pilot_paths.checked_add(1).ok_or("E_LIMIT: actual pilot count")?;stage_paths+=1;
@@ -99,7 +120,7 @@ pub(super) fn run(program:&Value,inputs:&Value,width:usize,height:usize,samples:
         }if pixel.target==0{pixel.target=target(pixel,policy)?;}}
         else{pixel.target=samples;}
         while pixel.count<pixel.target{
-            if stage_limit.is_some_and(|limit|stage_paths>=limit as u64){break 'tiles;}let mut random=rng(seed,index,false,pixel.counter);let value=sample(index,&mut random,b,c)?;
+            if stage_limit.is_some_and(|limit|stage_paths>=limit as u64){break 'tiles;}let mut random=rng(seed,global_index,false,pixel.counter);let value=sample(index,&mut random,b,c)?;
             pixel.count+=1;pixel.counter=random.counter;moments(&mut pixel.mean,&mut pixel.m2,pixel.count,value.value)?;
             paths=paths.checked_add(1).ok_or("E_LIMIT: actual path count")?;stage_paths+=1;bounces=bounces.checked_add(value.bounces as u64).ok_or("E_LIMIT: actual bounce count")?;
             depth_limited=depth_limited.checked_add(u64::from(value.depth_limited)).ok_or("E_LIMIT: actual depth-limited count")?;
@@ -120,4 +141,33 @@ pub(super) fn run(program:&Value,inputs:&Value,width:usize,height:usize,samples:
         "provenance":"bind-to-authenticated-task-artifact-before-resume; binding-alone-is-not-prior-execution-evidence"
     }))}else{None};
     Ok(Output{average,variance,counts,checkpoint,paths,bounces,depth_limited,pilot_paths,stage_paths,sampling_complete,resumed})
+}
+
+#[cfg(test)]
+mod future_sensor_window_regressions{
+    use super::*;
+    #[test]
+    fn sensor_tiles_keep_independent_pilot_and_production_identity()->Result<()>{
+        let program=json!({"rasterWindowInput":"window","maximumRasterPixels":1000});let inputs=json!({"window":{"fullExtent":[11,7],"origin":[3,2]}});
+        let w=window(&program,&inputs,5,4)?;let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,100_000);
+        for y in 0..4{for x in 0..5{let expected=(y+2)*11+x+3;assert_eq!(w.index(y*5+x,5)?,expected);
+            for pilot in [true,false]{let mut full=rng([17;32],expected,pilot,0);let mut tile=rng([17;32],w.index(y*5+x,5)?,pilot,0);
+                for _ in 0..8{assert_eq!(full.next(&mut b,&c)?,tile.next(&mut b,&c)?);}}
+        }}let mut pilot=rng([17;32],25,true,0);let mut production=rng([17;32],25,false,0);assert_ne!(pilot.next(&mut b,&c)?,production.next(&mut b,&c)?);
+        let mut b=Budget::new(8<<20,2_000_000);
+        let tracer=|_:usize,r:&mut Rng,b:&mut Budget,c:&AtomicBool|->Result<Sample>{let u=r.next(b,c)?;Ok(Sample{value:[u,u*u,1.],primary:None,bounces:1,depth_limited:false})};
+        let full=run(&program,&json!({"window":{"fullExtent":[11,7],"origin":[0,0]}}),11,7,5,[17;32],&mut b,&c,tracer)?;
+        let tile=run(&program,&inputs,5,4,5,[17;32],&mut b,&c,tracer)?;
+        for channel in 0..3{for y in 0..4{for x in 0..5{let local=channel*20+y*5+x;let global=channel*77+(y+2)*11+x+3;
+            assert_eq!(tile.average[local],full.average[global]);assert_eq!(tile.variance[local],full.variance[global]);}}}
+        assert!(tile.sampling_complete&&full.sampling_complete);Ok(())
+    }
+    #[test]
+    fn checkpoint_binding_includes_actual_full_sensor_and_subframe_origin()->Result<()>{
+        let program=json!({"sceneInput":"scene","cameraInput":"camera","extentInput":"extent","rasterWindowInput":"window","maximumRasterPixels":1000});
+        let first=json!({"scene":{"native":"authored fixture"},"camera":{"sensor":"same actual camera"},"extent":[4,4],"seed":[0,1],"window":{"fullExtent":[8,8],"origin":[0,0]}});
+        let mut second=first.clone();second["window"]["origin"]=json!([2,0]);let c=AtomicBool::new(false);let mut b=Budget::new(4<<20,1_000_000);
+        assert_ne!(binding(&program,&first,&mut b,&c)?,binding(&program,&second,&mut b,&c)?);
+        second["window"]["origin"]=json!([8,0]);assert!(window(&program,&second,4,4).is_err());Ok(())
+    }
 }

@@ -1,0 +1,145 @@
+"""Phone-native high-resolution construction over durable generated tiles.
+
+A complete owned overview establishes global composition. Every detail tile
+uses the corresponding native overview latent, the same compatible Knowledge,
+absolute coordinates and one globally indexed noise field. Actual overlap
+disagreement is measured at export and cannot be hidden by blending. This is
+an acquired multiscale construction route; it does not assert equivalence to a
+monolithic inference graph or acquired high-resolution artistic competence.
+"""
+from __future__ import annotations
+import math
+from .contracts import OwnedFault
+from ..knowledge_providers import C,V,I,G,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Program
+from .production_native import uuid_functions,resource_functions,native_invocation,native_result
+from .construction_native import native_functions
+
+
+def tiling_policy(value,extent,factor):
+    counts=("maximumPixels","maximumTiles","overlapPixels","cacheBlocks","compressionLevel")
+    if not isinstance(value,dict) or set(value)!=set(counts)|{"bitDepth","maximumOverlapRms","maximumOverlapAbsolute"} or any(type(value[k]) is not int or value[k]<=0 for k in counts):
+        raise OwnedFault("invalid_resource_profile","High-resolution construction needs actual complete resource and overlap bounds")
+    if value["bitDepth"] not in (8,16) or value["compressionLevel"]>9 or value["overlapPixels"]>=min(extent) or any(n%factor for n in [*extent,value["overlapPixels"]]):
+        raise OwnedFault("invalid_resource_profile","High-resolution tile incidence must match the actual codec scale and conventional precision")
+    if any(type(value[k]) not in (int,float) or not math.isfinite(value[k]) or value[k]<0 for k in ("maximumOverlapRms","maximumOverlapAbsolute")):
+        raise OwnedFault("invalid_resource_profile","Actual independently calibrated overlap error must be finite and nonnegative")
+    return dict(value)
+
+
+def _request(value,replacement):
+    if isinstance(value,list):return [_request(child,replacement) for child in value]
+    if not isinstance(value,dict) or value.get("op")=="const":return value
+    if value.get("op")=="input":return G(replacement,value["path"]) if value.get("path") else replacement
+    return {key:_request(child,replacement) for key,child in value.items()}
+
+
+def tiled_program(profile,namespace,plan,operations):
+    p=tiling_policy(plan["high_resolution"],plan["extent"],plan["codec_factor"])
+    entries={key:operations[name] for key,name in plan["entries"].items()}
+    if not {"context","construction_labels","construction_fields","flow","flow_source","codec","tile_retain","tiles_export","hires_source_decode","source_codec"}<=entries.keys():
+        raise OwnedFault("incomplete_plan","Native multiscale construction needs its actual owned field, codec and streamed artifact path")
+    functions={**uuid_functions(),**resource_functions(),**native_functions(namespace,plan,entries)}
+    define=lambda name,args,body:functions.update({"hires."+name:{"parameters":args,"body":body}})
+    call=lambda name,*args:Call("hires."+name,*args)
+    invoke=lambda name,inputs:G(native_invocation(namespace,entries[name],inputs),"/result")
+    height,width=plan["extent"];factor=plan["codec_factor"];overlap=p["overlapPixels"];sx,sy=width-overlap,height-overlap
+    latent=plan["latent_shape"];channels,lh,lw=latent[1:];context=V("taskContext");captured=I("/request")
+    defaults={name:T(Q("eq",G(captured,"/"+name,C(None)),C(None)),C(value),G(captured,"/"+name)) for name,value in plan["request_defaults"].items()}
+    define("request",[],Merge(captured,R(**defaults)));request=call("request")
+    state=V("state");prior=G(context,"/continuation",C(None));first=Q("eq",prior,C(None))
+    scope={"op":"digest","domain":"owned-authenticated-native-high-resolution/v1","value":R(entry=G(context,"/entry"),operation=C(plan["operation"]),request=request,
+        context=G(context,"/context"),pins=G(context,"/pins"),dependencies=G(context,"/dependencyFingerprints"),policy=C(p),numericPolicy=G(context,"/numericPolicy"))}
+    integer=lambda v:G({"op":"rational","value":v},"/numerator")
+    maximum=lambda a,b:T(Q("gt",a,b),a,b)
+    minimum=lambda a,b:T(Q("lt",a,b),a,b)
+    ceildiv=lambda n,d:Z("div",Z("add",n,Z("sub",d,C(1))),d)
+    initialize=L([("request",V("request")),("width",G(V("request"),"/width")),("height",G(V("request"),"/height")),
+        ("extent",Require(Both(Q("gt",V("width"),C(0)),Q("gt",V("height"),C(0)),Q("le",Z("mul",V("width"),V("height")),C(p["maximumPixels"]))),C(True),"actual-high-resolution-output-pixel-grant")),
+        ("columns",ceildiv(maximum(C(1),Z("sub",V("width"),C(overlap))),C(sx))),
+        ("rows",ceildiv(maximum(C(1),Z("sub",V("height"),C(overlap))),C(sy))),
+        ("tiles",Require(Q("le",Z("mul",V("columns"),V("rows")),C(p["maximumTiles"])),Z("mul",V("columns"),V("rows")),"actual-complete-image-tile-grant")),
+        ("encoded",invoke("context",R(text=G(V("request"),"/instruction")))),
+        ("condition",Call("construction.context",R(nativeConstruction=G(V("request"),"/nativeConstruction",C(None)),
+            imageConstruction=R(scope=C("complete-global-overview"),extent=List(V("width"),V("height")))),G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
+        ("noise",{"op":"random","seed":G(V("request"),"/seed"),"stream":"owned-high-resolution-overview","shape":C(latent),"distribution":"normal"}),
+        ("sources",G(V("request"),"/nativeInputs/source",C([]))),
+        ("source",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
+            ("handle",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),"one-exact-native-reference-per-high-resolution-construction"),C(0))),
+            ("original",Call("read_resource",V("handle"))),
+            ("decoded",invoke("hires_source_decode",R(bytes=G(V("original"),"/bytes")))),
+            ("sourceLatent",G(invoke("source_codec",R(media=G(V("decoded"),"/pixels"))),"/outputs/latent"))],
+            R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),latent=V("sourceLatent"))))),
+        ("flowInputs",R(state=V("noise"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),
+        ("overview",G(T(Q("eq",V("source"),C(None)),invoke("flow",V("flowInputs")),
+            invoke("flow_source",Merge(V("flowInputs"),R(source=G(V("source"),"/latent"))))),"/outputs/state"))],
+        R(schema=C("asterion.high-resolution-state/1"),width=V("width"),height=V("height"),columns=V("columns"),rows=V("rows"),count=V("tiles"),index=C(0),
+            encoded=V("encoded"),condition=V("condition"),overview=V("overview"),source=V("source"),tiles=C([]),artifacts=C([])))
+    define("initialize",["request"],initialize)
+    # Sample the original global latent field at physical tile locations. The
+    # field remains independently retained; detail does not rewrite it.
+    value=lambda x,y:At(G(V("overview"),"/values"),Z("add",Z("mul",V("channel"),C(lh*lw)),Z("add",Z("mul",y,C(lw)),x)))
+    bilinear=L([("x0",integer(A("floor",V("x")))),("y0",integer(A("floor",V("y")))),
+        ("x1",minimum(C(lw-1),Z("add",V("x0"),C(1)))),("y1",minimum(C(lh-1),Z("add",V("y0"),C(1)))),
+        ("dx",A("sub",V("x"),V("x0"))),("dy",A("sub",V("y"),V("y0")))],A("add",
+            A("mul",A("sub",C(1.),V("dx")),A("sub",C(1.),V("dy")),value(V("x0"),V("y0"))),
+            A("mul",V("dx"),A("sub",C(1.),V("dy")),value(V("x1"),V("y0"))),
+            A("mul",A("sub",C(1.),V("dx")),V("dy"),value(V("x0"),V("y1"))),A("mul",V("dx"),V("dy"),value(V("x1"),V("y1")))))
+    define("sample",["overview","channel","x","y"],bilinear)
+    source_tile=R(shape=C(latent),values=Map(Range(C(0),C(channels*lh*lw)),L([
+        ("channel",Z("div",V("element"),C(lh*lw))), ("pixel",Z("rem",V("element"),C(lh*lw))),
+        ("x",A("max",C(0.),A("min",C(lw-1.),A("sub",A("mul",A("div",A("add",V("x"),A("mul",C(factor),A("add",Z("rem",V("pixel"),C(lw)),C(.5)))),G(state,"/width")),C(lw)),C(.5))))),
+        ("y",A("max",C(0.),A("min",C(lh-1.),A("sub",A("mul",A("div",A("add",V("y"),A("mul",C(factor),A("add",Z("div",V("pixel"),C(lw)),C(.5)))),G(state,"/height")),C(lh)),C(.5)))))],
+        call("sample",G(state,"/overview"),V("channel"),V("x"),V("y"))),"element"))
+    step=L([("x",Z("mul",Z("rem",G(state,"/index"),G(state,"/columns")),C(sx))),
+        ("y",Z("mul",Z("div",G(state,"/index"),G(state,"/columns")),C(sy))),
+        ("condition",Call("construction.context",R(nativeConstruction=G(request,"/nativeConstruction",C(None)),
+            imageConstruction=R(scope=C("native-detail-of-retained-global-composition"),extent=List(G(state,"/width"),G(state,"/height")),
+                origin=List(V("x"),V("y")),tileExtent=C([width,height]),overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")})),
+            G(state,"/encoded/context"),G(state,"/encoded/mask"))),
+        ("sourceLatent",source_tile),
+        ("noise",{"op":"random","seed":G(request,"/seed"),"stream":"owned-global-detail-noise","shape":C(latent),"distribution":"normal",
+            "origin":List(C(0),C(0),Z("div",V("y"),C(factor)),Z("div",V("x"),C(factor))),
+            "globalShape":List(C(1),C(channels),Z("add",Z("mul",Z("sub",G(state,"/rows"),C(1)),C(sy//factor)),C(lh)),Z("add",Z("mul",Z("sub",G(state,"/columns"),C(1)),C(sx//factor)),C(lw)))}),
+        ("latent",G(invoke("flow_source",R(state=V("noise"),source=V("sourceLatent"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),"/outputs/state")),
+        ("pixels",G(invoke("codec",R(latent=V("latent"))),"/outputs/media")),
+        ("encoded",invoke("tile_retain",R(media=R(pixels=V("pixels"),origin=List(V("x"),V("y")))))),
+        ("id",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("scope"),tile=G(state,"/index")))),
+        ("name",Concat(C("generated-image-tile-"),{"op":"digest","domain":"owned-image-tile-name/v1","value":V("id")})),
+        ("artifact",R(id=V("id"),bytes=G(V("encoded"),"/bytes"),mime=G(V("encoded"),"/mime"),sha256=G(V("encoded"),"/sha256"),filename=Concat(V("name"),C(".astile")),
+            taskArtifactName=V("name"),construction=V("scope"),nativeRole=C("actual-owned-generated-detail-tile"))),
+        ("tile",R(id=V("id"),sha256=G(V("encoded"),"/sha256"),origin=List(V("x"),V("y")),extent=C([width,height]),
+            overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")}))],
+        R(state=Merge(state,R(index=Z("add",G(state,"/index"),C(1)),tiles=Concat(G(state,"/tiles"),List(V("tile"))),
+            artifacts=Concat(G(state,"/artifacts"),List(V("artifact"))))),artifact=V("artifact")))
+    define("step",["state","scope"],step)
+    handles=G(context,"/artifacts/artifacts")
+    blocks=Map(G(state,"/tiles"),L([
+        ("artifacts",Filter(G(state,"/artifacts"),Q("eq",G(V("item"),"/id"),G(V("tile"),"/id")))),
+        ("artifact",At(Require(Q("eq",Len(V("artifacts")),C(1)),V("artifacts"),"actual-native-tile-output-identity"),C(0))),
+        ("matches",Filter(handles,Both(Q("eq",G(V("item"),"/name"),G(V("artifact"),"/taskArtifactName")),
+            Q("eq",G(V("item"),"/sha256"),G(V("tile"),"/sha256")),Q("eq",G(V("item"),"/bytes"),G(V("artifact"),"/size")))))],
+        R(retained=At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),"journal-authenticated-exact-generated-image-tile"),C(0)))),"tile")
+    final=native_result(profile,namespace,plan,payload=R(width=G(state,"/width"),height=G(state,"/height"),native2D=C(True),nativeTiles=G(state,"/tiles")),
+        construction=R(scope=V("scope"),overview=G(state,"/overview"),source=G(state,"/source"),tiles=G(state,"/tiles"),tileExtent=C([width,height]),
+            overlap=C(overlap),globalNativeConditioning=G(state,"/condition/retained"),exportVerification=G(V("png"),"/metadata"),
+            acquisition=C(plan["acquisition"]),monolithicInferenceEquivalenceAsserted=C(False),independentHighResolutionIdentityAndArtisticAcceptance=C("pending")),
+        encoded=V("png"),format_="png",medium="media:image")
+    finish=L([("blocks",blocks),("png",invoke("tiles_export",R(media=R(schema=C("asterion.image-tiles/1"),extent=List(G(state,"/width"),G(state,"/height")),
+        tileExtent=C([width,height]),overlap=C(overlap),tiles=V("blocks"))))),
+        ("result",_request(final,request))],Merge(V("result"),R(artifacts=Concat(G(V("result"),"/artifacts"),G(state,"/artifacts")))))
+    stage=L([("scope",scope),("request",request),
+        ("state",T(first,call("initialize",request),Require(Both(Q("eq",G(prior,"/schema"),C("asterion.high-resolution-continuation/1")),Q("eq",G(prior,"/scope"),V("scope"))),
+            G(prior,"/image"),"authenticated-image-continuation-and-exact-dependency-scope"))),
+        ("complete",Both({"op":"not","value":first},Q("eq",G(state,"/index"),G(state,"/count")))),
+        ("step",T(Either(first,V("complete")),R(state=state,artifact=C(None)),call("step",state,V("scope")))),
+        ("result",T(V("complete"),finish,R(state=C("high-resolution-candidate-in-progress"),objects=C([]),outputs=C([]),
+            artifacts=G(V("step"),"/state/artifacts"),completedTiles=G(V("step"),"/state/index"),totalTiles=G(state,"/count"))))],
+        R(protocol=C("asterion.continuation/1"),status=T(V("complete"),C("completed"),C("yielded")),
+            phase=T(V("complete"),C("complete-native-tiled-image"),T(first,C("retained-global-image-composition"),C("retained-native-image-detail"))),
+            nativeState=V("result"),continuation=T(V("complete"),C(None),R(schema=C("asterion.high-resolution-continuation/1"),scope=V("scope"),image=G(V("step"),"/state"))),
+            retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))
+    authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),Q("eq",G(context,"/authenticated"),C(True)),
+        Q("eq",G(context,"/entry/mechanism"),C(plan["mechanism_identity"])),Q("eq",G(context,"/entry/namespace"),C(namespace)),
+        Q("eq",G(context,"/entry/revision"),G(captured,"/revision")),Q("eq",G(context,"/request"),I("/request")),Q("eq",G(context,"/context"),I("/context")),
+        *[Q("eq",G(context,"/task/"+field),I("/task/"+field)) for field in ("id","stage","idempotenceKey")])
+    return Program(L([("taskContext",{"op":"native.query","request":C({"operation":"taskContext"})})],Require(authentic,stage,"live-host-authenticated-native-high-resolution-task")),functions)

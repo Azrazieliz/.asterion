@@ -6,6 +6,7 @@ use crate::owned_training::{AcquisitionContext,SampleBatch};
 use super::learning_cycle::Work;
 
 #[path="native_corpus_assets.rs"]mod assets;
+#[path="native_nexus_corpus.rs"]mod nexus;
 
 fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut result=json!({"protocol":"asterion.native-corpus-acquisition/1","job":state["id"],"sourceNamespace":state["owner"],
@@ -31,6 +32,7 @@ fn authority_scope(configuration:&Value)->Result<String>{
     // Scope still binds every source pin, right, limit, destination and purpose;
     // live authorization is checked anew on every actual source access.
     let mut scope=configuration.clone();
+    if let Some(fields)=scope.as_object_mut(){fields.remove("nexusRuntimeSources");}
     fn identity(value:&mut Value){if let Some(fields)=value.as_object_mut(){fields.retain(|name,_|matches!(name.as_str(),"namespace"|"revision"|"object"));}}
     if let Some(capabilities)=scope["resourceCapabilities"].as_object_mut(){for value in capabilities.values_mut(){identity(value);}}
     if let Some(corpora)=scope["corpora"].as_object_mut(){for value in corpora.values_mut(){identity(&mut value["resource"]);}}
@@ -81,6 +83,7 @@ impl NativeSession{
     }
     fn corpus_info(&self,configuration:&Value,name:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(name).ok_or("E_PERMISSION: actual requested corpus is outside the granted source bank")?;
+        if declaration["kind"]=="nexus-snapshot"{return nexus::info(self,configuration,name,b);}
         let mut query=scoped(&declaration["resource"],configuration)?;query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");query["mode"]=json!("info");
         let result=self.query_metered(&query,b,cancel.clone())?;
         if result["count"]!=declaration["count"]||result["indexDigest"]!=declaration["indexDigest"]||result["revision"]!=declaration["resource"]["revision"]{
@@ -90,9 +93,10 @@ impl NativeSession{
     }
     fn corpus_sample(&self,configuration:&Value,profile:&Value,corpus:&str,ordinal:u64,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         let declaration=configuration["corpora"].get(corpus).ok_or("E_PERMISSION: actual selected corpus grant")?;
-        let mut query=scoped(&declaration["resource"],configuration)?;query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");query["mode"]=json!("sample");query["ordinal"]=json!(ordinal);
-        let result=self.query_metered(&query,b,cancel.clone())?;let row=&result["sample"];
-        if result["indexDigest"]!=declaration["indexDigest"]||result["ordinal"]!=ordinal||row["partition"]!="construction"||row["rightsReceipt"]!=declaration["rightsReceipt"]||
+        let result=if declaration["kind"]=="nexus-snapshot"{nexus::sample(self,configuration,corpus,ordinal,b)?}else{
+            let mut query=scoped(&declaration["resource"],configuration)?;query["id"]=query["object"].clone();query["operation"]=json!("acquisitionCorpus");query["mode"]=json!("sample");query["ordinal"]=json!(ordinal);self.query_metered(&query,b,cancel.clone())?};
+        let actual_row=if declaration["kind"]=="nexus-snapshot"{nexus::resolved_sample(&result["sample"],configuration)?}else{result["sample"].clone()};let row=&actual_row;
+        if declaration.get("indexDigest").is_some_and(|expected|result["indexDigest"]!=*expected)||result["ordinal"]!=ordinal||row["partition"]!="construction"||row["rightsReceipt"]!=declaration["rightsReceipt"]||
             declaration["purposes"].as_array().is_none_or(|purposes|!purposes.iter().any(|value|value=="train_owned_candidate"))||
             declaration["notBefore"].as_u64().is_none_or(|time|time>self.now)||declaration["expires"].as_u64().is_none_or(|time|time<=self.now){
             return Err("E_PERMISSION: actual original corpus sample is not currently granted construction evidence".into());
@@ -185,7 +189,8 @@ impl NativeSession{
 
     pub(super) fn corpus_acquisition(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let configuration=self.corpus_configuration()?;let operation=operative::field(q,"operation")?;
-        if !matches!(operation,"start"|"advance"|"inspect"|"candidate"|"cancel"){return Err("E_UNSUPPORTED: native corpus acquisition operation".into());}
+        if matches!(operation,"index-start"|"index-page"|"index-seal"|"index-status"){return self.nexus_index(&configuration,q,b);}
+        if !matches!(operation,"start"|"advance"|"inspect"|"candidate"|"cancel"|"requirements"|"bind-original"){return Err("E_UNSUPPORTED: native corpus acquisition operation".into());}
         let job=operative::field(q,"job")?;let work=Work::open(&configuration,job,!matches!(operation,"inspect"|"candidate"))?;
         let scope=authority_scope(&configuration)?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
@@ -224,9 +229,14 @@ impl NativeSession{
         }else{current.ok_or("E_UNAVAILABLE: actual acquisition work")?};
         let held=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: signed native acquisition state retention")?;
         let _state=self.reserve_external(held)?;b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(held).filter(|n|*n>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: acquisition state and actual working set")?;
-        if operation=="cancel"{state["phase"]=json!("cancelled");}
+        if operation=="requirements"{let mut result=self.nexus_requirements(&configuration,&mut state,b,&cancel)?;work.save(&mut state,&key,&configuration,b)?;result["sequence"]=state["sequence"].clone();return Ok(result);}
+        if operation=="bind-original"{let mut result=self.nexus_bind_original(&work,&configuration,&mut state,q,b,&cancel)?;work.save(&mut state,&key,&configuration,b)?;result["sequence"]=state["sequence"].clone();b.output(&result)?;return Ok(result);}
+        if operation=="cancel"{state["phase"]=json!("cancelled");self.nexus_release_window(&work,&mut state,"cancel",b)?;}
         else if operation=="advance"&&!matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){
-            self.advance_corpus(&work,&configuration,&mut state,b,cancel)?;
+            let was=operative::field(&state,"phase")?.to_owned();
+            if configuration["corpora"].as_object().is_some_and(|values|values.values().any(|value|value["kind"]=="nexus-snapshot")){
+                let active=self.nexus_runtime_configuration(&configuration,&state,b,&cancel)?;self.advance_corpus(&work,&active,&mut state,b,cancel)?;self.nexus_release_window(&work,&mut state,&was,b)?;
+            }else{self.advance_corpus(&work,&configuration,&mut state,b,cancel)?;}
         }
         work.save(&mut state,&key,&configuration,b)?;summary(&state,b)
     }
@@ -309,7 +319,7 @@ impl NativeSession{
                 if outcome["result"]["sourceRevision"]!=self.source.revision()||outcome["result"]["canonicalWrite"]!=false||outcome["result"]["sealedTruthConsumed"]!=false||outcome["result"]["acquisitionPerformed"]!=true{
                     return Err("E_INTEGRITY: actual numerical acquisition changed source or release authority".into());
                 }
-                state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();state["progress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"last":outcome["result"]["last"],"receipt":outcome["receipt"]});
+                state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();state["progress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"sampleCursors":outcome["result"]["checkpoint"]["cursors"],"last":outcome["result"]["last"],"dispatch":outcome["result"]["dispatch"],"receipt":outcome["receipt"]});
                 state["corpora"]=json!(banks);
                 if outcome["result"]["complete"]==true{state["acquisition"]=outcome;state["phase"]=json!("fitting");}
             }

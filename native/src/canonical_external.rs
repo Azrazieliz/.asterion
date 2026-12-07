@@ -45,7 +45,7 @@ fn begin(store:&mut Store<'_,'_,'_>,root:&Value,action:&Value)->Result<Value>{
     }
     for field in ["canonicalIndex","seriesIndex","externalPending","externalAuthority","candidateObjects"]{next.as_object_mut().ok_or("E_TYPE")?.remove(field);}
     let prior=Catalog::load(store,&taxonomy["canonicalIndex"])?;
-    let mut catalog=Catalog{history:prior.history,..Catalog::default()};
+    let mut catalog=Catalog{history:prior.history,counters:prior.counters,..Catalog::default()};
     let mut count=0u64;let mut codes=BTreeSet::new();let mut series=Value::Null;
     for entry in definitions{
         store.budget.borrow_mut().charge(1,0)?;

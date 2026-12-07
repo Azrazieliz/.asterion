@@ -24,7 +24,7 @@ fn model(value:&Value)->Result<Model<'_>>{
         let id=string(&row["id"])?;let semantic=string(&row["semanticId"])?;string(&row["unit"])?;
         let c=Channel{id,semantic,min:number(&row["minimum"] )?,max:number(&row["maximum"] )?,baseline:number(&row["baseline"] )?,
             weight:number(&row["baselineWeight"] )?,smoothing:number(&row["smoothingSeconds"] )?};
-        if !ids.insert(id)||!semantics.insert(semantic)||c.min>=c.max||c.baseline<c.min||c.baseline>c.max||c.weight<=0.||c.smoothing<0.{
+        if !ids.insert(id)||!semantics.insert(semantic)||c.min>=c.max||!(c.max-c.min).is_finite()||c.baseline<c.min||c.baseline>c.max||c.weight<=0.||c.smoothing<0.{
             return Err("E_RANGE: unique gesture channel, domain and passive smoothing".into());}
         channels.push(c);
     }
@@ -101,9 +101,10 @@ fn weights(m:&Model<'_>,p:&Performance<'_>,clock:&[usize],channel:&Channel<'_>,b
     Ok((totals,basis))
 }
 pub fn trajectory(value:&Value,performance_value:&Value,policy:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
-    let model_bytes=crate::native_program::value_bytes(value,budget.max_bytes,0)?;budget.reserve(model_bytes.checked_mul(3).ok_or("E_LIMIT: gesture law copy")?)?;
+    let model_bytes=crate::native_program::value_bytes(value,budget.max_bytes,0)?;budget.charge(model_bytes/16+1,cancel)?;budget.reserve(model_bytes.checked_mul(3).ok_or("E_LIMIT: gesture law copy")?)?;
     let m=model(value)?;let p=performance(performance_value)?;let clock=times(&p,policy,budget,cancel)?;
-    budget.reserve(bytes(clock.len(),m.channels.len().checked_mul(64).ok_or("E_LIMIT: gesture output")?)?)?;
+    let frame_bytes=m.channels.iter().try_fold(256usize,|sum,c|sum.checked_add(c.semantic.len().checked_mul(2)?.checked_add(192)?)).ok_or("E_LIMIT: gesture output frame")?;
+    budget.reserve(bytes(clock.len(),frame_bytes)?)?;
     let mut output=vec![serde_json::Map::new();clock.len()];let mut energy=serde_json::Map::new();
     for c in &m.channels{
         let before=budget.live_bytes;let(w,basis)=weights(&m,&p,&clock,c,budget,cancel)?;let mut b=vec![c.weight*c.baseline;clock.len()];
@@ -141,15 +142,19 @@ fn scope(rows:&[Value],policy:&Value)->Result<()> {
 /// Sparse source frames contribute to a constrained normal equation. A true
 /// heldout source partition scores the result without updating its parameters.
 pub fn fit_targets(value:&Value,observations:&Value,policy:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    let observed_bytes=crate::native_program::value_bytes(observations,budget.max_bytes,0)?;
+    budget.charge(observed_bytes/16+1,cancel)?;
     let rows=array(observations)?;scope(rows,policy)?;let m=model(value)?;
     let maximum_rules=count(&policy["maximumRules"])?;let iterations=count(&policy["maximumIterations"])?;let max_frames=count(&policy["maximumObservedFrames"])?;
     let tolerance=number(&policy["convergenceTolerance"])?;let maximum_rms=number(&policy["maximumSelectionNormalizedRms"])?;
     if m.rules.len()>maximum_rules||iterations==0||max_frames==0||tolerance<=0.||maximum_rms<=0.{return Err("E_RANGE: bounded calibrated gesture fitting policy".into());}
-    let storage=crate::native_program::value_bytes(value,budget.max_bytes,0)?.checked_mul(4).ok_or("E_LIMIT: gesture fitted model")?;budget.reserve(storage)?;
+    let storage=crate::native_program::value_bytes(value,budget.max_bytes,0)?.checked_mul(4)
+        .and_then(|n|n.checked_add(observed_bytes.checked_mul(2)?))
+        .and_then(|n|n.checked_add((rows.len()as u64).checked_mul(m.channels.len()as u64)?.checked_mul(2048)?)).ok_or("E_LIMIT: gesture fitted model")?;budget.reserve(storage)?;
     let mut fitted=value.clone();let mut reports=Vec::new();let mut converged=true;
     for c in &m.channels{
         let free=m.rules.iter().enumerate().filter(|(_,r)|r.targets.contains_key(c.id)).map(|(i,_)|i).collect::<Vec<_>>();let d=free.len();if d==0{continue;}
-        let before=budget.live_bytes;budget.reserve(bytes(d.checked_mul(d).and_then(|n|n.checked_add(d.checked_mul(8)?)).ok_or("E_LIMIT: gesture normal equation")?,8)?)?;
+        let before=budget.live_bytes;budget.reserve(bytes(d.checked_mul(d).and_then(|n|n.checked_mul(2)).and_then(|n|n.checked_add(d.checked_mul(8)?)).ok_or("E_LIMIT: gesture normal equation")?,8)?)?;
         let mut gram=vec![vec![0.;d];d];let mut rhs=vec![0.;d];let mut measured=0usize;
         let mut work_rows=BTreeMap::new();for row in rows.iter().filter(|r|r["partition"]=="fit"){
             if array(&row["frames"])?.iter().any(|frame|frame["values"].get(c.semantic).is_some()){
@@ -158,8 +163,8 @@ pub fn fit_targets(value:&Value,observations:&Value,policy:&Value,budget:&mut Bu
         for row in rows.iter().filter(|r|r["partition"]=="fit"){
             let scratch=budget.live_bytes;let p=performance(&row["performance"])?;let clock=times(&p,policy,budget,cancel)?;
             let(w,basis)=weights(&m,&p,&clock,c,budget,cancel)?;
-            let baseline=solve(c,&clock,p.rate,&w,&vec![c.weight*c.baseline;clock.len()],budget,cancel)?;
             budget.reserve(bytes(clock.len(),(d+1).checked_mul(8).ok_or("E_LIMIT: gesture fit responses")?)?)?;
+            let baseline=solve(c,&clock,p.rate,&w,&vec![c.weight*c.baseline;clock.len()],budget,cancel)?;
             let mut response=Vec::new();for &ri in &free{response.push(solve(c,&clock,p.rate,&w,&basis[ri],budget,cancel)?);}
             let frames=array(&row["frames"])?;if frames.is_empty()||frames.len()>max_frames{return Err("E_BUDGET: full observed gesture frames".into());}
             for frame in frames{let Some(observed)=frame["values"].get(c.semantic)else{continue};let t=count(&frame["sample"])?;let y=number(observed)?;

@@ -6,6 +6,30 @@ use ed25519_dalek::Signer;
 use sha2::{Digest as HashDigest,Sha256};
 use neutral::identity::{Genesis,RevisionManifest};
 
+/// A host-authorized acquisition window allocates these native identities once
+/// in its signed metadata index. They are internal UUIDs, never canonical IDs.
+pub(super) struct Capture {
+    pub namespace:NamespaceId,pub object:SemanticId,pub metadata:SemanticId,pub path:PathBuf,
+    pub chunk_bytes:u64,pub maximum_file_bytes:u64,pub maximum_work:u64,pub expected_revision:Option<String>,
+}
+
+#[cfg(test)]
+mod future_original_authority_tests{
+    use super::*;
+    #[test]fn cached_bytes_do_not_extend_an_expired_original_grant(){assert!(original_live(Some(&json!({"expiresAtEpochMs":0}))).is_err());}
+    #[test]fn original_receipt_cannot_change_its_expected_byte_identity(){
+        let query=json!({"expectedSha256":"expected-fixture-byte-identity","sourceReceipt":{"contract":"asterion.nexus-corpus/1","sourceKind":"NEXUS","claimsCanonicalTruth":false,"originalBytes":18,"mime":"image/png","originalSha256":"other"}});
+        assert!(original_receipt(&query,17,"image/png").is_err());
+    }
+}
+pub(super) fn immutable_nexus_receipt(receipt:&Value)->Result<Value>{
+    let mut pin=serde_json::Map::new();for name in ["contract","sourceKind","providerPackage","providerSigner","snapshotId","snapshotRevision","taxonomyRevision","assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime","metadata","canonicalAssociations","observations","ratings","corrections","sourceGroups","claimsCanonicalTruth"]{
+        pin.insert(name.to_owned(),receipt.get(name).ok_or_else(||format!("E_INTEGRITY: original provenance missing {name}"))?.clone());
+    }Ok(Value::Object(pin))
+}
+pub(super) fn metadata_record(id:SemanticId,receipt:&Value)->Result<Value>{Ok(json!({"id":id.to_string(),"kind":"Object","type":"acquisition:source-metadata",
+    "payload":{"schema":"asterion.nexus-source-metadata/1","source":immutable_nexus_receipt(receipt)?,"epistemic":"observed","claimsCanonicalTruth":false}}))}
+
 fn same_source(before:&std::fs::Metadata,after:&std::fs::Metadata)->Result<bool>{
     if before.len()!=after.len()||before.modified()?!=after.modified()?{return Ok(false);}
     #[cfg(unix)]{
@@ -46,6 +70,9 @@ fn original_live(receipt:Option<&Value>)->Result<()>{
 
 impl NativeSession{
     pub(super) fn import_resource(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
+        self.import_resource_capture(q,budget,cancel,None)
+    }
+    pub(super) fn import_resource_capture(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:&AtomicBool,capture:Option<&Capture>)->Result<Value>{
         let path=Path::new(operative::field(q,"path")?);let mime=operative::field(q,"mime")?;
         let admitted=["image/png","image/apng","image/jpeg","image/webp","image/gif","image/tiff","model/gltf-binary",
             "audio/wav","audio/flac","audio/ogg","audio/mpeg","video/mp4","video/webm","application/zip","text/plain",
@@ -62,7 +89,20 @@ impl NativeSession{
             return Err("E_RESOURCE_EXHAUSTED: selected original type/extent/read grant".into());
         }
         let available=budget.limits.memory_bytes.min(self.available_memory()?);
-        let block_bytes=(1u64<<20).min(available/64);
+        if let Some(capture)=capture{if capture.path.exists(){
+            let metadata=std::fs::symlink_metadata(&capture.path)?;if !metadata.file_type().is_file()||metadata.len()>capture.maximum_file_bytes{return Err("E_INTEGRITY: bounded retained original cache file".into());}
+            let signing=self.signing.as_ref().ok_or("E_AUTHORITY: retained original acquisition owner")?.clone();let mut trust=self.trust.as_ref().clone();trust.keys.entry(capture.namespace).or_default().insert(signing.verifying_key().to_bytes());
+            let source=Arc::new(memory::open_reader(&capture.path,capture.expected_revision.as_deref(),false,&trust,0,budget)?);
+            if source.manifest().manifest.namespace!=capture.namespace||source.manifest().manifest.profile.is_some(){return Err("E_INTEGRITY: retained original native identity changed".into());}
+            let snapshot=PackageSnapshot::new(source.clone());let observed=snapshot.record("objects",&capture.object.to_string(),budget)?.ok_or("E_INCOMPLETE: retained original resource")?;
+            let receipt=original.as_ref().ok_or("E_EVIDENCE: current Nexus receipt required for retained source use")?;
+            if observed["type"]!="native:resource"||observed["payload"]["sha256"]!=q["expectedSha256"]||observed["payload"]["size"]!=expected||observed["payload"]["mime"]!=mime||observed["payload"]["provenance"]["receipt"]!=immutable_nexus_receipt(receipt)?{return Err("E_INTEGRITY: retained native input no longer names the exact actual Nexus original".into());}
+            let observed_metadata=snapshot.record("objects",&capture.metadata.to_string(),budget)?.ok_or("E_INCOMPLETE: retained original metadata")?;
+            if observed_metadata!=metadata_record(capture.metadata,receipt)?{return Err("E_STALE: retained paired source metadata changed".into());}
+            let metadata_digest=json!(operative::digest("native-acquisition-native-record",&observed_metadata)?);original_live(original.as_ref())?;
+            return self.register_original(q,budget,capture.namespace,capture.object,source,trust,&signing,original.as_ref(),Some(capture),mime,expected,operative::field(q,"expectedSha256")?,metadata_digest,&capture.path);
+        }}
+        let block_bytes=if let Some(capture)=capture{if capture.chunk_bytes>available/64{return Err("E_RESOURCE_EXHAUSTED: exact acquisition source chunk layout requires its declared working memory".into());}capture.chunk_bytes}else{(1u64<<20).min(available/64)};
         if block_bytes<4096{return Err("E_RESOURCE_EXHAUSTED: selected original streaming buffer".into());}
         let chunks_count=expected.div_ceil(block_bytes);
         let request_memory=crate::native_program::value_bytes(q,available,0)?.checked_mul(3).ok_or("E_LIMIT: input request workspace")?;
@@ -73,13 +113,16 @@ impl NativeSession{
             .and_then(|bytes|bytes.checked_add(trust_memory)).and_then(|bytes|bytes.checked_add(block_bytes+65536))
             .filter(|bytes|*bytes<=available/2).ok_or("E_RESOURCE_EXHAUSTED: selected original reference/authority retention")?;
         let working=available-retained;
-        let directory=tempfile::tempdir()?;let file=directory.path().join("input.asterion");
+        let directory=if capture.is_none(){Some(tempfile::tempdir()?)}else{None};
+        let private=if let Some(capture)=capture{let path=tempfile::Builder::new().prefix("source-pending-").tempfile_in(capture.path.parent().ok_or("E_PATH: acquisition source parent")?)?.into_temp_path();std::fs::remove_file(&path)?;Some(path)}else{None};
+        let file=if let Some(private)=&private{private.to_path_buf()}else{directory.as_ref().ok_or("E_INVARIANT: temporary input directory")?.path().join("input.asterion")};
         budget.charge(6_400_000,0)?;
-        let namespace=NamespaceId::mint()?;let id=SemanticId::mint(namespace)?;
-        let mut seed=[0u8;32];getrandom::fill(&mut seed).map_err(|error|format!("E_ENTROPY: {error}"))?;
-        let signing=ed25519_dalek::SigningKey::from_bytes(&seed);seed.fill(0);
+        let namespace=if let Some(capture)=capture{capture.namespace}else{NamespaceId::mint()?};let id=if let Some(capture)=capture{capture.object}else{SemanticId::mint(namespace)?};
+        let signing=if capture.is_some(){self.signing.as_ref().ok_or("E_AUTHORITY: durable source capture needs its acquisition owner key")?.clone()}
+            else{let mut seed=[0u8;32];getrandom::fill(&mut seed).map_err(|error|format!("E_ENTROPY: {error}"))?;let key=ed25519_dalek::SigningKey::from_bytes(&seed);seed.fill(0);key};
         let mut trust=self.trust.as_ref().clone();trust.keys.entry(namespace).or_default().insert(signing.verifying_key().to_bytes());
         let mut writer=input_store::InputWriter::create(&file,budget,working)?;
+        if let Some(capture)=capture{writer=writer.limit_physical_bytes(capture.maximum_file_bytes)?;}
         let genesis=crate::native_storage::genesis(namespace,"host-selected input evidence",&signing,writer.budget())?;
         let genesis=writer.put(ChunkKind::AUTHORITY,&genesis)?;
         let mut manifest=RevisionManifest::new(namespace,genesis,None)?;
@@ -99,29 +142,49 @@ impl NativeSession{
         let sha256=format!("{:x}",hash.finalize());
         original_live(original.as_ref())?;
         if q.get("expectedSha256").is_some_and(|expected|expected!=&sha256){return Err("E_INTEGRITY: incoming evidence digest changed".into());}
-        let provenance=if let Some(receipt)=&original{json!({"kind":"nexus_original","sourceDigest":sha256,"receipt":receipt,
+        let provenance=if let Some(receipt)=&original{let observation=if capture.is_some(){immutable_nexus_receipt(receipt)?}else{receipt.clone()};json!({"kind":"nexus_original","sourceDigest":sha256,"receipt":observation,
             "authorityStatus":"transport-bound observation; canonical claims require the pinned canonical authority","claimsCanonicalTruth":false})}
             else{json!({"kind":"host_selected_input","sourceDigest":sha256,"claimsCanonicalTruth":false})};
         let record=json!({"id":id.to_string(),"kind":"Object","type":"native:resource","payload":{"mime":mime,"size":size,"sha256":sha256,"chunks":chunks,
             "filename":q["filename"],"epistemic":"observed","provenance":provenance}});
         let native=native_value(&record)?;let bytes=cbor::encode(&native,Default::default())?;
         let digest=writer.put(ChunkKind::OBJECT,&bytes)?;drop(bytes);drop(native);drop(record);
-        let index=MerkleMap{root:None}.insert(&mut writer,&id.key(),digest)?;
+        let mut index=MerkleMap{root:None}.insert(&mut writer,&id.key(),digest)?;let mut metadata_digest=Value::Null;
+        if let Some(capture)=capture{let receipt=original.as_ref().ok_or("E_EVIDENCE: durable acquisition capture needs exact Nexus provenance")?;
+            if capture.object.namespace!=namespace||capture.metadata.namespace!=namespace||capture.object==capture.metadata{return Err("E_IDENTITY: acquisition source native object ownership".into());}
+            let record=metadata_record(capture.metadata,receipt)?;metadata_digest=json!(operative::digest("native-acquisition-native-record",&record)?);
+            let bytes=cbor::encode(&native_value(&record)?,Default::default())?;let digest=writer.put(ChunkKind::OBJECT,&bytes)?;index=index.insert(&mut writer,&capture.metadata.key(),digest)?;
+        }
         manifest.semantic_roots.insert("objects".into(),index.root.ok_or("E_INTERNAL: input index")?);
         let signed=crate::native_storage::sign(manifest,AuthorityScope::publication(namespace,0),&signing,writer.budget())?;
         let revision=crate::native_storage::revision(&signed.manifest,writer.budget())?;
         let source=writer.finish(signed,&trust,cancel)?;
+        let retained_path=if let Some(capture)=capture{
+            if capture.expected_revision.as_ref().is_some_and(|expected|expected!=&revision.to_string()){return Err("E_INTEGRITY: renewed original did not reconstruct its exact native source pin".into());}
+            if capture.path.exists(){let saved=memory::open_reader(&capture.path,Some(&revision.to_string()),false,&trust,0,budget)?;
+                if saved.revision()!=revision{return Err("E_INTEGRITY: acquisition source cache identity changed".into());}
+            }else{budget.check()?;std::fs::hard_link(&file,&capture.path)?;operative::durable::sync_directory(capture.path.parent().ok_or("E_PATH: acquisition source cache")?)?;}
+            capture.path.clone()
+        }else{file.clone()};
+        let result=self.register_original(q,budget,namespace,id,source,trust,&signing,original.as_ref(),capture,mime,size,&sha256,metadata_digest,&retained_path)?;
+        if let Some(directory)=directory{self.incoming.push(directory);}Ok(result)
+    }
+    fn register_original(&mut self,q:&Value,budget:&mut Budget<'_>,namespace:NamespaceId,id:SemanticId,source:Arc<Reader>,trust:TrustedKeys,signing:&ed25519_dalek::SigningKey,
+        original:Option<&Value>,capture:Option<&Capture>,mime:&str,size:u64,sha256:&str,metadata_digest:Value,retained_path:&Path)->Result<Value>{
+        let revision=source.revision();let available=budget.limits.memory_bytes.min(self.available_memory()?);let request_memory=crate::native_program::value_bytes(q,available,0)?.checked_mul(3).ok_or("E_LIMIT: input request workspace")?;
         budget.charge(6_400_000,0)?;
-        let lease=operative::leases::Lease{id:format!("input:{}",id.local.iter().map(|byte|format!("{byte:02x}")).collect::<String>()),namespace:namespace.to_string(),
+        let lease_suffix=if let Some(receipt)=original{operative::digest("nexus-source-live-grant",receipt)?}else{String::new()};
+        let lease=operative::leases::Lease{id:format!("input:{}:{lease_suffix}",id.local.iter().map(|byte|format!("{byte:02x}")).collect::<String>()),namespace:namespace.to_string(),
             revision:revision.to_string(),caller:self.source.namespace().into(),purpose:q["purpose"].as_str().unwrap_or("host-selected production input").into(),
-            operations:BTreeSet::from(["query".into()]),selectors:vec![operative::leases::Selector{object:id.to_string(),path:String::new()}],effects:BTreeSet::new(),
-            not_before:self.now,expires:u64::MAX,cost:u64::MAX,retention:BTreeSet::from(["local".into(),"export".into()]),delegate:false,epoch:0,parent:None,issuer:namespace.to_string()};
+            operations:BTreeSet::from(["query".into()]),selectors:std::iter::once(id.to_string()).chain(capture.map(|v|v.metadata.to_string())).map(|object|operative::leases::Selector{object,path:String::new()}).collect(),effects:BTreeSet::new(),
+            not_before:if original.is_some(){0}else{self.now},expires:original.map(|receipt|receipt["expiresAtEpochMs"].as_u64().unwrap_or(0)/1000).unwrap_or(u64::MAX),cost:capture.map(|v|v.maximum_work).unwrap_or(u64::MAX),retention:BTreeSet::from(["local".into(),"export".into()]),delegate:false,epoch:0,parent:None,issuer:namespace.to_string()};
+        if lease.expires<=self.now{return Err("E_REVOKED: selected original grant expired before native lease publication".into());}
         let fingerprint=operative::digest("lease-authority",&lease.body()?)?;
         let hex=|bytes:&[u8]|bytes.iter().map(|byte|format!("{byte:02x}")).collect::<String>();
         let proof=json!({"publicKey":hex(&signing.verifying_key().to_bytes()),"signature":hex(&signing.sign(fingerprint.as_bytes()).to_bytes())});
         let policy=json!({"title":q["filename"],"object":id.to_string(),"purpose":lease.purpose,"activeLease":lease.id,"leases":[{"lease":lease,"proof":proof}],"bindings":{}});
         let retained_source=source.resident_bytes()?.checked_add(registration::trust_bytes(&trust)?)
-            .and_then(|bytes|bytes.checked_add(65536+path.as_os_str().len()as u64)).ok_or("E_LIMIT: incoming source registry")?;
+            .and_then(|bytes|bytes.checked_add(65536+retained_path.as_os_str().len()as u64)).ok_or("E_LIMIT: incoming source registry")?;
         let policy_memory=crate::native_program::value_bytes(&policy,available,0)?.checked_mul(8).ok_or("E_LIMIT: incoming policy workspace")?;
         if retained_source.checked_add(policy_memory).and_then(|bytes|bytes.checked_add(request_memory)).is_none_or(|bytes|bytes>available){
             return Err("E_RESOURCE_EXHAUSTED: actual selected input native retention".into());
@@ -132,12 +195,12 @@ impl NativeSession{
         let mut result=json!({"namespace":namespace.to_string(),"revision":revision.to_string(),"object":id.to_string(),"resource":id.to_string(),"mime":mime,"size":size,"sha256":sha256,
             "native_type":"native:resource","lease":lease.id,"lease_epoch":lease.epoch,"generation":generation,"selector":"",
             "filename":q["filename"],"manifestChunk":source.manifest().chunk_digest()?.to_string(),"state":"observed_input","receiverUnchanged":true,
-            "retainedNativeBytes":source.commit().committed_end});
+            "retainedNativeBytes":source.commit().committed_end,"metadataObject":capture.map(|v|v.metadata.to_string()),"metadataDigest":metadata_digest,"sourceGrantExpires":lease.expires});
         budget.output(&result)?;budget.check()?;
         clips.insert((self.source.namespace().into(),self.source.revision().into(),namespace.to_string(),revision.to_string()),policy);drop(clips);drop(book);
         self.trust=Arc::new(trust);self.dependencies.insert(namespace.to_string(),source.clone());
-        self.pinned_sources.insert((namespace.to_string(),revision.to_string()),source);self.dependency_paths.insert(namespace.to_string(),file);
-        self.incoming.push(directory);result["budget"]=budget.receipt();Ok(result)
+        self.pinned_sources.insert((namespace.to_string(),revision.to_string()),source);self.dependency_paths.insert(namespace.to_string(),retained_path.to_owned());
+        result["budget"]=budget.receipt();Ok(result)
     }
 
     /// Explicit end of a temporary preparation lifetime. Authoritative files

@@ -54,7 +54,7 @@ def signal_graph_schema(*, maximum_nodes, maximum_edges, text_bytes=4096):
 
 
 def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_bytes=4096,
-                     maximum_graph_nodes=None, maximum_graph_edges=None,causal_graph=None):
+                     maximum_graph_nodes=None, maximum_graph_edges=None,causal_graph=None,physical_acoustics=None):
     label = {"type": "string", "minLength": 1, "maxLength": text_bytes}
     number = {"type": "number", "maxDigits": 20}
     positive = {**number, "minimum": 0}
@@ -66,14 +66,21 @@ def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_
                             "gain": array(control, maximum_events, 1)})
     from .sound_voice import vocal_schema
     source["properties"]["vocal"]={"oneOf":[{"type":"null"},vocal_schema(maximum_events=maximum_events,maximum_sections=maximum_sections,text_bytes=text_bytes)]}
-    event = object_schema({"id": label, "source": label, "kind": {"enum": ["note", "acoustic-event", "continuing-texture", "rest"]},
+    if physical_acoustics is not None:
+        from .acoustics_native import acoustic_schema
+        source["properties"]["acoustic"]={"oneOf":[{"type":"null"},acoustic_schema(physical_acoustics,text_bytes)]}
+    # Event identity remains extensible. The established "note" kind retains
+    # its actual pitch invariant; a physical/nonmusical event need not pretend
+    # to be a member of a fixed creative taxonomy.
+    event = object_schema({"id": label, "source": label, "kind": label,
         "start": positive, "duration": positive, "frequency_hz": {"oneOf": [{"type": "null"}, positive]},
         "amplitude": positive, "articulation": label, "causes": array(label, maximum_events),
         "harmonic_role": label, "gesture": label})
+    optional=lambda value:{"oneOf":[{"type":"null"},value]}
     section = object_schema({"id": label, "start": positive, "duration": positive, "purpose": label,
-                             "meter_numerator": {"type": "integer", "minimum": 1, "maxDigits": 4},
-                             "meter_denominator": {"type": "integer", "minimum": 1, "maxDigits": 4},
-                             "tempo_bpm": {**positive, "maximum": 1000}, "tonal_context": label,
+                             "meter_numerator": optional({"type": "integer", "minimum": 1, "maxDigits": 18}),
+                             "meter_denominator": optional({"type": "integer", "minimum": 1, "maxDigits": 18}),
+                             "tempo_bpm": optional({**number,"exclusiveMinimum":0}), "tonal_context": optional(label),
                              "motif_relations": array(label, maximum_sections)})
     schema = object_schema({"sources": array(source, maximum_sources, 1), "events": array(event, maximum_events, 1),
                           "sections": array(section, maximum_sections, 1), "intent": label})
@@ -120,7 +127,10 @@ def verify_structure(score, *, samples, sample_rate, budget):
         raise OwnedFault("conflicting_score", "Musical/form section identity is duplicated")
     cursor = Fraction(0)
     for section in sections:
-        if clock(section["start"]) != cursor or clock(section["duration"]) <= 0 or clock(section["tempo_bpm"]) <= 0:
+        metre=(section["meter_numerator"],section["meter_denominator"])
+        if (metre[0] is None)!=(metre[1] is None) or any(value is not None and (type(value) is not int or value<=0) for value in metre):
+            raise OwnedFault("invalid_clock", "A metrical section needs its actual complete metre; nonmetrical sources may declare neither")
+        if clock(section["start"]) != cursor or clock(section["duration"]) <= 0 or section["tempo_bpm"] is not None and clock(section["tempo_bpm"]) <= 0:
             raise OwnedFault("incomplete_structure", "Long-form source sections must continuously cover the admitted interval")
         cursor += clock(section["duration"])
     if cursor != end:

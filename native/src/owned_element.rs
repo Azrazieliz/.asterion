@@ -32,7 +32,7 @@ fn mesh(native:&Value,owner:&str,b:&mut Budget,c:&AtomicBool)->Result<(Value,Val
 }
 fn paths(value:&Value,owner:&str,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<Value>>{if depth>128{return Err("E_LIMIT: actual nested illustration depth".into());}
     let mut out=Vec::new();for row in rows(value)?{b.charge(1,c)?;let children=["paths","layers"].into_iter().filter(|name|row.get(*name).is_some()).collect::<Vec<_>>();
-        if !children.is_empty(){if children.len()!=1||row.get("resource").is_some()||row.get("commands").is_some(){return Err("E_UNIDENTIFIED: actual mixed drawing group needs decomposition".into());}
+        if !children.is_empty(){if children.len()!=1||row.get("resource").is_some()||row.get("commands").is_some()||row.get("clipPath").is_some()||row.get("mask").is_some(){return Err("E_UNIDENTIFIED: actual mixed drawing group needs decomposition".into());}
             let selected=paths(&row[children[0]],owner,depth+1,b,c)?;if !selected.is_empty(){let mut copied=row.clone();copied[children[0]]=json!(selected);out.push(copied);}}
         else if owned(&row["owners"],owner)?{if row.get("resource").is_some()||row.get("clipPath").is_some()||row.get("mask").is_some(){return Err("E_UNIDENTIFIED: actual clipping/raster dependencies need independent materialization".into());}
             if row.get("commands").is_none()&&row.get("points").is_none(){return Err("E_TYPE: actual owned drawing controls".into());}out.push(row.clone());}

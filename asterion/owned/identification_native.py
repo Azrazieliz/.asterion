@@ -36,28 +36,34 @@ def bounded_array(item, maximum, minimum=0):
 
 
 def observation_functions(plan):
-    policy=require_calibration(plan["observation_calibration"],"observation")
-    threshold=policy["minimum_supported_probability"]
-    if not 0<threshold<1 or policy["temperature"]<=0:
-        raise OwnedFault("invalid_calibration","Owned observation calibration has an invalid numerical domain")
+    bank=plan["observation_calibration"]
+    family_policies=bank.get("families") if isinstance(bank,dict) else None
+    policies=family_policies.values() if isinstance(family_policies,dict) else [bank]
+    for selected in policies:
+        policy=require_calibration(selected,"observation")
+        if not 0<policy["minimum_supported_probability"]<1 or not 0<policy["temperature"] or not all(math.isfinite(policy.get(k,0)) for k in ("temperature","offset")):
+            raise OwnedFault("invalid_calibration","Owned observation calibration has an invalid numerical domain")
     row=var("row")
     functions={}
     p=arithmetic("min",const(1-1e-12),arithmetic("max",const(1e-12),get(row,"/probability")))
-    logit=arithmetic("div",arithmetic("add",arithmetic("log",arithmetic("div",p,arithmetic("sub",const(1),p))),const(policy.get("offset",0))),const(policy["temperature"]))
+    effective=var("effectivePolicy")
+    logit=arithmetic("div",arithmetic("add",arithmetic("log",arithmetic("div",p,arithmetic("sub",const(1),p))),get(effective,"/offset",0)),get(effective,"/temperature"))
     probability=arithmetic("div",const(1),arithmetic("add",const(1),arithmetic("exp",arithmetic("neg",arithmetic("min",const(700),arithmetic("max",const(-700),logit))))))
     functions["observation"]=function(["row","subject","source","support","taxonomy"],bind([
         ("family",get(row,"/family")),("values",get(row,"/values")),
+        ("effectivePolicy",branch(compare("in",var("family"),const(list(family_policies))),at(const(family_policies),var("family")),const(None)) if isinstance(family_policies,dict) else const(bank)),
+        ("calibrationSupported",branch(compare("eq",effective,const(None)),const(False),branch(compare("eq",get(effective,"/supportedFamilies",None),const(None)),const(True),compare("in",var("family"),get(effective,"/supportedFamilies"))))),
         ("valid",require({"op":"and","items":[compare("in",var("family"),keys(get(var("taxonomy"),"/families"))),
             all_(var("values"),"term",branch(compare("in",var("term"),keys(get(var("taxonomy"),"/terms"))),
                 compare("eq",get(at(get(var("taxonomy"),"/terms"),var("term")),"/family"),var("family")),const(False)))]},const(True),"canonical-observation-term-membership")),
-        ("probability",probability),
-        ("status",branch(compare("eq",get(row,"/applicability"),const("inapplicable")),const("inapplicable"),
+        ("probability",branch(var("calibrationSupported"),probability,const(None))),
+        ("status",branch({"op":"not","value":var("calibrationSupported")},const("deferred-review"),branch(compare("eq",get(row,"/applicability"),const("inapplicable")),const("inapplicable"),
             branch(compare("eq",get(row,"/visibility"),const("not-visible")),const("not-visible"),
                 branch({"op":"and","items":[compare("eq",get(row,"/applicability"),const("applicable")),
-                    compare("eq",get(row,"/visibility"),const("visible")),compare("gt",length(var("values")),const(0)),compare("ge",var("probability"),const(threshold))]},const("accepted"),const("deferred-review"))))),
+                    compare("eq",get(row,"/visibility"),const("visible")),compare("gt",length(var("values")),const(0)),compare("ge",var("probability"),get(effective,"/minimum_supported_probability"))]},const("accepted"),const("deferred-review")))))),
     ],merge(row,record(subject=var("subject"),source=var("source"),status=var("status"),
         support=record(mask=var("support"),probability=var("probability"),epistemic=const("inferred-observation")),
-        calibration=const(policy["revision"]),conflicts=const([]),resolutionState=const("observed-not-canonical"),
+        calibration=branch(var("calibrationSupported"),get(effective,"/revision"),const(None)),conflicts=const([]),resolutionState=branch(var("calibrationSupported"),const("observed-not-canonical"),const("uncalibrated-canonical-family")),
         evidenceGroup={"op":"digest","domain":"owned-observation-evidence","value":record(source=var("source"),subject=var("subject"),group=get(row,"/evidenceGroup"))}))))
     # Quantities remain their actual units/frames/uncertainty. No implicit
     # conversion, cross-subject merging or invented canonical fact occurs.
@@ -298,6 +304,12 @@ def identification_program(namespace, plan, operations):
     from .construction_native import native_functions
     from .identification_correction_native import correction_functions
     from .identification_partitions_native import partition_functions
-    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{
+    functions={
         **uuid_functions(),**value_functions(),**resource_functions(),**schema_functions(plan),**observation_functions(plan),**comparison_functions(plan),
-        **native_functions(namespace,plan,entries),**correction_functions(namespace,plan,entries),**partition_functions(plan["partition_calibration"])},"body":body}
+        **native_functions(namespace,plan,entries),**correction_functions(namespace,plan,entries),**partition_functions(plan["partition_calibration"])}
+    if plan.get("continuation_protocol")=="asterion.continuation/1":
+        from .identification_continuation_native import identification_task_program
+        preparation=values[:next(index for index,(name,_) in enumerate(values) if name=="interpretations")]
+        capture=bind(preparation,record(**{name:var(name) for name in ("source","pixels","perception","masks","measurement","interpretation","taxonomy_handle","taxonomy_profile")}))
+        return identification_task_program(namespace,plan,entries,functions,capture)
+    return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}

@@ -107,7 +107,7 @@ def radiance_program(namespace,plan,operations):
     actual_source=bind([
         ("handle",require(compare("eq",length(var("source_handles")),const(1)),at(var("source_handles"),const(0)),"one-calibrated-source-image")),
         ("raw",call("read_resource",var("handle"))),
-        ("image",get(native_invocation(namespace,entries["source_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result")),
+        ("image",get(native_invocation(namespace,entries["hires_source_decode"] if plan.get("kind")=="native-spectral-tiled-task" else entries["source_decode"],record(bytes=get(var("raw"),"/bytes"))),"/result")),
         ("fields",get(native_invocation(namespace,entries["physical_source"],record(media=get(var("image"),"/pixels"))),"/result/outputs/context")),
     ],record(context=var("fields"),mask=const([1.0]*source_count),source=var("handle"),sourceSha256=get(var("image"),"/sourceSha256")))
     # Masked zero fields mean no supplied reference. They are never presented
@@ -186,6 +186,9 @@ def radiance_program(namespace,plan,operations):
         for name,default in defaults.items()}
     functions["radiance.request"]=function([],merge(captured,record(**normalized)))
     request=call("radiance.request")
+    if plan.get("kind")=="native-spectral-tiled-task":
+        from .radiance_tiling_native import tiled_physical_task
+        return tiled_physical_task(namespace,plan,entries,functions,request_inputs(prepared),request)
     frozen_scope={"op":"digest","domain":"owned-E02-authenticated-radiometry/v1","value":record(
         request=request,entry=get(var("taskContext"),"/entry"),context=get(var("taskContext"),"/context"),
         pins=get(var("taskContext"),"/pins"),dependencies=get(var("taskContext"),"/dependencyFingerprints"),
