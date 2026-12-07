@@ -2506,20 +2506,22 @@ def compile_taxonomy(taxonomy, profile_id=None):
           subject=I("/subject"), state=C("traversed")), "recognition-traversal-scope"), profile_id))
 
 
-def compile_taxonomy_page(taxonomy, profile_id=None):
+def compile_taxonomy_page(taxonomy, profile_id=None, *, include_retired=False):
     # Canonical semantic-map cursors pin revision, query plan and lease. The
     # program owns the query and never loads all Character comparison graphs.
     request = R(operation=C("scan"), kind=C("objects"), revision=I("/revision"),
                 cursor=G(I(), "/cursor", C(None)), limit=I("/limit"),
                 filter=C({"op": "eq", "left": {"path": "/type"}, "right": {"literal": "taxonomy:candidate"}}))
+    records = G(V("page"), "/records")
+    selected = records if include_retired else Filter(records, Q("ne", G(V("item"), "/payload/lifecycle", C("active")), C("retired")))
     body = L([("page", {"op": "native.query", "request": request})],
-        R(entries=Map(Filter(G(V("page"), "/records"), Q("ne", G(V("item"), "/payload/lifecycle", C("active")), C("retired"))), Merge(G(V("item"), "/payload"), R(object=G(V("item"), "/id")))),
+        R(entries=Map(selected, Merge(G(V("item"), "/payload"), R(object=G(V("item"), "/id")))),
           next_cursor=G(V("page"), "/next"), revision=G(V("page"), "/revision"), complete=G(V("page"), "/complete"),
           count=G(V("liveTaxonomy"), "/candidateObjects/count") if profile_id is not None else C(taxonomy["candidateObjects"]["count"]), canonical_order=C(True)))
     if profile_id is not None:
         canonical_page = L([("page", {"op": "native.query", "request": R(operation=C("canonicalCatalog"), mode=C("page"), canonicalNamespace=C("CH"),
             revision=I("/revision"), cursor=G(I(), "/cursor", C(None)), limit=I("/limit"))})],
-            R(entries=Filter(G(V("page"), "/entries"), Q("ne", G(V("item"), "/lifecycle", C("active")), C("retired"))),
+            R(entries=G(V("page"), "/entries") if include_retired else Filter(G(V("page"), "/entries"), Q("ne", G(V("item"), "/lifecycle", C("active")), C("retired"))),
               next_cursor=G(V("page"), "/next"), revision=G(V("page"), "/revision"), complete=G(V("page"), "/complete"),
               count=G(V("page"), "/count"), canonical_order=C(True)))
         body = T(Q("ne", G(V("liveTaxonomy"), "/canonicalIndex/namespaces/CH", C(None)), C(None)), canonical_page, body)
@@ -2748,7 +2750,7 @@ def _validate_program(program, allowed_references):
         allowed = {"input", "const", "var", "let", "if", "array", "record", "object", "entries", "get", "at", "map", "filter", "fold",
                    "call", "native.query", "native.invoke", "arithmetic", "integer", "compare", "and", "or", "not", "assert", "match", "rewrite",
                    "patch", "length", "keys", "normalize", "digest", "chunk.digest", "concat", "sort", "unique", "merge", "range", "identity", "random", "rational",
-                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "geometry.ray-query", "group", "iterate", "attempt",
+                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "geometry.ray-query", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.reconstruct-solid", "group", "iterate", "attempt",
                    "bytes.sha256", "bytes.length", "bytes.concat", "text.length", "text.chars", "text.slice"}
         stack = [program["body"], *[function["body"] for function in program.get("functions", {}).values()]]
         while stack:
@@ -4263,6 +4265,12 @@ class KnowledgeProvider:
             ["rows", "canonicalFactsAssertedVisible", "subject", "state"], nullable=["subject"]), dependencies=[profile_id])
         assembly.program("taxonomy.page", compile_taxonomy_page(taxonomy, profile_id), ordinary_contract("taxonomy", "page", ["revision", "limit", "cursor"],
             ["entries", "next_cursor", "revision", "complete", "count", "canonical_order"], nullable=["cursor"]), dependencies=[profile_id])
+        # A collection must account for the complete declared canonical
+        # population. Retired entries remain explicit exclusions; filtering
+        # them while reporting the all-identity count loses cursor integrity.
+        assembly.program("taxonomy.collection-page", compile_taxonomy_page(taxonomy, profile_id, include_retired=True),
+            ordinary_contract("taxonomy", "collection-page", ["revision", "limit", "cursor"],
+                ["entries", "next_cursor", "revision", "complete", "count", "canonical_order"], nullable=["cursor"]), dependencies=[profile_id])
         assembly.program("taxonomy.compare-page", compile_taxonomy_compare(taxonomy, profile_id), ordinary_contract("taxonomy", "compare-page", ["subject", "observations", "candidates"],
             ["subject", "candidates", "eliminated", "identity", "completion", "unknownKnowledgeDoesNotEliminate"]), dependencies=[profile_id])
         assembly.program("taxonomy.update", compile_taxonomy_update(taxonomy, assembly.namespace, item.authority),

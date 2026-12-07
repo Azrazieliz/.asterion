@@ -1,0 +1,141 @@
+//! Re-read the actual conventional asset, then inspect decoded coordinates,
+//! topology, UVs and every skin influence. Candidate receipts are not inputs
+//! to these checks. A cloned decoded surface undergoes an actual local edit.
+use super::*;
+
+fn tolerance(policy:&Value,key:&str)->Result<f64>{let value=number(&policy[key])?;if value<0.{return Err("E_TYPE: nonnegative actual export tolerance".into());}Ok(value)}
+fn equal_numbers(actual:&Value,expected:&Value,tolerance:f64,b:&mut Budget,c:&AtomicBool)->Result<()> {
+    b.charge(1,c)?;
+    if let Some(expected)=expected.as_array(){let actual=array(actual)?;if actual.len()!=expected.len(){return Err("E_EXPORT: conventional numeric extent changed".into());}
+        for(a,z)in actual.iter().zip(expected){equal_numbers(a,z,tolerance,b,c)?;}
+    }else if (number(actual)?-number(expected)?).abs()>tolerance{return Err("E_EXPORT: actual decoded numeric value exceeds its declared conversion error".into());}Ok(())
+}
+fn skin(decoded:&Value,count_:usize,joints:usize,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<(Vec<Vec<usize>>,Vec<Vec<f64>>)> {
+    let a=decoded["jointSets"].as_object().ok_or("E_TYPE: actual decoded joint sets")?;let z=decoded["weightSets"].as_object().ok_or("E_TYPE: actual decoded weight sets")?;
+    if a.keys().collect::<Vec<_>>()!=z.keys().collect::<Vec<_>>(){return Err("E_EXPORT: joint and weight sets differ".into());}
+    if a.is_empty(){return Ok((vec![],vec![]));}let mut rows=vec![BTreeMap::<usize,f64>::new();count_];
+    if a.len().checked_mul(4).is_none_or(|n|n>p.influences.checked_add(3).unwrap_or(usize::MAX)){return Err("E_LIMIT: decoded complete skin palette".into());}
+    for(set,indices)in a{let _=set.parse::<usize>().map_err(|_|"E_TYPE: actual decoded influence set index")?;
+        let ids=array(indices)?;let weights=array(&z[set])?;if ids.len()!=count_||weights.len()!=count_{return Err("E_EXPORT: decoded skin vertex incidence".into());}
+        for(vertex,(ids,weights))in ids.iter().zip(weights).enumerate(){let ids=array(ids)?;let weights=array(weights)?;if ids.len()!=4||weights.len()!=4{return Err("E_EXPORT: actual conventional four-slot influence set".into());}
+            for(id,weight)in ids.iter().zip(weights){b.charge(2,c)?;let id=count(id)?;let weight=number(weight)?;
+                if weight<0.||id>=joints{return Err("E_EXPORT: actual decoded skin support".into());}if weight!=0.{*rows[vertex].entry(id).or_insert(0.)+=weight;}
+            }
+        }
+    }
+    Ok((rows.iter().map(|row|row.keys().copied().collect()).collect(),rows.iter().map(|row|row.values().copied().collect()).collect()))
+}
+fn collapsed(decoded:&Value,expected:&Value,indices:&[Value],skin_indices:Vec<Vec<usize>>,skin_weights:Vec<Vec<f64>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let positions=array(&decoded["vertices"])?;let uv=array(&decoded["uv"])?;let topology_ids=array(&expected["topologyVertices"])?;
+    if topology_ids.len()!=positions.len()||uv.len()!=positions.len(){return Err("E_EXPORT: actual retained seam correspondence extent".into());}
+    let mut ids=BTreeMap::new();let mut vertices=Vec::<Value>::new();let mut coordinates=Vec::<Value>::new();let mut joints=Vec::new();let mut weights=Vec::new();let mut remap=Vec::new();
+    for(i,id)in topology_ids.iter().enumerate(){b.charge(4,c)?;let id=count(id)?;let next=vertices.len();let selected=if let Some(&j)=ids.get(&id){
+            if vertices[j]!=positions[i]||!skin_weights.is_empty()&&(weights[j]!=skin_weights[i]||joints[j]!=skin_indices[i]){return Err("E_EXPORT: one retained topology vertex acquired differing geometry or skin across a seam".into());}j
+        }else{vertices.push(positions[i].clone());coordinates.push(uv[i].clone());if !skin_weights.is_empty(){joints.push(skin_indices[i].clone());weights.push(skin_weights[i].clone());}ids.insert(id,next);next};remap.push(selected);
+    }
+    let mut faces=Vec::new();for row in indices.chunks_exact(3){let mut face=[0usize;3];for corner in 0..3{face[corner]=*remap.get(count(&row[corner])?).ok_or("E_EXPORT: decoded triangle index")?;}faces.push(face);}
+    Ok(json!({"id":expected["id"],"vertices":vertices,"triangles":faces,"uv":coordinates,"weights":weights,"joint_indices":joints,"material":decoded["material"]}))
+}
+fn actual_edit(mesh:&Mesh,p:&Policy,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let ratio=positive(&policy["exportEditRatio"])?;let trials=count(&policy["maximumEditTrials"])?;
+    if ratio>0.1||trials==0{return Err("E_TYPE: bounded local edit probe policy".into());}
+    let before=topology(mesh,p,b,c)?;let mut steps=0usize;
+    for vertex in 0..mesh.vertices.len(){if !mesh.vertices[vertex].active{continue;}let mut n=[0.;3];for &i in &before.incident[vertex]{n=add(n,normal(mesh,&mesh.faces[i]));}
+        let norm=length(n);if !norm.is_finite()||norm==0.{continue;}let direction=scale(n,1./norm);let mut amount=mesh.target*ratio;
+        while steps<trials{steps+=1;b.charge((mesh.vertices.len()*8+mesh.faces.len()*16)as u64,c)?;let after=add(mesh.vertices[vertex].position,scale(direction,amount));
+            if after==mesh.vertices[vertex].position||after.iter().any(|v|!v.is_finite()){break;}
+            let mut changed=mesh.clone();changed.vertices[vertex].position=after;
+            let valid=before.incident[vertex].iter().all(|i|{let a=normal(mesh,&mesh.faces[*i]);let z=normal(&changed,&changed.faces[*i]);
+                let al=length(a);let zl=length(z);zl.is_finite()&&zl>p.area&&dot(scale(a,1./al),scale(z,1./zl))>=p.normal_cosine});
+            let candidate=if valid{match topology(&changed,p,b,c){Ok(t)=>Some(t),Err(error)if error.to_string().starts_with("E_TOPOLOGY")=>None,Err(error)=>return Err(error)}}else{None};
+            if let Some(t)=candidate{if t.components==before.components&&t.genus==before.genus&&t.boundaries.len()==before.boundaries.len(){
+                let proof=intersections(&changed,p,b,c)?;if proof["complete"]==true{return Ok(json!({"operation":"move-decoded-vertex","vertex":vertex,
+                    "before":mesh.vertices[vertex].position,"after":after,"changedIncidentFaces":before.incident[vertex],"topology":topology_value(&t),
+                    "selfIntersection":proof,"attempts":steps,"scope":"local coordinate edit of a private independently decoded copy; original result unchanged"}));}
+            }}
+            amount*=0.5;
+        }
+        if steps==trials{break;}
+    }
+    Err("E_UNACCEPTED: actual decoded asset did not admit its bounded local editing probe".into())
+}
+
+pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(1,c)?;let p=Policy::read(policy)?;let coordinate_error=tolerance(policy,"maximumExportCoordinateError")?;
+    let normal_error=tolerance(policy,"maximumExportNormalError")?;let uv_error=tolerance(policy,"maximumExportUVError")?;let weight_error=tolerance(policy,"maximumExportWeightError")?;
+    let source_bytes=crate::native_program::value_bytes(decoded,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.charge(source_bytes.checked_add(1).ok_or("E_LIMIT: actual decoded surface scan")?,c)?;
+    let baseline=b.live_bytes;let mut export_workspace=p.clone();export_workspace.vertices=p.output_vertices;b.reserve(export_workspace.workspace(source_bytes)?)?;
+    let result=(||->Result<Value>{let components=array(&expected["components"])?;let parts=array(&decoded["parts"])?;
+        if components.len()!=parts.len()||components.len()>p.components{return Err("E_EXPORT: every actual component must survive conventional export exactly once".into());}
+        if decoded.pointer("/document/extras/asterionSurfaceCorrespondence")!=expected.pointer("/extras/asterionSurfaceCorrespondence"){
+            return Err("E_EXPORT: actual native seam/source correspondences did not survive the conventional container".into());}
+        let materials=array(&expected["materials"])?;let actual_materials=array(&decoded["document"]["materials"])?;
+        if materials.len()!=actual_materials.len(){return Err("E_EXPORT: complete native material catalog changed".into());}
+        for(material,actual)in materials.iter().zip(actual_materials){
+            equal_numbers(&actual["pbrMetallicRoughness"]["baseColorFactor"],&material["base_color"],0.,b,c)?;
+            equal_numbers(&actual["pbrMetallicRoughness"]["metallicFactor"],&material["metallic"],0.,b,c)?;
+            equal_numbers(&actual["pbrMetallicRoughness"]["roughnessFactor"],&material["roughness"],0.,b,c)?;
+        }
+        let mut reports=Vec::new();let joints=array(&expected["joints"])?;
+        for(index,component)in components.iter().enumerate(){b.charge(1,c)?;
+            let candidates=parts.iter().filter(|part|part["mesh"].as_u64()==Some(index as u64)&&part["primitive"]==0).collect::<Vec<_>>();
+            if candidates.len()!=1||decoded["document"]["meshes"][index]["name"]!=component["id"]{return Err("E_EXPORT: stable component identity or primitive ownership changed".into());}
+            let part=candidates[0];if part["mode"]!="Triangles"||part["material"]!=component["material"]{return Err("E_EXPORT: actual editable topology or material binding changed".into());}
+            let positions=array(&part["vertices"])?;if positions.len()>p.output_vertices{return Err("E_LIMIT: actual decoded output vertex extent".into());}
+            equal_numbers(&part["vertices"],&component["vertices"],coordinate_error,b,c)?;equal_numbers(&part["normals"],&component["normals"],normal_error,b,c)?;
+            equal_numbers(&part["uv"],&component["uv"],uv_error,b,c)?;
+            let indices=array(&part["indices"])?;let original=array(&component["triangles"])?;if indices.len()!=original.len().checked_mul(3).ok_or("E_LIMIT: actual index count")?{return Err("E_EXPORT: actual editable face count changed".into());}
+            for(row,source)in indices.chunks_exact(3).zip(original){b.charge(3,c)?;if row!=array(source)?.as_slice(){return Err("E_EXPORT: actual face incidence changed".into());}}
+            let(si,sw)=skin(part,positions.len(),joints.len(),&p,b,c)?;
+            let expected_indices=array(&component["joint_indices"])?;let expected_weights=array(&component["weights"])?;
+            if expected_indices.is_empty()!=si.is_empty()||expected_weights.is_empty()!=sw.is_empty(){return Err("E_EXPORT: native skin binding disappeared or was introduced".into());}
+            for(vertex,(ids,weights))in si.iter().zip(&sw).enumerate(){let expected_ids=array(&expected_indices[vertex])?;let expected_weights=array(&expected_weights[vertex])?;
+                let expected_nonzero=expected_ids.iter().zip(expected_weights).filter(|(_,w)|w.as_f64().unwrap_or(0.)!=0.).map(|(i,w)|Ok((count(i)?,number(w)?))).collect::<Result<BTreeMap<_,_>>>()?;
+                if expected_nonzero.len()!=ids.len(){return Err("E_EXPORT: complete owned skin influences were truncated or merged".into());}
+                for(&id,&weight)in ids.iter().zip(weights){b.charge(2,c)?;if (weight-*expected_nonzero.get(&id).ok_or("E_EXPORT: unexpected skin joint")?).abs()>weight_error{return Err("E_EXPORT: actual decoded skin influence changed".into());}}
+                if (weights.iter().sum::<f64>()-1.).abs()>weight_error*weights.len().max(1)as f64{return Err("E_EXPORT: decoded skin partition of unity".into());}
+            }
+            let source=collapsed(part,component,indices,si,sw,b,c)?;
+            let matches=array(&requirements["components"])?.iter().filter(|row|row["component"]==component["id"]).collect::<Vec<_>>();
+            if matches.len()!=1{return Err("E_SCOPE: actual independent component topology target".into());}
+            let mut wanted=(*matches[0]).clone();wanted["protectedVertices"]=json!([]);wanted["featureEdges"]=json!([]);wanted["faceLabels"]=component["faceLabels"].clone();wanted["uvMode"]=json!("preserve");
+            let mut check=p.clone();check.vertices=p.output_vertices;check.solve_tolerance=check.solve_tolerance.max(weight_error*p.influences as f64);
+            let mesh=admit(&source,&wanted,joints.len(),&check,b,c)?;let topology=topology(&mesh,&check,b,c)?;
+            let coordinate_uv=array(&part["uv"])?;let uv_ids=array(&component["uvVertices"])?;
+            if uv_ids.len()!=coordinate_uv.len(){return Err("E_EXPORT: actual UV seam identity extent".into());}
+            let mut unique=BTreeMap::new();for(i,id)in uv_ids.iter().enumerate(){let id=count(id)?;
+                if let Some(previous)=unique.insert(id,coordinate_uv[i].clone()){if previous!=coordinate_uv[i]{return Err("E_EXPORT: one retained UV vertex acquired inconsistent coordinates".into());}}}
+            let mut triangles=Vec::new();let mut shared=Vec::new();for row in indices.chunks_exact(3){let mut points=[[0.;3];3];let mut ids=[0usize;3];
+                for corner in 0..3{let i=count(&row[corner])?;let uv=vector::<2>(coordinate_uv.get(i).ok_or("E_EXPORT: actual UV face incidence")?)?;points[corner]=[uv[0],uv[1],0.];ids[corner]=count(&uv_ids[i])?;}
+                let direction=crate::native_geometry::orientation_2d(points.map(|v|[v[0],v[1]]),b,c)?;
+                if direction==std::cmp::Ordering::Equal||(p.positive_uv||component["uvMode"]=="recovered")&&direction!=std::cmp::Ordering::Greater{return Err("E_EXPORT: quantized UV orientation or degeneracy".into());}triangles.push(points);shared.push(ids);
+            }
+            let mut tested=0;if p.unique_uv||component["uvMode"]=="recovered"{let hierarchy=crate::native_geometry::Bvh::build(triangles.len(),8,|i|Ok(triangles[i]),b,c)?;
+                let proof=hierarchy.surface_intersections(&shared,p.pairs,1,b,c);b.release(hierarchy.resident_bytes());let(n,findings)=proof?;tested=n;
+                if !findings.is_empty(){return Err("E_EXPORT: independently decoded UVs overlap".into());}}
+            let edit=actual_edit(&mesh,&check,policy,b,c)?;
+            reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
+                "uvPairChecks":tested,"localEdit":edit,"allSkinInfluencesCompared":true,"actualCoordinateAndUVConversionChecked":true}));
+        }
+        // Skeleton hierarchy and bind matrices remain actual conventional
+        // data; they are not satisfied by a native metadata copy alone.
+        let skins=array(&decoded["skins"])?;if joints.is_empty(){if !skins.is_empty(){return Err("E_EXPORT: unexpected skin hierarchy".into());}}
+        else{
+            if skins.len()!=1||array(&skins[0]["joints"])?.len()!=joints.len(){return Err("E_EXPORT: complete actual joint hierarchy".into());}
+            let nodes=array(&decoded["nodes"])?;let ids=array(&skins[0]["joints"])?;let inverse=array(&skins[0]["inverseBindMatrices"])?;
+            if inverse.len()!=joints.len(){return Err("E_EXPORT: actual inverse bind matrices are absent".into());}
+            for(i,joint)in joints.iter().enumerate(){let id=count(&ids[i])?;let node=nodes.iter().find(|node|node["index"].as_u64()==Some(id as u64)).ok_or("E_EXPORT: actual joint node")?;
+                if node["name"]!=joint["id"]{return Err("E_EXPORT: stable joint identity changed".into());}
+                let parents=nodes.iter().filter(|node|node["children"].as_array().is_some_and(|children|children.contains(&ids[i]))).collect::<Vec<_>>();
+                if joint["parent"].is_null(){if !parents.is_empty(){return Err("E_EXPORT: root joint was reparented".into());}}
+                else{let parent=count(&joint["parent"])?;if parent>=ids.len()||parents.len()!=1||parents[0]["index"]!=ids[parent]{return Err("E_EXPORT: actual joint hierarchy changed".into());}}
+                let expected_matrix=&expected["inverse_bind_matrices"][i];let mut flat=Vec::new();for column in 0..4{for row in 0..4{flat.push(expected_matrix[row][column].clone());}}
+                equal_numbers(&inverse[i],&json!(flat),coordinate_error,b,c)?;
+                for field in ["translation","rotation","scale"]{equal_numbers(&node[field],&joint[field],coordinate_error,b,c)?;}
+            }
+        }
+        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"explicitGeometryReopened":true,
+            "nativeResultUnchanged":true,"independentEmpiricalAcceptance":"pending","scope":"actual independently decoded GLB structure and local edit; not a visual, rig-quality or canonical-truth acceptance claim"}))
+    })();b.live_bytes=baseline;if let Ok(value)=&result{let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;}result
+}

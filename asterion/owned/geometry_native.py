@@ -11,12 +11,14 @@ from .construction_native import native_functions,range_,flat,and_
 def surface_program(namespace,plan,operations):
     from .geometry_import import imported_geometry_functions
     from .geometry_reference_native import functions as reference_functions,reference_policy
+    from .geometry_surface_native import surface_functions,surface_policy
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
-    if not {"context","construction_labels","construction_fields","reference_decode","reference_fields","reference_observation","structure","export"}<=entries.keys():
+    if not {"context","construction_labels","construction_fields","reference_decode","reference_fields","reference_observation","structure","export","export_decode"}<=entries.keys():
         raise OwnedFault("incomplete_plan","Spatial construction lacks independent acquired visual reconstruction and native structure mechanisms")
     functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),
-        **imported_geometry_functions(namespace,plan,entries),**reference_functions(plan["reference_acquisition"])}
+        **imported_geometry_functions(namespace,plan,entries),**reference_functions(plan["reference_acquisition"]),**surface_functions()}
     acquisition=reference_policy(plan["reference_acquisition"])
+    preparation=surface_policy(plan["surface_preparation"])
     inputs={"op":"input","path":""}
     profile=plan["reference_profile"]
     views,count,width=profile["maximum_views"],plan["reference_context_count"],plan["context_width"]
@@ -67,8 +69,15 @@ def surface_program(namespace,plan,operations):
              "sources":map_(range_(var("view_count")),"i",get(at(var("references"),var("i")),"/reference")),"request":var("fit_request")},
             record(state=branch(compare("eq",var("view_count"),const(0)),const("original-construction"),get(var("reference_acquisition"),"/state"))))),
         ("explicit_fit",require(branch(var("fit_requested"),compare("eq",get(var("surface_fit"),"/state"),const("fitted")),const(True)),const(True),"requested-independent-reprojection-fit-required-before-export")),
-        ("asset",branch(compare("eq",get(var("surface_fit"),"/state"),const("fitted")),get(var("surface_fit"),"/asset"),var("proposed_asset"))),
+        ("fitted_asset",branch(compare("eq",get(var("surface_fit"),"/state"),const("fitted")),get(var("surface_fit"),"/asset"),var("proposed_asset"))),
+        ("surface_requirements",call("surface.requirements",var("fitted_asset"),get(inputs,"/surfaceConstruction",None),var("fit_request"))),
+        ("surface_preparation",{"op":"geometry.prepare-surface","asset":var("fitted_asset"),"requirements":var("surface_requirements"),"policy":const(preparation)}),
+        ("asset",require(compare("eq",get(var("surface_preparation"),"/state"),const("prepared")),get(var("surface_preparation"),"/asset"),"actual-editable-topology-and-UV-construction-required")),
         ("encoded_output",get(native_invocation(namespace,entries["export"],record(media=var("asset"))),"/result")),
+        ("decoded_output",get(native_invocation(namespace,entries["export_decode"],record(bytes=get(var("encoded_output"),"/bytes"))),"/result")),
+        ("output_binding",require(compare("eq",get(var("decoded_output"),"/sourceSha256"),get(var("encoded_output"),"/sha256")),const(True),"actual-conventional-byte-digest-required")),
+        ("export_verification",{"op":"geometry.verify-export","asset":var("asset"),"decoded":var("decoded_output"),"requirements":var("surface_requirements"),"policy":const(preparation)}),
+        ("actual_export",require(compare("eq",get(var("export_verification"),"/state"),const("verified-structure")),const(True),"actual-conventional-geometry-reimport-and-local-edit-required")),
     ]
     construction=record(asset=var("asset"),tokens=get(var("selected"),"/tokens"),seed=get(inputs,"/seed"),
         referenceObservations=map_(var("references"),"reference",get(var("reference"),"/reference")),referenceCameras=var("cameras"),referenceAcquisition=var("reference_acquisition"),
@@ -77,6 +86,7 @@ def surface_program(namespace,plan,operations):
             heldoutRmsSigma=get(var("surface_fit"),"/heldoutRmsSigma",None),fitViews=get(var("surface_fit"),"/fitViews",[]),
             heldoutViews=get(var("surface_fit"),"/heldoutViews",[]),termination=get(var("surface_fit"),"/termination",None),
             acceptedIterations=get(var("surface_fit"),"/acceptedIterations",0),request=get(inputs,"/surfaceFit",None)),
+        surfaceSourceAsset=var("fitted_asset"),surfacePreparation=var("surface_preparation"),surfaceRequirements=var("surface_requirements"),exportVerification=var("export_verification"),
         importedGeometry=var("imported_geometry"),nativeConstruction=get(var("construction_context"),"/retained"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     body=bind(values,native_result("E03",namespace,plan,payload=merge(var("asset"),record(nativeStateRetained=const(True),reconstructionStatus=get(var("surface_fit"),"/state"),
         independentGeometryVerification=const("pending"))),

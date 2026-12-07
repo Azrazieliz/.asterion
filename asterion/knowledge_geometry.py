@@ -374,11 +374,15 @@ def articulation_functions(articulation, prefix="character"):
     return functions
 
 
-def compile_character_pose(profile_id, geometry_operation, articulation):
-    """Pose a retained representation while checking its own intrinsic rules."""
+def character_pose_functions(articulation):
+    """Share actual posed source-anchor evaluation with owned inverse fitting.
+
+    The inverse path uses these same instance-bound surface locators, node
+    transforms, morphs and skinning laws. It cannot substitute neutral anchors
+    after changing a joint, or silently turn a descriptive label into geometry.
+    """
     functions = articulation_functions(articulation)
-    geometry = {"op": "native.invoke", "request": R(operation=C(geometry_operation), revision=C("self"), inputs=R(mesh=I("/mesh")))}
-    selected = Filter(G(V("character"), "/correspondences"), Q("eq", G(V("item"), "/representation"), I("/mesh")))
+    selected = Filter(G(V("character"), "/correspondences"), Q("eq", G(V("item"), "/representation"), V("mesh")))
     vertex_anchor = G(V("locator"), "/vertex", C(None))
     triangle = At(G(V("part"), "/faces"), G(V("locator"), "/triangle"))
     barycentric = L([("triangle", triangle), ("weights", G(V("locator"), "/barycentric"))], Require(Both(
@@ -395,8 +399,16 @@ def compile_character_pose(profile_id, geometry_operation, articulation):
     position = T(Q("eq", G(V("locator"), "/kind"), C("node-point")),
         Call("gltf.point", G(At(G(V("posed"), "/nodes"), G(V("locator"), "/node")), "/worldMatrix"), G(V("locator"), "/point")), part_anchor)
     anchors = Map(selected, L([("locator", G(V("edge"), "/locator"))], T(Q("in", G(V("locator"), "/kind"), C(["triangle-barycentric", "mesh-vertex", "node-point"])),
-        R(feature=G(V("edge"), "/feature"), source=V("edge"), frame=G(I("/pose"), "/frame"), position=position, state=C("computed-native-correspondence")),
+        R(feature=G(V("edge"), "/feature"), source=V("edge"), frame=G(V("pose"), "/frame"), position=position, state=C("computed-native-correspondence")),
         R(feature=G(V("edge"), "/feature"), source=V("edge"), state=C("retained-independent-nonpositional-correspondence")))), "edge")
+    functions["character.pose-anchors"] = {"parameters": ["mesh", "pose", "posed", "character"], "body": anchors}
+    return functions
+
+
+def compile_character_pose(profile_id, geometry_operation, articulation):
+    """Pose a retained representation while checking its own intrinsic rules."""
+    functions = character_pose_functions(articulation)
+    geometry = {"op": "native.invoke", "request": R(operation=C(geometry_operation), revision=C("self"), inputs=R(mesh=I("/mesh")))}
     return Program(L([("character", owned_profile_domain(profile_id, "character")), ("geometryCall", geometry), ("source", G(V("geometryCall"), "/result"))],
         Require(Both(Q("eq", G(V("character"), "/articulation"), C(articulation)),
             Q("eq", Len(Filter(G(I("/pose"), "/nodes"), Q("in", C("matrix"), {"op": "keys", "value": V("item")}))), C(0)),
@@ -404,6 +416,6 @@ def compile_character_pose(profile_id, geometry_operation, articulation):
             ("posed", Call("gltf.pose", G(V("source"), "/native"), Merge(I("/pose"), R(quaternionLinearThreshold=C(articulation["quaternionLinearThreshold"]))))),
             ("verification", Call("character.articulation", I("/mesh"), V("posed"), V("source"), V("character")))],
             R(mesh=I("/mesh"), valid=G(V("verification"), "/valid"), native=T(G(V("verification"), "/valid"), V("posed"), C(None)),
-              anchors=T(G(V("verification"), "/valid"), anchors, C([])), verification=V("verification"),
+              anchors=T(G(V("verification"), "/valid"), Call("character.pose-anchors", I("/mesh"), I("/pose"), V("posed"), V("character")), C([])), verification=V("verification"),
               source=G(V("source"), "/source"), scope=C("task-state"), canonicalMutation=C(False))),
             "current-owned-articulation-and-representation-frame")), functions)

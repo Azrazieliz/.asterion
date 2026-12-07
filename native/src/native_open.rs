@@ -1,0 +1,28 @@
+//! One explicit runtime budget for physical opening, retained history,
+//! metadata decoding and all origin/trust cryptography. No fresh budget or
+//! after-the-fact success-only debit hides denied/cancelled opening work.
+use crate::{neutral::{container::{Reader,Writer,ReadLimits,AuthorityState},identity::{Digest,TrustedKeys}},
+    operative::Budget,Result};
+use std::{cell::RefCell,path::Path,sync::Arc};
+
+pub(crate) fn reader(path:&Path,limits:ReadLimits,revision:Option<Digest>,trust:Option<&TrustedKeys>,b:&mut Budget<'_>)->Result<Reader>{
+    b.check()?;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();
+    let budget=RefCell::new(b);let charge=|work,read|budget.borrow_mut().charge(work,read);let crypto=|work|charge(work,0);
+    let state=if trust.is_some(){AuthorityState::Authorized}else{AuthorityState::VerifiedOriginOnly};
+    Reader::open_metered(path,limits,revision,state,|manifest|match trust{
+        Some(trust)=>trust.authorize_metered(manifest,&crypto),None=>manifest.verify_origin_metered(&crypto)},maximum,cancel,&charge)
+}
+pub(crate) fn append(path:&Path,limits:ReadLimits,expected:Digest,parent:Option<Digest>,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Writer>{
+    b.check()?;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();
+    let budget=RefCell::new(b);let charge=|work,read|budget.borrow_mut().charge(work,read);let crypto=|work|charge(work,0);
+    Writer::append_metered(path,limits,expected,parent,|manifest|trust.authorize_metered(manifest,&crypto),maximum,cancel,&charge)
+}
+pub(crate) fn private(source:Arc<Reader>,directory:&Path,limits:ReadLimits,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Writer>{
+    b.check()?;let cancel=b.cancellation();let budget=RefCell::new(b);let charge=|work,read|budget.borrow_mut().charge(work,read);
+    Writer::private_append_metered(source,directory,limits,|manifest|trust.authorize_metered(manifest,&|work|charge(work,0)),cancel,&charge)
+}
+pub(crate) fn read_private(writer:Writer,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<Reader>{
+    b.check()?;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);let cancel=b.cancellation();
+    let budget=RefCell::new(b);let charge=|work,read|budget.borrow_mut().charge(work,read);
+    writer.into_private_reader_metered(|manifest|trust.authorize_metered(manifest,&|work|charge(work,0)),maximum,cancel,&charge)
+}

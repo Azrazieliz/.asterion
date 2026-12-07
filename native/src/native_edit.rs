@@ -151,8 +151,7 @@ impl NativeSession{
         let copied_metadata=self.source.reader.resident_bytes()?;
         let writer_ceiling=(limits.directory_entries as u64).checked_mul(256).and_then(|bytes|bytes.checked_add(copied_metadata)).ok_or("E_LIMIT: private writer metadata ceiling")?;
         let writer_reservation=self.reserve_external(writer_ceiling)?;
-        budget.charge(copied_metadata.div_ceil(16)+1,0)?;
-        let mut writer=Writer::private_append(self.source.reader.clone(),parent,limits,|manifest|self.trust.authorize(manifest),&cancel)?;
+        let mut writer=crate::native_open::private(self.source.reader.clone(),parent,limits,&self.trust,budget)?;
         let(signed,writes)=self.write_snapshot(&mut writer,candidate,self.source.revision(),budget)?;
         let revision=signed.manifest.digest()?;
         let metadata=writer.directory_resident_bytes()?;
@@ -161,10 +160,7 @@ impl NativeSession{
         writer.commit_checked(signed,|manifest|self.trust.authorize(manifest),&cancel,|reference|{
             budget.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(checking_memory/2)
         })?;
-        let maximum_read=budget.limits.read_bytes.saturating_sub(budget.read_bytes)
-            .min(budget.limits.work.saturating_sub(budget.work).saturating_sub(1).saturating_mul(64));
-        let reader=writer.into_private_reader(|manifest|self.trust.authorize(manifest),maximum_read,&cancel)?;
-        budget.charge(reader.recovery().metadata_read_bytes.div_ceil(64)+1,reader.recovery().metadata_read_bytes)?;
+        let reader=crate::native_open::read_private(writer,&self.trust,budget)?;
         drop(writer_reservation);
         let resident=reader.resident_bytes()?;
         let scope=self.staged_read_scope(&reader,budget,memory.checked_sub(resident).ok_or("E_RESOURCE_EXHAUSTED: private staged read scope")?)?;

@@ -35,14 +35,10 @@ impl NativeSession{
             .filter(|memory|*memory>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: canonical owner state and writer")?;
         let limits=edit::read_limits(budget.limits.memory_bytes/2)?;
         let storage_revision=if self.publication.is_some(){Some(memory::open_reader(&self.path,None,false,&self.trust,0,budget)?.revision())}else{None};
-        let maximum=budget.limits.read_bytes.saturating_sub(budget.read_bytes)
-            .min(budget.limits.work.saturating_sub(budget.work).saturating_sub(1).saturating_mul(64));
         let writer_ceiling=(limits.directory_entries as u64).checked_mul(512).and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: canonical writer directory")?;
         let writer_memory=self.reserve_external(writer_ceiling)?;
-        let(mut writer,reads)=if let Some(storage)=storage_revision{
-            Writer::append_branch_bounded(&self.path,limits,storage,expected.parse()?,|m|self.trust.authorize(m),maximum,cancel)?
-        }else{Writer::append_bounded(&self.path,limits,expected.parse()?,|m|self.trust.authorize(m),maximum,cancel)?};
-        budget.charge(reads.div_ceil(64)+1,reads)?;
+        let mut writer=crate::native_open::append(&self.path,limits,storage_revision.unwrap_or(expected.parse()?),
+            storage_revision.map(|_|expected.parse()).transpose()?,&self.trust,budget)?;
         writer.inherit_semantic_admission(&self.source.reader)?;
         budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(writer_ceiling).filter(|bytes|*bytes>=1<<20)
             .ok_or("E_RESOURCE_EXHAUSTED: canonical writer and live index state")?;

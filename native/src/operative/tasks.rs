@@ -13,8 +13,10 @@ use std::{collections::{BTreeMap,BTreeSet},fs::{File,OpenOptions},path::{Path,Pa
     sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::Instant};
 #[path="tasks_vfs.rs"]mod bounded_store;
 #[path="tasks_stream.rs"]mod stream;
+#[path="tasks_collection.rs"]mod collection;
 pub use stream::StreamedOutput;
 pub(crate) use stream::{TaskOutputWriter,HistoricalBuffer};
+pub(crate) use collection::{CollectionLock,HOST_COLLECTION_PROTOCOL};
 
 const FORMAT:&str="asterion.task/1";
 const CHECKPOINT:&str="asterion.task-checkpoint/1";
@@ -287,7 +289,7 @@ fn validate_spec(spec:&TaskSpec,policy:&Policy,b:&mut Budget<'_>)->Result<()>{
         if dependency.task==spec.id||!dependencies.insert(&dependency.task){return Err("E_DEPENDENCY: repeated or reflexive task dependency".into());}if let Some(hash_value)=&dependency.checkpoint{hash(hash_value)?;}}
     for(name,stream)in &spec.streams{identifier(name)?;crate::native_session::decode_hex::<32>(&stream.seed)?;}
     if spec.numeric_policy.is_null(){return Err("E_TYPE: explicit task numerical policy".into());}
-    if spec.continuation_protocol.as_deref().is_some_and(|s|s!="asterion.continuation/1"){return Err("E_CAPABILITY: file-owned continuation protocol".into());}
+    if spec.continuation_protocol.as_deref().is_some_and(|s|s!="asterion.continuation/1"&&s!=HOST_COLLECTION_PROTOCOL){return Err("E_CAPABILITY: explicit file or host collection continuation protocol".into());}
     if let Some(rebase)=&spec.rebase{identifier(&rebase.task)?;hash(&rebase.spec)?;hash(&rebase.checkpoint)?;if rebase.reason.is_empty(){return Err("E_REBASE: explicit rebase reason".into());}}
     Ok(())
 }
@@ -434,7 +436,8 @@ impl Journal{
     pub fn state(&self,id:&str,b:&mut Budget<'_>)->Result<Value>{b.charge(1,0)?;let record=required_state(&self.db,id)?;let specification=spec(&self.db,&record,&self.policy,b)?;let cp=checkpoint(&self.db,&record,&self.policy,b)?;
         let dependencies=resolved_dependencies(&self.db,&specification,&cp,&self.policy,b);
         let dependency_state=match dependencies{Ok(Some(pins))=>json!({"status":"available","fingerprints":pins}),Ok(None)=>json!({"status":"pending"}),Err(error)=>json!({"status":"invalidated","error":error.to_string()})};
-        let value=json!({"task":record,"checkpoint":cp,"dependencies":dependency_state,"productAcceptance":"not established by the scheduler","continuationSemantics":"explicit file-owned stage boundary; no serialized VM stack"});b.output(&value)?;Ok(value)
+        let boundary=if specification.continuation_protocol.as_deref()==Some(HOST_COLLECTION_PROTOCOL){"explicit authenticated host collection phase around the file-owned constructor; no serialized VM stack"}else{"explicit file-owned stage boundary; no serialized VM stack"};
+        let value=json!({"task":record,"checkpoint":cp,"dependencies":dependency_state,"productAcceptance":"not established by the scheduler","continuationSemantics":boundary});b.output(&value)?;Ok(value)
     }
     pub fn specification(&self,id:&str,b:&mut Budget<'_>)->Result<TaskSpec>{b.charge(1,0)?;spec(&self.db,&required_state(&self.db,id)?,&self.policy,b)}
     pub fn list(&self,after:Option<u64>,limit:u32,b:&mut Budget<'_>)->Result<Value>{
@@ -471,7 +474,7 @@ impl Journal{
                     db.execute("UPDATE tasks SET status='invalidated',reason=?2 WHERE id=?1",params![id,reason])?;pending.push(json!({"task":id,"reason":"dependency_invalidated"}));continue;
                 }
                 let Some(dependencies)=resolved_dependencies(db,&specification,&prior,policy,b)? else{pending.push(json!({"task":id,"reason":"dependency_pending"}));continue;};
-                if let Err(error)=a.validate(&specification,Some(&prior),b){
+                if let Err(error)=collection::live(db,&specification).and_then(|_|a.validate(&specification,Some(&prior),b)){
                     let reason=event(db,&id,"admission_pending",json!({"error":error.to_string()}),policy,b)?;
                     db.execute("UPDATE tasks SET status='paused',reason=?2 WHERE id=?1",params![id,reason])?;pending.push(json!({"task":id,"reason":"admission_pending","error":error.to_string()}));continue;
                 }
@@ -501,6 +504,7 @@ impl Journal{
     }
     pub fn validate_claim(&self,call:&StageCall,b:&mut Budget<'_>)->Result<()>{
         b.check()?;let current=required_state(&self.db,&call.spec.id)?;
+        collection::live(&self.db,&call.spec)?;
         if current.status!="running"||current.spec!=call.spec_digest||current.checkpoint!=call.checkpoint_digest||current.fence!=call.fence||current.claim.as_deref()!=Some(call.idempotence_key.as_str()){
             return Err("E_CANCELLED: current task stage authority was revoked".into());}
         if dependency_health(&self.db,&current.id,&self.policy,b)?.is_some(){return Err("E_DEPENDENCY_INVALIDATED: current task stage dependency".into());}
@@ -531,6 +535,7 @@ impl Journal{
         a.outcome(call,&outcome,b)?;
         self.write(b,|db,policy,root,b|{
             let current=Self::lease_state(db,root,lease)?;
+            collection::live(db,&call.spec)?;
             if current.status!="running"{return Err("E_CANCELLED: stage output promotion was revoked".into());}
             if spec(db,&current,policy,b)?!=call.spec||checkpoint(db,&current,policy,b)?!=call.prior{return Err("E_INTEGRITY: execution lease's immutable specification or checkpoint changed".into());}
             if dependency_health(db,&current.id,policy,b)?.is_some(){return Err("E_DEPENDENCY_INVALIDATED: stage output promotion was revoked".into());}
@@ -804,13 +809,17 @@ impl TaskReadBinding{
 
 /// A separate read connection observes durable revocation without holding the
 /// publication lock or allowing file-owned code to access the host filesystem.
-pub struct RevocationProbe{db:Connection,_storage:bounded_store::Registration,id:String,fence:u64,claim:String}
+pub struct RevocationProbe{db:Connection,_storage:bounded_store::Registration,id:String,fence:u64,claim:String,collection:Option<(String,String)>}
 impl RevocationProbe{
-    fn with_scope(root:&Path,id:String,fence:u64,claim:String)->Result<Self>{let storage=bounded_store::Registration::new(root,None,false)?;let db=storage.connect(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    fn with_scope(root:&Path,id:String,fence:u64,claim:String,collection:Option<(String,String)>)->Result<Self>{let storage=bounded_store::Registration::new(root,None,false)?;let db=storage.connect(OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(std::time::Duration::from_millis(0))?;db.pragma_update(None,"cache_size",-256i64)?;
-        Ok(Self{db,_storage:storage,id,fence,claim})}
-    pub fn open(root:&Path,call:&StageCall)->Result<Self>{Self::with_scope(root,call.spec.id.clone(),call.fence,call.idempotence_key.clone())}
+        Ok(Self{db,_storage:storage,id,fence,claim,collection})}
+    fn collection(call:&StageCall)->Result<Option<(String,String)>>{if call.spec.continuation_protocol.as_deref()==Some(HOST_COLLECTION_PROTOCOL){
+        Ok(Some((super::field(&call.spec.context["collection"],"run")?.into(),super::field(&call.spec.context["collection"],"scope")?.into())))
+    }else{Ok(None)}}
+    pub fn open(root:&Path,call:&StageCall)->Result<Self>{Self::with_scope(root,call.spec.id.clone(),call.fence,call.idempotence_key.clone(),Self::collection(call)?)}
     pub fn revoked(&self)->Result<bool>{let(status,fence,key):(String,u64,Option<String>)=self.db.query_row("SELECT status,fence,claim FROM tasks WHERE id=?1",[&self.id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+        if let Some((run,scope))=&self.collection{let active:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM collection_runs WHERE id=?1 AND scope=?2 AND status='active')",params![run,scope],|r|r.get(0))?;if !active{return Ok(true);}}
         Ok(status!="running"||fence!=self.fence||key.as_deref()!=Some(self.claim.as_str()))}
 }
 pub struct StageClock{wall:Instant,thread:cpu_time::ThreadTime,process:cpu_time::ProcessTime}
@@ -825,13 +834,13 @@ impl Watchdog{
         // Failure to obtain a CPU clock prevents execution. A process clock is
         // a conservative shared bound, not an attribution of other tasks' CPU
         // use to this stage. Both actual measures are retained in the receipt.
-        cpu_time::ProcessTime::try_now()?;let id=call.spec.id.clone();let fence=call.fence;let claim=call.idempotence_key.clone();let resources=call.resources.clone();
+        cpu_time::ProcessTime::try_now()?;let id=call.spec.id.clone();let fence=call.fence;let claim=call.idempotence_key.clone();let resources=call.resources.clone();let collection=RevocationProbe::collection(call)?;
         let stop=Arc::new(AtomicBool::new(false));let reason=Arc::new(Mutex::new(None));let stopped=stop.clone();let why=reason.clone();
         let thread=std::thread::Builder::new().name("asterion-task-budget".into()).spawn(move||{
             let start=Instant::now();let cpu=cpu_time::ProcessTime::try_now();
-            let mut probe=RevocationProbe::with_scope(&root,id.clone(),fence,claim.clone());let mut contention=0u32;
+            let mut probe=RevocationProbe::with_scope(&root,id.clone(),fence,claim.clone(),collection.clone());let mut contention=0u32;
             while !stopped.load(Ordering::Acquire){
-                if probe.as_ref().is_err_and(|error|storage_busy(error.as_ref()))&&contention<8{contention+=1;probe=RevocationProbe::with_scope(&root,id.clone(),fence,claim.clone());}
+                if probe.as_ref().is_err_and(|error|storage_busy(error.as_ref()))&&contention<8{contention+=1;probe=RevocationProbe::with_scope(&root,id.clone(),fence,claim.clone(),collection.clone());}
                 let failure=if outer.load(Ordering::Acquire){Some("E_CANCELLED: task host request cancelled".to_owned())}
                     else if start.elapsed().as_nanos()>u128::from(resources.wall_nanos){Some("E_RESOURCE_EXHAUSTED: task wall deadline".to_owned())}
                     else{match &cpu{Ok(clock)=>match clock.try_elapsed(){Ok(elapsed)if elapsed.as_nanos()<=u128::from(resources.cpu_nanos)=>None,Ok(_)=>Some("E_RESOURCE_EXHAUSTED: conservative shared process CPU bound".into()),Err(error)=>Some(format!("E_CAPABILITY: process CPU clock failed: {error}"))},Err(error)=>Some(format!("E_CAPABILITY: process CPU clock unavailable: {error}"))}};

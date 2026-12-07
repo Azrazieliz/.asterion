@@ -4,11 +4,12 @@
 use super::*;
 use super::learning_cycle::Work;
 
-#[path="native_creator_store.rs"]mod store;
+#[path="native_creator_store.rs"]pub(super) mod store;
 #[path="native_creator_source.rs"]mod evidence;
 #[path="native_creator_verify.rs"]mod verify;
 #[path="native_creator_successor.rs"]mod successor;
 #[path="native_creator_action.rs"]mod action;
+#[path="native_creator_retained.rs"]mod retained;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
 fn target<'a>(configuration:&'a Value,request:&Value)->Result<&'a Value>{
@@ -29,7 +30,7 @@ fn authority_scope(configuration:&Value)->Result<String>{
     }}
     operative::digest("native-creator-opening-authority",&scope)
 }
-fn admitted(state:&Value,evaluator:&Value)->Result<()>{
+pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result<()>{
     let review=&state["review"];let candidate=&state["candidate"];
     if review["verifier"]!=evaluator["revision"]||review["independent"]!=true||review["candidateDigest"]!=state["candidateDigest"]||
         review["candidateRevision"]!=candidate["revision"]||review["candidateSha256"]!=candidate["candidateSha256"]{
@@ -53,7 +54,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "targetFile":state["targetFile"],"inspection":if state["targetFile"]["hostView"]==true{"registered"}else{"unregistered"},
         "completedTasks":state["observations"].as_array().map(Vec::len).unwrap_or(0),"verification":state["reviewSummary"],
         "uncertainty":state["native"]["uncertainty"],"successor":state["successorSummary"],"pending":state["pending"],
-        "status":if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
+        "status":if published&&state["retainedCandidate"]==true{"independently_readmitted_unchanged_file"}else if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
     if state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
@@ -159,7 +160,7 @@ impl NativeSession{
             }
             let(plan,plan_digest)=self.creator_plan(&configuration,request,b)?;
             json!({"schema":"asterion.native-creator/1","id":id,"owner":self.source.namespace(),"baseline":self.source.revision(),"scope":scope,
-                "request":request,"requestDigest":digest,"planDigest":plan_digest,"plan":plan,"phase":"construction","sequence":0,"observations":[],"inspection":[],"attempt":0})
+                "request":request,"requestDigest":digest,"planDigest":plan_digest,"plan":plan,"phase":if target["reuseCandidate"].is_object(){"retained"}else{"construction"},"sequence":0,"observations":[],"inspection":[],"attempt":0})
         }else{current.ok_or("E_UNAVAILABLE: actual durable Creator job")?};
         let retained=crate::native_program::value_bytes(&state,b.limits.memory_bytes,0)?.checked_mul(3).ok_or("E_LIMIT: actual Creator state retention")?;
         let _state=self.reserve_external(retained)?;let saved=b.limits.memory_bytes;
@@ -181,6 +182,7 @@ impl NativeSession{
         let(plan,digest)=self.creator_plan(configuration,&state["request"],b)?;
         if state["planDigest"]!=digest||state["plan"]!=plan{return Err("E_STALE: actual independent frozen construction plan changed".into());}
         match operative::field(state,"phase")?{
+            "retained"=>{self.creator_prepare_retained(configuration,state,b,cancel)?;},
             "construction"=>{self.creator_source(work,configuration,state,b,cancel)?;state["phase"]=json!(if state["native"].is_object(){"materialization"}else{"fitting"});},
             "fitting"=>{self.creator_fit(configuration,state,b,cancel)?;},
             "assembly"=>{self.creator_source(work,configuration,state,b,cancel)?;state["phase"]=json!("materialization");},
@@ -191,7 +193,15 @@ impl NativeSession{
             "review"=>{
                 self.creator_review(configuration,state,b,cancel)?;
                 if admitted(state,&configuration["evaluator"]).is_ok(){state["phase"]=json!("publication");}
-                else{state["phase"]=json!("rejected");state["pending"]=json!("The actual independently reviewed candidate did not satisfy every mandatory obligation.");}
+                else if state["retainedCandidate"]==true{
+                    // Reuse is an independently measured proposal, never a
+                    // trusted old status. A failed current obligation starts
+                    // actual selective repair with the already observed
+                    // originals, retaining the negative independent result.
+                    state["retainedAdmission"]=json!({"candidate":state["candidate"],"review":state["review"],"receipt":state["reviewReceipt"],"accepted":false});
+                    for field in ["native","candidate","candidateDigest","closure","review","reviewSummary","reviewReceipt","inspectionPages","inspectionCursor"]{state[field]=Value::Null;}
+                    state["observations"]=json!([]);state["inspection"]=json!([]);state["retainedCandidate"]=json!(false);state["phase"]=json!("fitting");
+                }else{state["phase"]=json!("rejected");state["pending"]=json!("The actual independently reviewed candidate did not satisfy every mandatory obligation.");}
             },
             "publication"=>{
                 let result=self.creator_publish(configuration,state,b,cancel)?;

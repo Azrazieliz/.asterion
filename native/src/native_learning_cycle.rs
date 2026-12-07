@@ -135,8 +135,13 @@ impl NativeSession{
             "trustedKeys":self.trust.keys.iter().map(|(namespace,keys)|(namespace.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
             "revokedKeys":self.trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>(),
             "minimumEpochs":self.trust.minimum_epoch.iter().map(|(namespace,epoch)|(namespace.to_string(),*epoch)).collect::<BTreeMap<_,_>>()});
-        b.check()?;let session=NativeSession::open(path,&options)?;b.check()?;
-        let reads=session.source.reader.recovery().metadata_read_bytes;b.charge(reads.div_ceil(32)+1,reads)?;
+        let previous=b.limits.clone();
+        b.limits=Limits{work:b.work.saturating_add(limits.work).min(previous.work),
+            read_bytes:b.read_bytes.saturating_add(limits.read_bytes).min(previous.read_bytes),
+            output_bytes:b.output_bytes.saturating_add(limits.output_bytes).min(previous.output_bytes),
+            branches:b.branches.saturating_add(limits.branches).min(previous.branches),
+            memory_bytes:limits.memory_bytes,depth:limits.depth};
+        let opened=NativeSession::open_metered(path,&options,b);b.limits=previous;let session=opened?;b.check()?;
         if session.source.revision()!=revision{return Err("E_STALE: learning child opened another pinned revision".into());}
         Ok((session,reservation))
     }

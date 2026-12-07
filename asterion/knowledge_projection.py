@@ -19,6 +19,9 @@ from .knowledge_character import native_mesh_functions
 def projection_policy(value):
     if value is None:
         return None
+    if isinstance(value, dict) and value.get("model") == "perspective-articulated-image/1":
+        from .knowledge_articulated_projection import validate_policy
+        return validate_policy(value)
     if not isinstance(value, dict) or value.get("model") != "affine-image/1" or value.get("independent") is not True or not value.get("revision") or not value.get("evidence"):
         raise OwnedFault("invalid_calibration", "Image projection requires independently evaluated affine-image calibration")
     for field, minimum in (("minimum_fit_anchors", 4), ("minimum_heldout_anchors", 1), ("holdout_stride", 2)):
@@ -33,7 +36,7 @@ def projection_policy(value):
     return value
 
 
-def compile_character_project_graph(profile_id, geometry_operation, pose_operation, articulation):
+def _compile_affine_character_project_graph(profile_id, geometry_operation, pose_operation, articulation):
     functions = native_mesh_functions()
     def define(name, parameters, body):
         functions["projection." + name] = {"parameters": parameters, "body": body}
@@ -115,7 +118,7 @@ def compile_character_project_graph(profile_id, geometry_operation, pose_operati
         ("matches", Filter(V("heldout"), Q("eq", G(V("item"), "/canonical"), At(V("entry"), C(0)))))],
         T(Q("eq", Len(V("matches")), C(1)), updated, V("node"))))
     projected_nodes = Obj(Map(V("canonical"), List(At(V("item"), C(0)),
-        call("node", V("item"), V("holdoutRows"), V("source"), G(V("geometry"), "/source"), V("policy"))))
+        call("node", V("item"), V("holdoutRows"), V("source"), G(V("geometry"), "/source"), V("policy")))))
     success = L([("holdoutRows", heldout_rows)],
         R(graph=Merge(graph, R(nodes=projected_nodes)),
             projection=Merge(V("fitted"), R(state=C("heldout-projection"), model=C("affine-image/1"),
@@ -137,3 +140,12 @@ def compile_character_project_graph(profile_id, geometry_operation, pose_operati
         ("canonical", Entries(G(graph, "/nodes"))), ("observations", Entries(G(I("/observed"), "/nodes"))),
         ("anchors", anchors), ("rawPairs", pair_rows), ("pairs", unique)],
         Require(policy_valid, body, "calibrated-projection-domain")), functions)
+
+
+def compile_character_project_graph(profile_id, geometry_operation, pose_operation, articulation):
+    """Preserve direct affine use and add actual owned articulated inference."""
+    from .knowledge_articulated_projection import MODEL, compile_articulated_projection
+    affine = _compile_affine_character_project_graph(profile_id, geometry_operation, pose_operation, articulation)
+    articulated = compile_articulated_projection(profile_id, geometry_operation, articulation, affine["functions"])
+    return Program(T(Q("eq", G(I("/policy"), "/model"), C(MODEL)), articulated["body"], affine["body"]),
+                   articulated["functions"])

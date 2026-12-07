@@ -22,14 +22,16 @@ def object_schema(fields):
     return {"type": "object", "properties": fields, "required": sorted(fields), "additionalProperties": False}
 
 
-def selected_text_catalog(context, catalog, native_query, budget):
-    """Admit actual selected read targets without granting canonical editing."""
+def selected_native_catalog(context, catalog, native_query, budget):
+    """Ground actual selected native content without granting canonical editing."""
     selected = context.get("text_selection")
-    if selected is None:
+    handle = context.get("selection")
+    if handle is None:
         return catalog
-    handle = context.get("selection") or {}
-    if native_query is None or handle.get("namespace") != catalog["namespace"] or handle.get("revision") != catalog["revision"] or handle.get("selector") != selected.get("path"):
-        raise OwnedFault("unavailable_scope", "Selected text requires its exact owner and actual native read capability")
+    if native_query is None or handle.get("namespace") != catalog["namespace"] or handle.get("revision") != catalog["revision"]:
+        raise OwnedFault("unavailable_scope", "Selected content requires its exact owner and actual native read capability")
+    if selected is not None and handle.get("selector") != selected.get("path"):
+        raise OwnedFault("invalid_selection", "The literal range differs from its exact native field")
     response = native_query({"operation": "get", "namespace": handle["namespace"], "revision": handle["revision"],
         "kind": "objects", "id": handle["object"], "pointer": "", "limit": 1}, budget)
     records = response.get("records", [])
@@ -38,37 +40,49 @@ def selected_text_catalog(context, catalog, native_query, budget):
     actual = records[0]
 
     def at(path):
-        if not isinstance(path, str) or not path.startswith("/") or len(path) > 4096:
-            raise OwnedFault("invalid_selection", "The native text pointer is invalid")
+        if not isinstance(path, str) or (path and not path.startswith("/")) or len(path) > 4096:
+            raise OwnedFault("invalid_selection", "The native content pointer is invalid")
+        if path == "":
+            return actual
         value = actual
         try:
             for component in path[1:].split("/"):
                 component = component.replace("~1", "/").replace("~0", "~")
                 value = value[int(component)] if isinstance(value, list) else value[component]
         except (KeyError, IndexError, ValueError, TypeError) as error:
-            raise OwnedFault("stale_receipt", "The selected native text binding is no longer present") from error
+            raise OwnedFault("stale_receipt", "The selected native binding is no longer present") from error
         return value
 
-    literal = at(selected["path"])
-    start, end = selected.get("start"), selected.get("end")
-    if not isinstance(literal, str) or type(start) is not int or type(end) is not int or not 0 <= start < end <= len(literal):
-        raise OwnedFault("invalid_selection", "The literal native Unicode text interval is invalid")
-    encoded = literal.encode("utf-8")
-    budget.charge(work=len(encoded) * 4 + len(literal))
-    if sha256(encoded).hexdigest() != selected.get("sha256") or literal[start:end] != selected.get("text"):
-        raise OwnedFault("stale_receipt", "The actual text differs from the selected source or quotation")
-    links = selected.get("links")
-    if not isinstance(links, list) or len(links) > 1024:
-        raise OwnedFault("invalid_selection", "The selected native semantic context is unbounded")
-    for link in links:
-        budget.charge(work=1)
-        if at(link["path"]) != link.get("native"):
-            raise OwnedFault("stale_receipt", "The retained semantic context differs from its actual native source")
+    path = handle.get("selector", "")
+    value = at(path)
+    links = []
+    if selected is not None:
+        literal = value
+        start, end = selected.get("start"), selected.get("end")
+        if not isinstance(literal, str) or type(start) is not int or type(end) is not int or not 0 <= start < end <= len(literal):
+            raise OwnedFault("invalid_selection", "The literal native Unicode text interval is invalid")
+        encoded = literal.encode("utf-8")
+        budget.charge(work=len(encoded) * 4 + len(literal))
+        if sha256(encoded).hexdigest() != selected.get("sha256") or literal[start:end] != selected.get("text"):
+            raise OwnedFault("stale_receipt", "The actual text differs from the selected source or quotation")
+        links = selected.get("links")
+        if not isinstance(links, list) or len(links) > 1024:
+            raise OwnedFault("invalid_selection", "The selected native semantic context is unbounded")
+        for link in links:
+            budget.charge(work=1)
+            if at(link["path"]) != link.get("native"):
+                raise OwnedFault("stale_receipt", "The retained semantic context differs from its actual native source")
+        value = selected
     objects = list(catalog["records"].get("objects", []))
     if not any(record["id"] == handle["object"] for record in objects):
         objects.append({"id": handle["object"], "queryable": True, "type": actual["type"]})
     return {**catalog, "records": {**catalog["records"], "objects": objects},
-        "query_pointers": sorted(set(catalog["query_pointers"]) | {selected["path"]} | {link["path"] for link in links})}
+        "query_pointers": sorted(set(catalog["query_pointers"]) | {path} | {link["path"] for link in links}),
+        "selected_native": {"object": handle["object"], "type": actual["type"], "path": path, "value": value}}
+
+
+# Retained source callers use the same complete implementation.
+selected_text_catalog = selected_native_catalog
 
 
 def proposal_schema(context, catalog):
@@ -207,7 +221,7 @@ class RequestResolver:
         if captured["numeric_policy"] != "strict-reference-v1" or captured["resolver_revision"] != self.bundle.revision:
             raise OwnedFault("stale_receipt", "Resolver or numerical policy differs from captured context")
         catalog = self.catalog_reader(captured, budget)
-        catalog = selected_text_catalog(captured, catalog, self.native_query, budget)
+        catalog = selected_native_catalog(captured, catalog, self.native_query, budget)
         if catalog.get("canonical_maintenance"):
             if self.native_query is None:
                 raise OwnedFault("unavailable_scope", "Canonical language resolution requires the existing native query capability")

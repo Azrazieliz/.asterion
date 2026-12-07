@@ -1,0 +1,137 @@
+//! Exact finite-input orientation and surface intersection predicates.
+//! Incidence is supplied by the actual mesh. Equal coordinates do not silently
+//! weld different vertices or authorize contact between independent surfaces.
+use super::{Arithmetic,Budget,Bvh,Point,Triangle,Result,EXACT_SCRATCH,exponent,next_up};
+use num_bigint::{BigInt,Sign};
+use std::{cmp::Ordering,sync::atomic::AtomicBool};
+
+fn opposite(a:Sign,b:Sign)->bool{matches!((a,b),(Sign::Plus,Sign::Minus)|(Sign::Minus,Sign::Plus))}
+fn orient2(points:[[f64;2];3],a:&mut Arithmetic<'_>)->Result<BigInt>{
+    let e=exponent(points.into_iter().flatten());let p=points.map(|v|[v[0],v[1],0.]);
+    let p0=a.vector(p[0],e)?;let p1=a.vector(p[1],e)?;let p2=a.vector(p[2],e)?;
+    let x=a.vector_sub(&p1,&p0)?;let y=a.vector_sub(&p2,&p0)?;let u=a.mul(&x[0],&y[1])?;let v=a.mul(&x[1],&y[0])?;a.sub(&u,&v)
+}
+fn orient3(points:[Point;4],a:&mut Arithmetic<'_>)->Result<BigInt>{
+    let e=exponent(points.into_iter().flatten());let p0=a.vector(points[0],e)?;let p1=a.vector(points[1],e)?;
+    let p2=a.vector(points[2],e)?;let p3=a.vector(points[3],e)?;
+    let x=a.vector_sub(&p1,&p0)?;let y=a.vector_sub(&p2,&p0)?;let z=a.vector_sub(&p3,&p0)?;let cross=a.cross(&x,&y)?;a.dot(&cross,&z)
+}
+fn sign_order(sign:Sign)->Ordering{match sign{Sign::Minus=>Ordering::Less,Sign::NoSign=>Ordering::Equal,Sign::Plus=>Ordering::Greater}}
+pub fn orientation_2d(points:[[f64;2];3],b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
+    if points.iter().flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite exact planar coordinates".into());}
+    b.reserve(EXACT_SCRATCH)?;let result=orient2(points,&mut Arithmetic{budget:b,cancel:c}).map(|v|sign_order(v.sign()));b.release(EXACT_SCRATCH);result
+}
+pub fn orientation_3d(points:[Point;4],b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
+    if points.iter().flatten().any(|v|!v.is_finite()){return Err("E_TYPE: finite exact spatial coordinates".into());}
+    b.reserve(EXACT_SCRATCH)?;let result=orient3(points,&mut Arithmetic{budget:b,cancel:c}).map(|v|sign_order(v.sign()));b.release(EXACT_SCRATCH);result
+}
+/// A conservative Euclidean-distance bound uses the enclosing L1 norm. The
+/// exact finite coordinate difference is enclosed before each positive sum.
+pub fn distance_upper_add(mut total:f64,a:Point,z:Point)->Result<f64>{
+    if !total.is_finite()||total<0.||a.iter().chain(&z).any(|v|!v.is_finite()){return Err("E_TYPE: finite nonnegative geometric error bound".into());}
+    for axis in 0..3{if a[axis]==z[axis]{continue;}let difference=next_up((a[axis]-z[axis]).abs());total=next_up(total+difference);}
+    if !total.is_finite(){return Err("E_NUMERIC: finite geometric bound exhausted".into());}Ok(total)
+}
+pub fn midpoint_with_error(first:Point,second:Point,b:&mut Budget,c:&AtomicBool)->Result<(Point,f64)>{
+    if first.iter().chain(&second).any(|v|!v.is_finite()){return Err("E_TYPE: finite actual split edge".into());}
+    b.reserve(EXACT_SCRATCH)?;let result=(||->Result<(Point,f64)>{let mut a=Arithmetic{budget:b,cancel:c};
+        let e=exponent(first.into_iter().chain(second));let mut position=[0.;3];let mut error=0.;
+        for axis in 0..3{let x=a.scaled(first[axis],e)?;let z=a.scaled(second[axis],e)?;let sum=a.add(&x,&z)?;
+            let two=BigInt::from(2u8);let(n,d)=if e<0{(sum,a.shift(&two,e.unsigned_abs()as usize)?)}else{(a.shift(&sum,e as usize)?,two)};
+            let display=a.display(&n,&d)?;position[axis]=display.value;
+            if display.lower!=display.upper{let extent=next_up((display.value-display.lower).abs().max((display.upper-display.value).abs()));error=next_up(error+extent);}
+        }if !error.is_finite(){return Err("E_NUMERIC: midpoint error bound".into());}Ok((position,error))
+    })();b.release(EXACT_SCRATCH);result
+}
+fn project(points:Triangle,a:&mut Arithmetic<'_>)->Result<usize>{
+    let e=exponent(points.into_iter().flatten());let p0=a.vector(points[0],e)?;let p1=a.vector(points[1],e)?;let p2=a.vector(points[2],e)?;
+    let u=a.vector_sub(&p1,&p0)?;let v=a.vector_sub(&p2,&p0)?;
+    a.cross(&u,&v)?.iter().position(|v|v.sign()!=Sign::NoSign).ok_or_else(||"E_GEOMETRY: exact degenerate surface".into())
+}
+fn planar(p:Point,axis:usize)->[f64;2]{[p[(axis+1)%3],p[(axis+2)%3]]}
+fn on_segment(p:[f64;2],x:[f64;2],y:[f64;2])->bool{(0..2).all(|k|p[k]>=x[k].min(y[k])&&p[k]<=x[k].max(y[k]))}
+fn inside(point:[f64;2],triangle:[[f64;2];3],a:&mut Arithmetic<'_>)->Result<bool>{
+    let mut positive=false;let mut negative=false;
+    for i in 0..3{match orient2([triangle[i],triangle[(i+1)%3],point],a)?.sign(){Sign::Plus=>positive=true,Sign::Minus=>negative=true,Sign::NoSign=>{}}}
+    Ok(!(positive&&negative))
+}
+fn segment_overlap(x:[[f64;2];2],xi:[usize;2],y:[[f64;2];2],yi:[usize;2],a:&mut Arithmetic<'_>)->Result<bool>{
+    let first=[orient2([x[0],x[1],y[0]],a)?.sign(),orient2([x[0],x[1],y[1]],a)?.sign()];
+    let second=[orient2([y[0],y[1],x[0]],a)?.sign(),orient2([y[0],y[1],x[1]],a)?.sign()];
+    if opposite(first[0],first[1])&&opposite(second[0],second[1]){return Ok(true);}
+    // A shared vertex is the sole allowed endpoint contact. Collinear overlap
+    // beyond that vertex has an unshared endpoint on the other segment. The
+    // identical, explicitly shared edge is admitted by the same rule.
+    for i in 0..2{
+        if first[i]==Sign::NoSign&&on_segment(y[i],x[0],x[1])&&!xi.contains(&yi[i]){return Ok(true);}
+        if second[i]==Sign::NoSign&&on_segment(x[i],y[0],y[1])&&!yi.contains(&xi[i]){return Ok(true);}
+    }Ok(false)
+}
+fn planar_segment(segment:[Point;2],ids:[usize;2],triangle:Triangle,vertices:[usize;3],a:&mut Arithmetic<'_>)->Result<bool>{
+    let axis=project(triangle,a)?;let line=segment.map(|p|planar(p,axis));let tri=triangle.map(|p|planar(p,axis));
+    for i in 0..2{if !vertices.contains(&ids[i])&&inside(line[i],tri,a)?{return Ok(true);}}
+    for i in 0..3{if segment_overlap(line,ids,[tri[i],tri[(i+1)%3]],[vertices[i],vertices[(i+1)%3]],a)?{return Ok(true);}}Ok(false)
+}
+fn segment_triangle(segment:[Point;2],ids:[usize;2],triangle:Triangle,vertices:[usize;3],a:&mut Arithmetic<'_>)->Result<bool>{
+    let e=exponent(triangle.into_iter().flatten().chain(segment.into_iter().flatten()));
+    let p0=a.vector(triangle[0],e)?;let p1=a.vector(triangle[1],e)?;let p2=a.vector(triangle[2],e)?;
+    let origin=a.vector(segment[0],e)?;let end=a.vector(segment[1],e)?;let direction=a.vector_sub(&end,&origin)?;
+    let e1=a.vector_sub(&p1,&p0)?;let e2=a.vector_sub(&p2,&p0)?;let cross=a.cross(&direction,&e2)?;let mut d=a.dot(&e1,&cross)?;
+    if d.sign()==Sign::NoSign{
+        if orient3([triangle[0],triangle[1],triangle[2],segment[0]],a)?.sign()==Sign::NoSign{return planar_segment(segment,ids,triangle,vertices,a);}return Ok(false);
+    }
+    let s=a.vector_sub(&origin,&p0)?;let mut u=a.dot(&s,&cross)?;let q=a.cross(&s,&e1)?;let mut v=a.dot(&direction,&q)?;let mut n=a.dot(&e2,&q)?;
+    if d.sign()==Sign::Minus{d=-d;u=-u;v=-v;n=-n;}
+    let sum=a.add(&u,&v)?;
+    if u.sign()==Sign::Minus||v.sign()==Sign::Minus||n.sign()==Sign::Minus||a.compare(&sum,&d)?==Ordering::Greater||a.compare(&n,&d)?==Ordering::Greater{return Ok(false);}
+    if n.sign()==Sign::NoSign&&vertices.contains(&ids[0]){return Ok(false);}
+    if a.compare(&n,&d)?==Ordering::Equal&&vertices.contains(&ids[1]){return Ok(false);}Ok(true)
+}
+fn intersects(first:Triangle,fi:[usize;3],second:Triangle,si:[usize;3],a:&mut Arithmetic<'_>)->Result<bool>{
+    for i in 0..3{for j in 0..3{if fi[i]==si[j]&&first[i]!=second[j]{return Err("E_IDENTITY: one surface vertex has different coordinates".into());}}}
+    let mut signs=[Sign::NoSign;3];for i in 0..3{signs[i]=orient3([first[0],first[1],first[2],second[i]],a)?.sign();}
+    if signs.iter().all(|v|*v==Sign::Plus)||signs.iter().all(|v|*v==Sign::Minus){return Ok(false);}
+    if signs.iter().all(|v|*v==Sign::NoSign){
+        let axis=project(first,a)?;let p=first.map(|p|planar(p,axis));let q=second.map(|p|planar(p,axis));
+        for i in 0..3{if !si.contains(&fi[i])&&inside(p[i],q,a)?||!fi.contains(&si[i])&&inside(q[i],p,a)?{return Ok(true);}}
+        for i in 0..3{for j in 0..3{if segment_overlap([p[i],p[(i+1)%3]],[fi[i],fi[(i+1)%3]],
+            [q[j],q[(j+1)%3]],[si[j],si[(j+1)%3]],a)?{return Ok(true);}}}
+        // Duplicated incidence is invalid even when its three IDs coincide.
+        return Ok(fi.iter().all(|i|si.contains(i)));
+    }
+    for i in 0..3{
+        if segment_triangle([first[i],first[(i+1)%3]],[fi[i],fi[(i+1)%3]],second,si,a)?
+            ||segment_triangle([second[i],second[(i+1)%3]],[si[i],si[(i+1)%3]],first,fi,a)?{return Ok(true);}
+    }Ok(false)
+}
+
+impl Bvh{
+    /// Enumerate actual overlapping leaf bounds, then evaluate exact triangle
+    /// predicates. Only explicitly shared mesh vertices/edges may touch.
+    /// The count bounds *tested* pairs, never an arbitrarily sampled subset.
+    pub fn surface_intersections(&self,vertices:&[[usize;3]],maximum_pairs:usize,maximum_findings:usize,b:&mut Budget,c:&AtomicBool)->Result<(usize,Vec<[usize;2]>)>{
+        if vertices.len()!=self.triangles.len()||maximum_pairs==0||maximum_findings==0{return Err("E_TYPE: complete bounded surface incidence check".into());}
+        let workspace=(self.nodes.len()as u64).checked_mul(64).and_then(|n|n.checked_add((maximum_findings as u64).checked_mul(32)?))
+            .and_then(|n|n.checked_add(EXACT_SCRATCH+4096)).ok_or("E_LIMIT: exact surface pair workspace")?;b.reserve(workspace)?;
+        let result=(||->Result<(usize,Vec<[usize;2]>)>{
+            let mut queue=Vec::new();queue.try_reserve_exact(self.nodes.len().saturating_mul(4))?;
+            if let Some(root)=self.root{queue.push((root,root));}let mut tested=0usize;let mut findings=Vec::new();
+            findings.try_reserve_exact(maximum_findings)?;
+            while let Some((left,right))=queue.pop(){b.charge(12,c)?;let a=&self.nodes[left];let z=&self.nodes[right];
+                if (0..3).any(|axis|a.bounds.upper[axis]<z.bounds.lower[axis]||z.bounds.upper[axis]<a.bounds.lower[axis]){continue;}
+                if left==right{if let Some([l,r])=a.children{queue.push((r,r));queue.push((l,r));queue.push((l,l));continue;}}
+                else if let Some(children)=a.children.filter(|_|z.children.is_none()||a.end-a.start>=z.end-z.start){for child in children{queue.push((child,right));}continue;}
+                else if let Some(children)=z.children{for child in children{queue.push((left,child));}continue;}
+                for first in a.start..a.end{for second in z.start..z.end{
+                    if left==right&&first>=second{continue;}b.charge(12,c)?;
+                    let i=self.order[first];let j=self.order[second];let p=&self.triangles[i];let q=&self.triangles[j];
+                    if (0..3).any(|axis|p.bounds.upper[axis]<q.bounds.lower[axis]||q.bounds.upper[axis]<p.bounds.lower[axis]){continue;}
+                    if tested==maximum_pairs{return Err("E_LIMIT: complete surface intersection proof exceeds its admitted pair bound".into());}tested+=1;
+                    if intersects(p.points,vertices[i],q.points,vertices[j],&mut Arithmetic{budget:b,cancel:c})?{
+                        findings.push([i,j]);if findings.len()==maximum_findings{return Ok((tested,findings));}
+                    }
+                }}
+            }Ok((tested,findings))
+        })();b.release(workspace);result
+    }
+}

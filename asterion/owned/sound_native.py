@@ -252,7 +252,8 @@ def sound_program(namespace,plan,operations):
         signalGraph=var("signal_graph"),signalGraphState=get(var("mix"),"/state"),signalGraphReceipt=get(var("mix"),"/measurement"),mastering=get(var("master"),"/measurement"),seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
     output=native_result("E05",namespace,plan,payload=record(sampleRate=const(plan["sample_rate"]),samples=var("output_samples"),channels=get(var("master"),"/signal/shape/1"),
         channelLayout=branch(compare("eq",var("signal_graph"),const(None)),const(["FL","FR"]),get(var("signal_graph"),"/channelLayout")),
-        score=var("score"),nativeScore=get(inputs,"/nativeScore",None),stems=map_(var("stem_records"),"row",record(object=get(var("row"),"/object"),id=get(var("row"),"/stem/id")))),
+        score=var("score"),nativeScore=get(inputs,"/nativeScore",None),sameTimeOrigin=const(True),
+        stems=map_(var("stem_records"),"row",record(object=get(var("row"),"/object"),id=get(var("row"),"/stem/id")))),
         construction=retained,encoded=var("encoded_output"),format_="wav",medium="media:audio",alternate_exports=(("flac",var("encoded_flac")),))
     body=bind(values,bind([("result",output)],merge(var("result"),record(
         artifacts=concat(get(var("result"),"/artifacts"),map_(var("stem_records"),"row",record(id=get(var("row"),"/resource"),

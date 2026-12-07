@@ -61,9 +61,26 @@ fn smallest_eigen(mut normal:[[f64;12];12],sweeps:usize,tolerance:f64,rank:f64,b
 }
 
 pub fn fit(fitting:&Value,heldout:&Value,model:&str,policy:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
-    let rows=fitting.as_array().ok_or("E_TYPE: camera fitting pairs")?;let check=heldout.as_array().ok_or("E_TYPE: camera held-out pairs")?;
-    let minimum=count(&policy["minimumFitAnchors"])?;let held_minimum=count(&policy["minimumHeldoutAnchors"])?;
-    let fit_max=positive(&policy["maximumFitRmsSigma"])?;let held_max=positive(&policy["maximumHeldoutRmsSigma"])?;let depth=positive(&policy["minimumDepth"])?;
+    solve(fitting,Some(heldout),model,policy,budget,cancel)
+}
+
+/// Fit-only numerical estimate for an owned outer pose/correspondence search.
+/// There is deliberately no held-out input or independent acceptance decision.
+/// The caller freezes its selected camera and pose before evaluating a separate
+/// observation partition; duplicating fitting pairs as "heldout" is unnecessary.
+pub fn estimate(fitting:&Value,model:&str,policy:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    if model!="perspective"{return Err("E_TYPE: fit-only camera estimator requires perspective".into());}
+    solve(fitting,None,model,policy,budget,cancel)
+}
+
+fn solve(fitting:&Value,heldout:Option<&Value>,model:&str,policy:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    let rows=fitting.as_array().ok_or("E_TYPE: camera fitting pairs")?;
+    let check=match heldout{Some(value)=>value.as_array().ok_or("E_TYPE: camera held-out pairs")?.as_slice(),None=>&[]};
+    let minimum=count(&policy["minimumFitAnchors"])?;
+    let (held_minimum,fit_max,held_max)=if heldout.is_some(){
+        (count(&policy["minimumHeldoutAnchors"])? ,positive(&policy["maximumFitRmsSigma"])? ,positive(&policy["maximumHeldoutRmsSigma"])? )
+    }else{(0,0.,0.)};
+    let depth=positive(&policy["minimumDepth"])?;
     if !matches!(model,"affine"|"perspective")||minimum<(if model=="affine"{4}else{6}){return Err("E_TYPE: supported camera model and independent anchor support".into());}
     if rows.len()<minimum||check.len()<held_minimum{return Ok(unresolved("insufficient-independent-camera-anchor-support"));}
     let memory=(rows.len()as u64).checked_add(check.len()as u64).and_then(|n|n.checked_mul(4096)).and_then(|n|n.checked_add(64<<10)).ok_or("E_LIMIT: camera workspace")?;
@@ -71,7 +88,7 @@ pub fn fit(fitting:&Value,heldout:&Value,model:&str,policy:&Value,budget:&mut Bu
         let mut samples=Vec::with_capacity(rows.len());let mut checks=Vec::with_capacity(check.len());
         for row in rows{budget.charge(12,cancel)?;samples.push(sample(row)?);}for row in check{budget.charge(12,cancel)?;checks.push(sample(row)?);}
         let(matrix,iterations)=if model=="affine"{
-            let actual=super::affine::fit(fitting,heldout,&policy["affine"],budget,cancel)?;
+            let actual=super::affine::fit(fitting,heldout.ok_or("E_TYPE: independently checked affine camera")?,&policy["affine"],budget,cancel)?;
             if actual["state"]!="fitted"{return Ok(actual);}
             let center=vector::<3>(&actual["center"])?;let scale=positive(&actual["scale"])?;let mut matrix=[[0.;4];3];matrix[2][3]=1.;
             for axis in 0..2{let slopes=vector::<3>(&actual["axes"][axis]["slope"])?;
@@ -117,6 +134,12 @@ pub fn fit(fitting:&Value,heldout:&Value,model:&str,policy:&Value,budget:&mut Bu
         };
         if matrix.iter().flatten().any(|x|!x.is_finite()){return Ok(unresolved("nonfinite-camera-solution"));}
         let Some((fit_rms,fit_rows))=residual(&matrix,&samples,depth,budget,cancel)?else{return Ok(unresolved("invalid-camera-fitting-projection"));};
+        if heldout.is_none(){
+            return Ok(json!({"state":"estimated","model":model,"matrix":matrix,"fitRmsSigma":fit_rms,"fit":fit_rows,
+                "iterations":iterations,"evaluationScope":"fitting-only-no-independent-evidence","independentlyAccepted":false,
+                "physicalIntrinsicsEstablished":false,"worldScaleEstablished":false,"calibrationEstablished":false,
+                "numericPolicy":"normalized-weighted-projective-pairs/v1","canonicalWrite":false}));
+        }
         let Some((held_rms,held_rows))=residual(&matrix,&checks,depth,budget,cancel)?else{return Ok(unresolved("invalid-camera-heldout-projection"));};
         if fit_rms>fit_max||held_rms>held_max{return Ok(json!({"state":"unresolved","reason":"independent-camera-reprojection-outside-policy",
             "fitRmsSigma":fit_rms,"heldoutRmsSigma":held_rms,"calibrationEstablished":false}));}
@@ -124,4 +147,48 @@ pub fn fit(fitting:&Value,heldout:&Value,model:&str,policy:&Value,budget:&mut Bu
             "iterations":iterations,"physicalIntrinsicsEstablished":false,"worldScaleEstablished":false,"calibrationEstablished":false,
             "numericPolicy":"normalized-weighted-projective-pairs/v1","canonicalWrite":false}))
     })();budget.release(memory);result
+}
+
+#[cfg(test)]
+mod tests{
+    // Authored numeric counterexamples only. Deferred until the owner permits
+    // execution; these values are never installed as acquired calibration.
+    use super::*;
+    fn policy()->Value{json!({"minimumFitAnchors":6,"minimumHeldoutAnchors":2,"maximumFitRmsSigma":0.001,
+        "maximumHeldoutRmsSigma":0.001,"minimumDepth":1e-8,"iterations":4,"huberSigma":3.,
+        "eigenSweeps":96,"eigenTolerance":1e-13,"rankTolerance":1e-10})}
+    fn samples()->(Value,Value){
+        let mut fitting=Vec::new();let mut heldout=Vec::new();let mut ordinal=0;
+        for x in[-1.,0.,1.]{for y in[-1.,0.,1.]{for z in[2.,3.,4.]{
+            let denominator=0.05*x+0.08*y+z+1.;
+            let row=json!({"point":[x,y,z],"image":[(2.*x+0.1*y+0.2*z+3.)/denominator,
+                (0.2*x+2.*y+0.1*z+4.)/denominator],"sigma":[0.1,0.1]});
+            if ordinal%4==0{heldout.push(row);}else{fitting.push(row);}ordinal+=1;
+        }}}(json!(fitting),json!(heldout))
+    }
+    #[test]fn fit_only_camera_does_not_require_or_invent_independent_observations()->Result<()>{
+        let(fitting,_)=samples();let mut owned=policy();owned.as_object_mut().unwrap().remove("minimumHeldoutAnchors");
+        owned.as_object_mut().unwrap().remove("maximumHeldoutRmsSigma");owned.as_object_mut().unwrap().remove("maximumFitRmsSigma");
+        let mut budget=Budget::new(16<<20,100_000_000);
+        let result=estimate(&fitting,"perspective",&owned,&mut budget,&AtomicBool::new(false))?;
+        assert_eq!(result["state"],"estimated");assert_eq!(result["evaluationScope"],"fitting-only-no-independent-evidence");
+        assert_eq!(result["independentlyAccepted"],false);assert!(result.get("heldout").is_none());
+        assert!(result["fitRmsSigma"].as_f64().unwrap()<0.001);assert!(budget.work>0&&budget.peak_bytes>0);Ok(())
+    }
+    #[test]fn heldout_rejection_cannot_change_the_fit_only_camera()->Result<()>{
+        let(fitting,mut heldout)=samples();let cancel=AtomicBool::new(false);
+        let before=estimate(&fitting,"perspective",&policy(),&mut Budget::new(16<<20,100_000_000),&cancel)?;
+        heldout[0]["image"][0]=json!(heldout[0]["image"][0].as_f64().unwrap()+100.);
+        let checked=fit(&fitting,&heldout,"perspective",&policy(),&mut Budget::new(16<<20,100_000_000),&cancel)?;
+        let after=estimate(&fitting,"perspective",&policy(),&mut Budget::new(16<<20,100_000_000),&cancel)?;
+        assert_eq!(checked["state"],"unresolved");assert_eq!(before,after);Ok(())
+    }
+    #[test]fn degenerate_and_exhausted_estimation_does_not_create_a_camera()->Result<()>{
+        let rows=json!((0..12).map(|i|json!({"point":[i,0,2],"image":[i,1],"sigma":[0.1,0.1]})).collect::<Vec<_>>());
+        let result=estimate(&rows,"perspective",&policy(),&mut Budget::new(16<<20,100_000_000),&AtomicBool::new(false))?;
+        assert_eq!(result["state"],"unresolved");assert!(result.get("matrix").is_none());
+        let(fitting,_)=samples();assert!(estimate(&fitting,"perspective",&policy(),&mut Budget::new(1,100_000_000),&AtomicBool::new(false)).is_err());
+        assert!(estimate(&fitting,"perspective",&policy(),&mut Budget::new(16<<20,1),&AtomicBool::new(false)).is_err());
+        assert!(estimate(&fitting,"perspective",&policy(),&mut Budget::new(16<<20,100_000_000),&AtomicBool::new(true)).is_err());Ok(())
+    }
 }

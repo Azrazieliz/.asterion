@@ -10,6 +10,8 @@ use crate::{owned_inference::Budget,Result};
 use num_bigint::{BigInt,Sign};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::BTreeMap,sync::atomic::AtomicBool};
+#[path="native_geometry_predicates.rs"]mod predicates;
+pub use predicates::{orientation_2d,orientation_3d,midpoint_with_error,distance_upper_add};
 
 pub type Point=[f64;3];
 pub type Triangle=[Point;3];

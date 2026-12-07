@@ -27,8 +27,7 @@ impl NativeAdmission{
         let mut limits=ReadLimits::default();limits.live_decode_bytes=memory;limits.directory_bytes=limits.directory_bytes.min(memory/4).min(remaining);
         limits.directory_entries=limits.directory_entries.min(usize::try_from(memory/512)?);limits.raw_record_bytes=limits.raw_record_bytes.min(memory/2);limits.stored_record_bytes=limits.stored_record_bytes.min(memory/2);
         limits.recovery_scan_bytes=limits.recovery_scan_bytes.min(memory/4).min(remaining);
-        let reader=Reader::open_revision_bounded(path,limits,Digest::from_str(revision)?,|manifest|self.trust.authorize(manifest),remaining,b.cancellation())?;
-        b.charge(reader.recovery().metadata_read_bytes.div_ceil(32)+1,reader.recovery().metadata_read_bytes)?;
+        let reader=crate::native_open::reader(path,limits,Some(Digest::from_str(revision)?),Some(&self.trust),b)?;
         if reader.manifest().manifest.namespace.to_string()!=namespace{return Err("E_AUTHORITY: task source namespace".into());}
         Ok(Arc::new(reader))
     }
@@ -49,6 +48,7 @@ impl NativeAdmission{
 impl Admission for NativeAdmission{
     fn validate(&self,spec:&TaskSpec,prior:Option<&Checkpoint>,b:&mut Budget<'_>)->Result<()>{
         b.check()?;
+        if spec.continuation_protocol.as_deref()==Some(tasks::HOST_COLLECTION_PROTOCOL){return Err("E_PERMISSION: a collection continuation requires the separately granted signed host coordinator, not a file-owned task callback".into());}
         if let Some(prior)=prior{if prior.numeric_policy!=operative::digest("task-numeric-policy",&spec.numeric_policy)?{return Err("E_REBASE_REQUIRED: resumed numerical policy changed".into());}}
         for pin in &spec.pins{
             let reader=self.open(&pin.namespace,&pin.revision,b)?;

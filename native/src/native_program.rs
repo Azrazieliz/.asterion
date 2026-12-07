@@ -181,7 +181,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|
+                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -671,13 +671,16 @@ impl Machine<'_,'_,'_>{
                 self.account_memory_work()?;
                 crate::native_independent_metrics::measure(&spec,&request,self.budget)?
             }
-            "geometry.fit-camera"=>{
-                let fit=self.eval(&e["fit"],scope,depth+1)?;let heldout=self.eval(&e["heldout"],scope,depth+1)?;
+            "geometry.fit-camera"|"geometry.estimate-camera"=>{
+                let fit=self.eval(&e["fit"],scope,depth+1)?;
+                let heldout=if e["op"]=="geometry.fit-camera"{Some(self.eval(&e["heldout"],scope,depth+1)?)}else{None};
                 let model=self.eval(&e["model"],scope,depth+1)?;let policy=self.eval(&e["policy"],scope,depth+1)?;
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: camera fit live memory")?;
                 let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
-                let result=camera_fit::fit(&fit,&heldout,model.as_str().ok_or("E_TYPE: camera projection model")?,&policy,&mut numerical,self.budget.cancellation());
+                let model=model.as_str().ok_or("E_TYPE: camera projection model")?;
+                let result=match heldout.as_ref(){Some(heldout)=>camera_fit::fit(&fit,heldout,model,&policy,&mut numerical,self.budget.cancellation()),
+                    None=>camera_fit::estimate(&fit,model,&policy,&mut numerical,self.budget.cancellation())};
                 self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: camera fit live peak")?);
                 self.budget.charge(numerical.work,0)?;result?
             }
@@ -692,6 +695,18 @@ impl Machine<'_,'_,'_>{
                 let mut numerical=crate::owned_inference::Budget::new(available,remaining);
                 let result=surface_fit::fit(&asset,&cameras,&sources,&request,&mut numerical,self.budget.cancellation());
                 self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: surface fit live peak")?);
+                self.budget.charge(numerical.work,0)?;result?
+            }
+            "geometry.prepare-surface"|"geometry.verify-export"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;let requirements=self.eval(&e["requirements"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                let decoded=if e["op"]=="geometry.verify-export"{self.eval(&e["decoded"],scope,depth+1)?}else{Value::Null};
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: editable surface live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=if e["op"]=="geometry.prepare-surface"{crate::owned_surface::prepare(&asset,&requirements,&policy,&mut numerical,self.budget.cancellation())}
+                    else{crate::owned_surface::verify_export(&asset,&decoded,&requirements,&policy,&mut numerical,self.budget.cancellation())};
+                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: actual surface workspace peak")?);
                 self.budget.charge(numerical.work,0)?;result?
             }
             "geometry.ray-query"=>{

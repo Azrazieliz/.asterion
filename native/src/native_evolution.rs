@@ -131,9 +131,7 @@ fn pinned_source(path:&str,revision:&str,trust:&TrustedKeys,b:&mut Budget<'_>)->
     limits.directory_entries=limits.directory_entries.min(usize::try_from(memory/512)?);
     limits.directory_bytes=limits.directory_bytes.min(memory/4);limits.raw_record_bytes=limits.raw_record_bytes.min(memory/2);
     limits.stored_record_bytes=limits.stored_record_bytes.min(memory/2);limits.recovery_scan_bytes=limits.recovery_scan_bytes.min(memory/4);
-    let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes).min(b.limits.work.saturating_sub(b.work).saturating_sub(1).saturating_mul(32));
-    let reader=Reader::open_revision_bounded(path,limits,revision.parse()?,|manifest|trust.authorize(manifest),maximum,b.cancellation())?;
-    let actual=reader.recovery().metadata_read_bytes;b.charge(actual.div_ceil(32)+1,actual)?;Ok(reader)
+    crate::native_open::reader(Path::new(path),limits,Some(revision.parse()?),Some(trust),b)
 }
 fn complete_source(reader:&Reader,b:&mut Budget<'_>)->Result<()> {
     let memory=b.limits.memory_bytes/4;let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);

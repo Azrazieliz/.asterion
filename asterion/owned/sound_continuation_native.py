@@ -281,7 +281,10 @@ def sound_task_program(namespace,plan,entries,functions):
         ("wav",invoke("blocks_wav",R(media=G(V("master"),"/signal")))),("flac",invoke("blocks_flac",R(media=G(V("master"),"/signal")))),
         ("result",final),("stems",Map(V("sources"),stem_final,"source"))],Merge(V("result"),R(
             artifacts=Concat(G(V("result"),"/artifacts"),Map(V("stems"),G(V("item"),"/artifact")),G(state,"/artifacts")),
-            objects=Concat(G(V("result"),"/objects"),Map(V("stems"),G(V("item"),"/object"))),
+            objects=Concat(Map(G(V("result"),"/objects"),T(Q("eq",G(V("item"),"/id"),At(G(V("result"),"/outputs"),C(0))),
+                Merge(V("item"),R(payload=Merge(G(V("item"),"/payload"),R(sameTimeOrigin=C(True),
+                    stems=Map(V("stems"),R(object=G(V("stem"),"/object/id"),id=G(V("stem"),"/object/payload/sourceRole")),"stem"))))),V("item"))),
+                Map(V("stems"),G(V("item"),"/object"))),
             outputs=Concat(G(V("result"),"/outputs"),Map(V("stems"),G(V("item"),"/object/id")))))))
     retained_ids=Map(describe,G(V("item"),"/artifact"))
     completed=Both({"op":"not","value":first},Q("eq",G(V("state"),"/offset"),G(V("state"),"/totalSamples")))

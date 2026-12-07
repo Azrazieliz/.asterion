@@ -1,0 +1,104 @@
+"""Future acquired E03 construction -> actual editable GLB acceptance fixture.
+
+This source creates no populated case now. A later execution grant supplies an
+acquired E03 file, authorized originals, protected independent topology truth,
+and the separate conventional importer/editor used for the output inspection.
+"""
+from copy import deepcopy
+from hashlib import sha256
+from io import BytesIO
+from pathlib import Path
+import json
+import os
+import shutil
+import tempfile
+
+import pytest
+
+from asterion.native_host import NativeLibrary
+from asterion.owned.contracts import OwnedFault
+
+
+def digest_file(path):
+    digest=sha256()
+    with Path(path).open("rb") as source:
+        for block in iter(lambda:source.read(65536),b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+@pytest.fixture
+def surface_case():
+    location=os.environ.get("ASTERION_SURFACE_PRODUCTION_CASE")
+    if not location:
+        raise OwnedFault("unacquired_acceptance_case","E03 acceptance requires its actual acquired executable and frozen independent source case")
+    case=json.loads(Path(location).read_text("utf-8"))
+    if case.get("schema")!="asterion.surface-production-acceptance/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied","No execution phase grant for the actual E03 case")
+    assert digest_file(case["ownerFile"])==case["ownerSha256"]
+    assert digest_file(case["independentTruth"])==case["independentTruthSha256"]
+    truth=json.loads(Path(case["independentTruth"]).read_text("utf-8"))
+    assert truth["sourcePartition"]=="protected-independent" and truth["evidenceRoots"]
+    assert truth["components"] and truth["actualLocalEdit"]
+    for source in case["originals"]:
+        assert digest_file(source["path"])==source["sha256"]
+    with tempfile.TemporaryDirectory(dir=case["scratchRoot"],prefix="surface-production-") as temporary:
+        owner=Path(temporary)/"owner.asterion";shutil.copyfile(case["ownerFile"],owner)
+        yield {**case,"owner":owner,"truth":truth,"library":NativeLibrary(case["nativeLibrary"])}
+
+
+def test_actual_owned_surface_production_reopens_and_edits_in_an_independent_tool(surface_case):
+    # This importer is a future independent test dependency, never an E03
+    # production dependency or a way to substitute procedural assets for the
+    # owned acquired construction mechanism.
+    import numpy as np
+    import trimesh
+    case=surface_case
+    with case["library"].open(case["owner"],**case["ownerOptions"]) as session:
+        before=session.request({"method":"capabilities"})
+        reply=session.request({"method":"nativeInvoke","operation":case["operation"],"inputs":deepcopy(case["inputs"]),
+            "seed":case["seed"],"budget":case["budget"]})
+        result=reply["result"]
+        assert result["state"]=="unaccepted-candidate" and len(result["artifacts"])==1
+        artifact=result["artifacts"][0];raw=bytes(artifact["bytes"]["nativeBytes"])
+        assert artifact["mime"]=="model/gltf-binary" and sha256(raw).hexdigest()==artifact["sha256"]
+        construction=next(row["payload"] for row in result["objects"] if row["id"]==result["construction"])
+        assert construction["surfacePreparation"]["state"]=="prepared"
+        assert construction["exportVerification"]["sourceSha256"]==artifact["sha256"]
+        assert construction["exportVerification"]["state"]=="verified-structure"
+        assert construction["empiricalAcceptance"]=="pending"
+        scene=trimesh.load(BytesIO(raw),file_type="glb",force="scene",process=False)
+        assert set(scene.geometry)=={component["id"] for component in case["truth"]["components"]}
+        for expected in case["truth"]["components"]:
+            mesh=scene.geometry[expected["id"]]
+            assert expected["minimumVertices"]<=len(mesh.vertices)<=expected["maximumVertices"]
+            assert len(mesh.faces)>0 and np.isfinite(mesh.vertices).all() and np.isfinite(mesh.face_normals).all()
+            assert mesh.visual.uv is not None and mesh.visual.uv.shape==(len(mesh.vertices),2)
+            assert np.isfinite(mesh.visual.uv).all()
+            # Weld only copies that the actual artifact explicitly identifies
+            # as one topological vertex, not arbitrary coordinate neighbours.
+            native=next(part for part in construction["asset"]["components"] if part["id"]==expected["id"])
+            keys=native["topologyVertices"];mapping={key:i for i,key in enumerate(sorted(set(keys)))}
+            position={}
+            for key,value in zip(keys,mesh.vertices):
+                if key in position:assert np.array_equal(position[key],value)
+                else:position[key]=value
+            topology=trimesh.Trimesh(vertices=[position[key] for key in sorted(position)],
+                faces=[[mapping[keys[int(vertex)]] for vertex in face] for face in mesh.faces],process=False)
+            assert topology.is_winding_consistent
+            assert int(topology.euler_number)==expected["eulerCharacteristic"]
+            if expected["closed"]:assert topology.is_watertight
+        edit=case["truth"]["actualLocalEdit"]
+        geometry=scene.geometry[edit["component"]]
+        previous=geometry.vertices.copy();index=edit["vertex"]
+        assert 0<=index<len(previous)
+        geometry.vertices[index]+=np.asarray(edit["delta"],dtype=float)
+        assert not np.array_equal(previous[index],geometry.vertices[index])
+        conventional=scene.export(file_type="glb")
+        reopened=trimesh.load(BytesIO(conventional),file_type="glb",force="scene",process=False)
+        assert np.allclose(reopened.geometry[edit["component"]].vertices[index],geometry.vertices[index],
+            rtol=0,atol=edit["maximumConversionError"])
+        assert session.request({"method":"capabilities"})["revision"]==before["revision"]
+    # Full image fidelity, withheld pose banks, optical material recovery,
+    # rig quality and owner-facing viewport acceptance are separate actual
+    # instruments. Passing this structure/edit case cannot stand in for them.

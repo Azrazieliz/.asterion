@@ -150,7 +150,20 @@ def comparison_functions(plan):
     matched=length(filter_(get(var("match"),"/assignments"),"pair",compare("eq",get(var("pair"),"/state"),const("assigned"))))
     comparable={"op":"fold","value":concat(get(var("match"),"/assignments"),get(var("match"),"/relations",[])),
         "initial":const(0),"body":integer("add",var("acc"),get(var("item"),"/quantitySupport/compared",0))}
-    supported={"op":"and","items":[get(var("match"),"/globalOptimumWithinTolerance",False),compare("gt",matched,const(0)),compare("ge",comparable,const(minimum))]}
+    projected=get(var("match"),"/source/projection",None)
+    # An acquired articulated-projection calibration describes this actual
+    # algorithm and its independent evidence regime. An old Character fallback,
+    # an unfinished pose search, or a failed visibility/held-out check cannot be
+    # scored under that calibration by counting unrelated structural matches.
+    projection_supported=const(True)
+    if projection and projection["model"]=="perspective-articulated-image/1":
+        projection_supported={"op":"and","items":[
+            compare("eq",get(projected,"/model",None),const(projection["model"])),
+            compare("eq",get(projected,"/calibration",None),const(projection["revision"])),
+            compare("eq",get(projected,"/state",None),const("heldout-projection")),
+            get(projected,"/independentlyEvaluated",False),get(projected,"/fitExcludedFromProjectionScore",False),
+            compare("eq",get(projected,"/heldoutUsedForSelection",None),const(False))]}
+    supported={"op":"and","items":[projection_supported,get(var("match"),"/globalOptimumWithinTolerance",False),compare("gt",matched,const(0)),compare("ge",comparable,const(minimum))]}
     logit=arithmetic("add",const(coefficients[0]),arithmetic("mul",const(coefficients[1]),arithmetic("div",get(var("match"),"/bestCost"),arithmetic("max",const(1),count))),
         arithmetic("mul",const(coefficients[2]),arithmetic("div",matched,arithmetic("max",const(1),count))))
     probability=arithmetic("div",const(1),arithmetic("add",const(1),arithmetic("exp",arithmetic("neg",arithmetic("min",const(700),arithmetic("max",const(-700),logit))))))
@@ -170,8 +183,10 @@ def comparison_functions(plan):
         ("match",branch(compare("eq",var("owned_operation"),const(None)),{"op":"native.query","request":graph_request},
             get({"op":"native.invoke","request":scoped_request(handle,operation=var("owned_operation"),inputs=owned_inputs)},"/result"))),
     ],merge(var("candidate"),record(graph=var("match"),probability=branch(supported,probability,const(None)),
-        measuredQuantityCount=comparable,
-        status=branch(supported,const("compared-inferred"),branch(get(var("match"),"/globalOptimumWithinTolerance",False),const("insufficient-comparable-evidence"),const("partial-graph-comparison")))))),
+        measuredQuantityCount=comparable,projection=projected,
+        status=branch(supported,const("compared-inferred"),branch(projection_supported,
+            branch(get(var("match"),"/globalOptimumWithinTolerance",False),const("insufficient-comparable-evidence"),const("partial-graph-comparison")),
+            const("unresolved-articulated-projection")))))),
         merge(var("candidate"),record(graph=const(None),probability=const(None),status=const("comparison-knowledge-unavailable"))))))
     functions["candidate_page"]=function(["state","taxonomy","operations","subject","characters","page_limit","work"],
         branch(get(var("state"),"/complete"),var("state"),bind([

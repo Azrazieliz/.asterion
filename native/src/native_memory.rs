@@ -71,13 +71,8 @@ pub(super) fn open_reader(path:&Path,revision:Option<&str>,inspect:bool,trust:&T
     retained:u64,budget:&mut Budget<'_>)->Result<Reader>{
     let available=budget.limits.memory_bytes.checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: source registry retention")?;
     let limits=super::edit::read_limits(available)?;
-    let maximum=budget.limits.read_bytes.saturating_sub(budget.read_bytes).min(budget.limits.work.saturating_sub(budget.work).saturating_sub(1).saturating_mul(32));
-    let reader=if inspect{
-        if let Some(revision)=revision{Reader::inspect_revision_bounded(path,limits,revision.parse()?,maximum,budget.cancellation())?}
-        else{Reader::inspect_bounded(path,limits,maximum,budget.cancellation())?}
-    }else if let Some(revision)=revision{Reader::open_revision_bounded(path,limits,revision.parse()?,|manifest|trust.authorize(manifest),maximum,budget.cancellation())?}
-    else{Reader::open_bounded(path,limits,|manifest|trust.authorize(manifest),maximum,budget.cancellation())?};
-    let reads=reader.recovery().metadata_read_bytes;budget.charge(reads.div_ceil(32)+1,reads)?;
+    let revision=revision.map(str::parse).transpose()?;
+    let reader=crate::native_open::reader(path,limits,revision,if inspect{None}else{Some(trust)},budget)?;
     if reader.resident_bytes()?>available{return Err("E_RESOURCE_EXHAUSTED: opened source actual retention".into());}
     Ok(reader)
 }

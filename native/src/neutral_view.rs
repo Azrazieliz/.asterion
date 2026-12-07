@@ -10,6 +10,8 @@ use tiny_skia::{Color,Pixmap};
 #[path="neutral_view/media.rs"]mod media;
 #[path="neutral_view/knowledge.rs"]mod knowledge;
 #[path="neutral_view/identification.rs"]mod identification;
+#[path="neutral_view/studies.rs"]mod studies;
+#[path="neutral_view/music.rs"]mod music;
 
 /// Deterministic independent raster projection of retained native 2D
 /// construction. All external layer bytes must be supplied by the invoking
@@ -415,7 +417,11 @@ fn audio_card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
     let cursor=if s.view_state["mediaLoop"]==true{cursor%duration.max(1)}else{cursor.min(duration.saturating_sub(1))};
     if s.view_state["media"]==id{ui.fill(f,[timeline[0]+cursor as f32/duration.max(1) as f32*timeline[2],timeline[1],2.,timeline[3]],ACCENT)?;}
     let mut scrub=action(snapshot,"mediaScrub");scrub["object"]=json!(id);scrub["durationMs"]=json!(duration);ui.interaction(f,timeline,scrub,None)?;
-    if let Some(attribution)=card["native"]["attribution"].as_str(){ui.paragraph(f,[r[0],r[1]+132.,r[2],r[3]-132.],attribution,13.,MUTED)?;}
+    let mut top=r[1]+130.;
+    if let Some(attribution)=card["native"]["attribution"].as_str(){
+        top+=ui.paragraph(f,[r[0],top,r[2],40.],attribution,13.,MUTED)?.min(40.)+8.;}
+    if music::available(&card["native"])&&top+30.<=r[1]+r[3]{
+        music::draw(s,snapshot,card,f,[r[0],top,r[2],r[1]+r[3]-top],grant,ui.held,c)?;}
     Ok(())
 }
 fn draw_content(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
@@ -425,9 +431,11 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     if depth>32{return Err("E_LIMIT: representation reference depth".into());}
     let ui=Ui{session:s,grant,held,cancel:c};
     let medium=card["medium"].as_str().unwrap_or("native");let v=&card["native"];
+    if studies::applicable(card){return studies::draw(s,snapshot,card,f,r,expanded,depth,grant,held,c);}
     if identification::applicable(v){return identification::draw(s,snapshot,card,f,r,expanded,grant,held,c);}
     if is_mesh(snapshot,card){return draw_mesh(s,snapshot,card,f,r,grant,held,c);}
-    if matches!(medium,"audio"|"audio-study")||v["audio"].is_object(){return audio_card(s,snapshot,card,f,r,grant,held,c);}
+    if matches!(medium,"audio"|"audio-study")||v["audio"].is_object()||v["mime"].as_str().is_some_and(|mime|mime.starts_with("audio/")){
+        return audio_card(s,snapshot,card,f,r,grant,held,c);}
     if medium=="identity"{return identity(snapshot,card,f,r,&ui);}
     if medium=="independent-asset"{
         let gap=16.;let half=(r[2]-gap)*0.5;
@@ -441,6 +449,7 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         if palette_height>0.{palette(snapshot,card,f,[r[0],r[1]+r[3]-palette_height+8.,r[2],palette_height-8.],&ui)?;}
         return Ok(());
     }
+    if music::available(v){return music::draw(s,snapshot,card,f,r,grant,held,c);}
     if matches!(medium,"taxonomy"|"relations")||v["nodes"].is_array()||v["nodes"].is_object(){return graph(s,snapshot,card,f,r,&s.view_state,grant,held,c);}
     if v["representation"].as_str().is_some(){
         let id=v["representation"].as_str().ok_or("E_TYPE: representation")?;
@@ -457,7 +466,7 @@ fn card(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],gran
     ui.fill(f,r,CARD)?;
     let id=card["id"].as_str().ok_or("E_TYPE: native card ID")?;let title=card["title"].as_str().unwrap_or("");
     let q=select_action(snapshot,id);ui.interaction(f,r,q,Some(("group",title)))?;
-    let temporal=matches!(card["medium"].as_str(),Some("animation"|"animation-study"));
+    let temporal=!studies::applicable(card)&&matches!(card["medium"].as_str(),Some("animation"|"animation-study"));
     ui.text(f,r[0]+18.,r[1]+29.,18.,title,INK,r[2]-if temporal{140.}else{36.},Face::Serif)?;
     if temporal{let mut q=action(snapshot,"mediaSelect");q["object"]=json!(id);q["playing"]=json!(s.view_state["media"]!=id||s.view_state["playing"]!=true);
         ui.button(f,[r[0]+r[2]-110.,r[1]+10.,94.,30.],if s.view_state["media"]==id&&s.view_state["playing"]==true{"Pause"}else{"Play"},q,false)?;}
@@ -575,7 +584,7 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::
     let result=if knowledge{information(s,snapshot,&context,f,inner,grant,retained,c)}else{draw_content(s,snapshot,card,f,inner,true,grant,retained,c)};
     if let Err(e)=result{if c.load(Ordering::Acquire){return Err(e);}ui.error(f,inner,&e.to_string())?;}
     let has_text=crate::operative::text::available(&card["native"]);
-    let has_view=has_text||identification::applicable(&card["native"])||is_mesh(snapshot,card)||is_image(snapshot,card)||matches!(card["medium"].as_str(),Some("audio"|"audio-study"|"independent-asset"));
+    let has_view=has_text||(!studies::applicable(card)&&(identification::applicable(&card["native"])||is_mesh(snapshot,card)||is_image(snapshot,card)||matches!(card["medium"].as_str(),Some("audio"|"audio-study"|"independent-asset"))));
     let narrow=w<340.;let menu_width=if narrow{(w-58.)*0.5}else{112.};
     if has_view{let mut menu=action(snapshot,if has_text{"nativeText"}else{"viewMenu"});menu["object"]=json!(id);
         if has_text{menu["operation"]=json!("read");menu["open"]=json!(true);}
@@ -878,7 +887,7 @@ pub fn request(s:&mut NativeSession,q:&Value,c:&AtomicBool)->Result<Value>{
 pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operative::Budget<'_>)->Result<Value>{
     let c=budget.cancellation();guard(s,q)?;check(c)?;let method=q["method"].as_str().ok_or("E_TYPE: view operation")?;
     if let Some(value)=state_request(s,q,method,budget)?{return Ok(value);}
-    if !matches!(method,"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"){
+    if !matches!(method,"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"){
         return Err("E_OPERATION: native view method".into());
     }
     let state_bytes=value_memory(&[&s.view_state,q])?.checked_mul(4).and_then(|n|n.checked_add(196608)).ok_or("E_LIMIT: native view request state")?;
@@ -904,6 +913,8 @@ pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operativ
 
 fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:&media::Grant<'_>,held:u64,state:&mut Value,c:&AtomicBool)->Result<Value>{
     match method{
+        "viewStudy"|"mediaCompare"=>studies::request(s,snapshot,q,method,grant,held,state,c),
+        "viewScore"|"mediaStem"=>music::request(s,snapshot,q,method,grant,held,state,c),
         "sceneDescribe"=>{let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: mesh object")?;
             let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;let bytes=value_memory(&[asset.describe()])?;
             let _cap=grant.cap(available(s,held)?)?;let _copy=grant.hold(bytes)?;grant.charge(bytes.div_ceil(32))?;Ok(asset.describe().clone())},

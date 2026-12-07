@@ -99,13 +99,14 @@ impl PackageAdmission{
         limits.recovery_scan_bytes=limits.recovery_scan_bytes.min(memory/4).min(reads);Ok(limits)
     }
     fn reader(&self,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Reader>{
-        b.check()?;let reader=Reader::open_revision_bounded(self.files.get(namespace).ok_or("E_UNAVAILABLE: transaction participant file")?,Self::limits(b)?,Digest::from_str(revision)?,|m|self.trust.authorize(m),b.limits.read_bytes.saturating_sub(b.read_bytes),b.cancellation())?;
-        b.charge(reader.recovery().metadata_read_bytes.div_ceil(64)+1,reader.recovery().metadata_read_bytes)?;
+        b.check()?;let limits=Self::limits(b)?;
+        let reader=crate::native_open::reader(self.files.get(namespace).ok_or("E_UNAVAILABLE: transaction participant file")?,limits,
+            Some(Digest::from_str(revision)?),Some(&self.trust),b)?;
         if reader.manifest().manifest.namespace.to_string()!=namespace{return Err("E_AUTHORITY: participant namespace".into());}Ok(reader)
     }
     fn latest(&self,path:&Path,b:&mut Budget<'_>)->Result<Reader>{
-        b.check()?;let reader=Reader::open_bounded(path,Self::limits(b)?,|m|self.trust.authorize(m),b.limits.read_bytes.saturating_sub(b.read_bytes),b.cancellation())?;
-        b.charge(reader.recovery().metadata_read_bytes.div_ceil(64)+1,reader.recovery().metadata_read_bytes)?;Ok(reader)
+        b.check()?;let limits=Self::limits(b)?;
+        crate::native_open::reader(path,limits,None,Some(&self.trust),b)
     }
     fn signed_chunk(&self,id:&str,b:&mut Budget<'_>)->Result<Value>{
         let digest=Digest::from_str(id)?;

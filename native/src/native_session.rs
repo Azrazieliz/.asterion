@@ -40,6 +40,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_acquisition_corpus.rs"]mod acquisition_corpus;
 #[path="native_corpus_acquisition.rs"]mod corpus_acquisition;
 #[path="native_creator.rs"]mod creator;
+#[path="native_collection.rs"]mod collection;
 
 pub(crate) fn protect_operational_memory(previous:Option<&Value>,next:&Value)->Result<()>{
     experience::protect_generic_change(previous,next)
@@ -653,7 +654,7 @@ impl NativeSession {
         let method=operative::field(&q,"method")?.to_owned();
         if self.output_only&&!matches!(method.as_str(),"capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"nativeExport"|
             "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
-            "viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"){
+            "viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"){
             return Err("E_PERMISSION: retained production view conveys inspection/export rights, not source owner authority".into());
         }
         if q.get("consumerRevision").is_some_and(|revision|revision!=self.source.revision()){return Err("E_STALE: receiver revision changed".into());}
@@ -661,7 +662,7 @@ impl NativeSession {
         // not an already clipped foreign invocation. Their own typed target
         // CAS, authority and transaction guards remain in the native handler.
         let receiver_operation=matches!(method.as_str(),"clipIssue"|"clipAttach"|"clipDetach"|"clipRevoke"|"nativeRegisterConstructed"|"nativeImport"|
-            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance"|"nativeAcquisition"|"nativeCreator"|"nativeConstructedView"|"nativeReview");
+            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance"|"nativeAcquisition"|"nativeCreator"|"nativeCollection"|"nativeConstructedView"|"nativeReview");
         let selected_revision=if !receiver_operation&&self.foreign_request(&q){
             q["revision"].as_str().ok_or("E_STALE: foreign request needs an exact revision")?
         }else{self.source.revision()};
@@ -677,6 +678,7 @@ impl NativeSession {
             "nativeLearningCycle"=>self.learning_cycle(&q,&mut b,cancel.clone()),
             "nativeAcquisition"=>self.corpus_acquisition(&q,&mut b,cancel.clone()),
             "nativeCreator"=>self.creator(&q,&mut b,cancel.clone()),
+            "nativeCollection"=>self.collection(&q,&mut b,cancel.clone()),
             "nativeConstructedView"=>self.constructed_view(&q,&mut b),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
@@ -823,7 +825,7 @@ impl NativeSession {
                 let result=self.invoke_metered(&operation["operationRequest"],&mut b,cancel.clone())?;self.accept_production_metered(&result,&mut b,&cancel)
             }
             "sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
-            "viewImage"|"viewScroll"|"viewGraph"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"=>
+            "viewImage"|"viewScroll"|"viewGraph"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"=>
                 crate::neutral_view::request_bounded(self,&q,&mut b),
             "history"=>self.history(&q,&mut b),
             "compare"=>self.compare(&q,&mut b),
@@ -912,17 +914,24 @@ impl NativeSession {
         let text_selection=selected.get("textRange").filter(|value|!value.is_null())
             .map(|value|serde_json::from_value::<operative::text::Selection>(value.clone())).transpose()?;
         let selection=if let Some(id)=selected_id{
-            if text_selection.is_some()&&(selected.get("namespace").is_some_and(|namespace|namespace!=self.source.namespace())||
-                selected.get("revision").is_some_and(|revision|revision!=self.source.revision())){
-                return Err("E_CONTEXT: text selection does not belong to this exact conversational owner".into());
+            if selected.get("namespace").is_some_and(|namespace|namespace!=self.source.namespace())||
+                selected.get("revision").is_some_and(|revision|revision!=self.source.revision()){
+                return Err("E_CONTEXT: native selection does not belong to this exact conversational owner".into());
             }
             let record=self.source.record("objects",id,b)?.or_else(||self.generated.get(id).cloned()).ok_or("E_REFERENT: selected native object")?;
+            let selector=if let Some(range)=&text_selection{range.path.clone()}
+                else if let Some(path)=selected["nativePath"].as_str(){
+                    if (!path.is_empty()&&!path.starts_with('/'))||path.len()>4096{return Err("E_CONTEXT: actual native field pointer".into());}
+                    let(root,native)=operative::text::body(&record);b.charge(path.len()as u64+1,0)?;
+                    native.pointer(path).ok_or("E_CONTEXT: selected native field no longer exists")?;format!("{root}{path}")
+                }else{String::new()};
+            lease.select(id,&selector)?;
             referents.insert("selection".into(),vec![id.to_owned()]);
             if let Some(feature)=selected["feature"].as_str(){referents.insert("feature".into(),vec![feature.to_owned()]);}
             Some(operative::NativeHandle{namespace:self.source.namespace().into(),revision:self.source.revision().into(),object:id.into(),
                 native_type:operative::field(&record,"type")?.into(),lease:lease.id.clone(),lease_epoch:lease.epoch,
                 generation:self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.generation(),
-                selector:text_selection.as_ref().map(|selection|selection.path.clone()).unwrap_or_default()})
+                selector})
         }else{None};
         let mut revisions=BTreeMap::from([(self.source.namespace().to_owned(),self.source.revision().to_owned())]);
         for(namespace,source)in &self.dependencies{revisions.insert(namespace.clone(),source.revision().to_string());}
@@ -949,8 +958,7 @@ impl NativeSession {
             if !seen.insert(revision){continue;}b.charge(1,0)?;
             if result.len()>=maximum{queue.insert(revision);break;}
             let mut limits=ReadLimits::default();limits.live_decode_bytes=limits.live_decode_bytes.min(b.limits.memory_bytes/4);limits.directory_entries=limits.directory_entries.min(usize::try_from(b.limits.memory_bytes/2048)?);
-            let reader=Reader::open_revision_bounded(&self.path,limits,revision,|m|self.trust.authorize(m),b.limits.read_bytes.saturating_sub(b.read_bytes),b.cancellation())?;
-            b.charge(reader.recovery().metadata_read_bytes.div_ceil(64)+1,reader.recovery().metadata_read_bytes)?;
+            let reader=crate::native_open::reader(&self.path,limits,Some(revision),Some(&self.trust),b)?;
             let manifest=&reader.manifest().manifest;
             let available=(b.limits.memory_bytes/2).checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: history projection memory")?;
             let discovery=projection_bounded(&manifest.discovery,available/2)?;
@@ -976,10 +984,8 @@ impl NativeSession {
             }Ok(self.rows.pop_front())
         }}
         let mut limits=ReadLimits::default();limits.live_decode_bytes=limits.live_decode_bytes.min(b.limits.memory_bytes/4);limits.directory_entries=limits.directory_entries.min(usize::try_from(b.limits.memory_bytes/2048)?);
-        let before=Reader::open_revision_bounded(&self.path,limits,operative::field(q,"before")?.parse()?,|m|self.trust.authorize(m),b.limits.read_bytes.saturating_sub(b.read_bytes),b.cancellation())?;
-        b.charge(before.recovery().metadata_read_bytes.div_ceil(64)+1,before.recovery().metadata_read_bytes)?;
-        let after=Reader::open_revision_bounded(&self.path,limits,operative::field(q,"after")?.parse()?,|m|self.trust.authorize(m),b.limits.read_bytes.saturating_sub(b.read_bytes),b.cancellation())?;
-        b.charge(after.recovery().metadata_read_bytes.div_ceil(64)+1,after.recovery().metadata_read_bytes)?;
+        let before=crate::native_open::reader(&self.path,limits,Some(operative::field(q,"before")?.parse()?),Some(&self.trust),b)?;
+        let after=crate::native_open::reader(&self.path,limits,Some(operative::field(q,"after")?.parse()?),Some(&self.trust),b)?;
         let mut changes=Vec::new();let mut retained=0u64;
         for table in ["objects","assertions","relations","mechanisms"]{
             let maps=[MerkleMap{root:before.manifest().manifest.semantic_roots.get(table).copied()},MerkleMap{root:after.manifest().manifest.semantic_roots.get(table).copied()}];
@@ -1211,14 +1217,10 @@ impl NativeSession {
         let storage_revision=if self.publication.is_some(){
             let storage=memory::open_reader(&self.path,None,false,&self.trust,0,budget)?;Some(storage.revision())
         }else{None};
-        let maximum=budget.limits.read_bytes.saturating_sub(budget.read_bytes)
-            .min(budget.limits.work.saturating_sub(budget.work).saturating_sub(1).saturating_mul(64));
         let writer_ceiling=(limits.directory_entries as u64).checked_mul(512).and_then(|bytes|bytes.checked_add(65536)).ok_or("E_LIMIT: publication locator workspace")?;
         let writer_memory=self.reserve_external(writer_ceiling)?;
-        let(mut writer,reads)=if let Some(storage)=storage_revision{
-            Writer::append_branch_bounded(&self.path,limits,storage,Digest::from_str(expected)?,|m|self.trust.authorize(m),maximum,cancel)?
-        }else{Writer::append_bounded(&self.path,limits,Digest::from_str(expected)?,|m|self.trust.authorize(m),maximum,cancel)?};
-        budget.charge(reads.div_ceil(64)+1,reads)?;
+        let mut writer=crate::native_open::append(&self.path,limits,storage_revision.unwrap_or(Digest::from_str(expected)?),
+            storage_revision.map(|_|Digest::from_str(expected)).transpose()?,&self.trust,budget)?;
         budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(writer_ceiling).filter(|bytes|*bytes>=1<<20)
             .ok_or("E_RESOURCE_EXHAUSTED: publication writer and record transformation")?;
         let(signed,writes)=self.write_snapshot(&mut writer,snapshot,expected,budget)?;

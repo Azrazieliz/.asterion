@@ -55,7 +55,7 @@ fn import_acquired_spans(native:&mut Value,work:&Work,b:&mut Budget<'_>)->Result
 }
 
 impl NativeSession{
-    fn creator_evidence(&self,configuration:&Value,request:&Value,profile:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
+    pub(super) fn creator_evidence(&self,configuration:&Value,request:&Value,profile:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
         let names=request["evidence"].as_array().filter(|rows|rows.len()<=256).ok_or("E_RESOURCE: actual bounded construction evidence frontier")?;
         if request["mode"]=="reconstruction"&&names.is_empty(){return Err("E_EVIDENCE: reconstruction requires actual granted source evidence".into());}
         let mut observed=Vec::new();let mut media=serde_json::Map::new();let mut seen=BTreeSet::new();let mut reservations=Vec::new();let mut retained=0u64;

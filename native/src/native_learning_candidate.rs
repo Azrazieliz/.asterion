@@ -283,9 +283,9 @@ impl NativeSession{
         let storage=memory::open_reader(&self.path,None,false,&self.trust,reader_memory,b)?.revision();
         let memory=b.limits.memory_bytes.checked_sub(reader_memory).filter(|n|*n>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: reviewed branch and existing writer")?;
         let limits=edit::read_limits(memory/2)?;let ceiling=(limits.directory_entries as u64).checked_mul(512).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: branch writer metadata")?;
-        let _writer=self.reserve_external(ceiling)?;let cancel=b.cancellation();let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);
-        let(mut writer,reads)=Writer::append_branch_bounded(&self.path,limits,storage,baseline.parse()?,|manifest|self.trust.authorize(manifest),maximum,cancel)?;
-        b.charge(reads.div_ceil(32)+1,reads)?;writer.inherit_semantic_admission(&self.source.reader)?;
+        let _writer=self.reserve_external(ceiling)?;let cancel=b.cancellation();
+        let mut writer=crate::native_open::append(&self.path,limits,storage,Some(baseline.parse()?),&self.trust,b)?;
+        writer.inherit_semantic_admission(&self.source.reader)?;
         let available=memory.checked_sub(ceiling).filter(|n|*n>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: branch closure copying")?;
         let maximum=b.limits.read_bytes.saturating_sub(b.read_bytes);
         let materialized={let checked=reader.checked(|reference|{b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(available/2)},cancel);

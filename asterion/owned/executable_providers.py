@@ -174,6 +174,7 @@ class ExecutableNativeConstructor:
             if item.derivative=="E03":
                 defaults["referenceCameras"]=[]
                 defaults["surfaceFit"]=None
+                defaults["surfaceConstruction"]=None
                 defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
@@ -510,6 +511,7 @@ class ExecutableNativeConstructor:
                         bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])
             elif item.derivative=="E03":
                 from .geometry_reference_native import reference_policy
+                from .geometry_surface_native import surface_policy,surface_schema
                 plan["kind"]="native-editable-surface"
                 references=profile["references"]
                 reference_extent=references["extent"]
@@ -517,16 +519,18 @@ class ExecutableNativeConstructor:
                 reference_acquisition=reference_policy(assets["reference_acquisition"])
                 if not set(reference_acquisition["calibration"]["evidence"])<=actual.keys():
                     raise OwnedFault("unavailable_calibration","3D correspondence/camera calibration refers to unavailable authorized evidence")
-                plan.update(reference_profile=references,reference_context_count=reference_count,reference_acquisition=reference_acquisition)
+                preparation=surface_policy(profile["surface_preparation"])
+                plan.update(reference_profile=references,reference_context_count=reference_count,reference_acquisition=reference_acquisition,surface_preparation=preparation)
                 native_entries["reference_decode"]=codec(prefix+"reference-image","image",kernel="media.decode",
                     conditioningExtent=[reference_extent[1],reference_extent[0]],conditioningChannels=spec.input_channels)
                 native_entries["reference_fields"]=tensor(prefix+"reference-fields","geometry.reference-context",
                     {"media":[1,spec.input_channels,*reference_extent]},outputs=["context"])
-                native_entries["structure"]=decoder(prefix+"surface",spatial_schema(profile["surface_limits"]),"native_structure",profile,
+                native_entries["structure"]=decoder(prefix+"surface",surface_schema(spatial_schema(profile["surface_limits"]),preparation,profile["surface_limits"]),"native_structure",profile,
                     native_capacity+references["maximum_views"]*reference_count)
                 native_entries["reference_observation"]=decoder(prefix+"reference-correspondence",{"type":"null"},"reference_observation",{**profile,"decode_policy":reference_acquisition["decode_policy"]},
                     native_capacity+references["maximum_views"]*reference_count,dynamic_schema="value_schema")
                 native_entries["export"]=codec(prefix+"glb","glb")
+                native_entries["export_decode"]=codec(prefix+"inspect-glb","glb",kernel="media.decode")
             elif item.derivative=="E07":
                 from .document_continuation_native import document_limits, outline_schema
                 from .document_exports import format_control as document_format_control
@@ -750,6 +754,13 @@ class ExecutableNativeConstructor:
                         "actions":production_actions,"actionLabels":{"produce":"Create sound with Voice"},"inputSlots":slots,
                         "producerRole":"asterion:sound/source-performance","parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
         if item.derivative=="E09":
+            for plan in plans:
+                if plan.get("kind")=="native-neutral-file" and plan.get("derivative")=="K01":
+                    assembly.object("production/collection/"+plan["operation"].rsplit("/",1)[-1],"owned:production-interface",{
+                        "title":"Character collection maintenance",
+                        "description":"Construct, enrich and independently inspect the authorized canonical Character population, preserving existing identities, selections and operative knowledge.",
+                        "actions":{"maintain":{"operation":plan["operation"],"mode":"deterministic","hostOperation":"nativeCollection","derivative":"K01"}},
+                        "actionLabels":{"maintain":"Maintain Character collection"},"inputSlots":[],"parameterControls":[],"nativeStateRetained":True},role="executable.production")
             assembly.object("production/creator","owned:production-interface",{"title":TITLES[item.derivative],"description":configuration["purpose"],
                 "actions":{plan["operation"]:{"operation":plan["operation"],"mode":"deterministic",
                     **({"hostOperation":"nativeCreator","derivative":plan["derivative"],

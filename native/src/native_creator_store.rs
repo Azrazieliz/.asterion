@@ -95,7 +95,7 @@ fn encode(value:&Value,memory:u64)->Result<Vec<u8>>{
     cbor::encode(&native,limits)
 }
 
-pub(super) fn digest_file(path:&Path,maximum:u64,b:&mut Budget<'_>)->Result<(String,u64)>{
+pub(in crate::native_session) fn digest_file(path:&Path,maximum:u64,b:&mut Budget<'_>)->Result<(String,u64)>{
     b.check()?;let mut file=std::fs::File::open(path)?;FileExt::try_lock_shared(&file)?;
     digest_locked_file(&mut file,maximum,b)
 }
@@ -123,7 +123,7 @@ fn copy_prefix(source:&Path,target:&Path,size:u64,work:&Work,b:&mut Budget<'_>)-
     }output.sync_all()?;Ok(())
 }
 
-pub(super) fn owner_key(target:&Value,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<ed25519_dalek::SigningKey>{
+pub(in crate::native_session) fn owner_key(target:&Value,trust:&TrustedKeys,b:&mut Budget<'_>)->Result<ed25519_dalek::SigningKey>{
     let namespace=NamespaceId::from_str(operative::field(target,"namespace")?)?;
     b.charge(100_000,33)?;let mut raw=Vec::new();std::fs::File::open(operative::field(target,"signingKeyFile")?)?.take(33).read_to_end(&mut raw)?;
     if raw.len()!=32{raw.fill(0);return Err("E_AUTHORITY: exact native target signing capability".into());}

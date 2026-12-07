@@ -716,7 +716,7 @@ async function musicGrammar(card, expanded) {
 }
 async function invoke(card, action, inputs = {}) {
   if (action.state !== "bound") throw new Error("The selected operation is not available in this file.");
-  if (action.binding?.hostOperation === "nativeCreator") return creatorForm(card, action, inputs);
+  if (["nativeCreator", "nativeCollection"].includes(action.binding?.hostOperation)) return creatorForm(card, action, inputs);
   const declaration = native(action.declaration) || {}, creative = (action.mode || action.binding?.mode || declaration.mode) === "creative",
     resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
   const availableInputs = { ...(card.native?.inputDefaults || {}), ...(declaration.inputDefaults || {}), ...(declaration.requestDefaults || {}), ...(action.binding?.requestDefaults || {}), ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs,
@@ -746,11 +746,12 @@ async function contextualAction(card, action) {
     return showSection(destination);
   }
   const result = await invoke(card, action);
-  if (result.protocol === "asterion.action-task/1" || result.protocol === "asterion.native-creator/1") {
+  if (["asterion.action-task/1", "asterion.native-creator/1", "asterion.native-collection/1"].includes(result.protocol)) {
     dispose(true); const box = el("div"), owner = { ...card, viewScope: viewScope(true) };
     by("expanded-title").textContent = card.title || "Production task"; by("expanded-role").textContent = "Retained work";
     by("expanded-content").replaceChildren(box); if (!by("expanded").open) by("expanded").showModal();
-    if (result.protocol === "asterion.native-creator/1") await durableCreator(result, box, owner, true);
+    if (result.protocol === "asterion.native-collection/1") await durableCollection(result, box, owner, true);
+    else if (result.protocol === "asterion.native-creator/1") await durableCreator(result, box, owner, true);
     else await durableTask(result, box, owner, true); return;
   }
   await showContext(card, result.observation || result);
@@ -805,11 +806,12 @@ async function creatorForm(card, action, supplied = {}) {
   if (!name) throw new Error("This File Creator action is not bound to the selected native object.");
   const prepared = await rpc("derivativeAction", { ...nativePin(card), operation: "prepare", object: card.id, action: name });
   const descriptor = prepared.actionPrompt;
-  if (descriptor?.hostOperation !== "nativeCreator") throw new Error("The selected file did not expose its authorized native construction form.");
+  if (!["nativeCreator", "nativeCollection"].includes(descriptor?.hostOperation)) throw new Error("The selected file did not expose its authorized native construction form.");
   return new Promise((resolve, reject) => {
     const dialog = el("dialog", null, "native-creator-form"), form = el("div", null, "card-body"), values = { ...(descriptor.inputDefaults || {}) },
       instructions = el("textarea", null, "task-instructions"), controls = el("div", null, "actions");
     instructions.placeholder = descriptor.instructionPlaceholder || "Describe the file to construct."; instructions.value = supplied.instruction || "";
+    instructions.hidden = descriptor.hideInstruction === true;
     instructions.setAttribute("aria-label", "File construction request");
     form.append(el("h2", descriptor.title || "File Creator"), taskParameters(descriptor.parameterControls, values), instructions);
     for (const field of descriptor.parameterControls || []) {
@@ -865,6 +867,51 @@ async function durableCreator(initial, box, owner, expanded, automaticallyRun = 
   const proceed = button("Continue", run, "primary"), pause = button("Pause", () => interrupt("pause")), cancel = button("Cancel construction", () => interrupt("cancel"));
   controls.append(proceed, pause, cancel, button("Refresh", async () => draw(await request("inspect")))); await draw(initial);
   if (automaticallyRun && live && !terminal(latest.phase)) run().catch(error);
+}
+async function durableCollection(initial, box, owner, expanded, automaticallyRun = true) {
+  const id = initial.run; if (!id) throw new Error("The actual native collection has no durable identity.");
+  const section = el("section", null, "native-task"), status = el("p", null, "copy"), detail = el("div", null, "caption"), controls = el("div", null, "actions"), entries = el("div"), output = el("div");
+  section.append(el("h3", "Character collection maintenance"), status, detail, controls, entries, output); box.append(section);
+  let latest = initial, live = true, running = false, stopping = false, after = null;
+  retain(() => { live = false; stopping = true; }, expanded, owner?.viewScope);
+  const request = (operation, fields = {}) => rpc("nativeCollection", { operation, run: id, consumerRevision: initial.producerRevision, ...fields });
+  const draw = value => { latest = value; if (!live) return;
+    const counts = value.counts || {}; status.textContent = value.populationComplete ? "The complete population passed its independent requirements and current association inspection." :
+      `${value.entries ?? 0} canonical entries enumerated${value.expected == null ? "" : " of " + value.expected} · ${Object.entries(counts).filter(([, n]) => n).map(([name, n]) => `${n} ${words(name)}`).join(" · ")}`;
+    proceed.disabled = running || value.status === "cancelled" || value.populationComplete; pause.disabled = value.status === "cancelled"; cancel.disabled = value.status === "cancelled";
+  };
+  const run = async () => { if (running || !live) return; running = true; stopping = false;
+    try { let value = await request("inspect"); if (value.status === "paused") value = await request("resume"); draw(value);
+      let recovery = null; do { const result = await request("retry", { after: recovery, limit: 16 });
+        if ((result.recovery || []).some(item => item.status === "retry-limit")) { detail.textContent = "An interrupted item reached its granted retry limit. Its evidence and candidate remain retained."; return; }
+        recovery = result.complete ? null : result.after; } while (live && !stopping && recovery != null);
+      while (live && !stopping && latest.status !== "cancelled" && !latest.populationComplete) {
+        if (!latest.enumerated) { await request("enumerate"); draw(await request("inspect")); continue; }
+        const step = await request("advance"); draw(await request("inspect"));
+        if (step.advanced !== true) {
+          detail.textContent = step.reason || "Some entries need current source access, owner authority or further independent evidence.";
+          let inspected; do { inspected = await request("sweep"); detail.textContent = `Inspecting current associations: ${inspected.sweep?.verified ?? 0} verified of ${inspected.sweep?.expected ?? 0}.`; }
+          while (live && !stopping && inspected.sweep?.traversed !== true);
+          draw(await request("inspect")); break;
+        }
+        detail.textContent = `${step.identity || "Character"} · ${words(step.phase || step.status || "in progress")}`;
+      }
+    } finally { running = false; if (live) draw(await request("inspect")); }
+  };
+  const interrupt = async operation => { stopping = true;
+    if (running) { const result = await fetch("/cancel", { method: "POST", headers: { "X-Asterion": token } }); if (!result.ok) throw new Error("The host could not interrupt the active collection stage."); }
+    draw(await request(operation)); detail.textContent = operation === "pause" ? "Paused. Original evidence, existing identities and completed files remain retained." : "Cancelled. Independently published files remain preserved.";
+  };
+  const page = async () => { const result = await request("list", { after, limit: 16 }); after = result.after;
+    entries.replaceChildren(); for (const item of result.entries || []) { const row = el("article", null, "card-body"); row.append(el("strong", item.identity), el("p", words(item.status) + (item.taskStatus ? " · " + words(item.taskStatus) : ""), "copy"));
+      if (item.reason) row.append(el("p", item.reason, "caption")); if (item.inspection?.reason) row.append(el("p", item.inspection.reason, "caption"));
+      if (["unavailable", "paused"].includes(item.status) || item.taskStatus === "paused") row.append(button("Retry with current access", async () => { await request("retry", { identity: item.identity }); draw(await request("inspect")); }));
+      if (["associated", "unchanged"].includes(item.status)) row.append(button("Open Character", async () => { const actual = await request("inspectEntry", { identity: item.identity }); output.replaceChildren(await embeddedFile(actual.targetFile, expanded, owner?.viewScope)); })); entries.append(row); }
+    more.hidden = result.complete === true;
+  };
+  const proceed = button("Continue", run, "primary"), pause = button("Pause", () => interrupt("pause")), cancel = button("Cancel maintenance", () => interrupt("cancel")), more = button("More entries", page);
+  controls.append(proceed, pause, cancel, button("Refresh", async () => draw(await request("inspect"))), button("Inspect entries", async () => { after = null; entries.replaceChildren(); await page(); }), more); more.hidden = true;
+  draw(initial); if (automaticallyRun && live && !latest.populationComplete && latest.status !== "cancelled") run().catch(error);
 }
 function nativeProducer(card) {
   const file = card.fileView || state.file, semanticRole = card.native.producerRole, box = el("label", "Production executable", "producer-binding"), select = el("select"), note = el("p", null, "caption");
@@ -992,6 +1039,7 @@ function retainedTasks(card, output, expanded) {
   history.append(load, list, more); return history;
 }
 async function operationOutputs(result, box, owner, expanded) {
+  if (result.protocol === "asterion.native-collection/1") { await durableCollection(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.native-creator/1") { await durableCreator(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.action-task/1") { await durableTask(result, box, owner, expanded); return 1; }
   let count = 0;
@@ -1264,6 +1312,7 @@ async function ask(utterance, clarification, capturedContext, capturedPin) {
   else { entry.append(el("p", display(response.answer?.text || response.text || response.answer || response.reason || response.result))); for (const reference of response.references || []) entry.append(sourceButton(reference.object, reference.label));
     if (response.patch && response.state === "awaiting-authorization") { const resolution = state.lastResolution; entry.append(button("Apply this change", async () => { const committed = await rpc("conversationCommit", { ...pin, resolution, patch: response.patch }); entry.append(el("p", display(committed.answer?.text || committed.reason || (committed.status === "committed" ? "The recorded change was applied." : committed.status === "awaiting-joint-publication" ? "The candidate is retained; the current revision is unchanged pending the common decision." : committed.status)))); if (committed.status === "committed") await load(); })); }
     if (response.state === "constructing" && response.result?.protocol === "asterion.native-creator/1") await durableCreator(response.result, entry, state.file, false, true);
+    if (response.state === "constructing" && response.result?.protocol === "asterion.native-collection/1") await durableCollection(response.result, entry, state.file, false, true);
     if (response.revision && response.revision !== state.file.revision) await load(); }
   by("conversation-log").append(entry); entry.scrollIntoView({ block: "nearest" });
 }

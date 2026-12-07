@@ -34,6 +34,9 @@ impl NativeSession{
                 result.insert(key,descriptor);
             }
         }
+        for(key,action)in self.collection_conversation_actions(utterance,b)?{
+            if result.insert(key,action).is_some(){return Err("E_IDENTITY: captured construction action identity collision".into());}
+        }
         let extent=crate::native_program::value_bytes(&serde_json::to_value(&result)?,b.limits.memory_bytes,0)?;
         if extent>b.limits.memory_bytes/16{return Err("E_RESOURCE_EXHAUSTED: complete captured construction scope".into());}b.charge(extent.div_ceil(16)+1,0)?;Ok(result)
     }

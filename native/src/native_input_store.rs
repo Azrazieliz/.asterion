@@ -28,11 +28,7 @@ impl<'a,'b> InputWriter<'a,'b>{
     /// its storage twice. Original manifests and historical bytes stay intact.
     pub(super) fn append(path:&Path,budget:&'a mut Budget<'b>,memory:u64,expected:Digest,trust:&TrustedKeys)->Result<Self>{
         let memory=memory.min(budget.limits.memory_bytes);let limits=edit::read_limits(memory)?;
-        let maximum=budget.limits.read_bytes.saturating_sub(budget.read_bytes)
-            .min(budget.limits.work.saturating_sub(budget.work).saturating_sub(6_400_001).saturating_mul(32));
-        budget.charge(6_400_000,0)?;
-        let(writer,reads)=Writer::append_bounded(path,limits,expected,|manifest|trust.authorize(manifest),maximum,budget.cancellation())?;
-        budget.charge(reads.div_ceil(32)+1,reads)?;
+        let writer=crate::native_open::append(path,limits,expected,None,trust,budget)?;
         let resident=writer.directory_resident_bytes()?;
         if resident>memory/4{return Err("E_RESOURCE_EXHAUSTED: retained candidate history locator".into());}
         let entries=resident.checked_sub(4096).ok_or("E_INVARIANT: writer directory accounting")?/256;

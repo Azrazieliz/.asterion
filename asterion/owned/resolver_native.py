@@ -185,17 +185,20 @@ def request_program(namespace, catalog_id, decoder_id):
             require(compare("eq", get(var("selected"), "/present"), const(True)), get(var("selected"), "/value"), "native-field-missing"))),
     ], array(at(var("entry"), const(0)), merge(var("field"), record(current=var("current"))))))
 
-    # The host has verified the literal range and its native bindings. Read
-    # that actual object again under this resolver's existing query capability
-    # before admitting it to language proposals. This adds read alternatives,
-    # never editable fields or another owner's authority.
-    functions["selected_text_catalog"] = function(["context", "catalog"], branch(
-        compare("eq", get(ctx, "/text_selection", None), const(None)), cat, bind([
+    # Read selected native content again under the resolver's existing query
+    # capability. A field pointer (score event, rule, observation or literal
+    # document range) carries its actual value into the language mechanism.
+    # This adds read alternatives, never canonical editing authority.
+    functions["selected_native_catalog"] = function(["context", "catalog"], branch(
+        compare("eq", get(ctx, "/selection", None), const(None)), cat, bind([
             ("handle", get(ctx, "/selection")),
-            ("selected", require(compare("eq", get(var("handle"), "/namespace"), ns),
-                native_get(const("objects"), get(var("handle"), "/object"), const(""), ctx), "selected-text-owner-scope")),
+            ("selected", require({"op":"and","items":[compare("eq",get(var("handle"),"/namespace"),ns),
+                compare("eq",get(var("handle"),"/revision"),revision)]},
+                native_get(const("objects"), get(var("handle"), "/object"), const(""), ctx), "selected-native-owner-scope")),
             ("actual", at(get(var("selected"), "/records"), const(0))),
-            ("path", get(ctx, "/text_selection/path")),
+            ("path", get(var("handle"), "/selector")),
+            ("native", get(var("actual"), var("path"))),
+            ("links", get(ctx, "/text_selection/links", [])),
             ("records", get(cat, "/records")),
             ("objects", get(var("records"), "/objects")),
             ("already", {"op": "filter", "value": var("objects"), "itemName": "record", "body": compare("eq", get(var("record"), "/id"), get(var("handle"), "/object"))}),
@@ -203,7 +206,9 @@ def request_program(namespace, catalog_id, decoder_id):
             record(records=merge(var("records"), record(objects=branch(compare("gt", {"op": "length", "value": var("already")}, const(0)), var("objects"),
                 concat(var("objects"), array(record(id=get(var("handle"), "/object"), queryable=const(True), type=get(var("actual"), "/type")))))),
                 query_pointers=unique(concat(get(cat, "/query_pointers"), array(var("path")),
-                    map_(get(ctx, "/text_selection/links"), "link", get(var("link"), "/path")))))), "selected-text-native-object"))))
+                    map_(var("links"), "link", get(var("link"), "/path")))),
+                selected_native=record(object=get(var("handle"), "/object"),type=get(var("actual"), "/type"),path=var("path"),
+                    value=branch(compare("eq",get(ctx,"/text_selection",None),const(None)),var("native"),get(ctx,"/text_selection"))))), "selected-native-object"))))
 
     functions["load_catalog"] = function(["context"], bind([
         ("query", native_get(const("objects"), const(catalog_id), const("/payload"), ctx)),
@@ -215,7 +220,7 @@ def request_program(namespace, catalog_id, decoder_id):
                 operation=const("canonicalCatalog"), mode=const("conversationSchema"))},
             const({"schemas": [], "namespaces": []}))),
     ], require(compare("eq", get(var("stored"), "/namespace"), ns),
-        call("selected_text_catalog",ctx,merge(var("stored"), record(revision=revision, editable_fields=var("fields"), canonical=var("canonical")))), "catalog-owner-mismatch")))
+        call("selected_native_catalog",ctx,merge(var("stored"), record(revision=revision, editable_fields=var("fields"), canonical=var("canonical")))), "catalog-owner-mismatch")))
 
     functions["query_schemas"] = function(["catalog"], {"op": "fold", "value": const(["objects", "assertions", "relations", "mechanisms"]),
         "itemName": "kind", "accumulatorName": "result", "initial": const([]), "body": bind([

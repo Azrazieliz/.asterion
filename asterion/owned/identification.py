@@ -200,7 +200,18 @@ def compare_collection(context, subject, taxonomy, request, assets):
                     matched = sum(pair["state"] == "assigned" for pair in assignments)
                     comparable = sum(row.get("quantitySupport", {}).get("compared", 0) for row in [*assignments, *match.get("relations", ())])
                     result["measuredQuantityCount"] = comparable
-                    if match.get("globalOptimumWithinTolerance") is True and matched > 0 and comparable >= minimum:
+                    actual_projection = match.get("source", {}).get("projection")
+                    result["projection"] = actual_projection
+                    projection_supported = True
+                    if projection and projection["model"] == "perspective-articulated-image/1":
+                        projection_supported = isinstance(actual_projection, dict) and all((
+                            actual_projection.get("model") == projection["model"],
+                            actual_projection.get("calibration") == projection["revision"],
+                            actual_projection.get("state") == "heldout-projection",
+                            actual_projection.get("independentlyEvaluated") is True,
+                            actual_projection.get("fitExcludedFromProjectionScore") is True,
+                            actual_projection.get("heldoutUsedForSelection") is False))
+                    if projection_supported and match.get("globalOptimumWithinTolerance") is True and matched > 0 and comparable >= minimum:
                         variables = [1.0, match["bestCost"] / max(1, len(assignments)), matched / max(1, len(assignments))]
                         coefficients = policy["logistic_coefficients"]
                         if len(coefficients) != len(variables) or not all(math.isfinite(x) for x in coefficients):
@@ -209,7 +220,8 @@ def compare_collection(context, subject, taxonomy, request, assets):
                         result["probability"] = 1 / (1 + math.exp(-max(-700, min(700, logit))))
                         result["status"] = "compared-inferred"
                     else:
-                        result["status"] = ("insufficient-comparable-evidence" if match.get("globalOptimumWithinTolerance") is True else "partial-graph-comparison")
+                        result["status"] = ("unresolved-articulated-projection" if not projection_supported else
+                            "insufficient-comparable-evidence" if match.get("globalOptimumWithinTolerance") is True else "partial-graph-comparison")
                 except OwnedFault as failure:
                     if failure.code not in ("permission_denied", "unavailable_source", "unavailable_dependency"):
                         raise

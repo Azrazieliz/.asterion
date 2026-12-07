@@ -5,6 +5,8 @@ use crate::Result;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use sha2::{Digest as HashDigest, Sha256};
 use std::{collections::{BTreeMap, BTreeSet}, fmt, str::FromStr};
+#[path="identity_accounting.rs"]mod accounting;
+pub use accounting::SIGNATURE_WORK;
 
 pub const SEMANTIC_ID_TAG: u64 = 60_000;
 pub const DIGEST_TAG: u64 = 60_001;
@@ -239,14 +241,7 @@ impl Genesis {
     }
     pub fn digest(&self) -> Result<Digest> { Ok(Digest::chunk(ChunkKind::AUTHORITY, &self.bytes()?)) }
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let value = cbor::decode(bytes, Limits{bytes:16<<10,items:64,depth:8})?;
-        let a = value.array()?;
-        if a.len() != 2 { return Err("E_AUTHORITY: genesis envelope".into()); }
-        a[0].exact_fields(&[0, 1, 2, 3])?;
-        if a[0].field(0)?.string()? != "asterion.genesis/1" { return Err("E_AUTHORITY: genesis version".into()); }
-        let genesis = Self { namespace: NamespaceId::from_value(a[0].field(1)?)?, owner: a[0].field(2)?.string()?.into(),
-            key: a[0].field(3)?.bytes()?.try_into()?, signature: a[1].bytes()?.try_into()? };
-        genesis.verify()?; Ok(genesis)
+        Self::from_bytes_metered(bytes,&|_|Ok(()))
     }
 }
 
@@ -403,17 +398,7 @@ impl SignedManifest {
         Ok(Self { manifest, signatures: vec![signature] })
     }
     pub fn verify_origin(&self) -> Result<()> {
-        if self.signatures.is_empty() || self.signatures.len() > 64 { return Err("E_AUTHORITY: revision signature count".into()); }
-        let digest = self.manifest.digest()?;
-        let mut seen = BTreeSet::new();
-        for proof in &self.signatures {
-            if !seen.insert(proof.key) || proof.scope.namespace != self.manifest.namespace ||
-                proof.scope.purpose != "revision.publish" || !proof.scope.propositions.is_empty() {
-                return Err("E_AUTHORITY: revision signature scope".into());
-            }
-            proof.verify(digest)?;
-        }
-        Ok(())
+        self.verify_origin_metered(&|_|Ok(()))
     }
     pub fn bytes(&self) -> Result<Vec<u8>> {
         self.verify_origin()?;
@@ -431,15 +416,7 @@ impl SignedManifest {
     /// tree, typed collections and those simultaneous canonical copies before
     /// admitting attacker-controlled discovery or scope payloads.
     pub fn from_bytes_bounded(bytes:&[u8],memory:u64)->Result<Self>{
-        if bytes.len()as u64>memory/4{return Err("E_LIMIT: signed manifest working set".into());}
-        let value = cbor::decode_bounded(bytes, Limits::default(),usize::try_from(memory/16)?)?;
-        value.exact_fields(&[0, 1, 2])?;
-        if value.field(0)?.string()? != "asterion.signed-revision/1" { return Err("E_MANIFEST: signed revision schema".into()); }
-        let manifest = Self { manifest: RevisionManifest::from_value(value.field(1)?)?, signatures:
-            value.field(2)?.array()?.iter().map(ScopedSignature::from_value).collect::<Result<_>>()? };
-        manifest.verify_origin()?;
-        if manifest.signatures.windows(2).any(|p| p[0].key >= p[1].key) { return Err("E_MANIFEST: signature order".into()); }
-        Ok(manifest)
+        Self::from_bytes_metered(bytes,memory,&|_|Ok(()))
     }
     pub fn chunk_digest(&self) -> Result<Digest> { Ok(Digest::chunk(ChunkKind::MANIFEST, &self.bytes()?)) }
 }
@@ -454,14 +431,7 @@ pub struct TrustedKeys {
 }
 impl TrustedKeys {
     pub fn authorize(&self, manifest: &SignedManifest) -> Result<()> {
-        manifest.verify_origin()?;
-        let accepted = self.keys.get(&manifest.manifest.namespace).ok_or("E_AUTHORITY: namespace is not trusted")?;
-        let epoch = self.minimum_epoch.get(&manifest.manifest.namespace).copied().unwrap_or(0);
-        if !manifest.signatures.iter().any(|proof| accepted.contains(&proof.key) && !self.revoked.contains(&proof.key) &&
-            proof.scope.epoch >= epoch && proof.scope.applicability == Value::Null) {
-            return Err("E_AUTHORITY: no trusted in-scope publication signature".into());
-        }
-        Ok(())
+        self.authorize_metered(manifest,&|_|Ok(()))
     }
 }
 
