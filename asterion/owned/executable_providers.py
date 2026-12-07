@@ -171,6 +171,7 @@ class ExecutableNativeConstructor:
                 defaults["nativeProtection"]=None
             if item.derivative=="E03":
                 defaults["referenceCameras"]=[]
+                defaults["surfaceFit"]=None
                 defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]

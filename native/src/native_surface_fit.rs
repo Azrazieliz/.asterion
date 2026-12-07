@@ -1,0 +1,214 @@
+//! Bounded robust inverse geometry fit over caller-owned calibrated observations.
+//! Optimize editable vertex positions without changing face incidence, UVs,
+//! material assignments, skin indices/weights or canonical authority.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+use std::sync::atomic::AtomicBool;
+
+type V3=[f64;3];
+type Camera=[[f64;4];3];
+#[derive(Clone,Copy)]
+struct Observation{vertex:usize,view:usize,image:[f64;2],sigma:[f64;2]}
+#[derive(Clone,Copy)]
+struct Face{vertices:[usize;3],normal:V3}
+struct Policy{iterations:usize,backtracking:usize,regularization:f64,prior:f64,huber:f64,depth:f64,area:f64,
+    step:f64,displacement:f64,gradient:f64,fit_rms:f64,held_rms:f64}
+fn scalar(v:&Value)->Result<f64>{v.as_f64().filter(|x|x.is_finite()).ok_or_else(||"E_TYPE: finite surface fit scalar".into())}
+fn positive(v:&Value)->Result<f64>{let x=scalar(v)?;if x<=0.{return Err("E_RANGE: positive surface fit parameter".into());}Ok(x)}
+fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: surface fit integer")?)?)}
+fn rows(v:&Value)->Result<&Vec<Value>>{v.as_array().ok_or_else(||"E_TYPE: surface fit array".into())}
+fn fixed<const N:usize>(v:&Value)->Result<[f64;N]>{let row=rows(v)?;if row.len()!=N{return Err("E_TYPE: surface fit vector extent".into());}
+    let mut x=[0.;N];for(i,v)in row.iter().enumerate(){x[i]=scalar(v)?;}Ok(x)}
+fn add(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]+b[i])}
+fn sub(a:V3,b:V3)->V3{std::array::from_fn(|i|a[i]-b[i])}
+fn mul(a:V3,k:f64)->V3{a.map(|x|x*k)}
+fn dot(a:V3,b:V3)->f64{(0..3).map(|i|a[i]*b[i]).sum()}
+fn cross(a:V3,b:V3)->V3{[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]]}
+fn length(a:V3)->f64{a[0].hypot(a[1]).hypot(a[2])}
+fn normal(p:&[V3],v:[usize;3])->V3{cross(sub(p[v[1]],p[v[0]]),sub(p[v[2]],p[v[0]]))}
+fn endpoint(v:&Value,offsets:&BTreeMap<String,(usize,usize)>)->Result<usize>{
+    let id=v["component"].as_str().ok_or("E_TYPE: surface component identity")?;
+    let (offset,n)=offsets.get(id).ok_or("E_SCOPE: unknown surface component")?;
+    let i=count(&v["vertex"])?;if i>=*n{return Err("E_RANGE: surface vertex index".into());}Ok(*offset+i)
+}
+fn project(p:V3,c:&Camera,minimum:f64)->Option<([f64;2],[V3;2])>{
+    let h:[f64;3]=std::array::from_fn(|i|c[i][3]+(0..3).map(|j|c[i][j]*p[j]).sum::<f64>());
+    if h.iter().any(|x|!x.is_finite())||h[2]<=minimum{return None;}
+    let image=[h[0]/h[2],h[1]/h[2]];
+    let jac:[V3;2]=std::array::from_fn(|i|std::array::from_fn(|j|(c[i][j]-image[i]*c[2][j])/h[2]));
+    if image.iter().chain(jac.iter().flatten()).any(|x|!x.is_finite()){None}else{Some((image,jac))}
+}
+fn evaluation(p:&[V3],original:&[V3],observations:&[Observation],cameras:&[Camera],edges:&[[usize;2]],policy:&Policy,
+    mut derivatives:Option<(&mut [V3],&mut [V3])>,budget:&mut Budget,cancel:&AtomicBool)->Result<Option<(f64,f64,f64)>>{
+    let mut energy=0.;let mut sum=0.;let mut max_residual=0f64;
+    for o in observations{
+        budget.charge(96,cancel)?;let Some((image,jac))=project(p[o.vertex],&cameras[o.view],policy.depth)else{return Ok(None)};
+        let mut squared=0.;
+        for k in 0..2{
+            let r=(image[k]-o.image[k])/o.sigma[k];let a=r.abs();squared+=r*r;
+            let w=if a>policy.huber{policy.huber/a}else{1.};
+            energy+=if a>policy.huber{policy.huber*(a-0.5*policy.huber)}else{0.5*r*r};
+            if let Some((g,d))=derivatives.as_mut(){for j in 0..3{
+                let x=jac[k][j]/o.sigma[k];g[o.vertex][j]+=w*r*x;d[o.vertex][j]+=w*x*x;
+            }}
+        }
+        sum+=squared;max_residual=max_residual.max(squared.sqrt());
+    }
+    for &[a,b] in edges{
+        budget.charge(40,cancel)?;
+        let r=sub(sub(p[a],p[b]),sub(original[a],original[b]));
+        energy+=0.5*policy.regularization*dot(r,r);
+        if let Some((g,d))=derivatives.as_mut(){for k in 0..3{
+            let x=policy.regularization*r[k];g[a][k]+=x;g[b][k]-=x;
+            d[a][k]+=policy.regularization;d[b][k]+=policy.regularization;
+        }}
+    }
+    for i in 0..p.len(){
+        budget.charge(16,cancel)?;
+        let r=sub(p[i],original[i]);energy+=0.5*policy.prior*dot(r,r);
+        if let Some((g,d))=derivatives.as_mut(){for k in 0..3{g[i][k]+=policy.prior*r[k];d[i][k]+=policy.prior;}}
+    }
+    let rms=(sum/(2.*observations.len().max(1)as f64)).sqrt();
+    if !energy.is_finite()||!rms.is_finite()||!max_residual.is_finite(){return Ok(None);}
+    Ok(Some((energy,rms,max_residual)))
+}
+fn valid(p:&[V3],original:&[V3],faces:&[Face],policy:&Policy,budget:&mut Budget,cancel:&AtomicBool)->Result<bool>{
+    for(i,v)in p.iter().enumerate(){
+        budget.charge(12,cancel)?;
+        if v.iter().any(|x|!x.is_finite())||length(sub(*v,original[i]))>policy.displacement{return Ok(false);}
+    }
+    for f in faces{
+        budget.charge(24,cancel)?;let n=normal(p,f.vertices);
+        if !length(n).is_finite()||length(n)<=policy.area||dot(n,f.normal)<=0.{return Ok(false);}
+    }
+    Ok(true)
+}
+fn witness(reason:&str,fit:f64,held:f64,steps:usize)->Value{json!({"state":"unresolved","reason":reason,
+    "fitRmsSigma":fit,"heldoutRmsSigma":held,"acceptedIterations":steps,"canonicalWrite":false})}
+
+pub fn fit(asset:&Value,camera_values:&Value,handles:&Value,request:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
+    let policy=Policy{iterations:count(&request["iterations"])?,backtracking:count(&request["backtracking"])?,regularization:positive(&request["edgeWeight"])?,
+        prior:positive(&request["priorWeight"])?,huber:positive(&request["huberSigma"])?,depth:positive(&request["minimumDepth"])?,
+        area:positive(&request["minimumDoubleArea"])?,step:positive(&request["maximumStep"])?,displacement:positive(&request["maximumDisplacement"])?,
+        gradient:positive(&request["gradientTolerance"])?,fit_rms:positive(&request["maximumFitRmsSigma"])?,held_rms:positive(&request["maximumHeldoutRmsSigma"])?};
+    if policy.iterations==0||policy.backtracking==0{return Err("E_RANGE: nonzero iterative fit bounds".into());}
+    let components=rows(&asset["components"])?;let cam=rows(camera_values)?;let sources=rows(handles)?;
+    let observations=rows(&request["observations"])?;
+    if cam.len()!=sources.len()||cam.len()<3||components.is_empty()||observations.is_empty(){return Err("E_SCOPE: fit requires calibrated fitting and separate held-out source views".into());}
+    let n=components.iter().try_fold(0usize,|sum,c|sum.checked_add(rows(&c["vertices"])?.len()).ok_or_else(||"E_LIMIT: surface extent".into()))?;
+    let m=components.iter().try_fold(0usize,|sum,c|sum.checked_add(rows(&c["triangles"])?.len()).ok_or_else(||"E_LIMIT: face extent".into()))?;
+    let bytes=(n as u64).checked_mul(1024).and_then(|v|v.checked_add((m as u64).checked_mul(1024)?))
+        .and_then(|v|v.checked_add((observations.len()as u64).checked_mul(512)?))
+        .and_then(|v|v.checked_add((cam.len()as u64).checked_mul(1024)?))
+        .and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: surface fit workspace")?;
+    let asset_bytes=crate::native_program::value_bytes(asset,budget.max_bytes,0)?;
+    budget.reserve(bytes.checked_add(asset_bytes.checked_mul(2).ok_or("E_LIMIT: retained editable asset")?).ok_or("E_LIMIT: fit output")?)?;
+    let mut cameras=Vec::new();let mut unique=BTreeSet::new();
+    for(i,c)in cam.iter().enumerate(){
+        budget.charge(32,cancel)?;
+        if c["source"]!=sources[i]{return Err("E_SCOPE: camera source pin differs from decoded reference".into());}
+        // Source identity is the actual admitted resource handle, not the
+        // camera's ordinal or an unverified claim of independent evidence.
+        let key=serde_json::to_string(&sources[i])?;
+        if !unique.insert(key){return Err("E_SCOPE: repeated calibrated source".into());}
+        let a=rows(&c["matrix"])?;if a.len()!=3{return Err("E_TYPE: calibrated camera 3x4".into());}
+        cameras.push([fixed(&a[0])?,fixed(&a[1])?,fixed(&a[2])?]);
+    }
+    let mut original=Vec::with_capacity(n);let mut faces=Vec::with_capacity(m);let mut offsets=BTreeMap::new();let mut edges=BTreeSet::new();
+    for c in components{
+        let id=c["id"].as_str().ok_or("E_TYPE: component identity")?;
+        let vertices=rows(&c["vertices"])?;let triangles=rows(&c["triangles"])?;
+        let offset=original.len();if vertices.len()<3||triangles.is_empty()||offsets.insert(id.to_owned(),(offset,vertices.len())).is_some(){
+            return Err("E_TOPOLOGY: unique nonempty editable component".into());}
+        for v in vertices{budget.charge(3,cancel)?;original.push(fixed(v)?);}
+        let mut incidence=BTreeSet::new();
+        for row in triangles{
+            budget.charge(40,cancel)?;let a=rows(row)?;if a.len()!=3{return Err("E_TOPOLOGY: triangle incidence".into());}
+            let mut ids=[count(&a[0])?,count(&a[1])?,count(&a[2])?];if ids.iter().any(|i|*i>=vertices.len()){return Err("E_RANGE: triangle index".into());}
+            for i in &mut ids{*i+=offset;}let mut key=ids;key.sort_unstable();
+            if key[0]==key[1]||key[1]==key[2]||!incidence.insert(key){return Err("E_TOPOLOGY: duplicate or degenerate triangle incidence".into());}
+            let nv=normal(&original,ids);
+            if !length(nv).is_finite()||length(nv)<=policy.area{return Err("E_TOPOLOGY: source face area".into());}
+            faces.push(Face{vertices:ids,normal:nv});
+            for i in 0..3{let mut edge=[ids[i],ids[(i+1)%3]];edge.sort_unstable();edges.insert(edge);}
+        }
+    }
+    let edges:Vec<_>=edges.into_iter().collect();let mut protected=vec![false;n];
+    for v in rows(&request["protected"])?{budget.charge(1,cancel)?;protected[endpoint(v,&offsets)?]=true;}
+    let mut groups=Vec::<Vec<usize>>::new();let mut used=BTreeSet::new();
+    for g in rows(&request["seams"])?{
+        let mut group=Vec::new();for v in rows(g)?{
+            budget.charge(1,cancel)?;let i=endpoint(v,&offsets)?;
+            if !used.insert(i){return Err("E_SCOPE: seam groups must be disjoint".into());}group.push(i);
+        }
+        if group.len()<2{return Err("E_SCOPE: seam requires at least two vertices".into());}
+        if group.iter().any(|&i|protected[i]){for &i in &group{protected[i]=true;}}
+        groups.push(group);
+    }
+    let mut fit=Vec::new();let mut heldout=Vec::new();let mut keys=BTreeSet::new();let mut fit_views=BTreeSet::new();let mut held_views=BTreeSet::new();
+    for row in observations{
+        budget.charge(16,cancel)?;
+        let vertex=endpoint(row,&offsets)?;let view=count(&row["view"])?;
+        if view>=cameras.len()||!keys.insert((vertex,view)){return Err("E_SCOPE: duplicate or unknown vertex-view correspondence".into());}
+        let sigma=fixed::<2>(&row["sigma"])?;if sigma.iter().any(|x|*x<=0.){return Err("E_RANGE: observation uncertainty".into());}
+        let o=Observation{vertex,view,image:fixed(&row["image"])?,sigma};
+        match row["partition"].as_str(){
+            Some("fit")=>{fit_views.insert(view);fit.push(o);},
+            Some("heldout")=>{held_views.insert(view);heldout.push(o);},
+            _=>return Err("E_SCOPE: explicit fit/heldout partition".into()),
+        }
+    }
+    if fit_views.len()<2||held_views.is_empty()||!fit_views.is_disjoint(&held_views){return Err("E_SCOPE: disjoint camera partitions with multiview fitting".into());}
+    let mut p=original.clone();let mut steps=0usize;let mut g=vec![[0.;3];n];let mut d=g.clone();let mut delta=g.clone();
+    let mut stop="iteration-limit";
+    for _ in 0..policy.iterations{
+        g.fill([0.;3]);d.fill([0.;3]);
+        let Some((energy,_,_))=evaluation(&p,&original,&fit,&cameras,&edges,&policy,Some((&mut g,&mut d)),budget,cancel)? else{
+            return Err("E_GEOMETRY: starting fit cannot project actual observations".into());};
+        let mut gradient=0f64;
+        for i in 0..n{budget.charge(18,cancel)?;delta[i]=if protected[i]{[0.;3]}else{
+            gradient=gradient.max(length(g[i]));
+            std::array::from_fn(|j|-g[i][j]/d[i][j].max(policy.prior))
+        };}
+        // Preserve the displacement of seam counterparts exactly under one
+        // common constrained direction, using summed derivative/diagonal.
+        for group in &groups{
+            let mut gs=[0.;3];let mut ds=[0.;3];
+            for &i in group{budget.charge(8,cancel)?;gs=add(gs,g[i]);ds=add(ds,d[i]);}
+            let direction=if protected[group[0]]{[0.;3]}else{std::array::from_fn(|j|-gs[j]/ds[j].max(policy.prior))};
+            for &i in group{delta[i]=direction;}
+        }
+        if gradient<=policy.gradient{stop="gradient-tolerance";break;}
+        let mut scale=1f64;
+        for v in &delta{budget.charge(3,cancel)?;let l=length(*v);if !l.is_finite(){return Err("E_NUMERIC: inverse fit direction".into());}
+            if l>policy.step{scale=scale.min(policy.step/l);}}
+        let mut advanced=false;
+        for _ in 0..policy.backtracking{
+            budget.charge((n as u64).saturating_mul(8),cancel)?;
+            let trial:Vec<_>=p.iter().zip(&delta).map(|(x,v)|add(*x,mul(*v,scale))).collect();
+            if valid(&trial,&original,&faces,&policy,budget,cancel)?{
+                if let Some((next,_,_))=evaluation(&trial,&original,&fit,&cameras,&edges,&policy,None,budget,cancel)?{
+                    if next<energy{p=trial;steps+=1;advanced=true;break;}
+                }
+            }
+            scale*=0.5;
+        }
+        if !advanced{stop="constrained-stationary";break;}
+    }
+    let (_,fit_rms,fit_max)=evaluation(&p,&original,&fit,&cameras,&edges,&policy,None,budget,cancel)?.ok_or("E_GEOMETRY: invalid final fit projection")?;
+    let (_,held_rms,held_max)=evaluation(&p,&original,&heldout,&cameras,&[],&policy,None,budget,cancel)?.ok_or("E_GEOMETRY: invalid held-out projection")?;
+    if fit_rms>policy.fit_rms||held_rms>policy.held_rms{return Ok(witness("independent reprojection tolerance not satisfied",fit_rms,held_rms,steps));}
+    let mut normals=vec![[0.;3];n];
+    for f in &faces{budget.charge(24,cancel)?;let nv=normal(&p,f.vertices);for i in f.vertices{normals[i]=add(normals[i],nv);}}
+    for v in &mut normals{budget.charge(6,cancel)?;let l=length(*v);if !l.is_finite()||l<=policy.area{return Err("E_TOPOLOGY: unresolved fitted vertex normal".into());}*v=mul(*v,1./l);}
+    let mut result=asset.clone();
+    for c in result["components"].as_array_mut().ok_or("E_TYPE: mutable components")?{
+        let (offset,n)=offsets[c["id"].as_str().ok_or("E_TYPE: component identity")?];
+        c["vertices"]=json!(&p[offset..offset+n]);c["normals"]=json!(&normals[offset..offset+n]);
+    }
+    Ok(json!({"state":"fitted","asset":result,"fitRmsSigma":fit_rms,"heldoutRmsSigma":held_rms,"fitMaximumSigma":fit_max,"heldoutMaximumSigma":held_max,
+        "acceptedIterations":steps,"termination":stop,"fitViews":fit_views,"heldoutViews":held_views,"fitObservations":fit.len(),"heldoutObservations":heldout.len(),
+        "topologyChanged":false,"skinWeightsChanged":false,"canonicalWrite":false,"epistemic":"constrained-image-derived-candidate",
+        "visibilityEstablished":false,"globalOptimalityEstablished":false,"selfIntersectionEstablished":false}))
+}

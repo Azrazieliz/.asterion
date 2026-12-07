@@ -9,6 +9,7 @@ use unicode_normalization::UnicodeNormalization;
 use sha2::{Digest,Sha256};
 #[path="native_assignment.rs"]pub(crate) mod assignment;
 #[path="native_affine.rs"]mod affine;
+#[path="native_surface_fit.rs"]mod surface_fit;
 type Scope=BTreeMap<String,Value>;
 /// Only this interpreter's explicit owned assertion can be handled by the
 /// pure attempt form. A string returned by a native provider, cancellation,
@@ -178,7 +179,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|
+                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -656,6 +657,19 @@ impl Machine<'_,'_,'_>{
                 let mut numerical=crate::owned_inference::Budget::new(available,remaining);
                 let result=affine::fit(&fit,&heldout,&policy,&mut numerical,self.budget.cancellation());
                 self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: affine live peak")?);
+                self.budget.charge(numerical.work,0)?;result?
+            }
+            "geometry.fit-surface"=>{
+                let asset=self.eval(&e["asset"],scope,depth+1)?;
+                let cameras=self.eval(&e["cameras"],scope,depth+1)?;
+                let sources=self.eval(&e["sources"],scope,depth+1)?;
+                let request=self.eval(&e["request"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: surface fit live memory")?;
+                let remaining=self.budget.limits.work.saturating_sub(self.budget.work);
+                let mut numerical=crate::owned_inference::Budget::new(available,remaining);
+                let result=surface_fit::fit(&asset,&cameras,&sources,&request,&mut numerical,self.budget.cancellation());
+                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: surface fit live peak")?);
                 self.budget.charge(numerical.work,0)?;result?
             }
             "geometry.ray-query"=>{
