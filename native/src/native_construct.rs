@@ -192,6 +192,29 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
             let data=source_chunk(descriptor,limits)?;let reference=writer.put_chunk(chunk_kind,&data,Codec::Raw)?;
             if descriptor.get("expectedDigest").is_some_and(|v|v!=reference.digest.to_string()){return Err("E_INTEGRITY: native digest mismatch".into());}
         }
+        let mut canonical_records=BTreeMap::<String,Value>::new();let mut canonical_receipt=Value::Null;
+        if let Some(action)=q.get("canonicalSeriesMaintenance"){
+            if profile!=Profile::Knowledge(7)||expected.is_none()||q.get("nexusOriginals").is_some()||
+                q["chunks"].as_array().is_none_or(|v|!v.is_empty())||
+                q["exports"].as_object().is_none_or(|v|!v.is_empty())||
+                ["objects","assertions","relations","mechanisms"].iter().any(|table|q["records"][*table].as_object().is_none_or(|v|!v.is_empty()))||
+                ["ownedRoots","evidenceRoots","validationReceipts","dependencies","discovery"].iter().any(|key|q.get(*key).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|a|!a.is_empty()))){
+                return Err("E_PERMISSION: isolated owner-authorized canonical K07 maintenance on existing revision".into());
+            }
+            let object=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object.to_string();
+            let(_,root,_)=stored_record(&writer,&manifest,&object)?;
+            let resource_limits=q.get("budget").map(|v|serde_json::from_value::<operative::Limits>(v.clone())).transpose()?.unwrap_or_default();
+            let mut budget=operative::Budget::new(resource_limits,cancel);
+            match crate::canonical_series::maintain(&mut writer,&root,action,namespace,&mut budget)?{
+                crate::canonical_series::Maintenance::Unchanged(mut result)=>{
+                    result["revision"]=json!(expected.ok_or("E_STALE")?.to_string());return Ok(result);
+                }
+                crate::canonical_series::Maintenance::Changed{root,records,evidence,receipt}=>{
+                    canonical_records=records;canonical_records.insert(object,root);
+                    manifest.evidence_roots.extend(evidence);manifest.validation_receipts.clear();canonical_receipt=receipt;
+                }
+            }
+        }
         let mut nexus_records=BTreeMap::<String,Value>::new();let mut nexus_receipts=Vec::new();
         if let Some(originals)=q.get("nexusOriginals"){
             let originals=originals.as_array().ok_or("E_TYPE: Nexus original acquisition list")?;
@@ -219,7 +242,8 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
         for table in ["objects","assertions","relations","mechanisms"]{
             let values=q["records"][table].as_object().ok_or("E_TYPE: required four native record tables")?;
             let mut index=MerkleMap{root:manifest.semantic_roots.get(table).copied()};
-            for (id,record) in values.iter().chain(nexus_records.iter().filter(|_|table=="objects")){
+            for (id,record) in values.iter().chain(nexus_records.iter().filter(|_|table=="objects"))
+                .chain(canonical_records.iter().filter(|_|table=="objects")){
                 if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native record construction".into());}
                 let semantic=SemanticId::from_str(id)?;
                 if semantic.namespace!=namespace||record["id"]!=*id||record["type"].as_str().is_none_or(str::is_empty)||record.get("payload").is_none(){
@@ -277,6 +301,7 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
             };
             manifest.exports.insert(name,Export{object,contract,closure,policy:native_value(&descriptor["policy"])?});
         }
+        if !canonical_receipt.is_null(){refresh_closures(&mut writer,&mut manifest,cancel)?;}
         manifest.owned_roots.extend(roots(&q["ownedRoots"])?);manifest.evidence_roots.extend(roots(&q["evidenceRoots"])?);
         manifest.validation_receipts.extend(roots(&q["validationReceipts"])?);
         if let Some(dependencies)=q["dependencies"].as_array(){
@@ -324,7 +349,7 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
         Ok(json!({"path":path,"namespace":namespace.to_string(),"revision":revision.to_string(),"profile":profile.to_string(),
             "object":object,"manifestChunk":manifest_chunk,
             "nativeProfileValid":true,"closureVerified":true,"profileAdmission":admission,
-            "empiricalReleaseVerified":false,"implementationComplete":false,"nexusOriginalReceipts":nexus_receipts}))
+            "empiricalReleaseVerified":false,"implementationComplete":false,"nexusOriginalReceipts":nexus_receipts,"canonicalSeriesMaintenance":canonical_receipt}))
     })();
     drop(writer);
     match outcome{

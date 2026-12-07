@@ -4,6 +4,7 @@ pub mod neutral;
 pub mod operative;
 pub mod derivatives;
 pub mod knowledge_native;
+mod canonical_series;
 pub mod native_session;
 pub mod native_construct;
 pub mod native_transactions;
