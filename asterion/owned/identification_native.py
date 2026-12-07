@@ -131,6 +131,9 @@ def comparison_functions(plan):
     coefficients=policy["logistic_coefficients"]
     if len(coefficients)!=3:
         raise OwnedFault("invalid_calibration","Actual Character graph calibration needs intercept/cost/coverage coefficients")
+    minimum=policy.get("minimum_comparable_quantities",1)
+    if type(minimum) is not int or minimum<=0:
+        raise OwnedFault("invalid_calibration","Identity calibration requires a positive measured-support minimum")
     handle=var("character")
     graph_request=scoped_request(handle,operation=const("characterGraphMatch"),id=get(handle,"/object"),
         observed=record(nodes=get(var("subject"),"/nodes"),relations=get(var("subject"),"/relations")),
@@ -142,6 +145,9 @@ def comparison_functions(plan):
         maximumFrontierStates=const(plan["graph_frontier_states"]))
     count=length(get(var("match"),"/assignments"))
     matched=length(filter_(get(var("match"),"/assignments"),"pair",compare("eq",get(var("pair"),"/state"),const("assigned"))))
+    comparable={"op":"fold","value":concat(get(var("match"),"/assignments"),get(var("match"),"/relations",[])),
+        "initial":const(0),"body":integer("add",var("acc"),get(var("item"),"/quantitySupport/compared",0))}
+    supported={"op":"and","items":[get(var("match"),"/globalOptimumWithinTolerance",False),compare("gt",matched,const(0)),compare("ge",comparable,const(minimum))]}
     logit=arithmetic("add",const(coefficients[0]),arithmetic("mul",const(coefficients[1]),arithmetic("div",get(var("match"),"/bestCost"),arithmetic("max",const(1),count))),
         arithmetic("mul",const(coefficients[2]),arithmetic("div",matched,arithmetic("max",const(1),count))))
     probability=arithmetic("div",const(1),arithmetic("add",const(1),arithmetic("exp",arithmetic("neg",arithmetic("min",const(700),arithmetic("max",const(-700),logit))))))
@@ -160,8 +166,9 @@ def comparison_functions(plan):
         ("owned_operation",get(var("profile"),"/operations/character.graph-match",None)),
         ("match",branch(compare("eq",var("owned_operation"),const(None)),{"op":"native.query","request":graph_request},
             get({"op":"native.invoke","request":scoped_request(handle,operation=var("owned_operation"),inputs=owned_inputs)},"/result"))),
-    ],merge(var("candidate"),record(graph=var("match"),probability=branch(get(var("match"),"/globalOptimumWithinTolerance",False),probability,const(None)),
-        status=branch(get(var("match"),"/globalOptimumWithinTolerance",False),const("compared-inferred"),const("partial-graph-comparison"))))),
+    ],merge(var("candidate"),record(graph=var("match"),probability=branch(supported,probability,const(None)),
+        measuredQuantityCount=comparable,
+        status=branch(supported,const("compared-inferred"),branch(get(var("match"),"/globalOptimumWithinTolerance",False),const("insufficient-comparable-evidence"),const("partial-graph-comparison")))))),
         merge(var("candidate"),record(graph=const(None),probability=const(None),status=const("comparison-knowledge-unavailable"))))))
     functions["candidate_page"]=function(["state","taxonomy","operations","subject","characters","page_limit","work"],
         branch(get(var("state"),"/complete"),var("state"),bind([

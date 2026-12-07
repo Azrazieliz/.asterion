@@ -147,6 +147,9 @@ def subject_graph(subject, source, masks, *, assets, families, budget, measureme
 
 def compare_collection(context, subject, taxonomy, request, assets):
     policy = require_calibration(assets.get("identity_calibration"), "identity")
+    minimum = policy.get("minimum_comparable_quantities", 1)
+    if type(minimum) is not int or minimum <= 0:
+        raise OwnedFault("invalid_calibration", "Identity calibration requires a positive measured-support minimum")
     if request.get("taxonomy_cursor") is not None:
         raise OwnedFault("unavailable_continuation", "A bare page cursor cannot stand for the preceding candidate evidence; resume the captured product task")
     cursor, candidates, traces, complete = request.get("taxonomy_cursor"), [], [], False
@@ -190,9 +193,11 @@ def compare_collection(context, subject, taxonomy, request, assets):
                             raise OwnedFault("unavailable_dependency", "Actual Character matching closure has no unique admitted native offer")
                         match = context.invoke_offer(offers[0], {**native_inputs, "maximumFrontierStates": request["graph_frontier_states"]})
                     result["graph"] = match
-                    if match.get("globalOptimumWithinTolerance") is True:
-                        assignments = match["assignments"]
-                        matched = sum(pair["state"] == "assigned" for pair in assignments)
+                    assignments = match["assignments"]
+                    matched = sum(pair["state"] == "assigned" for pair in assignments)
+                    comparable = sum(row.get("quantitySupport", {}).get("compared", 0) for row in [*assignments, *match.get("relations", ())])
+                    result["measuredQuantityCount"] = comparable
+                    if match.get("globalOptimumWithinTolerance") is True and matched > 0 and comparable >= minimum:
                         variables = [1.0, match["bestCost"] / max(1, len(assignments)), matched / max(1, len(assignments))]
                         coefficients = policy["logistic_coefficients"]
                         if len(coefficients) != len(variables) or not all(math.isfinite(x) for x in coefficients):
@@ -201,7 +206,7 @@ def compare_collection(context, subject, taxonomy, request, assets):
                         result["probability"] = 1 / (1 + math.exp(-max(-700, min(700, logit))))
                         result["status"] = "compared-inferred"
                     else:
-                        result["status"] = "partial-graph-comparison"
+                        result["status"] = ("insufficient-comparable-evidence" if match.get("globalOptimumWithinTolerance") is True else "partial-graph-comparison")
                 except OwnedFault as failure:
                     if failure.code not in ("permission_denied", "unavailable_source", "unavailable_dependency"):
                         raise

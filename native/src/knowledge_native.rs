@@ -1243,17 +1243,35 @@ pub fn taxonomy_narrow(snapshot:&Value,q:&Value)->Result<Value>{
         "indexMode":"canonical-scan","missingKnowledgeDoesNotEliminate":true}))
 }
 
+// Quantities are comparable only in a common declared frame and unit. A
+// missing coordinate transform is missing evidence, not an identity conflict.
+fn quantity_comparable(observed:&Value,canonical:&Value)->bool{
+    let unavailable=|value:&Value|value.is_null()||matches!(value["status"].as_str(),Some(
+        "unknown"|"conflicted"|"unavailable"|"missing-evidence"|"inapplicable"|
+        "occluded"|"not-visible"|"unsupported"|"deferred-review"));
+    !unavailable(observed)&&!unavailable(canonical)&&
+        !observed["units"].is_null()&&!observed["frame"].is_null()&&
+        observed["units"]==canonical["units"]&&observed["frame"]==canonical["frame"]
+}
+fn quantity_support(observed:&Value,canonical:&Value,budget:&mut crate::operative::Budget<'_>)->Result<Value>{
+    let mut compared=0u64;let mut unresolved=0u64;
+    if let Some(quantities)=observed["quantities"].as_object(){for(id,quantity)in quantities{
+        budget.charge(4,0)?;
+        if quantity_comparable(quantity,&canonical["quantities"][id]){compared+=1;}else{unresolved+=1;}
+    }}
+    Ok(json!({"compared":compared,"unresolved":unresolved,
+        "state":if compared>0{"measured"}else{"structural-only"}}))
+}
 fn role_distance(observed:&Value,canonical:&Value,budget:&mut crate::operative::Budget<'_>)->Result<Option<f64>>{
     budget.charge(4,0)?;
     for key in ["role","type","side"]{
-        if observed.get(key).is_some()&&canonical.get(key).is_some()&&observed[key]!=canonical[key]{return Ok(None);}
+        if !observed[key].is_null()&&!canonical[key].is_null()&&observed[key]!=canonical[key]{return Ok(None);}
     }
     let mut distance=0.;
     if let Some(quantities)=observed["quantities"].as_object(){for(id,quantity)in quantities{
         budget.charge(16,0)?;
-        let expected=&canonical["quantities"][id];if expected.is_null(){continue;}
-        if [quantity,expected].iter().any(|value|matches!(value["status"].as_str(),Some("unknown"|"conflicted"|"unavailable"|"missing-evidence"|"inapplicable"))){continue;}
-        if quantity["units"]!=expected["units"]||quantity["frame"]!=expected["frame"]{return Ok(None);}
+        let expected=&canonical["quantities"][id];
+        if !quantity_comparable(quantity,expected){continue;}
         let sigma=number(&quantity["uncertainty"])?;
         if sigma<=0.{return Err("E_RANGE: correspondence uncertainty".into());}
         let delta=number(&quantity["value"])?-number(&expected["value"])?;distance+=(delta/sigma).powi(2);
@@ -1354,7 +1372,8 @@ pub(crate) fn character_graph_match_bounded(snapshot:&Value,q:&Value,authenticat
                     if found.is_none_or(|(_,cost)|distance<cost){found=Some((target,distance));}
                 }}
             if let Some((target,distance))=found{
-                factors.push(distance);details.push(json!({"observed":id,"canonical":target,"state":"corresponds","cost":distance}));
+                factors.push(distance);details.push(json!({"observed":id,"canonical":target,"state":"corresponds","cost":distance,
+                    "quantitySupport":quantity_support(edge,&canonical_edges[target],budget)?}));
             }else{
                 let closed=edge["type"].as_str().is_some_and(|kind|closed_types.contains(kind));
                 let cost=if closed{relation_cost}else{unknown_cost};factors.push(cost);
@@ -1374,7 +1393,7 @@ pub(crate) fn character_graph_match_bounded(snapshot:&Value,q:&Value,authenticat
     let maximum=usize::try_from(q["maximumSearchWork"].as_u64().unwrap_or(budget.limits.work.saturating_sub(budget.work)).min(budget.limits.work.saturating_sub(budget.work)))?;
     let mut frontier=vec![(0usize,vec![None;observations.len()],BTreeSet::<usize>::new(),Vec::<f64>::new())];
     let context=crate::operative::digest("character-graph-search",&json!({"pin":pin(snapshot),"observed":q["observed"],
-        "canonical":graph,"unmatched":unmatched,"relationCost":relation_cost,"unknownCost":unknown_cost,"costArithmetic":"binary64-components-exact-dyadic-sums/v1"}))?;
+        "canonical":graph,"unmatched":unmatched,"relationCost":relation_cost,"unknownCost":unknown_cost,"costArithmetic":"binary64-components-exact-dyadic-sums/v1","quantityPolicy":"common-frame-evidence/v2"}))?;
     let has_continuation=q.get("resume").is_some_and(|value|!value.is_null());
     if let Some(resume)=q.get("resume").filter(|value|!value.is_null()){
         if resume["context"]!=context{return Err("E_STALE: Character graph search context changed".into());}
@@ -1428,8 +1447,9 @@ pub(crate) fn character_graph_match_bounded(snapshot:&Value,q:&Value,authenticat
     for(i,j)in best.iter().enumerate(){let observed_id=observations[i].0;
         budget.charge(1,0)?;
         if let Some(j)=j{let canonical_id=candidates[*j].0;
-            pairs.push(json!({"observed":observed_id,"canonical":canonical_id,"cost":costs[i][*j],"state":"assigned"}));}
-        else{pairs.push(json!({"observed":observed_id,"canonical":Value::Null,"cost":unmatched,"state":"unmatched-observation"}));}
+            pairs.push(json!({"observed":observed_id,"canonical":canonical_id,"cost":costs[i][*j],"state":"assigned",
+                "quantitySupport":quantity_support(observations[i].1,candidates[*j].1,budget)?}));}
+        else{pairs.push(json!({"observed":observed_id,"canonical":Value::Null,"cost":unmatched,"state":"unmatched-observation","quantitySupport":quantity_support(observations[i].1,&Value::Null,budget)?}));}
     }
     let relations=evaluate(&best,&all_settled,budget)?.1;
     let covered=!has_continuation||authenticated_continuation||independent_lower_bound_reached;

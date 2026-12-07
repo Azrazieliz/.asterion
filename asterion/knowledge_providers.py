@@ -839,31 +839,44 @@ def compile_character_graph_match(profile_id, *, task_operation=None):
     caller state never confers a claim of exhaustive search.
     """
     functions = {}
-    unknown_states = C(["unknown", "conflicted", "unavailable", "missing-evidence", "inapplicable"])
+    unknown_states = C(["unknown", "conflicted", "unavailable", "missing-evidence", "inapplicable",
+                        "occluded", "not-visible", "unsupported", "deferred-review"])
     known = lambda value: Both(Q("ne", value, C(None)), {"op": "not", "value": Q("in", G(value, "/status", C("known")), unknown_states)})
     role_compatible = Q("eq", Len(Filter(C(["role", "type", "side"]), L([
         ("observedRole", G(V("observed"), Concat(C("/"), V("field")), C(None))),
         ("canonicalRole", G(V("canonical"), Concat(C("/"), V("field")), C(None)))],
         Either(Q("eq", V("observedRole"), C(None)), Q("eq", V("canonicalRole"), C(None)), Q("eq", V("observedRole"), V("canonicalRole")))), "field")), C(3))
-    quantity = L([("quantities", G(V("canonical"), "/quantities", C({}))),
-        ("expected", T(Q("in", At(V("quantityEntry"), C(0)), {"op": "keys", "value": V("quantities")}), At(V("quantities"), At(V("quantityEntry"), C(0))), C(None))),
-        ("observedQuantity", At(V("quantityEntry"), C(1)))],
-        T(Both(known(V("observedQuantity")), known(V("expected"))),
-            T(Both(Q("eq", G(V("observedQuantity"), "/units", C(None)), G(V("expected"), "/units", C(None))),
-                   Q("eq", G(V("observedQuantity"), "/frame", C(None)), G(V("expected"), "/frame", C(None)))),
-                Require(Q("gt", G(V("observedQuantity"), "/uncertainty"), C(0.0)),
-                    A("add", V("cost"), A("pow", A("div", A("sub", G(V("observedQuantity"), "/value"), G(V("expected"), "/value")),
-                        G(V("observedQuantity"), "/uncertainty")), C(2))), "positive-observed-quantity-uncertainty"), C(None)), V("cost")))
+    expected = T(Q("in", At(V("quantityEntry"), C(0)), {"op": "keys", "value": V("quantities")}),
+                 At(V("quantities"), At(V("quantityEntry"), C(0))), C(None))
+    comparable = Both(known(V("observedQuantity")), known(V("expected")),
+        Q("ne", G(V("observedQuantity"), "/units", C(None)), C(None)),
+        Q("ne", G(V("observedQuantity"), "/frame", C(None)), C(None)),
+        Q("eq", G(V("observedQuantity"), "/units", C(None)), G(V("expected"), "/units", C(None))),
+        Q("eq", G(V("observedQuantity"), "/frame", C(None)), G(V("expected"), "/frame", C(None))))
+    functions["graph.quantities"] = {"parameters": ["observed", "canonical"], "body":
+        L([("quantities", G(V("canonical"), "/quantities", C({})))],
+            Map(Entries(G(V("observed"), "/quantities", C({}))), L([
+                ("expected", expected), ("observedQuantity", At(V("quantityEntry"), C(1)))],
+                T(comparable, Require(Q("gt", G(V("observedQuantity"), "/uncertainty"), C(0.0)),
+                    R(id=At(V("quantityEntry"), C(0)), comparable=C(True),
+                      cost=A("pow", A("div", A("sub", G(V("observedQuantity"), "/value"), G(V("expected"), "/value")),
+                          G(V("observedQuantity"), "/uncertainty")), C(2))), "positive-observed-quantity-uncertainty"),
+                    R(id=At(V("quantityEntry"), C(0)), comparable=C(False), cost=C(0.0)))), "quantityEntry"))}
+    functions["graph.quantity-support"] = {"parameters": ["observed", "canonical"], "body":
+        L([("rows", Call("graph.quantities", V("observed"), V("canonical"))),
+           ("compared", Len(Filter(V("rows"), G(V("item"), "/comparable"))))],
+          R(compared=V("compared"), unresolved=Z("sub", Len(V("rows")), V("compared")),
+            state=T(Q("gt", V("compared"), C(0)), C("measured"), C("structural-only"))))}
     functions["graph.role-cost"] = {"parameters": ["observed", "canonical"], "body": T(role_compatible,
-        Fold(Entries(G(V("observed"), "/quantities", C({}))), C(0.0),
-            T(Q("eq", V("cost"), C(None)), C(None), quantity), "quantityEntry", "cost"), C(None))}
+        Fold(Call("graph.quantities", V("observed"), V("canonical")), C(0.0), A("add", V("acc"), G(V("item"), "/cost"))), C(None))}
     ports = G(V("edge"), "/ports")
     settled = Q("eq", Len(Filter(Entries(ports), Q("in", At(V("port"), C(1)), {"op": "keys", "value": V("mapping")}), "port")), Len(ports))
     mapped_ports = Obj(Map(Entries(ports), List(At(V("port"), C(0)), At(V("mapping"), At(V("port"), C(1)))), "port"))
     matched_edges = Filter(Entries(V("canonicalRelations")), Both(Q("eq", G(At(V("candidate"), C(1)), "/type"), G(V("edge"), "/type")),
         Q("eq", G(At(V("candidate"), C(1)), "/ports"), V("mapped"))), "candidate")
     scored_edges = Map(V("matches"), L([("cost", Call("graph.role-cost", V("edge"), At(V("candidate"), C(1))))],
-        R(canonical=At(V("candidate"), C(0)), cost=T(Q("eq", V("cost"), C(None)), V("mismatchCost"), V("cost")))), "candidate")
+        R(canonical=At(V("candidate"), C(0)), cost=T(Q("eq", V("cost"), C(None)), V("mismatchCost"), V("cost")),
+          quantitySupport=Call("graph.quantity-support", V("edge"), At(V("candidate"), C(1))))), "candidate")
     minimum_edge = Fold(V("scored"), C(None), T(Either(Q("eq", V("best"), C(None)), Q("lt", G(V("candidate"), "/cost"), G(V("best"), "/cost"))),
         V("candidate"), V("best")), "candidate", "best")
     relation_row = L([("edge", At(V("entry"), C(1)))], T(settled, L([("mapped", mapped_ports)],
@@ -909,7 +922,7 @@ def compile_character_graph_match(profile_id, *, task_operation=None):
                 L([("choices", choices)], T(Q("le", Z("add", Len(V("rest")), Len(V("choices"))), I("/maximumFrontierStates")),
                     Merge(V("next"), R(frontier=Concat(V("rest"), children))),
                     Merge(V("search"), R(resourceBound=C(True), work=Z("add", G(V("search"), "/work"), C(1)))))))))
-    context_digest = {"op": "digest", "domain": "owned-character-graph-context/v1", "value": R(graph=V("graph"), observed=I("/observed"),
+    context_digest = {"op": "digest", "domain": "owned-character-graph-context/v2", "value": R(graph=V("graph"), observed=I("/observed"),
         source=R(profile=C(profile_id), revision=G(V("graphPage"), "/revision")),
         unmatched=I("/unmatchedCost"), relationMismatch=I("/relationMismatchCost"), unmatchedRelation=I("/unmatchedRelationCost"))}
     initial_search = R(best=V("initial"), bestFactors=V("initialFactors"), work=C(0), resourceBound=C(False),
@@ -927,7 +940,9 @@ def compile_character_graph_match(profile_id, *, task_operation=None):
     assignment_rows = Map(Range(C(0), Len(V("observations"))), L([("column", At(G(V("search"), "/best"), V("row")))],
         R(observed=At(At(V("observations"), V("row")), C(0)), canonical=T(Q("eq", V("column"), C(None)), C(None), At(At(V("candidates"), V("column")), C(0))),
           cost=T(Q("eq", V("column"), C(None)), I("/unmatchedCost"), At(At(V("costs"), V("row")), V("column"))),
-          state=T(Q("eq", V("column"), C(None)), C("unmatched-observation"), C("assigned")))), "row")
+          state=T(Q("eq", V("column"), C(None)), C("unmatched-observation"), C("assigned")),
+          quantitySupport=Call("graph.quantity-support", At(At(V("observations"), V("row")), C(1)),
+              T(Q("eq", V("column"), C(None)), C({}), At(At(V("candidates"), V("column")), C(1)))))), "row")
     complete = Q("eq", Len(G(V("search"), "/frontier")), C(0))
     result = R(assignments=assignment_rows, relations=G(relations_for(G(V("search"), "/best"), Len(V("observations"))), "/details"),
         unaryLowerBound=G(V("assignment"), "/lowerBound"), bestCost=G(V("bestSum"), "/value"), costBounds=R(lower=G(V("bestSum"), "/lowerBound"), upper=G(V("bestSum"), "/upperBound")),
