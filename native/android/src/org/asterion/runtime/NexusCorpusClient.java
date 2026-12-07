@@ -130,6 +130,7 @@ public final class NexusCorpusClient implements Closeable {
     }
     /** The external canonical delegation API is never usable with an embedded host. */
     public boolean isEmbedded(){return embedded;}
+    public boolean matchesProvider(String pkg,String signer){return providerPackage.equals(pkg)&&certificate.equals(signer);}
     private void requireEmbedded()throws IOException {
         require(embedded,"E_PERMISSION: same-APK Nexus Library binding required");
         if(capabilities==null)capabilities();
@@ -241,6 +242,7 @@ public final class NexusCorpusClient implements Closeable {
     }
     public synchronized JSONObject begin(JSONObject query,JSONArray purposes)throws IOException {
         try{if(capabilities==null)capabilities();require(purposes.length()>0,"E_PERMISSION: explicit acquisition purposes required");
+            if(embedded)require(purposes.length()==1&&"library_read".equals(purposes.getString(0)),"E_PERMISSION: embedded Nexus grants inherited Library read only");
             JSONObject result=call("begin",request().put("query",query).put("purposes",purposes));
             JSONObject snapshot=result.getJSONObject("snapshot");validateSnapshot(snapshot);
             require(sha256(query).equals(snapshot.getString("queryDigest"))&&canonical(purposes).equals(canonical(snapshot.getJSONArray("purposes"))),

@@ -38,6 +38,10 @@ public final class NexusAcquisition {
      * the supplied opening options; the phone performs the complete handoff. */
     public static JSONObject openingOptions(JSONObject ownerOptions,NexusCorpusStore store,JSONObject corpusSnapshots,
             String providerPackage,String providerSigner,int pageSize,long sourceChunkBytes,long maximumCacheBytes,long maximumSourceWork)throws IOException {
+        return openingOptions(ownerOptions,store,corpusSnapshots,providerPackage,providerSigner,pageSize,sourceChunkBytes,maximumCacheBytes,maximumSourceWork,false);
+    }
+    private static JSONObject openingOptions(JSONObject ownerOptions,NexusCorpusStore store,JSONObject corpusSnapshots,
+            String providerPackage,String providerSigner,int pageSize,long sourceChunkBytes,long maximumCacheBytes,long maximumSourceWork,boolean embedded)throws IOException {
         try{NexusCorpusClient.require(pageSize>0&&pageSize<=512&&sourceChunkBytes>=4096&&maximumCacheBytes>0&&maximumSourceWork>0,"E_RESOURCE: finite actual original capture grants");
             NexusCorpusClient.digest(providerSigner);JSONObject options=NexusCorpusClient.copy(ownerOptions);
             JSONObject acquisition=options.getJSONObject("taskRuntime").getJSONObject("acquisition"),corpora=acquisition.getJSONObject("corpora");
@@ -48,6 +52,11 @@ public final class NexusAcquisition {
                     .put("snapshotId",snapshot.getString("id")).put("snapshotRevision",snapshot.getString("revision")).put("taxonomyRevision",snapshot.getString("taxonomyRevision"))
                     .put("canonicalAuthority",snapshot.getString("canonicalAuthority")).put("authorityEpoch",snapshot.getString("authorityEpoch")).put("queryDigest",snapshot.getString("queryDigest"))
                     .put("assetCount",snapshot.getLong("assetCount")).put("claimsCanonicalTruth",false);
+                if(embedded){
+                    JSONArray granted=snapshot.getJSONArray("purposes");
+                    NexusCorpusClient.require(granted.length()==1&&"library_read".equals(granted.getString(0)),"E_PERMISSION: embedded acquisition uses inherited Library read, never Nexus canonical or training authority");
+                    source.put("transportPurpose","library_read").put("canonicalRole","legacy-read-only-migration-source");
+                }
                 declaration.put("kind","nexus-snapshot").put("source",source).put("count",snapshot.getLong("assetCount")).put("pageSize",pageSize).put("sourceChunkBytes",sourceChunkBytes);
             }
             acquisition.put("maximumOriginalCacheBytes",maximumCacheBytes).put("maximumOriginalReadWork",maximumSourceWork);return options;
@@ -55,9 +64,10 @@ public final class NexusAcquisition {
     }
     public static NativePackage open(File file,JSONObject ownerOptions,NexusCorpusClient client,NexusCorpusStore store,JSONObject corpusSnapshots,
             String providerPackage,String providerSigner,int pageSize,long sourceChunkBytes,long maximumCacheBytes,long maximumSourceWork,int maximumOpenOriginals)throws IOException {
-        JSONObject options=openingOptions(ownerOptions,store,corpusSnapshots,providerPackage,providerSigner,pageSize,sourceChunkBytes,maximumCacheBytes,maximumSourceWork);
+        NexusCorpusClient.require(client!=null&&client.matchesProvider(providerPackage,providerSigner),"E_AUTHORITY: exact acquisition provider binding");
+        JSONObject options=openingOptions(ownerOptions,store,corpusSnapshots,providerPackage,providerSigner,pageSize,sourceChunkBytes,maximumCacheBytes,maximumSourceWork,client.isEmbedded());
         NativePackage runtime=new NativePackage(file,options.toString());
-        try{runtime.bindNexusAcquisition(new NexusAcquisition(client,store,corpusSnapshots,pageSize,maximumOpenOriginals,maximumCacheBytes));return runtime;}
+        try{if(client.isEmbedded())runtime.bindNexusLibrary(client);runtime.bindNexusAcquisition(new NexusAcquisition(client,store,corpusSnapshots,pageSize,maximumOpenOriginals,maximumCacheBytes));return runtime;}
         catch(IOException failure){runtime.close();throw failure;}
     }
     private static List<String>keys(JSONObject value){List<String>keys=new ArrayList<>();Iterator<String>iterator=value.keys();while(iterator.hasNext())keys.add(iterator.next());Collections.sort(keys);return keys;}
@@ -110,7 +120,9 @@ public final class NexusAcquisition {
                 for(String field:new String[]{"assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime"})NexusCorpusClient.require(asset.get(field).equals(frozen.get(field)),"E_STALE: current metadata differs from frozen acquisition source");
                 NexusCorpusClient.require(pin.getString("revision").equals(frozen.getString("snapshotRevision"))&&pin.getString("taxonomyRevision").equals(frozen.getString("taxonomyRevision"))&&asset.getLong("originalBytes")<=maximumOriginalBytes,
                     "E_PERMISSION: source pin or actual byte grant changed");
-                NexusCorpusClient.Original original=client.original(pin,asset,"train_owned_candidate",signal);opened.add(original);original.checkLive();
+                String transport=source.optString("transportPurpose","train_owned_candidate");
+                NexusCorpusClient.require(transport.equals(client.isEmbedded()?"library_read":"train_owned_candidate"),"E_PERMISSION: source window cannot change the actual provider read purpose");
+                NexusCorpusClient.Original original=client.original(pin,asset,transport,signal);opened.add(original);original.checkLive();
                 JSONObject bound=invoke(file,new JSONObject().put("operation","bind-original").put("job",request.getString("job")).put("key",key)
                     .put("path","/proc/self/fd/"+original.descriptor()).put("sourceReceipt",original.receipt));
                 NexusCorpusClient.require(key.equals(bound.getString("key"))&&bound.getString("job").equals(request.getString("job")),"E_INTEGRITY: native source binding changed");original.checkLive();

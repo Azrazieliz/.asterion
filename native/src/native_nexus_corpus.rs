@@ -4,6 +4,13 @@
 //! it neither allocates canonical identities nor asserts partner availability.
 use super::*;
 
+fn transport_purpose(source:&Value)->Result<&str>{
+    match (source.get("transportPurpose").and_then(Value::as_str),source.get("canonicalRole").and_then(Value::as_str)){
+        (None,None)=>Ok("train_owned_candidate"),
+        (Some("library_read"),Some("legacy-read-only-migration-source"))=>Ok("library_read"),
+        _=>Err("E_PERMISSION: unsupported Nexus source transport authority".into()),
+    }
+}
 fn declaration<'a>(configuration:&'a Value,name:&str)->Result<&'a Value>{let value=&configuration["corpora"][name];
     if value["kind"]!="nexus-snapshot"{return Err("E_TYPE: actual Nexus corpus declaration".into());}
     let source=&value["source"];if source["contract"]!="asterion.nexus-corpus/1"||source["sourceKind"]!="NEXUS"||source["claimsCanonicalTruth"]!=false{return Err("E_AUTHORITY: exact observed Nexus source contract".into());}
@@ -11,6 +18,7 @@ fn declaration<'a>(configuration:&'a Value,name:&str)->Result<&'a Value>{let val
     decode_hex::<32>(operative::field(source,"providerSigner")?)?;decode_hex::<32>(operative::field(source,"queryDigest")?)?;
     if value["count"].as_u64().is_none_or(|v|v==0)||value["count"]!=source["assetCount"]||value["pageSize"].as_u64().is_none_or(|v|v==0||v>512)||value["sourceChunkBytes"].as_u64().is_none_or(|v|v<4096)||value["preparations"].as_array().is_none_or(Vec::is_empty){return Err("E_RESOURCE: exact nonempty Nexus corpus, page and source chunk layout".into());}
     if value["rightsReceipt"].as_str().is_none_or(str::is_empty)||value["purposes"].as_array().is_none_or(|v|!v.iter().any(|v|v=="train_owned_candidate")){return Err("E_PERMISSION: native acquisition needs an explicit original-source construction grant".into());}
+    transport_purpose(source)?;
     Ok(value)
 }
 fn index_identity(value:&Value)->Result<Value>{Ok(json!({"source":value["source"],"count":value["count"],"pageSize":value["pageSize"],"sourceChunkBytes":value["sourceChunkBytes"],"preparations":value["preparations"],"rightsReceipt":value["rightsReceipt"],"purposes":value["purposes"]}))}
@@ -108,7 +116,7 @@ impl NativeSession{
         }
         let mut result=serde_json::Map::new();for(corpus,ordinal)in selected{if configuration["corpora"][&corpus]["kind"]!="nexus-snapshot"{continue;}let row=sample(self,configuration,&corpus,ordinal,b)?;
             for source in row["sample"]["sources"].as_object().ok_or("E_TYPE: exact original requirements")?.values(){let key=operative::field(source,"key")?;
-                let requirement=json!({"key":key,"corpus":corpus,"ordinal":ordinal,"pin":source["pin"],"nativeIdentity":source["nativeIdentity"],"purpose":"train_owned_candidate"});
+                let requirement=json!({"key":key,"corpus":corpus,"ordinal":ordinal,"pin":source["pin"],"nativeIdentity":source["nativeIdentity"],"purpose":"train_owned_candidate","transportPurpose":transport_purpose(&configuration["corpora"][&corpus]["source"])?});
                 if result.insert(key.to_owned(),requirement.clone()).is_some_and(|old|old!=requirement){return Err("E_CONFLICT: actual Nexus source identity has conflicting native bindings".into());}
             }
         }Ok(Value::Object(result))
@@ -120,7 +128,9 @@ impl NativeSession{
     pub(super) fn nexus_bind_original(&mut self,work:&Work,configuration:&Value,state:&mut Value,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if state["requiredOriginalsPhase"]!=state["phase"]||state["requiredOriginalsStep"]!=state["acquisitionCheckpoint"]["step"]{return Err("E_STALE: exact source window must be selected for the current acquisition checkpoint".into());}
         let key=operative::field(q,"key")?;let required=state["requiredOriginals"].get(key).cloned().ok_or("E_PERMISSION: original source is outside the actual next curriculum window")?;
-        if crate::native_session::input::immutable_nexus_receipt(&q["sourceReceipt"])?!=required["pin"]||q["sourceReceipt"]["purpose"]!="train_owned_candidate"{return Err("E_AUTHORITY: actual renewed Nexus original grant retargeted frozen evidence".into());}
+        let declared=declaration(configuration,operative::field(&required,"corpus")?)?;
+        let transport=transport_purpose(&declared["source"])?;
+        if required.get("transportPurpose").is_some_and(|v|v!=transport)||crate::native_session::input::immutable_nexus_receipt(&q["sourceReceipt"])?!=required["pin"]||q["sourceReceipt"]["purpose"]!=transport{return Err("E_AUTHORITY: actual renewed Nexus original grant retargeted frozen evidence".into());}
         let maximum=configuration["maximumOriginalCacheBytes"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: explicit bounded active-source cache grant")?;
         let maximum_work=configuration["maximumOriginalReadWork"].as_u64().filter(|v|*v>0).ok_or("E_RESOURCE: finite actual original read-work allowance")?;
         let identity=&required["nativeIdentity"];let namespace=NamespaceId::from_str(operative::field(identity,"namespace")?)?;let object=SemanticId::from_str(operative::field(identity,"object")?)?;let metadata=SemanticId::from_str(operative::field(identity,"metadata")?)?;

@@ -21016,6 +21016,8 @@
     ],
     "product_executed": false,
     "tests_executed": false,
-    "actual_migration_executed": false
+    "actual_migration_executed": false,
+    "sourceOnlyAcquisition": "Connected embedded Library read transport purpose through Android acquisition opening and original windows to native binding; independent owner construction rights still required. Descriptor borrowing excludes Java verification of partially consumed originals.",
+    "sourceCheckpointParent": "1856adc12be2453f963f066244c8c6992df4cf4f"
   }
 }

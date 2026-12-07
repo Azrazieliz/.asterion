@@ -261,6 +261,8 @@
       "native/src/native_canonical_session.rs",
       "native/src/canonical_external.rs",
       "native/src/native_corpus_acquisition.rs"
-    ]
+    ],
+    "sourceOnlyAcquisition": "Embedded acquisition no longer requests a non-existent Nexus training permission; read-only transport and native construction rights are separated. Discovery-to-verified snapshot promotion and callable native Library access remain open.",
+    "sourceCheckpointParent": "1856adc12be2453f963f066244c8c6992df4cf4f"
   }
 }

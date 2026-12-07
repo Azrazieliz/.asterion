@@ -19,7 +19,7 @@ public final class NexusLibraryOriginal implements Closeable {
     private final CancellationSignal signal;
     private final LiveCheck check;
     private final long extent;
-    private boolean closed;
+    private boolean closed,descriptorBorrowed;
     private long sequentialOffset;
     private boolean end;
     NexusLibraryOriginal(ParcelFileDescriptor fd,JSONObject descriptor,CancellationSignal signal,LiveCheck check)throws Exception {
@@ -40,9 +40,9 @@ public final class NexusLibraryOriginal implements Closeable {
     }
     /** Local/native decoder can consume the actual open descriptor. Ownership
      * stays here and the descriptor must not outlive this scope. */
-    public synchronized int descriptor()throws IOException {live();return fd.getFd();}
+    public synchronized int descriptor()throws IOException {live();NexusCorpusClient.require(sequentialOffset==0&&!end,"E_STATE: cannot borrow a partially consumed original");descriptorBorrowed=true;return fd.getFd();}
     public synchronized int readNext(byte[] target,int offset,int length)throws IOException {
-        live();bounds(target,offset,length);if(length==0)return 0;if(end)return -1;
+        live();NexusCorpusClient.require(!descriptorBorrowed,"E_STATE: descriptor has been borrowed by a native reader");bounds(target,offset,length);if(length==0)return 0;if(end)return -1;
         if(extent>=0&&sequentialOffset==extent){
             byte[] extra=new byte[1];int n=readSequential(extra,0,1);
             NexusCorpusClient.require(n==0,"E_STALE: original exceeded declared extent");end=true;return -1;
@@ -62,7 +62,7 @@ public final class NexusLibraryOriginal implements Closeable {
     /** A seekable provider exposes exact ranges. Nonseekable providers must
      * use readNext instead; there is no hidden full-file staging fallback. */
     public synchronized int readRange(long start,byte[] target,int offset,int length)throws IOException {
-        live();bounds(target,offset,length);NexusCorpusClient.require(start>=0&&start<=Long.MAX_VALUE-length,"E_RESOURCE: original range");
+        live();NexusCorpusClient.require(!descriptorBorrowed,"E_STATE: descriptor has been borrowed by a native reader");bounds(target,offset,length);NexusCorpusClient.require(start>=0&&start<=Long.MAX_VALUE-length,"E_RESOURCE: original range");
         if(length==0)return 0;if(extent>=0){NexusCorpusClient.require(start<=extent,"E_BOUNDS: original range");length=(int)Math.min(length,extent-start);if(length==0)return -1;}
         try{int n=Os.pread(fd.getFileDescriptor(),target,offset,length,start);live();return n==0?-1:n;}
         catch(ErrnoException e){throw new IOException("E_UNAVAILABLE: range read; sequential providers use readNext",e);}
@@ -71,7 +71,7 @@ public final class NexusLibraryOriginal implements Closeable {
      * bound. Result is a content observation, not an authority receipt.
      * Call on a fresh descriptor; a partial/failed read cannot become proof. */
     public synchronized JSONObject verifyContent(long maximumBytes)throws IOException {
-        live();NexusCorpusClient.require(sequentialOffset==0&&!end&&maximumBytes>0&&(extent<0||extent<=maximumBytes),"E_RESOURCE: fresh bounded original verification");
+        live();NexusCorpusClient.require(!descriptorBorrowed&&sequentialOffset==0&&!end&&maximumBytes>0&&(extent<0||extent<=maximumBytes),"E_RESOURCE: fresh bounded original verification");
         try{MessageDigest sha=MessageDigest.getInstance("SHA-256");byte[] buffer=new byte[65536];long count=0;
             while(true){long remaining=maximumBytes-count;
                 int n=readNext(buffer,0,(int)Math.min(buffer.length,remaining==0?1:remaining));
