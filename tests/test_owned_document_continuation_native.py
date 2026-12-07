@@ -1,0 +1,117 @@
+"""Future native graph-cut and retained-document regressions; not executed here.
+
+These authored counterexamples exercise the real portable runtime. They do not
+instantiate trained writing competence or count as literary quality evidence.
+"""
+from copy import deepcopy
+from pathlib import Path
+import os
+import tempfile
+import unittest
+import uuid
+
+from asterion.native_host import NativeLibrary
+from asterion.owned.contracts import Budget
+from asterion.owned.creator import WorkItem
+from asterion.owned.document_continuation_native import document_functions
+from asterion.owned.resolver_native import call, const, record
+from asterion.knowledge_providers import Assembly, Program, ordinary_contract
+
+
+LIMITS = dict(maximum_units=8, maximum_obligations=8, maximum_references=32,
+    maximum_label_bytes=128, maximum_instruction_bytes=512,
+    maximum_document_bytes=8192, maximum_passage_bytes=1024,
+    maximum_context_passages=3, maximum_context_bytes=2048)
+
+
+class NativeDocumentContinuationTests(unittest.TestCase):
+    def setUp(self):
+        self.assertIn("ASTERION_NATIVE_LIBRARY", os.environ,
+            "An explicitly authorized validation environment must supply its source-built native library.")
+        self.library = NativeLibrary(os.environ["ASTERION_NATIVE_LIBRARY"])
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.namespace = str(uuid.uuid4())
+        # Published Ed25519 test vector, never an owner credential.
+        self.key = self.root / "test-signing-key"
+        self.key.write_bytes(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
+        self.trust = {self.namespace: ["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
+
+    def invoke(self, expression, limits=None):
+        item = WorkItem("authored-document-regression", "E07", "original", None, (), self.namespace,
+            "local-test-fixture", ("native-mathematical-regression",), {"export_policy": {}, "maximum_input_bytes": 32 << 20}, 7)
+        assembly = Assembly(item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
+        functions = document_functions(limits or LIMITS)
+        # This fixture covers pure graph/continuity terms; the independently
+        # acquired semantic-parser closure belongs to the later E07 fixture.
+        functions.pop("document.recheck")
+        assembly.program("regression", Program(record(value=expression), functions),
+            ordinary_contract("regression", "document-state", [], ["value"]))
+        native = assembly.finish()
+        path = self.root / (str(uuid.uuid4()) + ".asterion")
+        self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace,
+            "profile": "E07", "signingKeyFile": str(self.key), "trustedKeys": self.trust,
+            "records": native["records"], "chunks": native["chunks"], "exports": native["exports"],
+            "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
+        with self.library.open(path, trustedKeys=self.trust, compute=True) as session:
+            return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": {}})["result"]["value"]
+
+    def memory(self):
+        def event(identity, who):
+            return {"id": identity, "participants": [who], "viewpoint": who, "causes": [], "preconditions": []}
+        return {"entities": {"mira": {"name": "Mira", "source": None}, "sol": {"name": "Sol", "source": None},
+                "unrelated": {"name": "Other", "source": None}},
+            "assertions": {"mira/location": {"entity": "mira", "property": "location", "source": "arrival", "viewpoints": None}},
+            "events": {"arrival": event("arrival", "mira"), "departure": event("departure", "sol"), "unrelated": event("unrelated", "unrelated")}}
+
+    def test_exact_slice_closes_over_source_assertions_and_cross_passage_temporal_endpoints(self):
+        memory = self.memory()
+        relation = {"id": "before", "left": {"event": "arrival", "point": "end"},
+            "right": {"event": "departure", "point": "start"}, "upper": -1, "source": "authored-order"}
+        result = self.invoke(call("document.cut", const(memory), const([{"table": "entities", "id": "mira"}]), const([relation])))
+        self.assertTrue(result["complete"])
+        self.assertEqual(set(result["memory"]["entities"]), {"mira", "sol"})
+        self.assertEqual(set(result["memory"]["events"]), {"arrival", "departure"})
+        self.assertEqual(result["temporal"], [relation])
+        self.assertEqual(memory, self.memory())
+
+    def test_slice_exhaustion_is_an_explicit_failure_without_dropping_required_context(self):
+        with self.assertRaises(Exception) as failed:
+            self.invoke(call("document.cut", const(self.memory()), const([{"table": "entities", "id": "mira"}]), const([])),
+                {**LIMITS, "maximum_references": 1})
+        self.assertIn("document-dependency-slice-resource-profile", str(failed.exception))
+
+    def test_prior_temporal_identity_cannot_silently_change_on_continuation(self):
+        previous = {"id": "causal-order", "upper": 0, "left": {"event": "a", "point": "end"},
+            "right": {"event": "b", "point": "start"}, "source": "authored"}
+        self.assertEqual(self.invoke(call("document.temporal", const([previous]), const([previous]))), [previous])
+        with self.assertRaises(Exception) as failed:
+            self.invoke(call("document.temporal", const([previous]), const([{**previous, "upper": 1}])))
+        self.assertIn("retained-cross-passage-temporal-constraint-identity", str(failed.exception))
+
+    def test_literal_dependency_context_is_whole_unicode_and_not_a_lossy_summary(self):
+        passages = [{"id": "first", "index": 0, "text": "A\u0301da arrived. 雪 stayed."},
+                    {"id": "middle", "index": 1, "text": "Unselected passage."},
+                    {"id": "previous", "index": 2, "text": "The preceding passage."}]
+        unit = {"dependsOn": ["first"], "parent": None}
+        result = self.invoke(call("document.context-passages", const(passages), const(unit)))
+        self.assertEqual(result, [passages[0], passages[2]])
+        with self.assertRaises(Exception) as failed:
+            self.invoke(call("document.context-passages", const(passages), const(unit)), {**LIMITS, "maximum_context_bytes": 5})
+        self.assertIn("all-required-literal-context-must-fit-without-truncation", str(failed.exception))
+
+    def test_outline_rejects_forward_dependencies_and_missing_native_obligation_evidence(self):
+        unit = {"id": "scene", "parent": None, "kind": "scene", "title": "Arrival", "instruction": "Describe the arrival.",
+            "dependsOn": [], "references": [{"table": "entities", "id": "mira"}], "requiredEvidence": []}
+        outline = {"units": [unit], "obligations": []}
+        self.assertEqual(self.invoke(call("document.validate-outline", const(outline), const(self.memory()))), outline)
+        bad = deepcopy(outline)
+        bad["units"][0]["dependsOn"] = ["not-yet-written"]
+        with self.assertRaises(Exception):
+            self.invoke(call("document.validate-outline", const(bad), const(self.memory())))
+        bad = deepcopy(outline)
+        bad["obligations"] = [{"id": "missing", "instruction": "Resolve an unsupported fact.", "openedAt": "scene", "dueAt": "scene",
+            "requiredEvidence": [{"table": "assertions", "id": "not-observed"}]}]
+        with self.assertRaises(Exception):
+            self.invoke(call("document.validate-outline", const(bad), const(self.memory())))

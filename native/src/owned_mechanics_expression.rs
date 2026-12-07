@@ -52,6 +52,7 @@ impl Tape<'_, '_>{
             "sqrt"=>{let v=one()?;if v<=0.{return Err("E_NUMERIC: singular mechanical square-root derivative".into());}let root=libm::sqrt(v);(root,vec![0.5/root])},
             "sin"=>{let v=one()?;(libm::sin(v),vec![libm::cos(v)])},
             "cos"=>{let v=one()?;(libm::cos(v),vec![-libm::sin(v)])},
+            "sinc-sqrt"|"cos-sqrt"=>{let v=one()?;self.budget.charge(super::rotation::WORK,self.cancel)?;let(value,derivative)=super::rotation::value_derivative(op,v)?;(value,vec![derivative])},
             "exp"=>{let v=libm::exp(one()?);(v,vec![v])},
             "log"=>{let v=one()?;if v<=0.{return Err("E_NUMERIC: mechanical logarithm domain".into());}(libm::log(v),vec![1./v])},
             "atan2"=>{let(y,x)=two()?;let scale=x.abs().max(y.abs());if scale==0.{return Err("E_NUMERIC: undefined mechanical angle".into());}let xx=x/scale;let yy=y/scale;let denominator=(xx*xx+yy*yy)*scale;(libm::atan2(y,x),vec![xx/denominator,-yy/denominator])},

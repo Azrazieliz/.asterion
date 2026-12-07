@@ -125,7 +125,7 @@ impl Grammar {
     }
 }
 
-fn valid(value:&Value,s:&Value)->bool{
+pub(crate) fn valid(value:&Value,s:&Value)->bool{
     if let Some(constant)=s.get("const"){return value==constant;}
     if let Some(values)=s["enum"].as_array(){return values.contains(value);}
     if let Some(values)=s["oneOf"].as_array(){return values.iter().filter(|s|valid(value,s)).count()==1;}

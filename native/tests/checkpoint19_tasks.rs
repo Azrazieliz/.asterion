@@ -28,6 +28,38 @@ fn outcome(call:&StageCall,status:StageStatus,data:&[u8])->Result<StageOutcome>{
 fn timing()->Timing{Timing{wall_nanos:1,thread_cpu_nanos:1,process_cpu_nanos:1,process_cpu_is_shared:true}}
 
 #[test]
+fn a_bound_action_advances_only_its_selected_task_and_recovery_does_not_touch_other_work()->Result<()>{
+    let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+    let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+    journal.submit(task("unrelated-priority",100),&Boundary,&mut b)?;journal.submit(task("selected-action",0),&Boundary,&mut b)?;
+    let selected=journal.claim_task("user-action","selected-action",&Boundary,&mut b)?.lease.ok_or("selected claim")?;
+    assert_eq!(selected.call.spec.id,"selected-action");assert_eq!(journal.state("unrelated-priority",&mut b)?["task"]["status"],"queued");
+    let unrelated=journal.claim_task("worker","unrelated-priority",&Boundary,&mut b)?.lease.ok_or("unrelated claim")?;
+    drop(selected);journal.recover_task("selected-action",&Boundary,&mut b)?;
+    assert_eq!(journal.state("selected-action",&mut b)?["task"]["status"],"queued");
+    assert_eq!(journal.state("unrelated-priority",&mut b)?["task"]["status"],"running");drop(unrelated);Ok(())
+}
+
+#[test]
+fn submission_captures_original_source_bytes_before_temporary_provider_paths_disappear()->Result<()>{
+    let directory=tempfile::tempdir()?;let source=tempfile::tempdir()?;let path=source.path().join("selected-original");
+    let bytes=[0u8,1,17,128,255];std::fs::write(&path,bytes)?;
+    let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+    let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+    journal.submit_with_inputs(task("retained-original",0),&[SourceFile{name:"actual-selected-original".into(),role:"host-original-input".into(),
+        media_type:"application/octet-stream".into(),path:path.clone(),bytes:bytes.len()as u64,receipt:json!({"unitEvidence":"actual authored byte source"})}],&Boundary,&mut b)?;
+    drop(journal);drop(source);
+    let mut reopened=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
+    let(_,initial)=reopened.historical_checkpoint("retained-original",Some(0),&mut b)?;
+    assert_eq!(initial.artifacts.len(),1);let id=&initial.artifacts[0];
+    assert_eq!(reopened.read_artifact_at("retained-original",Some(0),id,0,bytes.len()as u64,&mut b)?,bytes);
+    let run=reopened.claim_task("worker","retained-original",&Boundary,&mut b)?.lease.ok_or("claim")?;
+    reopened.complete(&run,outcome(&run.call,StageStatus::Completed,&[42])?,timing(),&Boundary,&mut b)?;
+    assert_eq!(reopened.read_artifact_at("retained-original",Some(0),id,2,5,&mut b)?,bytes[2..]);
+    assert_eq!(reopened.receipt("retained-original",Some(0),Some(id),&mut b)?["receipt"]["unitEvidence"],"actual authored byte source");Ok(())
+}
+
+#[test]
 fn actual_sqlite_wal_and_database_growth_stay_inside_one_store_grant()->Result<()>{
     let directory=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);let mut policy=Policy::default();
     policy.max_store_bytes=1<<20;policy.max_record_bytes=64<<10;

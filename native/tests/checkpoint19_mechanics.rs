@@ -45,6 +45,24 @@ fn expression_gradient_reads_actual_time_and_velocity_without_freezing_them(){
     let result=run(&program,&input);assert_eq!(result,json!({"value":3.,"gradient":[1.5]}));
 }
 
+#[test]
+fn squared_angle_functions_preserve_the_smooth_zero_value_and_derivative(){
+    let program=json!({"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1","operation":"expression-gradient","maximumExpressionNodes":256,"maximumExpressionDepth":32});
+    for(operator,expected_derivative)in[("sinc-sqrt",-1./6.),("cos-sqrt",-0.5)]{
+        let input=json!({"coordinates":[0.],"expression":{"op":operator,"args":[q()]}});
+        let result=run(&program,&input);assert_eq!(result["value"],1.);assert_eq!(result["gradient"][0],expected_derivative);
+        let mut invalid=input;invalid["coordinates"]=json!([-1.]);
+        assert!(owned_mechanics::execute(&program,&invalid,&mut Budget::new(1<<28,1<<30),&AtomicBool::new(false)).is_err());
+    }
+    let small=json!({"coordinates":[0.0001],"expression":{"op":"sinc-sqrt","args":[q()]}});
+    let result=run(&program,&small);
+    // Independent terms of the defining entire series at an exact source
+    // scalar; the tolerance is a future numerical test, not a proof claim.
+    let s=0.0001;let value=1.-s/6.+s*s/120.-s*s*s/5040.;let derivative=-1./6.+s/60.-s*s/1680.;
+    assert!((result["value"].as_f64().unwrap()-value).abs()<2e-15);
+    assert!((result["gradient"][0].as_f64().unwrap()-derivative).abs()<2e-15);
+}
+
 fn certify(program:&mut Value){program["continuous"]=json!({"maximumIntervals":4096,"maximumDepth":24,"minimumParameterWidth":1./4096.,"scaledTolerance":0.});}
 fn hard_nonnegative()->Value{json!({"id":"actual-nonnegative-coordinate","kind":"nonnegative","compliance":0.,"residualScale":1.,"expression":q()})}
 

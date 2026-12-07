@@ -93,6 +93,14 @@ pub struct Reader {
     admitted_indexes:Mutex<BTreeMap<String,super::merkle::Verification>>,
 }
 
+fn semantic_key(namespace:super::identity::NamespaceId,key:&[u8])->Result<()>{
+    if key.len()!=32{return Err("E_INTEGRITY: semantic index key extent".into());}
+    let id=super::identity::SemanticId{namespace:super::identity::NamespaceId(key[..16].try_into()?),local:key[16..].try_into()?};
+    id.validate()?;
+    if id.namespace!=namespace{return Err("E_SCOPE: semantic index contains foreign-owned records".into());}
+    Ok(())
+}
+
 /// A caller-owned read grant meters each hash-verified chunk before its bytes
 /// are allocated. The returned number is the maximum live decode scratch for
 /// that read; metadata never confers a larger ambient resource capability.
@@ -415,13 +423,27 @@ impl Reader {
         let metadata_read_bytes=source.read;drop(source);
         let recovery = Recovery { physical_bytes: physical, ignored_tail_bytes: physical - commit.committed_end,
             rejected_footer_candidates: rejected, scan_bytes: scanned,metadata_read_bytes,retained_logical_revision };
-        Ok(Self { file: Mutex::new(file), limits, directory, manifest, revision, commit, authority, recovery,admitted_indexes:Mutex::new(BTreeMap::new()) })
+        let reader=Self { file: Mutex::new(file), limits, directory, manifest, revision, commit, authority, recovery,admitted_indexes:Mutex::new(BTreeMap::new()) };
+        if let Some(prefix)=reader.shared_prefix()?{reader.inherit_semantic_admission(&prefix)?;}
+        Ok(reader)
     }
     pub fn manifest(&self) -> &SignedManifest { &self.manifest }
     pub fn revision(&self) -> Digest { self.revision }
     pub fn commit(&self) -> &Commit { &self.commit }
     pub fn authority(&self) -> AuthorityState { self.authority }
     pub fn recovery(&self) -> &Recovery { &self.recovery }
+    /// Transfer only trusted structural proofs for the same typed authority.
+    /// No source bytes, access grant, output, or empirical claim are cached.
+    /// Four fixed-size roots suffice; older Readers are never kept alive by
+    /// this handoff. Changed revisions still verify all changed index nodes.
+    pub(crate) fn inherit_semantic_admission(&self,previous:&Reader)->Result<()>{
+        if self.manifest.manifest.namespace!=previous.manifest.manifest.namespace||self.manifest.manifest.genesis!=previous.manifest.manifest.genesis{
+            return Err("E_SCOPE: semantic admission cannot cross independent authority".into());
+        }
+        let proofs=previous.admitted_indexes.lock().map_err(|_|"E_INTERNAL: previous semantic admission")?.clone();
+        let mut current=self.admitted_indexes.lock().map_err(|_|"E_INTERNAL: current semantic admission")?;
+        for(table,proof)in proofs{current.entry(table).or_insert(proof);}
+        Ok(())
     /// An unpublished private reader shares a real committed source prefix.
     /// Its own resident allocation does not include that separately retained
     /// Arc. Aggregate owners count this source once using `shared_prefix`.
@@ -461,19 +483,19 @@ impl Reader {
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native bounded read".into());}Ok(chunk)
     }
     /// Origin signatures do not prove AVL ordering. Exact queries first admit
-    /// the complete immutable table once, then reuse the root-bound result.
-    /// Historical Readers have their own manifest and cannot inherit another
-    /// revision's admission. Failure/cancellation never inserts a cache entry.
+    /// the complete imported table once, then reuse hash-bound structural
+    /// proofs within the identical key contract. A changed root is admitted
+    /// incrementally; failure/cancellation never admits that new root.
     pub fn verify_semantic_index(&self,table:&str,store:&impl ChunkRead,max_nodes:usize,memory:usize,cancel:&AtomicBool)->Result<super::merkle::Verification>{
         if !matches!(table,"objects"|"assertions"|"relations"|"mechanisms"){return Err("E_TYPE: semantic index role".into());}
         if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: semantic index admission".into());}
-        if let Some(known)=self.admitted_indexes.lock().map_err(|_|"E_INTERNAL: semantic admission cache")?.get(table){let mut result=known.clone();result.nodes_read=0;return Ok(result);}
         let map=super::merkle::MerkleMap{root:self.manifest.manifest.semantic_roots.get(table).copied()};
-        let verification=map.verify_keys(store,max_nodes.min(self.limits.directory_entries),memory,cancel,&|key|{
-            if key.len()!=32{return Err("E_INTEGRITY: semantic index key extent".into());}
-            let id=super::identity::SemanticId{namespace:super::identity::NamespaceId(key[..16].try_into()?),local:key[16..].try_into()?};id.validate()?;
-            if id.namespace!=self.manifest.manifest.namespace{return Err("E_SCOPE: semantic index contains foreign-owned records".into());}Ok(())
-        })?;
+        let previous=self.admitted_indexes.lock().map_err(|_|"E_INTERNAL: semantic admission cache")?.get(table).cloned();
+        let check=|key:&[u8]|semantic_key(self.manifest.manifest.namespace,key);
+        let verification=if let Some(mut known)=previous{
+            if known.root==map.root{known.nodes_read=0;return Ok(known);}
+            map.verify_delta(store,&known,max_nodes.min(self.limits.directory_entries),memory,cancel,&check)?
+        }else{map.verify_keys(store,max_nodes.min(self.limits.directory_entries),memory,cancel,&check)?};
         self.admitted_indexes.lock().map_err(|_|"E_INTERNAL: semantic admission cache")?.insert(table.into(),verification.clone());Ok(verification)
     }
     pub fn reference(&self, digest: Digest) -> Result<ChunkRef> {
@@ -528,6 +550,7 @@ pub struct Writer {
     end: u64,
     stage_start: u64,
     publication_uncertain: bool,
+    admitted_indexes:BTreeMap<String,super::merkle::Verification>,
 }
 impl Writer {
     pub fn create(path: impl AsRef<Path>, limits: ReadLimits) -> Result<Self> {
@@ -535,7 +558,7 @@ impl Writer {
         let mut file = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
         fs2::FileExt::try_lock_exclusive(&file)?;
         file.write_all(&header_bytes())?; file.sync_all()?;
-        Ok(Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false })
+        Ok(Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false,admitted_indexes:BTreeMap::new() })
     }
     pub fn append(path: impl AsRef<Path>, limits: ReadLimits, expected: Digest, authorize: impl Fn(&SignedManifest) -> Result<()>) -> Result<Self> {
         Ok(Self::append_granted(path,limits,expected,&authorize,None)?.0)
@@ -554,7 +577,8 @@ impl Writer {
         if reader.revision != expected { return Err("E_CONFLICT: native append head differs".into()); }
         let end = file.len()?;
         let observed=reader.recovery.metadata_read_bytes;
-        Ok((Self { file: Mutex::new(file), limits, directory: reader.directory, previous: Some(reader.commit), head: Some(reader.manifest), logical_parent:None, end, stage_start: end, publication_uncertain: false },observed))
+        let admitted_indexes=reader.admitted_indexes.into_inner().map_err(|_|"E_INTERNAL: appended semantic admission")?;
+        Ok((Self { file: Mutex::new(file), limits, directory: reader.directory, previous: Some(reader.commit), head: Some(reader.manifest), logical_parent:None, end, stage_start: end, publication_uncertain: false,admitted_indexes },observed))
     }
     /// Validate one private child without copying unchanged media, parameters
     /// or history. Every borrowed prefix read still uses the real pinned
@@ -572,8 +596,9 @@ impl Writer {
         let tail=tempfile::tempfile_in(temporary_directory)?;fs2::FileExt::try_lock_exclusive(&tail)?;
         let end=source.commit.committed_end;
         let directory=source.directory.clone();let previous=Some(source.commit.clone());let head=Some(source.manifest.clone());
+        let admitted_indexes=source.admitted_indexes.lock().map_err(|_|"E_INTERNAL: private semantic admission")?.clone();
         let file=Backing::private(source,tail)?;
-        Ok(Self{file:Mutex::new(file),limits,directory,previous,head,logical_parent:None,end,stage_start:end,publication_uncertain:false})
+        Ok(Self{file:Mutex::new(file),limits,directory,previous,head,logical_parent:None,end,stage_start:end,publication_uncertain:false,admitted_indexes})
     }
     /// Reopen the actual private footer/locator/manifest through exactly the
     /// same parser as a physical file. A private suffix is never delivered as
@@ -591,6 +616,13 @@ impl Writer {
     /// Conservative retained locator allocation. The signed manifest's actual
     /// owned fields are admitted by the caller when it constructs that root.
     pub fn directory_resident_bytes(&self)->Result<u64>{(self.directory.len()as u64).checked_mul(256).and_then(|bytes|bytes.checked_add(4096)).ok_or_else(||"E_LIMIT: writer locator memory".into())}
+    pub(crate) fn inherit_semantic_admission(&mut self,source:&Reader)->Result<()>{
+        let head=self.head.as_ref().ok_or("E_SCOPE: no committed parent for incremental index admission")?;
+        if head.manifest.namespace!=source.manifest.manifest.namespace||head.manifest.genesis!=source.manifest.manifest.genesis{
+            return Err("E_SCOPE: writer semantic admission authority".into());
+        }
+        self.admitted_indexes=source.admitted_indexes.lock().map_err(|_|"E_INTERNAL: writer semantic admission")?.clone();Ok(())
+    }
     /// Host-only candidate staging for a coherently published head vector.
     /// `expected_storage_head` guards the physical append under its writer lock;
     /// `logical_parent` must be an authenticated retained revision of the same
@@ -719,8 +751,19 @@ impl Writer {
         let genesis_chunk = checked.get(manifest.manifest.genesis)?;
         if genesis_chunk.kind != ChunkKind::AUTHORITY { return Err("E_AUTHORITY: genesis type".into()); }
         if Genesis::from_bytes(&genesis_chunk.bytes)?.namespace != manifest.manifest.namespace { return Err("E_AUTHORITY: genesis namespace".into()); }
-        for root in manifest.manifest.semantic_roots.values() {
-            super::merkle::MerkleMap { root: Some(*root) }.verify(&checked, self.limits.directory_entries, cancel)?;
+        let mut admitted=BTreeMap::new();
+        for(table,root)in &manifest.manifest.semantic_roots{
+            let map=super::merkle::MerkleMap{root:Some(*root)};
+            if let Some(previous)=self.admitted_indexes.get(table){
+                let proof=map.verify_delta(&checked,previous,self.limits.directory_entries,usize::try_from(self.limits.live_decode_bytes)?,cancel,
+                    &|key|semantic_key(manifest.manifest.namespace,key))?;
+                admitted.insert(table.clone(),proof);
+            }else{
+                // Generic container construction retains its full initial
+                // structural check; typed consumption additionally admits the
+                // complete semantic namespace before issuing typed proofs.
+                map.verify(&checked,self.limits.directory_entries,cancel)?;
+            }
         }
         closure::plan(&checked, &manifest.manifest.required_roots(false), closure::Limits {
             chunks: self.limits.directory_entries, bytes: self.limits.closure_bytes,
@@ -746,6 +789,7 @@ impl Writer {
         file.write_all(&footer_bytes(&commit))?; file.sync_all()?;
         self.end = commit.committed_end; self.stage_start = self.end; self.previous = Some(commit.clone()); self.head = Some(manifest);self.logical_parent=None;
         self.publication_uncertain = false;
+        self.admitted_indexes=admitted;
         Ok(commit)
     }
     pub fn materialize(source: &Reader, destination: impl AsRef<Path>, limits: ReadLimits, include_replay: bool,
@@ -781,7 +825,7 @@ impl Writer {
         // created temporary file and initializes it under the same lock.
         let mut file = staging.reopen()?; fs2::FileExt::try_lock_exclusive(&file)?;
         file.write_all(&header_bytes())?; file.sync_all()?;
-        let mut sink = Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false };
+        let mut sink = Self { file: Mutex::new(Backing::physical(file)), limits, directory: BTreeMap::new(), previous: None, head: None, logical_parent:None, end: HEADER_BYTES, stage_start: HEADER_BYTES, publication_uncertain: false,admitted_indexes:BTreeMap::new() };
         for(digest,reference)in &plan.chunks{
             if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: materialization promotion revoked".into());}
             let metadata=retained.checked_add((sink.directory.len()as u64).checked_mul(256).ok_or("E_LIMIT: materialized locator extent")?).ok_or("E_LIMIT: materialization metadata")?;

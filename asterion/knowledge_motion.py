@@ -198,7 +198,7 @@ def native_law_functions(functions):
         Merge(V("expression"), R(index=At(G(V("driver"), "/channels"), local_index))), "owned-force-law-local-channel-reference")
     sampled_field = G(At(G(V("driver"), "/phaseExpressions"), local_index), "/value")
     sampled_derivative = G(At(G(V("driver"), "/phaseExpressions"), local_index), "/derivative")
-    operators = ["add", "sub", "mul", "div", "neg", "sqrt", "sin", "cos", "exp", "log", "atan2", "min", "max"]
+    operators = ["add", "sub", "mul", "div", "neg", "sqrt", "sin", "cos", "exp", "log", "atan2", "min", "max", "sinc-sqrt", "cos-sqrt"]
     lowered = T(Q("in", G(V("expression"), "/op"), C(["coordinate", "velocity"])), mapped_coordinate,
         T(Q("eq", G(V("expression"), "/op"), C("field")), sampled_field,
         T(Q("eq", G(V("expression"), "/op"), C("field-derivative")), sampled_derivative,

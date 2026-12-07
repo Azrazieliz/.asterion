@@ -12,7 +12,9 @@ impl Range{
     pub fn exact(v:f64)->Self{Self{low:v,high:v,defined:v.is_finite()}}
     pub fn interval(low:f64,high:f64)->Self{Self{low,high,defined:low.is_finite()&&high.is_finite()&&low<=high}}
     fn unknown()->Self{Self{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}}
-    pub fn add(self,z:Self)->Self{if !self.defined||!z.defined{return Self::unknown();}if z.low==0.&&z.high==0.{return self;}if self.low==0.&&self.high==0.{return z;}Self::interval(down(self.low+z.low),up(self.high+z.high))}
+    pub fn add(self,z:Self)->Self{if !self.defined||!z.defined{return Self::unknown();}if z.low==0.&&z.high==0.{return self;}if self.low==0.&&self.high==0.{return z;}
+        let low=down(self.low+z.low);let high=up(self.high+z.high);
+        Self::interval(if self.low>=0.&&z.low>=0.{low.max(0.)}else{low},if self.high<=0.&&z.high<=0.{high.min(0.)}else{high})}
     pub fn neg(self)->Self{Self{low:-self.high,high:-self.low,defined:self.defined}}
     pub fn sub(self,z:Self)->Self{self.add(z.neg())}
     pub fn mul(self,z:Self)->Self{if !self.defined||!z.defined{return Self::unknown();}if (self.low==0.&&self.high==0.)||(z.low==0.&&z.high==0.){return Self::exact(0.);}if z.low==1.&&z.high==1.{return self;}if self.low==1.&&self.high==1.{return z;}
@@ -91,9 +93,34 @@ fn angle_point(y:f64,x:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     let low=arctangent_point(ratio.low,b,c)?;let high=arctangent_point(ratio.high,b,c)?;let angle=Range::interval(low.low,high.high);
     Ok(if x>0.{angle}else if y>=0.{angle.add(pi())}else{angle.sub(pi())})
 }
+fn squared_angle(value:Range,cosine:bool,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    if !value.defined||value.low<0.{return Ok(Range::unknown());}
+    if value.low==0.&&value.high==0.{return Ok(Range::exact(1.));}
+    if value.high<=1.{
+        // The entire functions are alternating series in s. On [0,1] the
+        // term magnitudes decrease, so the first omitted term bounds the
+        // real remainder. Every arithmetic step and coefficient is enclosed.
+        let mut term=Range::exact(1.);let mut sum=term;
+        for k in 1..=24usize{b.charge(5,c)?;let n=2*k;let denominator=if cosine{n*(n-1)}else{n*(n+1)};
+            term=term.mul(value).neg().div(Range::exact(denominator as f64));sum=sum.add(term);}
+        let n=50usize;let denominator=if cosine{n*(n-1)}else{n*(n+1)};
+        b.charge(5,c)?;let omitted=term.mul(value).neg().div(Range::exact(denominator as f64));
+        if !omitted.defined{return Ok(Range::unknown());}
+        let error=omitted.low.abs().max(omitted.high.abs());let result=sum.add(Range::interval(-error,error));
+        return Ok(if result.defined{Range::interval(result.low.max(-1.),result.high.min(1.))}else{Range::interval(-1.,1.)});
+    }
+    let low=square_root_point(value.low,b,c)?;let high=square_root_point(value.high,b,c)?;
+    if !low.defined||!high.defined{return Ok(Range::interval(-1.,1.));}
+    let angle=Range::interval(low.low,high.high);
+    if cosine{return sine_cosine(angle,true,b,c);}
+    if angle.low<=0.{return Ok(Range::interval(-1.,1.));}
+    let result=sine_cosine(angle,false,b,c)?.div(angle);
+    Ok(if result.defined{Range::interval(result.low.max(-1.),result.high.min(1.))}else{Range::interval(-1.,1.)})
+}
 fn unary(op:&str,value:Range,b:&mut Budget,c:&AtomicBool)->Result<Range>{
     if !value.defined{return Ok(Range::unknown());}Ok(match op{
         "sin"=>sine_cosine(value,false,b,c)?,"cos"=>sine_cosine(value,true,b,c)?,
+        "sinc-sqrt"=>squared_angle(value,false,b,c)?,"cos-sqrt"=>squared_angle(value,true,b,c)?,
         "sqrt"=>{let low=square_root_point(value.low,b,c)?;let high=square_root_point(value.high,b,c)?;if low.defined&&high.defined{Range::interval(low.low,high.high)}else{Range::unknown()}},
         "log"=>{let low=logarithm_point(value.low,b,c)?;let high=logarithm_point(value.high,b,c)?;if low.defined&&high.defined{Range::interval(low.low,high.high)}else{Range::unknown()}},
         "exp"=>{let low=exponential_point(value.low,b,c)?;let high=exponential_point(value.high,b,c)?;if low.defined&&high.defined{Range::interval(low.low,high.high)}else{Range::unknown()}},
@@ -114,14 +141,16 @@ pub(super) fn evaluate(e:&Value,state:&State<'_>,program:&Value,b:&mut Budget,c:
         let two=||->Result<(Range,Range)>{if values.len()!=2{Err("E_TYPE: interval binary arity".into())}else{Ok((values[0],values[1]))}};
         let result=match op{
             "add"=>{let mut result=Range::exact(0.);for value in &values{b.charge(1,c)?;result=result.add(*value);}result},
-            "mul"=>{let mut result=Range::exact(1.);for value in &values{b.charge(1,c)?;result=result.mul(*value);}result},
+            "mul"=>{if values.len()==2{b.charge(*nodes as u64,c)?;}
+                if values.len()==2&&source[0]==source[1]&&values[0].defined{values[0].square()}
+                else{let mut result=Range::exact(1.);for value in &values{b.charge(1,c)?;result=result.mul(*value);}result}},
             "sub"=>{let(a,z)=two()?;b.charge(*nodes as u64,c)?;if source[0]==source[1]&&a.defined&&z.defined{Range::exact(0.)}else{a.sub(z)}},
             "div"=>{let(a,z)=two()?;a.div(z)},"min"=>{let(a,z)=two()?;a.min(z)},"max"=>{let(a,z)=two()?;a.max(z)},
             "atan2"=>{let(y,x)=two()?;if !x.defined||!y.defined||x.low<=0.&&x.high>=0.&&y.low<=0.&&y.high>=0.{Range::unknown()}
                 else if x.low<0.&&y.low<=0.&&y.high>=0.{Range::interval(-pi().high,pi().high)}else{let mut low=f64::INFINITY;let mut high=f64::NEG_INFINITY;let mut valid=true;
                     for yy in[y.low,y.high]{for xx in[x.low,x.high]{let value=angle_point(yy,xx,b,c)?;valid&=value.defined;low=low.min(value.low);high=high.max(value.high);}}
                     if valid{Range::interval(low,high)}else{Range::unknown()}}},
-            "neg"|"sqrt"|"sin"|"cos"|"exp"|"log"=>unary(op,one()?,b,c)?,
+            "neg"|"sqrt"|"sin"|"cos"|"exp"|"log"|"sinc-sqrt"|"cos-sqrt"=>unary(op,one()?,b,c)?,
             _=>return Err("E_UNSUPPORTED: actual interval expression opcode".into()),
         };let amount=bytes(values.capacity(),std::mem::size_of::<Range>())?;drop(values);b.release(amount);Ok(result)
     }

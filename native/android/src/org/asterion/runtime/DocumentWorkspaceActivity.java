@@ -31,7 +31,8 @@ public class DocumentWorkspaceActivity extends Activity {
     private NativePackage file;
     private File workingFile;
     private Uri sourceUri;
-    private static final int OPEN=1, EXPORT=2;
+    private static final int OPEN=1, EXPORT=2, PRODUCTION_INPUT=3;
+    private PackageView.InputSelection productionSelection;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -301,6 +302,14 @@ public class DocumentWorkspaceActivity extends Activity {
     private void render(Runnable run){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())run.run();});}
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if(request==PRODUCTION_INPUT){
+            PackageView.InputSelection selection=productionSelection;productionSelection=null;
+            if(selection==null||result!=RESULT_OK||data==null)return;
+            java.util.ArrayList<Uri> originals=new java.util.ArrayList<>();
+            if(data.getClipData()!=null)for(int i=0;i<data.getClipData().getItemCount();i++){Uri uri=data.getClipData().getItemAt(i).getUri();if(uri!=null&&"content".equals(uri.getScheme()))originals.add(uri);}
+            else if(data.getData()!=null&&"content".equals(data.getData().getScheme()))originals.add(data.getData());
+            if(!originals.isEmpty())selection.selected(originals);return;
+        }
         if(result!=RESULT_OK||data==null||data.getData()==null)return;
         Uri uri=data.getData();
         if(request==EXPORT){export(uri);return;}
@@ -410,7 +419,15 @@ public class DocumentWorkspaceActivity extends Activity {
                 menu.show();
             });
         }
-        view=new PackageView(this,file);layout.addView(view,new LinearLayout.LayoutParams(-1,0,1));showSurface(layout);
+        view=new PackageView(this,file);
+        view.setInputPicker((types,multiple,selection)->{
+            productionSelection=selection;
+            Intent picker=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType(types.length==1?types[0]:"*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple);
+            if(types.length>1)picker.putExtra(Intent.EXTRA_MIME_TYPES,types);
+            startActivityForResult(picker,PRODUCTION_INPUT);
+        });
+        layout.addView(view,new LinearLayout.LayoutParams(-1,0,1));showSurface(layout);
     }
     private void componentPermission(boolean enable){
         if(!enable){reopenWithCompute(false);return;}

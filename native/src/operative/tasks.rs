@@ -146,6 +146,9 @@ impl StageCall{
     }
 }
 pub struct OwnedBytes{pub name:String,pub role:String,pub media_type:String,pub bytes:Vec<u8>,pub receipt:Value}
+/// Host-selected immutable original input. The journal captures it in bounded
+/// chunks during submission; no source path is exposed to file-owned code.
+pub struct SourceFile{pub name:String,pub role:String,pub media_type:String,pub path:PathBuf,pub bytes:u64,pub receipt:Value}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum StageStatus{Yielded,Paused,Completed,Failed}
 impl StageStatus{fn name(self)->&'static str{match self{Self::Yielded=>"yielded",Self::Paused=>"paused",Self::Completed=>"completed",Self::Failed=>"failed"}}}
@@ -365,6 +368,9 @@ impl Journal{
     }
     pub fn storage(&self,b:&mut Budget<'_>)->Result<Value>{b.charge(4096,0)?;let result=self.storage.describe()?;b.output(&result)?;Ok(result)}
     pub fn submit(&mut self,specification:TaskSpec,a:&dyn Admission,b:&mut Budget<'_>)->Result<TaskState>{
+        self.submit_with_inputs(specification,&[],a,b)
+    }
+    pub fn submit_with_inputs(&mut self,specification:TaskSpec,inputs:&[SourceFile],a:&dyn Admission,b:&mut Budget<'_>)->Result<TaskState>{
         validate_spec(&specification,&self.policy,b)?;
         if specification.resident_bytes()?.checked_mul(4).and_then(|n|n.checked_add(DB_RESERVATION)).is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: submission and canonical task projection memory".into());}
         // An unavailable source is durable pending work, not a fictional
@@ -380,9 +386,25 @@ impl Journal{
             for dependency in &specification.dependencies{let prior=required_state(db,&dependency.task)?;if prior.spec!=dependency.spec{return Err("E_STALE: submitted dependency specification".into());}}
             if let Some(rebase)=&specification.rebase{let previous=required_state(db,&rebase.task)?;if previous.spec!=rebase.spec||previous.checkpoint!=rebase.checkpoint{return Err("E_REBASE: exact prior checkpoint required".into());}
                 let old_spec=spec(db,&previous,policy,b)?;let old_checkpoint=checkpoint(db,&previous,policy,b)?;a.rebase(&old_spec,&old_checkpoint,&specification,b)?;}
-            let receipt=put_record(db,&json!({"kind":"submitted","task":specification.id,"spec":spec_hash,"productAcceptance":false,"admissionError":admission_error}),policy,b)?;
+            let mut input_records=Vec::new();let mut input_names=BTreeSet::new();
+            if inputs.len()>policy.max_dependencies as usize{return Err("E_RESOURCE_EXHAUSTED: captured original source count".into());}
+            for input in inputs{
+                use std::io::Read;
+                if input.name.is_empty()||input.name.len()>4096||!input_names.insert(&input.name)||input.role.is_empty()||input.media_type.is_empty(){return Err("E_IDENTITY: unique original input identities".into());}
+                let mut file=File::open(&input.path)?;if !file.metadata()?.is_file()||file.metadata()?.len()!=input.bytes{return Err("E_STALE: captured source file changed extent".into());}
+                let receipt=put_record(db,&input.receipt,policy,b)?;let mut chunks=Vec::new();let mut hash=Sha256::new();let mut count=0u64;let mut block=vec![0u8;BLOB_BYTES];
+                while count<input.bytes{let length=usize::try_from((input.bytes-count).min(BLOB_BYTES as u64))?;b.charge(length as u64+1,length as u64)?;
+                    file.read_exact(&mut block[..length])?;count=count.checked_add(length as u64).ok_or("E_LIMIT: actual input byte extent")?;
+                    hash.update(&block[..length]);chunks.push(put_blob(db,ChunkKind::NATIVE.0,&block[..length],policy,b)?);
+                    if chunks.len()as u64*256>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: original source chunk descriptors".into());}
+                }
+                if count!=input.bytes||file.metadata()?.len()!=count{return Err("E_STALE: original source extent changed during capture".into());}
+                input_records.push(put_record(db,&serde_json::to_value(Artifact{name:input.name.clone(),role:input.role.clone(),media_type:input.media_type.clone(),
+                    bytes:count,sha256:format!("{:x}",hash.finalize()),chunks,receipt})?,policy,b)?);
+            }
+            let receipt=put_record(db,&json!({"kind":"submitted","task":specification.id,"spec":spec_hash,"productAcceptance":false,"admissionError":admission_error,"capturedInputs":input_records}),policy,b)?;
             let cp=Checkpoint{protocol:CHECKPOINT.into(),task_spec:spec_hash.clone(),stage:0,previous:None,phase:if specification.rebase.is_some(){"revalidate"}else{"start"}.into(),
-                native_state:Value::Null,continuation:Value::Null,streams:specification.streams.clone(),dependency_fingerprints:BTreeMap::new(),artifacts:Vec::new(),receipt:receipt.clone(),
+                native_state:Value::Null,continuation:Value::Null,streams:specification.streams.clone(),dependency_fingerprints:BTreeMap::new(),artifacts:input_records,receipt:receipt.clone(),
                 numeric_policy:digest("task-numeric-policy",&specification.numeric_policy)?,execution_status:"pending".into()};
             let cp_hash=put_record(db,&serde_json::to_value(cp)?,policy,b)?;
             let status=if admission_error.is_some(){"paused"}else{"queued"};
@@ -412,13 +434,21 @@ impl Journal{
         }let result=json!({"tasks":values,"after":next,"order":"immutable submission ordinal"});b.output(&result)?;Ok(result)
     }
     pub fn claim(&mut self,worker:&str,after:Option<QueueCursor>,a:&dyn Admission,b:&mut Budget<'_>)->Result<ClaimAttempt>{
+        self.claim_selected(worker,after,None,a,b)
+    }
+    /// A selected user action may advance only its own task, even when a
+    /// higher-priority unrelated task shares this authorized journal.
+    pub fn claim_task(&mut self,worker:&str,id:&str,a:&dyn Admission,b:&mut Budget<'_>)->Result<ClaimAttempt>{
+        identifier(id)?;self.claim_selected(worker,None,Some(id),a,b)
+    }
+    fn claim_selected(&mut self,worker:&str,after:Option<QueueCursor>,selected:Option<&str>,a:&dyn Admission,b:&mut Budget<'_>)->Result<ClaimAttempt>{
         identifier(worker)?;
         self.write(b,|db,policy,root,b|{
             let(running,reserved)=stored_resources(db)?;b.charge(running+1,0)?;
             if running>=policy.max_running{return Ok(ClaimAttempt{lease:None,after,pending:vec![json!({"reason":"running_capacity","running":running})]});}
-            let mut query=db.prepare("SELECT id,priority,ordinal FROM tasks WHERE status='queued' AND (?1=1 OR priority<?2 OR (priority=?2 AND ordinal>?3)) ORDER BY priority DESC,ordinal,id LIMIT ?4")?;
+            let mut query=db.prepare("SELECT id,priority,ordinal FROM tasks WHERE status='queued' AND (?5 IS NULL OR id=?5) AND (?1=1 OR priority<?2 OR (priority=?2 AND ordinal>?3)) ORDER BY priority DESC,ordinal,id LIMIT ?4")?;
             if u64::from(policy.queue_scan)*1024>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: task queue page reservation".into());}
-            let entries=query.query_map(params![if after.is_none(){1i64}else{0},after.as_ref().map_or(i32::MAX,|v|v.priority),after.as_ref().map_or(0,|v|v.ordinal),policy.queue_scan],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i32>(1)?,r.get::<_,u64>(2)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+            let entries=query.query_map(params![if after.is_none(){1i64}else{0},after.as_ref().map_or(i32::MAX,|v|v.priority),after.as_ref().map_or(0,|v|v.ordinal),policy.queue_scan,selected],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i32>(1)?,r.get::<_,u64>(2)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
             drop(query);let mut pending=Vec::new();let mut cursor=after;
             for(id,priority,ordinal)in entries{
                 b.charge(1,0)?;cursor=Some(QueueCursor{priority,ordinal});let current=required_state(db,&id)?;let specification=spec(db,&current,policy,b)?;let prior=checkpoint(db,&current,policy,b)?;
@@ -581,12 +611,18 @@ impl Journal{
         })
     }
     pub fn recover(&mut self,after:Option<u64>,limit:u32,a:&dyn Admission,b:&mut Budget<'_>)->Result<Value>{
+        self.recover_selected(after,limit,None,a,b)
+    }
+    pub fn recover_task(&mut self,id:&str,a:&dyn Admission,b:&mut Budget<'_>)->Result<Value>{
+        identifier(id)?;self.recover_selected(None,1,Some(id),a,b)
+    }
+    fn recover_selected(&mut self,after:Option<u64>,limit:u32,selected:Option<&str>,a:&dyn Admission,b:&mut Budget<'_>)->Result<Value>{
         if limit==0||limit>self.policy.queue_scan{return Err("E_RESOURCE_EXHAUSTED: recovery page size".into());}
         if u64::from(limit).checked_mul(4096).is_none_or(|n|n>b.limits.memory_bytes/8){return Err("E_RESOURCE_EXHAUSTED: task recovery page reservation".into());}
         if !self.writable{return Err("E_PERMISSION: task recovery write capability".into());}let removed=self.storage.recover_temporary(b)?;
         self.write(b,|db,policy,root,b|{
-            let mut query=db.prepare("SELECT id,ordinal FROM tasks WHERE status IN ('running','pause_requested','cancel_requested','invalidate_requested') AND ordinal>?1 ORDER BY ordinal LIMIT ?2")?;
-            let rows=query.query_map(params![after.map(i64::try_from).transpose()?.unwrap_or(-1),limit],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;drop(query);
+            let mut query=db.prepare("SELECT id,ordinal FROM tasks WHERE status IN ('running','pause_requested','cancel_requested','invalidate_requested') AND ordinal>?1 AND (?3 IS NULL OR id=?3) ORDER BY ordinal LIMIT ?2")?;
+            let rows=query.query_map(params![after.map(i64::try_from).transpose()?.unwrap_or(-1),limit,selected],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;drop(query);
             let mut outcomes=Vec::new();let mut next=after;
             for(id,ordinal)in rows{b.charge(1,0)?;next=Some(ordinal);let lock=lease_file(root,&id)?;
                 match FileExt::try_lock_exclusive(&lock){Ok(())=>{},Err(error)if contended(&error)=>{outcomes.push(json!({"task":id,"status":"live","recovered":false}));continue;},Err(error)=>return Err(error.into())}

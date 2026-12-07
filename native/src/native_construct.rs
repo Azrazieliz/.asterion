@@ -154,11 +154,18 @@ fn nexus_evidence(writer:&mut Writer,descriptor:&Value,namespace:NamespaceId,bud
 
 pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
-    let path=Path::new(operative::field(q,"path")?);let namespace=NamespaceId::from_str(operative::field(q,"namespace")?)?;
-    let profile=Profile::parse(operative::field(q,"profile")?)?;let trust=trust(q)?;let limits=ReadLimits::default();
     let mut raw=Vec::new();std::fs::File::open(operative::field(q,"signingKeyFile")?)?.take(33).read_to_end(&mut raw)?;
     if raw.len()!=32{return Err("E_AUTHORITY: private signing capability extent".into());}
     let key=ed25519_dalek::SigningKey::from_bytes(raw.as_slice().try_into()?);raw.fill(0);
+    construct_owned(q,cancel,&key)
+}
+/// Existing native sessions already hold their owner's signing capability.
+/// Conversational canonical maintenance must not serialize that secret or
+/// create a temporary private-key file merely to use the same publication CAS.
+pub(crate) fn construct_owned(q:&Value,cancel:&AtomicBool,key:&ed25519_dalek::SigningKey)->Result<Value>{
+    if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
+    let path=Path::new(operative::field(q,"path")?);let namespace=NamespaceId::from_str(operative::field(q,"namespace")?)?;
+    let profile=Profile::parse(operative::field(q,"profile")?)?;let trust=trust(q)?;let limits=ReadLimits::default();
     if trust.revoked.contains(&key.verifying_key().to_bytes())||!trust.keys.get(&namespace).is_some_and(|keys|keys.contains(&key.verifying_key().to_bytes())){
         return Err("E_AUTHORITY: construction signing key is not trusted".into());
     }
@@ -192,9 +199,13 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
             let data=source_chunk(descriptor,limits)?;let reference=writer.put_chunk(chunk_kind,&data,Codec::Raw)?;
             if descriptor.get("expectedDigest").is_some_and(|v|v!=reference.digest.to_string()){return Err("E_INTEGRITY: native digest mismatch".into());}
         }
-        let mut canonical_records=BTreeMap::<String,Value>::new();let mut canonical_receipt=Value::Null;
+        let mut canonical_records=BTreeMap::<String,Value>::new();let mut canonical_receipt=Value::Null;let mut canonical_accounting=Value::Null;
+        let mut canonical_replacements=BTreeMap::<Digest,ChunkRef>::new();
         let mut canonical_profile_replacement:Option<(String,Digest)>=None;
-        if let Some(action)=q.get("canonicalSeriesMaintenance"){
+        if q.get("canonicalSeriesMaintenance").is_some()&&q.get("canonicalMaintenance").is_some(){
+            return Err("E_CONFLICT: one canonical maintenance transaction per guarded publication".into());
+        }
+        if let Some(action)=q.get("canonicalMaintenance").or_else(||q.get("canonicalSeriesMaintenance")){
             if profile!=Profile::Knowledge(7)||expected.is_none()||q.get("nexusOriginals").is_some()||
                 q["chunks"].as_array().is_none_or(|v|!v.is_empty())||
                 q["exports"].as_object().is_none_or(|v|!v.is_empty())||
@@ -207,11 +218,15 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
             let(_,root,old_profile_hash)=stored_record(&writer,&manifest,&object)?;
             let resource_limits=q.get("budget").map(|v|serde_json::from_value::<operative::Limits>(v.clone())).transpose()?.unwrap_or_default();
             let mut budget=operative::Budget::new(resource_limits,cancel);
-            match crate::canonical_series::maintain(&mut writer,&root,action,namespace,&mut budget)?{
+            let maintenance=if q.get("canonicalMaintenance").is_some(){crate::canonical_catalog::maintain(&mut writer,&root,action,namespace,&mut budget)?}
+                else{crate::canonical_series::maintain(&mut writer,&root,action,namespace,&mut budget)?};
+            canonical_accounting=budget.receipt();
+            match maintenance{
                 crate::canonical_series::Maintenance::Unchanged(mut result)=>{
-                    result["revision"]=json!(expected.ok_or("E_STALE")?.to_string());return Ok(result);
+                    result["revision"]=json!(expected.ok_or("E_STALE")?.to_string());result["canonicalIndexAccounting"]=canonical_accounting;return Ok(result);
                 }
                 crate::canonical_series::Maintenance::Changed{root,records,evidence,receipt}=>{
+                    if records.contains_key(&object)||root["id"]!=object{return Err("E_IDENTITY: canonical entity cannot replace the owning profile".into());}
                     canonical_records=records;canonical_records.insert(object.clone(),root);
                     canonical_profile_replacement=Some((object,old_profile_hash));
                     manifest.evidence_roots.extend(evidence);manifest.validation_receipts.clear();canonical_receipt=receipt;
@@ -259,6 +274,11 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
                         return Err("E_IDENTITY: update changes an existing semantic foundation kind".into());
                     }
                 }
+                let old_hash=if canonical_records.contains_key(id){index.get(&writer,&semantic.key())?}else{None};
+                if let Some(hash)=old_hash{
+                    let chunk=writer.get(hash)?;let old=projection(&cbor::decode(&chunk.bytes,Default::default())?)?;
+                    crate::canonical_catalog::preserve_semantic_identity(Some(&old),record)?;
+                }
                 if profile==Profile::Knowledge(7)&&table=="objects"&&!canonical_records.contains_key(id){
                     let old=index.get(&writer,&semantic.key())?.map(|hash|->Result<Value>{
                         let chunk=writer.get(hash)?;projection(&cbor::decode(&chunk.bytes,Default::default())?)
@@ -266,11 +286,22 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
                     crate::canonical_series::protect_generic_change(old.as_ref(),record)?;
                 }
                 let bytes=cbor::encode(&native_value(record)?,Default::default())?;let hash=writer.put(table_kind(table)?,&bytes)?;
+                if let Some(old)=old_hash{canonical_replacements.insert(old,ChunkRef{digest:hash,kind:table_kind(table)?,raw_bytes:bytes.len()as u64});}
                 if table=="objects"&&nexus_records.contains_key(id){manifest.evidence_roots.insert(hash);}
                 index=index.insert(&mut writer,&semantic.key(),hash)?;
                 if records.insert(id.clone(),(table.into(),record.clone(),hash)).is_some(){return Err("E_ID: ID occurs in multiple semantic tables".into());}
             }
             if let Some(root)=index.root{manifest.semantic_roots.insert(table.into(),root);}
+        }
+        if canonical_records.is_empty(){
+            if let Some(existing)=&existing{
+                let mut writes=records.keys().cloned().collect::<BTreeSet<_>>();
+                let memory=q["budget"]["memory_bytes"].as_u64().unwrap_or(256<<20);
+                crate::canonical_catalog::synchronize_candidate_indexes(&mut writer,&existing.manifest().manifest,&mut manifest,&mut writes,memory)?;
+                if let Some(profile)=manifest.exports.get("asterion.profile"){
+                    let id=profile.object.to_string();if writes.contains(&id){records.insert(id.clone(),stored_record(&writer,&manifest,&id)?);}
+                }
+            }
         }
         // Retained records can be referenced by an update without copying or
         // degrading their original canonical representation.
@@ -310,27 +341,8 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
             };
             manifest.exports.insert(name,Export{object,contract,closure,policy:native_value(&descriptor["policy"])?});
         }
-        if let Some((object,old_hash))=canonical_profile_replacement{
-            // The profile gains a typed index reference; no other semantic
-            // object or mechanism referenced by existing exports changes.
-            // Retarget that precise edge, retaining every explicit dependency,
-            // including replay/optional/evidence edges and their original scopes.
-            let (_,_,new_hash)=records.get(&object).ok_or("E_INTEGRITY: staged series profile missing")?;
-            let target=ChunkRef::from_chunk(&writer.get(*new_hash)?);
-            for (name,export) in &mut manifest.exports{
-                if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: series closure update".into());}
-                let chunk=writer.get(export.closure)?;
-                if chunk.kind!=ChunkKind::CLOSURE{return Err("E_INTEGRITY: export closure kind".into());}
-                let mut closure=Closure::from_bytes(&chunk.bytes)?;
-                let mut changed=false;
-                for edge in &mut closure.roots{
-                    if edge.target.digest==old_hash&&edge.class==DependencyClass::Operative{
-                        edge.target=target;changed=true;
-                    }
-                }
-                if name=="asterion.profile"&&!changed{return Err("E_INTEGRITY: canonical profile closure lacks operative root".into());}
-                if changed{export.closure=writer.put(ChunkKind::CLOSURE,&closure.bytes()?)?;}
-            }
+        if let Some((_,old_hash))=canonical_profile_replacement{
+            crate::canonical_catalog::refresh_changed_closures(&mut writer,&mut manifest,&canonical_replacements,old_hash)?;
         }
         manifest.owned_roots.extend(roots(&q["ownedRoots"])?);manifest.evidence_roots.extend(roots(&q["evidenceRoots"])?);
         manifest.validation_receipts.extend(roots(&q["validationReceipts"])?);
@@ -379,7 +391,9 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
         Ok(json!({"path":path,"namespace":namespace.to_string(),"revision":revision.to_string(),"profile":profile.to_string(),
             "object":object,"manifestChunk":manifest_chunk,
             "nativeProfileValid":true,"closureVerified":true,"profileAdmission":admission,
-            "empiricalReleaseVerified":false,"implementationComplete":false,"nexusOriginalReceipts":nexus_receipts,"canonicalSeriesMaintenance":canonical_receipt}))
+            "empiricalReleaseVerified":false,"implementationComplete":false,"nexusOriginalReceipts":nexus_receipts,
+            "canonicalMaintenance":canonical_receipt,"canonicalIndexAccounting":canonical_accounting,
+            "canonicalSeriesMaintenance":if q.get("canonicalSeriesMaintenance").is_some(){canonical_receipt.clone()}else{Value::Null}}))
     })();
     drop(writer);
     match outcome{

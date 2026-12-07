@@ -8,6 +8,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
     sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}};
 #[path="native_edit.rs"]mod edit;
 #[path="native_task_stage.rs"]mod task_stage;
+#[path="native_action_tasks.rs"]mod action_tasks;
 #[path="native_task_cache.rs"]mod task_cache;
 #[path="native_memory.rs"]mod memory;
 #[path="native_callbacks.rs"]mod callbacks;
@@ -18,6 +19,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_wire.rs"]mod wire;
 #[path="native_graph.rs"]mod graph;
 #[path="native_staged_reads.rs"]mod staged_reads;
+#[path="native_canonical_session.rs"]mod canonical_session;
 
 pub(crate) fn decode_hex<const N:usize>(text:&str)->Result<[u8;N]> {
     if text.len()!=N*2{return Err("E_TYPE: key/digest extent".into());}
@@ -257,6 +259,7 @@ pub struct NativeSession {
     output_views:BTreeMap<(String,String),Box<NativeSession>>,output_only:bool,
     publication:Option<PublicationSnapshot>,dependency_paths:BTreeMap<String,PathBuf>,
     continuations:Arc<Mutex<BTreeMap<String,Value>>>,
+    task_runtime:Option<Value>,
     external_memory:Arc<std::sync::atomic::AtomicU64>,
 }
 impl NativeSession {
@@ -270,6 +273,12 @@ impl NativeSession {
         let trust=if options["trustedKeys"].is_object(){crate::native_construct::trust(options)?}else{TrustedKeys::default()};
         let trust=Arc::new(trust);
         let inspect=options["inspectUntrusted"]==true;
+        let task_runtime=if let Some(configuration)=options.get("taskRuntime").filter(|value|!value.is_null()){
+            if inspect||!configuration.is_object(){return Err("E_AUTHORITY: durable task configuration belongs to a trusted opening host".into());}
+            operative::field(configuration,"journal")?;operative::field(configuration,"worker")?;
+            let _:operative::tasks::Resources=serde_json::from_value(configuration["resources"].clone())?;
+            Some(configuration.clone())
+        }else{None};
         let mut reader=memory::open_reader(path,options["revision"].as_str(),inspect,&trust,retained,&mut opening)?;
         let publication=if options["publication"].is_object(){
             if inspect{return Err("E_AUTHORITY: untrusted inspection cannot claim a coherent published vector".into());}
@@ -351,7 +360,7 @@ impl NativeSession {
             incoming:Vec::new(),live_clock:options.get("observedTime").is_none(),
             registered_views:BTreeMap::new(),
             output_views:BTreeMap::new(),output_only:false,
-            publication,dependency_paths,
+            publication,dependency_paths,task_runtime,
             continuations:Arc::new(Mutex::new(BTreeMap::new())),external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0)),
             view_state:json!({"section":0,"selected":null,"version":null,"yaw":0.35,"pitch":0.15,"zoom":1.0,"mode":"surface","isolation":[],"tick":0})};
         session.resident_bytes()?;Ok(session)
@@ -408,10 +417,14 @@ impl NativeSession {
         Ok(snapshot)
     }
     fn contextual_clips(&self,cancel:&AtomicBool)->Result<Vec<Value>>{
+        let mut budget=Budget::new(self.limits_for(&json!({}))?,cancel);
+        self.contextual_clips_metered(cancel,&mut budget)
+    }
+    fn contextual_clips_metered(&self,cancel:&AtomicBool,mut budget:&mut Budget<'_>)->Result<Vec<Value>>{
         let selected=self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.iter()
             .filter(|((consumer,consumer_revision,_,_),_)|consumer==self.source.namespace()&&consumer_revision==self.source.revision())
             .map(|((_,_,namespace,revision),policy)|(namespace.clone(),revision.clone(),policy.clone())).collect::<Vec<_>>();
-        let router=self.router(Arc::new(AtomicBool::new(false)));let mut budget=Budget::new(self.limits_for(&json!({}))?,cancel);let mut clips=Vec::new();
+        let router=self.router(Arc::new(AtomicBool::new(false)));let mut clips=Vec::new();
         for(namespace,revision,policy)in selected{
             budget.check()?;
             let mut clip=json!({"namespace":namespace,"revision":revision,"title":policy["title"],"object":policy["object"],
@@ -625,6 +638,7 @@ impl NativeSession {
         }
         let mut b=Budget::new(self.limits_for(&q)?,&cancel);
         match method.as_str(){
+            "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "nativeTask"=>{
                 let mut host=q.clone();host["budget"]=serde_json::to_value(self.limits_for(&q)?)?;
                 if host["operation"]=="run"{
@@ -646,7 +660,7 @@ impl NativeSession {
             }
             "capabilities"=>Ok(json!({"protocol":"asterion.native/1","profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
                 "namespace":self.source.namespace(),"revision":self.source.revision(),"authority":format!("{:?}",self.source.reader.authority()),
-                "compute":self.compute,"edit":self.edit,"trainedOrValidated":false})),
+                "compute":self.compute,"edit":self.edit,"tasks":self.task_runtime.is_some(),"trainedOrValidated":false})),
             "inspect"|"packages"=>Ok(json!({"revision":self.source.revision(),"namespace":self.source.namespace(),
                 "profile":self.source.reader.manifest().manifest.profile.map(|p|p.to_string()),
                 "discovery":projection(&self.source.reader.manifest().manifest.discovery)?,"viewState":self.view_state})),
@@ -655,7 +669,7 @@ impl NativeSession {
                 if !foreign&&q["operation"]=="resourceInfo"{
                     if q.get("revision").is_some_and(|pin|pin!=self.source.revision()){return Err("E_STALE: native resource pin".into());}
                     Ok(json!({"info":self.resource_info_bounded(operative::field(&q,"id")?,&mut b)?,"namespace":self.source.namespace(),"revision":self.source.revision()}))
-                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries")){
+                }else if foreign||matches!(q["operation"].as_str(),Some("characterGraphMatch"|"callbackOffers"|"canonicalSeries"|"canonicalCatalog")){
                     self.query_metered(&q,&mut b,cancel.clone())
                 }else if self.output_only{
                     let projection=operative::Projection::new(&self.snapshot(&cancel)?)?;operative::query(&projection,&q,&self.lease(),self.now,&mut b)
@@ -736,7 +750,7 @@ impl NativeSession {
                 Ok(result)
             }
             "derivativeProfiles"=>crate::derivatives::request(&Value::Null,&q),
-            "nativeInvoke"=>self.invoke_metered(&q,&mut b,cancel),
+            "nativeInvoke"=>self.invoke_metered(&q,&mut b,cancel.clone()),
             "derivativeInvoke"=>{
                 let mut invocation=q.clone();
                 if invocation.get("seed").is_none_or(Value::is_null){
@@ -772,14 +786,15 @@ impl NativeSession {
                     "seed":invocation["seed"],"inputsDigest":operative::digest("derivative-bound-native-input",&invocation["inputs"])? ,"accounting":binding_accounting});
                 let mut retained=self.accept_production_metered(&result,&mut b,&cancel)?;retained["inputBinding"]=result["hostInputBinding"].clone();Ok(retained)
             },
-            "conversationResolve"|"contextCommand"=>self.resolve(&q,&mut b,cancel),
-            "conversationCommit"=>self.commit_conversation(&q,&mut b,cancel),
+            "conversationResolve"|"contextCommand"=>self.resolve(&q,&mut b,cancel.clone()),
+            "conversationCommit"=>self.commit_conversation(&q,&mut b,cancel.clone()),
             "nativeStagePatch"=>{
                 if !self.edit{return Err("E_PERMISSION: host candidate write grant".into());}
                 let patch:operative::conversation::Patch=serde_json::from_value(q["patch"].clone())?;
                 let snapshot=self.patch_snapshot(&patch,&mut b)?;
                 let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},&mut b)?;
-                let id=operative::field(&staged,"patchId")?.to_owned();self.staged.insert(id,staged.clone());Ok(staged)
+                let id=operative::field(&staged,"patchId")?.to_owned();self.staged.insert(id,staged.clone());
+                let mut result=staged;result["budget"]=b.receipt();Ok(result)
             }
             "nativeCommitPatch"=>{
                 if !self.edit||q["publicationGrant"]!=true{return Err("E_PERMISSION: host canonical publication grant".into());}
@@ -789,12 +804,13 @@ impl NativeSession {
                 let snapshot=self.patch_snapshot(&patch,&mut b)?;
                 let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},&mut b)?;
                 let mut result=self.publish(&staged["snapshot"],&patch.expected_revision,&mut b)?;
-                result["patchId"]=json!(id);Ok(result)
+                result["patchId"]=json!(id);result["budget"]=b.receipt();Ok(result)
             }
             "conversationPrompt"=>Ok(json!({"commandPrompt":{"native":true,"revision":self.source.revision(),
                 "hint":"Ask about the selected native knowledge or describe the precise change.","selection":self.view_state["selected"],"version":self.view_state["version"]}})),
             "viewOperation"=>{
                 let operation=crate::neutral_view::request_bounded(self,&q,&mut b)?;
+                if operation["operationRequest"]["method"]=="derivativeTask"{return self.action_task(&operation["operationRequest"],&mut b,cancel.clone());}
                 let result=self.invoke_metered(&operation["operationRequest"],&mut b,cancel.clone())?;self.accept_production_metered(&result,&mut b,&cancel)
             }
             "sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
@@ -802,7 +818,7 @@ impl NativeSession {
                 crate::neutral_view::request_bounded(self,&q,&mut b),
             "history"=>self.history(&q,&mut b),
             "compare"=>self.compare(&q,&mut b),
-            "nativeExport"=>self.export(&q,cancel,&mut b),
+            "nativeExport"=>self.export(&q,cancel.clone(),&mut b),
             "verifyClosure"=>self.observe_neutral(&q,&mut b,&cancel),
             _=>crate::knowledge_native::request(&self.snapshot(&cancel)?,&q),
         }
@@ -871,6 +887,7 @@ impl NativeSession {
         let proof=json!({"publicKey":hex(&signing.verifying_key().to_bytes()),"signature":hex(&signing.sign(fingerprint.as_bytes()).to_bytes())});
         let policy=json!({"title":q["filename"],"object":id.to_string(),"purpose":lease.purpose,"activeLease":lease.id,"leases":[{"lease":lease,"proof":proof}],"bindings":{}});
         self.trust=Arc::new(trust);self.dependencies.insert(namespace.to_string(),source.clone());self.pinned_sources.insert((namespace.to_string(),source.revision().to_string()),source.clone());
+        self.dependency_paths.insert(namespace.to_string(),file);
         self.clips.lock().map_err(|_|"E_INTERNAL: clip table")?.insert((self.source.namespace().into(),self.source.revision().into(),namespace.to_string(),revision.to_string()),policy);
         self.incoming.push(directory);
         Ok(json!({"namespace":namespace.to_string(),"revision":revision.to_string(),"object":id.to_string(),"resource":id.to_string(),"mime":mime,"size":size,"sha256":sha256,
@@ -920,6 +937,7 @@ impl NativeSession {
         let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
         let proof=json!({"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(fingerprint.as_bytes()).to_bytes())});
         self.trust=Arc::new(trust);self.dependencies.insert(namespace.clone(),reader.clone());self.pinned_sources.insert((namespace.clone(),revision.clone()),reader.clone());
+        self.dependency_paths.insert(namespace.clone(),PathBuf::from(operative::field(q,"path")?));
         let attached=self.attach_clip(&json!({"namespace":namespace,"revision":revision,"manifestChunk":reader.manifest().chunk_digest()?.to_string(),
             "policy":{"title":q["title"],"object":object,"purpose":lease.purpose,"activeLease":lease_id,"leases":[{"lease":lease,"proof":proof}],"bindings":{}}}),cancel)?;
         let mut options=q.clone();options["compute"]=json!(self.compute);options["revision"]=json!(revision);
@@ -1076,7 +1094,7 @@ impl NativeSession {
             dependencies:BTreeMap::new(),pinned_sources:BTreeMap::new(),signing:None,staged:BTreeMap::new(),resolved:BTreeMap::new(),leases:self.leases.clone(),
             generated:Arc::new(BTreeMap::new()),artifacts:Arc::new(BTreeMap::new()),clips:Arc::new(Mutex::new(BTreeMap::new())),incoming:Vec::new(),live_clock:self.live_clock,
             registered_views:BTreeMap::new(),output_views:BTreeMap::new(),output_only:true,publication:None,dependency_paths:BTreeMap::new(),continuations:Arc::new(Mutex::new(BTreeMap::new())),
-            external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
+            task_runtime:None,external_memory:Arc::new(std::sync::atomic::AtomicU64::new(0))}
     }
     fn retained_output_right(&self,id:&str,body:&Value,retention:&str)->Result<()>{
         if self.generated.contains_key(id)&&!body["outputRights"]["modes"].as_array().is_some_and(|modes|modes.iter().any(|mode|mode==retention)){
@@ -1121,6 +1139,7 @@ impl NativeSession {
         let lease=self.lease();
         let mut context=if q["context"]["revisions"].is_object(){serde_json::from_value::<operative::conversation::Context>(q["context"].clone())?}
             else{self.capture_context(q,&pin,&lease,budget)?};
+        context=context.capture()?;
         if context.resolver_revision!=pin{return Err("E_STALE: exact owned resolver revision".into());}
         let mut confirmed=None;
         if let Some(choice)=q["clarification"]["choice"].as_str(){
@@ -1130,13 +1149,27 @@ impl NativeSession {
             if before.revisions!=context.revisions||before.utterance!=context.utterance||before.resolver_revision!=pin||before.selection!=context.selection{
                 return Err("E_CONTEXT: clarification scope changed".into());
             }
-            let selected=original["alternatives"].as_array().ok_or("E_CONTEXT: no recorded alternatives")?.iter()
+            let mut selected=original["alternatives"].as_array().ok_or("E_CONTEXT: no recorded alternatives")?.iter()
                 .find(|candidate|operative::digest("resolved-operation",candidate).is_ok_and(|hash|hash==choice))
                 .ok_or("E_CONTEXT: choice is not a recorded interpretation")?.clone();
-            context.confirmed=before.confirmed;context.confirmed.push(json!({"resolution":previous,"operation":choice}));
+            // A clarification selects a recorded meaning under the same full
+            // scope. Locale, units, authority and pinned dependencies cannot
+            // change behind a choice that was prepared for another context.
+            let mut comparison=context.clone();comparison.confirmed=before.confirmed.clone();
+            if serde_json::to_value(&comparison)?!=serde_json::to_value(&before)?{return Err("E_CONTEXT: clarification complete context changed".into());}
+            context.confirmed=before.confirmed.clone();context.confirmed.push(json!({"resolution":previous,"operation":choice}));
+            if selected["kind"]=="canonical"{
+                let prepared:operative::conversation::Interpretation=serde_json::from_value(selected.clone())?;
+                operative::conversation::ground(&prepared,&before,&self.source,&lease,budget)?;
+                selected["action"]["preparedContextId"]=json!(before.fingerprint()?);
+                selected["action"]["contextId"]=json!(context.fingerprint()?);
+                selected["action"]["confirmation"]=json!({"resolution":previous,"operation":choice});
+                selected["action"]["evidence"]=json!([format!("owner-context:{}",context.fingerprint()?),format!("recorded-clarification:{previous}:{choice}")]);
+            }
             let typed:operative::conversation::Interpretation=serde_json::from_value(selected.clone())?;
             operative::conversation::ground(&typed,&context,&self.source,&lease,budget)?;
-            confirmed=Some(json!({"status":"resolved","context":context,"contextId":context.fingerprint()?,"operationId":choice,"operation":selected}));
+            confirmed=Some(json!({"status":"resolved","context":context,"contextId":context.fingerprint()?,
+                "operationId":operative::digest("resolved-operation",&selected)?,"confirmedOperationId":choice,"operation":selected}));
         }
         let mut callback=|input:&Value,call_budget:&mut Budget<'_>|{
             let result=self.invoke_metered(&json!({"operation":resolver,"inputs":input}),call_budget,cancel.clone())?;
@@ -1149,9 +1182,19 @@ impl NativeSession {
         if result["status"]=="resolved" {
             let operation:operative::conversation::Interpretation=serde_json::from_value(result["operation"].clone())?;
             if let operative::conversation::Interpretation::Query{query,..}=operation {
-                let typed=operative::query(&self.source,&query,&lease,self.now,budget)?;
+                let typed=if query["operation"]=="canonicalCatalog"{
+                    let mut typed=crate::canonical_catalog::query(&self.source.reader,&query,&lease,self.now,budget)?;
+                    typed["records"]=json!(typed["entries"].as_array().ok_or("E_TYPE: canonical answer entries")?.iter()
+                        .map(|entry|json!({"value":entry,"status":"canonical-record"})).collect::<Vec<_>>());typed
+                }else{operative::query(&self.source,&query,&lease,self.now,budget)?};
                 let answer=operative::conversation::render_answer(&context,&typed)?;
                 return Ok(json!({"resolution":id,"record":result,"state":"answered","answer":answer,"revision":self.source.revision()}));
+            }else if let operative::conversation::Interpretation::Canonical{namespace,expected_revision,action,..}=operation{
+                // The captured host edit grant and the owner's unambiguous
+                // command already authorize this exact canonical action.
+                let published=self.maintain_canonical(&context,&namespace,&expected_revision,&action,budget)?;
+                return Ok(json!({"resolution":id,"record":result,"state":published["status"].as_str().unwrap_or("unchanged"),
+                    "answer":published["answer"],"revision":published["revision"],"result":published}));
             }else if let operative::conversation::Interpretation::Edit{patch}=operation{
                 let selected=self.patch_snapshot(&patch,budget)?;
                 let staged=operative::conversation::stage_patch(&selected,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},budget)?;
@@ -1172,8 +1215,14 @@ impl NativeSession {
     fn commit_conversation(&mut self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         if !self.edit{return Err("E_PERMISSION: host edit grant".into());}
         let id=q["contextId"].as_str().or_else(||q["resolution"].as_str()).ok_or("E_CONTEXT: resolution identity")?.to_owned();
-        let resolved=self.resolved.get(&id).ok_or("E_CONTEXT: recorded resolution missing")?;
+        let resolved=self.resolved.get(&id).ok_or("E_CONTEXT: recorded resolution missing")?.clone();
         let operation:operative::conversation::Interpretation=serde_json::from_value(resolved["operation"].clone())?;
+        if let operative::conversation::Interpretation::Canonical{namespace,expected_revision,action,..}=&operation{
+            let context:operative::conversation::Context=serde_json::from_value(resolved["context"].clone())?;
+            operative::conversation::ground(&operation,&context,&self.source,&self.lease(),budget)?;
+            let mut result=self.maintain_canonical(&context,namespace,expected_revision,action,budget)?;
+            result["contextId"]=json!(id);return Ok(result);
+        }
         let operative::conversation::Interpretation::Edit{patch}=operation else{return Err("E_CONTEXT: not a resolved edit".into());};
         if q.get("patch").is_some_and(|submitted|serde_json::to_value(&patch).is_ok_and(|recorded|*submitted!=recorded)){return Err("E_CONTEXT: submitted patch differs from recorded interpretation".into());}
         let snapshot=self.patch_snapshot(&patch,budget)?;
@@ -1548,6 +1597,9 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 }else if q["operation"]=="characterGraphMatch"{self.graph_query(&snapshot,&q,&lease,&mut b)?}
                 else if q["operation"]=="canonicalSeries"{
                     crate::canonical_series::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
+                }
+                else if q["operation"]=="canonicalCatalog"{
+                    crate::canonical_catalog::query(&snapshot.reader,&q,&lease,self.now,&mut b)?
                 }
                 else if matches!(q["operation"].as_str(),Some("readResource"|"resourceInfo")){
                     lease.check(snapshot.namespace(),snapshot.revision(),"query",self.now)?;

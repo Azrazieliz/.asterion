@@ -230,6 +230,84 @@ impl MerkleMap {
         let mut reads=0;let node=walk(store,root,0,&mut BTreeSet::new(),&mut reads,&mut 0,max_nodes,max_memory,cancel,check_key)?;
         Ok(Verification{root:self.root,entries:node.count,height:node.height,nodes_read:reads})
     }
+    /// Incremental admission from an already verified tree under the SAME key
+    /// contract. Only trusted container state may supply `previous`; no file
+    /// record, signature, request or external cache can manufacture this proof.
+    /// Hash-identical subtrees preserve their checked ordering/counts/domain.
+    /// Every changed node is decoded and its child summaries checked again.
+    pub(crate) fn verify_delta(&self,store:&impl ChunkRead,previous:&Verification,max_nodes:usize,max_memory:usize,
+        cancel:&AtomicBool,check_key:&impl Fn(&[u8])->Result<()>)->Result<Verification>{
+        struct Walk<'a,S,F>{store:&'a S,check:&'a F,cancel:&'a AtomicBool,maximum:usize,memory:usize,reads:usize,live:usize,
+            baseline:Option<Digest>,active:BTreeSet<Digest>}
+        fn size(node:&Node)->usize{std::mem::size_of::<Node>()+node.key.capacity()+node.min.capacity()+node.max.capacity()}
+        impl<S:ChunkRead,F:Fn(&[u8])->Result<()>> Walk<'_,S,F>{
+            fn read(&mut self,digest:Digest)->Result<Node>{
+                if self.cancel.load(AtomicOrdering::Acquire){return Err("E_CANCELLED: incremental Merkle admission".into());}
+                self.reads=self.reads.checked_add(1).filter(|n|*n<=self.maximum).ok_or("E_LIMIT: incremental Merkle node budget")?;
+                if self.live.checked_add(64<<10).is_none_or(|n|n>self.memory){return Err("E_LIMIT: incremental Merkle live memory".into());}
+                let chunk=self.store.get_bounded(digest,(self.memory-self.live)as u64,self.cancel)?;
+                if chunk.kind!=ChunkKind::MERKLE||chunk.digest()!=digest{return Err("E_INTEGRITY: incremental Merkle node".into());}
+                Node::parse(&chunk.bytes)
+            }
+            fn known(&mut self,key:&[u8],hint:Option<Digest>)->Result<Option<(Digest,Node)>>{
+                if let Some(hash)=hint{
+                    match self.read(hash){
+                        Ok(node) if node.key.as_slice()==key=>return Ok(Some((hash,node))),
+                        Ok(_)=>{},
+                        Err(error) if error.to_string().starts_with("E_UNAVAILABLE:")=>return Ok(None),
+                        Err(error)=>return Err(error),
+                    }
+                }
+                // AVL rotations move roots. Search the admitted baseline by
+                // its exact key instead of expanding an unchanged large side.
+                let mut next=self.baseline;
+                for _ in 0..=MAX_HEIGHT{
+                    let Some(hash)=next else{return Ok(None);};
+                    let node=match self.read(hash){
+                        Ok(node)=>node,
+                        Err(error) if error.to_string().starts_with("E_UNAVAILABLE:")=>return Ok(None),
+                        Err(error)=>return Err(error),
+                    };
+                    match key.cmp(&node.key){
+                        Ordering::Less=>next=node.left,Ordering::Greater=>next=node.right,
+                        Ordering::Equal=>return Ok(Some((hash,node))),
+                    }
+                }Err("E_LIMIT: incremental baseline lookup depth".into())
+            }
+            fn walk(&mut self,hash:Digest,hint:Option<Digest>,depth:usize)->Result<Node>{
+                if depth>MAX_HEIGHT{return Err("E_LIMIT: incremental Merkle depth".into());}
+                if !self.active.insert(hash){return Err("E_MERKLE: cyclic incremental index".into());}
+                let node=self.read(hash)?;(self.check)(&node.key)?;
+                self.live=self.live.checked_add(size(&node)+128).ok_or("E_LIMIT: incremental retained path")?;
+                if Some(hash)==hint{
+                    // This hint is a child reached from the previously
+                    // admitted root; its full subtree has the same digest.
+                    self.live-=128;self.active.remove(&hash);return Ok(node);
+                }
+                let old=self.known(&node.key,hint)?;
+                if old.as_ref().is_some_and(|(digest,_)|*digest==hash){
+                    self.live-=128;self.active.remove(&hash);return Ok(node);
+                }
+                let(left_hint,right_hint)=old.as_ref().map_or((None,None),|(_,old)|(old.left,old.right));
+                drop(old);
+                let left=node.left.map(|child|self.walk(child,left_hint,depth+1)).transpose()?;
+                let right=node.right.map(|child|self.walk(child,right_hint,depth+1)).transpose()?;
+                let entries=count(&left).checked_add(count(&right)).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: incremental Merkle count")?;
+                if (i64::from(height(&left))-i64::from(height(&right))).abs()>1||node.height!=1+height(&left).max(height(&right))||node.count!=entries||
+                    left.as_ref().is_some_and(|child|child.max>=node.key)||right.as_ref().is_some_and(|child|child.min<=node.key)||
+                    node.min.as_slice()!=left.as_ref().map_or(node.key.as_slice(),|child|child.min.as_slice())||
+                    node.max.as_slice()!=right.as_ref().map_or(node.key.as_slice(),|child|child.max.as_slice()){
+                    return Err("E_MERKLE: invalid changed ordered subtree".into());
+                }
+                self.live=self.live.checked_sub(left.as_ref().map_or(0,size)+right.as_ref().map_or(0,size)+128).ok_or("E_INTERNAL: incremental path liveness")?;
+                self.active.remove(&hash);Ok(node)
+            }
+        }
+        let Some(root)=self.root else{return Ok(Verification{root:None,entries:0,height:0,nodes_read:0});};
+        let mut walk=Walk{store,check:check_key,cancel,maximum:max_nodes,memory:max_memory,reads:0,live:0,baseline:previous.root,active:BTreeSet::new()};
+        let node=walk.walk(root,previous.root,0)?;
+        Ok(Verification{root:self.root,entries:node.count,height:node.height,nodes_read:walk.reads})
+    }
     /// A bounded in-order read. A continuation pins the exact immutable root,
     /// so pagination cannot silently switch to a newer table revision.
     pub fn range(&self, store: &impl ChunkRead, start_inclusive: &[u8], end_exclusive: Option<&[u8]>,
@@ -269,4 +347,81 @@ pub(crate) fn dependencies(bytes: &[u8]) -> Result<Vec<(Digest, Option<ChunkRef>
     let mut dependencies = vec![(node.value, None)];
     dependencies.extend(node.left.into_iter().chain(node.right).map(|d| (d, None)));
     Ok(dependencies)
+}
+
+#[cfg(test)]
+mod incremental_admission_tests{
+    use super::*;
+    use crate::neutral::{Chunk,MemoryStore};
+    fn key_contract(key:&[u8])->Result<()>{if key.len()!=4{return Err("E_SCOPE: future test key contract".into());}Ok(())}
+
+    #[test]
+    fn one_changed_value_reuses_only_admitted_identical_subtrees()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut store=MemoryStore::new(64<<20);let mut map=MerkleMap::default();
+        for index in 0u32..4096{
+            let value=store.put(ChunkKind::NATIVE,&index.to_le_bytes())?;
+            map=map.insert(&mut store,&index.to_be_bytes(),value)?;
+        }
+        let previous=map.verify_keys(&store,8192,2<<20,&cancel,&key_contract)?;
+        let historical=map;
+        let value=store.put(ChunkKind::NATIVE,b"actual changed native value")?;
+        map=map.insert(&mut store,&2031u32.to_be_bytes(),value)?;
+        let delta=map.verify_delta(&store,&previous,512,2<<20,&cancel,&key_contract)?;
+        let complete=map.verify_keys(&store,8192,2<<20,&cancel,&key_contract)?;
+        assert_eq!((delta.root,delta.entries,delta.height),(complete.root,complete.entries,complete.height));
+        assert!(delta.nodes_read<512&&delta.nodes_read<complete.nodes_read);
+        assert_ne!(map.get(&store,&2031u32.to_be_bytes())?,historical.get(&store,&2031u32.to_be_bytes())?);
+        assert!(map.verify_delta(&store,&previous,1,2<<20,&cancel,&key_contract).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rotations_and_deletions_keep_exact_counts_without_reusing_a_wrong_key_contract()->Result<()>{
+        let cancel=AtomicBool::new(false);let mut store=MemoryStore::new(8<<20);let mut map=MerkleMap::default();
+        let value=store.put(ChunkKind::NATIVE,b"actual future fixture value")?;
+        for index in 0u32..41{map=map.insert(&mut store,&index.to_be_bytes(),value)?;}
+        let mut known=map.verify_keys(&store,1000,1<<20,&cancel,&key_contract)?;
+        for index in 41u32..60{
+            map=map.insert(&mut store,&index.to_be_bytes(),value)?;
+            let next=map.verify_delta(&store,&known,2000,1<<20,&cancel,&key_contract)?;
+            let full=map.verify_keys(&store,2000,1<<20,&cancel,&key_contract)?;
+            assert_eq!((next.entries,next.height),(full.entries,full.height));known=next;
+        }
+        for index in (0u32..60).step_by(3){
+            map=map.remove(&mut store,&index.to_be_bytes())?;
+            let next=map.verify_delta(&store,&known,2000,1<<20,&cancel,&key_contract)?;
+            let full=map.verify_keys(&store,2000,1<<20,&cancel,&key_contract)?;
+            assert_eq!((next.entries,next.height),(full.entries,full.height));known=next;
+        }
+        let invalid=map.insert(&mut store,b"foreign-key-domain",value)?;
+        assert!(invalid.verify_delta(&store,&known,2000,1<<20,&cancel,&key_contract).is_err());
+        let mut forged=load(&store,map.root.ok_or("actual test root")?)?;forged.count+=1;
+        let root=save(&mut store,&forged)?;
+        assert!((MerkleMap{root:Some(root)}).verify_delta(&store,&known,2000,1<<20,&cancel,&key_contract).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_optional_baseline_nodes_trigger_actual_full_new_subtree_admission()->Result<()>{
+        struct Without<'a>{store:&'a MemoryStore,missing:Digest}
+        impl ChunkRead for Without<'_>{
+            fn get(&self,hash:Digest)->Result<Chunk>{self.get_bounded(hash,u64::MAX,&AtomicBool::new(false))}
+            fn get_bounded(&self,hash:Digest,memory:u64,cancel:&AtomicBool)->Result<Chunk>{
+                if hash==self.missing{return Err("E_UNAVAILABLE: pruned historical test node".into());}
+                self.store.get_bounded(hash,memory,cancel)
+            }
+        }
+        let cancel=AtomicBool::new(false);let mut store=MemoryStore::new(8<<20);let mut map=MerkleMap::default();
+        let value=store.put(ChunkKind::NATIVE,b"old actual bytes")?;
+        for index in 0u32..31{map=map.insert(&mut store,&index.to_be_bytes(),value)?;}
+        let previous=map.verify_keys(&store,1000,1<<20,&cancel,&key_contract)?;
+        let value=store.put(ChunkKind::NATIVE,b"new actual bytes")?;
+        map=map.insert(&mut store,&5u32.to_be_bytes(),value)?;
+        let filtered=Without{store:&store,missing:previous.root.ok_or("baseline test root")?};
+        let actual=map.verify_delta(&filtered,&previous,2000,1<<20,&cancel,&key_contract)?;
+        assert_eq!(actual.entries,31);
+        cancel.store(true,AtomicOrdering::Release);
+        assert!(map.verify_delta(&store,&previous,2000,1<<20,&cancel,&key_contract).is_err());
+        Ok(())
+    }
 }

@@ -24,6 +24,8 @@ import org.json.JSONObject;
 
 /** Embeddable native view. The host owns and closes the package after releasing this view. */
 public final class PackageView extends View implements AutoCloseable {
+    public interface InputSelection { void selected(java.util.List<android.net.Uri> originals); }
+    public interface InputPicker { void choose(String[] mimeTypes, boolean multiple, InputSelection selection); }
     private final NativePackage file;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -37,6 +39,8 @@ public final class PackageView extends View implements AutoCloseable {
     private final Nodes nodes=new Nodes();
     private int tick, fromX, fromY;
     private String audioSignature="";
+    private InputPicker inputPicker;
+    public void setInputPicker(InputPicker picker){inputPicker=picker;}
     private final Runnable advance = () -> render("{\"method\":\"tick\",\"tick\":" + (++tick) + "}");
     public PackageView(Context context, NativePackage file) {
         super(context);
@@ -64,7 +68,7 @@ public final class PackageView extends View implements AutoCloseable {
                     file.request("{\"method\":\"textScale\",\"percent\":"+textScale+"}");
                     appliedScale=textScale;
                 }
-                JSONObject selection=null,prompt=null,editor=null,conversation=null,nativeMenu=null,nativeSearch=null;
+                JSONObject selection=null,prompt=null,editor=null,conversation=null,nativeMenu=null,nativeSearch=null,taskPrompt=null,taskReply=null;
                 if (event != null) {
                     String response=file.request(event);
                     if(response.startsWith("{")){
@@ -76,9 +80,11 @@ public final class PackageView extends View implements AutoCloseable {
                         editor=reply.optJSONObject("editorPrompt");
                         if(reply.has("resolution")||(("committed".equals(reply.optString("status"))||"awaiting-joint-publication".equals(reply.optString("status")))&&reply.has("contextId")))conversation=reply;
                         nativeMenu=reply.optJSONObject("nativeMenu");nativeSearch=reply.optJSONObject("nativeSearchPrompt");
+                        taskPrompt=reply.optJSONObject("taskPrompt");if("asterion.action-task/1".equals(reply.optString("protocol")))taskReply=reply;
                     }
                 }
                 final JSONObject selectedContext=selection,commandContext=prompt,editorContext=editor,conversationReply=conversation,menuContext=nativeMenu,searchContext=nativeSearch;
+                final JSONObject productionPrompt=taskPrompt,productionTask=taskReply;
                 if(closed)return;
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
                 String signature=state.optString("media")+"@"+state.optLong("mediaGeneration");
@@ -113,6 +119,8 @@ public final class PackageView extends View implements AutoCloseable {
                     if(conversationReply!=null)showConversation(conversationReply);
                     if(menuContext!=null)showNativeMenu(menuContext);
                     if(searchContext!=null)searchNativeKnowledge(searchContext);
+                    if(productionPrompt!=null)editTask(productionPrompt);
+                    if(productionTask!=null)showTask(productionTask,true);
                     removeCallbacks(advance);
                     if (state.optBoolean("playing")) postDelayed(advance,50);
                 });
@@ -121,6 +129,150 @@ public final class PackageView extends View implements AutoCloseable {
                     Toast.makeText(getContext(),String.valueOf(problem.getMessage()),Toast.LENGTH_LONG).show();invalidate(); }});
             }
         });
+    }
+    private void editTask(JSONObject descriptor){
+        if(closed)return;
+        try{
+            android.widget.LinearLayout form=new android.widget.LinearLayout(getContext());form.setOrientation(1);
+            android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(form);
+            EditText instruction=new EditText(getContext());instruction.setMinLines(3);instruction.setContentDescription("Production request");
+            instruction.setHint(descriptor.optString("instructionPlaceholder","Describe the result you want."));form.addView(instruction);
+            JSONObject inputs=descriptor.optJSONObject("inputDefaults")==null?new JSONObject():new JSONObject(descriptor.getJSONObject("inputDefaults").toString());
+            JSONObject originals=new JSONObject();JSONArray slots=descriptor.optJSONArray("inputSlots");
+            if(slots!=null)for(int i=0;i<slots.length();i++){
+                final JSONObject slot=slots.getJSONObject(i);final String id=slot.getString("id");final android.widget.TextView selection=new android.widget.TextView(getContext());
+                android.widget.Button pick=new android.widget.Button(getContext());pick.setAllCaps(false);pick.setText("Choose "+slot.optString("label",id));
+                pick.setOnClickListener(v->{
+                    if(inputPicker==null){Toast.makeText(getContext(),"The opening host has not connected its granted document picker.",Toast.LENGTH_LONG).show();return;}
+                    JSONArray allowed=slot.optJSONArray("acceptedMimeTypes");if(allowed==null)allowed=slot.optJSONArray("mimeTypes");
+                    String[] types=new String[allowed==null?0:allowed.length()];for(int j=0;j<types.length;j++)types[j]=allowed.optString(j);
+                    inputPicker.choose(types,slot.optBoolean("multiple"),uris->{
+                        pick.setEnabled(false);selection.setText("Capturing the selected original…");
+                        worker.execute(()->{try{
+                            JSONArray handles=new JSONArray();long maximum=slot.getLong("maxBytes");
+                            for(android.net.Uri uri:uris){if(closed)return;String mime=getContext().getContentResolver().getType(uri);boolean admitted=types.length==0;
+                                for(String type:types)if(type.equals(mime)||(type.endsWith("/*")&&mime!=null&&mime.startsWith(type.substring(0,type.length()-1))))admitted=true;
+                                if(!admitted)throw new IOException("E_TYPE: the selected original does not match this native input slot");
+                                handles.put(new JSONObject(file.importGrantedUri(getContext(),uri,maximum)));
+                            }
+                            post(()->{if(!closed)try{originals.put(id,handles);selection.setText(handles.length()+" original input(s) selected");pick.setEnabled(true);}catch(Exception e){taskError(e);}});
+                        }catch(Exception e){post(()->{if(!closed){pick.setEnabled(true);selection.setText("Original selection was not completed");taskError(e);}});}});
+                    });
+                });form.addView(pick);form.addView(selection);
+            }
+            JSONArray parameters=descriptor.optJSONArray("parameterControls");java.util.LinkedHashMap<String,View> controls=new java.util.LinkedHashMap<>();
+            if(parameters!=null)for(int i=0;i<parameters.length();i++){
+                JSONObject field=parameters.getJSONObject(i);String id=field.getString("id");android.widget.TextView label=new android.widget.TextView(getContext());label.setText(field.optString("label",id));form.addView(label);
+                View control;
+                if("choice".equals(field.optString("type"))){android.widget.Spinner choices=new android.widget.Spinner(getContext());JSONArray options=field.getJSONArray("options");java.util.ArrayList<String> labels=new java.util.ArrayList<>();int chosen=0;
+                    for(int j=0;j<options.length();j++){JSONObject option=options.getJSONObject(j);labels.add(option.optString("label",String.valueOf(option.get("value"))));if(option.get("value").equals(field.opt("default")))chosen=j;}
+                    choices.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));choices.setSelection(chosen);control=choices;
+                }else if("boolean".equals(field.optString("type"))){android.widget.CheckBox value=new android.widget.CheckBox(getContext());value.setChecked(field.optBoolean("default"));control=value;
+                }else{EditText value=new EditText(getContext());value.setSingleLine(true);value.setText(field.has("default")?String.valueOf(field.opt("default")):"");
+                    if("number".equals(field.optString("type"))||"integer".equals(field.optString("type")))value.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+                    control=value;}
+                control.setContentDescription(field.optString("label",id));controls.put(id,control);form.addView(control);
+            }
+            JSONArray offers=descriptor.optJSONArray("producers");android.widget.Spinner producers=new android.widget.Spinner(getContext());
+            if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
+                java.util.ArrayList<String> labels=new java.util.ArrayList<>();if(offers!=null)for(int i=0;i<offers.length();i++){JSONObject offer=offers.getJSONObject(i);labels.add(offer.optString("profile","Executable")+" · "+offer.getString("operation"));}
+                if(labels.isEmpty())labels.add("Attach a compatible executable to this file");
+                producers.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));producers.setContentDescription("Actual native construction executable");form.addView(producers);
+            }
+            AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle(descriptor.optString("title","Production request")).setView(scroll)
+                .setNegativeButton("Close",null).setNeutralButton("Retained tasks",(d,w)->showRetainedTasks(descriptor.optString("object",null),null)).setPositiveButton("Start",null).create();
+            dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
+                if(slots!=null)for(int i=0;i<slots.length();i++){JSONObject slot=slots.getJSONObject(i);if(slot.optBoolean("required")&&(originals.optJSONArray(slot.getString("id"))==null||originals.getJSONArray(slot.getString("id")).length()==0))throw new IOException("Choose "+slot.optString("label",slot.getString("id")));}
+                if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);Object value;
+                    if(control instanceof android.widget.Spinner)value=field.getJSONArray("options").getJSONObject(((android.widget.Spinner)control).getSelectedItemPosition()).get("value");
+                    else if(control instanceof android.widget.CheckBox)value=((android.widget.CheckBox)control).isChecked();
+                    else{String text=((EditText)control).getText().toString();if("integer".equals(type))value=Long.parseLong(text.trim());else if("number".equals(type))value=Double.parseDouble(text.trim());else value=text;
+                        if(value instanceof Number){double number=((Number)value).doubleValue();if(!Double.isFinite(number)||field.has("minimum")&&number<field.getDouble("minimum")||field.has("maximum")&&number>field.getDouble("maximum"))throw new IOException(field.optString("label",id)+": outside the native control range");}}
+                    inputs.put(id,value);
+                }
+                inputs.put("instruction",instruction.getText().toString()).put("nativeInputs",originals);
+                if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
+                    if(offers==null||offers.length()==0)throw new IOException("Attach a compatible native executable before construction.");
+                    JSONObject offer=offers.getJSONObject(producers.getSelectedItemPosition()),producer=new JSONObject(),values=new JSONObject();
+                    for(String key:new String[]{"namespace","revision","operation","constructionRole","lease","lease_epoch","generation","binding"})if(offer.has(key))producer.put(key,offer.get(key));
+                    JSONObject roles=offer.getJSONObject("contract").getJSONObject("inputs"),defaults=offer.optJSONObject("inputs");
+                    for(java.util.Iterator<String> names=roles.keys();names.hasNext();){String name=names.next();if(name.equals(offer.getString("constructionRole"))||name.equals("instruction")||name.equals("seed")||name.equals("revision"))continue;
+                        if(name.equals("nativeInputs"))values.put(name,originals);else if(inputs.has(name))values.put(name,inputs.get(name));else if(defaults!=null&&defaults.has(name))values.put(name,defaults.get(name));else values.put(name,JSONObject.NULL);}
+                    producer.put("inputs",values);inputs.put("producer",producer);
+                }
+                JSONObject request=new JSONObject().put("method","derivativeTask").put("operation","start").put("namespace",descriptor.getString("namespace"))
+                    .put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision")).put("object",descriptor.getString("object")).put("action",descriptor.getString("action"))
+                    .put("selection",descriptor.opt("selection")).put("inputs",inputs);
+                dialog.dismiss();render(request.toString());
+            }catch(Exception e){taskError(e);}}));dialog.show();
+        }catch(Exception e){taskError(e);}
+    }
+    private void taskError(Exception error){if(!closed)Toast.makeText(getContext(),String.valueOf(error.getMessage()),Toast.LENGTH_LONG).show();}
+    public void showRetainedTasks(){showRetainedTasks(null,null);}
+    private void showRetainedTasks(String object,Long after){
+        worker.execute(()->{try{
+            JSONObject request=new JSONObject().put("method","derivativeTask").put("operation","list").put("limit",16);
+            if(object!=null)request.put("object",object);if(after!=null)request.put("after",after);
+            JSONObject page=new JSONObject(file.request(request.toString()));post(()->{if(closed)return;try{
+                JSONArray tasks=page.getJSONArray("tasks");String[] names=new String[tasks.length()];for(int i=0;i<names.length;i++){JSONObject row=tasks.getJSONObject(i);names[i]=row.optString("instruction",row.optString("action","Production"))+" · "+row.getJSONObject("task").getString("status");}
+                AlertDialog.Builder dialog=new AlertDialog.Builder(getContext()).setTitle("Retained tasks").setItems(names,(d,index)->worker.execute(()->{try{
+                    String id=tasks.getJSONObject(index).getJSONObject("task").getString("id");JSONObject actual=taskRequest(id,"state");post(()->showTask(actual,false));
+                }catch(Exception e){post(()->taskError(e));}})).setNegativeButton("Close",null);
+                if(!page.optBoolean("complete")&&!page.isNull("after"))dialog.setNeutralButton("More",(d,w)->showRetainedTasks(object,page.optLong("after")));
+                dialog.show();
+            }catch(Exception e){taskError(e);}});
+        }catch(Exception e){post(()->taskError(e));}});
+    }
+    private JSONObject taskRequest(String id,String operation)throws Exception{
+        return new JSONObject(file.request(new JSONObject().put("method","derivativeTask").put("task",id).put("operation",operation).toString()));
+    }
+    private void showTask(JSONObject reply,boolean run){
+        if(closed)return;try{new TaskPanel(reply).open(run);}catch(Exception e){taskError(e);}
+    }
+    private final class TaskPanel{
+        final String id;final android.widget.TextView text;final AlertDialog dialog;final android.widget.Button proceed,pause,cancel;
+        volatile boolean continuing=false,active=true,running=false;String rendered="";
+        TaskPanel(JSONObject initial)throws Exception{
+            id=initial.getJSONObject("task").getString("id");android.widget.LinearLayout layout=new android.widget.LinearLayout(getContext());layout.setOrientation(1);
+            text=conversationText("");layout.addView(text);proceed=taskButton("Continue",layout);pause=taskButton("Pause",layout);cancel=taskButton("Cancel task",layout);
+            dialog=new AlertDialog.Builder(getContext()).setTitle("Retained production task").setView(layout).setNegativeButton("Close",null).create();
+            dialog.setOnDismissListener(d->{active=false;continuing=false;});
+            proceed.setOnClickListener(v->advance(true));pause.setOnClickListener(v->interrupt("pause"));cancel.setOnClickListener(v->interrupt("cancel"));update(initial);
+        }
+        android.widget.Button taskButton(String label,android.widget.LinearLayout layout){android.widget.Button button=new android.widget.Button(getContext());button.setAllCaps(false);button.setText(label);layout.addView(button);return button;}
+        void open(boolean run){dialog.show();if(run)advance(true);}
+        void update(JSONObject value){if(closed||!active)return;JSONObject task=value.optJSONObject("task"),checkpoint=value.optJSONObject("checkpoint");if(task==null)return;
+            String state=task.optString("status");text.setText(state+" · retained stage "+task.optLong("stage")+(checkpoint==null?"":"\n"+checkpoint.optString("phase")));
+            boolean terminal=state.equals("completed")||state.equals("cancelled")||state.equals("invalidated")||state.equals("failed");
+            proceed.setEnabled(!running&&!terminal);pause.setEnabled(!terminal);cancel.setEnabled(!terminal);
+            if(state.equals("completed")&&!rendered.equals(task.optString("checkpoint"))){rendered=task.optString("checkpoint");worker.execute(()->{try{JSONObject output=taskRequest(id,"result");post(()->showTaskOutputs(output));}catch(Exception e){post(()->taskError(e));}});}
+        }
+        void advance(boolean resume){if(running||closed||!active)return;continuing=true;running=true;proceed.setEnabled(false);
+            worker.execute(()->{try{
+                JSONObject value=resume?taskRequest(id,"recover"):taskRequest(id,"state");
+                if(resume&&value.getJSONObject("task").optString("status").equals("paused"))value=taskRequest(id,"resume");
+                while(active&&!closed&&continuing&&value.getJSONObject("task").optString("status").equals("queued")){
+                    JSONObject stage=taskRequest(id,"run");value=taskRequest(id,"state");final JSONObject current=value;post(()->update(current));
+                    if(!stage.optBoolean("stageExecuted"))break;
+                }
+                final JSONObject current=value;post(()->{running=false;update(current);});
+            }catch(Exception e){post(()->{running=false;taskError(e);proceed.setEnabled(true);});}});
+        }
+        void interrupt(String operation){continuing=false;if(running)file.cancel();worker.execute(()->{try{JSONObject value=taskRequest(id,operation);post(()->update(value));}catch(Exception e){post(()->taskError(e));}});}
+    }
+    private void showTaskOutputs(JSONObject output){
+        if(closed)return;try{JSONArray options=new JSONArray();collectTaskOutputs(output,options);if(options.length()==0){taskError(new IOException("The completed task has no retained native output to inspect."));return;}
+            showNativeMenu(new JSONObject().put("title","Completed native outputs").put("options",options));refresh();
+        }catch(Exception e){taskError(e);}
+    }
+    private void collectTaskOutputs(JSONObject output,JSONArray options)throws Exception{
+        JSONArray values=output.optJSONArray("outputs");if(values==null||values.length()==0)values=output.optJSONArray("objects");if(values==null)return;
+        for(int i=0;i<values.length();i++){JSONObject value=values.optJSONObject(i);if(value==null)continue;if(value.has("production")){collectTaskOutputs(value.getJSONObject("production"),options);continue;}
+            if(!value.has("object"))continue;JSONObject request=new JSONObject().put("method","viewSelect").put("object",value.getString("object"));
+            for(String key:new String[]{"namespace","revision","outputView"})if(value.has(key))request.put(key,value.get(key));
+            if(value.has("revision"))request.put("expected",value.getString("revision"));
+            options.put(new JSONObject().put("label",value.optString("title","Inspect output "+(options.length()+1))).put("request",request));
+        }
     }
     private void editForm(JSONObject descriptor){
         if(closed)return;

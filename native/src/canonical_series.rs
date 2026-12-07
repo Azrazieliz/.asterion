@@ -16,7 +16,7 @@ const MAX_SOURCE:u64=64<<20;
 const MAX_SERIES:usize=200_000;
 const MAX_ALIASES:usize=4096;
 
-struct Store<'a,'b,'c>{writer:&'a mut Writer,budget:RefCell<&'b mut Budget<'c>>}
+pub(crate) struct Store<'a,'b,'c>{pub writer:&'a mut Writer,pub budget:RefCell<&'b mut Budget<'c>>}
 impl ChunkRead for Store<'_,'_,'_>{
     fn get(&self,hash:Digest)->Result<Chunk>{
         let reference=self.writer.reference(hash)?;let mut budget=self.budget.borrow_mut();
@@ -39,8 +39,8 @@ impl ChunkWrite for Store<'_,'_,'_>{
 }
 #[derive(Default)]
 struct Index{ids:MerkleMap,names:MerkleMap,branches:MerkleMap,base:u64,count:u64,source:Value}
-fn normalize(text:&str)->Result<String>{
-    if text.is_empty()||text.len()>2048{return Err("E_TYPE: canonical series name extent".into());}
+pub(crate) fn normalize(text:&str)->Result<String>{
+    if text.is_empty()||text.len()>2048||text.contains('\0'){return Err("E_TYPE: canonical series name extent".into());}
     let normalized=text.nfc().collect::<String>().to_lowercase();
     let result=normalized.split_whitespace().collect::<Vec<_>>().join(" ");
     if result.is_empty()||result.len()>4096{return Err("E_TYPE: canonical series name".into());}Ok(result)
@@ -79,22 +79,22 @@ fn validate(payload:&Value)->Result<(String,String,u64,Option<u64>)>{
     }
     names(payload)?;Ok((code,franchise,base,child))
 }
-fn map_ref(store:&impl ChunkRead,map:MerkleMap)->Result<Value>{
+pub(crate) fn map_ref(store:&impl ChunkRead,map:MerkleMap)->Result<Value>{
     let Some(hash)=map.root else{return Ok(Value::Null);};let chunk=store.get(hash)?;
     if chunk.kind!=ChunkKind::MERKLE{return Err("E_INTEGRITY: canonical series index root".into());}
     Ok(json!({"chunk":hash.to_string(),"kind":chunk.kind.0,"bytes":chunk.bytes.len()}))
 }
-fn read_map(store:&impl ChunkRead,v:&Value)->Result<MerkleMap>{
+pub(crate) fn read_map(store:&impl ChunkRead,v:&Value)->Result<MerkleMap>{
     if v.is_null(){return Ok(MerkleMap::default());}
     let reference=ChunkRef::from_value(&native_value(v)?)?;
     if reference.kind!=ChunkKind::MERKLE{return Err("E_INTEGRITY: canonical series index kind".into());}
     reference.verify(&store.get(reference.digest)?)?;Ok(MerkleMap{root:Some(reference.digest)})
 }
-fn raw_json(store:&impl ChunkRead,hash:Digest)->Result<Value>{
+pub(crate) fn raw_json(store:&impl ChunkRead,hash:Digest)->Result<Value>{
     let chunk=store.get(hash)?;if chunk.kind!=ChunkKind::NATIVE{return Err("E_INTEGRITY: canonical series native index value".into());}
     Ok(serde_json::from_slice(&chunk.bytes)?)
 }
-fn raw_put(store:&mut impl ChunkWrite,v:&Value)->Result<Digest>{store.put(ChunkKind::NATIVE,&serde_json::to_vec(v)?)}
+pub(crate) fn raw_put(store:&mut impl ChunkWrite,v:&Value)->Result<Digest>{store.put(ChunkKind::NATIVE,&serde_json::to_vec(v)?)}
 impl Index{
     fn load(store:&impl ChunkRead,v:&Value)->Result<Self>{
         if v["schema"]!="asterion.k07.series-index/1"||v["source"]["admission"]!="owner-authorized-namespace-snapshot"{
@@ -155,6 +155,20 @@ impl Index{
         let hash=store.put(ChunkKind::OBJECT,&cbor::encode(&native_value(next)?,Default::default())?)?;
         self.ids=self.ids.insert(store,code.as_bytes(),hash)?;Ok(())
     }
+    fn has_active_members(&self,store:&impl ChunkRead,franchise:&str,budget:&RefCell<&mut Budget<'_>>)->Result<bool>{
+        // Historical unsuffixed SE records can belong to another franchise;
+        // restricting this guard to a lexical suffix would miss those links.
+        let mut cursor=None;
+        loop{
+            let maximum=usize::try_from(budget.borrow().limits.work.saturating_sub(budget.borrow().work))?;
+            let cancel=budget.borrow().cancellation();let page=self.ids.range(store,&[],None,cursor.as_ref(),128,maximum,cancel)?;
+            for(_,hash)in page.entries{
+                let chunk=store.get(hash)?;let row=crate::native_session::decode_projection(&chunk.bytes,budget.borrow().limits.memory_bytes/2)?;
+                if row["payload"]["franchise"]==franchise&&row["payload"]["series_code"]!=franchise&&row["payload"]["lifecycle"]!="retired"{return Ok(true);}
+            }
+            cursor=page.next;if cursor.is_none(){return Ok(false);}
+        }
+    }
 }
 fn public_entry(hash:Digest,record:&Value)->Value{
     json!({"canonicalId":record["payload"]["series_code"],"object":record["id"],"entryDigest":hash.to_string(),
@@ -179,12 +193,12 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     let manifest=&reader.manifest().manifest;
     let namespace=manifest.namespace;let revision=reader.revision().to_string();
     lease.check(&namespace.to_string(),&revision,"query",now)?;
-    lease.select("*","")?;
+    if q["mode"]!="get"{lease.select("*","")?;}
     if manifest.profile!=Some(Profile::Knowledge(7))||reader.authority()!=AuthorityState::Authorized||q["revision"]!=revision{
         return Err("E_AUTHORITY: exact authorized K07 catalog revision required".into());
     }
     let root=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile export")?.object;
-    lease.select(&root.to_string(),"")?;
+    if q["mode"]!="get"{lease.select(&root.to_string(),"")?;}
     let objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};
     let memory=budget.limits.memory_bytes;let maximum=usize::try_from(budget.limits.work.saturating_sub(budget.work))?;
     let cancel=budget.cancellation();let retained=Cell::new(0u64);
@@ -203,6 +217,19 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     if held>memory/3{return Err("E_RESOURCE_EXHAUSTED: canonical profile workspace".into());}
     retained.set(held);
     let index=Index::load(&store,&profile["payload"]["data"]["taxonomy"]["seriesIndex"])?;
+    if q["mode"]=="allocation"{
+        let parent=q["parentId"].as_str();
+        let high=if let Some(parent)=parent{
+            let(_,child)=parse(parent)?;
+            if child.is_some()||index.lookup(&store,parent)?.is_none_or(|(_,entry)|entry["payload"]["franchise"]!=parent||entry["payload"]["lifecycle"]=="retired"){
+                return Err("E_RELATION: existing canonical franchise root required".into());
+            }index.branch_high(&store,parent)?
+        }else{index.base};
+        let ordinal=high.checked_add(1).ok_or("E_LIMIT: canonical SE ordinal")?;
+        let code=parent.map(|parent|format!("{parent}-{ordinal}")).unwrap_or_else(||base_code(ordinal));
+        let result=json!({"canonicalNamespace":"SE","highWater":high,"canonicalId":code,"revision":revision,"allocated":false,"complete":true});
+        drop(store);budget.output(&result)?;return Ok(result);
+    }
     let mut entries=Vec::new();let mut next=Value::Null;
     let mode=operative::field(q,"mode")?;
     let mut push=|hash:Digest,entry:Value|->Result<()>{
@@ -255,8 +282,9 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
     drop(push);drop(store);
     let state=if mode=="resolve"{match entries.len(){0=>"not-found",1=>if entries[0]["lifecycle"]=="retired"{"retired"}else{"resolved"},_=>"ambiguous"}}
         else if entries.is_empty(){"not-found"}else{"available"};
+    let count=if mode=="get"{entries.len()as u64}else{index.count};
     let result=json!({"namespace":namespace.to_string(),"revision":revision,"state":state,"entries":entries,
-        "next":next,"complete":next.is_null(),"count":index.count,"order":"canonical-code-lexical",
+        "next":next,"complete":next.is_null(),"count":count,"order":"canonical-code-lexical",
         "canonicalAuthority":"pinned-signed-K07","ownerWrite":false});
     budget.output(&result)?;Ok(result)
 }
@@ -265,6 +293,7 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
 /// its records independently. Only the dedicated guarded owner maintenance
 /// changes all affected roots in the same revision.
 pub(crate) fn protect_generic_change(old:Option<&Value>,new:&Value)->Result<()>{
+    crate::canonical_catalog::protect_generic_change(old,new)?;
     let prior=old.unwrap_or(&Value::Null);
     if (prior["type"]=="taxonomy:series"||new["type"]=="taxonomy:series")&&prior!=new{
         return Err("E_PERMISSION: canonical series records require indexed maintenance".into());
@@ -274,15 +303,17 @@ pub(crate) fn protect_generic_change(old:Option<&Value>,new:&Value)->Result<()>{
     if before!=after{return Err("E_PERMISSION: canonical series index requires indexed maintenance".into());}
     Ok(())
 }
-fn record(namespace:NamespaceId,payload:Value)->Result<Value>{
-    let id=SemanticId::mint(namespace)?.to_string();
+fn record(namespace:NamespaceId,payload:Value,object:Option<&str>)->Result<Value>{
+    let id=match object{Some(id)=>SemanticId::from_str(id)?,None=>SemanticId::mint(namespace)?};
+    if id.namespace!=namespace{return Err("E_AUTHORITY: foreign canonical series semantic object".into());}
+    let id=id.to_string();
     Ok(json!({"id":id,"kind":"Object","type":"taxonomy:series","authority":namespace.to_string(),"payload":payload}))
 }
 fn insert_record(records:&mut BTreeMap<String,Value>,record:Value)->Result<()>{
     let id=operative::field(&record,"id")?.to_owned();
     if records.insert(id,record).is_some(){return Err("E_IDENTITY: native series object collision".into());}Ok(())
 }
-fn owner_provenance(action:&Value)->Result<Value>{
+pub(crate) fn owner_provenance(action:&Value)->Result<Value>{
     let intent=operative::field(action,"intent")?;
     let evidence=action["evidence"].as_array().filter(|a|!a.is_empty()).ok_or("E_EVIDENCE: series owner correction evidence")?;
     if evidence.iter().any(|e|e.as_str().is_none_or(str::is_empty)){return Err("E_EVIDENCE: canonical series evidence references".into());}
@@ -290,6 +321,15 @@ fn owner_provenance(action:&Value)->Result<Value>{
 }
 
 pub(crate) enum Maintenance{Unchanged(Value),Changed{root:Value,records:BTreeMap<String,Value>,evidence:BTreeSet<Digest>,receipt:Value}}
+
+/// General canonical relationships resolve legacy SE records in this exact
+/// signed K07 authority. The generalized catalog never allocates a second SE
+/// counter or replaces the already admitted franchise conventions.
+pub(crate) fn legacy_entry(store:&impl ChunkRead,taxonomy:&Value,code:&str)->Result<Option<(Digest,Value)>>{
+    parse(code)?;
+    if taxonomy["seriesIndex"].is_null(){return Ok(None);}
+    Index::load(store,&taxonomy["seriesIndex"])?.lookup(store,code)
+}
 pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:NamespaceId,budget:&mut Budget<'_>)->Result<Maintenance>{
     let mut store=Store{writer,budget:RefCell::new(budget)};
     let taxonomy=&root["payload"]["data"]["taxonomy"];
@@ -328,7 +368,7 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
             store.budget.borrow().check()?;
             let mut payload=row.clone();payload["sourceRecord"]=row;
             payload["provenance"]=json!({"sourceRevision":source_revision,"sha256":expected,"ordinal":ordinal,"authority":"admitted-canonical-source"});
-            let entry=record(namespace,payload)?;index.add(&mut store,&entry)?;insert_record(&mut records,entry)?;
+            let entry=record(namespace,payload,None)?;index.add(&mut store,&entry)?;insert_record(&mut records,entry)?;
         }
         (index,json!({"state":"source-imported","count":declared,"sourceRevision":source_revision}))
     }else{
@@ -341,7 +381,7 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
             let mut matches=BTreeSet::new();
             for name in names(&requested)?{matches.extend(index.owners(&store,&name)?);}
             let franchise=action["franchise"].as_str();
-            if !matches.is_empty(){
+            if !matches.is_empty()&&action["allowAmbiguousAliases"]!=true{
                 let mut candidates=Vec::new();
                 for code in matches{let(hash,entry)=index.lookup(&store,&code)?.ok_or("E_INTEGRITY: canonical alias points outside index")?;
                     candidates.push(public_entry(hash,&entry));}
@@ -354,13 +394,17 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
                 if child.is_some()||index.lookup(&store,franchise)?.is_none_or(|(_,entry)|entry["payload"]["franchise"]!=franchise||entry["payload"]["lifecycle"]=="retired"){
                     return Err("E_RELATION: existing canonical franchise root required".into());
                 }
-                let next=index.branch_high(&store,franchise)?.checked_add(1).ok_or("E_LIMIT: franchise ordinal")?;
+                let high=index.branch_high(&store,franchise)?;
+                if action.get("expectedHighWater").is_some_and(|v|v.as_u64()!=Some(high)){return Err("E_CONFLICT: franchise allocator advanced since resolution".into());}
+                let next=high.checked_add(1).ok_or("E_LIMIT: franchise ordinal")?;
                 (format!("{}-{next}",base_code(base)),franchise.to_owned())
             }else{
+                if action.get("expectedHighWater").is_some_and(|v|v.as_u64()!=Some(index.base)){return Err("E_CONFLICT: series allocator advanced since resolution".into());}
                 let next=index.base.checked_add(1).ok_or("E_LIMIT: canonical series ordinal")?;let code=base_code(next);(code.clone(),code)
             };
+            if action.get("allocatedId").is_some_and(|v|v.as_str()!=Some(code.as_str())){return Err("E_CONFLICT: resolved canonical series ID changed".into());}
             let entry=record(namespace,json!({"series_code":code,"canonical_name":name,"aliases":aliases,"franchise":franchise,
-                "verified":false,"provenance":provenance}))?;
+                "verified":false,"provenance":provenance}),action["object"].as_str())?;
             index.add(&mut store,&entry)?;
             let code=operative::field(&entry["payload"],"series_code")?;
             let(hash,_)=index.lookup(&store,code)?.ok_or("E_INTEGRITY: canonical series insertion missing")?;
@@ -375,7 +419,14 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
                 let changes=action["changes"].as_object().filter(|o|!o.is_empty()&&o.keys().all(|k|matches!(k.as_str(),"canonical_name"|"aliases"|"verified")))
                     .ok_or("E_PERMISSION: explicit series metadata changes only; IDs/franchise remain immutable")?;
                 for (key,value) in changes{next["payload"][key]=value.clone();}
+                if next["payload"]["canonical_name"]!=old["payload"]["canonical_name"]{
+                    let old_name=old["payload"]["canonical_name"].clone();
+                    let aliases=next["payload"]["aliases"].as_array_mut().ok_or("E_TYPE: series rename aliases")?;
+                    if !aliases.contains(&old_name){aliases.push(old_name);}
+                }
             }else if operation=="retire"{
+                crate::canonical_catalog::ensure_unreferenced(&store,taxonomy,"SE",code,&store.budget)?;
+                if index.has_active_members(&store,code,&store.budget)?{return Err("E_RELATION: canonical franchise still has active series members".into());}
                 // Retraction never deletes the ID, aliases or allocation
                 // high-water. Related records continue to resolve history.
                 next["payload"]["lifecycle"]=json!("retired");
@@ -397,7 +448,11 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
                 }
                 next=selected.ok_or("E_UNAVAILABLE: requested prior entry is not in retained canonical history")?;
             }
-            validate(&next["payload"])?;
+            let(_,franchise,_,_)=validate(&next["payload"])?;
+            if next["payload"]["lifecycle"]!="retired"&&franchise!=code&&
+                index.lookup(&store,&franchise)?.is_none_or(|(_,entry)|entry["payload"]["lifecycle"]=="retired"||entry["payload"]["franchise"]!=franchise){
+                return Err("E_RELATION: active canonical series requires its retained active franchise".into());
+            }
             let old_names=names(&old["payload"])?;let new_names=names(&next["payload"])?;
             for name in new_names.difference(&old_names){let mut owners=index.owners(&store,name)?;owners.remove(code);
                 if !owners.is_empty()&&action["allowAmbiguousAliases"]!=true{return Err("E_CONFLICT: canonical alias already identifies another series".into());}}

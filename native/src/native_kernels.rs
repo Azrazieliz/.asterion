@@ -228,7 +228,7 @@ pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Bu
             budget.charge(pixels.saturating_mul(8),0)?;
             image::codecs::png::PngEncoder::new(Output{bytes:&mut bytes,maximum:usize::try_from(maximum/64)?,cancel:cancelled})
                 .write_image(image.as_raw(),image.width(),image.height(),image::ExtendedColorType::Rgba8)?;
-            let value=json!({"sha256":format!("{:x}",Sha256::digest(&bytes)),"mime":"image/png","bytes":{"nativeBytes":bytes},"width":image.width(),"height":image.height()});
+            let value=json!({"sha256":format!("{:x}",Sha256::digest(&bytes)),"mime":"image/png","bytes":{"nativeBytes":bytes},"format":"png"});
             budget.output(&value)?;return Ok(value);
         }
         let value=if q["kernel"]=="media.encode"{crate::owned_codec::encode(program,&q["inputs"],&mut numeric,cancelled)?}

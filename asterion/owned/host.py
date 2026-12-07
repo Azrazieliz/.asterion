@@ -36,6 +36,7 @@ class NativeIndependentVerifier:
             raise OwnedFault("circular_evaluation", "Construction task plan is not owned by the independent pinned verifier")
 
     def _execute(self,item,prepared,budget):
+        from .native_backend import metered_host_call
         page=self.context.query(self.plan_handle,{"operation":"get","kind":"objects","pointer":"/payload"})
         if not page.get("complete") or len(page.get("records",()))!=1:
             raise OwnedFault("unavailable_verifier", "Independent frozen construction task plan is unavailable")
@@ -50,7 +51,8 @@ class NativeIndependentVerifier:
             pin=session.request({"method":"capabilities"})
             if (pin.get("namespace"),pin.get("revision"))!=identity:
                 raise OwnedFault("stale_receipt", "Independent evaluator opened a different actual candidate")
-            closure=session.request({"method":"verifyClosure","history":True,"expected":actual["revision"]})
+            closure=metered_host_call(session.request,{"method":"verifyClosure","history":True,"expected":actual["revision"],
+                **({"budget":self.options["budget"]} if "budget" in self.options else {})},budget)
             if closure.get("complete") is not True:
                 raise OwnedFault("corrupt_closure", "Actual private candidate closure is incomplete")
             seen=set()
@@ -78,9 +80,7 @@ class NativeIndependentVerifier:
                     "maximumWork":work,"budget":{"work":work,"memory_bytes":memory,"read_bytes":read,"output_bytes":output,
                         "depth":depth,"branches":branches}}
                 try:
-                    result=session.request(request)
-                    receipt=result.get("receipt",{})
-                    budget.charge(work=receipt.get("work",receipt.get("fuel",0)+receipt.get("hostWork",0)))
+                    result=metered_host_call(session.request,request,budget)
                     observed.append({"task":task["id"],"result":result,"completed":True})
                 except Exception as failure:
                     if budget.cancelled():
@@ -175,7 +175,7 @@ class FileCreatorRuntime:
         if item.derivative.startswith("E") and portable_operation is None and self.authority.get("trainingAuthorized") is not True:
             raise OwnedFault("permission_denied", "Owned model acquisition/training requires its separate explicit phase grant")
         materializer=OwnedNeutralMaterializer(self.library,envelope,self.association_committer,
-            session=session,registration=publication.get("registration"),checkpoint=checkpoint)
+            session=session,registration=publication.get("registration"),checkpoint=checkpoint,budget=context.budget)
         verifier=self.verifier_factory(item,context)
         providers=self.providers
         if architecture_operation is not None:

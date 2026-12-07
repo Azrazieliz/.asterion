@@ -21,7 +21,7 @@ from asterion.knowledge_providers import (
     Assembly, Program, C, V, I, G, R, Q, A, At, List, Require, Call, L, Map,
     ordinary_contract, compile_character_fit, compile_character_deform, compile_character_graph_match,
     compile_motion, motion_program_functions, compile_methodology_population,
-    compile_knowledge_reconciliation, compile_artist, compile_style,
+    compile_knowledge_reconciliation, compile_artist, compile_style, native_request_scope,
 )
 from asterion.knowledge_scene import scene_math, compile_solver, compile_theme_construction
 from asterion.knowledge_geometry import gltf_pose_functions, articulation_functions
@@ -320,6 +320,36 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertFalse(result["comparison"]["passed"])
         self.assertEqual(result["comparison"]["compared"], 1)
         self.assertEqual(result["comparison"]["differences"][0]["left"], (1 << 63) + 1)
+
+    def test_motion_seam_inverse_map_transforms_real_values_before_source_comparison(self):
+        functions = {}
+        closure_functions(functions)
+        transform = {"rotation": [[0.0, -1.0], [1.0, 0.0]], "positionFactor": 2.0, "factor": 1.0,
+            "sourceOrigin": [1.0, 2.0], "receiverOrigin": [10.0, 20.0]}
+        result = self.invoke(Program(R(position=Call("motion.closure.inverse-field", I("/points"), C(transform), C("position")),
+            velocity=Call("motion.closure.inverse-field", I("/velocity"), C(transform), C("velocity")),
+            force=Call("motion.closure.inverse-field", I("/velocity"), C(transform), C("vector"))), functions),
+            {"points": [[10.0, 22.0], [8.0, 20.0]], "velocity": [0.0, 2.0]}, ["position", "velocity", "force"])
+        self.assertEqual(result["position"], [[2.0, 2.0], [1.0, 3.0]])
+        self.assertEqual(result["velocity"], [1.0, 0.0])
+        self.assertEqual(result["force"], [2.0, 0.0])
+
+    def test_optional_null_scope_is_not_sent_as_a_fabricated_native_assertion(self):
+        echo = self.assembly.identity("mechanism/scoped-echo")
+        def setup(assembly):
+            assembly.program("scoped-echo", Program(R(value=I("/value"))), ordinary_contract("regression", "echo", ["value"], ["value"]))
+        page = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(self.profile_id), limit=C(1))}
+        target = R(namespace=G(V("page"), "/namespace"), revision=G(V("page"), "/revision"), operation=C(echo),
+            lease=C(None), lease_epoch=C(None), generation=C(None), binding=C(None))
+        body = L([("page", page), ("target", target), ("scope", native_request_scope(V("target")))],
+            R(value=G(G({"op": "native.invoke", "request": {"op": "merge", "replace": True, "args": [V("scope"), R(inputs=R(value=I("/value")))]}}, "/result"), "/value"),
+                scope=V("scope"), explicitZero=native_request_scope(R(namespace=G(V("page"), "/namespace"), revision=G(V("page"), "/revision"),
+                    operation=C(echo), lease_epoch=C(0), generation=C(0)))))
+        result = self.invoke(Program(body), {"value": "actual-bound-operation"}, ["value", "scope", "explicitZero"], setup=setup)
+        self.assertEqual(result["value"], "actual-bound-operation")
+        self.assertEqual(set(result["scope"]), {"namespace", "revision", "operation"})
+        self.assertEqual(result["explicitZero"]["lease_epoch"], 0)
+        self.assertEqual(result["explicitZero"]["generation"], 0)
 
     def test_motion_event_cycle_preserves_multiplicity_and_periodic_phase(self):
         functions = {}

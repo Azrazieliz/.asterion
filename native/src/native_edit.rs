@@ -66,6 +66,7 @@ impl NativeSession{
     pub(super) fn write_snapshot(&self,writer:&mut Writer,snapshot:&Value,expected:&str,budget:&mut Budget<'_>)->Result<(SignedManifest,BTreeSet<String>)>{
         use sha2::Digest as _;
         if expected!=self.source.revision()||snapshot["namespace"]!=self.source.namespace(){return Err("E_STALE: snapshot publication parent or owner".into());}
+        writer.inherit_semantic_admission(&self.source.reader)?;
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: host signing capability unavailable")?;
         let retained=crate::native_program::value_bytes(snapshot,budget.limits.memory_bytes,0)?;
         let memory=budget.limits.memory_bytes.checked_sub(retained).filter(|bytes|*bytes>=1<<20).ok_or("E_RESOURCE_EXHAUSTED: staged snapshot and writer memory")?;
@@ -131,6 +132,7 @@ impl NativeSession{
             if let Some(root)=map.root{manifest.semantic_roots.insert(table.into(),root);}
         }
         if writes.is_empty(){return Err("E_TYPE: canonical patch has no changed semantic records".into());}
+        crate::canonical_catalog::synchronize_candidate_indexes(&mut store,&self.source.reader.manifest().manifest,&mut manifest,&mut writes,memory)?;
         crate::native_construct::refresh_closures(&mut store,&mut manifest,cancel)?;
         let epoch=self.source.reader.manifest().signatures.iter().map(|proof|proof.scope.epoch).max().unwrap_or(0);
         let signed=SignedManifest::sign(manifest,AuthorityScope::publication(self.source.reader.manifest().manifest.namespace,epoch),key)?;

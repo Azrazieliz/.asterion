@@ -1,0 +1,250 @@
+"""Checkpointed, file-owned Methodology construction and experimentation.
+
+Every stage operates on the same captured instruction, controls, selections,
+seed, Methodology revision and receiver. Checkpoints retain actual native
+counterfactuals, fitted role frontiers, population failures and produced media.
+They are read through the scheduler's live capability, never accepted from an
+ordinary request. Artistic acceptance remains a separate independent judgment.
+"""
+from __future__ import annotations
+
+from .knowledge_providers import (
+    C, V, I, G, Z, Q, R, L, T, At, List, Map, Filter, Fold, Len, Merge,
+    Concat, Both, Either, Require, Range, Entries, Obj, Program,
+    native_request_scope, owned_profile_domain,
+)
+from .knowledge_methodology import task_inputs
+
+
+TASK_INPUTS = ["protocol", "request", "context", "task", "nativeState", "continuation", "streams", "artifacts", "operationSeed"]
+TASK_OUTPUTS = ["protocol", "status", "phase", "nativeState", "continuation", "retainedArtifacts"]
+REQUEST_INPUTS = ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed", "maximumStageSteps"]
+ROLE_OUTPUTS = ["native", "roleBindings", "fit", "state", "source", "canonicalMutation", "artisticAcceptance"]
+
+
+def compile_laboratory(methodology, operation_ids, profile_id, task_operation):
+    """Advance one real experiment boundary, retaining all completed work.
+
+    A boundary is a selection, candidate binding, subset construction, bounded
+    joint fit, native intervention test, whole-population comparison, or media
+    realization. An interrupted native operation is retried from its preceding
+    durable boundary with the same seed. No partial operation becomes a result.
+    """
+    def invoke(operation, inputs):
+        # The portable ABI's random stream and the native construction seed
+        # refer to the same frozen experiment. A new task stage or a different
+        # subset must not silently change the constructor's random stream.
+        seed = G(inputs, "/state/seed", G(inputs, "/seed", I("/seed")))
+        return {"op": "native.invoke", "request": R(operation=C(operation_ids[operation]), revision=C("self"), inputs=inputs,
+            seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
+                "value": R(operation=C(operation_ids[operation]), seed=seed)})}
+
+    def changed(**fields):
+        return Merge(V("search"), R(**fields))
+
+    def event(kind, **fields):
+        return R(kind=C(kind), candidate=G(V("search"), "/current/index", C(None)),
+            repair=G(V("search"), "/repair"), **fields)
+
+    def journal(row):
+        return Concat(G(V("search"), "/journal"), List(row))
+
+    def stopped(reason, *, terminal=False, **fields):
+        return changed(phase=C("finished" if terminal else "blocked"), terminal=C(terminal), stopReason=C(reason), **fields)
+
+    def append_counterfactual(row):
+        next_mask = Z("add", G(V("current"), "/mask"), C(1))
+        return changed(phase=T(Q("eq", next_mask, G(V("current"), "/subsetCount")), C("finish-candidate"), C("construct-subset")),
+            current=Merge(V("current"), R(mask=next_mask, counterfactuals=Concat(G(V("current"), "/counterfactuals"), List(row)),
+                pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None), fitReceipts=C([]))))
+
+    context_digest = {"op": "digest", "domain": "owned-Methodology-laboratory/v1", "value": R(
+        profile=C(profile_id), methodology=C(methodology), request=I(""))}
+    source_fields = ["authority", "taxonomy", "selectionPolicy", "controls", "invariants", "integration", "differentiation"]
+    if methodology.get("roleFitting") is not None:
+        source_fields.append("roleFitting")
+    current_source = Both(*[Q("eq", G(V("methodology"), "/" + name), C(methodology[name])) for name in source_fields])
+    initial = R(phase=C("select"), terminal=C(False), stopReason=C(None), selection=C(None), controls=C(None),
+        population=C([]), validation=C(None), repair=C(0), targetIndices=C([]), candidateCursor=C(0), current=C(None),
+        outputIndex=C(0), outputs=C([]), journal=C([]))
+
+    controls = Map(Entries(I("/controls")), L([("call", invoke("methodology.controls", R(
+        control=At(V("control"), C(0)), score=At(V("control"), C(1)))))],
+        R(id=At(V("control"), C(0)), value=G(V("call"), "/result"), receipt=G(V("call"), "/receipt"))), "control")
+    selection = L([("call", invoke("methodology.select", R(selections=I("/selections"), count=I("/count"), seed=I("/seed")))),
+        ("selection", G(V("call"), "/result"))],
+        T(Q("eq", G(V("selection"), "/state"), C("bound-selection")), L([("controls", controls)],
+            changed(phase=C("begin-candidate"), selection=V("selection"), controls=Obj(Map(V("controls"), List(G(V("item"), "/id"), G(V("item"), "/value")))),
+                targetIndices=Range(C(0), I("/count")), journal=journal(event("bound-selection", receipt=G(V("call"), "/receipt"), controls=V("controls"))))),
+            stopped("clarification-required", terminal=True, selection=V("selection"), validation=V("selection"),
+                journal=journal(event("selection-conflict", receipt=G(V("call"), "/receipt"), evidence=V("selection"))))))
+
+    literal = invoke("methodology.literal", R(literal=G(V("binding"), "/identity"), context=I("/context"),
+        seed=R(seed=I("/seed"), slot=G(V("binding"), "/slot"), candidate=V("candidateIndex"))))
+    bound = Map(V("bindings"), T(Q("eq", G(V("binding"), "/native", C(None)), C(None)),
+        L([("call", literal), ("literal", G(V("call"), "/result"))],
+            Require(Both(Q("eq", G(V("literal"), "/canonicalAdmission"), C(False)),
+                Q("ne", G(V("literal"), "/fragment", C(None)), C(None))),
+                Merge(V("binding"), R(native=G(V("literal"), "/fragment"), temporary=C(True),
+                    literalEvidence=G(V("literal"), "/evidence"), literalReceipt=G(V("call"), "/receipt"))),
+                "unresolved-literal-is-not-canonical-or-operative-knowledge")), V("binding")), "binding")
+    prior = T(Q("eq", G(V("search"), "/repair"), C(0)), C(None), At(G(V("search"), "/population"), V("candidateIndex")))
+    candidate_bindings = T(Q("eq", V("prior"), C(None)),
+        G(At(G(V("search"), "/selection/candidates"), V("candidateIndex")), "/bindings"), G(V("prior"), "/bindings"))
+    begin = L([("candidateIndex", At(G(V("search"), "/targetIndices"), G(V("search"), "/candidateCursor"))),
+        ("prior", prior), ("bindings", candidate_bindings), ("bindings", bound)],
+        T(Q("lt", Len(V("bindings")), C(64)), changed(phase=C("construct-subset"),
+            current=R(index=V("candidateIndex"), bindings=V("bindings"), controls=G(V("search"), "/controls"),
+                seed=R(seed=I("/seed"), candidate=V("candidateIndex"), repair=G(V("search"), "/repair")),
+                previous=G(V("prior"), "/native", C(None)),
+                counterexamples=T(Q("eq", V("prior"), C(None)), C([]), R(population=G(V("search"), "/population"), failures=G(V("search"), "/validation/failures"))),
+                mask=C(0), subsetCount=Z("shl", C(1), Len(V("bindings"))), counterfactuals=C([]),
+                pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None), fitReceipts=C([])),
+            journal=journal(event("candidate-bindings-retained", index=V("candidateIndex"), bindings=V("bindings")))),
+            stopped("counterfactual-enumeration-resource-capacity", current=R(index=V("candidateIndex"), bindings=V("bindings")))))
+
+    active = Filter(G(V("current"), "/bindings"), Q("ne", Z("and", G(V("current"), "/mask"), Z("shl", C(1), V("index"))), C(0)), "binding")
+    construction_context = Merge(I("/context"), R(instruction=I("/instruction"), selectedBindings=V("active"), controls=G(V("current"), "/controls"),
+        seed=G(V("current"), "/seed"), frozenSlots=Map(G(V("current"), "/bindings"), G(V("item"), "/slot")),
+        previousNative=G(V("current"), "/previous"), counterexamples=G(V("current"), "/counterexamples"),
+        variationScope=C(methodology["selectionPolicy"].get("variationScope", "owned-native-construction"))))
+
+    def subset_row(native, receipt, *, construction=None):
+        return R(mask=G(V("current"), "/mask"), active=Map(V("active"), G(V("item"), "/identity")),
+            activeSlots=Map(V("active"), G(V("item"), "/slot")), seed=G(V("current"), "/seed"), native=native,
+            receipt=receipt, construction=construction if construction is not None else C(None),
+            state=T(Q("eq", native, C(None)), C("unresolved-construction"), C("constructed")))
+
+    def pending(row):
+        return changed(phase=C("test-subset"), current=Merge(V("current"), R(pendingRow=row)))
+
+    if methodology.get("roleFitting") is not None:
+        proposal = L([("call", invoke("methodology.propose-native", R(state=V("nativeContext")))), ("native", G(V("call"), "/result/native", C(None)))],
+            T(Q("eq", V("native"), C(None)), append_counterfactual(subset_row(C(None), G(V("call"), "/receipt"), construction=G(V("call"), "/result"))),
+                changed(phase=C("fit-subset"), current=Merge(V("current"), R(
+                    fitRequest=R(state=V("nativeContext"), native=V("native"), context=V("nativeContext")), fitting=C(None),
+                    proposalReceipt=G(V("call"), "/receipt"), fitReceipts=C([]))))))
+    else:
+        proposal = L([("call", invoke("methodology.construct", R(state=V("nativeContext")))), ("native", G(V("call"), "/result/native", C(None))),
+            ("row", subset_row(V("native"), G(V("call"), "/receipt"), construction=G(V("call"), "/result")))],
+            T(Q("eq", V("native"), C(None)), append_counterfactual(V("row")), pending(V("row"))))
+    construct = L([("active", active), ("nativeContext", construction_context)], proposal)
+
+    if methodology.get("roleFitting") is not None:
+        fit_receipts = Concat(G(V("current"), "/fitReceipts"), List(G(V("call"), "/receipt")))
+        fitted_native = T(Q("eq", G(V("result"), "/native"), C(None)), C(None), Merge(G(V("result"), "/native"),
+            R(jointRoleConstruction=R(result=V("result"), proposalReceipt=G(V("current"), "/proposalReceipt"), fitReceipts=V("fitReceipts")))))
+        fit_step = L([("call", invoke("methodology.fit-roles-stage", G(V("current"), "/fitRequest"))),
+            ("result", G(V("call"), "/result")), ("fitReceipts", fit_receipts), ("active", active)],
+            T(G(V("result"), "/terminal"), L([("native", fitted_native),
+                ("row", subset_row(V("native"), R(proposal=G(V("current"), "/proposalReceipt"), fits=V("fitReceipts")), construction=V("result")))],
+                T(Q("eq", V("native"), C(None)), append_counterfactual(V("row")), pending(V("row")))),
+                changed(phase=T(Q("eq", G(V("result"), "/resourceLimit"), C("role-search-work-slice")), C("fit-subset"), C("blocked")),
+                    stopReason=T(Q("eq", G(V("result"), "/resourceLimit"), C("role-search-work-slice")), C(None), G(V("result"), "/resourceLimit")),
+                    current=Merge(V("current"), R(fitting=G(V("result"), "/continuation"), fitReceipts=V("fitReceipts"))),
+                    journal=journal(event("joint-role-search-retained", mask=G(V("current"), "/mask"), receipt=G(V("call"), "/receipt"),
+                        evidence=G(V("result"), "/fit"))))))
+    else:
+        fit_step = Require(C(False), C(None), "Methodology-without-role-fitting-cannot-enter-a-role-stage")
+
+    # A proper-subset design must actually satisfy its own constraints before
+    # its exclusion by the full conjunction is a legitimate intervention witness.
+    subset_context = Merge(I("/context"), R(bindings=V("active"), controls=G(V("current"), "/controls"),
+        intervention=R(required=Map(G(V("current"), "/bindings"), G(V("item"), "/identity")), active=Map(V("active"), G(V("item"), "/identity")),
+            mask=G(V("current"), "/mask"), seed=G(V("current"), "/seed"))))
+    full_context = Merge(subset_context, R(bindings=G(V("current"), "/bindings")))
+    test_subset = L([("active", active), ("row", G(V("current"), "/pendingRow")),
+        ("subset", invoke("methodology.validate", R(native=G(V("row"), "/native"), context=subset_context))),
+        ("full", T(Q("eq", Len(V("active")), Len(G(V("current"), "/bindings"))), V("subset"),
+            invoke("methodology.validate", R(native=G(V("row"), "/native"), context=full_context)))),
+        ("row", Merge(V("row"), R(subsetValidation=G(V("subset"), "/result"), fullConjunctionValidation=G(V("full"), "/result"),
+            verificationReceipts=List(G(V("subset"), "/receipt"), G(V("full"), "/receipt")),
+            state=T(Q("eq", G(V("subset"), "/result/valid"), C(True)), C("constructed"), C("invalid-subset-construction")))))],
+        append_counterfactual(V("row")))
+
+    full_row = At(G(V("current"), "/counterfactuals"), Z("sub", G(V("current"), "/subsetCount"), C(1)))
+    finish_candidate = L([("full", full_row), ("native", G(V("full"), "/native")),
+        ("integration", T(Q("eq", G(V("full"), "/state"), C("constructed")),
+            invoke("methodology.integration", R(native=V("native"), counterfactuals=G(V("current"), "/counterfactuals"),
+                requiredConcepts=Map(G(V("current"), "/bindings"), G(V("item"), "/identity")))),
+            R(result=R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False),
+                counterfactuals=G(V("current"), "/counterfactuals")), receipt=C(None)))),
+        ("candidate", R(index=G(V("current"), "/index"), native=V("native"), bindings=G(V("current"), "/bindings"),
+            controls=G(V("current"), "/controls"), seed=G(V("current"), "/seed"),
+            validation=G(V("full"), "/subsetValidation", R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False))),
+            integrationEvidence=G(V("integration"), "/result"), receipts=List(G(V("full"), "/receipt"), G(V("integration"), "/receipt")),
+            interventionReceipts=Map(G(V("current"), "/counterfactuals"), R(mask=G(V("item"), "/mask"),
+                construction=G(V("item"), "/receipt"), validation=G(V("item"), "/verificationReceipts", C([])))))),
+        ("population", T(Q("eq", G(V("current"), "/index"), Len(G(V("search"), "/population"))),
+            Concat(G(V("search"), "/population"), List(V("candidate"))),
+            Map(G(V("search"), "/population"), T(Q("eq", V("index"), G(V("current"), "/index")), V("candidate"), V("item"))))),
+        ("cursor", Z("add", G(V("search"), "/candidateCursor"), C(1)))],
+        changed(population=V("population"), current=C(None), candidateCursor=V("cursor"),
+            phase=T(Q("eq", V("cursor"), Len(G(V("search"), "/targetIndices"))), C("compare-population"), C("begin-candidate")),
+            journal=journal(event("candidate-constructed-and-examined", index=G(V("candidate"), "/index"),
+                nativeDigest={"op": "digest", "domain": "Methodology-native-candidate/v1", "value": V("candidate")},
+                integrationReceipt=G(V("integration"), "/receipt")))))
+
+    # A pair collision repairs the later candidate first. An unmet whole-set
+    # coverage obligation can require every candidate; the old native population
+    # remains a real counterexample, and frozen concept bindings are retained.
+    repair_targets = {"op": "sort", "order": "numeric", "value": {"op": "unique", "value": Fold(G(V("validation"), "/failures"), C([]),
+        Concat(V("targets"), T(Q("ne", G(V("failure"), "/candidate", C(None)), C(None)), List(G(V("failure"), "/candidate")),
+            T(Q("ne", G(V("failure"), "/pair", C(None)), C(None)), List(At(G(V("failure"), "/pair"), C(1))), Range(C(0), I("/count"))))),
+        "failure", "targets")}}
+    population = L([("call", invoke("methodology.population", R(candidates=G(V("search"), "/population"), requested=I("/count")))),
+        ("validation", G(V("call"), "/result")), ("targets", repair_targets),
+        ("nextJournal", journal(event("whole-population-compared", receipt=G(V("call"), "/receipt"), evidence=V("validation"))))],
+        T(Q("eq", G(V("validation"), "/state"), C("native-predicates-satisfied")),
+            changed(phase=C("realize"), validation=V("validation"), outputIndex=C(0), outputs=C([]), journal=V("nextJournal")),
+            T(Both(Q("lt", G(V("search"), "/repair"), I("/maximumRepairs")), Q("gt", Len(V("targets")), C(0))),
+                changed(phase=C("begin-candidate"), validation=V("validation"), repair=Z("add", G(V("search"), "/repair"), C(1)),
+                    targetIndices=V("targets"), candidateCursor=C(0), current=C(None), journal=V("nextJournal")),
+                stopped("native-population-repair-bound", terminal=True, validation=V("validation"), journal=V("nextJournal")))))
+
+    producer = I("/producer")
+    production_inputs = Merge(G(producer, "/inputs"), Obj(List(List(G(producer, "/constructionRole"),
+        R(native=G(V("candidate"), "/native"), constraints=G(V("candidate"), "/validation"), integration=G(V("candidate"), "/integrationEvidence"),
+            source=R(authority=C(methodology["authority"]), operation=C(operation_ids["methodology.construct"])),
+            retainedBindings=G(V("candidate"), "/bindings"))))),
+        R(seed=G(V("candidate"), "/seed"), revision=G(producer, "/revision"), instruction=I("/instruction")))
+    realize = L([("candidate", At(G(V("search"), "/population"), G(V("search"), "/outputIndex"))),
+        ("production", {"op": "native.invoke", "request": Merge(native_request_scope(producer), R(inputs=production_inputs,
+            seed={"op": "digest", "domain": "Methodology-native-realization-seed/v1", "bytes": True, "value": G(V("candidate"), "/seed")}))}),
+        ("next", Z("add", G(V("search"), "/outputIndex"), C(1)))],
+        changed(phase=T(Q("eq", V("next"), I("/count")), C("finished"), C("realize")), terminal=Q("eq", V("next"), I("/count")),
+            outputs=Concat(G(V("search"), "/outputs"), List(R(index=G(V("candidate"), "/index"), production=V("production")))), outputIndex=V("next"),
+            journal=journal(event("native-design-realized", index=G(V("candidate"), "/index"), receipt=G(V("production"), "/receipt"),
+                source=R(namespace=G(V("production"), "/namespace"), revision=G(V("production"), "/revision"), mechanism=G(V("production"), "/mechanism"))))))
+
+    dispatch = Require(C(False), C(None), "recognized-authenticated-Methodology-experiment-phase")
+    stages = {"select": selection, "begin-candidate": begin, "construct-subset": construct, "fit-subset": fit_step,
+        "test-subset": test_subset, "finish-candidate": finish_candidate, "compare-population": population, "realize": realize,
+        "finished": V("search"), "blocked": V("search")}
+    for phase, body in reversed(list(stages.items())):
+        dispatch = T(Q("eq", G(V("search"), "/phase"), C(phase)), body, dispatch)
+    continuation = R(protocol=C("asterion.methodology-laboratory/1"), context=context_digest, search=V("next"))
+    ordinary = Require(Both(Q("gt", I("/count"), C(0)), Q("ge", I("/maximumRepairs"), C(0)), Q("gt", I("/maximumStageSteps"), C(0))),
+        L([("methodology", owned_profile_domain(profile_id, "methodology")),
+            ("retained", T(Q("eq", G(V("taskContext"), "/checkpoint/stage"), C(0)), C(None), G(V("taskContext"), "/continuation"))),
+            ("search", T(Q("eq", V("retained"), C(None)), initial,
+                Require(Both(Q("eq", G(V("retained"), "/protocol"), C("asterion.methodology-laboratory/1")),
+                    Q("eq", G(V("retained"), "/context"), context_digest)), G(V("retained"), "/search"), "pinned-Methodology-experiment-context"))),
+            ("current", G(V("search"), "/current")), ("next", Require(current_source, dispatch, "current-owned-Methodology-construction-closure"))],
+            R(protocol=C("asterion.continuation/1"), status=T(G(V("next"), "/terminal"), C("completed"),
+                T(Q("eq", G(V("next"), "/phase"), C("blocked")), C("paused"), C("yielded"))), phase=G(V("next"), "/phase"),
+                nativeState=R(state=T(Q("ne", G(V("next"), "/stopReason"), C(None)), G(V("next"), "/stopReason"),
+                    T(G(V("next"), "/terminal"), C("constructed-native-population"), C("experiment-in-progress"))),
+                    population=G(V("next"), "/population"), validation=G(V("next"), "/validation"), outputs=G(V("next"), "/outputs"),
+                    current=G(V("next"), "/current"), selections=G(V("next"), "/selection"), journal=G(V("next"), "/journal"),
+                    phase=G(V("next"), "/phase"), repair=G(V("next"), "/repair"), receiverModified=C(False), canonicalMutation=C(False),
+                    empiricalAcceptance=C("pending-independent-finished-work-evaluation")),
+                continuation=T(G(V("next"), "/terminal"), C(None), continuation),
+                retainedArtifacts=Map(G(V("taskContext"), "/artifacts/artifacts"), G(V("item"), "/artifact")))),
+        "Methodology-experiment-request-work-grant")
+    program = task_inputs(Program(ordinary))
+    program["body"] = L([("taskContext", {"op": "native.query", "request": C({"operation": "taskContext"})})],
+        Require(Both(Q("eq", G(V("taskContext"), "/protocol"), C("asterion.task-context/1")),
+            Q("eq", G(V("taskContext"), "/authenticated"), C(True)), Q("eq", G(V("taskContext"), "/entry/mechanism"), C(task_operation)),
+            Q("eq", G(V("taskContext"), "/request"), I("/request"))), program["body"], "live-host-authenticated-Methodology-Laboratory"))
+    return program

@@ -4,13 +4,15 @@ from contextlib import ExitStack
 from .store import Package
 from .sdk import Session
 from pathlib import Path
-from http.server import BaseHTTPRequestHandler,HTTPServer
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from threading import RLock
 from urllib.parse import urlsplit,parse_qs,unquote
 from .store import Fault,require
 STATIC=Path(__file__).with_name("web")
 
 def serve(session,port=0,*,ready=None):
     opened=ExitStack()
+    requests=RLock()
     token=secrets.token_urlsafe(24)
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*a): pass
@@ -29,6 +31,23 @@ def serve(session,port=0,*,ready=None):
         def local(self):
             return self.headers.get("Host")==f"127.0.0.1:{self.server.server_port}"
         def do_GET(self):
+            with requests:
+                self.handle_get()
+        def do_POST(self):
+            # Native cancellation is an atomic host signal, independent of the
+            # serialized session request. A long stage must not block its own
+            # pause/cancel control behind the HTTP handler executing it.
+            if self.path=="/cancel":
+                if not self.local() or not secrets.compare_digest(self.headers.get("X-Asterion",""),token):
+                    return self.send_error(403)
+                current=session
+                if not getattr(current,"native",False):
+                    return self.send_error(409)
+                current.cancel()
+                return self.body(200,"application/json",b'{"ok":true,"interruptionRequested":true}')
+            with requests:
+                self.handle_post()
+        def handle_get(self):
             if not self.local(): return self.send_error(403)
             u=urlsplit(self.path)
             assets={"/":("index.html","text/html"),"/studio.js":("studio.js","text/javascript"),"/style.css":("style.css","text/css")}
@@ -105,7 +124,7 @@ def serve(session,port=0,*,ready=None):
             self.end_headers()
             self.wfile.write(chunk)
             for chunk in pieces: self.wfile.write(chunk)
-        def do_POST(self):
+        def handle_post(self):
             nonlocal session,opened
             if not self.local() or self.path not in ("/session","/open","/link","/import") or not secrets.compare_digest(self.headers.get("X-Asterion",""),token):
                 return self.send_error(403)
@@ -157,7 +176,7 @@ def serve(session,port=0,*,ready=None):
             except (Fault,KeyError,ValueError,TypeError,OverflowError,RecursionError,OSError,sqlite3.Error) as e:
                 result={"ok":False,"code":getattr(e,"code","E_SCHEMA"),"message":str(e),"context":getattr(e,"context",{})}
             self.body(200,"application/json",json.dumps(result,allow_nan=False).encode())
-    with opened, HTTPServer(("127.0.0.1",port),Handler) as server:
+    with opened, ThreadingHTTPServer(("127.0.0.1",port),Handler) as server:
         server.timeout=2
         url=f"http://127.0.0.1:{server.server_port}/#{token}"
         print(url,flush=True)

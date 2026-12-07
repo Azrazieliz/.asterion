@@ -16,6 +16,7 @@ from .knowledge_providers import (
     finite, fail, keyed, dependency_order, owned_profile_domain,
     theme_program_functions, resolve_theme, native_request_scope,
 )
+from .knowledge_theme_bindings import compile_native_inputs, native_input_operand
 
 
 def scene_math():
@@ -116,6 +117,8 @@ def operand(value, variable_ids):
         if value["variable"] not in variable_ids:
             fail("unbound_scene_variable", "Native constraint references an absent owned scalar", variable=value["variable"])
         return At(V("values"), C(variable_ids.index(value["variable"])))
+    if "nativeInput" in value:
+        return native_input_operand(value)
     if "vector" in value:
         return List(*(operand(child, variable_ids) for child in value["vector"]))
     if "value" in value:
@@ -133,6 +136,48 @@ def constraint_terms(constraint, variable_ids):
     kind = constraint["kind"]
     if kind in ("contact", "vector-equality"):
         return Call("scene.subtract", get("left"), get("right"))
+    if kind == "distance-range":
+        minimum, maximum = finite(constraint["minimum"]), finite(constraint["maximum"])
+        if not 0 <= minimum <= maximum:
+            fail("invalid_distance_scope", "Theme distances need ordered nonnegative native bounds")
+        return L([("displacement", Call("scene.subtract", get("left"), get("right"))),
+            ("distance", A("sqrt", Call("scene.dot", V("displacement"), V("displacement"))))],
+            List(A("max", C(0.0), A("sub", C(minimum), V("distance"))),
+                A("max", C(0.0), A("sub", V("distance"), C(maximum)))))
+    if kind == "point-plane":
+        minimum, maximum = finite(constraint["minimum"]), finite(constraint["maximum"])
+        if minimum > maximum:
+            fail("invalid_plane_contact", "Theme signed plane distances need ordered native bounds")
+        return L([("normal", Call("scene.normalize", get("normal"))),
+            ("height", Call("scene.dot", Call("scene.subtract", get("point"), get("origin")), V("normal")))],
+            List(A("max", C(0.0), A("sub", C(minimum), V("height"))),
+                A("max", C(0.0), A("sub", V("height"), C(maximum)))))
+    if kind == "direction-alignment":
+        minimum, maximum = finite(constraint["minimumRadians"]), finite(constraint["maximumRadians"])
+        if not 0 <= minimum <= maximum <= math.pi:
+            fail("invalid_direction_scope", "Theme direction alignment needs actual ordered angular limits")
+        return L([("cosine", Call("scene.dot", Call("scene.normalize", get("left")), Call("scene.normalize", get("right"))))],
+            List(A("max", C(0.0), A("sub", C(math.cos(maximum)), V("cosine"))),
+                A("max", C(0.0), A("sub", V("cosine"), C(math.cos(minimum))))))
+    if kind == "screen-window":
+        window = constraint["window"]
+        if len(window) != 4 or any(not math.isfinite(finite(v)) for v in window) or window[0] > window[1] or window[2] > window[3]:
+            fail("invalid_native_2D_window", "A direct 2D composition needs actual ordered coordinate intervals")
+        return L([("point", get("point"))], Require(Q("eq", Len(V("point")), C(2)), List(
+            A("max", C(0.0), A("sub", C(window[0]), At(V("point"), C(0)))),
+            A("max", C(0.0), A("sub", At(V("point"), C(0)), C(window[1]))),
+            A("max", C(0.0), A("sub", C(window[2]), At(V("point"), C(1)))),
+            A("max", C(0.0), A("sub", At(V("point"), C(1)), C(window[3])))), "direct-native-2D-composition-coordinate"))
+    if kind in ("semantic-equality", "semantic-membership", "semantic-distinct"):
+        if kind == "semantic-equality":
+            condition = Q("eq", get("left"), get("right"))
+        elif kind == "semantic-membership":
+            condition = Q("in", get("value"), get("permitted"))
+        else:
+            condition = Q("eq", Len({"op": "unique", "value": get("values")}), Len(get("values")))
+        if constraint["obligation"] == "prohibited":
+            condition = {"op": "not", "value": condition}
+        return List(T(condition, C(0.0), C(1.0)))
     if kind == "scalar-range":
         if finite(constraint["minimum"]) > finite(constraint["maximum"]):
             fail("empty_native_interval", "A Theme scalar interval has incompatible lower/upper obligations")
@@ -196,6 +241,19 @@ def compile_solver(prefix, construction, functions):
     global infeasibility or permits a soft objective to erase a hard obligation.
     """
     variables = keyed(construction["variables"])
+    native_inputs = compile_native_inputs(prefix, construction, functions)
+    def check_operands(value):
+        if isinstance(value, list):
+            for child in value:
+                check_operands(child)
+        elif isinstance(value, dict):
+            if value.get("op") == "const":
+                return
+            if "nativeInput" in value and value["nativeInput"] not in native_inputs:
+                fail("unbound_Theme_native_operand", "A native constraint references an undeclared source binding", input=value["nativeInput"])
+            for child in value.values():
+                check_operands(child)
+    check_operands(construction["constraints"])
     names = sorted(variables)
     constraints = keyed(construction["constraints"])
     policy = construction["solver"]
@@ -213,7 +271,7 @@ def compile_solver(prefix, construction, functions):
     for identity, constraint in constraints.items():
         if constraint.get("obligation") not in ("mandatory", "prohibited", "preferred", "optional") or not constraint.get("authority") or not constraint.get("scope"):
             fail("unscoped_theme_constraint", "A native construction constraint needs actual authority, scope and obligation", constraint=identity)
-        if constraint["obligation"] == "prohibited" and constraint["kind"] != "predicate" and constraint.get("interpretation") != "admissible-complement":
+        if constraint["obligation"] == "prohibited" and constraint["kind"] not in ("predicate", "semantic-equality", "semantic-membership", "semantic-distinct") and constraint.get("interpretation") != "admissible-complement":
             fail("ambiguous_prohibited_geometry", "A prohibited geometric rule must explicitly encode its admissible complement, rather than enforce the prohibited condition", constraint=identity)
         components = constraint.get("components")
         for component in components or [constraint]:
@@ -317,10 +375,18 @@ def compile_solver(prefix, construction, functions):
           units=C({name: {"units": value["units"], "frame": value["frame"]} for name, value in variables.items()}),
           verification=G(V("solution"), "/evaluation"), iterations=G(V("solution"), "/iterations"), numericalTrace=G(V("solution"), "/trace"), stoppingReason=G(V("solution"), "/reason"),
           state=T(G(G(V("solution"), "/evaluation"), "/hardValid"), C("native-hard-obligations-satisfied"), C("unresolved-continuous-construction")),
+          nativeInputs=G(V("state"), "/nativeInputs", C({})),
           globalInfeasibilityProved=C(False), numericalMethod=C("bounded-feasibility-first-Gauss-Newton-with-guarded-soft-steps")))
-    functions[prefix + "/solve"] = {"parameters": ["state", "context"], "body": L([("attempt", {"op": "attempt", "value": solve})],
+    functions[prefix + "/solve-bound"] = {"parameters": ["state", "context"], "body": L([("attempt", {"op": "attempt", "value": solve})],
         T(G(V("attempt"), "/accepted"), result, R(native=C(None), verification=C(None), state=C("unresolved-continuous-construction"),
-            failure=G(V("attempt"), "/error"), originalState=V("state"), globalInfeasibilityProved=C(False), numericalMethod=C("rejected-owned-initial-domain"))))}
+            failure=G(V("attempt"), "/error"), originalState=V("state"), nativeInputs=G(V("state"), "/nativeInputs", C({})),
+            globalInfeasibilityProved=C(False), numericalMethod=C("rejected-owned-initial-domain"))))}
+    functions[prefix + "/solve"] = {"parameters": ["state", "context"], "body": L([
+        ("bound", Call(prefix + "/bind-native-inputs", V("state"), V("context")))],
+        T(G(V("bound"), "/ready"), Call(prefix + "/solve-bound", G(V("bound"), "/state"), V("context")),
+            R(native=C(None), verification=C(None), state=C("unresolved-native-inputs"),
+                nativeInputs=G(V("bound"), "/inputs"), missingInputs=G(V("bound"), "/unresolved"),
+                originalState=V("state"), globalInfeasibilityProved=C(False), numericalMethod=C("native-evidence-required-before-solving"))))}
 
 
 def compile_support(prefix, construction, slots, functions):
@@ -548,7 +614,8 @@ def compile_theme_production(namespace, construct_operation):
         maximumSolutions=I("/maximumSolutions"), maximumFrontierStates=I("/maximumFrontierStates")))}
     source = R(namespace=C(namespace), revision=G(V("construction"), "/source/revision"), version=I("/version"), operation=C(construct_operation))
     native_state = R(native=G(V("solution"), "/native"), constraints=G(V("solution"), "/verification"),
-        retainedBindings=G(V("solution"), "/bindings"), support=G(V("solution"), "/support"), authority=G(V("solution"), "/authority"), source=source)
+        retainedBindings=G(V("solution"), "/bindings"), nativeInputs=G(V("solution"), "/nativeInputs", C({})),
+        support=G(V("solution"), "/support"), authority=G(V("solution"), "/authority"), source=source)
     inputs = Merge(G(I("/producer"), "/inputs"), R(instruction=I("/instruction"), seed=R(seed=I("/seed"), candidate=V("index"))),
         Obj(List(List(G(I("/producer"), "/constructionRole"), native_state))))
     request = Merge(native_request_scope(I("/producer")), R(inputs=inputs))

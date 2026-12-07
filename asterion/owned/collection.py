@@ -16,7 +16,7 @@ allocation additionally requires allocateNamespaces/createSigningKeys.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack,contextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
 from hashlib import sha256
@@ -30,6 +30,7 @@ import uuid
 
 from .contracts import Budget, NativeContext, OwnedFault, canonical, digest
 from .creator import CollectionJobs, WorkItem
+from .collection_resources import CollectionPage,CollectionResources
 
 
 def _namespace(value):
@@ -199,6 +200,9 @@ class CollectionTargetStore:
             db.execute("INSERT OR IGNORE INTO collection_plans(scope,policy_digest,policy) VALUES(?,?,?)",(self.scope,self.policy_digest,canonical(policy).decode()))
 
     def capacity(self,additional=0):
+        if self.jobs.resources is not None:
+            self.jobs.resources.capacity(additional)
+            return
         actual=sum(path.stat().st_size for path in (self.jobs.journal,Path(str(self.jobs.journal)+"-wal"),Path(str(self.jobs.journal)+"-shm")) if path.exists())
         if additional<0 or actual+additional>self.maximum_journal:
             raise OwnedFault("resource_exhausted","Durable collection journal reached its explicit storage grant",bytes=actual,additional=additional)
@@ -207,7 +211,6 @@ class CollectionTargetStore:
         identity=entry["identity"]
         configured=self.authority.get("targets",{}).get(identity)
         with self.jobs._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
             row=db.execute("SELECT * FROM collection_targets WHERE taxonomy=? AND identity=?",(self.taxonomy["namespace"],identity)).fetchone()
             if row is None:
                 if configured is not None:
@@ -262,24 +265,28 @@ class CollectionTargetStore:
 
     def cached_work(self,entry):
         with self.jobs._connect() as db:
-            row=db.execute("SELECT * FROM collection_objectives WHERE scope=? AND identity=?",(self.scope,entry["identity"])).fetchone()
-        if row is None:return None
-        if row["entry_digest"]!=digest(entry) or row["policy_digest"]!=self.policy_digest:
-            raise OwnedFault("conflicting_work","Resumed entry differs from its actual frozen source or construction policy")
-        return WorkItem(**json.loads(row["work"]))
+            row=db.execute("SELECT entry_digest,policy_digest,length(CAST(work AS BLOB)) AS bytes FROM collection_objectives WHERE scope=? AND identity=?",
+                (self.scope,entry["identity"])).fetchone()
+            if row is None:return None
+            if row["entry_digest"]!=digest(entry) or row["policy_digest"]!=self.policy_digest:
+                raise OwnedFault("conflicting_work","Resumed entry differs from its actual frozen source or construction policy")
+            if row["bytes"]>self.maximum_record:
+                raise OwnedFault("resource_exhausted","Retained construction objective exceeds its bounded journal extent")
+            with self.jobs.resources.retained(row["bytes"]*80+65536) as retain:
+                encoded=db.execute("SELECT work FROM collection_objectives WHERE scope=? AND identity=?",(self.scope,entry["identity"])).fetchone()[0]
+                return retain(WorkItem(**json.loads(encoded)))
 
     def retain_work(self,entry,item):
-        encoded=canonical(asdict(item))
-        if len(encoded)>self.maximum_record:
-            raise OwnedFault("resource_exhausted","Actual collection WorkItem exceeds its journal record grant")
-        self.capacity(len(encoded)*4+8192)
-        with self.jobs._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            old=db.execute("SELECT work FROM collection_objectives WHERE scope=? AND identity=?",(self.scope,entry["identity"])).fetchone()
-            if old and old[0]!=encoded.decode():
-                raise OwnedFault("conflicting_work","Concurrent collection preparation produced different actual work")
-            db.execute("INSERT OR IGNORE INTO collection_objectives(scope,identity,entry_digest,policy_digest,work) VALUES(?,?,?,?,?)",
-                (self.scope,entry["identity"],digest(entry),self.policy_digest,encoded.decode()))
+        with self.jobs._record(asdict(item),output=True) as encoded:
+            with self.jobs._connect(additional=len(encoded)*8+8192) as db:
+                # Compare within SQL so an old large objective is not fetched
+                # into a second unadmitted Python string.
+                old=db.execute("SELECT work=? AS same FROM collection_objectives WHERE scope=? AND identity=?",
+                    (encoded,self.scope,entry["identity"])).fetchone()
+                if old and not old[0]:
+                    raise OwnedFault("conflicting_work","Concurrent collection preparation produced different actual work")
+                db.execute("INSERT OR IGNORE INTO collection_objectives(scope,identity,entry_digest,policy_digest,work) VALUES(?,?,?,?,?)",
+                    (self.scope,entry["identity"],digest(entry),self.policy_digest,encoded))
         return item
 
     def publication(self,item):
@@ -314,12 +321,11 @@ class CollectionTargetStore:
             raw=canonical(record)
             if len(raw)>self.maximum_record:
                 raise OwnedFault("resource_exhausted","Actual private candidate checkpoint exceeds its explicit journal extent")
-            self.capacity(len(raw)*4+8192)
             key,public=_key(target["key_path"])
             message=b"ASTERION/collection-host-checkpoint/v1\0"+raw
             signature=key.sign(message).hex()
             budget.charge(work=len(message)+100000)
-            with self.jobs._connect() as db:
+            with self.jobs._connect(additional=len(raw)*8+8192) as db:
                 db.execute("INSERT INTO collection_publications(work_digest,namespace,phase,record,public_key,signature) VALUES(?,?,?,?,?,?) ON CONFLICT(work_digest) DO UPDATE SET phase=excluded.phase,record=excluded.record,public_key=excluded.public_key,signature=excluded.signature",
                     (record["workDigest"],item.authority,phase,raw,public,signature))
         finally:
@@ -328,27 +334,28 @@ class CollectionTargetStore:
     @contextmanager
     def recovery(self,item,budget):
         from .independent_package import Allocation,verify_signature
-        with self.jobs._connect() as db:
-            size=db.execute("SELECT length(record) FROM collection_publications WHERE work_digest=?",(digest(asdict(item)),)).fetchone()
+        with Allocation(budget) as allocation:
+            with self.jobs._connect() as db:
+                size=db.execute("SELECT length(record) FROM collection_publications WHERE work_digest=?",(digest(asdict(item)),)).fetchone()
+                if size is not None:
+                    if size[0]>self.maximum_record:
+                        raise OwnedFault("resource_exhausted","Resumed collection checkpoint exceeds its admitted extent")
+                    allocation.reserve(size[0]*80+65536)
+                    row=db.execute("SELECT * FROM collection_publications WHERE work_digest=?",(digest(asdict(item)),)).fetchone()
             if size is None:
                 yield None
                 return
-            if size[0]>self.maximum_record:
-                raise OwnedFault("resource_exhausted","Resumed collection checkpoint exceeds its admitted extent")
-            with Allocation(budget) as allocation:
-                allocation.reserve(size[0]*80+65536)
-                row=db.execute("SELECT * FROM collection_publications WHERE work_digest=?",(digest(asdict(item)),)).fetchone()
-                target=self.by_namespace(item.authority)
-                if row["namespace"]!=item.authority or row["public_key"]!=target["public_key"]:
-                    raise OwnedFault("invalid_checkpoint","Collection checkpoint has no actual frozen target owner")
-                verify_signature(bytes.fromhex(row["public_key"]),bytes.fromhex(row["signature"]),
-                    b"ASTERION/collection-host-checkpoint/v1\0"+row["record"],budget)
-                record=json.loads(row["record"])
-                if record["schema"]!="asterion.collection-publication/1" or record["scope"]!=self.scope or record["policyDigest"]!=self.policy_digest or record["workDigest"]!=digest(asdict(item)) or record["phase"]!=row["phase"]:
-                    raise OwnedFault("invalid_checkpoint","Signed collection checkpoint belongs to a different actual task")
-                if record["prepared"]["work_item"]!=asdict(item):
-                    raise OwnedFault("invalid_checkpoint","Signed collection checkpoint changed its work input")
-                yield record
+            target=self.by_namespace(item.authority)
+            if row["namespace"]!=item.authority or row["public_key"]!=target["public_key"]:
+                raise OwnedFault("invalid_checkpoint","Collection checkpoint has no actual frozen target owner")
+            verify_signature(bytes.fromhex(row["public_key"]),bytes.fromhex(row["signature"]),
+                b"ASTERION/collection-host-checkpoint/v1\0"+row["record"],budget)
+            record=json.loads(row["record"])
+            if record["schema"]!="asterion.collection-publication/1" or record["scope"]!=self.scope or record["policyDigest"]!=self.policy_digest or record["workDigest"]!=digest(asdict(item)) or record["phase"]!=row["phase"]:
+                raise OwnedFault("invalid_checkpoint","Signed collection checkpoint belongs to a different actual task")
+            if record["prepared"]["work_item"]!=asdict(item):
+                raise OwnedFault("invalid_checkpoint","Signed collection checkpoint changed its work input")
+            yield record
 
 
 class NativeCharacterCollection:
@@ -372,9 +379,17 @@ class NativeCharacterCollection:
         if not runtime.context.is_pinned(self.taxonomy["namespace"],self.taxonomy["revision"]):
             raise OwnedFault("stale_receipt","Collection source is outside the E09 producer's actual pinned context")
         self.now,self.cancelled=now,cancelled
-        self.jobs=CollectionJobs(journal)
+        self.resources=CollectionResources(runtime.context.budget,journal,
+            maximum_record=_positive(authority["maximumJournalRecordBytes"],"maximumJournalRecordBytes"),
+            maximum_journal=_positive(authority["maximumJournalBytes"],"maximumJournalBytes"),
+            maximum_entries=_positive(authority["maximumEntries"],"maximumEntries"),cancelled=cancelled)
+        # Enumeration keeps its own durable receipts without growing or
+        # clearing the invoking runtime's unrelated conversational history.
+        self.context=replace(runtime.context,receipts=[])
+        self.jobs=CollectionJobs(journal,resources=self.resources)
         self.store=CollectionTargetStore(self.jobs,self.taxonomy,self.authority,self.policy)
         self.lock,self.sessions=threading.RLock(),set()
+        self.reply_reservations={}
         self.association_lock=threading.RLock()
         self.native_limits=_limits(authority["nativeBudget"])
         self.taxonomy_file=_regular(authority["taxonomyFile"])
@@ -397,13 +412,15 @@ class NativeCharacterCollection:
             (self.taxonomy["namespace"],self.taxonomy["revision"],self.taxonomy["object"])]
         if len(handles)!=1:
             raise OwnedFault("unavailable_dependency","Collection requires the actual clipped canonical K07 profile handle")
-        page=self.runtime.context.query(handles[0],{"operation":"get","kind":"objects","pointer":""})
-        if page.get("complete") is not True or len(page.get("records",()))!=1:
-            raise OwnedFault("unavailable_dependency","Actual pinned K07 profile is unavailable")
-        profile=page["records"][0]
-        if profile.get("type")!="asterion:profile" or "taxonomy" not in profile.get("payload",{}).get("data",{}):
-            raise OwnedFault("incompatible_source","Collection source has no actual native taxonomy content")
-        operation=profile["payload"]["operations"]["taxonomy.page"]
+        with self._inspection_budget() as budget:
+            context=replace(self.context,budget=budget,receipts=[])
+            page=context.query(handles[0],{"operation":"get","kind":"objects","pointer":""})
+            if page.get("complete") is not True or len(page.get("records",()))!=1:
+                raise OwnedFault("unavailable_dependency","Actual pinned K07 profile is unavailable")
+            profile=page["records"][0]
+            if profile.get("type")!="asterion:profile" or "taxonomy" not in profile.get("payload",{}).get("data",{}):
+                raise OwnedFault("incompatible_source","Collection source has no actual native taxonomy content")
+            operation=profile["payload"]["operations"]["taxonomy.page"]
         offers=[offer for offer in self.runtime.context.offers if (offer.owner,offer.revision,offer.mechanism)==
             (self.taxonomy["namespace"],self.taxonomy["revision"],operation)]
         if len(offers)!=1 or set(offers[0].input_roles)!={"revision","limit","cursor"} or set(offers[0].output_roles)!={"entries","next_cursor","revision","complete","count","canonical_order"}:
@@ -415,27 +432,35 @@ class NativeCharacterCollection:
             raise OwnedFault("stale_receipt","Collection page tries to widen its exact frozen taxonomy")
         if self.cancelled():raise OwnedFault("cancelled","Collection enumeration cancelled")
         self.store.capacity()
-        result=self.runtime.context.invoke_offer(self.page_offer,{"revision":revision,"limit":limit,"cursor":cursor})
-        if type(result.get("count")) is not int or result["count"]>self.maximum_entries:
-            raise OwnedFault("resource_exhausted","Actual collection count exceeds the explicit entry grant")
-        return result
+        with self._inspection_budget() as budget:
+            context=replace(self.context,budget=budget,receipts=[])
+            result=context.invoke_offer(self.page_offer,{"revision":revision,"limit":limit,"cursor":cursor})
+            if type(result.get("count")) is not int or result["count"]>self.maximum_entries:
+                raise OwnedFault("resource_exhausted","Actual collection count exceeds the explicit entry grant")
+            result={**result,"nativeReceipt":list(context.receipts)}
+            memory,_=self.resources.extent(result)
+            memory=budget.transfer_memory(memory+65536)
+            return CollectionPage(result,self.resources,memory)
 
     def _inspection_budget(self):
         options=self.authority["inspectionBudget"]
         if set(options)!={"max_bytes","max_work","max_outputs"}:
             raise OwnedFault("invalid_budget","Independent collection observation needs actual bounded byte/work/output limits")
-        return Budget(**options,cancelled=self.cancelled)
+        return self.resources.worker(options,65536)
 
     @contextmanager
     def _reader(self,path,*,revision=None,trust=None,budget=None):
         from .independent_package import IndependentPackageReader,Limits
         selected=_regular(path)
         actual_budget=self._inspection_budget() if budget is None else budget
-        with selected.open("rb") as file:
-            with IndependentPackageReader(file,actual_budget,limits=Limits(**self.authority["independentLimits"]),
-                trusted_keys=self.authority.get("trustedKeys",{}) if trust is None else trust,
-                revoked_keys=self.authority.get("revokedKeys",()),minimum_epoch=self.authority.get("minimumEpochs",{}),revision=revision) as reader:
-                yield reader
+        try:
+            with selected.open("rb") as file:
+                with IndependentPackageReader(file,actual_budget,limits=Limits(**self.authority["independentLimits"]),
+                    trusted_keys=self.authority.get("trustedKeys",{}) if trust is None else trust,
+                    revoked_keys=self.authority.get("revokedKeys",()),minimum_epoch=self.authority.get("minimumEpochs",{}),revision=revision) as reader:
+                    yield reader
+        finally:
+            if budget is None:actual_budget.close()
 
     def observe_character(self,target,*,revision=None,complete_closure=False):
         from .independent_package import Allocation
@@ -470,6 +495,16 @@ class NativeCharacterCollection:
     def make_item(self,entry):
         cached=self.store.cached_work(entry)
         if cached is not None:return cached
+        entry_memory,_=self.resources.extent(entry)
+        objective_memory,_=self.resources.extent(self.policy["objective"])
+        # Admission precedes deepcopy, native identity-map projection and
+        # dataclass/JSON journal copies. Retain the completed objective until
+        # its caller actually releases that WorkItem, including error paths.
+        memory=(entry_memory+objective_memory)*8+self.authority["inspectionBudget"]["max_bytes"]+65536
+        with self.resources.retained(memory) as retain:
+            return retain(self._prepare_item(entry))
+
+    def _prepare_item(self,entry):
         target=self.store.target(entry)
         association=entry.get("character")
         existing=None
@@ -517,18 +552,43 @@ class NativeCharacterCollection:
 
     @contextmanager
     def _session(self,path,options):
-        session=self.runtime.library.open(path,**options)
-        with self.lock:self.sessions.add(session)
-        try:
-            if self.cancelled():session.cancel();raise OwnedFault("cancelled","Collection native session cancelled")
-            yield session
-        finally:
-            with self.lock:self.sessions.discard(session)
-            session.close()
+        with self.resources.hold(self.native_limits["memory_bytes"]+65536):
+            session=self.runtime.library.open(path,**options)
+            with self.lock:self.sessions.add(session)
+            try:
+                if self.cancelled():session.cancel();raise OwnedFault("cancelled","Collection native session cancelled")
+                yield session
+            finally:
+                with self.lock:
+                    self.sessions.discard(session)
+                    retained=self.reply_reservations.pop(session,0)
+                try:session.close()
+                finally:
+                    if retained:self.resources.release(retained)
 
     def _request(self,session,request,*,expected):
         if self.cancelled():session.cancel();raise OwnedFault("cancelled","Collection native call cancelled")
-        return session.request({**request,"expected":expected,"hostView":False,"budget":self.native_limits})
+        # Each ordinary owner call is also charged to the collection grant.
+        # Native enforcement remains authoritative for reads/branches and the
+        # session cap; an absent failure receipt spends the admitted work bound.
+        remaining=self.resources.budget.max_bytes-self.resources.budget.reservations
+        output=min(self.native_limits["output_bytes"],max(0,(remaining-65536)//160))
+        if output<=0:raise OwnedFault("resource_exhausted","Collection has no admitted native reply space")
+        with self.resources.hold(output*80+65536):
+            with self.resources.native_call({**self.native_limits,"output_bytes":output}) as debit:
+                limits=debit["limits"]
+                result=session.request({**request,"expected":expected,"hostView":False,"budget":limits})
+                receipt=result.get("receipt",result.get("budget",{}))
+                if "work" in receipt:debit["work"]=receipt["work"]
+                elif "fuel" in receipt and "hostWork" in receipt:debit["work"]=receipt["fuel"]+receipt["hostWork"]
+                debit["output"]=max(len(canonical(result)),receipt.get("outputBytes",0))
+            # Settle native counters before charging host traversal of its
+            # reply; the reply's admitted retained-tree reservation stays live.
+            memory,_=self.resources.extent(result)
+            self.resources.charge(reserve=memory+65536)
+            with self.lock:
+                self.reply_reservations[session]=self.reply_reservations.get(session,0)+memory+65536
+            return result
 
     def _object(self,session,namespace,revision,identity,*,kind="objects"):
         result=self._request(session,{"method":"nativeQuery","operation":"get","kind":kind,"namespace":namespace,
@@ -557,7 +617,7 @@ class NativeCharacterCollection:
         if result.get("work_item")!=asdict(item) or result.get("verification",{}).get("independent") is not True:
             raise OwnedFault("invalid_association","Collection result lacks its exact independently admitted work")
         target={key:result["targetFile"][key] for key in ("namespace","revision","object","manifestChunk")}
-        with self.store.recovery(item,self._inspection_budget()) as checkpoint:
+        with self._inspection_budget() as inspection,self.store.recovery(item,inspection) as checkpoint:
             if checkpoint is None or checkpoint["phase"] not in ("admitted","published"):
                 raise OwnedFault("invalid_association","Collection association lacks its actual owner-signed admission checkpoint")
             prepared=checkpoint["prepared"]
@@ -617,15 +677,24 @@ class NativeCharacterCollection:
     def _worker(self):
         collection=self
         runtime=self.runtime
-        if runtime.worker_context_factory is not None:
-            context,session=runtime.worker_context_factory()
-        else:
-            from .native_backend import SessionBackend
-            options={**runtime.session.options,**self.authority.get("workerOpenOptions",{}),"revision":runtime.context.backend.revision,
-                "budget":self.native_limits,"observedTime":self.now()}
-            session=runtime.library.open(runtime.session.root,**options)
-            try:
-                budget=Budget(**self.authority["workerBudget"],cancelled=self.cancelled)
+        budget=self.resources.worker(self.authority["workerBudget"],self.native_limits["memory_bytes"])
+        session=None
+        try:
+            if runtime.worker_context_factory is not None:
+                context,session=runtime.worker_context_factory()
+                if context is runtime.context or session is runtime.session or context.budget is runtime.context.budget:
+                    raise OwnedFault("invalid_scope","Collection workers require separately bounded native sessions and budgets")
+                if context.budget.reservations:
+                    raise OwnedFault("invalid_scope","Worker factory must transfer an unretained invocation budget")
+                for field in ("max_bytes","max_work","max_outputs"):
+                    setattr(budget,field,min(getattr(budget,field),getattr(context.budget,field)))
+                budget.charge(work=context.budget.work,output=context.budget.output_bytes)
+                context=replace(context,budget=budget,receipts=[])
+            else:
+                from .native_backend import SessionBackend
+                options={**runtime.session.options,**self.authority.get("workerOpenOptions",{}),"revision":runtime.context.backend.revision,
+                    "budget":self.native_limits,"observedTime":self.now()}
+                session=runtime.library.open(runtime.session.root,**options)
                 backend=SessionBackend(session,expected_namespace=runtime.context.backend.namespace,expected_revision=runtime.context.backend.revision)
                 grants={}
                 for descriptor in self.authority.get("workerClips",()):
@@ -639,18 +708,22 @@ class NativeCharacterCollection:
                     grant=grants.get((handle.namespace,handle.revision,handle.lease))
                     handles.append(replace(handle,lease_epoch=grant["lease_epoch"],generation=grant["generation"]) if grant else handle)
                 context=NativeContext(backend,dict(runtime.context.pins),tuple(handles),tuple(runtime.context.offers),runtime.context.grants,budget)
-            except BaseException:
-                session.close();raise
-        if context is runtime.context or session is runtime.session or context.budget is runtime.context.budget:
-            raise OwnedFault("invalid_scope","Collection workers require separately bounded native sessions and budgets")
-        if context.pins!=runtime.context.pins or context.grants!=runtime.context.grants:
-            session.close();raise OwnedFault("stale_receipt","Collection worker source pins or native capabilities changed")
+            if context.pins!=runtime.context.pins or context.grants!=runtime.context.grants:
+                raise OwnedFault("stale_receipt","Collection worker source pins or native capabilities changed")
+        except BaseException:
+            if session is not None and session is not runtime.session:session.close()
+            budget.close()
+            raise
         with self.lock:self.sessions.add(session)
 
         class Worker:
+            def bind_lease(self,check):self.check_lease=check
             def construct(self,item):
+                self.check_lease()
                 publication=collection.store.publication(item)
-                checkpoint=lambda phase,prepared:collection.store.checkpoint(item,phase,prepared,context.budget)
+                def checkpoint(phase,prepared):
+                    self.check_lease()
+                    collection.store.checkpoint(item,phase,prepared,context.budget)
                 with collection.store.recovery(item,context.budget) as recovery:
                     if recovery is None:
                         return runtime.construct(item,context=context,session=session,publication=publication,checkpoint=checkpoint)
@@ -658,7 +731,8 @@ class NativeCharacterCollection:
             def cancel(self):session.cancel()
             def close(self):
                 with collection.lock:collection.sessions.discard(session)
-                session.close()
+                try:session.close()
+                finally:budget.close()
         return Worker()
 
     def _actual_published(self,item,prepared):
@@ -669,9 +743,8 @@ class NativeCharacterCollection:
         if actual["revision"]==item.expected_revision:return None
         if any(actual[key]!=candidate[key] for key in ("namespace","revision","object","manifestChunk")) or actual["canonicalIdentity"]!=item.identity:
             raise OwnedFault("conflicting_publication","Actual target head differs from both the admitted candidate and its expected parent")
-        budget=self._inspection_budget()
         state=sha256();size=0
-        with _regular(target["path"]).open("rb") as stream:
+        with self._inspection_budget() as budget,_regular(target["path"]).open("rb") as stream:
             before=os.fstat(stream.fileno())
             while True:
                 budget.charge(work=1)
@@ -753,49 +826,48 @@ class NativeCharacterCollection:
             tables=taxonomy.verify_semantic_tables()
             after=None
             while True:
-                rows=self.jobs.entries(after=after,limit=self.policy["pageSize"])
-                if not rows:break
-                for row in rows:
-                    source=json.loads(row["source"])
-                    result=json.loads(row["result"]) if row["result"] else None
-                    constructed=json.loads(row["constructed"]) if row["constructed"] else result
-                    with taxonomy.semantic_record("objects",source["object"]) as record,Allocation(taxonomy.budget) as allocation:
-                        if record is None or _node_text(_node_field(record,"type"))!="taxonomy:candidate" or _node_text(_node_field(record,"payload","identity"))!=row["identity"]:
-                            raise OwnedFault("invalid_association","Final actual taxonomy lost or changed a frozen canonical identity")
-                        character=_node_field(record,"payload","character",optional=True)
-                        association=None if character is None or character.kind=="null" else _project(character,taxonomy.budget,allocation)
-                        maintained=_node_field(record,"payload","maintenance",optional=True)
-                        maintenance={} if maintained is None else _project(maintained,taxonomy.budget,allocation)
-                        uncertainty=_node_field(record,"payload","uncertainty",optional=True)
-                        actual_uncertainty=[] if uncertainty is None else _project(uncertainty,taxonomy.budget,allocation)
-                        if row["status"].startswith("operationally_complete") or row["status"]=="up_to_date":
-                            if constructed is None or association!={key:constructed["targetFile"][key] for key in ("namespace","revision","object","manifestChunk")}:
-                                observed={"state":"conflict","reason":"actual-association-differs-from-published-target","actual":association}
-                            else:
-                                target=self.store.by_namespace(association["namespace"])
-                                actual=self.observe_character(target,revision=association["revision"],complete_closure=True)
-                                item=WorkItem(**json.loads(row["work"])) if row["work"] else None
-                                correct=actual["canonicalIdentity"]==row["identity"] and all(actual[key]==association[key] for key in ("namespace","revision","object","manifestChunk"))
-                                if item is not None:
-                                    correct=correct and maintenance.get("source")==item.objective["collectionSource"] and maintenance.get("workDigest")==digest(asdict(item))
-                                    correct=correct and actual["collectionSource"]==item.objective["collectionSource"] and actual_uncertainty==constructed.get("uncertainty",[])
-                                observed={"state":"associated" if correct else "conflict","actual":association,"character":actual,
-                                    "source":maintenance.get("source"),"uncertainty":actual_uncertainty,"entryRevision":_node_text(_node_field(record,"payload","revision"))}
-                        else:
-                            original=source.get("character")
-                            observed={"state":"blocked" if row["status"]=="blocked" else "unassociated","constructionStatus":row["status"],
-                                "actual":association,"originalAssociation":original,"uncertainty":actual_uncertainty,"failure":result}
-                            if association!=original:observed.update(state="conflict",reason="failed-entry-association-changed")
-                        totals[observed["state"]]+=1
-                        encoded=canonical({**observed,"taxonomy":{"namespace":self.taxonomy["namespace"],"revision":final_revision},
-                            "sourceEntry":source,"observation":"independent-typed-native-bytes","empiricalQualityRevalidated":False})
-                        if len(encoded)>self.store.maximum_record:
-                            raise OwnedFault("resource_exhausted","Actual independent entry observation exceeds its journal grant")
-                        self.store.capacity(len(encoded)*4+8192)
-                        with self.jobs._connect() as db:
-                            db.execute("INSERT OR REPLACE INTO collection_observations(scope,identity,revision,result) VALUES(?,?,?,?)",
-                                (self.store.scope,row["identity"],final_revision,encoded.decode()))
-                    after=row["identity"]
+                with self.jobs.read_entries(after=after,limit=self.policy["pageSize"]) as rows:
+                    if not rows:break
+                    for row in rows:
+                        with ExitStack() as retained:
+                            source=retained.enter_context(self.jobs.decoded(row["source"]))
+                            result=retained.enter_context(self.jobs.decoded(row["result"])) if row["result"] else None
+                            constructed=retained.enter_context(self.jobs.decoded(row["constructed"])) if row["constructed"] else result
+                            with taxonomy.semantic_record("objects",source["object"]) as record,Allocation(taxonomy.budget) as allocation:
+                                if record is None or _node_text(_node_field(record,"type"))!="taxonomy:candidate" or _node_text(_node_field(record,"payload","identity"))!=row["identity"]:
+                                    raise OwnedFault("invalid_association","Final actual taxonomy lost or changed a frozen canonical identity")
+                                character=_node_field(record,"payload","character",optional=True)
+                                association=None if character is None or character.kind=="null" else _project(character,taxonomy.budget,allocation)
+                                maintained=_node_field(record,"payload","maintenance",optional=True)
+                                maintenance={} if maintained is None else _project(maintained,taxonomy.budget,allocation)
+                                uncertainty=_node_field(record,"payload","uncertainty",optional=True)
+                                actual_uncertainty=[] if uncertainty is None else _project(uncertainty,taxonomy.budget,allocation)
+                                if row["status"].startswith("operationally_complete") or row["status"]=="up_to_date":
+                                    if constructed is None or association!={key:constructed["targetFile"][key] for key in ("namespace","revision","object","manifestChunk")}:
+                                        observed={"state":"conflict","reason":"actual-association-differs-from-published-target","actual":association}
+                                    else:
+                                        target=self.store.by_namespace(association["namespace"])
+                                        actual=self.observe_character(target,revision=association["revision"],complete_closure=True)
+                                        item=WorkItem(**retained.enter_context(self.jobs.decoded(row["work"]))) if row["work"] else None
+                                        correct=actual["canonicalIdentity"]==row["identity"] and all(actual[key]==association[key] for key in ("namespace","revision","object","manifestChunk"))
+                                        if item is not None:
+                                            correct=correct and maintenance.get("source")==item.objective["collectionSource"] and maintenance.get("workDigest")==digest(asdict(item))
+                                            correct=correct and actual["collectionSource"]==item.objective["collectionSource"] and actual_uncertainty==constructed.get("uncertainty",[])
+                                        observed={"state":"associated" if correct else "conflict","actual":association,"character":actual,
+                                            "source":maintenance.get("source"),"uncertainty":actual_uncertainty,"entryRevision":_node_text(_node_field(record,"payload","revision"))}
+                                else:
+                                    original=source.get("character")
+                                    observed={"state":"blocked" if row["status"]=="blocked" else "unassociated","constructionStatus":row["status"],
+                                        "actual":association,"originalAssociation":original,"uncertainty":actual_uncertainty,"failure":result}
+                                    if association!=original:observed.update(state="conflict",reason="failed-entry-association-changed")
+                                totals[observed["state"]]+=1
+                                observation={**observed,"taxonomy":{"namespace":self.taxonomy["namespace"],"revision":final_revision},
+                                    "sourceEntry":source,"observation":"independent-typed-native-bytes","empiricalQualityRevalidated":False}
+                                with self.resources.record(observation,output=True) as encoded:
+                                    with self.jobs._connect(additional=len(encoded)*8+8192) as db:
+                                        db.execute("INSERT OR REPLACE INTO collection_observations(scope,identity,revision,result) VALUES(?,?,?,?)",
+                                            (self.store.scope,row["identity"],final_revision,encoded))
+                        after=row["identity"]
                 taxonomy.unchanged_source()
             return {"taxonomy":{"namespace":self.taxonomy["namespace"],"revision":final_revision},"counts":totals,
                 "semanticTables":tables,"completeTraversal":True,"allAssociated":totals["conflict"]==totals["blocked"]==totals["unassociated"]==0,

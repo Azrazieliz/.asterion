@@ -174,7 +174,7 @@ def robust_regression(design, target, sigmas, work_ids, bounds, initial, policy,
 def _measurement_scope(observations, evidence, policy, context, budget):
     actual = {}
     for record in evidence:
-        for key in ("id", "source_hash", "sha256", "revision"):
+        for key in ("root", "id", "source_hash", "sha256", "revision"):
             if record.get(key):
                 identity = str(record[key])
                 if identity in actual and actual[identity] != record:
@@ -557,7 +557,7 @@ def fit_palette_rule(rule, fit, selection, specification, solver, budget):
         "independentArtisticAcceptance": False}
 
 
-def acquire_style_rules(style, evidence, *, context=None, budget):
+def acquire_style_rules(style, evidence, *, context=None, budget, only_fits=None):
     """Fit only the declared actual native models; leave final tests untouched."""
     policy = style["acquisitionPolicy"]
     observations = style["observations"]
@@ -566,8 +566,12 @@ def acquire_style_rules(style, evidence, *, context=None, budget):
     fits = keyed(policy["fits"])
     if not fits:
         fail("unacquired_style", "A style acquisition request must name actual executable fitting operations")
+    if only_fits is not None and (not only_fits or not set(only_fits) <= set(fits)):
+        fail("unbound_style_correction", "Selective correction must name actual existing native fits")
     record = []
     for identity, specification in fits.items():
+        if only_fits is not None and identity not in only_fits:
+            continue
         budget.charge(work=1)
         rule_id = specification["rule"]
         if rule_id not in rules:
@@ -585,6 +589,9 @@ def acquire_style_rules(style, evidence, *, context=None, budget):
         elif specification["kind"] == "rule-tree":
             tree, result = induce_rule_tree(fit, selection, specification["features"], specification["search"], budget=budget)
             rules[rule_id]["decisionTree"] = tree
+        elif specification["kind"] == "color-response":
+            from .knowledge_style_response import fit_color_response
+            result = fit_color_response(rules[rule_id], fit, selection, specification, policy["solver"], budget)
         else:
             fail("unimplemented_style_acquisition", "The requested native fitting path has no implemented acquisition mechanism", fit=identity)
         record.append({"fit": identity, "rule": rule_id, "sourceEvidence": sorted({root for row in fit for root in row["evidence"]}), "result": result})
@@ -593,4 +600,12 @@ def acquire_style_rules(style, evidence, *, context=None, budget):
     output["nativeAcquisition"] = {"sourceDigest": digest(observations), "policyDigest": digest(policy), "fits": record,
         "untouchedTestWorks": sorted({row["sourceWork"] for row in groups["test"]}),
         "acquisitionState": "fitted-owned-native-parameters", "independentStyleIdentityQualityAcceptance": False}
+    if only_fits is not None:
+        prior = style.get("nativeCorrection", {}).get("priorAcquisition")
+        if not prior:
+            fail("unavailable_style_fit_history", "Selective fitting cannot silently discard the prior acquired native mechanisms")
+        retained = [deepcopy(row) for row in prior["fits"] if row["fit"] not in only_fits]
+        output["nativeAcquisition"]["fits"] = retained + record
+        output["nativeAcquisition"]["selectivelyRefitted"] = sorted(only_fits)
+        output["nativeAcquisition"]["priorAcquisitionDigest"] = digest(prior)
     return output

@@ -1,0 +1,311 @@
+//! Bound derivative actions over the existing durable scheduler. The open host
+//! grant owns paths, trust, budgets and execution permission; native files and
+//! UI requests carry only semantic selections and task identifiers.
+use super::*;
+use operative::tasks::{Artifact,Entry,Journal,Pin,Policy,Resources,SeedStream,SourceFile,TaskSpec};
+use sha2::{Digest as HashDigest,Sha256};
+
+fn hex(bytes:&[u8])->String{bytes.iter().map(|byte|format!("{byte:02x}")).collect()}
+fn remaining(b:&Budget<'_>)->Result<Limits>{
+    let mut limits=b.limits.clone();
+    limits.work=limits.work.checked_sub(b.work).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: action task work")?;
+    limits.read_bytes=limits.read_bytes.checked_sub(b.read_bytes).filter(|n|*n>0).ok_or("E_RESOURCE_EXHAUSTED: action task reads")?;
+    Ok(limits)
+}
+fn progress(journal:&Journal,id:&str,b:&mut Budget<'_>)->Result<Value>{
+    let mut state=journal.state(id,b)?;
+    let checkpoint=state.as_object_mut().ok_or("E_TYPE: actual task state")?.remove("checkpoint").ok_or("E_INCOMPLETE: actual checkpoint")?;
+    let result=json!({"protocol":"asterion.action-task/1","task":state["task"],"dependencies":state["dependencies"],
+        "checkpoint":{"stage":checkpoint["stage"],"phase":checkpoint["phase"],"executionStatus":checkpoint["execution_status"],
+            "artifacts":checkpoint["artifacts"].as_array().map(Vec::len).unwrap_or(0)},
+        "canonicalPublication":false,"productAcceptance":"not established by scheduling"});
+    b.output(&result)?;Ok(result)
+}
+
+impl NativeSession{
+    fn task_source_inputs(&self,b:&mut Budget<'_>)->Result<(Value,Vec<SourceFile>)>{
+        let mut descriptors=Vec::new();let mut files=Vec::new();
+        for((namespace,revision),reader)in &self.pinned_sources{
+            let Some(path)=self.dependency_paths.get(namespace)else{continue};
+            if !self.incoming.iter().any(|directory|path.starts_with(directory.path())){continue;}
+            let pin=reader.manifest().chunk_digest()?.to_string();let name=format!("original-input/{namespace}/{revision}");
+            let authority=self.trust.keys.get(&NamespaceId::from_str(namespace)?).ok_or("E_AUTHORITY: selected original source trust")?;
+            let metadata=json!({"name":name,"namespace":namespace,"revision":revision,"manifest":pin,"publicKeys":authority.iter().map(|key|hex(key)).collect::<Vec<_>>()});
+            b.charge(1,0)?;let bytes=std::fs::metadata(path)?.len();
+            files.push(SourceFile{name,role:"host-original-input".into(),media_type:"application/x-asterion".into(),path:path.clone(),bytes,
+                receipt:json!({"kind":"actual-host-selected-input","source":metadata,"canonicalFactsEstablished":false})});
+            descriptors.push(metadata);
+        }
+        Ok((json!(descriptors),files))
+    }
+    fn restore_task_sources(&mut self,journal:&Journal,spec:&TaskSpec,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<()>{
+        if spec.context["schema"]!="asterion.action-task-context/1"||spec.context["caller"]!=self.caller||spec.context["receiver"]["namespace"]!=self.source.namespace()||
+            spec.context["receiver"]["revision"]!=self.source.revision(){return Err("E_PERMISSION: original task input restoration scope".into());}
+        let(_,initial)=journal.historical_checkpoint(&spec.id,Some(0),b)?;
+        for descriptor in spec.context["inputFiles"].as_array().into_iter().flatten(){
+            let namespace=operative::field(descriptor,"namespace")?;let revision=operative::field(descriptor,"revision")?;
+            if self.source_at(namespace,revision).is_ok(){continue;}
+            let pin=spec.pins.iter().find(|pin|pin.namespace==namespace&&pin.revision==revision&&descriptor["manifest"]==pin.manifest).ok_or("E_INTEGRITY: captured input differs from actual source pins")?;
+            let mut selected=None;
+            for record in &initial.artifacts{let artifact=journal.artifact_info(&spec.id,Some(0),record,b)?;
+                if descriptor["name"]==artifact.name{if selected.is_some(){return Err("E_IDENTITY: duplicate captured original input".into());}selected=Some((record.clone(),artifact));}}
+            let(record,artifact)=selected.ok_or("E_UNAVAILABLE: actual original input was not captured by task submission")?;
+            if artifact.role!="host-original-input"||artifact.media_type!="application/x-asterion"{return Err("E_TYPE: captured native input file".into());}
+            let receipt=journal.receipt(&spec.id,Some(0),Some(&record),b)?;
+            if receipt["receipt"]["kind"]!="actual-host-selected-input"||receipt["receipt"]["source"]!=*descriptor{return Err("E_EVIDENCE: captured original source receipt".into());}
+            let directory=tempfile::tempdir()?;let path=directory.path().join("input.asterion");
+            let mut destination=std::fs::OpenOptions::new().create_new(true).write(true).open(&path)?;let mut digest=Sha256::new();let mut offset=0;
+            while offset<artifact.bytes{use std::io::Write;let end=offset.saturating_add(65536).min(artifact.bytes);
+                let bytes=journal.read_artifact_at(&spec.id,Some(0),&record,offset,end,b)?;b.charge(bytes.len()as u64+1,0)?;
+                destination.write_all(&bytes)?;digest.update(&bytes);offset=end;}
+            destination.sync_all()?;drop(destination);
+            if format!("{:x}",digest.finalize())!=artifact.sha256{return Err("E_INTEGRITY: restored original source content hash".into());}
+            let mut trust=self.trust.as_ref().clone();let owner=NamespaceId::from_str(namespace)?;
+            for key in descriptor["publicKeys"].as_array().ok_or("E_AUTHORITY: exact captured input keys")?{
+                let key=decode_hex::<32>(key.as_str().ok_or("E_TYPE: public source key")?)?;
+                if trust.revoked.contains(&key){return Err("E_AUTHORITY: original input authority was revoked".into());}trust.keys.entry(owner).or_default().insert(key);
+            }
+            let reader=memory::open_reader(&path,Some(revision),false,&trust,self.resident_bytes()?,b)?;
+            if reader.manifest().manifest.namespace.to_string()!=namespace||reader.manifest().chunk_digest()?.to_string()!=pin.manifest{return Err("E_INTEGRITY: restored original source manifest".into());}
+            self.trust=Arc::new(trust);let reader=Arc::new(reader);self.dependencies.entry(namespace.into()).or_insert(reader.clone());
+            self.pinned_sources.insert((namespace.into(),revision.into()),reader);self.dependency_paths.insert(namespace.into(),path);self.incoming.push(directory);
+            self.resident_bytes()?;
+        }
+        for clip in spec.context["clips"].as_array().into_iter().flatten(){
+            let key=(self.source.namespace().to_owned(),self.source.revision().to_owned(),operative::field(clip,"namespace")?.to_owned(),operative::field(clip,"revision")?.to_owned());
+            if !self.clips.lock().map_err(|_|"E_INTERNAL: task input clip registry")?.contains_key(&key){self.attach_clip(clip,Arc::new(AtomicBool::new(cancel.load(Ordering::Acquire))))?;}
+        }
+        Ok(())
+    }
+    fn capture_task_inputs(&self,request:&Value,b:&mut Budget<'_>)->Result<Value>{
+        fn references(value:&Value,ids:&mut BTreeSet<String>,b:&mut Budget<'_>,depth:u32)->Result<()>{
+            b.charge(1,0)?;if depth>b.limits.depth{return Err("E_RESOURCE_EXHAUSTED: selected task input reference depth".into());}
+            match value{Value::String(text)=>{b.charge((text.len()as u64).div_ceil(32)+1,0)?;if SemanticId::from_str(text).is_ok(){ids.insert(text.clone());}},
+                Value::Object(values)=>for value in values.values(){references(value,ids,b,depth+1)?;},Value::Array(values)=>for value in values{references(value,ids,b,depth+1)?;},_=>{}}
+            if ids.len()as u64*256>b.limits.memory_bytes/32{return Err("E_RESOURCE_EXHAUSTED: exact selected input closure".into());}Ok(())
+        }
+        let mut pending=BTreeSet::new();references(request,&mut pending,b,0)?;
+        let mut seen=BTreeSet::new();let mut records=BTreeMap::new();let mut buffers=BTreeMap::new();let mut held=0u64;
+        while let Some(id)=pending.pop_first(){if !seen.insert(id.clone()){continue;}
+            if let Some(record)=self.generated.get(&id){
+                self.retained_output_right(&id,&record["payload"],"local")?;
+                self.check_output_retention(&record["payload"]["consumption"],"local",b.cancellation())?;
+                let bytes=self.artifacts.get(&id);
+                let extent=crate::native_program::value_bytes(record,b.limits.memory_bytes,0)?.checked_add(bytes.map_or(0,|data|data.len()as u64).checked_mul(64).ok_or("E_LIMIT: captured input bytes")?)
+                    .and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: retained input closure extent")?;
+                held=held.checked_add(extent).filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: durable original input closure requires its complete byte grant")?;
+                b.charge(extent.div_ceil(16)+1,0)?;references(record,&mut pending,b,0)?;records.insert(id.clone(),record.clone());
+                if let Some(bytes)=bytes{buffers.insert(id,json!({"nativeBytes":bytes}));}
+            }
+        }
+        Ok(json!({"schema":"asterion.task-inputs/1","namespace":self.source.namespace(),"revision":self.source.revision(),"records":records,"buffers":buffers,
+            "authority":"retained noncanonical native input; original bytes captured by the opening host","canonicalPublication":false}))
+    }
+    pub(super) fn action_task_host(&self,b:&Budget<'_>)->Result<Value>{
+        let configured=self.task_runtime.as_ref().ok_or("E_CAPABILITY: the opening host has not granted a durable task journal")?;
+        let mut host=configured.clone();
+        let mut sources=self.pinned_sources.clone();sources.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
+        let mut files=Vec::new();
+        for((namespace,revision),_)in sources{
+            let path=if namespace==self.source.namespace(){&self.path}else{self.dependency_paths.get(&namespace).ok_or("E_UNAVAILABLE: pinned task source path")?};
+            files.push(json!({"namespace":namespace,"revision":revision,"path":path}));
+        }
+        host["files"]=json!(files);host["budget"]=serde_json::to_value(remaining(b)?)?;
+        host["trustedKeys"]=json!(self.trust.keys.iter().map(|(namespace,keys)|(namespace.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>());
+        host["revokedKeys"]=json!(self.trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>());
+        host["minimumEpochs"]=json!(self.trust.minimum_epoch.iter().map(|(namespace,epoch)|(namespace.to_string(),*epoch)).collect::<BTreeMap<_,_>>());
+        Ok(host)
+    }
+    fn action_task_binding(&self,q:&Value,b:&mut Budget<'_>)->Result<(PackageSnapshot,Value,Value,Value,String)>{
+        let namespace=q["namespace"].as_str().unwrap_or(self.source.namespace());
+        let revision=q["revision"].as_str().unwrap_or(self.source.revision());
+        let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
+        let object=source.record("objects",operative::field(q,"object")?,b)?.ok_or("E_REFERENT: native task action object")?;
+        let action=object["payload"]["actions"].get(operative::field(q,"action")?).ok_or("E_REFERENT: actual task action")?.clone();
+        let operation=action["taskOperation"].as_str().or_else(||action["operation"].as_str()).or_else(||action.as_str()).ok_or("E_TYPE: actual task action operation")?.to_owned();
+        let export=source.reader.manifest().manifest.exports.get(&operation).ok_or("E_CAPABILITY: action task requires an actual independently exported mechanism")?;
+        let mechanism=source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_UNAVAILABLE: action task mechanism")?;
+        if mechanism["payload"]["continuationProtocol"]!="asterion.continuation/1"||
+            action.get("continuationProtocol").is_some_and(|protocol|protocol!="asterion.continuation/1"){
+            return Err("E_CAPABILITY: action has no owned continuation implementation".into());
+        }
+        let extent=crate::native_program::value_bytes(&object,b.limits.memory_bytes,0)?.checked_add(crate::native_program::value_bytes(&mechanism,b.limits.memory_bytes,0)?)
+            .filter(|n|*n<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: actual action declaration retention")?;
+        b.charge(extent.div_ceil(32)+1,0)?;Ok((source,object,action,mechanism,operation))
+    }
+    fn action_task_owner_scope(&self,spec:&TaskSpec)->Result<()>{
+        if spec.context["schema"]!="asterion.action-task-context/1"||spec.context["caller"]!=self.caller||
+            spec.context["receiver"]["namespace"]!=self.source.namespace()||spec.context["receiver"]["revision"]!=self.source.revision(){
+            return Err("E_PERMISSION: task belongs to another receiver, revision or host caller".into());
+        }
+        Ok(())
+    }
+    fn action_task_scope(&self,spec:&TaskSpec)->Result<()>{
+        self.action_task_owner_scope(spec)?;
+        for pin in &spec.pins{let reader=self.source_at(&pin.namespace,&pin.revision)?;
+            if reader.manifest().chunk_digest()?.to_string()!=pin.manifest{return Err("E_STALE: task source manifest changed".into());}}
+        Ok(())
+    }
+    pub(super) fn action_task(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let operation=q["operation"].as_str().unwrap_or("start");
+        if operation=="prepare"{
+            let(source,object,action,mechanism,_)=self.action_task_binding(q,b)?;
+            let payload=&object["payload"];let defaults=mechanism["payload"].get("requestDefaults").or_else(||action.get("requestDefaults")).unwrap_or(&payload["inputDefaults"]);
+            let offers=if payload["producerRole"].is_string(){self.contextual_clips_metered(&cancel,b)?.into_iter()
+                .flat_map(|clip|clip["offers"].as_array().cloned().unwrap_or_default()).filter(|offer|offer["semanticRole"]==payload["producerRole"]&&offer["bindingStatus"]=="bound").collect::<Vec<_>>()}else{Vec::new()};
+            let value=json!({"taskPrompt":{"namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
+                "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":defaults,
+                "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"selection":self.view_state["selected"]}});
+            b.output(&value)?;return Ok(value);
+        }
+        let mut host=self.action_task_host(b)?;
+        let writable=matches!(operation,"start"|"run"|"pause"|"resume"|"cancel"|"recover");
+        if writable&&host["taskGrant"]!=true{return Err("E_PERMISSION: host durable task write grant".into());}
+        if operation=="run"&&(!self.compute||host["executionAuthorized"]!=true){return Err("E_PERMISSION: host has not authorized this execution phase".into());}
+        let policy=host.get("schedulerPolicy").map(|v|serde_json::from_value::<Policy>(v.clone())).transpose()?.unwrap_or_default();
+        let mut journal=Journal::open(operative::field(&host,"journal")?,policy.clone(),writable,b)?;
+        if operation=="list"{
+            let page=journal.list(q["after"].as_u64(),u32::try_from(q["limit"].as_u64().unwrap_or(16).min(u64::from(policy.queue_scan)))?,b)?;
+            let mut rows=Vec::new();
+            for row in page["tasks"].as_array().ok_or("E_TYPE: actual task page")?{
+                let spec=journal.specification(operative::field(row,"id")?,b)?;
+                if spec.context["schema"]=="asterion.action-task-context/1"&&spec.context["caller"]==self.caller&&
+                    spec.context["receiver"]["namespace"]==self.source.namespace()&&spec.context["receiver"]["revision"]==self.source.revision()&&
+                    q.get("object").is_none_or(|object|object==&spec.context["object"]){
+                    rows.push(json!({"task":row,"object":spec.context["object"],"action":spec.context["action"],"instruction":spec.request["instruction"]}));
+                }
+            }
+            let value=json!({"protocol":"asterion.action-task-list/1","tasks":rows,"after":page["after"],"complete":page["tasks"].as_array().is_some_and(Vec::is_empty)});
+            b.output(&value)?;return Ok(value);
+        }
+        if operation=="start"{
+            let(source,object,action,mechanism,name)=self.action_task_binding(q,b)?;
+            let payload=&mechanism["payload"];
+            let request_contract=payload.get("requestContract").or_else(||action.get("requestContract"));
+            let contract:operative::contracts::Contract=serde_json::from_value(request_contract.ok_or("E_INCOMPLETE: owned task request contract")?.clone())?;
+            if !contract.effects.is_empty(){return Err("E_PERMISSION: action task cannot claim canonical mutation effects".into());}
+            let mut supplied=serde_json::Map::new();
+            for defaults in [&object["payload"]["inputDefaults"],&payload["requestDefaults"],&action["requestDefaults"],&action["inputs"],&q["inputs"]]{
+                if let Some(fields)=defaults.as_object(){for(name,value)in fields{supplied.insert(name.clone(),value.clone());}}
+            }
+            let mut context=json!({"schema":"asterion.action-task-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
+                "object":q["object"],"action":q["action"],"selection":q.get("selection").unwrap_or(&self.view_state["selected"]),"task":q["taskContext"]});
+            let creative=action["mode"]=="creative"||payload["mode"]=="creative";
+            let seed=if let Some(seed)=supplied.get("seed").filter(|v|!v.is_null()){seed.clone()}else if creative{
+                let mut seed=[0u8;32];getrandom::fill(&mut seed).map_err(|e|format!("E_ENTROPY: {e}"))?;json!(seed)
+            }else{json!(operative::digest("native-action-task-seed",&json!({"request":supplied,"context":context}))?)};
+            supplied.insert("seed".into(),seed.clone());supplied.insert("namespace".into(),json!(source.namespace()));supplied.insert("revision".into(),json!(source.revision()));
+            if contract.inputs.contains_key("selection"){supplied.insert("selection".into(),context["selection"].clone());}
+            let request=Value::Object(contract.inputs.keys().map(|name|(name.clone(),supplied.remove(name).unwrap_or(Value::Null))).collect());
+            operative::contracts::require_all(&contract.preconditions,&request,b)?;
+            context["transientInputs"]=self.capture_task_inputs(&request,b)?;
+            let(input_descriptors,input_files)=self.task_source_inputs(b)?;context["inputFiles"]=input_descriptors;
+            context["clips"]=json!(self.clips.lock().map_err(|_|"E_INTERNAL: selected task clip registry")?.iter()
+                .filter(|((receiver,revision,_,_),_)|receiver==self.source.namespace()&&revision==self.source.revision())
+                .map(|((_,_,namespace,revision),policy)|Ok(json!({"namespace":namespace,"revision":revision,"manifestChunk":self.source_at(namespace,revision)?.manifest().chunk_digest()?.to_string(),"policy":policy})))
+                .collect::<Result<Vec<_>>>()?);
+            let source_export=&source.reader.manifest().manifest.exports[&name];
+            let entry=Entry{namespace:source.namespace().into(),revision:source.revision().into(),operation:name,mechanism:source_export.object.to_string(),
+                body:operative::field(&payload["body"],"chunk")?.into(),contract:source_export.contract.to_string(),closure:source_export.closure.to_string()};
+            let mut selected=self.pinned_sources.clone();selected.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
+            let pins=selected.iter().map(|((namespace,revision),reader)|Ok(Pin{namespace:namespace.clone(),revision:revision.clone(),manifest:reader.manifest().chunk_digest()?.to_string(),
+                roots:if reader.manifest().manifest.exports.is_empty(){reader.manifest().manifest.required_roots(false).iter().map(ToString::to_string).collect()}
+                    else{reader.manifest().manifest.exports.values().map(|export|export.closure.to_string()).collect()}})).collect::<Result<Vec<_>>>()?;
+            let resources:Resources=serde_json::from_value(host["resources"].clone())?;
+            let mut requested=resources.limits();requested.depth=requested.depth.min(self.host_limits.depth);requested.branches=requested.branches.min(self.host_limits.branches);
+            self.limits_for(&json!({"budget":requested}))?;
+            if !resources.within(&policy.capacity){return Err("E_PERMISSION: action resources exceed host scheduler capacity".into());}
+            let mut unique=[0u8;16];getrandom::fill(&mut unique).map_err(|e|format!("E_ENTROPY: {e}"))?;
+            let id=format!("action-{}",hex(&unique));
+            let spec=TaskSpec{protocol:"asterion.task/1".into(),id:id.clone(),entry,request,context,pins,
+                streams:BTreeMap::from([("entry".into(),SeedStream{seed:operative::digest("native-action-task-stream",&seed)?,counter:0})]),
+                numeric_policy:payload["contract"]["numeric_policy"].clone(),dependencies:Vec::new(),priority:0,resources,
+                continuation_protocol:Some("asterion.continuation/1".into()),rebase:None};
+            self.action_task_scope(&spec)?;journal.submit_with_inputs(spec,&input_files,&crate::native_tasks::NativeAdmission::new(&host)?,b)?;
+            return progress(&journal,&id,b);
+        }
+        let id=operative::field(q,"task")?;
+        let spec=journal.specification(id,b)?;self.action_task_owner_scope(&spec)?;
+        if operation=="state"{return progress(&journal,id,b);}
+        if matches!(operation,"pause"|"cancel"){
+            journal.interrupt(id,operation,&json!({"source":"authorized derivative action","caller":self.caller}),operation=="cancel",b)?;
+            return progress(&journal,id,b);
+        }
+        self.restore_task_sources(&journal,&spec,b,&cancel)?;self.action_task_scope(&spec)?;
+        host=self.action_task_host(b)?;
+        let admission=crate::native_tasks::NativeAdmission::new(&host)?;
+        match operation{
+            "resume"=>{journal.resume(id,&admission,b)?;progress(&journal,id,b)},
+            "recover"=>{journal.recover_task(id,&admission,b)?;progress(&journal,id,b)},
+            "run"=>{
+                drop(journal);host["task"]=json!(id);host["operation"]=json!("run");host["budget"]=serde_json::to_value(remaining(b)?)?;
+                let mut execute=|call:&operative::tasks::StageCall,live:Arc<AtomicBool>|self.task_stage(&host,call,live);
+                crate::native_tasks::run_next(&host,cancel,&mut execute)
+            },
+            "result"=>self.restore_action_task(&journal,&spec,q,b,&cancel),
+            _=>Err("E_UNSUPPORTED: bound derivative task operation".into()),
+        }
+    }
+    fn restore_action_task(&mut self,journal:&Journal,spec:&TaskSpec,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
+        let state=journal.state(&spec.id,b)?;
+        if state["task"]["status"]!="completed"{return Err("E_STATE: only completed immutable task outputs can enter a native result view".into());}
+        let stage=q["stage"].as_u64();let(checkpoint_pin,mut checkpoint)=journal.historical_checkpoint(&spec.id,stage,b)?;
+        if checkpoint.execution_status!="completed"{return Err("E_STATE: selected checkpoint has no complete conventional output".into());}
+        let witnessed=journal.receipt(&spec.id,Some(checkpoint.stage),None,b)?;
+        let mut invocation=witnessed["receipt"]["actual"].clone();
+        if invocation["namespace"]!=spec.entry.namespace||invocation["revision"]!=spec.entry.revision||invocation["mechanism"]!=spec.entry.mechanism||
+            witnessed["receipt"]["spec"]!=checkpoint.task_spec||invocation["taskBinding"]["task"]!=spec.id||invocation["taskBinding"]["stage"]!=checkpoint.stage{
+            return Err("E_INTEGRITY: retained output execution origin differs from the authenticated task checkpoint".into());
+        }
+        let mut artifacts=BTreeMap::new();
+        for id in &checkpoint.artifacts{let actual=journal.artifact_info(&spec.id,Some(checkpoint.stage),id,b)?;
+            if artifacts.insert(actual.name.clone(),(id.clone(),actual)).is_some(){return Err("E_IDENTITY: duplicate retained task artifact name".into());}}
+        let mut restore=Restore{journal,task:&spec.id,stage:checkpoint.stage,artifacts:&artifacts,budget:b,held:0,productions:Vec::new(),dependencies:Vec::new()};
+        restore.state(&mut checkpoint.native_state,&spec.entry.namespace,&spec.entry.revision,&spec.entry.mechanism,
+            &operative::digest("native-production-receipt",&invocation["receipt"])?,0)?;
+        for dependency in invocation["dependencies"].as_array().into_iter().flatten(){if !restore.dependencies.contains(dependency){restore.dependencies.push(dependency.clone());}}
+        invocation["productions"]=json!(std::mem::take(&mut restore.productions));invocation["dependencies"]=json!(std::mem::take(&mut restore.dependencies));drop(restore);
+        invocation["result"]=checkpoint.native_state;
+        let mut result=self.accept_production_metered(&invocation,b,cancel)?;
+        result["taskCheckpoint"]=json!({"task":spec.id,"checkpoint":checkpoint_pin,"stage":checkpoint.stage,"recoveredActualBytes":true,"newExecution":false});
+        Ok(result)
+    }
+}
+
+struct Restore<'a,'b,'c>{journal:&'a Journal,task:&'a str,stage:u64,artifacts:&'a BTreeMap<String,(String,Artifact)>,
+    budget:&'b mut Budget<'c>,held:u64,productions:Vec<Value>,dependencies:Vec<Value>}
+impl Restore<'_,'_,'_>{
+    fn state(&mut self,state:&mut Value,namespace:&str,revision:&str,mechanism:&str,receipt:&str,depth:u32)->Result<()>{
+        self.budget.charge(1,0)?;if depth>self.budget.limits.depth{return Err("E_RESOURCE_EXHAUSTED: recovered output depth".into());}
+        if state.get("result").is_some()&&state.get("receipt").is_some()&&state.get("mechanism").is_some()&&state.get("namespace").is_some()&&state.get("revision").is_some(){
+            let namespace=operative::field(state,"namespace")?.to_owned();let revision=operative::field(state,"revision")?.to_owned();let mechanism=operative::field(state,"mechanism")?.to_owned();
+            let receipt=operative::digest("native-production-receipt",&state["receipt"])?;
+            for dependency in state["dependencies"].as_array().into_iter().flatten(){if !self.dependencies.contains(dependency){self.dependencies.push(dependency.clone());}}
+            self.state(&mut state["result"],&namespace,&revision,&mechanism,&receipt,depth+1)?;
+            self.productions.push(json!({"namespace":namespace,"revision":revision,"mechanism":mechanism,"receiptDigest":receipt,
+                "resultDigest":operative::digest("native-produced-state",&state["result"])?}));return Ok(());
+        }
+        if let Some(values)=state.get_mut("artifacts").and_then(Value::as_array_mut){for artifact in values{
+            if artifact.get("bytes").is_some(){return Err("E_INTEGRITY: checkpoint output bypasses durable byte retention".into());}
+            let name=operative::field(artifact,"taskArtifactName")?;let (record,actual)=self.artifacts.get(name).ok_or("E_PERMISSION: output artifact is outside the actual checkpoint closure")?;
+            if name!=format!("{namespace}@{revision}/{}",operative::field(artifact,"id")?)||artifact["namespace"]!=namespace||artifact["revision"]!=revision||
+                artifact["mime"]!=actual.media_type||artifact["sha256"]!=actual.sha256||artifact["size"].as_u64()!=Some(actual.bytes){return Err("E_INTEGRITY: retained artifact metadata differs from actual bytes".into());}
+            let authority=self.journal.receipt(self.task,Some(self.stage),Some(record),self.budget)?;
+            let authority=&authority["receipt"];
+            if authority["namespace"]!=namespace||authority["revision"]!=revision||authority["mechanism"]!=mechanism||authority["executionReceipt"]!=receipt||
+                authority["artifact"]!=artifact["id"]||authority["sha256"]!=actual.sha256||authority["construction"]!=artifact["construction"]{return Err("E_EVIDENCE: durable artifact producer authority mismatch".into());}
+            let projected=actual.bytes.checked_mul(48).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: restored artifact projection")?;
+            self.held=self.held.checked_add(projected).filter(|n|*n<=self.budget.limits.memory_bytes/2).ok_or("E_RESOURCE_EXHAUSTED: recovered output bytes and descriptors")?;
+            let mut octets=Vec::new();octets.try_reserve_exact(usize::try_from(actual.bytes)?)?;let mut digest=Sha256::new();let mut offset=0;
+            while offset<actual.bytes{let end=offset.saturating_add(65536).min(actual.bytes);let block=self.journal.read_artifact_at(self.task,Some(self.stage),record,offset,end,self.budget)?;
+                digest.update(&block);self.budget.charge(block.len()as u64+1,0)?;octets.extend(block.into_iter().map(|byte|json!(byte)));offset=end;}
+            if format!("{:x}",digest.finalize())!=actual.sha256{return Err("E_INTEGRITY: recovered output content hash".into());}
+            let fields=artifact.as_object_mut().ok_or("E_TYPE: retained artifact")?;
+            for name in ["taskArtifactName","retainedBytes","namespace","revision","size"]{fields.remove(name);}
+            fields.insert("bytes".into(),json!({"nativeBytes":octets}));
+        }}
+        match state{Value::Object(fields)=>for(name,value)in fields{if name!="artifacts"{self.state(value,namespace,revision,mechanism,receipt,depth+1)?;}},
+            Value::Array(values)=>for value in values{self.state(value,namespace,revision,mechanism,receipt,depth+1)?;},_=>{}}
+        Ok(())
+    }
+}

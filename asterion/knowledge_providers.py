@@ -1304,7 +1304,13 @@ def compile_methodology_validation(methodology):
 
 
 def compile_methodology_integration(methodology):
-    """Evaluate actual same-seed ablations and a declared joint native witness."""
+    """Evaluate the complete intervention lattice and actual exclusion witnesses.
+
+    Missing counterfactuals are never zero measurements. An exact native role
+    incompatibility remains a scoped infeasibility result and can be consumed
+    by an owned effect/joint predicate; it is not silently assigned a statistic.
+    Both numeric interaction and nonphysical typed witnesses remain usable.
+    """
     integration = methodology["integration"]
     threshold = finite(integration["minimumEffect"])
     mixed_threshold = finite(integration["minimumMixedInteraction"])
@@ -1313,28 +1319,59 @@ def compile_methodology_integration(methodology):
     joint = integration.get("jointPredicate")
     if joint is not None and (not isinstance(joint, dict) or joint.get("op") == "const"):
         fail("unimplemented_joint_predicate", "A joint integration witness requires an actual native predicate")
+    effect = integration.get("effectPredicate")
+    if effect is not None and (not isinstance(effect, dict) or not effect.get("op") or effect.get("op") == "const"):
+        fail("unimplemented_effect_predicate", "A nonnumeric intervention effect needs its actual native comparison")
+    explicit_infeasibility = Both(
+        Q("eq", G(V("row"), "/construction/state", C(None)), C("incompatible-native-role-incidence")),
+        Q("eq", G(V("row"), "/construction/fit/feasibility/feasible", C(None)), C(False)),
+        Q("gt", Len(G(V("row"), "/construction/fit/feasibility/deficiency/roles", C([]))),
+            Len(G(V("row"), "/construction/fit/feasibility/deficiency/targets", C([])))))
     rows = Map(I("/counterfactuals"), R(mask=G(V("row"), "/mask"), active=G(V("row"), "/active"),
-        state=G(V("row"), "/state"), native=G(V("row"), "/native"), receipt=G(V("row"), "/receipt"),
+        state=G(V("row"), "/state"), native=G(V("row"), "/native"), receipt=G(V("row"), "/receipt"), seed=G(V("row"), "/seed"),
+        subsetValidation=G(V("row"), "/subsetValidation", C(None)), fullConjunctionValidation=G(V("row"), "/fullConjunctionValidation", C(None)),
+        verificationReceipts=G(V("row"), "/verificationReceipts", C([])),
+        scopedInfeasibility=explicit_infeasibility, infeasibilityEvidence=G(V("row"), "/construction/fit/feasibility", C(None)),
         statistic=T(Q("eq", G(V("row"), "/state"), C("constructed")), G(G(V("row"), "/native"), integration["statisticPath"], C(None)), C(None))), "row")
-    complete = Both(Q("eq", Len(V("rows")), V("count")), Q("eq", Len(Filter(V("rows"), Q("ne", G(V("item"), "/statistic"), C(None)))), V("count")))
+    numeric = lambda term: G({"op": "match", "value": term, "pattern": {"$var": "statistic", "$type": "number"}}, "/matched")
+    observed = Both(Q("eq", G(V("row"), "/state"), C("constructed")), Q("ne", G(V("row"), "/native"), C(None)),
+        Q("eq", G(V("row"), "/subsetValidation/valid", C(None)), C(True)))
+    complete = Q("eq", Len(Filter(V("rows"), Either(observed, G(V("row"), "/scopedInfeasibility")), "row")), V("count"))
+    measured = Q("eq", Len(Filter(V("rows"), numeric(G(V("item"), "/statistic")))), V("count"))
+    expected_active = Map(Filter(Range(C(0), Len(I("/requiredConcepts"))),
+        Q("ne", Z("and", G(V("row"), "/mask"), Z("shl", C(1), V("item"))), C(0))), At(I("/requiredConcepts"), V("item")))
+    integrity = Both(Q("eq", Len(V("rows")), V("count")),
+        Q("eq", Len(Filter(V("rows"), Both(Q("eq", G(V("row"), "/mask"), V("index")), Q("eq", G(V("row"), "/active"), expected_active),
+            Q("eq", G(V("row"), "/seed"), G(At(V("rows"), Z("sub", V("count"), C(1))), "/seed"))), "row")), V("count")),
+        Q("eq", G(At(V("rows"), Z("sub", V("count"), C(1))), "/native"), I("/native")))
     effects = Map(Range(C(0), Len(I("/requiredConcepts"))), L([
         ("mask", Z("xor", Z("sub", V("count"), C(1)), Z("shl", C(1), V("concept")))),
-        ("without", At(V("rows"), V("mask")))],
+        ("without", At(V("rows"), V("mask"))),
+        ("change", T(Both(numeric(V("statistic")), numeric(G(V("without"), "/statistic"))),
+            A("abs", A("sub", V("statistic"), G(V("without"), "/statistic"))), C(None))),
+        ("witness", effect if effect is not None else C(False))],
         R(concept=At(I("/requiredConcepts"), V("concept")), counterfactual=V("without"),
-          change=T(Q("ne", G(V("without"), "/statistic"), C(None)), A("abs", A("sub", V("statistic"), G(V("without"), "/statistic"))), C(None)))), "concept")
-    mixed = T(V("complete"), Fold(V("rows"), C(0.0), A("add", V("acc"), A("mul",
+          change=V("change"), typedWitness=V("witness"), influential=Either(
+            Both(Q("ne", V("change"), C(None)), Q("ge", V("change"), C(threshold))), Q("eq", V("witness"), C(True))))), "concept")
+    mixed = T(Both(V("complete"), V("measured")), Fold(V("rows"), C(0.0), A("add", V("acc"), A("mul",
         T(Q("eq", Z("rem", Z("sub", Len(I("/requiredConcepts")), Len(G(V("row"), "/active"))), C(2)), C(0)), C(1.0), C(-1.0)),
         G(V("row"), "/statistic"))), "row"), C(None))
-    return Program(L([("rows", rows), ("count", Z("shl", C(1), Len(I("/requiredConcepts")))),
-        ("statistic", G(I("/native"), integration["statisticPath"])), ("complete", complete), ("effects", effects), ("mixed", mixed),
+    exclusions = Filter(V("rows"), Both(Q("lt", G(V("row"), "/mask"), Z("sub", V("count"), C(1))), observed,
+        Q("eq", G(V("row"), "/fullConjunctionValidation/valid", C(None)), C(False))), "row")
+    body = L([("statistic", G(I("/native"), integration["statisticPath"], C(None))), ("complete", complete), ("measured", measured),
+        ("effects", effects), ("mixed", mixed), ("exclusions", exclusions),
         ("joint", joint if joint is not None else C(False)),
-        ("allEffects", Q("eq", Len(Filter(V("effects"), Both(Q("ne", G(V("item"), "/change"), C(None)),
-            Q("ge", G(V("item"), "/change"), C(threshold))))), Len(I("/requiredConcepts"))))],
-        R(valid=Either(Q("le", Len(I("/requiredConcepts")), C(1)), Both(V("allEffects"), Either(
-              Both(V("complete"), Q("ge", A("abs", V("mixed")), C(mixed_threshold))), V("joint")))),
+        ("allEffects", Q("eq", Len(Filter(V("effects"), Q("eq", G(V("item"), "/influential"), C(True)))), Len(I("/requiredConcepts"))))],
+        R(valid=Both(V("complete"), V("allEffects"), Q("eq", G(At(V("rows"), Z("sub", V("count"), C(1))), "/subsetValidation/valid", C(None)), C(True)),
+            Either(Q("le", Len(I("/requiredConcepts")), C(1)), Both(Q("gt", Len(V("exclusions")), C(0)), Either(
+                Both(Q("ne", V("mixed"), C(None)), Q("ge", A("abs", V("mixed")), C(mixed_threshold))), Q("eq", V("joint"), C(True)))))),
           effects=V("effects"), mixedInteraction=V("mixed"), jointWitness=V("joint"), counterfactuals=V("rows"),
-          incompleteCounterfactuals=Filter(V("rows"), Q("ne", G(V("item"), "/state"), C("constructed"))),
-          independentArtisticEvaluation=C("required"))), integration.get("functions", {}))
+          incompleteCounterfactuals=Filter(V("rows"), {"op": "not", "value": Either(observed, G(V("row"), "/scopedInfeasibility"))}, "row"),
+          allSubsetsResolved=V("complete"), counterfactualIntegrity=C(True), properSubsetExclusions=V("exclusions"),
+          independentArtisticEvaluation=C("required")))
+    return Program(Require(Both(Q("gt", Len(I("/requiredConcepts")), C(0)), Q("lt", Len(I("/requiredConcepts")), C(64))),
+        L([("rows", rows), ("count", Z("shl", C(1), Len(I("/requiredConcepts"))))], Require(integrity, body,
+            "complete-same-seed-ordered-native-intervention-lattice")), "finite-nonempty-native-intervention-domain"), integration.get("functions", {}))
 
 
 def compile_methodology_production(methodology, operation_ids):
@@ -1346,7 +1383,9 @@ def compile_methodology_production(methodology, operation_ids):
     into a prompt, receiver adaptation or a transient substitute knowledge file.
     """
     def invoke(operation, inputs):
-        return {"op": "native.invoke", "request": R(operation=C(operation_ids[operation]), revision=C("self"), inputs=inputs)}
+        return {"op": "native.invoke", "request": R(operation=C(operation_ids[operation]), revision=C("self"), inputs=inputs,
+            seed={"op": "digest", "domain": "Methodology-native-call-seed/v1", "bytes": True,
+                "value": R(operation=C(operation_ids[operation]), seed=G(inputs, "/state/seed", G(inputs, "/seed", I("/seed"))))})}
     functions = {}
     control_values = Obj(Map(Entries(I("/controls")), List(At(V("entry"), C(0)),
         G(invoke("methodology.controls", R(control=At(V("entry"), C(0)), score=At(V("entry"), C(1)))), "/result")), "entry"))
@@ -1362,20 +1401,32 @@ def compile_methodology_production(methodology, operation_ids):
         variationScope=C(methodology["selectionPolicy"].get("variationScope", "owned-native-construction"))))
     construct = invoke("methodology.construct", R(state=native_context))
     active = Filter(V("bindings"), Q("ne", Z("and", V("mask"), Z("shl", C(1), V("index"))), C(0)), "binding")
+    subset_context = Merge(I("/context"), R(bindings=V("active"), controls=V("controls"),
+        intervention=R(required=Map(V("bindings"), G(V("item"), "/identity")), active=Map(V("active"), G(V("item"), "/identity")),
+            mask=V("mask"), seed=V("constructionSeed"))))
+    subset_validation = invoke("methodology.validate", R(native=V("native"), context=subset_context))
+    full_validation = T(Q("eq", Len(V("active")), Len(V("bindings"))), V("subset"),
+        invoke("methodology.validate", R(native=V("native"), context=Merge(subset_context, R(bindings=V("bindings"))))))
+    observed_subset = L([("subset", subset_validation), ("full", full_validation)],
+        R(mask=V("mask"), active=Map(V("active"), G(V("item"), "/identity")), seed=V("constructionSeed"),
+            native=V("native"), receipt=G(V("call"), "/receipt"), construction=G(V("call"), "/result"),
+            subsetValidation=G(V("subset"), "/result"), fullConjunctionValidation=G(V("full"), "/result"),
+            verificationReceipts=List(G(V("subset"), "/receipt"), G(V("full"), "/receipt")),
+            state=T(Q("eq", G(V("subset"), "/result/valid"), C(True)), C("constructed"), C("invalid-subset-construction"))))
     counterfactuals = Map(Range(C(0), Z("shl", C(1), Len(V("bindings")))), L([("active", active), ("call", construct),
         ("native", G(V("call"), "/result/native", C(None)))],
-        R(mask=V("mask"), active=Map(V("active"), G(V("item"), "/identity")), native=V("native"), receipt=G(V("call"), "/receipt"),
-          state=T(Q("eq", V("native"), C(None)), C("unresolved-construction"), C("constructed")))), "mask")
+        T(Q("eq", V("native"), C(None)), R(mask=V("mask"), active=Map(V("active"), G(V("item"), "/identity")),
+            native=C(None), receipt=G(V("call"), "/receipt"), seed=V("constructionSeed"), construction=G(V("call"), "/result"), state=C("unresolved-construction")),
+            observed_subset)), "mask")
     functions["methodology.candidate"] = {"parameters": ["bindings", "candidateIndex", "controls", "repairIndex", "previous", "counterexamples"], "body": L([
         ("constructionSeed", R(seed=I("/seed"), candidate=V("candidateIndex"), repair=V("repairIndex"))),
         ("counterfactuals", counterfactuals), ("full", At(V("counterfactuals"), Z("sub", Len(V("counterfactuals")), C(1)))),
         ("native", G(V("full"), "/native")), ("concepts", Map(V("bindings"), G(V("item"), "/identity")))],
         T(Q("ne", V("native"), C(None)), L([
-            ("validation", invoke("methodology.validate", R(native=V("native"), context=Merge(I("/context"), R(bindings=V("bindings"), controls=V("controls")))))),
             ("integration", invoke("methodology.integration", R(native=V("native"), counterfactuals=V("counterfactuals"), requiredConcepts=V("concepts"))))],
             R(index=V("candidateIndex"), native=V("native"), bindings=V("bindings"), controls=V("controls"), seed=V("constructionSeed"),
-              validation=G(V("validation"), "/result"), integrationEvidence=G(V("integration"), "/result"),
-              receipts=List(G(V("validation"), "/receipt"), G(V("integration"), "/receipt"), G(V("full"), "/receipt")))),
+              validation=G(V("full"), "/subsetValidation"), integrationEvidence=G(V("integration"), "/result"),
+              receipts=Concat(G(V("full"), "/verificationReceipts"), List(G(V("integration"), "/receipt"), G(V("full"), "/receipt"))))),
             R(index=V("candidateIndex"), native=C(None), bindings=V("bindings"), controls=V("controls"), seed=V("constructionSeed"),
                 validation=R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False), source=V("full")),
                 integrationEvidence=R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False), counterfactuals=V("counterfactuals")),
@@ -1397,7 +1448,8 @@ def compile_methodology_production(methodology, operation_ids):
           source=R(authority=C(methodology["authority"]), operation=C(operation_ids["methodology.construct"])),
           retainedBindings=G(V("candidate"), "/bindings"))))), R(seed=G(V("candidate"), "/seed"), revision=G(producer, "/revision"), instruction=I("/instruction")))
     outputs = Map(G(V("final"), "/population"), R(index=G(V("candidate"), "/index"),
-        production={"op": "native.invoke", "request": Merge(native_request_scope(producer), R(inputs=production_inputs))}), "candidate")
+        production={"op": "native.invoke", "request": Merge(native_request_scope(producer), R(inputs=production_inputs,
+            seed={"op": "digest", "domain": "Methodology-native-realization-seed/v1", "bytes": True, "value": G(V("candidate"), "/seed")}))}), "candidate")
     return Program(Require(Both(Q("ge", I("/maximumRepairs"), C(0)), Q("gt", I("/count"), C(0))), L([
         ("selectionCall", invoke("methodology.select", R(selections=I("/selections"), count=I("/count"), seed=I("/seed")))),
         ("selection", G(V("selectionCall"), "/result"))],
@@ -1872,6 +1924,23 @@ def at_pointer(value, pointer):
         fail("unknown_applicability", "A native applicability operand is absent", pointer=pointer)
 
 
+def merge_theme_components(shared, local, *, version, kind):
+    """Preserve semantic identity when resolving shared Theme components.
+
+    Local systems and relations have their own identities. The same shared
+    identity may be retained verbatim; changing its meaning requires the
+    existing shared-rule/reconciliation transaction, not a local map overwrite.
+    Rule-bound variation is represented by the resolved rule values and the
+    version's construction, without replacing the source system's authority.
+    """
+    shared, local = keyed(shared), keyed(local)
+    for identity, value in local.items():
+        if identity in shared and shared[identity] != value:
+            fail("shared_Theme_component_collision", "Version-local content conflicts with a shared native identity",
+                version=version, kind=kind, identity=identity)
+    return {**shared, **local}
+
+
 def resolve_theme(theme):
     """Materialize every complete version under the same authoritative root."""
     rules = keyed(theme["shared"]["rules"])
@@ -1939,7 +2008,11 @@ def resolve_theme(theme):
                              mode == "extend-role" and set(local.get("roles", ())) <= set(policy["roles"]) and local.get("value", shared.get("value")) == shared.get("value"))
                 if not permitted:
                     fail("illegal_refinement", "Version refinement exceeds shared permitted variation", version=identity, rule=name)
-                result.update({key: local[key] for key in ("value", "roles", "parameters") if key in local})
+                result.update({key: local[key] for key in ("value", "roles") if key in local})
+                if mode == "extend-role" and "roles" in local:
+                    result["roles"] = list(dict.fromkeys([*shared.get("roles", ()), *local["roles"]]))
+                if "parameters" in local:
+                    result["parameters"] = {**shared.get("parameters", {}), **local["parameters"]}
                 origins[name] = {"origin": "shared-with-permitted-refinement", "rule": name}
             if name in overrides:
                 local = overrides[name]
@@ -1947,7 +2020,9 @@ def resolve_theme(theme):
                     fail("illegal_override", "Shared Theme obligation cannot be overridden", version=identity, rule=name)
                 if local.get("obligation", shared.get("obligation")) != shared.get("obligation"):
                     fail("illegal_override", "Preference override changes obligation class", version=identity, rule=name)
-                result.update({key: local[key] for key in ("value", "roles", "parameters") if key in local})
+                result.update({key: local[key] for key in ("value", "roles") if key in local})
+                if "parameters" in local:
+                    result["parameters"] = {**result.get("parameters", {}), **local["parameters"]}
                 origins[name] = {"origin": "explicit-local-preference-override", "rule": name, "authority": local["authority"]}
             resolved[name] = result
         for name, local in keyed(version.get("delta", {}).get("additions", {})).items():
@@ -1955,7 +2030,7 @@ def resolve_theme(theme):
                 fail("identity_collision", "Version-local rule collides with shared authority", version=identity, rule=name)
             resolved[name] = local
             origins[name] = {"origin": "local"}
-        dependency_order(resolved)
+        resolved_order = dependency_order(resolved)
         content = deepcopy(theme["shared"].get("content", {}))
         content.update(deepcopy(version.get("content", {})))
         objects = deepcopy(theme["shared"].get("objects", {}))
@@ -1964,9 +2039,9 @@ def resolve_theme(theme):
                 fail("shared_object_collision", "Version changes an independently shared native object", version=identity, object=key)
             objects[key] = deepcopy(value)
         versions[identity] = {"version": identity, "identity": deepcopy(version.get("identity", {})),
-                              "rules": resolved, "origins": origins, "content": content, "objects": objects,
-                              "systems": {**keyed(theme.get("systems", {})), **keyed(version.get("systems", {}))},
-                              "relations": {**keyed(theme.get("relations", {})), **keyed(version.get("relations", {}))},
+                              "rules": resolved, "origins": origins, "order": resolved_order, "content": content, "objects": objects,
+                              "systems": merge_theme_components(theme.get("systems", {}), version.get("systems", {}), version=identity, kind="systems"),
+                              "relations": merge_theme_components(theme.get("relations", {}), version.get("relations", {}), version=identity, kind="relations"),
                               "source": version.get("source"), "state": "resolved"}
     if not versions:
         fail("empty_theme", "A Theme file requires actual complete internal versions")
@@ -2041,11 +2116,14 @@ def theme_program_functions():
     permitted = Both(*[same(V("local"), V("shared"), key) for key in ("obligation", "scope", "dependencies", "verification", "authority")],
         Either(Q("eq", V("mode"), C("extend-role")), same(V("local"), V("shared"), "roles")),
         every(Entries(G(V("local"), "/parameters", C({}))), parameter, "parameter"), envelope)
-    changes = Obj(Filter(Entries(V("local")), Q("in", At(V("item"), C(0)), C(["value", "roles", "parameters"]))))
+    changes = Merge(Obj(Filter(Entries(V("local")), Q("in", At(V("item"), C(0)), C(["value", "roles"])))),
+        T(has(V("local"), "parameters"), R(parameters=Merge(G(V("shared"), "/parameters", C({})), G(V("local"), "/parameters"))), C({})))
+    refined_changes = Merge(changes, T(Both(Q("eq", V("mode"), C("extend-role")), has(V("local"), "roles")),
+        R(roles={"op": "unique", "value": Concat(G(V("shared"), "/roles", C([])), G(V("local"), "/roles"))}), C({})))
     functions["theme_refine"] = function(["shared", "local"], L([
         ("policy", G(V("shared"), "/variation", C({"mode": "fixed"}))),
         ("mode", G(V("policy"), "/mode", C("fixed")))],
-        Require(permitted, Merge(V("shared"), changes), "Theme-refinement-exceeds-shared-envelope")))
+        Require(permitted, Merge(V("shared"), refined_changes), "Theme-refinement-exceeds-shared-envelope")))
     functions["theme_override"] = function(["shared", "local"], Require(Both(
         Q("in", G(V("shared"), "/obligation", C(None)), C(["preferred", "preference"])),
         Either(G(V("shared"), "/variation/allowOverridePreference", C(False)), G(V("shared"), "/overrideAllowed", C(False))),
@@ -2060,6 +2138,10 @@ def theme_program_functions():
         R(origin=C("explicit-local-preference-override"), rule=V("ruleID"), authority=G(At(V("overrides"), V("ruleID")), "/authority")),
         T(has(V("refinements"), V("ruleID")), R(origin=C("shared-with-permitted-refinement"), rule=V("ruleID")),
           R(origin=C("shared"), rule=V("ruleID")))))
+    functions["theme_components"] = function(["shared", "local"], Require(
+        every(Entries(V("local")), Either({"op": "not", "value": has(V("shared"), At(V("item"), C(0)))},
+            Q("eq", At(V("shared"), At(V("item"), C(0))), At(V("item"), C(1))))),
+        Merge(V("shared"), V("local")), "Theme-shared-system-or-relation-identity-conflict"))
     functions["theme_resolve"] = function(["theme", "versionID"], L([
         ("version", At(G(V("theme"), "/versions"), V("versionID"))),
         ("sharedRules", G(V("theme"), "/shared/rules")),
@@ -2083,8 +2165,8 @@ def theme_program_functions():
                   Obj(Map({"op": "keys", "value": V("additions")}, List(V("item"), R(origin=C("local")))))),
               order=V("order"), content=Merge(G(V("theme"), "/shared/content", C({})), G(V("version"), "/content", C({}))),
               objects=Merge(V("sharedObjects"), V("localObjects")),
-              systems=Merge(G(V("theme"), "/systems", C({})), G(V("version"), "/systems", C({}))),
-              relations=Merge(G(V("theme"), "/relations", C({})), G(V("version"), "/relations", C({}))),
+              systems=Call("theme_components", G(V("theme"), "/systems", C({})), G(V("version"), "/systems", C({}))),
+              relations=Call("theme_components", G(V("theme"), "/relations", C({})), G(V("version"), "/relations", C({}))),
               source=G(V("version"), "/source", C(None)), state=C("resolved")),
             "Theme-shared-identity-and-local-constraint-authority")))
     return functions
@@ -2246,12 +2328,17 @@ def taxonomy_order(taxonomy, *, scenery=False):
     return traverse(slots_for(SCENERY_ORDER)) if scenery else full
 
 
-def _taxonomy_observation_guard(families, terms, family, observation, subject):
+def _taxonomy_observation_guard(families, terms, family, observation, subject, *, live=None):
     """Compile the same evidence admission for traversal and comparison."""
     statuses = ["accepted", "missing-evidence", "unsupported", "deferred-review", "inapplicable", "not-visible"]
     values = G(observation, "/values", C([]))
-    allowed = At(C({name: sorted(t for t, term in terms.items() if term["family"] == name)
-                    for name in families}), family)
+    if live is None:
+        allowed = At(C({name: sorted(t for t, term in terms.items() if term["family"] == name and term.get("lifecycle") != "retired")
+                        for name in families}), family)
+    else:
+        allowed = Map(Filter({"op": "entries", "value": G(live, "/terms")}, Both(
+            Q("eq", G(At(V("termPair"), C(1)), "/family"), family),
+            Q("ne", G(At(V("termPair"), C(1)), "/lifecycle", C("active")), C("retired"))), "termPair"), At(V("termPair"), C(0)), "termPair")
     return Both(
         Q("in", G(observation, "/status"), C(statuses)),
         Either(Q("eq", G(observation, "/status"), C("missing-evidence")),
@@ -2266,62 +2353,87 @@ def _taxonomy_observation_guard(families, terms, family, observation, subject):
                     Q("eq", G(observation, "/applicability", C(None)), C("applicable")))))
 
 
-def compile_taxonomy(taxonomy):
+def _with_live_taxonomy(body, profile_id):
+    if profile_id is None:
+        return body
+    page = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}
+    pending = Filter({"op": "entries", "value": G(V("liveTaxonomy"), "/canonicalIndex/namespaces", C({}))}, Both(
+        Q("eq", G(At(V("admission"), C(1)), "/definition/kind"), C("tag")),
+        Q("ne", G(At(V("admission"), C(1)), "/state"), C("active"))), "admission")
+    return L([("taxonomyPage", page), ("liveTaxonomy", G(At(G(V("taxonomyPage"), "/records"), C(0)), "/payload/data/taxonomy"))],
+        Require(Q("eq", Len(pending), C(0)), body, "canonical-family-source-admission-incomplete"))
+
+
+def compile_taxonomy(taxonomy, profile_id=None):
     families, terms = keyed(taxonomy["families"]), keyed(taxonomy["terms"])
     full = taxonomy_order(taxonomy)
     subject_order = [name for name in full if families[name]["scope"] == "subject"]
     image_order = [name for name in full if families[name]["scope"] == "image"]
     order = T(G(I(), "/sceneryOnly", C(False)), C(taxonomy_order(taxonomy, scenery=True)),
               T(Q("eq", I("/subject"), C(None)), C(image_order), C(subject_order)))
-    row = L([("family", At(C(families), V("familyID"))),
+    live = V("liveTaxonomy") if profile_id is not None else None
+    if live is not None:
+        ordinary = Filter(G(live, "/subjectOrder"), Q("eq", G(At(G(live, "/families"), V("item")), "/scope"),
+            T(Q("eq", I("/subject"), C(None)), C("image"), C("subject"))))
+        order = T(G(I(), "/sceneryOnly", C(False)), G(live, "/sceneryOrder"), ordinary)
+    row = L([("family", At(G(live, "/families") if live is not None else C(families), V("familyID"))),
              ("observation", T(Q("in", V("familyID"), {"op": "keys", "value": I("/observations")}),
                                At(I("/observations"), V("familyID")), C({"status": "missing-evidence"})))],
-        Require(_taxonomy_observation_guard(families, terms, V("familyID"), V("observation"), I("/subject")),
+        Require(_taxonomy_observation_guard(families, terms, V("familyID"), V("observation"), I("/subject"), live=live),
                 R(family=V("familyID"), authority=V("family"), observation=V("observation"), subject=I("/subject")),
                 "canonical-family-observation-evidence"))
-    return Program(Require(Both(
+    return Program(_with_live_taxonomy(Require(Both(
         Either(Q("eq", I("/subject"), C(None)), Q("eq", G(I(), "/sceneryOnly", C(False)), C(False))),
         Q("eq", Len(Filter({"op": "keys", "value": I("/observations")}, Q("in", V("item"), order))),
           Len({"op": "keys", "value": I("/observations")}))),
         R(rows=Map(order, row, "familyID"), canonicalFactsAssertedVisible=C(False),
-          subject=I("/subject"), state=C("traversed")), "recognition-traversal-scope"))
+          subject=I("/subject"), state=C("traversed")), "recognition-traversal-scope"), profile_id))
 
 
-def compile_taxonomy_page(taxonomy):
+def compile_taxonomy_page(taxonomy, profile_id=None):
     # Canonical semantic-map cursors pin revision, query plan and lease. The
     # program owns the query and never loads all Character comparison graphs.
     request = R(operation=C("scan"), kind=C("objects"), revision=I("/revision"),
                 cursor=G(I(), "/cursor", C(None)), limit=I("/limit"),
                 filter=C({"op": "eq", "left": {"path": "/type"}, "right": {"literal": "taxonomy:candidate"}}))
     body = L([("page", {"op": "native.query", "request": request})],
-        R(entries=Map(G(V("page"), "/records"), Merge(G(V("item"), "/payload"), R(object=G(V("item"), "/id")))),
+        R(entries=Map(Filter(G(V("page"), "/records"), Q("ne", G(V("item"), "/payload/lifecycle", C("active")), C("retired"))), Merge(G(V("item"), "/payload"), R(object=G(V("item"), "/id")))),
           next_cursor=G(V("page"), "/next"), revision=G(V("page"), "/revision"), complete=G(V("page"), "/complete"),
-          count=C(taxonomy["candidateObjects"]["count"]), canonical_order=C(True)))
-    return Program(Require(Q("gt", I("/limit"), C(0)), body, "valid-canonical-page"))
+          count=G(V("liveTaxonomy"), "/candidateObjects/count") if profile_id is not None else C(taxonomy["candidateObjects"]["count"]), canonical_order=C(True)))
+    if profile_id is not None:
+        canonical_page = L([("page", {"op": "native.query", "request": R(operation=C("canonicalCatalog"), mode=C("page"), canonicalNamespace=C("CH"),
+            revision=I("/revision"), cursor=G(I(), "/cursor", C(None)), limit=I("/limit"))})],
+            R(entries=Filter(G(V("page"), "/entries"), Q("ne", G(V("item"), "/lifecycle", C("active")), C("retired"))),
+              next_cursor=G(V("page"), "/next"), revision=G(V("page"), "/revision"), complete=G(V("page"), "/complete"),
+              count=G(V("page"), "/count"), canonical_order=C(True)))
+        body = T(Q("ne", G(V("liveTaxonomy"), "/canonicalIndex/namespaces/CH", C(None)), C(None)), canonical_page, body)
+    return Program(_with_live_taxonomy(Require(Q("gt", I("/limit"), C(0)), body, "valid-canonical-page"), profile_id))
 
 
-def compile_taxonomy_compare(taxonomy):
+def compile_taxonomy_compare(taxonomy, profile_id=None):
     """Evidence-preserving page comparison with explicit per-family unknowns."""
     family_records, terms = keyed(taxonomy["families"]), keyed(taxonomy["terms"])
     families = [name for name in taxonomy_order(taxonomy) if family_records[name]["scope"] == "subject"]
+    live = V("liveTaxonomy") if profile_id is not None else None
+    family_ids = Filter(G(live, "/subjectOrder"), Q("eq", G(At(G(live, "/families"), V("item")), "/scope"), C("subject"))) if live is not None else C(families)
     row = L([
         ("observed", T(Q("in", V("family"), {"op": "keys", "value": I("/observations")}), At(I("/observations"), V("family")), C({"status": "missing-evidence"}))),
         ("canonical", T(Q("in", V("family"), {"op": "keys", "value": G(V("candidate"), "/attributes", C({}))}),
                         At(G(V("candidate"), "/attributes"), V("family")), C({"status": "unknown"})))],
-        Require(_taxonomy_observation_guard(family_records, terms, V("family"), V("observed"), I("/subject")),
+        Require(_taxonomy_observation_guard(family_records, terms, V("family"), V("observed"), I("/subject"), live=live),
             R(family=V("family"), observed=V("observed"), canonical=V("canonical"),
               state=T(Both(Q("eq", G(V("observed"), "/status"), C("accepted")),
                            Q("eq", G(V("canonical"), "/status"), C("known"))),
                       T(Q("gt", Len(Filter(G(V("observed"), "/values"), Q("in", V("item"), G(V("canonical"), "/values")))), C(0)),
                         C("supported-alternative"), C("unresolved-disagreement")), C("unknown-preserved"))), "no-cross-subject-comparison"))
-    return Program(Require(Both(Q("ne", I("/subject"), C(None)),
-        Q("eq", Len(Filter({"op": "keys", "value": I("/observations")}, Q("in", V("item"), C(families)))),
+    return Program(_with_live_taxonomy(Require(Both(Q("ne", I("/subject"), C(None)),
+        Q("eq", Len(Filter({"op": "keys", "value": I("/observations")}, Q("in", V("item"), family_ids))),
           Len({"op": "keys", "value": I("/observations")}))),
         R(subject=I("/subject"), candidates=Map(I("/candidates"),
           R(identity=G(V("candidate"), "/identity"), character=G(V("candidate"), "/character", C(None)),
-            evidence=Map(C(families), row, "family"), state=C("possible"), graphComparisonRequired=C(True)), "candidate"),
+            evidence=Map(family_ids, row, "family"), state=C("possible"), graphComparisonRequired=C(True)), "candidate"),
           eliminated=C([]), identity=C(None), completion=C("page-comparison"),
-          unknownKnowledgeDoesNotEliminate=C(True)), "canonical-subject-comparison-scope"))
+          unknownKnowledgeDoesNotEliminate=C(True)), "canonical-subject-comparison-scope"), profile_id))
 
 
 def compile_taxonomy_update(taxonomy, namespace, authority):
@@ -2353,15 +2465,19 @@ def compile_taxonomy_update(taxonomy, namespace, authority):
     return Program(body)
 
 
-def compile_taxonomy_reconciliation(taxonomy, namespace, authority):
+def compile_taxonomy_reconciliation(taxonomy, namespace, authority, profile_id=None):
     """Check only affected canonical entries and their pinned Character roots."""
     families, terms = keyed(taxonomy["families"]), keyed(taxonomy["terms"])
+    live = V("liveTaxonomy") if profile_id is not None else None
+    term_records = G(live, "/terms") if live is not None else C(terms)
+    family_ids = Filter({"op": "keys", "value": G(live, "/families")}, Q("eq", G(At(G(live, "/families"), V("item")), "/scope"), C("subject"))) if live is not None else C(sorted(n for n, f in families.items() if f["scope"] == "subject"))
     check_attribute = L([("family", At(V("attributePair"), C(0))), ("attribute", At(V("attributePair"), C(1)))],
-        Require(Both(Q("in", V("family"), C(sorted(n for n, f in families.items() if f["scope"] == "subject"))),
+        Require(Both(Q("in", V("family"), family_ids),
                      Q("in", G(V("attribute"), "/status"), C(["known", "unknown", "conflicted", "inapplicable"])),
                      Q("eq", Len(Filter(G(V("attribute"), "/values", C([])),
-                        Both(Q("in", V("term"), C(sorted(terms))),
-                             Q("eq", G(At(C(terms), V("term")), "/family"), V("family"))), "term")),
+                        Both(Q("in", V("term"), {"op": "keys", "value": term_records}),
+                             Q("eq", G(At(term_records, V("term")), "/family"), V("family")),
+                             Q("ne", G(At(term_records, V("term")), "/lifecycle", C("active")), C("retired"))), "term")),
                         Len(G(V("attribute"), "/values", C([])))),
                      Either(Q("ne", G(V("attribute"), "/status"), C("known")),
                             Q("gt", Len(G(V("attribute"), "/evidence", C([]))), C(0)))),
@@ -2397,11 +2513,11 @@ def compile_taxonomy_reconciliation(taxonomy, namespace, authority):
                      Q("eq", G(V("after"), "/revision"), {"op": "digest", "domain": "taxonomy-entry/v1", "value": without_revision})),
             R(object=V("identity"), attributes=Map({"op": "entries", "value": G(V("after"), "/attributes", C({}))}, check_attribute, "attributePair"),
               association=check_character, complete=C(True), valid=C(True)), "immutable-taxonomy-identity-and-guarded-entry-revision"))
-    return Program(Require(Both(Q("eq", G(I("/before"), "/namespace"), C(namespace)),
+    return Program(_with_live_taxonomy(Require(Both(Q("eq", G(I("/before"), "/namespace"), C(namespace)),
                                Q("eq", G(I("/candidate"), "/namespace"), C(namespace))),
         R(complete=C(True), valid=C(True), witnesses=Map(I("/affected"), checked_entry, "identity"),
           validationScope=C("entry-identity-canonical-terms-source-status-and-pinned-Character-association"),
-          empiricalIdentityRecognition=C("requires-independent-E08-evidence")), "taxonomy-reconciliation-authority"))
+          empiricalIdentityRecognition=C("requires-independent-E08-evidence")), "taxonomy-reconciliation-authority"), profile_id))
 
 
 def fit_periodic_observations(observations, *, period, order, regularization, budget):
@@ -2753,7 +2869,8 @@ def validate_native_candidate(request, value, context):
                 if not version.get("identity") or not version.get("representations"):
                     fail("incomplete_theme", "Every Theme version needs complete identity and actual representations")
         elif profile == "K04":
-            compile_style(knowledge)
+            from .knowledge_style_evidence import proposed_style_bindings
+            compile_style(knowledge, operation_bindings=proposed_style_bindings(candidate))
         elif profile == "K05":
             if not knowledge.get("scoreObservations"):
                 compile_artist(knowledge)
@@ -2848,6 +2965,19 @@ class KnowledgeProvider:
         else:
             fail("unavailable_dependency", "Knowledge construction needs an acquired owned E09 native reasoning closure",
                  derivative=item.derivative, source_alternatives=len(unique))
+        if item.derivative == "K04" and item.objective.get("counterexamples"):
+            from .knowledge_style_evidence import correction_scope
+            corrected = correction_scope(proposal, item.objective["counterexamples"], evidence,
+                item.objective.get("previous_native_state"), budget)
+            if corrected is not None:
+                proposal = corrected
+            elif len(unique) == 1:
+                # The old source proposal alone cannot correct a reproduced
+                # failure. Let the actual owned Creator reconstruct from the
+                # new independent evidence and its retained native predecessor.
+                if self.acquirer is None:
+                    fail("unacquired_style_correction", "Structural Style correction requires the actual owned reconstruction mechanism or independently bound numerical correction evidence")
+                proposal = self.acquirer(item, evidence, context, budget)
         if proposal.get("derivative") != item.derivative or not isinstance(proposal.get("knowledge"), dict):
             fail("invalid_acquisition", "Owned inference did not produce the requested actual native domain state")
         actual_roots = set(item.evidence_roots)
@@ -3237,6 +3367,9 @@ class KnowledgeProvider:
                 ["protocol", "status", "phase", "nativeState", "continuation", "retainedArtifacts"], nullable=["nativeState", "continuation"]), dependencies=[profile_id, projection_id])
 
     def _methodology(self, assembly, method, descriptors, item, evidence, context, budget):
+        from .knowledge_laboratory import compile_laboratory, TASK_INPUTS, TASK_OUTPUTS, REQUEST_INPUTS, ROLE_OUTPUTS
+        profile_id = assembly.identity("asterion.profile")
+        laboratory_task = assembly.identity("mechanism/methodology.produce-task")
         source = next((record for record in evidence if record.get("role") == "canonical-concept-taxonomy"), None)
         if source is not None:
             source_taxonomy = parse_concept_source(source["text"], source_pin(source))
@@ -3252,10 +3385,22 @@ class KnowledgeProvider:
             from .knowledge_methodology import compile_role_fitting, compile_fitted_constructor
             if assembly.has_operation("methodology.construct"):
                 fail("ambiguous_methodology_constructor", "A Methodology with separate joint fitting must expose its actual raw proposal as a distinct owned operation before the complete constructor is bound")
-            profile_id = assembly.identity("asterion.profile")
             assembly.program("methodology.fit-roles", compile_role_fitting(method, profile_id),
                 ordinary_contract("methodology", "fit-roles", ["state", "native", "context"],
-                    ["native", "roleBindings", "fit", "state", "source", "canonicalMutation", "artisticAcceptance"]), dependencies=[profile_id])
+                    ROLE_OUTPUTS), dependencies=[profile_id])
+            role_task = assembly.identity("mechanism/methodology.fit-roles-task")
+            assembly.program("methodology.fit-roles-task", compile_role_fitting(method, profile_id, task_operation=role_task),
+                ordinary_contract("methodology", "fit-roles-task", TASK_INPUTS, TASK_OUTPUTS, nullable=["nativeState", "continuation"]),
+                dependencies=[profile_id])
+            assembly.records["mechanisms"][role_task]["payload"].update(continuationProtocol="asterion.continuation/1",
+                requestContract=ordinary_contract("methodology", "fit-roles-request", ["state", "native", "context", "maximumSteps"],
+                    [*ROLE_OUTPUTS, "terminal", "resourceLimit", "continuation"]),
+                requestDefaults={"maximumSteps": min(64, method["roleFitting"]["search"]["maximumAssignments"] + method["roleFitting"]["search"]["maximumPartitionNodes"])})
+            assembly.program("methodology.fit-roles-stage", compile_role_fitting(method, profile_id, parent_task={
+                "entry": laboratory_task, "requestPath": "/continuation/search/current/fitRequest",
+                "continuationPath": "/continuation/search/current/fitting", "maximumStepsPath": "/request/maximumStageSteps"}),
+                ordinary_contract("methodology", "fit-roles-stage", ["state", "native", "context"],
+                    [*ROLE_OUTPUTS, "terminal", "resourceLimit", "continuation"]), dependencies=[profile_id])
             proposal = method["roleFitting"].get("proposalOperation")
             if proposal is None and method.get("symbolicProductions"):
                 proposal = "methodology.propose-native"
@@ -3296,21 +3441,38 @@ class KnowledgeProvider:
                 ["valid", "predicates", "authority", "independentArtisticEvaluation"]))
         if not assembly.has_operation("methodology.integration"):
             assembly.program("methodology.integration", compile_methodology_integration(method), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"],
-                ["valid", "effects", "mixedInteraction", "jointWitness", "counterfactuals", "incompleteCounterfactuals", "independentArtisticEvaluation"]))
+                ["valid", "effects", "mixedInteraction", "jointWitness", "counterfactuals", "incompleteCounterfactuals", "allSubsetsResolved",
+                    "counterfactualIntegrity", "properSubsetExclusions", "independentArtisticEvaluation"]))
         assembly.program("methodology.population", compile_methodology_population(method), ordinary_contract("methodology", "population", ["candidates", "requested"],
             ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
         operation_ids = {name: assembly.operation(name) for name in ("methodology.construct", "methodology.literal", "methodology.controls", "methodology.select",
             "methodology.validate", "methodology.integration", "methodology.population")}
+        if method.get("roleFitting") is not None:
+            operation_ids["methodology.propose-native"] = assembly.operation(proposal)
+            operation_ids["methodology.fit-roles-stage"] = assembly.operation("methodology.fit-roles-stage")
         assembly.program("methodology.produce", compile_methodology_production(method, operation_ids), ordinary_contract("methodology", "produce",
             ["instruction", "selections", "controls", "count", "context", "producer", "maximumRepairs", "seed"],
             ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"]), creative=True)
-        purpose = {**method["purpose"], "actions": {"Use methodology": {"operation": "methodology.produce", "destination": "laboratory"}}}
+        assembly.program("methodology.produce-task", compile_laboratory(method, operation_ids, profile_id, laboratory_task),
+            ordinary_contract("methodology", "produce-task", TASK_INPUTS, TASK_OUTPUTS, nullable=["nativeState", "continuation"]),
+            dependencies=[profile_id, *operation_ids.values()])
+        stage_steps = min(64, method["roleFitting"]["search"]["maximumAssignments"] + method["roleFitting"]["search"]["maximumPartitionNodes"]) if method.get("roleFitting") else 64
+        defaults = {"context": method["taskContext"], "count": method["selectionPolicy"]["defaultPopulation"],
+            "maximumRepairs": method["selectionPolicy"]["maximumRepairs"], "maximumStageSteps": stage_steps}
+        request_contract = ordinary_contract("methodology", "produce-request", REQUEST_INPUTS,
+            ["state", "population", "validation", "outputs", "journal", "receiverModified", "empiricalAcceptance"])
+        assembly.records["mechanisms"][laboratory_task]["payload"].update(continuationProtocol="asterion.continuation/1",
+            requestDefaults=defaults, requestContract=request_contract)
+        task_action = {"operation": "methodology.produce", "taskOperation": "methodology.produce-task",
+            "continuationProtocol": "asterion.continuation/1", "mode": "creative", "requestDefaults": defaults,
+            "requestContract": request_contract, "destination": "laboratory"}
+        purpose = {**method["purpose"], "actions": {"Use methodology": deepcopy(task_action)}}
         assembly.object("methodology/purpose", "methodology:purpose", purpose, role="methodology.purpose", binding="/purpose", preserve=["actions"])
         for identity, rule in keyed(method["rules"]).items():
             if len(rule.get("jointConcepts", ())) > 1 and not rule.get("nonfactorizationEvidence"):
                 fail("unsupported_higher_order_claim", "Joint construction must identify its actual coupled structural witness", rule=identity)
             assembly.object("methodology/rule/" + identity, "methodology:production", {**rule,
-                "mechanism": assembly.operation("methodology.construct"), "actions": {"Construct": {"operation": "methodology.produce", "destination": "laboratory"}}}, role="methodology.rules",
+                "mechanism": assembly.operation("methodology.construct"), "actions": {"Construct": deepcopy(task_action)}}, role="methodology.rules",
                 binding="/rules/" + pointer_segment(identity), preserve=["mechanism", "actions"])
         assembly.object("methodology/controls", "methodology:controls", {"controls": method["controls"], "actions": {"Apply controls": "methodology.controls"}}, role="methodology.controls", binding="/controls", target_pointer="/payload/controls")
         assembly.object("methodology/taxonomy", "methodology:taxonomy", {**method["taxonomy"], "actions": {"Resolve selection": "methodology.select"}}, role="methodology.taxonomy", binding="/taxonomy", preserve=["actions"])
@@ -3321,7 +3483,7 @@ class KnowledgeProvider:
                 "default": method["selectionPolicy"]["defaultPopulation"]},
                 {"id": "maximumRepairs", "label": "Maximum repair passes", "type": "integer", "minimum": 0,
                  "default": method["selectionPolicy"]["maximumRepairs"]}],
-            "actions": {"Construct": {"operation": "methodology.produce", "inputs": {"context": method["taskContext"]}}}}, role="methodology.laboratory")
+            "actions": {"Construct": {**task_action, "inputs": {"context": method["taskContext"]}}}}, role="methodology.laboratory")
         for identity in method.get("experiments", ()):
             assembly.asset("methodology/experiment/" + identity, self._represent(identity, descriptors, item, method, context, budget), role="methodology.experiments")
 
@@ -3346,6 +3508,11 @@ class KnowledgeProvider:
             for field in ("refinements", "overrides", "additions"):
                 delta[field] = keyed(delta.get(field, {}))
         for identity, version in versions.items():
+            for field in ("systems", "relations"):
+                merge_theme_components(theme[field], version[field], version=identity, kind=field)
+                # Identical shared entries retain their actual shared identity
+                # and binding. A copied payload is not a new local authority.
+                version[field] = {name: value for name, value in version[field].items() if name not in theme[field]}
             if set(version["objects"]) & set(shared_objects):
                 fail("shared_object_shadow", "A complete Theme version cannot silently replace an independently retained shared object", version=identity)
             ids = {**shared_ids, **{name: assembly.identity(f"theme/object/{identity}/{name}") for name in version["objects"]}}
@@ -3527,9 +3694,34 @@ class KnowledgeProvider:
         knowledge[name] = values
 
     def _style(self, assembly, style, descriptors, item, evidence, context, budget):
-        if style.get("observations") is not None:
+        if style.get("measurementPlans") is not None:
+            from .knowledge_style_evidence import extract_style_evidence
             from .knowledge_style_acquisition import acquire_style_rules
-            acquired = acquire_style_rules(style, evidence, context=context, budget=budget)
+            with extract_style_evidence(style, evidence, context=context, budget=budget, identity=assembly.identity) as measured:
+                observations = [*style.get("observations", ()), *measured["observations"]]
+                acquired = acquire_style_rules({**style, "observations": observations}, measured["evidence"], context=context, budget=budget,
+                    only_fits=style.get("nativeCorrection", {}).get("fits"))
+                observation_objects = []
+                for row in measured["observations"]:
+                    if row["partition"] == "test":
+                        continue
+                    identity = row["measurementProvenance"]["nativeObject"]
+                    actual = assembly.object("style/measurement/" + row["id"], "style:measured-native-evidence", measured["objects"][identity],
+                        evidence=row["evidence"])
+                    if actual != identity:
+                        fail("identity_scope", "The observed Style measurement changed identity during native materialization")
+                    observation_objects.append(actual)
+                acquired["observationObjects"] = observation_objects
+                acquired["nativeAcquisition"]["extractorRevision"] = measured["extractorRevision"]
+                # Actual measured values now live in independently addressable
+                # native Objects, not another copied profile-sized array.
+                acquired.pop("observations", None)
+            style.clear()
+            style.update(acquired)
+        elif style.get("observations") is not None:
+            from .knowledge_style_acquisition import acquire_style_rules
+            acquired = acquire_style_rules(style, evidence, context=context, budget=budget,
+                only_fits=style.get("nativeCorrection", {}).get("fits"))
             style.clear()
             style.update(acquired)
         assembly.object("style/identity", "style:identity", style["identity"], role="style.identity", binding="/identity")
@@ -3819,6 +4011,7 @@ class KnowledgeProvider:
                 "observationDigest", "clock", "inputAuthority", "canonicalAdmission", "empiricalAcceptance"]), dependencies=[profile_id, assembly.operation("motion.retarget")])
 
     def _taxonomy(self, assembly, taxonomy, descriptors, item, evidence, context, budget):
+        profile_id = assembly.identity("asterion.profile")
         families = keyed(taxonomy["families"])
         terms = keyed(taxonomy["terms"])
         for name, family in families.items():
@@ -3828,6 +4021,7 @@ class KnowledgeProvider:
         for name, term in terms.items():
             if term["family"] not in families or term.get("canonicalID", name) != name:
                 fail("invalid_canonical_term", "Recognition term changed identity or lost its native family", term=name)
+            term["canonicalID"] = name
             assembly.object("taxonomy/term/" + name, "taxonomy:term", term)
         candidates = keyed(taxonomy.pop("candidates"))
         for name, candidate in candidates.items():
@@ -3859,19 +4053,19 @@ class KnowledgeProvider:
                                         "index": "canonical-semantic-map", "graphAuthority": "independent-Character-files"}
         taxonomy["subjectOrder"] = taxonomy_order(taxonomy)
         taxonomy["sceneryOrder"] = taxonomy_order(taxonomy, scenery=True)
-        assembly.program("taxonomy.traverse", compile_taxonomy(taxonomy), ordinary_contract("taxonomy", "traverse", ["subject", "observations", "sceneryOnly"],
-            ["rows", "canonicalFactsAssertedVisible", "subject", "state"], nullable=["subject"]))
-        assembly.program("taxonomy.page", compile_taxonomy_page(taxonomy), ordinary_contract("taxonomy", "page", ["revision", "limit", "cursor"],
-            ["entries", "next_cursor", "revision", "complete", "count", "canonical_order"], nullable=["cursor"]))
-        assembly.program("taxonomy.compare-page", compile_taxonomy_compare(taxonomy), ordinary_contract("taxonomy", "compare-page", ["subject", "observations", "candidates"],
-            ["subject", "candidates", "eliminated", "identity", "completion", "unknownKnowledgeDoesNotEliminate"]))
+        assembly.program("taxonomy.traverse", compile_taxonomy(taxonomy, profile_id), ordinary_contract("taxonomy", "traverse", ["subject", "observations", "sceneryOnly"],
+            ["rows", "canonicalFactsAssertedVisible", "subject", "state"], nullable=["subject"]), dependencies=[profile_id])
+        assembly.program("taxonomy.page", compile_taxonomy_page(taxonomy, profile_id), ordinary_contract("taxonomy", "page", ["revision", "limit", "cursor"],
+            ["entries", "next_cursor", "revision", "complete", "count", "canonical_order"], nullable=["cursor"]), dependencies=[profile_id])
+        assembly.program("taxonomy.compare-page", compile_taxonomy_compare(taxonomy, profile_id), ordinary_contract("taxonomy", "compare-page", ["subject", "observations", "candidates"],
+            ["subject", "candidates", "eliminated", "identity", "completion", "unknownKnowledgeDoesNotEliminate"]), dependencies=[profile_id])
         assembly.program("taxonomy.update", compile_taxonomy_update(taxonomy, assembly.namespace, item.authority),
             ordinary_contract("taxonomy", "update", ["revision", "object", "expectedEntryRevision", "changes", "evidence", "retention", "intent"],
                 ["state", "entry", "patch", "published", "characterAuthorityUnchanged", "candidateRevision"]),
             effects=["taxonomy:entry-maintenance"])
-        assembly.program("taxonomy.reconcile", compile_taxonomy_reconciliation(taxonomy, assembly.namespace, item.authority),
+        assembly.program("taxonomy.reconcile", compile_taxonomy_reconciliation(taxonomy, assembly.namespace, item.authority, profile_id),
             ordinary_contract("taxonomy", "reconcile", ["before", "candidate", "affected"],
-                ["complete", "valid", "witnesses", "validationScope", "empiricalIdentityRecognition"]))
+                ["complete", "valid", "witnesses", "validationScope", "empiricalIdentityRecognition"]), dependencies=[profile_id])
         assembly.data["mandatoryReconciliation"] = ["taxonomy.reconcile"]
         assembly.content.clear()
 

@@ -529,6 +529,32 @@ fn permits_refinement(shared:&Value,local:&Value)->Result<bool>{
 fn theme_source(snapshot:&Value)->Result<&Value>{
     let theme=knowledge(snapshot,"theme");if !theme.is_object(){return Err("E_UNAVAILABLE: Theme native authority".into());}Ok(theme)
 }
+fn theme_components(shared:&Value,local:&Value,kind:&str,conflicts:&mut Vec<Value>)->Result<Map<String,Value>>{
+    let mut result:Map<String,Value>=if shared.is_null(){Map::new()}else{keyed(shared)?.into_iter().collect()};
+    if !local.is_null(){for(identity,value)in keyed(local)?{
+        if result.get(&identity).is_some_and(|existing|existing!=&value){
+            conflicts.push(json!({"kind":kind,"identity":identity,"code":"E_SHARED_COMPONENT_SHADOW"}));
+        }else{result.insert(identity,value);}
+    }}
+    if result.len()>MAX_ITEMS{return Err("E_LIMIT: resolved Theme components".into());}
+    Ok(result)
+}
+fn theme_rule_values(applied:&mut Value,local:&Value,extend_roles:bool)->Result<()>{
+    if let Some(value)=local.get("value"){applied["value"]=value.clone();}
+    if let Some(value)=local.get("roles"){
+        if extend_roles{
+            let mut roles=strings(&applied["roles"])?;
+            for role in strings(value)?{if !roles.contains(&role){roles.push(role);}}
+            applied["roles"]=json!(roles);
+        }else{applied["roles"]=value.clone();}
+    }
+    if let Some(local)=local.get("parameters"){
+        let mut parameters=applied["parameters"].as_object().cloned().unwrap_or_default();
+        for(name,value)in local.as_object().ok_or("E_TYPE: Theme parameter refinement map")?{parameters.insert(name.clone(),value.clone());}
+        applied["parameters"]=Value::Object(parameters);
+    }
+    Ok(())
+}
 pub fn theme_resolve(snapshot:&Value,q:&Value)->Result<Value>{
     let theme=theme_source(snapshot)?;let versions=keyed(&theme["versions"])?;let id=text(q,"version")?;
     let version=versions.get(id).ok_or("E_UNAVAILABLE: internal Theme version")?;
@@ -545,16 +571,17 @@ pub fn theme_resolve(snapshot:&Value,q:&Value)->Result<Value>{
         let mut applied=rule.clone();let mut origin=json!({"origin":"shared","sharedRule":rule_id});
         if let Some(local)=refinements.get(&rule_id){
             if !permits_refinement(rule,local)?{conflicts.push(json!({"rule":rule_id,"code":"E_ILLEGAL_REFINEMENT","shared":rule,"local":local}));continue;}
-            for field in ["value","roles","parameters"]{if let Some(value)=local.get(field){applied[field]=value.clone();}}
+            theme_rule_values(&mut applied,local,rule["variation"]["mode"]=="extend-role")?;
             origin=json!({"origin":"shared-specialization","sharedRule":rule_id,"version":id,"local":local});
         }
         if let Some(local)=overrides.get(&rule_id){
             if !matches!(rule["obligation"].as_str(),Some("preferred"|"preference"))||
                 (rule["variation"]["allowOverridePreference"]!=true&&rule["overrideAllowed"]!=true)||
-                local["authority"].is_null()||local["rationale"].as_str().is_none(){
+                local["authority"].as_str().is_none_or(str::is_empty)||local["rationale"].as_str().is_none_or(str::is_empty)||
+                local.get("obligation").is_some_and(|value|value!=&rule["obligation"]){
                 conflicts.push(json!({"rule":rule_id,"code":"E_UNAUTHORIZED_OVERRIDE"}));continue;
             }
-            applied["value"]=local["value"].clone();
+            theme_rule_values(&mut applied,local,false)?;
             origin=json!({"origin":"authorized-preference-override","sharedRule":rule_id,"version":id,
                 "authority":local["authority"],"rationale":local["rationale"]});
         }
@@ -575,16 +602,20 @@ pub fn theme_resolve(snapshot:&Value,q:&Value)->Result<Value>{
         if objects.get(object_id).is_some_and(|v|v!=object){conflicts.push(json!({"object":object_id,"code":"E_SHARED_OBJECT_SHADOW"}));}
         else{objects.insert(object_id.clone(),object.clone());}
     }}
+    let systems=theme_components(&theme["systems"],&version["systems"],"systems",&mut conflicts)?;
+    let relations=theme_components(&theme["relations"],&version["relations"],"relations",&mut conflicts)?;
     for role in ["theme.identity","theme.representations","theme.systems","theme.relations","theme.versions"]{
         if content.get(role).is_none(){
-            if let Some(common)=snapshot["content"].get(role){content.insert(role.into(),common.clone());}
-            else{conflicts.push(json!({"role":role,"code":"E_INCOMPLETE_RESOLVED_VERSION"}));}
+            // The profile's default-version layout is not evidence that the
+            // selected version owns a complete equivalent representation.
+            conflicts.push(json!({"role":role,"code":"E_INCOMPLETE_RESOLVED_VERSION"}));
         }
     }
     let requirements=resolved.iter().filter(|(_,r)|matches!(r["obligation"].as_str(),Some("mandatory"|"prohibited")))
         .map(|(id,r)|json!({"id":id,"obligation":r["obligation"],"verification":r["verification"],"scope":r["scope"]})).collect::<Vec<_>>();
     Ok(json!({"pin":pin(snapshot),"version":id,"state":if conflicts.is_empty(){"resolved"}else{"conflict"},
-        "rules":resolved,"origins":origins,"order":resolved_order,"objects":objects,"content":content,
+        "identity":version["identity"],"source":version["source"],
+        "rules":resolved,"origins":origins,"order":resolved_order,"objects":objects,"content":content,"systems":systems,"relations":relations,
         "conflicts":conflicts,"requiredVerification":requirements,"publication":"not-committed",
         "nativeRepresentations":version["representations"],"completeVersion":version}))
 }
@@ -592,24 +623,31 @@ pub fn theme_resolve(snapshot:&Value,q:&Value)->Result<Value>{
 pub fn theme_impact(snapshot:&Value,q:&Value)->Result<Value>{
     let source=theme_source(snapshot)?;let mut theme=source.clone();let mut rules=keyed(&theme["shared"]["rules"])?;
     let changes=keyed(&q["changes"])?;let changed:BTreeSet<_>=changes.keys().cloned().collect();
-    let impact=dependents(&rules,&changed)?;
+    let mut impact=dependents(&rules,&changed)?;
     for(id,change)in changes{
         if !rules.contains_key(&id){return Err("E_UNAVAILABLE: changed shared rule".into());}
         rules.insert(id,change);
     }
-    order(&rules)?;theme["shared"]["rules"]=json!(rules);
+    order(&rules)?;
+    impact.extend(dependents(&rules,&changed)?);
+    theme["shared"]["rules"]=json!(rules);
     let mut candidate=snapshot.clone();
     if candidate["knowledge"]["theme"].is_object(){candidate["knowledge"]["theme"]=theme.clone();}
     else if candidate["data"].is_object(){candidate["data"]["theme"]=theme.clone();}
     else{candidate["theme"]=theme.clone();}
-    let mut versions=Vec::new();let mut conflicts=Vec::new();
+    let mut versions=Vec::new();let mut conflicts=Vec::new();let mut affected=Vec::new();let mut unaffected=Vec::new();
     for id in keyed(&theme["versions"])?.keys(){
+        let before=theme_resolve(snapshot,&json!({"version":id}))?;
         let resolved=theme_resolve(&candidate,&json!({"version":id}))?;
         if resolved["state"]!="resolved"{conflicts.push(json!({"version":id,"conflicts":resolved["conflicts"]}));}
+        if ["rules","order","origins","objects","content","systems","relations"].iter().any(|field|before[*field]!=resolved[*field]){
+            affected.push(id.clone());
+        }else{unaffected.push(id.clone());}
         versions.push(resolved);
     }
     Ok(json!({"pin":pin(snapshot),"candidateTheme":theme,"changedSharedRules":changed,"impactClosure":impact,
-        "versions":versions,"conflicts":conflicts,"state":if conflicts.is_empty(){"staged-for-native-reconciliation"}else{"blocked"},
+        "versions":versions,"affectedVersions":affected,"unaffectedVersions":unaffected,
+        "conflicts":conflicts,"state":if conflicts.is_empty(){"staged-for-native-reconciliation"}else{"blocked"},
         "coherentHeadRetained":true,"publication":"requires-shared-authority-and-all-affected-version-validation"}))
 }
 
@@ -1069,7 +1107,7 @@ pub fn motion_compose(snapshot:&Value,q:&Value)->Result<Value>{
 const SUBJECT_ORDER:&[&str]=&["SX","HC","HL","HS","EC","ET","BH","SC","BT","BS","BY","AG","SA","SP"];
 const IMAGE_ORDER:&[&str]=&["AC","GE","PO","OF","WP","FR","OR","CA","EN","WE","LI","RT"];
 const SCENERY_ORDER:&[&str]=&["EN","WE","LI","FR","OR","CA"];
-fn taxonomy_order(taxonomy:&Value,scenery:bool)->Result<Vec<String>>{
+pub(crate) fn taxonomy_order(taxonomy:&Value,scenery:bool)->Result<Vec<String>>{
     let families=keyed(&taxonomy["families"])?;
     let mut subject_slots:Vec<Vec<String>>=Vec::new();
     for id in SUBJECT_ORDER{

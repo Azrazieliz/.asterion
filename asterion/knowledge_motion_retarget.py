@@ -180,7 +180,7 @@ def retarget_functions(functions, policy, prefix="motion.retarget"):
             Map(Range(C(0), V("dimension")), component, "axis"))), "actual-source-native-force-law-channel")
     law = T(Q("in", G(V("expression"), "/op"), C(["coordinate", "velocity", "field", "field-derivative"])), transformed_leaf,
         T(Q("in", G(V("expression"), "/op"), C(["constant", "time"])), V("expression"),
-            Require(Q("in", G(V("expression"), "/op"), C(["add", "sub", "mul", "div", "neg", "sqrt", "sin", "cos", "exp", "log", "atan2", "min", "max"])),
+            Require(Q("in", G(V("expression"), "/op"), C(["add", "sub", "mul", "div", "neg", "sqrt", "sin", "cos", "exp", "log", "atan2", "min", "max", "sinc-sqrt", "cos-sqrt"])),
                 Merge(V("expression"), R(args=Map(G(V("expression"), "/args"), call("law", V("item"), V("transform"), V("dimension"), V("coordinateKind"))))),
                 "actual-retargetable-native-force-law-operator")))
     define("law", ["expression", "transform", "dimension", "coordinateKind"], law)

@@ -1,0 +1,171 @@
+"""Future Theme source/solve/inheritance regressions, intentionally unrun.
+
+These are mathematical native fixtures. They do not create or certify a
+populated production Theme, learned model, artistic example or acquired asset.
+The execution phase must explicitly provide the actual compiled native library.
+"""
+from copy import deepcopy
+import os
+from pathlib import Path
+import tempfile
+import unittest
+import uuid
+
+from asterion.knowledge_providers import (
+    Assembly, Program, C, V, I, G, R, Q, L, Call, At,
+    ordinary_contract, resolve_theme, compile_theme,
+)
+from asterion.knowledge_scene import compile_solver, constraint_terms, scene_math
+from asterion.native_host import NativeLibrary
+from asterion.owned.contracts import Budget, OwnedFault
+from asterion.owned.creator import WorkItem
+
+
+def theme_authority():
+    return {"shared": {"rules": {
+        "interaction": {"obligation": "mandatory", "scope": "contact", "authority": "theme-owner",
+            "roles": ["host"], "value": "shared-contact", "dependencies": [], "verification": "actual-contact",
+            "parameters": {"minimum": 1.0, "maximum": 3.0},
+            "variation": {"mode": "extend-role", "roles": ["visitor"],
+                "parameters": {"minimum": {"mode": "range", "minimum": 1.0, "maximum": 2.0}}}}}},
+        "systems": {"shared-system": {"interaction": "actual-contact"}},
+        "relations": {"shared-contact": {"type": "contact", "ports": {"left": "host", "right": "support"}}},
+        "versions": {"one": {"identity": {"title": "Authored role scope"}, "delta": {
+            "refinements": {"interaction": {"roles": ["visitor"], "parameters": {"minimum": 2.0}}}}}}}
+
+
+class ThemeInheritanceSourceTests(unittest.TestCase):
+    def test_partial_refinement_keeps_shared_parameters_and_required_roles(self):
+        result = resolve_theme(theme_authority())["one"]
+        self.assertEqual(result["rules"]["interaction"]["roles"], ["host", "visitor"])
+        self.assertEqual(result["rules"]["interaction"]["parameters"], {"minimum": 2.0, "maximum": 3.0})
+        self.assertEqual(result["order"], ["interaction"])
+
+    def test_local_system_and_relation_cannot_shadow_shared_authority(self):
+        for field in ("systems", "relations"):
+            theme = theme_authority()
+            key = next(iter(theme[field]))
+            theme["versions"]["one"][field] = {key: {"altered": True}}
+            with self.assertRaises(OwnedFault) as raised:
+                resolve_theme(theme)
+            self.assertEqual(raised.exception.code, "shared_Theme_component_collision")
+
+    def test_constraint_rejects_an_undeclared_native_source(self):
+        specification = {"variables": {}, "nativeInputs": {}, "constraints": {"source": {
+            "kind": "semantic-equality", "left": {"nativeInput": "missing"}, "right": {"value": "expected"}}}}
+        with self.assertRaises(OwnedFault) as raised:
+            compile_solver("unbound", specification, scene_math())
+        self.assertEqual(raised.exception.code, "unbound_Theme_native_operand")
+
+
+class NativeThemeInputTests(unittest.TestCase):
+    _seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    _public = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+
+    def setUp(self):
+        self.assertIn("ASTERION_NATIVE_LIBRARY", os.environ,
+            "The separately authorized execution phase must provide the actual built library.")
+        self.library = NativeLibrary(os.environ["ASTERION_NATIVE_LIBRARY"])
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.namespace = str(uuid.uuid4())
+        self.key = self.root / "mathematical-signing-key"
+        self.key.write_bytes(self._seed)
+        self.item = WorkItem("authored-native-Theme-regression", "K07", "original", None, (), self.namespace,
+            "local-mathematical-fixture", ("native-law-regression",), {"export_policy": {}, "maximum_input_bytes": 32 << 20}, 7)
+        self.assembly = Assembly(self.item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
+        self.profile = self.assembly.identity("asterion.profile")
+
+    def invoke(self, program, *, data=None):
+        dependencies = [{"table": kind, "id": identity} for kind, records in self.assembly.records.items() for identity in records]
+        dependencies.append({"table": "objects", "id": self.profile})
+        self.assembly.program("regression", program, ordinary_contract("regression", "Theme-law", [], ["result"]), dependencies=dependencies)
+        self.assembly.object("asterion.profile", "asterion:profile", {"content": {}, "data": data or {}, "operations": self.assembly.operations})
+        native = self.assembly.finish()
+        exports = {**native["exports"], "asterion.profile": {"object": self.profile,
+            "contract": ordinary_contract("regression", "profile", [], ["native"]), "policy": {},
+            "closureRoots": [{"table": "objects", "id": self.profile}]}}
+        path = self.root / "native-Theme-arithmetic.asterion"
+        trust = {self.namespace: [self._public]}
+        self.library.construct({"construct": True, "edit": True, "path": str(path), "namespace": self.namespace,
+            "profile": "K07", "signingKeyFile": str(self.key), "trustedKeys": trust,
+            "records": native["records"], "chunks": native["chunks"], "exports": exports,
+            "ownedRoots": native["ownedRoots"], "evidenceRoots": [], "validationReceipts": []})
+        with self.library.open(path, trustedKeys=trust, compute=True) as session:
+            return session.request({"method": "nativeInvoke", "operation": "regression", "inputs": {}})["result"]["result"]
+
+    def native_construction(self, *, status="supported", units="m", mode="object"):
+        measurement = {"value": [2.0], "role": "contact-position", "nativeType": "native:point-1D",
+            "units": units, "frame": "authored-world", "status": status,
+            "evidence": ["authored-mathematical-measurement"], "uncertainty": None}
+        if mode == "object":
+            identity = self.assembly.object("measurement", "native:measurement", {"measurement": measurement})
+            request = R(namespace=G(V("context"), "/namespace"), revision=G(V("context"), "/revision"), id=C(identity))
+        else:
+            self.assembly.program("measure-native", Program(R(measurement=C(measurement))),
+                ordinary_contract("regression", "measure-native", [], ["measurement"]))
+            request = R(namespace=G(V("context"), "/namespace"), revision=G(V("context"), "/revision"),
+                operation=C(self.assembly.operation("measure-native")), inputs=C({}))
+        binding = {"mode": mode, "request": request, "required": True, "dependencies": [],
+            "meaning": {"role": "contact-position", "nativeType": "native:point-1D", "units": "m", "frame": "authored-world"},
+            "paths": {field: "/measurement/" + field for field in measurement}, "acceptedStatuses": ["supported"],
+            "shape": [1], "valueType": "number"}
+        construction = {"nativeInputs": {"contact": binding},
+            "variables": {"x": {"units": "m", "frame": "authored-world", "minimum": -3.0, "maximum": 3.0,
+                "step": 0.01, "initial": C(0.0)}},
+            "constraints": {"contact": {"kind": "vector-equality", "obligation": "mandatory", "authority": self.namespace,
+                "scope": "authored-contact", "units": "m", "frame": "authored-world", "scale": 1.0, "tolerance": 1e-8, "weight": 1.0,
+                "left": {"vector": [{"variable": "x"}]}, "right": {"nativeInput": "contact"}}},
+            "solver": {"iterations": 24, "lineSearchSteps": 16, "damping": 1e-6, "stepTolerance": 1e-12},
+            "materialize": R(position=V("values"))}
+        functions = scene_math()
+        compile_solver("measured-contact", construction, functions)
+        source = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(self.profile), limit=C(1))}
+        return Program(L([("source", source)], R(result=Call("measured-contact/solve", C({"native": {}}),
+            R(namespace=G(V("source"), "/namespace"), revision=G(V("source"), "/revision"))))), functions)
+
+    def test_native_object_measurement_drives_actual_fitted_construction(self):
+        result = self.invoke(self.native_construction())
+        self.assertTrue(result["verification"]["hardValid"])
+        self.assertAlmostEqual(result["native"]["position"][0], 2.0, places=7)
+        self.assertTrue(result["nativeInputs"]["contact"]["available"])
+        self.assertEqual(result["nativeInputs"]["contact"]["receipt"]["kind"], "native-object-read")
+
+    def test_actual_owned_producer_is_invoked_before_the_pure_solve(self):
+        result = self.invoke(self.native_construction(mode="invoke"))
+        self.assertTrue(result["verification"]["hardValid"])
+        self.assertAlmostEqual(result["parameters"]["x"], 2.0, places=7)
+        self.assertTrue(result["nativeInputs"]["contact"]["receipt"])
+
+    def test_unknown_native_measurement_cannot_be_substituted_by_a_success_value(self):
+        result = self.invoke(self.native_construction(status="unknown"))
+        self.assertEqual(result["state"], "unresolved-native-inputs")
+        self.assertIsNone(result["native"])
+        self.assertIsNone(result["verification"])
+        self.assertEqual(result["missingInputs"], ["contact"])
+        self.assertEqual(result["nativeInputs"]["contact"]["status"], "unknown")
+        self.assertFalse(result["globalInfeasibilityProved"])
+
+    def test_same_numeric_value_in_wrong_units_remains_unresolved(self):
+        result = self.invoke(self.native_construction(units="cm"))
+        self.assertEqual(result["state"], "unresolved-native-inputs")
+        self.assertFalse(result["nativeInputs"]["contact"]["observations"]["semanticMatch"])
+        self.assertIsNone(result["nativeInputs"]["contact"]["value"])
+
+    def test_portable_theme_refinement_matches_shared_role_and_parameter_authority(self):
+        theme = theme_authority()
+        compiled = compile_theme(theme)
+        result = self.invoke(Program(R(result=Call("theme_resolve", C(theme), C("one"))), compiled["functions"]))
+        self.assertEqual(result, resolve_theme(theme)["one"])
+
+    def test_native_2D_window_and_semantic_distinction_are_actual_predicates(self):
+        functions = scene_math()
+        window = constraint_terms({"kind": "screen-window", "window": [-1.0, 1.0, -2.0, 2.0], "point": {"value": [2.0, 0.0]}}, [])
+        distinct = constraint_terms({"kind": "semantic-distinct", "obligation": "mandatory", "values": {"value": ["same", "same"]}}, [])
+        result = self.invoke(Program(R(result=R(window=window, distinct=distinct)), functions))
+        self.assertEqual(result, {"window": [0.0, 1.0, 0.0, 0.0], "distinct": [1.0]})
+
+
+if __name__ == "__main__":
+    unittest.main()

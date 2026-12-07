@@ -64,7 +64,8 @@ def discourse_program(namespace,plan,operations):
             at(get(var("selected"),"/records"),const(0)),"actual-pinned-narrative-memory"),"/value")))),
         ("captured",record(instruction=get(inputs,"/instruction"),nativeMemory=var("memory"),
             sourceText=branch(compare("eq",var("source_document"),const(None)),const(None),get(var("source_document"),"/text")),
-            protected=get(inputs,"/protectedAssertions",[]),protectedSpans=get(inputs,"/protectedSpans",[]))),
+            protected=get(inputs,"/protectedAssertions",[]),protectedSpans=get(inputs,"/protectedSpans",[]),
+            documentContext=get(inputs,"/documentContext",None))),
         ("planning",call("discourse.search",var("memory"),var("captured"),get(inputs,"/protectedAssertions",[]),get(inputs,"/seed"),get(inputs,"/deterministic",False))),
         ("encoded",get(var("planning"),"/encoded")),
         ("selected",get(var("planning"),"/selected")),
@@ -94,5 +95,8 @@ def discourse_program(namespace,plan,operations):
         grammarSurfacePreserved=branch(grammar_mode,compare("eq",var("text"),get(var("document"),"/value/text")),const(None)),
         planSearch=get(var("planning"),"/trace"),
         seed=get(inputs,"/seed"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
+    if plan.get("continuation_protocol") == "asterion.continuation/1":
+        from .document_continuation_native import document_task_program
+        return document_task_program(namespace,plan,entries,functions,bind(values,retained))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,
         "body":bind(values,native_result("E07",namespace,plan,payload=retained,construction=retained,encoded=var("encoded_output"),format_="txt",medium="media:text"))}

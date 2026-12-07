@@ -8,9 +8,9 @@ use serde_json::{json,Value};
 use sha2::{Digest as HashDigest,Sha256};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet},path::PathBuf,str::FromStr,sync::{Arc,atomic::{AtomicBool,Ordering}}};
 
-struct NativeAdmission{files:BTreeMap<(String,String),PathBuf>,trust:TrustedKeys,verified:RefCell<BTreeSet<String>>}
+pub(crate) struct NativeAdmission{files:BTreeMap<(String,String),PathBuf>,trust:TrustedKeys,verified:RefCell<BTreeSet<String>>}
 impl NativeAdmission{
-    fn new(q:&Value)->Result<Self>{
+    pub(crate) fn new(q:&Value)->Result<Self>{
         let mut files=BTreeMap::new();
         if let Some(values)=q["files"].as_array(){for value in values{
             let namespace=operative::field(value,"namespace")?.to_owned();let revision=operative::field(value,"revision")?.to_owned();let path=PathBuf::from(operative::field(value,"path")?);
@@ -150,7 +150,8 @@ pub fn run_next(q:&Value,outer:Arc<AtomicBool>,execute:&mut dyn FnMut(&StageCall
     mutation(q)?;if q["executionAuthorized"]!=true{return Err("E_PERMISSION: separately authorized execution phase required".into());}
     let mut b=Budget::new(limits(q)?,&outer);let mut journal=Journal::open(operative::field(q,"journal")?,policy(q)?,true,&mut b)?;
     let a=NativeAdmission::new(q)?;let after=q.get("after").filter(|v|!v.is_null()).map(|v|serde_json::from_value::<QueueCursor>(v.clone())).transpose()?;
-    let attempt=journal.claim(operative::field(q,"worker")?,after,&a,&mut b)?;
+    let attempt=if let Some(id)=q["task"].as_str(){journal.claim_task(operative::field(q,"worker")?,id,&a,&mut b)?}
+        else{journal.claim(operative::field(q,"worker")?,after,&a,&mut b)?};
     let Some(lease)=attempt.lease else{return Ok(json!({"status":"pending","after":attempt.after,"reasons":attempt.pending,"executed":false}))};
     let stage_cancel=Arc::new(AtomicBool::new(outer.load(Ordering::Acquire)));
     let execution=(||->Result<tasks::TaskState>{

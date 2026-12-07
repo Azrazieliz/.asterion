@@ -43,6 +43,37 @@ public final class NativePackage implements Closeable {
         return NexusOriginalImport.construct(this,context,constructionJson,expectedNexusPackage,
                 trustedNexusSigner,expectedImportCapability,nexusActionPayload,evidenceObject);
     }
+    /** Capture one original selected through Android's granted document picker.
+     * The bounded staging file exists only while nativeImport creates its real
+     * immutable evidence file. Durable tasks retain that exact native source
+     * through the existing journal before the host session can be closed. */
+    public String importGrantedUri(android.content.Context context, android.net.Uri uri, long maximumBytes) throws IOException {
+        if(uri==null||!"content".equals(uri.getScheme())||maximumBytes<=0)throw new IOException("E_PERMISSION: a bounded granted content URI is required");
+        String mime=context.getContentResolver().getType(uri);if(mime==null)mime="application/octet-stream";
+        String filename="Selected original";
+        try(android.database.Cursor cursor=context.getContentResolver().query(uri,
+                new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+            if(cursor!=null&&cursor.moveToFirst())filename=cursor.getString(0);
+        }
+        File temporary=File.createTempFile("asterion-selected-",".input",context.getCacheDir());
+        try{
+            long total=0;
+            try(java.io.InputStream input=context.getContentResolver().openInputStream(uri);
+                    java.io.FileOutputStream output=new java.io.FileOutputStream(temporary)){
+                if(input==null)throw new IOException("E_UNAVAILABLE: the selected original cannot be read");
+                byte[] block=new byte[65536];int count;
+                while((count=input.read(block))!=-1){
+                    if(Thread.currentThread().isInterrupted())throw new IOException("E_CANCELLED: original media selection");
+                    if(count==0)continue;if(total>maximumBytes-count)throw new IOException("E_RESOURCE_EXHAUSTED: selected original exceeds this input slot's byte grant");
+                    output.write(block,0,count);total+=count;
+                }
+                output.getFD().sync();
+            }
+            try{return request(new org.json.JSONObject().put("method","nativeImport").put("path",temporary.getCanonicalPath())
+                .put("filename",filename).put("mime",mime).put("maximumBytes",maximumBytes).toString());}
+            catch(org.json.JSONException error){throw new IOException("E_TYPE: original media input descriptor",error);}
+        }finally{if(!temporary.delete())temporary.deleteOnExit();}
+    }
     public int[] frame(int width, int height) throws IOException { return frame0(handle.get(), width, height); }
     public byte[] range(String resource, long start, long end) throws IOException {
         return range0(handle.get(), resource, start, end);

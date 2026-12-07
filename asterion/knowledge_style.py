@@ -765,6 +765,9 @@ def compile_style_program(style, profile_id=None, operation_bindings=None):
             changed = compile_selection(rule, identity)
         elif rule["kind"] == "topology-rewrite":
             changed = compile_topology(rule, identity, functions)
+        elif rule["kind"] == "color-response":
+            from .knowledge_style_response import compile_color_response
+            changed = compile_color_response(rule, identity)
         elif rule["kind"] == "owned-learned":
             if rule["mechanism"] not in bindings:
                 fail("unacquired_style_operator", "Learned Style operation needs its actual owned contract and mechanism", rule=identity)

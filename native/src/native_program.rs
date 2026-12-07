@@ -630,6 +630,9 @@ impl Machine<'_,'_,'_>{
                     "sin"=>libm::sin(unary()?),"cos"=>libm::cos(unary()?),"exp"=>libm::exp(unary()?),"log"=>libm::log(unary()?),
                     "acos"=>{if args.len()!=1||!(-1.0..=1.0).contains(&args[0]){return Err("E_RANGE: acos requires one finite operand in [-1,1]".into());}libm::acos(args[0])},
                     "atan2"=>{let(y,x)=binary()?;if y==0.&&x==0.{return Err("E_RANGE: atan2 has no direction at the origin".into());}libm::atan2(y,x)},
+                    "sinc-sqrt"|"cos-sqrt"=>{if args.len()!=1{return Err("E_TYPE: smooth squared-angle unary arity".into());}
+                        self.budget.charge(crate::owned_mechanics::rotation::WORK,0)?;
+                        crate::owned_mechanics::rotation::value_derivative(name(e,"operator")?,args[0])?.0},
                     "floor"=>libm::floor(unary()?),"ceil"=>libm::ceil(unary()?),
                     _=>return Err("E_UNSUPPORTED: arithmetic operator".into()),
                 };finite(answer)?

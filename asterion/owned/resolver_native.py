@@ -126,6 +126,9 @@ def normalize_catalog(catalog, namespace, records):
     catalog.setdefault("creative_operations", {})
     catalog.setdefault("editable_fields", {})
     catalog.setdefault("protected", {})
+    # This switch enables the existing machine-facing K07 catalog in the
+    # ordinary owned conversational resolver; it does not create taxonomy UI.
+    catalog.setdefault("canonical_maintenance", False)
     required = ("query_limit", "max_query_depth", "max_patch_changes", "permitted_effects", "retention")
     if any(key not in catalog for key in required):
         raise OwnedFault("incomplete_catalog", "Resolver lacks explicit query/edit authority limits")
@@ -157,7 +160,7 @@ def normalize_catalog(catalog, namespace, records):
         declaration.setdefault("evidence", [])
         declaration.setdefault("preconditions", [])
         declaration.pop("current", None)
-    if not any(indexed.values()) and not catalog["editable_fields"] and not catalog["creative_operations"]:
+    if not any(indexed.values()) and not catalog["editable_fields"] and not catalog["creative_operations"] and not catalog["canonical_maintenance"]:
         raise OwnedFault("incomplete_catalog", "Resolver has no actual operational knowledge")
     return catalog
 
@@ -187,8 +190,12 @@ def request_program(namespace, catalog_id, decoder_id):
         ("stored", get(at(get(var("query"), "/records"), const(0)), "/value")),
         ("fields", {"op": "object", "entries": map_({"op": "entries", "value": get(var("stored"), "/editable_fields")},
                                                       "field", call("read_field", var("field"), ctx))}),
+        ("canonical", branch(get(var("stored"), "/canonical_maintenance", False),
+            {"op": "native.query", "request": record(namespace=ns, revision=revision,
+                operation=const("canonicalCatalog"), mode=const("conversationSchema"))},
+            const({"schemas": [], "namespaces": []}))),
     ], require(compare("eq", get(var("stored"), "/namespace"), ns),
-        merge(var("stored"), record(revision=revision, editable_fields=var("fields"))), "catalog-owner-mismatch")))
+        merge(var("stored"), record(revision=revision, editable_fields=var("fields"), canonical=var("canonical"))), "catalog-owner-mismatch")))
 
     functions["query_schemas"] = function(["catalog"], {"op": "fold", "value": const(["objects", "assertions", "relations", "mechanisms"]),
         "itemName": "kind", "accumulatorName": "result", "initial": const([]), "body": bind([
@@ -219,7 +226,7 @@ def request_program(namespace, catalog_id, decoder_id):
             map_({"op": "entries", "value": get(cat, "/creative_operations")}, "entry", schema_object({
                 "kind": schema_const(const("creative")), "operation": schema_const(at(var("entry"), const(0))),
                 "inputs": get(at(var("entry"), const(1)), "/input_schema")})), const([]))),
-        ("alternatives", concat(var("queries"), var("traversals"), var("edits"), var("creatives")),
+        ("alternatives", concat(var("queries"), var("traversals"), var("edits"), var("creatives"), get(cat, "/canonical/schemas", []))),
     ], require(compare("gt", {"op": "length", "value": var("alternatives")}, const(0)),
                record(oneOf=var("alternatives")), "no-native-scope")))
 
@@ -263,9 +270,16 @@ def request_program(namespace, catalog_id, decoder_id):
             reconciliation=call("field_union", var("changes"), cat, const("reconciliation")), effects=var("effects"),
             retention=get(cat, "/retention"), interpreted_intent=get(ctx, "/utterance"))), "invalid-or-conflicting-edit")))
 
-    functions["compile"] = function(["proposal", "context", "catalog"], branch(compare("eq", get(proposal, "/kind"), const("query")),
+    functions["compile_canonical"] = function(["proposal", "context", "catalog"], bind([
+        ("resolved", {"op": "native.query", "request": record(namespace=ns, revision=revision,
+            operation=const("canonicalCatalog"), mode=const("prepare"), action=get(proposal, "/action"), context=ctx)}),
+    ], require(compare("eq", get(var("resolved"), "/complete"), const(True)),
+        get(var("resolved"), "/interpretations"), "canonical-resolution-incomplete")))
+
+    functions["compile"] = function(["proposal", "context", "catalog"], branch(compare("eq", get(proposal, "/kind"), const("canonical")),
+        call("compile_canonical", proposal, ctx, cat), array(branch(compare("eq", get(proposal, "/kind"), const("query")),
         call("compile_query", proposal, ctx, cat), branch(compare("eq", get(proposal, "/kind"), const("edit")),
-        call("compile_edit", proposal, ctx, cat), call("compile_creative", proposal, ctx, cat))))
+        call("compile_edit", proposal, ctx, cat), call("compile_creative", proposal, ctx, cat))))))
 
     body = bind([
         ("context", {"op": "input", "path": "/context"}),
@@ -274,7 +288,8 @@ def request_program(namespace, catalog_id, decoder_id):
         ("decoded", {"op": "native.invoke", "request": record(namespace=ns, revision=revision, operation=const(decoder_id),
             inputs=record(captured_context=record(context=ctx, native_catalog=cat), value_schema=var("schema")))}),
         ("result", get(var("decoded"), "/result")),
-        ("interpretations", unique(map_(get(var("result"), "/values"), "candidate", call("compile", get(var("candidate"), "/value"), ctx, cat)))),
+        ("interpretations", unique({"op": "fold", "value": get(var("result"), "/values"), "itemName": "candidate",
+            "initial": const([]), "body": concat(var("acc"), call("compile", get(var("candidate"), "/value"), ctx, cat))})),
     ], require(compare("eq", get(ctx, "/numeric_policy"), const("strict-reference-v1")),
         record(complete=get(var("result"), "/complete"), interpretations=var("interpretations"),
                context_hash={"op": "digest", "domain": "resolved-context", "value": ctx},

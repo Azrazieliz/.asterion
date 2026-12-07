@@ -46,6 +46,10 @@ pub struct Change {
 pub enum Interpretation {
     Query{namespace:String,query:Value,referents:BTreeSet<String>},
     Edit{patch:Patch},
+    /// Dedicated canonical publication preserves indexed names, relationships
+    /// and allocation history in one guarded K07 transaction. Generic patches
+    /// remain unable to bypass that namespace authority.
+    Canonical{namespace:String,expected_revision:String,action:Value,referents:BTreeSet<String>},
     Creative{namespace:String,operation:String,inputs:Value,referents:BTreeSet<String>},
 }
 pub trait Resolver {
@@ -96,7 +100,8 @@ impl Context {
 }
 fn references(i:&Interpretation)->(&str,BTreeSet<String>) {
     match i {
-        Interpretation::Query{namespace,referents,..}|Interpretation::Creative{namespace,referents,..}=>(namespace,referents.clone()),
+        Interpretation::Query{namespace,referents,..}|Interpretation::Creative{namespace,referents,..}|
+        Interpretation::Canonical{namespace,referents,..}=>(namespace,referents.clone()),
         Interpretation::Edit{patch}=>(patch.namespace.as_str(),patch.targets.iter().map(|c|c.id.clone()).collect()),
     }
 }
@@ -122,6 +127,13 @@ pub(crate) fn ground(i:&Interpretation,c:&Context,s:&dyn Snapshot,l:&Lease,b:&mu
         }
         Interpretation::Creative{..}=>{
             if c.creative_authorization.is_none(){return Err("E_CONTEXT: open creative choice not authorized".into());}
+        }
+        Interpretation::Canonical{expected_revision,action,..}=>{
+            if expected_revision!=s.revision()||!l.effects.contains("candidate.write")||
+                action["contextId"]!=c.fingerprint()?||action["intent"]!=c.utterance||
+                !matches!(action["operation"].as_str(),Some("add"|"update"|"retire")){
+                return Err("E_PERMISSION: canonical request lacks its exact captured owner edit scope".into());
+            }
         }
         _=>{},
     }

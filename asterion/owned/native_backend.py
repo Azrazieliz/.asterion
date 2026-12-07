@@ -7,11 +7,38 @@ session, where exact source revisions and source-issued grants are checked.
 from __future__ import annotations
 
 from dataclasses import fields, is_dataclass
+from contextlib import contextmanager
 from fractions import Fraction
 from hashlib import sha256
 import math
 
 from .contracts import NativeHandle, NativeContext, Offer, OwnedFault, canonical
+
+
+@contextmanager
+def _native_grant(budget,limits):
+    """Spend an effectful call's admitted slice before it can do any work.
+
+    Collection workers share an atomic parent reservation. Ordinary invocation
+    budgets reserve their own counters. A missing/invalid receipt never refunds
+    work after cancellation or an interrupted native call.
+    """
+    if hasattr(budget,"native_call"):
+        with budget.native_call(limits) as debit:
+            yield debit
+        return
+    work,output=limits["work"],limits["output_bytes"]
+    budget.charge(work=work,output=output)
+    debit={"limits":dict(limits),"work":work,"output":output}
+    try:
+        yield debit
+    finally:
+        used_work,used_output=debit["work"],debit["output"]
+        valid=type(used_work) is int and type(used_output) is int and 0<=used_work<=work and 0<=used_output<=output
+        if not valid:
+            raise OwnedFault("invalid_receipt","Native debit is outside the actual pre-admitted invocation grant")
+        budget.work-=work-used_work
+        budget.output_bytes-=output-used_output
 
 
 def native_value(value, *, budget=None):
@@ -115,6 +142,57 @@ def tensor_values(value, *, budget=None):
     return value
 
 
+def metered_host_call(call,request,budget):
+    """Use a real native host call inside its caller's current resource grant.
+
+    Host-only publication/inspection calls use this same accounting boundary
+    without fabricating a consumer namespace, clip or native operation offer.
+    """
+    budget.charge()
+    limits={"work":budget.max_work-budget.work,"read_bytes":budget.max_bytes,
+        "output_bytes":budget.max_outputs-budget.output_bytes,
+        "memory_bytes":budget.max_bytes-budget.reservations,"depth":128,
+        "branches":max(1,budget.max_work-budget.work)}
+    supplied=request.get("budget",{})
+    if set(supplied)-limits.keys() or any(type(value) is not int or value<=0 for value in supplied.values()):
+        raise OwnedFault("invalid_budget","Native host call has an invalid explicit resource ceiling")
+    limits={name:min(value,supplied.get(name,value)) for name,value in limits.items()}
+    before=budget.reservations
+    retained=0
+    try:
+        encoded=native_value({**request,"budget":limits},budget=budget)
+        raw_size=len(canonical(encoded))
+        budget.charge(work=raw_size,reserve=raw_size*3)
+        limits["work"]=min(limits["work"],budget.max_work-budget.work)
+        available=budget.max_bytes-budget.reservations
+        reply_bytes=min(limits["output_bytes"],max(0,(available-65536)//160))
+        if limits["work"]<=0 or reply_bytes<=0:
+            raise OwnedFault("resource_exhausted","No admitted space/work remains for an actual native call and reply")
+        budget.charge(reserve=reply_bytes*80+65536)
+        limits["memory_bytes"]=min(limits["memory_bytes"],budget.max_bytes-budget.reservations)
+        limits["output_bytes"]=reply_bytes
+        limits["branches"]=min(limits["branches"],limits["work"])
+        with _native_grant(budget,limits) as debit:
+            encoded["budget"]=debit["limits"]
+            if "maximumWork" in encoded:
+                encoded["maximumWork"]=min(encoded["maximumWork"],debit["limits"]["work"])
+            result=call(encoded)
+            size=len(canonical(result))
+            receipt=result.get("receipt",result.get("budget",{}))
+            if "work" in receipt:debit["work"]=receipt["work"]
+            elif "fuel" in receipt and "hostWork" in receipt:
+                debit["work"]=receipt["fuel"]+receipt["hostWork"]
+            debit["output"]=max(size,receipt.get("outputBytes",size))
+        budget.charge(work=size)
+        # The returned value remains live after this call. Keep its bounded
+        # decoded-tree allocation in the invoking scope; collection workers
+        # release that scope only after using/journaling the actual result.
+        retained=size*80+65536
+        return result
+    finally:
+        budget.release(budget.reservations-before-retained)
+
+
 class SessionBackend:
     def __init__(self, session, *, expected_namespace, expected_revision):
         if getattr(session, "native", False) is not True:
@@ -126,31 +204,9 @@ class SessionBackend:
             raise OwnedFault("stale_receipt", "Selected native consumer differs from its exact pin")
 
     def _request(self, request, budget):
-        budget.charge()
-        limits = {"work": budget.max_work - budget.work, "read_bytes": budget.max_bytes,
-                  "output_bytes": budget.max_outputs - budget.output_bytes,
-                  "memory_bytes": budget.max_bytes - budget.reservations, "depth": 128,
-                  "branches": max(1, budget.max_work - budget.work)}
         expected = self.revision if request.get("method") == "clipAttach" else request.get("revision", self.revision)
-        before=budget.reservations
-        try:
-            encoded = native_value({**request, "expected": expected, "consumerRevision": self.revision, "hostView": False, "budget": limits},budget=budget)
-            raw_size = len(canonical(encoded))
-            budget.charge(work=raw_size, reserve=raw_size)
-            if budget.max_work <= budget.work:
-                raise OwnedFault("resource_exhausted", "Native request encoding exhausted its work grant")
-            encoded["budget"]["work"] = budget.max_work-budget.work
-            encoded["budget"]["memory_bytes"] = budget.max_bytes-budget.reservations
-            if "maximumWork" in encoded:
-                encoded["maximumWork"] = min(encoded["maximumWork"], encoded["budget"]["work"])
-            result = self.session.request(encoded)
-            size = len(canonical(result))
-            receipt = result.get("receipt", result.get("budget", {}))
-            work = receipt.get("work", receipt.get("fuel", 0) + receipt.get("hostWork", 0))
-            budget.charge(work=work, output=size)
-            return result
-        finally:
-            budget.release(budget.reservations-before)
+        return metered_host_call(self.session.request,{**request,"expected":expected,
+            "consumerRevision":self.revision,"hostView":False},budget)
 
     def attach(self, *, namespace, revision, manifest_chunk, policy, budget, recipient=None):
         request = {"method": "clipAttach", "namespace": namespace, "revision": revision,

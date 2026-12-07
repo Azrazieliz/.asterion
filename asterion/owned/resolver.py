@@ -51,6 +51,11 @@ def proposal_schema(context, catalog):
         for operation, signature in sorted(catalog.get("creative_operations", {}).items()):
             queries.append(object_schema({"kind": {"const": "creative"}, "operation": {"const": operation},
                                           "inputs": signature["input_schema"]}))
+    if catalog.get("canonical_maintenance"):
+        canonical_catalog = catalog.get("canonical", {})
+        if canonical_catalog.get("revision") != catalog["revision"] or canonical_catalog.get("complete") is not True:
+            raise OwnedFault("stale_receipt", "Canonical syntax must come from the complete pinned native authority catalog")
+        queries.extend(canonical_catalog["schemas"])
     if not queries:
         raise OwnedFault("unavailable_scope", "No native operation is available in this captured scope")
     return {"oneOf": queries}
@@ -108,9 +113,32 @@ def compile_operation(proposal, context, catalog):
             "interpreted_intent": context["utterance"]}}
 
 
+def compile_interpretations(proposal, context, catalog, native_query, budget):
+    """Use the same indexed canonical compiler as the portable native closure.
+
+    The bridge is an existing native query capability, not a local ID allocator
+    or a second canonical store. It returns all grounded alternatives, including
+    alias and relationship ambiguity, before any owner-authorized publication.
+    """
+    if proposal.get("kind") != "canonical":
+        return [compile_operation(proposal, context, catalog)]
+    if not catalog.get("canonical_maintenance") or native_query is None or budget is None:
+        raise OwnedFault("unavailable_scope", "Canonical interpretation requires the actual pinned native query capability")
+    result = native_query({"operation": "canonicalCatalog", "namespace": catalog["namespace"],
+                          "revision": catalog["revision"], "mode": "prepare",
+                          "context": context, "action": proposal["action"]}, budget)
+    if result.get("complete") is not True or result.get("revision") != catalog["revision"]:
+        raise OwnedFault("resumable_pause", "Canonical native resolution is incomplete or changed revision")
+    interpretations = result.get("interpretations")
+    if not isinstance(interpretations, list) or len(interpretations) > 1024:
+        raise OwnedFault("invalid_interpretation", "Canonical native compiler returned an invalid alternative set")
+    return interpretations
+
+
 class RequestResolver:
-    def __init__(self, bundle, tokenizer, policy, catalog_reader):
+    def __init__(self, bundle, tokenizer, policy, catalog_reader, *, native_query=None):
         self.bundle, self.tokenizer, self.policy, self.catalog_reader = bundle, tokenizer, policy, catalog_reader
+        self.native_query = native_query
         if bundle.model.spec.profile != "E07":
             raise OwnedFault("incompatible_resolver", "Resolver must own an acquired native language architecture")
 
@@ -120,6 +148,11 @@ class RequestResolver:
         if captured["numeric_policy"] != "strict-reference-v1" or captured["resolver_revision"] != self.bundle.revision:
             raise OwnedFault("stale_receipt", "Resolver or numerical policy differs from captured context")
         catalog = self.catalog_reader(captured, budget)
+        if catalog.get("canonical_maintenance"):
+            if self.native_query is None:
+                raise OwnedFault("unavailable_scope", "Canonical language resolution requires the existing native query capability")
+            catalog = {**catalog, "canonical": self.native_query({"operation": "canonicalCatalog",
+                "namespace": catalog["namespace"], "revision": catalog["revision"], "mode": "conversationSchema"}, budget)}
         schema = proposal_schema(captured, catalog)
         # Full context is retained and encoded; a capacity failure is explicit.
         # It is neither summarized by an external model nor silently truncated.
@@ -139,20 +172,20 @@ class RequestResolver:
         interpretations, rejected = {}, []
         for candidate in decoded["values"]:
             try:
-                operation = compile_operation(candidate["value"], captured, catalog)
-                interpretations[canonical(operation)] = operation
+                for operation in compile_interpretations(candidate["value"], captured, catalog, self.native_query, budget):
+                    interpretations[canonical(operation)] = operation
             except OwnedFault as failure:
                 rejected.append({"code": failure.code, "details": failure.details})
         return {"complete": decoded["complete"], "interpretations": [v for _, v in sorted(interpretations.items())],
                 "context_hash": digest(captured), "catalog_hash": digest(catalog), "resolver": self.bundle.revision,
                 "policy": self.policy.revision, "decode": decoded.get("bounded_search"), "rejected": rejected}
 
-    def acquisition_example(self, context, catalog, proposal):
+    def acquisition_example(self, context, catalog, proposal, *, native_budget=None):
         """Aligned request→typed-operation supervision for authorized acquisition."""
         schema = proposal_schema(context, catalog)
         if not validate(proposal, schema):
             raise OwnedFault("invalid_evidence", "Annotated operation violates the actual native schema")
-        compile_operation(proposal, context, catalog)
+        compile_interpretations(proposal, context, catalog, self.native_query, native_budget)
         brief = self.tokenizer.encode(canonical({"context": context, "native_catalog": catalog}).decode("utf-8"), bos=True, eos=True)
         target = self.tokenizer.encode(canonical(proposal).decode("utf-8"), bos=True, eos=True)
         return {"brief_tokens": [brief], "tokens": [target[:-1]], "targets": [target[1:]],

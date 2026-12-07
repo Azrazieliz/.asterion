@@ -163,6 +163,7 @@ class ExecutableNativeConstructor:
                 "contract":contract(context_entry,["text"],["context","mask","tokenCount"])}
             entries.append(context_descriptor)
             operation="produce/"+label
+            document_task_operation=None
             native_entries={"context":context_entry}
             defaults={"namespace":assembly.namespace,"task":{},"selection":None,"deterministic":False,"nativeInputs":{}}
             if item.derivative in ("E01","E02","E03","E04"):
@@ -182,7 +183,7 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],
-                                permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned")
+                                permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned",documentContext=None,documentPlan=None)
             elif item.derivative=="E08":
                 defaults.update(taxonomy=None,characters=[])
             plan={"operation":operation,"entries":native_entries,"max_input_bytes":maximum_input,"mode":"creative",
@@ -302,6 +303,8 @@ class ExecutableNativeConstructor:
                             plans.append({**plan,"operation":task_operation,"kind":"native-spectral-image","physical_context_count":physical_context_count,
                                 "checkpoint_input":checkpoint_input,"mode":"deterministic","continuation_protocol":"asterion.continuation/1",
                                 "input_defaults":{},"request_defaults":physical_defaults,
+                                "request_contract":contract(physical_operation,["instruction","seed","revision",*physical_defaults],
+                                    ["artifacts","objects","outputs","construction","state"],nullable=physical_defaults),
                                 "contract":contract(task_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                                     ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
                             physical_action.update(taskOperation=task_operation,continuationProtocol="asterion.continuation/1")
@@ -393,16 +396,24 @@ class ExecutableNativeConstructor:
                     native_capacity+references["maximum_views"]*reference_count)
                 native_entries["export"]=codec(prefix+"glb","glb")
             elif item.derivative=="E07":
+                from .document_continuation_native import document_limits, outline_schema
+                continuation=document_limits(profile["document_continuation"])
+                if continuation["maximum_passage_bytes"]>min(profile["document_bytes"],assets["semantic_limits"]["maximum_text_bytes"],
+                        assets["revision_limits"]["maximum_result_bytes"]):
+                    raise OwnedFault("invalid_resource_profile","Long-document passages exceed their actual decoder/parser/revision profile")
+                if continuation["maximum_document_bytes"]*6+64>maximum_input:
+                    raise OwnedFault("invalid_resource_profile","Whole conventional document export lacks its bounded literal input capacity")
                 plan.update(kind="native-discourse-document",plan_capacity=profile["token_capacity"],
                     discourse_limits=assets["discourse_limits"],semantic_calibration=assets["semantic_calibration"],revision_limits=assets["revision_limits"],
                     semantic_limits=assets["semantic_limits"],semantic_parser_calibration=assets["semantic_parser_calibration"],
-                    discourse_repair_limits=assets["discourse_repair_limits"])
+                    discourse_repair_limits=assets["discourse_repair_limits"],document_continuation=continuation)
                 context_descriptor.update(input_name="captured_context",text_only=False,
                     contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                 memory=NarrativeMemory.from_record({"entities":{},"assertions":{},"events":{}})
                 native_entries["plan"]=decoder(prefix+"plan",plan_schema(memory,**assets["discourse_limits"]),"planner",profile,context_capacity,dynamic_schema="value_schema")
                 native_entries["plan_context"]=tensor(prefix+"plan-context","sequence.context",{"tokens":[1,profile["token_capacity"]],"native":context_shape,"native_mask":[1,1,1,context_capacity]},root="planner",outputs=["context","mask"])
                 native_entries["document"]=decoder(prefix+"document",object_schema({"text":{"type":"string","minLength":1,"maxLength":profile["document_bytes"]}}),"",profile,context_capacity+profile["token_capacity"])
+                native_entries["document_outline"]=decoder(prefix+"document-outline",outline_schema(continuation),"planner",profile,context_capacity,captured=True)
                 if assets.get("synchronous_grammar") is not None:
                     from .grammar import admitted_grammar, tree_schema
                     grammar=admitted_grammar(assets["synchronous_grammar"],actual,maximum_document_bytes=profile["document_bytes"])
@@ -424,6 +435,11 @@ class ExecutableNativeConstructor:
                     "tokens":[1,profile["entailment_token_capacity"]],"native":[1,context_capacity+profile["token_capacity"],spec.context_width],
                     "native_mask":[1,1,1,context_capacity+profile["token_capacity"]]},outputs=["logits"])
                 native_entries["export"]=codec(prefix+"text","txt",input_="text")
+                document_task_operation="produce/document-task/"+label
+                plans.append({**plan,"operation":document_task_operation,"mode":"deterministic","continuation_protocol":"asterion.continuation/1","request_contract":plan["contract"],
+                    "input_defaults":{},"request_defaults":defaults,
+                    "contract":contract(document_task_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                        ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
             elif item.derivative=="E08":
                 from .perceptual_native import measurement_program
                 measurement_operation=prefix+"source-measurements"
@@ -529,6 +545,12 @@ class ExecutableNativeConstructor:
                 plan=None
             if plan is not None:
                 plans.append(plan)
+                production_actions={"produce":{"operation":operation,"mode":"creative"}}
+                production_labels={"produce":configuration["action_label"]}
+                if document_task_operation is not None:
+                    production_actions["composeDocument"]={"operation":document_task_operation,"taskOperation":document_task_operation,
+                        "mode":"creative","continuationProtocol":"asterion.continuation/1"}
+                    production_labels["composeDocument"]="Create long document"
                 source_required=item.derivative=="E08"
                 mime=["image/png","image/jpeg","image/webp"] if item.derivative in ("E01","E02","E03","E04","E08") else ["audio/wav","audio/flac","audio/mpeg"] if item.derivative in ("E05","E06") else ["text/plain","text/markdown"] if item.derivative=="E07" else ["text/plain","text/markdown","application/json"]
                 slots=[{"id":"source","label":"Source evidence" if source_required else "Source or reference","acceptedMimeTypes":mime,
@@ -538,7 +560,7 @@ class ExecutableNativeConstructor:
                         "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]})
                 production=assembly.object("production/"+label,"owned:production-interface",{
                     "title":TITLES[item.derivative],"description":configuration["purpose"],"resourceProfile":profile,
-                    "actions":{"produce":{"operation":operation,"mode":"creative"}},"actionLabels":{"produce":configuration["action_label"]},
+                    "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
                     "parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
         if item.derivative=="E09":

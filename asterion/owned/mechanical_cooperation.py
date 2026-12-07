@@ -52,14 +52,14 @@ def cooperation_schema(limits):
 def cooperation_functions(namespace,plan):
     functions={}
     expression=var("expression")
-    operations=("add","sub","mul","div","neg","sqrt","sin","cos","exp","log","atan2","min","max")
+    operations=("add","sub","mul","div","neg","sqrt","sin","cos","exp","log","atan2","min","max","sinc-sqrt","cos-sqrt")
     numerical=const(None)
     for operation in reversed(operations):
         if operation in ("add","mul","min","max"):
             initial=const(0.) if operation=="add" else const(1.) if operation=="mul" else at(var("arguments"),const(0))
             computed=fold(var("arguments"),"argument",initial,arithmetic(operation,var("acc"),var("argument")))
         else:
-            arity=1 if operation in ("neg","sqrt","sin","cos","exp","log") else 2
+            arity=1 if operation in ("neg","sqrt","sin","cos","exp","log","sinc-sqrt","cos-sqrt") else 2
             computed=require(compare("eq",length(var("arguments")),const(arity)),
                 arithmetic(operation,*(at(var("arguments"),const(i)) for i in range(arity))),"actual-source-mechanical-expression-arity")
         numerical=branch(compare("eq",get(expression,"/op"),const(operation)),computed,numerical)

@@ -139,13 +139,14 @@ class OwnedNeutralMaterializer:
     signing-key mechanism, trust roots, destination and capability boundaries.
     It is not inferred from a model path or granted by a clipped file.
     """
-    def __init__(self, native_library, publication, association_committer, *, session=None, registration=None, checkpoint=None):
+    def __init__(self, native_library, publication, association_committer, *, session=None, registration=None, checkpoint=None, budget=None):
         self.library = native_library
         self.publication = dict(publication)
         self.association_committer = association_committer
         self.session = session
         self.registration = None if registration is None else dict(registration)
         self.checkpoint = checkpoint
+        self.budget=budget
         if self.registration is not None and (session is None or self.registration.get("registrationGrant") is not True):
             raise OwnedFault("permission_denied", "Constructed-file inspection requires the authorized host registration scope")
         if self.publication.get("construct") is not True or self.publication.get("edit") is not True:
@@ -158,9 +159,12 @@ class OwnedNeutralMaterializer:
         return self.namespace + ":" + str(uuid.uuid4())
 
     def _host(self, method, fallback, request):
+        from .native_backend import metered_host_call
+        if self.budget is None:
+            raise OwnedFault("invalid_budget","Effectful native materialization needs its invoking construction grant")
         if self.session is not None and getattr(self.session,"edit",False):
-            return self.session.request({**request,"method":method})
-        return fallback(request)
+            return metered_host_call(self.session.request,{**request,"method":method},self.budget)
+        return metered_host_call(fallback,request,self.budget)
 
     def stage(self, item, candidate, witnesses, budget):
         native = deepcopy(candidate.get("native"))
@@ -374,6 +378,9 @@ class OwnedNeutralMaterializer:
                     if descriptor["continuation_protocol"] != "asterion.continuation/1":
                         raise OwnedFault("unsupported_protocol", "Owned production task uses an unknown continuation protocol")
                     records["mechanisms"][identity]["payload"]["continuationProtocol"] = descriptor["continuation_protocol"]
+                    records["mechanisms"][identity]["payload"]["requestDefaults"] = descriptor.get("request_defaults", {})
+                    if descriptor.get("request_contract") is not None:
+                        records["mechanisms"][identity]["payload"]["requestContract"] = descriptor["request_contract"]
         for descriptor in native.get("studies", ()):
             from ..knowledge_providers import native_study
             names = descriptor["operations"]
@@ -401,7 +408,13 @@ class OwnedNeutralMaterializer:
             if not isinstance(tokenizer, ByteTokenizer):
                 tokenizer = ByteTokenizer(tokenizer["merges"])
             policy = asdict(resolver["policy"]) if is_dataclass(resolver["policy"]) else dict(resolver["policy"])
-            catalog = normalize_catalog(resolver["catalog"], self.namespace, records)
+            catalog_source = dict(resolver["catalog"])
+            if item.derivative == "K07":
+                # The ordinary owned resolver reads the actual authority
+                # catalog; canonical names and allocated IDs are not copied
+                # into a separate human-facing taxonomy application.
+                catalog_source["canonical_maintenance"] = True
+            catalog = normalize_catalog(catalog_source, self.namespace, records)
             catalog_id = resource("owned:request-catalog", catalog)
             decoder = lower_decoder(acquired, {"type": "null"}, policy, tokenizer,
                 token_capacity=resolver["token_capacity"], context_capacity=resolver["context_capacity"], schema_input="value_schema")
@@ -472,6 +485,9 @@ class OwnedNeutralMaterializer:
 
     def prepare(self, item, candidate, budget):
         """Materialize an actual private signed candidate before evaluation."""
+        if self.budget is not None and self.budget is not budget:
+            raise OwnedFault("invalid_scope","Materializer cannot switch the live construction grant")
+        self.budget=budget
         prepared = self.stage(item, candidate, {}, budget)
         public = {key: prepared["request"][key] for key in ("namespace", "profile", "records", "exports", "ownedRoots", "evidenceRoots", "dependencies")}
         public["chunks"] = [{key: value for key, value in chunk.items() if key not in ("path", "bytes")}
@@ -533,7 +549,7 @@ class OwnedNeutralMaterializer:
             # owned executable or is returned in a file's display state.
             envelope = {**self.publication, **self.registration, **{key: published[key] for key in required},
                         "method": "nativeRegisterConstructed", "path": staged["request"]["path"]}
-            registered = self.session.request(envelope)
+            registered = self._host("nativeRegisterConstructed",self.session.request,envelope)
             handle = registered.get("targetFile", registered)
             if any(handle.get(key) != published[key] for key in required):
                 raise OwnedFault("stale_receipt", "Constructed-file registration returned a different pinned target")

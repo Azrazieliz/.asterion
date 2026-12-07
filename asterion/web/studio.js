@@ -671,9 +671,16 @@ async function musicGrammar(card, expanded) {
 }
 async function invoke(card, action, inputs = {}) {
   if (action.state !== "bound") throw new Error("The selected operation is not available in this file.");
-  const declaration = native(action.declaration) || {}, creative = (action.mode || declaration.mode) === "creative";
-  const availableInputs = { ...(declaration.inputDefaults || {}), ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs,
+  const declaration = native(action.declaration) || {}, creative = (action.mode || action.binding?.mode || declaration.mode) === "creative",
+    resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
+  const availableInputs = { ...(card.native?.inputDefaults || {}), ...(declaration.inputDefaults || {}), ...(declaration.requestDefaults || {}), ...(action.binding?.requestDefaults || {}), ...(action.binding?.inputs || {}), ...state.task.parameters, ...inputs,
     selections: state.task.selections, controls: state.task.controls, nativeInputs: state.task.inputs, task: state.task };
+  if (resumable) {
+    const name = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
+    if (!name) throw new Error("This task action is not bound to the selected native object.");
+    return rpc("derivativeTask", { ...nativePin(card), operation: "start", object: card.id, action: name,
+      inputs: availableInputs, selection: state.selection, taskContext: state.task });
+  }
   const roles = declaration.contract?.inputs, boundInputs = roles ? Object.fromEntries(Object.keys(roles).filter(name => Object.hasOwn(availableInputs, name)).map(name => [name, availableInputs[name]])) : availableInputs;
   const result = await rpc("derivativeInvoke", { ...nativePin(card), object: card.id, operation: action.operation, creative, inputs: boundInputs, selection: state.selection, task: state.task });
   if (card.handle.namespace === state.file.namespace && result.revision && result.revision !== state.file.revision) await load(); return result;
@@ -688,7 +695,14 @@ async function contextualAction(card, action) {
     if (by("expanded").open) by("expanded").close();
     return showSection(destination);
   }
-  const result = await invoke(card, action); await showContext(card, result.observation || result);
+  const result = await invoke(card, action);
+  if (result.protocol === "asterion.action-task/1") {
+    dispose(true); const box = el("div"), owner = { ...card, viewScope: viewScope(true) };
+    by("expanded-title").textContent = card.title || "Production task"; by("expanded-role").textContent = "Retained work";
+    by("expanded-content").replaceChildren(box); if (!by("expanded").open) by("expanded").showModal();
+    await durableTask(result, box, owner, true); return;
+  }
+  await showContext(card, result.observation || result);
 }
 function acceptsInput(slot, file) {
   const types = slot.acceptedMimeTypes || slot.mimeTypes || [], extensions = slot.extensions || [];
@@ -762,7 +776,70 @@ function producerInputs(offer, task) {
   }
   return result;
 }
+async function durableTask(result, box, owner, expanded, automaticallyRun = true) {
+  const id = result.task?.id; if (!id) throw new Error("The scheduler returned no actual task identity.");
+  const section = el("section", null, "native-task"), heading = el("h3", "Retained production task"),
+    stateText = el("p", null, "caption"), detail = el("p", null, "copy"), controls = el("div", null, "actions"), output = el("div", null, "operation-result"), pin = nativePin(owner);
+  stateText.setAttribute("role", "status"); stateText.setAttribute("aria-live", "polite"); section.append(heading, stateText, detail, controls, output); box.append(section);
+  let live = true, running = false, stopping = false, latest = result, renderedCheckpoint = null;
+  retain(() => { live = false; stopping = true; }, expanded, owner.viewScope);
+  const request = (operation, extra = {}) => rpc("derivativeTask", { ...pin, operation, task: id, ...extra });
+  const draw = async value => {
+    latest = value; if (!live) return; const task = value.task || {}, checkpoint = value.checkpoint || {};
+    stateText.textContent = `${words(task.status || "pending")} · retained stage ${task.stage ?? checkpoint.stage ?? 0}${checkpoint.phase ? " · " + words(checkpoint.phase) : ""}`;
+    proceed.disabled = running || ["completed", "cancelled", "invalidated", "failed"].includes(task.status);
+    pause.disabled = !running && !["queued", "running"].includes(task.status); cancel.disabled = ["completed", "cancelled", "invalidated"].includes(task.status);
+    if (task.status === "completed" && renderedCheckpoint !== task.checkpoint) {
+      const restored = await request("result"); if (!live) return; output.replaceChildren();
+      const rendered = await operationOutputs(restored, output, owner, expanded); if (!rendered) output.append(valueView(restored));
+      renderedCheckpoint = task.checkpoint; detail.textContent = "The complete output and its original execution evidence are retained. Canonical publication is a separate action.";
+    }
+  };
+  const run = async () => {
+    if (running || !live) return; running = true; stopping = false; proceed.disabled = true;
+    try {
+      let value = await request("recover");
+      if (value.task?.status === "paused") value = await request("resume");
+      await draw(value);
+      while (live && !stopping && latest.task?.status === "queued") {
+        detail.textContent = "Computing the next bounded stage. Pause or cancel keeps the last durable checkpoint.";
+        const stage = await request("run");
+        value = await request("state"); await draw(value);
+        if (stage.reason?.error) { detail.textContent = stage.reason.error; break; }
+        if (stage.executed === false || stage.stageExecuted !== true) { detail.textContent = "The task is waiting for its recorded dependencies or resource reservation."; break; }
+      }
+    } finally { running = false; if (live) await draw(await request("state")); }
+  };
+  const interrupt = async operation => {
+    stopping = true;
+    if (running) { const interrupted = await fetch("/cancel", { method: "POST", headers: { "X-Asterion": token } });
+      if (!interrupted.ok) throw new Error("The host could not signal the active native stage."); }
+    const value = await request(operation); await draw(value);
+    if (live) detail.textContent = operation === "cancel" ? "The task was cancelled. No unfinished stage was promoted." : "Paused at the last durable stage. Continue resumes the same recorded inputs and source revisions.";
+  };
+  const proceed = button("Continue", run, "primary"), pause = button("Pause", () => interrupt("pause")), cancel = button("Cancel task", () => interrupt("cancel")),
+    refresh = button("Refresh", async () => draw(await request("state")));
+  controls.append(proceed, pause, cancel, refresh); await draw(result);
+  if (automaticallyRun && live && latest.task?.status === "queued") run().catch(error);
+}
+function retainedTasks(card, output, expanded) {
+  if (!state.capabilities?.tasks) return null;
+  const history = el("section", null, "native-task-history"), list = el("div"), load = button("Retained tasks", async () => { cursor = null; list.replaceChildren(); await page(); });
+  let cursor = null;
+  const more = button("More tasks", async () => page()); more.hidden = true;
+  const page = async () => {
+    const result = await rpc("derivativeTask", { ...nativePin(card), operation: "list", object: card.id, after: cursor, limit: 16 }); cursor = result.after;
+    for (const row of result.tasks || []) { const entry = el("div", null, "actions");
+      entry.append(el("span", `${row.instruction || words(row.action)} · ${words(row.task.status)} · stage ${row.task.stage}`), button("Open task", async () => {
+        const actual = await rpc("derivativeTask", { ...nativePin(card), operation: "state", task: row.task.id });
+        output.replaceChildren(); await durableTask(actual, output, card, expanded, false);
+      })); list.append(entry); }
+    more.hidden = result.complete === true; if (!list.children.length && result.complete) list.append(el("p", "No retained tasks for this native action object.", "caption"));
+  };
+  history.append(load, list, more); return history;
+}
 async function operationOutputs(result, box, owner, expanded) {
+  if (result.protocol === "asterion.action-task/1") { await durableTask(result, box, owner, expanded); return 1; }
   let count = 0;
   for (const value of result.outputs || []) {
     if (value.production) { const section = el("section", null, "native-population-result"); section.append(el("h3", `Candidate ${Number(value.index) + 1}`));
@@ -793,6 +870,7 @@ function production(card, expanded) {
       }
       const result = await invoke(card, action, inputs); output.replaceChildren(); const rendered = await operationOutputs(result, output, card, expanded); if (!rendered) output.append(valueView(result.observation || result.answer || { state: result.state, reason: result.reason, validation: result.validation })); } finally { node.disabled = false; }
   }, "primary")); box.append(actions, output); } else box.append(el("p", v.unavailabilityReason || "The file has no available production operation in this revision.", "copy"));
+  const history = retainedTasks(card, output, expanded); if (history) box.append(history);
   if (state.file.profile.startsWith("E") && state.file.clips?.length) { const clips = el("details", null, "native-details"); clips.append(el("summary", "Knowledge in this task")); for (const clip of state.file.clips) { const row = el("div", null, "clipped-knowledge"); row.append(button(clip.title || clip.namespace, () => selectNative(clip.object || clip.namespace)), button("Detach", async () => { await rpc("clipDetach", { namespace: clip.namespace, revision: clip.revision }); await load(); })); clips.append(row); } box.append(clips); } return box;
 }
 function identificationView(card, expanded) {
@@ -1006,6 +1084,7 @@ async function selectFeature(card, feature) { if (!feature) return selectNative(
     for (const match of result.featureMatches) choices.append(button(native(match)?.title || native(match)?.name || match.nativePath, () => selectFeature(card, { nativePath: match.nativePath })));
     by("context-content").prepend(choices); } }
 async function load() {
+  state.capabilities = await rpc("capabilities");
   const file = await rpc("derivativeDescribe", { headerOnly: true }); state.file = file; state.selection = null; state.card = null;
   by("title").textContent = file.title || file.profileTitle; by("profile").textContent = file.profileTitle || file.profile; by("clip").hidden = !file.profile?.startsWith("E") && !["K02", "K05"].includes(file.profile); by("conversation").hidden = !file.humanFacing; by("context").hidden = true; by("sections").replaceChildren();
   if (!file.humanFacing) { dispose(); by("content").replaceChildren(el("div", "Identification Taxonomy is available through native queries and the Identification laboratory.", "scope-note")); return; }

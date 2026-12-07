@@ -9,6 +9,7 @@ use std::{collections::{BTreeMap,BTreeSet,VecDeque},sync::{Arc,atomic::{AtomicBo
 use tiny_skia::{Color,Pixmap};
 #[path="neutral_view/media.rs"]mod media;
 #[path="neutral_view/knowledge.rs"]mod knowledge;
+#[path="neutral_view/identification.rs"]mod identification;
 
 /// Deterministic independent raster projection of retained native 2D
 /// construction. All external layer bytes must be supplied by the invoking
@@ -424,6 +425,7 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     if depth>32{return Err("E_LIMIT: representation reference depth".into());}
     let ui=Ui{session:s,grant,held,cancel:c};
     let medium=card["medium"].as_str().unwrap_or("native");let v=&card["native"];
+    if identification::applicable(v){return identification::draw(s,snapshot,card,f,r,expanded,grant,held,c);}
     if is_mesh(snapshot,card){return draw_mesh(s,snapshot,card,f,r,grant,held,c);}
     if matches!(medium,"audio"|"audio-study")||v["audio"].is_object(){return audio_card(s,snapshot,card,f,r,grant,held,c);}
     if medium=="identity"{return identity(snapshot,card,f,r,&ui);}
@@ -572,10 +574,10 @@ fn expanded(s:&NativeSession,snapshot:&Value,id:&str,f:&mut Frame,grant:&media::
     ui.button(f,[24.,100.,84.,32.],"Back",back,false)?;ui.text(f,124.,124.,22.,card["title"].as_str().unwrap_or(""),INK,w-148.,Face::Serif)?;
     let result=if knowledge{information(s,snapshot,&context,f,inner,grant,retained,c)}else{draw_content(s,snapshot,card,f,inner,true,grant,retained,c)};
     if let Err(e)=result{if c.load(Ordering::Acquire){return Err(e);}ui.error(f,inner,&e.to_string())?;}
-    let has_view=is_mesh(snapshot,card)||is_image(snapshot,card)||matches!(card["medium"].as_str(),Some("audio"|"audio-study"|"independent-asset"));
+    let has_view=identification::applicable(&card["native"])||is_mesh(snapshot,card)||is_image(snapshot,card)||matches!(card["medium"].as_str(),Some("audio"|"audio-study"|"independent-asset"));
     let narrow=w<340.;let menu_width=if narrow{(w-58.)*0.5}else{112.};
     if has_view{let mut menu=action(snapshot,"viewMenu");menu["object"]=json!(id);ui.button(f,[24.,h-62.,menu_width,28.],if narrow{"View"}else{"View options"},menu,false)?;}
-    let mut details=select_action(snapshot,id);details["feature"]=s.view_state["selected"]["feature"].clone();details["pane"]=json!(if knowledge{"representation"}else{"knowledge"});
+    let mut details=select_action(snapshot,id);details["feature"]=s.view_state["selected"]["feature"].clone();details["nativePath"]=s.view_state["selected"]["nativePath"].clone();details["pane"]=json!(if knowledge{"representation"}else{"knowledge"});
     let details_x=if has_view{34.+menu_width}else{24.};ui.button(f,[details_x,h-62.,(w-details_x-24.).min(150.),28.],if narrow{if knowledge{"Content"}else{"Details"}}else if knowledge{"Representation"}else{"Knowledge"},details,knowledge)?;
     if side>0.{
         let side_rect=[w-24.-side,150.,side,h-212.];ui.fill(f,side_rect,CARD)?;
@@ -753,6 +755,9 @@ fn view_menu(s:&NativeSession,snapshot:&Value,q:&Value,grant:&media::Grant<'_>,h
     let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: menu object")?;
     let card=card_for(snapshot,id,grant)?;let card_bytes=value_memory(&[&card])?;let _card=grant.hold(card_bytes)?;
     let held=held.checked_add(card_bytes).ok_or("E_LIMIT: native menu card retention")?;
+    if identification::applicable(&card["native"])&&(kind=="identification"||kind=="representation"){
+        return identification::menu(s,snapshot,q,&card,grant,c);
+    }
     if kind=="search"{
         return Ok(json!({"nativeSearchPrompt":{"title":"Find native knowledge","revision":snapshot["revision"],"object":id,
             "value":s.view_state["graphSearch"],"selection":s.view_state["selected"]}}));
@@ -799,6 +804,7 @@ fn in_polygon(p:[f64;2],points:&[[f64;2]])->bool{
 }
 fn image_pick(snapshot:&Value,q:&Value,grant:&media::Grant<'_>,state:&mut Value,c:&AtomicBool)->Result<Value>{
     let id=q["object"].as_str().ok_or("E_TYPE: illustration object")?;let native=body(object(snapshot,id)?);
+    if identification::applicable(native){return identification::pick(snapshot,q,grant,state,c);}
     let extent=real_array::<2>(&q["imageExtent"])?;
     let rect=real_array::<4>(&q["imageRect"])?;
     let x=q["x"].as_f64().ok_or("E_TYPE: image point")?;let y=q["y"].as_f64().ok_or("E_TYPE: image point")?;
@@ -917,6 +923,7 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
         "imagePick"=>image_pick(snapshot,q,grant,state,c),
         "viewSelect"=>{
             let result=selected_card(snapshot,q,grant)?;let _result=grant.hold(value_memory(&[&result])?)?;
+            if identification::applicable(&result["content"]["native"]){identification::select(&result["content"]["native"],q,state,snapshot)?;}
             let mut handle=result["selection"].clone();for key in ["feature","node","frame","time","nativePath"]{if let Some(value)=q.get(key){handle[key]=value.clone();}}
             if let Some(pane)=q.get("pane"){if !matches!(pane.as_str(),Some("representation"|"knowledge")){return Err("E_TYPE: selection pane".into());}state["detailPane"]=pane.clone();}
             if state["selected"]!=handle{state["detailScroll"]=json!(0);state["imagePanX"]=json!(0);state["imagePanY"]=json!(0);}
@@ -944,6 +951,10 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             let name=q["action"].as_str().ok_or("E_TYPE: action name")?;
             let binding=card["actions"].get(name).filter(|v|v["state"]=="bound").ok_or("E_UNAVAILABLE: native action binding")?;
             let _result=grant.hold(value_memory(&[binding])?.checked_mul(2).and_then(|n|n.checked_add(8192)).ok_or("E_LIMIT: native action projection")?)?;
+            if binding["binding"]["taskOperation"].is_string()||binding["declaration"]["payload"]["continuationProtocol"]=="asterion.continuation/1"{
+                return Ok(json!({"operationRequest":{"method":"derivativeTask","operation":"prepare","object":id,"action":name,
+                    "namespace":snapshot["namespace"],"revision":snapshot["revision"],"expected":snapshot["revision"]},"declaration":binding["declaration"]}));
+            }
             Ok(json!({"operationRequest":{"method":"nativeInvoke","operation":binding["operation"],"inputs":binding["binding"]["inputs"],"expected":snapshot["revision"]},"declaration":binding["declaration"]}))},
         _=>Err("E_OPERATION: native view method".into()),
     }
