@@ -67,7 +67,13 @@ fn names(payload:&Value)->Result<BTreeSet<String>>{
 fn validate(payload:&Value)->Result<(String,String,u64,Option<u64>)>{
     let code=operative::field(payload,"series_code")?.to_owned();let (base,child)=parse(&code)?;
     let franchise=operative::field(payload,"franchise")?.to_owned();
-    if franchise!=base_code(base){return Err("E_RELATION: series franchise contradicts canonical SE identifier".into());}
+    let (_,franchise_child)=parse(&franchise)?;
+    // Existing unsuffixed series can belong to a different franchise root.
+    // Only the suffixed namespace fixes its franchise from the code itself.
+    if franchise_child.is_some()||(child.is_some()&&franchise!=base_code(base)){
+        return Err("E_RELATION: series franchise contradicts canonical SE identifier".into());
+    }
+    if payload["verified"].as_bool().is_none(){return Err("E_TYPE: canonical verification state".into());}
     names(payload)?;Ok((code,franchise,base,child))
 }
 fn map_ref(store:&impl ChunkRead,map:MerkleMap)->Result<Value>{
@@ -185,11 +191,14 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
         if bytes.len()as u64!=size||format!("{:x}",Sha256::digest(&bytes))!=expected{return Err("E_INTEGRITY: pinned canonical series source changed".into());}
         let rows:Vec<Value>=serde_json::from_slice(&bytes)?;
         if rows.len()as u64!=declared{return Err("E_INTEGRITY: canonical series source count".into());}
-        let mut codes=BTreeSet::new();
-        for row in &rows{let(code,_,_,_)=validate(row)?;
-            if !codes.insert(code){return Err("E_IDENTITY: source repeats a canonical series code".into());}}
-        for row in &rows{let(_,franchise,_,_)=validate(row)?;
-            if !codes.contains(&franchise){return Err("E_RELATION: missing franchise root in authoritative source".into());}}
+        let mut codes=BTreeMap::new();
+        for row in &rows{let(code,franchise,_,_)=validate(row)?;
+            if codes.insert(code,franchise).is_some(){return Err("E_IDENTITY: source repeats a canonical series code".into());}}
+        for franchise in codes.values(){
+            if codes.get(franchise)!=Some(franchise){
+                return Err("E_RELATION: missing or non-root franchise in authoritative source".into());
+            }
+        }
         let source_hash=store.put(ChunkKind::NATIVE,&bytes)?;evidence.insert(source_hash);
         let source=json!({"admission":"owner-authorized-namespace-snapshot","sourceRevision":source_revision,"sha256":expected,
             "count":declared,"bytes":{"chunk":source_hash.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":size}});
@@ -213,14 +222,16 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
             let franchise=action["franchise"].as_str();
             if !matches.is_empty(){
                 let mut candidates=Vec::new();
-                for code in matches{let(_,entry)=index.lookup(&store,&code)?.ok_or("E_INTEGRITY: canonical alias points outside index")?;
-                    candidates.push(json!({"canonicalId":code,"object":entry["id"],"canonical_name":entry["payload"]["canonical_name"],"franchise":entry["payload"]["franchise"]}));}
+                for code in matches{let(hash,entry)=index.lookup(&store,&code)?.ok_or("E_INTEGRITY: canonical alias points outside index")?;
+                    candidates.push(json!({"canonicalId":code,"object":entry["id"],"canonical_name":entry["payload"]["canonical_name"],"franchise":entry["payload"]["franchise"],"entryDigest":hash.to_string()}));}
                 let existing=candidates.len()==1&&franchise.is_none_or(|f|candidates[0]["franchise"]==f);
                 return Ok(Maintenance::Unchanged(json!({"state":if existing{"existing"}else{"clarification-required"},"candidates":candidates,"published":false})));
             }
             let(code,franchise)=if let Some(franchise)=franchise{
                 let(base,child)=parse(franchise)?;
-                if child.is_some()||index.lookup(&store,franchise)?.is_none(){return Err("E_RELATION: existing canonical franchise root required".into());}
+                if child.is_some()||index.lookup(&store,franchise)?.is_none_or(|(_,entry)|entry["payload"]["franchise"]!=franchise){
+                    return Err("E_RELATION: existing canonical franchise root required".into());
+                }
                 let next=index.branch_high(&store,franchise)?.checked_add(1).ok_or("E_LIMIT: franchise ordinal")?;
                 (format!("{}-{next}",base_code(base)),franchise.to_owned())
             }else{
@@ -228,7 +239,10 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
             };
             let entry=record(namespace,json!({"series_code":code,"canonical_name":name,"aliases":aliases,"franchise":franchise,
                 "verified":false,"provenance":provenance}))?;
-            index.add(&mut store,&entry)?;let receipt=json!({"state":"added","canonicalId":entry["payload"]["series_code"],"object":entry["id"]});
+            index.add(&mut store,&entry)?;
+            let code=operative::field(&entry["payload"],"series_code")?;
+            let(hash,_)=index.lookup(&store,code)?.ok_or("E_INTEGRITY: canonical series insertion missing")?;
+            let receipt=json!({"state":"added","canonicalId":code,"object":entry["id"],"entryDigest":hash.to_string()});
             insert_record(&mut records,entry)?;(index,receipt)
         }else if operation=="update"{
             let code=operative::field(action,"series_code")?;
@@ -244,10 +258,27 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
                 if !owners.is_empty()&&action["allowAmbiguousAliases"]!=true{return Err("E_CONFLICT: canonical alias already identifies another series".into());}}
             next["payload"]["maintenance"]=json!({"previousEntryDigest":hash.to_string(),"provenance":provenance});
             index.replace(&mut store,&old,&next)?;
-            let receipt=json!({"state":"updated","canonicalId":code,"object":next["id"],"previousEntryDigest":hash.to_string()});
+            let(new_hash,_)=index.lookup(&store,code)?.ok_or("E_INTEGRITY: canonical series update missing")?;
+            let receipt=json!({"state":"updated","canonicalId":code,"object":next["id"],"previousEntryDigest":hash.to_string(),"entryDigest":new_hash.to_string()});
             insert_record(&mut records,next)?;(index,receipt)
         }else{return Err("E_UNSUPPORTED: canonical series maintenance operation".into());}
     };
     next_root["payload"]["data"]["taxonomy"]["seriesIndex"]=index.value(&store)?;
     Ok(Maintenance::Changed{root:next_root,records,evidence,receipt})
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn row(code:&str,franchise:&str)->Value{
+        json!({"series_code":code,"franchise":franchise,"canonical_name":"Fixture","aliases":[],"verified":true})
+    }
+    #[test]
+    fn preserves_legacy_unsuffixed_franchise_links(){
+        let(code,franchise,base,child)=validate(&row("SE0889","SE0888")).unwrap();
+        assert_eq!((code.as_str(),franchise.as_str(),base,child),("SE0889","SE0888",889,None));
+        assert!(validate(&row("SE0888-2","SE0888")).is_ok());
+        assert!(validate(&row("SE0888-2","SE0889")).is_err());
+        assert!(validate(&row("SE0889","SE0888-1")).is_err());
+    }
 }

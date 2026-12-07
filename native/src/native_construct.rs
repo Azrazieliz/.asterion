@@ -193,16 +193,18 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
             if descriptor.get("expectedDigest").is_some_and(|v|v!=reference.digest.to_string()){return Err("E_INTEGRITY: native digest mismatch".into());}
         }
         let mut canonical_records=BTreeMap::<String,Value>::new();let mut canonical_receipt=Value::Null;
+        let mut canonical_profile_replacement:Option<(String,Digest)>=None;
         if let Some(action)=q.get("canonicalSeriesMaintenance"){
             if profile!=Profile::Knowledge(7)||expected.is_none()||q.get("nexusOriginals").is_some()||
                 q["chunks"].as_array().is_none_or(|v|!v.is_empty())||
                 q["exports"].as_object().is_none_or(|v|!v.is_empty())||
                 ["objects","assertions","relations","mechanisms"].iter().any(|table|q["records"][*table].as_object().is_none_or(|v|!v.is_empty()))||
-                ["ownedRoots","evidenceRoots","validationReceipts","dependencies","discovery"].iter().any(|key|q.get(*key).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|a|!a.is_empty()))){
+                ["ownedRoots","evidenceRoots","validationReceipts"].iter().any(|key|q.get(*key).is_some_and(|v|!v.is_null()&&v.as_array().is_none_or(|a|!a.is_empty())))||
+                q.get("dependencies").is_some()||q.get("discovery").is_some(){
                 return Err("E_PERMISSION: isolated owner-authorized canonical K07 maintenance on existing revision".into());
             }
             let object=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 profile")?.object.to_string();
-            let(_,root,_)=stored_record(&writer,&manifest,&object)?;
+            let(_,root,old_profile_hash)=stored_record(&writer,&manifest,&object)?;
             let resource_limits=q.get("budget").map(|v|serde_json::from_value::<operative::Limits>(v.clone())).transpose()?.unwrap_or_default();
             let mut budget=operative::Budget::new(resource_limits,cancel);
             match crate::canonical_series::maintain(&mut writer,&root,action,namespace,&mut budget)?{
@@ -210,7 +212,8 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
                     result["revision"]=json!(expected.ok_or("E_STALE")?.to_string());return Ok(result);
                 }
                 crate::canonical_series::Maintenance::Changed{root,records,evidence,receipt}=>{
-                    canonical_records=records;canonical_records.insert(object,root);
+                    canonical_records=records;canonical_records.insert(object.clone(),root);
+                    canonical_profile_replacement=Some((object,old_profile_hash));
                     manifest.evidence_roots.extend(evidence);manifest.validation_receipts.clear();canonical_receipt=receipt;
                 }
             }
@@ -301,7 +304,28 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
             };
             manifest.exports.insert(name,Export{object,contract,closure,policy:native_value(&descriptor["policy"])?});
         }
-        if !canonical_receipt.is_null(){refresh_closures(&mut writer,&mut manifest,cancel)?;}
+        if let Some((object,old_hash))=canonical_profile_replacement{
+            // The profile gains a typed index reference; no other semantic
+            // object or mechanism referenced by existing exports changes.
+            // Retarget that precise edge, retaining every explicit dependency,
+            // including replay/optional/evidence edges and their original scopes.
+            let (_,_,new_hash)=records.get(&object).ok_or("E_INTEGRITY: staged series profile missing")?;
+            let target=ChunkRef::from_chunk(&writer.get(*new_hash)?);
+            for (name,export) in &mut manifest.exports{
+                if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: series closure update".into());}
+                let chunk=writer.get(export.closure)?;
+                if chunk.kind!=ChunkKind::CLOSURE{return Err("E_INTEGRITY: export closure kind".into());}
+                let mut closure=Closure::from_bytes(&chunk.bytes)?;
+                let mut changed=false;
+                for edge in &mut closure.roots{
+                    if edge.target.digest==old_hash&&edge.class==DependencyClass::Operative{
+                        edge.target=target;changed=true;
+                    }
+                }
+                if name=="asterion.profile"&&!changed{return Err("E_INTEGRITY: canonical profile closure lacks operative root".into());}
+                if changed{export.closure=writer.put(ChunkKind::CLOSURE,&closure.bytes()?)?;}
+            }
+        }
         manifest.owned_roots.extend(roots(&q["ownedRoots"])?);manifest.evidence_roots.extend(roots(&q["evidenceRoots"])?);
         manifest.validation_receipts.extend(roots(&q["validationReceipts"])?);
         if let Some(dependencies)=q["dependencies"].as_array(){
