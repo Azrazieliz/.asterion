@@ -253,6 +253,7 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
     let votes:BTreeMap<String,String>=serde_json::from_value(common["body"]["votes"].clone())?;
     if proposals.is_empty()||proposals!=votes{return Err("E_INTEGRITY: common COMMIT lacks every exact prepare vote".into());}
     let supplied=q["participants"].as_object().ok_or("E_TYPE: explicit current-reader participant bindings")?;
+    if supplied.len()!=proposals.len()||supplied.keys().any(|id|!proposals.contains_key(id)){return Err("E_SCOPE: current-reader participants differ from the signed common decision".into());}
     let common_digest=operative::digest("coherent-common-decision",&common)?;
     let mut participants=serde_json::Map::new();let mut heads=BTreeMap::<String,String>::new();let mut observations=Vec::new();let mut retained=0u64;
     for(id,expected)in &proposals{
@@ -274,13 +275,32 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
         available(authority.authorize(&proposal,b))?;
         for(namespace,revision)in &proposal.heads{available(authority.verify_closure(namespace,revision,&proposal.retention_roots,b))?;}
         let witnesses=available(authority.witness_state(&proposal,b))?;contracts::require_all(&proposal.obligations,&witnesses,b)?;
+        if !journal.finished_bounded(&receipt,b)?{return Err("E_PENDING: common COMMIT has not completed durable participant publication".into());}
         let vector=journal.current_bounded(b)?;
-        if vector.transaction.as_deref()!=Some(transaction){return Err("E_PENDING: requested common decision is not the participant's current published vector; resolve the current decision or open an explicit historical pin".into());}
-        for(namespace,revision)in &proposal.heads{
-            if vector.heads.get(namespace)!=Some(revision){return Err("E_PENDING: common COMMIT candidate is not fully published at its participant".into());}
-            if heads.insert(namespace.clone(),revision.clone()).is_some_and(|previous|previous!=*revision){return Err("E_CONFLICT: participants declare different heads for one independent namespace".into());}
+        let mut footprint=proposal.heads.clone();
+        for guard in &proposal.reads{
+            // The original dependency assertion is checked against the exact
+            // prepared parent. An unchanged read head must still be current;
+            // changed read/write heads instead belong to the common result.
+            available(authority.validate_read(guard,&proposal.parent,b))?;
+            if !footprint.contains_key(&guard.namespace){
+                footprint.insert(guard.namespace.clone(),guard.revision.clone());
+            }
         }
-        let view=json!({"vector":vector,"proposalDigest":expected,"decision":"commit","heads":proposal.heads,"materialized":true});
+        // Unrelated local transactions may advance the participant vector
+        // without invalidating this common decision's actual read/write scope.
+        // Never relabel such unrelated heads as part of the joint decision.
+        for(namespace,revision)in &footprint{
+            if vector.heads.get(namespace)!=Some(revision){
+                return Err("E_PENDING: common COMMIT read/write footprint advanced; resolve a new decision or open a historical pin".into());
+            }
+            available(authority.reader(namespace,revision,b))?;
+            if heads.insert(namespace.clone(),revision.clone()).is_some_and(|previous|previous!=*revision){
+                return Err("E_CONFLICT: participants declare different heads for one independent namespace".into());
+            }
+        }
+        let view=json!({"vector":vector,"proposalDigest":expected,"decision":"commit","heads":proposal.heads,
+            "footprint":footprint,"materialized":true});
         retained=retained.checked_add(crate::native_program::value_bytes(&view,b.limits.memory_bytes,0)?).filter(|n|*n<=b.limits.memory_bytes/3).ok_or("E_RESOURCE_EXHAUSTED: coherent reader retained vectors")?;
         participants.insert(id.clone(),view);observations.push((journal,vector));
     }
@@ -295,6 +315,29 @@ fn coherent_state(q:&Value,root:&PackageAdmission,b:&mut Budget<'_>)->Result<Val
     response.insert("participants".into(),Value::Object(participants));response.insert("heads".into(),serde_json::to_value(&heads)?);
     response.insert("coherentScope".into(),Value::Array(heads.keys().map(|namespace|Value::String(namespace.clone())).collect()));response.insert("historical".into(),json!(false));
     let response=Value::Object(response);b.output(&response)?;Ok(response)
+}
+/// Opening a joint native session uses the existing host trust and one
+/// aggregate opening grant. A nested coherence record cannot replace the
+/// caller, trust roots, edit grants, limits, or selected participant journal.
+pub(crate) fn coherent_session_state(configuration:&Value,trust:&TrustedKeys,participant:&str,journal:&Path,b:&mut Budget<'_>)->Result<Value>{
+    let objects=configuration.as_object().ok_or("E_TYPE: cross-store coherence configuration")?;
+    if objects.keys().any(|key|!matches!(key.as_str(),"transaction"|"coordinatorJournal"|"participants"|"coordinators"|"independentEvaluators")){
+        return Err("E_SCOPE: coherence configuration contains unrelated host authority fields".into());
+    }
+    let bindings=configuration["participants"].as_object().ok_or("E_TYPE: joint participant bindings")?;
+    let local=bindings.get(participant).ok_or("E_SCOPE: opening participant is not in the common decision")?;
+    let bound=Path::new(operative::field(local,"journal")?);
+    if std::fs::canonicalize(bound)?!=std::fs::canonicalize(journal)?{
+        return Err("E_SCOPE: coherence participant journal differs from opening publication journal".into());
+    }
+    let authorities=|name:&str|->Result<BTreeSet<String>>{
+        if configuration[name].is_null(){return Ok(BTreeSet::new());}
+        configuration[name].as_array().ok_or("E_TYPE: granted coherence authorities")?.iter()
+            .map(|v|v.as_str().map(str::to_owned).ok_or_else(||"E_TYPE: authority namespace".into())).collect()
+    };
+    let root=PackageAdmission{files:BTreeMap::new(),trust:trust.clone(),coordinators:authorities("coordinators")?,
+        independent_evaluators:authorities("independentEvaluators")?,participant:participant.into()};
+    coherent_state(configuration,&root,b)
 }
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
     let operation=operative::field(q,"operation")?;

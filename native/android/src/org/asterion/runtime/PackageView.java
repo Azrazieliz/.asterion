@@ -74,7 +74,7 @@ public final class PackageView extends View implements AutoCloseable {
                         if(!(reply.has("selection")&&reply.has("content")))selection=reply.optJSONObject("context");
                         prompt=reply.optJSONObject("commandPrompt");
                         editor=reply.optJSONObject("editorPrompt");
-                        if(reply.has("resolution")||("committed".equals(reply.optString("status"))&&reply.has("contextId")))conversation=reply;
+                        if(reply.has("resolution")||(("committed".equals(reply.optString("status"))||"awaiting-joint-publication".equals(reply.optString("status")))&&reply.has("contextId")))conversation=reply;
                         nativeMenu=reply.optJSONObject("nativeMenu");nativeSearch=reply.optJSONObject("nativeSearchPrompt");
                     }
                 }
@@ -212,6 +212,12 @@ public final class PackageView extends View implements AutoCloseable {
         try{
             if("committed".equals(reply.optString("status"))){
                 Toast.makeText(getContext(),"Change recorded in the new revision",Toast.LENGTH_LONG).show();return;
+            }
+            if("awaiting-joint-publication".equals(reply.optString("status"))){
+                new AlertDialog.Builder(getContext()).setTitle("Candidate awaiting joint publication")
+                    .setMessage("Current revision: "+reply.optString("revision")+"\nCandidate: "+reply.optString("candidateRevision")+
+                        "\nThe common publication decision must authorize this candidate before it becomes current.")
+                    .setPositiveButton("Keep current revision",null).show();return;
             }
             String state=reply.optString("state");
             if("ambiguous".equals(state)){

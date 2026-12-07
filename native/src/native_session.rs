@@ -235,7 +235,10 @@ pub(crate) fn read_resource(source:&PackageSnapshot,resource:&Value,start:u64,en
 
 struct PublicationSnapshot{journal:PathBuf,participant:String,vector:operative::transactions::HeadVector,coherence:Option<Value>}
 impl PublicationSnapshot{
-    fn published(&self,namespace:&str)->Option<&str>{self.coherence.as_ref().filter(|state|state["status"]=="coherent_current").and_then(|state|state["heads"][namespace].as_str()).or_else(||self.vector.heads.get(namespace).map(String::as_str))}
+    fn published(&self,namespace:&str)->Option<&str>{match &self.coherence{
+        Some(state)if state["status"]=="coherent_current"=>state["heads"][namespace].as_str(),Some(_)=>None,
+        None=>self.vector.heads.get(namespace).map(String::as_str),
+    }}
 }
 pub struct NativeSession {
     pub source:PackageSnapshot,pub view_state:Value,
@@ -271,20 +274,31 @@ impl NativeSession {
         let publication=if options["publication"].is_object(){
             if inspect{return Err("E_AUTHORITY: untrusted inspection cannot claim a coherent published vector".into());}
             let journal=PathBuf::from(operative::field(&options["publication"],"journal")?);
-            let mut vector=operative::transactions::Journal::open_readonly(&journal)?.current()?;
+            let occupied=retained.checked_add(reader.resident_bytes()?).ok_or("E_LIMIT: opening publication workspace")?;
+            let old_memory=opening.limits.memory_bytes;
+            opening.limits.memory_bytes=old_memory.checked_sub(occupied).filter(|bytes|*bytes>=65536)
+                .ok_or("E_RESOURCE_EXHAUSTED: opening publication metadata")?;
             let participant=operative::field(&options["publication"],"participant")?.to_owned();
-            let coherence=if let Some(configuration)=options["publication"].get("coherence"){
-                let mut request=options.clone();
-                for(key,value)in configuration.as_object().ok_or("E_TYPE: cross-store coherence configuration")?{request[key]=value.clone();}
-                request["operation"]=json!("coherentState");request["journal"]=json!(journal);request["participant"]=json!(participant);
-                request["budget"]=serde_json::to_value(&host_limits)?;
-                let state=crate::native_transactions::request(&request,&AtomicBool::new(false))?;
-                if state["status"]!="coherent_current"{return Err("E_PENDING: unresolved joint current publication".into());}
-                vector=serde_json::from_value(state["participants"][&participant]["vector"].clone())?;
-                Some(state)
-            }else{None};
+            let joint=(||->Result<(operative::transactions::HeadVector,Option<Value>)>{
+                let local=operative::transactions::Journal::open_readonly(&journal)?.current_bounded(&mut opening)?;
+                if let Some(configuration)=options["publication"].get("coherence"){
+                    let state=crate::native_transactions::coherent_session_state(configuration,&trust,&participant,&journal,&mut opening)?;
+                    if state["status"]!="coherent_current"{return Err("E_PENDING: unresolved joint current publication".into());}
+                    let vector=serde_json::from_value(state["participants"][&participant]["vector"].clone())?;
+                    if vector!=local{return Err("E_CONFLICT: publication vector advanced during native session opening".into());}
+                    Ok((vector,Some(state)))
+                }else{Ok((local,None))}
+            })();
+            opening.limits.memory_bytes=old_memory;
+            let (vector,coherence)=joint?;
+            let publication_bytes=crate::native_program::value_bytes(&serde_json::to_value(&vector)?,old_memory,0)?
+                .checked_add(coherence.as_ref().map(|state|crate::native_program::value_bytes(state,old_memory,0)).transpose()?.unwrap_or(0))
+                .and_then(|bytes|bytes.checked_add(4096)).ok_or("E_LIMIT: retained publication snapshot")?;
+            retained=retained.checked_add(publication_bytes).filter(|bytes|*bytes<=old_memory)
+                .ok_or("E_RESOURCE_EXHAUSTED: retained coherent publication metadata")?;
             let namespace=reader.manifest().manifest.namespace.to_string();
             let revision=vector.heads.get(&namespace).ok_or("E_UNAVAILABLE: file has no published head in this commit domain")?;
+            if coherence.as_ref().is_some_and(|state|state["heads"][&namespace]!=*revision){return Err("E_SCOPE: opened file is outside the actual common-decision footprint".into());}
             if options["revision"].as_str().is_some_and(|pin|pin!=revision){return Err("E_STALE: historical pin differs from the requested current commit epoch".into());}
             if reader.revision().to_string()!=*revision{
                 let occupied=retained.checked_add(reader.resident_bytes()?).ok_or("E_LIMIT: opening pinned metadata")?;
@@ -310,6 +324,9 @@ impl NativeSession {
                 let mut r=memory::open_reader(Path::new(path),entry["revision"].as_str(),false,&trust,retained,&mut opening)?;
                 let namespace=r.manifest().manifest.namespace.to_string();
                 let published=publication.as_ref().and_then(|state|state.published(&namespace));
+                if publication.as_ref().and_then(|state|state.coherence.as_ref()).is_some()&&published.is_none()&&entry["revision"].as_str().is_none(){
+                    return Err("E_SCOPE: dependency outside a coherent current footprint needs an explicit historical revision".into());
+                }
                 let exact=entry["revision"].as_str().or(published);
                 if let Some(exact)=exact{if r.revision().to_string()!=exact{
                     let occupied=retained.checked_add(r.resident_bytes()?).ok_or("E_LIMIT: opening dependency metadata")?;
@@ -771,8 +788,8 @@ impl NativeSession {
                 let patch:operative::conversation::Patch=serde_json::from_value(recorded["patch"].clone())?;
                 let snapshot=self.patch_snapshot(&patch,&mut b)?;
                 let staged=operative::conversation::stage_patch(&snapshot,&patch,&NativeEditAuthority{session:self,cancel:cancel.clone()},&mut b)?;
-                self.publish(&staged["snapshot"],&patch.expected_revision,&mut b)?;
-                Ok(json!({"status":"committed","namespace":self.source.namespace(),"revision":self.source.revision(),"patchId":id}))
+                let mut result=self.publish(&staged["snapshot"],&patch.expected_revision,&mut b)?;
+                result["patchId"]=json!(id);Ok(result)
             }
             "conversationPrompt"=>Ok(json!({"commandPrompt":{"native":true,"revision":self.source.revision(),
                 "hint":"Ask about the selected native knowledge or describe the precise change.","selection":self.view_state["selected"],"version":self.view_state["version"]}})),
@@ -1166,8 +1183,8 @@ impl NativeSession {
         self.staged.insert(candidate.clone(),staged.clone());
         // Reconciled authoritative publication uses the actual signed package
         // append, whose guard checks the expected head under the writer lock.
-        self.publish(&staged["snapshot"],&patch.expected_revision,budget)?;
-        Ok(json!({"status":"committed","revision":self.source.revision(),"operation":candidate,"contextId":id}))
+        let mut result=self.publish(&staged["snapshot"],&patch.expected_revision,budget)?;
+        result["operation"]=json!(candidate);result["contextId"]=json!(id);Ok(result)
     }
     fn patch_snapshot(&self,patch:&operative::conversation::Patch,budget:&mut Budget<'_>)->Result<Value>{
         if self.output_only{return Err("E_PERMISSION: a transient production view is not canonical edit authority".into());}
@@ -1195,7 +1212,7 @@ impl NativeSession {
         }
         Ok(snapshot)
     }
-    fn publish(&mut self,snapshot:&Value,expected:&str,budget:&mut Budget<'_>)->Result<()> {
+    fn publish(&mut self,snapshot:&Value,expected:&str,budget:&mut Budget<'_>)->Result<Value> {
         let cancel=budget.cancellation();
         let held=crate::native_program::value_bytes(snapshot,budget.limits.memory_bytes,0)?;
         let _snapshot=self.reserve_external(held)?;
@@ -1205,7 +1222,7 @@ impl NativeSession {
         let limits=edit::read_limits(budget.limits.memory_bytes/2)?;
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: host signing capability unavailable")?;
         if let Some(publication)=&self.publication{
-            if operative::transactions::Journal::open(&publication.journal)?.current()?!=publication.vector{
+            if operative::transactions::Journal::open_readonly(&publication.journal)?.current_bounded(budget)?!=publication.vector{
                 return Err("E_CONFLICT: common publication vector moved; reconcile the pinned edit".into());
             }
         }
@@ -1228,16 +1245,32 @@ impl NativeSession {
         if admission["protocol"]!="asterion.staged-coherence/1"||admission["baseline"]!=expected||admission["candidate"]!=revision.to_string()||admission["localCoherence"]!=true{
             return Err("E_PENDING: exact staged native behavior admission is required before publication".into());
         }
+        let joint_candidate=if let Some(publication)=self.publication.as_ref().filter(|state|state.coherence.is_some()){
+            // A joint session can create a locally reconciled candidate, but
+            // only the actual coordinator may advance the authoritative head
+            // vector. Return exact inputs for a subsequently authorized joint
+            // proposal; do not make up other owners' writes or witness grants.
+            let common=publication.coherence.as_ref().ok_or("E_INVARIANT: joint publication state")?;
+            let roots=signed.manifest.required_roots(true).into_iter().map(|root|root.to_string()).collect::<BTreeSet<_>>();
+            Some(json!({"status":"awaiting-joint-publication","namespace":self.source.namespace(),"revision":expected,
+                "candidateRevision":revision.to_string(),"published":false,
+                "answer":{"text":"The reconciled candidate is retained. The current revision has not changed; the common publication decision is required."},
+                "proposalFragment":{"parent":publication.vector,"heads":{(self.source.namespace()):revision.to_string()},
+                    "writes":{(self.source.namespace()):writes},"retention_roots":roots,
+                    "coordinator":common["coordinator"],"baselineCommonDecision":common["commonDecisionDigest"],
+                    "baselineHeads":common["heads"],"participant":publication.participant,
+                    "stagedBehaviorAdmission":admission}}))
+        }else{None};
         let checking_memory=budget.limits.memory_bytes;
         budget.charge(writer.directory_resident_bytes()?.checked_mul(4).and_then(|work|work.checked_add(65536)).ok_or("E_LIMIT: native publication locator work")?,0)?;
         writer.commit_checked(signed,|m|self.trust.authorize(m),cancel,|reference|{
             budget.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;Ok(checking_memory/2)
         })?;drop(writer);drop(writer_memory);
+        if let Some(candidate)=joint_candidate{budget.output(&candidate)?;return Ok(candidate);}
         if let Some(publication)=&mut self.publication{
             let mut files=self.dependency_paths.clone();files.insert(self.source.namespace().into(),self.path.clone());
             publication.vector=crate::native_transactions::publish_local_bounded(&operative::transactions::Journal::open(&publication.journal)?,
                 &publication.participant,publication.vector.clone(),self.source.namespace(),&revision.to_string(),files,self.trust.as_ref().clone(),key,writes,budget)?;
-            if let Some(coherence)=&mut publication.coherence{coherence["status"]=json!("reconciliation_pending");coherence["historical"]=json!(true);}
         }
         self.pinned_sources.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
         let opened=memory::open_reader(&self.path,Some(&revision.to_string()),false,&self.trust,0,budget)?;
@@ -1246,7 +1279,7 @@ impl NativeSession {
         self.source=PackageSnapshot::new(Arc::new(opened));
         self.scene_cache=Default::default();self.media_cache=Default::default();self.view_state["selected"]=Value::Null;
         self.resolved.clear();self.staged.clear();self.continuations.lock().map_err(|_|"E_INTERNAL: continuation storage")?.clear();self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.invalidate_handles()?;
-        Ok(())
+        Ok(json!({"status":"committed","namespace":self.source.namespace(),"revision":self.source.revision(),"published":true}))
     }
 }
 

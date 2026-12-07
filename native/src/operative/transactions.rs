@@ -315,6 +315,26 @@ impl Journal {
             match std::fs::metadata(&path){Ok(_)=>Ok(Some(read_json_bounded(&path,64<<20,b)?)),Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(error)=>Err(error.into())}
         })
     }
+    /// A signed decision is not evidence that the participant's durable
+    /// publication completed. Retain the exact completion record across later
+    /// disjoint local transactions, rather than relying on CURRENT's last ID.
+    pub fn finished_bounded(&self,receipt:&DecisionReceipt,b:&mut Budget<'_>)->Result<bool>{
+        identifier(&receipt.transaction)?;
+        self.exclusive(||{
+            let path=self.root.join(format!("done-{}.json",receipt.transaction));
+            match std::fs::metadata(&path){
+                Ok(_)=>{
+                    let done=read_json_bounded(&path,4096,b)?;
+                    if done["proposal"]!=receipt.proposal_digest||done["decision"]!=serde_json::to_value(&receipt.decision)?{
+                        return Err("E_INTEGRITY: participant completion differs from exact durable decision".into());
+                    }
+                    Ok(true)
+                },
+                Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+                Err(error)=>Err(error.into()),
+            }
+        })
+    }
     pub fn recorded_decision_bounded(&self,id:&str,b:&mut Budget<'_>)->Result<Option<DecisionReceipt>>{
         identifier(id)?;self.exclusive(||{let path=self.root.join(format!("decision-{id}.json"));
             match std::fs::metadata(&path){Ok(_)=>Ok(Some(serde_json::from_value(read_json_bounded(&path,64<<20,b)?)?)),Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(error)=>Err(error.into())}
