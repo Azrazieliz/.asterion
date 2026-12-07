@@ -141,7 +141,7 @@ class EvidencePreparer:
         def nonfinite(value):raise OwnedFault("invalid_evidence","Nonfinite native label number",spelling=value)
         return pointer(json.loads(raw.decode("utf-8"),object_pairs_hook=duplicate,parse_constant=nonfinite),recipe.get("pointer",""))
 
-    def transform(self,raw,recipe):
+    def transform(self,raw,recipe,*,primary=None):
         import numpy as np
         from . import resources
         operation=recipe["operation"]
@@ -247,7 +247,20 @@ class EvidencePreparer:
             return arrays,{"sourceRate":decoded["sample_rate"],"sourceInterval":[start,end],"sampleRate":rate,"actualSamples":actual,
                 "channelMatrix":recipe["channel_matrix"],"duration":{"numerator":end-start,"denominator":decoded["sample_rate"]},"paddingIsMasked":recipe["pad"]}
         if operation=="video":
-            decoded=resources.video_frames(raw,maximum_pixels=self.limits["pixels"],maximum_frames=self.limits["frames"])
+            schedule=None
+            if "schedule_evidence" in recipe:
+                if primary is None or recipe["schedule_evidence"]==primary.sha256:
+                    raise OwnedFault("invalid_evidence","External video timing must be a distinct pinned paired source")
+                schedule_record,schedule_raw=self.read(recipe["schedule_evidence"],primary.split)
+                try:
+                    if (schedule_record.source_group,schedule_record.work_group)!=(primary.source_group,primary.work_group):
+                        raise OwnedFault("evidence_leakage","Ugoira clock is not grouped with its actual original work/source")
+                    self.budget.charge(reserve=len(schedule_raw)*32+8192)
+                    schedule=self._json(schedule_raw,{"pointer":recipe.get("schedule_pointer","")})
+                finally:self.budget.release(len(schedule_raw))
+            decoded=resources.video_frames(raw,maximum_pixels=self.limits["pixels"],maximum_frames=self.limits["frames"],
+                budget=self.budget,schedule=schedule,maximum_metadata_bytes=self.limits["label_bytes"],
+                maximum_encoded_frame_bytes=self.limits["source_bytes"])
             indices=recipe["frame_indices"]
             if not indices or any(type(index) is not int or not 0<=index<len(decoded["frames"]) for index in indices) or any(a>=d for a,d in zip(indices,indices[1:])):
                 raise OwnedFault("invalid_target","Temporal acquisition must select actual ordered source frames")
@@ -258,7 +271,8 @@ class EvidencePreparer:
             arrays={recipe["field"]:frames.transpose(3,0,1,2)[None]}
             if recipe.get("time_field"):arrays[recipe["time_field"]]=np.asarray([[float(value-times[0]) for value in times]],dtype=np.float64)
             return arrays,{"frames":indices,"positions":[{"numerator":v.numerator,"denominator":v.denominator} for v in times],
-                "sourceDurations":[{"numerator":decoded["durations"][i].numerator,"denominator":decoded["durations"][i].denominator} for i in indices],"originalResourcePreserved":True}
+                "sourceDurations":[{"numerator":decoded["durations"][i].numerator,"denominator":decoded["durations"][i].denominator} for i in indices],
+                "sourceClockEvidence":recipe.get("schedule_evidence"),"originalResourcePreserved":True}
         raise OwnedFault("invalid_preparation","Unknown explicit raw evidence transform",operation=operation)
 
     def prepare(self,specification):
@@ -273,7 +287,7 @@ class EvidencePreparer:
         try:
             for recipe in specification["recipes"]:
                 record,raw=self.read(recipe["evidence"],specification["split"])
-                try:values,receipt=self.transform(raw,recipe)
+                try:values,receipt=self.transform(raw,recipe,primary=record)
                 finally:self.budget.release(len(raw))
                 for key,value in values.items():
                     if key in arrays or not isinstance(key,str) or not key or "/" in key or "\\" in key:
@@ -283,6 +297,12 @@ class EvidencePreparer:
                     arrays[key]=value
                 records.append(record)
                 receipts.append({"source":asdict(record),"recipe":recipe,"operation":receipt})
+                if recipe.get("operation")=="video" and "schedule_evidence" in recipe:
+                    clock=self.sources[recipe["schedule_evidence"]]
+                    records.append(clock)
+                    receipts.append({"source":asdict(clock),"recipe":{"operation":"source-bound-video-clock",
+                        "pointer":recipe.get("schedule_pointer","")},"operation":{"sourcePreserved":True,
+                        "pairedOriginal":record.sha256}})
             if REQUIRED_FIELDS[objective]-arrays.keys():
                 raise OwnedFault("incomplete_target","An owned acquisition objective lacks actual paired fields",missing=sorted(REQUIRED_FIELDS[objective]-arrays.keys()))
             if objective == "native-graph":

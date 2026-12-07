@@ -15,7 +15,7 @@ from .contracts import OwnedFault
 
 def modality(record, budget):
     mime = record["mime"]
-    if mime in ("image/apng", "image/gif", "video/mp4", "video/quicktime", "video/webm", "video/x-ivf", "application/zip"):
+    if mime in ("image/apng", "image/gif", "video/mp4", "video/quicktime", "video/webm", "video/x-ivf", "application/zip", "application/x-ugoira"):
         return "video"
     if mime == "image/png":
         # PNG/APNG share a file signature. Read actual chunk boundaries until
@@ -62,7 +62,7 @@ def observe_records(item, context, records, budget, *, operations, execution_aut
         operation = operations.get(selected) if isinstance(operations, dict) else None
         if not isinstance(operation, str) or not operation:
             raise OwnedFault("unavailable_owned_observer", "The selected File Creator lacks its actual admitted source observation operation", modality=selected)
-        imported_mime = record["mime"]
+        imported_mime = "application/zip" if record["mime"]=="application/x-ugoira" else record["mime"]
         # The host import stores unmodified bytes. Container aliases affect
         # discovery only; the owned decoder reads and verifies the real format.
         if imported_mime not in {"image/png", "image/apng", "image/gif", "image/jpeg", "image/webp", "audio/wav", "audio/flac", "audio/mpeg", "audio/ogg", "video/mp4", "video/webm", "application/zip", "model/gltf-binary", "text/plain"}:

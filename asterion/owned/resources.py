@@ -59,7 +59,16 @@ def audio_samples(raw, *, maximum_samples):
                 "subtype": source.subtype, "channels": source.channels}
 
 
-def video_frames(raw, *, maximum_pixels, maximum_frames):
+def video_frames(raw, *, maximum_pixels, maximum_frames, budget=None, schedule=None,
+                 maximum_metadata_bytes=1 << 20, maximum_encoded_frame_bytes=32 << 20):
+    if raw.startswith(b"PK\x03\x04"):
+        if budget is None:
+            raise OwnedFault("permission_denied", "Ugoira preparation requires its actual host acquisition budget")
+        return ugoira_frames(raw, schedule=schedule, maximum_pixels=maximum_pixels, maximum_frames=maximum_frames,
+                             maximum_metadata_bytes=maximum_metadata_bytes,
+                             maximum_encoded_frame_bytes=maximum_encoded_frame_bytes, budget=budget)
+    if schedule is not None:
+        raise OwnedFault("invalid_resource", "An external Ugoira schedule cannot override another codec's native clock")
     if raw.startswith((b"GIF87a", b"GIF89a")):
         decoded = image_pixels(raw, maximum_pixels=maximum_pixels, maximum_frames=maximum_frames)
         if decoded["format"] != "GIF":
@@ -106,6 +115,86 @@ def video_frames(raw, *, maximum_pixels, maximum_frames):
             raise OwnedFault("invalid_resource", "Video time intervals are invalid")
         return {"frames": frames, "durations": durations, "positions": positions,
                 "time_base": Fraction(stream.time_base), "codec": stream.codec_context.name}
+
+
+def ugoira_frames(raw, *, schedule, maximum_pixels, maximum_frames, maximum_metadata_bytes,
+                  maximum_encoded_frame_bytes, budget):
+    """Actual frame members and exact millisecond schedule, including external
+    Nexus timing evidence. Do not infer frame order from filenames or FPS.
+    """
+    import numpy as np
+    import zipfile
+    from PIL import Image, ImageOps
+    from .conformance import safe_archive, archive_member, strict_json, reserved
+    if any(type(value) is not int or value <= 0 for value in (maximum_pixels,maximum_frames,maximum_metadata_bytes,maximum_encoded_frame_bytes)):
+        raise OwnedFault("invalid_resource", "Explicit positive Ugoira acquisition limits required")
+    before = budget.reservations
+    frames, positions, durations = [], [], []
+    try:
+        # The existing ZIP parser independently preflights the full central
+        # directory, ZIP64 extents and actual member count before allocation.
+        maximum_expanded = maximum_frames * maximum_encoded_frame_bytes + maximum_metadata_bytes
+        with safe_archive(raw,budget,maximum_members=maximum_frames+1,maximum_expanded=maximum_expanded) as archive:
+            members = archive.infolist()
+            by_name = {}
+            for member in members:
+                name = member.filename
+                budget.charge(work=1)
+                if (not name or name in by_name or name in (".","..") or "/" in name or "\\" in name or "\x00" in name
+                        or member.is_dir() or member.flag_bits & 0x41
+                        or member.compress_type not in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED)
+                        or not 0 < member.file_size <= max(maximum_encoded_frame_bytes,maximum_metadata_bytes)):
+                    raise OwnedFault("invalid_resource", "Unsupported or repeated Ugoira member")
+                by_name[name] = member
+            embedded = "animation.json" in by_name
+            if embedded:
+                if by_name["animation.json"].file_size > maximum_metadata_bytes:
+                    raise OwnedFault("resource_exhausted", "Actual Ugoira timing metadata exceeds its grant")
+                with archive_member(archive,"animation.json",budget) as raw_schedule:
+                    # Keep the parsed timing tree reserved for its full use.
+                    budget.charge(reserve=len(raw_schedule)*32+8192)
+                    actual_schedule = strict_json(raw_schedule,budget)
+                if schedule is not None and actual_schedule != schedule:
+                    raise OwnedFault("conflicting_evidence", "Embedded and external Ugoira clocks differ")
+                schedule = actual_schedule
+            if not isinstance(schedule,dict) or not isinstance(schedule.get("frames"),list):
+                raise OwnedFault("missing_evidence", "Ugoira archive requires its actual acquired timing manifest")
+            rows=schedule["frames"]
+            if not 0 < len(rows) <= maximum_frames or len(by_name)!=len(rows)+int(embedded):
+                raise OwnedFault("invalid_resource", "Ugoira schedule must identify every actual frame member")
+            elapsed,total,seen,extent=Fraction(0),0,set(),None
+            for row in rows:
+                if not isinstance(row,dict):
+                    raise OwnedFault("invalid_resource", "Ugoira timing row is not an actual record")
+                name,delay=row.get("file"),row.get("delay")
+                if (not isinstance(name,str) or name in seen or name not in by_name or name=="animation.json"
+                        or type(delay) is not int or not 0 <= delay < 1<<64):
+                    raise OwnedFault("invalid_resource", "Distinct frame member and exact unsigned millisecond delay required")
+                seen.add(name)
+                if by_name[name].file_size>maximum_encoded_frame_bytes:
+                    raise OwnedFault("resource_exhausted", "Actual encoded Ugoira frame exceeds its grant")
+                with archive_member(archive,name,budget) as encoded, Image.open(BytesIO(encoded)) as image:
+                    count=image.width*image.height
+                    if image.format not in ("PNG","JPEG","WEBP") or count<=0 or total+count>maximum_pixels or getattr(image,"n_frames",1)!=1:
+                        raise OwnedFault("invalid_resource", "Unsupported member codec, animated member or unadmitted pixel extent")
+                    budget.charge(work=count*16,reserve=count*4+1024)
+                    with reserved(budget,count*12+65536):
+                        orientation=image.getexif().get(274,1)
+                        if type(orientation) is not int or not 1<=orientation<=8:
+                            raise OwnedFault("invalid_resource", "Actual Ugoira image orientation")
+                        pixels=np.asarray(ImageOps.exif_transpose(image).convert("RGBA")).copy()
+                actual=tuple(pixels.shape[:2])
+                if extent is not None and extent!=actual:
+                    raise OwnedFault("invalid_resource", "Changing Ugoira display extent requires independent segments")
+                extent=actual;total+=count;duration=Fraction(delay,1000)
+                frames.append(pixels);positions.append(elapsed);durations.append(duration);elapsed+=duration
+            if set(by_name)!=seen|({"animation.json"} if embedded else set()):
+                raise OwnedFault("invalid_resource", "Ugoira has unaccounted original members")
+        return {"frames":frames,"positions":positions,"durations":durations,"time_base":Fraction(1,1000),
+                "codec":"independent-images","schedule":schedule,"zero_delay_policy":"source-preserved"}
+    except BaseException:
+        budget.release(max(0,budget.reservations-before))
+        raise
 
 
 def glb_native(raw, *, maximum_elements):

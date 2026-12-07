@@ -283,6 +283,8 @@ def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
     observed = DecodedFrames(budget)
     try:
         with Image.open(io.BytesIO(raw)) as image:
+            gif_clock = image.format == "GIF"
+            elapsed = Fraction(0)
             frames = getattr(image, "n_frames", 1)
             if not 0 < frames <= maximum_frames or image.width * image.height * frames > maximum_pixels:
                 fail("resource_exhausted", "Independent image/frame admission exceeds the frozen profile")
@@ -295,7 +297,16 @@ def decode_images(raw, budget, *, maximum_frames, maximum_pixels):
                         actual = decoded.tobytes()
                     if len(actual) != image.width * image.height * 4:
                         fail("corrupt_image", "Independent image decoder returned a different canvas")
-                    observed.retain({"width": image.width, "height": image.height, "rgbaSha256": sha256(actual).hexdigest(), "rgba": actual})
+                    row={"width":image.width,"height":image.height,"rgbaSha256":sha256(actual).hexdigest(),"rgba":actual}
+                    if gif_clock:
+                        delay=image.info.get("duration",0)
+                        if type(delay) is not int or delay<0 or delay%10:
+                            fail("invalid_clock","Independent GIF clock is not an actual centisecond interval")
+                        duration=Fraction(delay,1000)
+                        row["timestamp"]=[elapsed.numerator,elapsed.denominator]
+                        row["duration"]=[duration.numerator,duration.denominator]
+                        elapsed+=duration
+                    observed.retain(row)
         return observed
     except BaseException:
         observed.close()
