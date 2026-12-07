@@ -153,6 +153,17 @@ class ExecutableNativeConstructor:
                 "entries":{"text_decode":text_decode},"linguistic_policy":acquired,"mode":"deterministic","input_defaults":{},
                 "contract":reconstruction_contract("E07")})
 
+        def gesture_acquisition(base,label,audio_decode):
+            from .gesture_native import gesture_policy,gesture_model
+            from .knowledge_reconstruction_native import reconstruction_contract
+            acquired=gesture_policy(assets["gesture_acquisition"])
+            if not set(acquired["calibration"]["evidence"])<=actual.keys():
+                raise OwnedFault("unavailable_gesture_calibration","Gesture fitting calibration is outside the actual acquired evidence")
+            model=gesture_model(assets["gesture_model"],actual,require_acquired=False)
+            plans.append({**base,"operation":"acquire/native/E06/"+label,"kind":"native-gesture-acquisition","derivative":"E06",
+                "entries":{"audio_decode":audio_decode},"gesture_policy":acquired,"gesture_model":model,"mode":"deterministic","input_defaults":{},
+                "contract":reconstruction_contract("E06")})
+
         def flow(name, profile, native_count, *, root="", source=False):
             shapes={"state":profile["latent_shape"],"time":[1],"native":[1,native_count,spec.context_width],"native_mask":[1,1,1,native_count]}
             if source:
@@ -197,7 +208,8 @@ class ExecutableNativeConstructor:
             elif item.derivative=="E07":
                 defaults.update(nativeMemory={"entities":{},"assertions":{},"events":{}},memoryHandle=None,
                                 memoryPointer="/payload/data/narrative",protectedAssertions=[],originalText=None,protectedSpans=[],
-                                permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned",documentContext=None,documentPlan=None,outputFormat="txt")
+                                permittedAmbiguities=[],semanticProtectedSpans=[],realizationMode="learned",documentContext=None,documentPlan=None,
+                                documentSource=None,documentSourcePointer="/payload",documentRevisionUnits=[],documentAction="create",outputFormat="txt")
             elif item.derivative=="E08":
                 defaults.update(taxonomy=None,characters=[])
             plan={"operation":operation,"entries":native_entries,"max_input_bytes":maximum_input,"mode":"creative",
@@ -267,6 +279,7 @@ class ExecutableNativeConstructor:
                             "parameterControls":[],"inputDefaults":drawing_defaults,"nativeStateRetained":True},role="executable.production")
                     if item.derivative=="E04":
                         from .animation_exports import format_control, gif_policy
+                        from .motion_verification_native import related_verifier
                         gif=gif_policy(profile["gif"])
                         controls=[{"id":"duration","label":"Duration","type":"number","minimum":0.001,"units":"seconds","default":profile["duration"]},format_control()]
                         native_entries["export_gif"]=codec(prefix+"gif","gif",layout="NCTHW",sampleDomain="signed-unit",plays=0,gifPolicy=gif)
@@ -321,6 +334,10 @@ class ExecutableNativeConstructor:
                             "actions":{"produce":{"operation":spatial_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct spatial animation"},
                             "inputSlots":[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
                                 "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}],
+                            "cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,"multiple":True,"required":False,
+                                "requiredContract":ordinary_contract("motion","mechanical-fields",["start","end","receiver","correspondence","receiverState","correspondenceState","drivers","periods"],
+                                    ["state","clock","fields","retargeting","source","receiverModified","sourceAuthorityUnchanged","empiricalAcceptance"],
+                                    nullable=["receiver","correspondence","receiverState","correspondenceState","drivers","periods"]),"requiredRelatedContracts":related_verifier()}],
                             "parameterControls":controls,"inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
                     elif item.derivative=="E02":
                         from .radiance_native import physical_schema
@@ -489,6 +506,9 @@ class ExecutableNativeConstructor:
                         source_feature_factor=4**len(spec.codec_widths),maximum_transcript_characters=profile["maximum_transcript_characters"])
                     inventory=inventory_record(assets["phone_inventory"],spec.vocabulary)
                     plan["inventory"]={str(key):value for key,value in inventory.items()}
+                    from .gesture_native import gesture_policy,gesture_model
+                    plan["gesture_policy"]=gesture_policy(assets["gesture_acquisition"])
+                    plan["gesture_model"]=gesture_model(assets["gesture_model"],actual)
                     context_descriptor.update(input_name="captured_context",text_only=False,
                         contract=contract(context_entry,["captured_context"],["context","mask","tokenCount"]))
                     schema=frontend_schema(inventory," "*profile["maximum_transcript_characters"],capacity)
@@ -507,6 +527,7 @@ class ExecutableNativeConstructor:
                     native_entries["flow"]=flow(prefix+"flow",profile,context_capacity+capacity,root=root)
                     native_entries["flow_source"]=flow(prefix+"flow-source",profile,context_capacity+capacity,root=root,source=True)
                     native_entries["source_decode"]=codec(prefix+"source-audio","audio",kernel="media.decode",**profile["source_audio"])
+                    gesture_acquisition(plan,label,native_entries["source_decode"])
                     native_entries["source_codec"]=tensor(prefix+"source-encode","codec.encode",{"media":[1,spec.input_channels,*extent]},root=root,outputs=["latent"])
                     native_entries["alignment"]=tensor(prefix+"alignment","voice.alignment",{"media":[1,spec.input_channels,*extent]},outputs=["logits"])
                     speech_frames=math.ceil(extent[0]/(4**len(spec.codec_widths)))
@@ -524,6 +545,7 @@ class ExecutableNativeConstructor:
                 from .geometry_reference_native import reference_policy
                 from .geometry_surface_native import surface_policy,surface_schema
                 from .geometry_poisson_native import poisson_policy,solid_schema
+                from .geometry_skin_native import skin_policy
                 plan["kind"]="native-editable-surface"
                 references=profile["references"]
                 reference_extent=references["extent"]
@@ -533,13 +555,15 @@ class ExecutableNativeConstructor:
                     raise OwnedFault("unavailable_calibration","3D correspondence/camera calibration refers to unavailable authorized evidence")
                 preparation=surface_policy(profile["surface_preparation"])
                 solid=poisson_policy(profile["solid_reconstruction"])
+                rig=skin_policy(profile["rig_acquisition"])
                 depth_conditioning=profile["depth_conditioning"]
                 depth_extent=depth_conditioning.get("extent") if isinstance(depth_conditioning,dict) else None
                 if not isinstance(depth_extent,list) or len(depth_extent)!=2 or any(type(n) is not int or n<=0 for n in depth_extent) or math.prod(depth_extent)>solid["maximumDepthPixels"]:
                     raise OwnedFault("invalid_resource_profile","Actual depth perception requires its bounded acquired raster extent")
                 depth_count=math.prod(math.ceil(n/(2**len(spec.codec_widths))) for n in depth_extent)
                 plan.update(reference_profile=references,reference_context_count=reference_count,reference_acquisition=reference_acquisition,surface_preparation=preparation,
-                    solid_reconstruction=solid,depth_conditioning=depth_conditioning,depth_context_count=depth_count)
+                    solid_reconstruction=solid,depth_conditioning=depth_conditioning,depth_context_count=depth_count,
+                    rig_acquisition=rig,surface_limits=deepcopy(profile["surface_limits"]))
                 native_entries["reference_decode"]=codec(prefix+"reference-image","image",kernel="media.decode",
                     conditioningExtent=[reference_extent[1],reference_extent[0]],conditioningChannels=spec.input_channels)
                 native_entries["reference_fields"]=tensor(prefix+"reference-fields","geometry.reference-context",
@@ -548,6 +572,7 @@ class ExecutableNativeConstructor:
                     native_capacity+references["maximum_views"]*reference_count+solid["maximumSources"]*depth_count)
                 native_entries["reference_observation"]=decoder(prefix+"reference-correspondence",{"type":"null"},"reference_observation",{**profile,"decode_policy":reference_acquisition["decode_policy"]},
                     native_capacity+references["maximum_views"]*reference_count,dynamic_schema="value_schema")
+                native_entries["rig_construction"]=decoder(prefix+"rig-construction",{"type":"null"},"native_structure",profile,native_capacity,dynamic_schema="value_schema")
                 native_entries["export"]=codec(prefix+"glb","glb")
                 native_entries["export_decode"]=codec(prefix+"inspect-glb","glb",kernel="media.decode")
                 native_entries["depth_decode"]=codec(prefix+"original-depth","json",kernel="media.decode",maximumBytes=profile["maximum_source_bytes"])
@@ -556,6 +581,8 @@ class ExecutableNativeConstructor:
                 from .document_continuation_native import document_limits, outline_schema
                 from .document_exports import format_control as document_format_control
                 controls.append(document_format_control())
+                controls.append({"id":"documentAction","label":"Document task","type":"choice","default":"create",
+                    "options":[{"value":"create","label":"Write a new document"},{"value":"revise-selected","label":"Revise the selected document"}]})
                 continuation=document_limits(profile["document_continuation"])
                 if continuation["maximum_passage_bytes"]>min(profile["document_bytes"],assets["semantic_limits"]["maximum_text_bytes"],
                         assets["revision_limits"]["maximum_result_bytes"]):
@@ -685,6 +712,7 @@ class ExecutableNativeConstructor:
                     plans.append(observation_plan)
                 from ..knowledge_vocal_acquisition import acquisition_policy as vocal_policy, acquisition_contract as vocal_contract
                 language_acquisition(plan,label,prefix+"source-text")
+                gesture_acquisition(plan,label,prefix+"source-audio")
                 vocal = vocal_policy(assets["vocal_identity_acquisition"])
                 if not set(vocal["calibration"]["evidence"]) <= set(item.evidence_roots):
                     raise OwnedFault("permission_denied", "Vocal fitting calibration is outside the actual E09 acquisition evidence")
@@ -767,12 +795,13 @@ class ExecutableNativeConstructor:
                         "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]})
                 if item.derivative=="E04":
                     from ..knowledge_motion_samples import sample_contract
+                    from .motion_verification_native import related_verifier
                 production=assembly.object("production/"+label,"owned:production-interface",{
                     "title":TITLES[item.derivative],"description":configuration["purpose"],"resourceProfile":profile,
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
                     **({"cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
-                        "requiredContract":sample_contract(),"requiresQuery":True,"multiple":True,"required":False}]} if item.derivative=="E04" else {}),
+                        "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]} if item.derivative=="E04" else {}),
                     "parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     assembly.object("production/vocal/"+label,"owned:production-interface",{
@@ -791,7 +820,7 @@ class ExecutableNativeConstructor:
                 "actions":{plan["operation"]:{"operation":plan["operation"],"mode":"deterministic",
                     **({"hostOperation":"nativeCreator","derivative":plan["derivative"],
                         **({"reconstructionOperation":next(candidate["operation"] for candidate in plans
-                            if candidate.get("derivative")==plan["derivative"] and candidate.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction","native-linguistic-acquisition")
+                            if candidate.get("derivative")==plan["derivative"] and candidate.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction","native-linguistic-acquisition","native-gesture-acquisition")
                             and candidate["operation"].rsplit("/",1)[-1]==plan["operation"].rsplit("/",1)[-1])}
                             if plan["derivative"] in ("K01","K04","K05","K06","E07") else {})} if plan.get("kind")=="native-neutral-file" else {})} for plan in plans},
                 "inputSlots":[{"id":"evidence","label":"Authorized source evidence","acceptedMimeTypes":["image/png","audio/wav","video/mp4","model/gltf-binary","text/plain","application/json"],
@@ -829,6 +858,8 @@ class ExecutableNativeConstructor:
                        "nativeStructures":configuration["native_structures"],"acquisitionState":"trained_candidate"}
         if item.derivative in ("E07","E09"):
             assembly.data["linguisticAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-linguistic-acquisition"]
+        if item.derivative in ("E06","E09"):
+            assembly.data["gestureAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-gesture-acquisition"]
         if item.derivative == "E09":
             assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans
                 if plan.get("kind") == "native-neutral-file" and plan["derivative"] == derivative] for derivative in DERIVATIVES}
@@ -839,7 +870,7 @@ class ExecutableNativeConstructor:
                 for modality in ("image","audio","video","geometry","text")}
             assembly.data["vocalAcquisitionOperations"] = [plan["operation"] for plan in plans if plan.get("kind") == "native-vocal-acquisition"]
             assembly.data["nativeReconstructionOperations"] = {derivative:[plan["operation"] for plan in plans
-                if plan.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction","native-linguistic-acquisition") and plan["derivative"] == derivative] for derivative in ("K01","K04","K05","K06","E07")}
+                if plan.get("kind") in ("native-knowledge-reconstruction","native-character-reconstruction","native-linguistic-acquisition","native-gesture-acquisition") and plan["derivative"] == derivative] for derivative in ("K01","K04","K05","K06","E06","E07")}
         resolver_native={"namespace":assembly.namespace,"records":assembly.records,"content":assembly.content,
                          "data":assembly.data,"operations":assembly.operations}
         resolver=self.resolver(item,resolver_native,context) if callable(self.resolver) else deepcopy(self.resolver)

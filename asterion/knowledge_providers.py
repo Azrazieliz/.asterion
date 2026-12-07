@@ -505,7 +505,7 @@ class Assembly:
             resource = self.object(label + "/resource", "native:resource", {"mime": descriptor["mime"], "size": len(raw),
                 "sha256": descriptor["sha256"], "chunks": [self.bytes(raw)]})
             payload.update(resource=resource, mime=descriptor["mime"], bytes=len(raw), sha256=descriptor["sha256"])
-        elif not any(payload.get(field) for field in ("paths", "layers", "regions", "vertices", "controls", "events", "drivers", "blocks", "samples", "frames")):
+        elif not any(payload.get(field) for field in ("paths", "layers", "regions", "vertices", "controls", "events", "drivers", "blocks", "samples", "frames", "pixels")):
             fail("unmaterialized_representation", "An asset descriptor contains no native buffers or bytes", label=label)
         payload.update({key: deepcopy(descriptor[key]) for key in ("title", "palette", "legend", "dimensions", "duration",
                         "semanticRegions", "viewModes", "frame", "units", "actions", "provenance", "exports", "score", "alignment",
@@ -539,6 +539,9 @@ class Assembly:
             if payload.get("paths") or payload.get("layers"):
                 codec = {"schema": "asterion.codec/1", "format": "png", "input": "media", "layout": "native-illustration"}
                 media = V("sourceNative")
+            elif payload.get("pixels"):
+                codec = {"schema": "asterion.codec/1", "format": "png", "input": "media", "layout": "NCHW", "sampleDomain": "signed-unit"}
+                media = G(V("sourceNative"), "/pixels")
             elif payload.get("vertices") and payload.get("faces"):
                 codec = {"schema": "asterion.codec/1", "format": "glb", "input": "media"}
                 media = R(parts=List(Obj(Filter(Entries(V("sourceNative")),
@@ -2780,7 +2783,7 @@ def _validate_program(program, allowed_references):
         allowed = {"input", "const", "var", "let", "if", "array", "record", "object", "entries", "get", "at", "map", "filter", "fold",
                    "call", "native.query", "native.invoke", "arithmetic", "integer", "compare", "and", "or", "not", "assert", "match", "rewrite",
                    "patch", "length", "keys", "normalize", "digest", "chunk.digest", "concat", "sort", "unique", "merge", "range", "identity", "random", "rational",
-                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "signal.fit-acoustics", "geometry.ray-query", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.reconstruct-solid", "geometry.depth-features", "group", "iterate", "attempt",
+                   "linear.solve", "linear.assign", "numeric.sum", "numeric.compare-sums", "signal.fit-acoustics", "signal.gesture-trajectory", "signal.fit-gesture-targets", "geometry.ray-query", "geometry.fit-affine", "geometry.fit-camera", "geometry.estimate-camera", "geometry.fit-surface", "geometry.prepare-surface", "geometry.verify-export", "geometry.fit-skin", "geometry.verify-skin", "geometry.isolate-element", "geometry.reconstruct-solid", "geometry.depth-features", "group", "iterate", "attempt",
                    "bytes.sha256", "bytes.length", "bytes.concat", "text.length", "text.chars", "text.slice", "text.byte-length", "text.realize-grammar", "text.acquire-grammar", "text.acquire-morphology", "text.apply-morphology"}
         stack = [program["body"], *[function["body"] for function in program.get("functions", {}).values()]]
         while stack:
@@ -3399,17 +3402,27 @@ class KnowledgeProvider:
                 fail("incomplete_illustration", "A Character detail plate lacks its native palette/legend", detail=name)
             representations["detail/" + name] = assembly.asset("character/detail/" + name, descriptor, role="character.details")
         for kind in ("clothing", "weapons", "equipment"):
-            for name, asset in keyed(character.get(kind, {})).items():
+            character[kind]=keyed(character.get(kind, {}))
+            for name, asset in character[kind].items():
+                from .knowledge_character_isolation import isolate_descriptor,remap_correspondences
                 two = rebind_features(self._represent(f"{kind}/{name}/2d", descriptors, item, character, context, budget, retained=assembly.retained))
                 three = rebind_features(self._represent(f"{kind}/{name}/3d", descriptors, item, character, context, budget, retained=assembly.retained))
-                if not two.get("palette") or not two.get("legend") or asset.get("independentConsumption") is not True:
-                    fail("incomplete_independent_asset", "Outfit/weapon/equipment must retain independent native consumption and 2D palette")
+                if not two.get("palette") or not two.get("legend"):
+                    fail("incomplete_independent_asset", "Outfit/weapon/equipment must retain its actual independent 2D palette and legend")
+                two,two_isolation=isolate_descriptor(two,asset.get("elementIdentity"),f"{kind}/{name}/2d",budget)
+                three,three_isolation=isolate_descriptor(three,asset.get("elementIdentity"),f"{kind}/{name}/3d",budget)
+                remap_correspondences(character,f"{kind}/{name}/3d",three_isolation)
+                asset["independentConsumption"]={"state":"actual-native-primitives-extracted","2d":two_isolation,"3d":three_isolation}
                 two_id = assembly.asset(f"character/{kind}/{name}/2d", two)
                 three_id = assembly.asset(f"character/{kind}/{name}/3d", three)
                 asset["representations"] = {"2d": two_id, "3d": three_id}
                 representations[f"{kind}/{name}/2d"] = two_id
                 representations[f"{kind}/{name}/3d"] = three_id
                 representations[f"{kind}/{name}"] = assembly.object(f"character/{kind}/{name}", "character:independent-asset", asset, role="character." + kind)
+        from .knowledge_character_isolation import compile_element_consumption
+        assembly.program("character.element",compile_element_consumption(assembly.identity("asterion.profile")),
+            ordinary_contract("character","element",["element","dimension"],["native","source","bodyRequired","receiverTrainingRequired","canonicalMutation"]),
+            dependencies=[assembly.identity("asterion.profile"),*[identity for name,identity in representations.items() if name.split("/")[0] in ("clothing","weapons","equipment")]])
         from .knowledge_voice import vocal_plan, attributed_sample, vocal_availability, compile_vocal_status
         from .knowledge_vocal_construction import acquire_character_voice
         vocal_evidence = set(item.evidence_roots) | (set(assembly.retained.manifest["evidenceRoots"]) if assembly.retained is not None else set())

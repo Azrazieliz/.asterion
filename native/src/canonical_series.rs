@@ -15,6 +15,7 @@ use unicode_normalization::UnicodeNormalization;
 const MAX_SOURCE:u64=64<<20;
 const MAX_SERIES:usize=200_000;
 const MAX_ALIASES:usize=4096;
+#[path="canonical_series_external.rs"]pub(crate) mod external;
 
 pub(crate) use crate::native_storage::Store;
 #[derive(Default)]
@@ -300,7 +301,8 @@ pub(crate) fn owner_provenance(action:&Value)->Result<Value>{
     Ok(json!({"authority":"file-owner","intent":intent,"evidence":evidence,"admission":"owner-authorized"}))
 }
 
-pub(crate) enum Maintenance{Unchanged(Value),Changed{root:Value,records:BTreeMap<String,Value>,evidence:BTreeSet<Digest>,receipt:Value}}
+pub(crate) struct SnapshotPublication{pub objects:MerkleMap,pub replacements:MerkleMap}
+pub(crate) enum Maintenance{Unchanged(Value),Changed{root:Value,records:BTreeMap<String,Value>,evidence:BTreeSet<Digest>,receipt:Value,publication:Option<SnapshotPublication>}}
 
 /// General canonical relationships resolve legacy SE records in this exact
 /// signed K07 authority. The generalized catalog never allocates a second SE
@@ -451,7 +453,7 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
         }else{return Err("E_UNSUPPORTED: canonical series maintenance operation".into());}
     };
     next_root["payload"]["data"]["taxonomy"]["seriesIndex"]=index.value(&store)?;
-    Ok(Maintenance::Changed{root:next_root,records,evidence,receipt})
+    Ok(Maintenance::Changed{root:next_root,records,evidence,receipt,publication:None})
 }
 
 #[cfg(test)]

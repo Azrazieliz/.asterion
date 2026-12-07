@@ -3,6 +3,13 @@
 //! access or canonical effects; those remain the opening host's capabilities.
 use super::*;
 
+fn cooperation_handle(offer:&Value)->Value{
+    let mut value=serde_json::Map::new();
+    for key in ["namespace","revision","operation","lease","lease_epoch","generation","selector","binding"]{
+        if let Some(field)=offer.get(key){value.insert(key.into(),field.clone());}
+    }Value::Object(value)
+}
+
 impl NativeSession{
     pub(super) fn action_cooperation(&self,payload:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Vec<Value>,Vec<Value>)>{
         let declared=payload["cooperationSlots"].as_array();
@@ -17,10 +24,28 @@ impl NativeSession{
             let required=declaration.get("requiredContract").map(|value|serde_json::from_value::<operative::contracts::Contract>(value.clone())).transpose()?;
             let fingerprint=required.as_ref().map(operative::contracts::Contract::fingerprint).transpose()?;
             let mut slot=declaration.clone();slot["requiredFingerprint"]=json!(fingerprint);
-            slot["offers"]=json!(available.iter().filter(|offer|offer["semanticRole"]==role&&
+            let related=declaration.get("requiredRelatedContracts").filter(|value|!value.is_null()).map(|value|value.as_object().ok_or("E_TYPE: related cooperation requirements")).transpose()?;
+            let mut selected=Vec::new();
+            for primary in available.iter().filter(|offer|offer["semanticRole"]==role&&
                 fingerprint.as_ref().is_none_or(|required|offer["binding"]["requirement"]==*required)&&
-                (declaration["requiresQuery"]!=true||offer["grantedOperations"].as_array().is_some_and(|operations|operations.iter().any(|operation|operation=="query"))))
-                .collect::<Vec<_>>());
+                (declaration["requiresQuery"]!=true||offer["grantedOperations"].as_array().is_some_and(|operations|operations.iter().any(|operation|operation=="query")))){
+                let mut offer=primary.clone();let mut complete=true;
+                for(name,requirement)in related.into_iter().flatten(){
+                    b.charge(1,0)?;
+                    if name.is_empty()||primary.get(name).is_some()||name=="drivers"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
+                    let contract:operative::contracts::Contract=serde_json::from_value(requirement["requiredContract"].clone())?;
+                    let wanted=contract.fingerprint()?;
+                    let matches=available.iter().filter(|candidate|candidate["namespace"]==primary["namespace"]&&candidate["revision"]==primary["revision"]&&
+                        candidate["semanticRole"]==requirement["semanticRole"]&&candidate["binding"]["requirement"]==wanted&&
+                        requirement["operation"].as_str().is_none_or(|operation|candidate["operation"]==operation)).collect::<Vec<_>>();
+                    // Ambiguous verifier choices need a narrower signed
+                    // requirement; selection order is not authority.
+                    if matches.len()!=1{complete=false;break;}
+                    offer[name]=cooperation_handle(matches[0]);
+                }
+                if complete{selected.push(offer);}
+            }
+            slot["offers"]=json!(selected);
             b.output(&slot)?;slots.push(slot);
         }Ok((producers,slots))
     }
@@ -40,14 +65,16 @@ impl NativeSession{
             let mut seen=BTreeSet::new();
             for selection in selected{
                 let fields=selection.as_object().ok_or("E_TYPE: native cooperation handle")?;
-                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers")){
+                let related=slot["requiredRelatedContracts"].as_object();
+                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers")&&!related.is_some_and(|requirements|requirements.contains_key(key))){
                     return Err("E_PERMISSION: a cooperation choice cannot add producer inputs or host authority".into());
                 }
                 let key=(operative::field(selection,"namespace")?,operative::field(selection,"revision")?,operative::field(selection,"operation")?);
                 if !seen.insert(key){return Err("E_IDENTITY: duplicate native cooperation selection".into());}
                 let found=offered.iter().any(|offer|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter()
                     .all(|field|selection.get(*field).is_some()&&selection[*field]==offer[*field])&&
-                    selection.get("selector").is_none_or(|selector|selector.as_str().is_some_and(|value|value==offer["selector"].as_str().unwrap_or(""))));
+                    selection.get("selector").is_none_or(|selector|selector.as_str().is_some_and(|value|value==offer["selector"].as_str().unwrap_or("")))&&
+                    related.into_iter().flatten().all(|(name,_)|selection.get(name).is_some()&&selection[name]==offer[name]));
                 if !found{return Err("E_REVOKED: selected native cooperation is unavailable, stale or not exactly compatible".into());}
                 if let Some(drivers)=selection.get("drivers"){
                     if slot["semanticRole"]!="asterion:motion/sample-times"||drivers.as_array().is_none_or(|rows|rows.iter().any(|id|id.as_str().is_none_or(str::is_empty))){
@@ -57,6 +84,42 @@ impl NativeSession{
                 b.charge(crate::native_program::value_bytes(selection,b.limits.memory_bytes,0)?.div_ceil(32)+1,0)?;
             }
         }Ok(())
+    }
+    pub(super) fn bind_action_document(&self,q:&Value,inputs:&mut serde_json::Map<String,Value>,contract:&operative::contracts::Contract,
+            b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()> {
+        if !contract.inputs.contains_key("documentSource")||inputs.get("documentAction").and_then(Value::as_str)!=Some("revise-selected"){return Ok(());}
+        let selection=q.get("selection").unwrap_or(&self.view_state["selected"]);
+        let record=self.text_record(selection,b,cancel.clone())?;let(root,body)=operative::text::body(&record);
+        let size=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;let _retained=self.reserve_external(size)?;
+        if body["complete"]!=true||!body["text"].is_string()||!body["passages"].is_array()||!body["documentPlan"].is_object()||!body["narrativeMemory"].is_object(){
+            return Err("E_SCOPE: select an actual complete retained document for structural revision".into());
+        }
+        let mut handle=serde_json::Map::new();
+        for key in ["namespace","revision","object","lease","lease_epoch","generation","selector","binding","hostView","outputView"]{
+            if let Some(value)=selection.get(key){handle.insert(key.into(),value.clone());}}
+        handle.entry("namespace").or_insert_with(||json!(self.source.namespace()));
+        handle.entry("revision").or_insert_with(||json!(self.source.revision()));
+        let handle=Value::Object(handle);
+        if inputs.get("documentSource").is_some_and(|value|!value.is_null()&&*value!=handle){return Err("E_CONFLICT: explicit document source differs from actual selected document".into());}
+        let mut selected_units=Vec::new();
+        if let Some(range)=selection.get("textRange"){
+            let range:operative::text::Selection=serde_json::from_value(range.clone())?;operative::text::verify(&record,&range,b)?;
+            let full=format!("{root}/text");let passages=body["passages"].as_array().ok_or("E_TYPE: actual document passages")?;
+            for(index,passage)in passages.iter().enumerate(){b.charge(1,0)?;
+                let a=passage["start"].as_u64().ok_or("E_TYPE: retained passage start")?;let z=passage["end"].as_u64().ok_or("E_TYPE: retained passage end")?;
+                if range.path==full&&range.start<z&&range.end>a||range.path==format!("{root}/passages/{index}/text"){
+                    selected_units.push(json!(operative::field(passage,"id")?));
+                }
+            }
+            if selected_units.is_empty(){return Err("E_SCOPE: selected text has no actual retained document unit".into());}
+        }
+        if inputs.get("documentRevisionUnits").is_some_and(|value|value.as_array().is_none_or(|rows|!rows.is_empty())&&*value!=json!(selected_units)){
+            return Err("E_CONFLICT: explicit revision units differ from selected actual text".into());}
+        inputs.insert("documentSource".into(),handle);inputs.insert("documentSourcePointer".into(),json!(root));
+        inputs.insert("documentRevisionUnits".into(),json!(selected_units));
+        // The entire retained document is read through its unchanged scope.
+        // Selecting a passage creates neither canonical edit nor wider leases.
+        Ok(())
     }
     fn action_record(&self,source:&PackageSnapshot,kind:&str,id:&str,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if source.namespace()==self.source.namespace()&&source.revision()==self.source.revision(){

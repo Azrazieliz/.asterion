@@ -13,6 +13,7 @@ fn product(values:&[usize])->Result<u64>{Ok(u64::try_from(extent(values)?)?)}
 pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value,b:&mut Budget,c:&AtomicBool,
     mut add:impl FnMut(usize,usize,f64)->Result<()>)->Result<()> {
     if g.len()!=out.values.len()||g.iter().any(|v|!v.is_finite()){return Err("E_NUMERIC: actual finite output adjoint required".into());}
+    if crate::owned_inference::primitive_shape(op,args,attrs)?!=out.shape{return Err("E_MODEL: adjoint forward topology mismatch".into());}
     if let Some(gradients)=crate::native_acceleration::backward(op,args,out,g,attrs,b,c)?{
         for(argument,values)in gradients.into_iter().enumerate(){for(index,value)in values.into_iter().enumerate(){add(argument,index,value)?;}}return Ok(());
     }

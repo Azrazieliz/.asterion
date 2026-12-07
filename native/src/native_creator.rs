@@ -102,6 +102,7 @@ impl NativeSession{
         options["compute"]=json!(true);options["edit"]=json!(false);options["revision"]=json!(revision);options["observedTime"]=json!(self.now);
         options["caller"]=json!("asterion-independent-construction-observer");options["budget"]=serde_json::to_value(&limits)?;options["budget"]["memory_bytes"]=json!(child_memory);
         if let Some(extra)=extra{for(key,value)in extra.as_object().ok_or("E_TYPE: exact clean successor host capability")?{options[key]=value.clone();}}
+        options["accelerationQualifications"]=(*self.acceleration_qualifications).clone();
         let saved=b.limits.memory_bytes;b.limits.memory_bytes=saved.min(child_memory);
         let opened=NativeSession::open_metered(path,&options,b);b.limits.memory_bytes=saved;let session=opened?;
         if session.source.revision()!=revision{return Err("E_STALE: independently opened actual construction revision changed".into());}

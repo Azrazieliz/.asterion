@@ -222,6 +222,8 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         raise OwnedFault("incomplete_plan", "Long writing requires its owned outline decoder and exact task entry")
     functions = dict(functions)
     functions.update(document_functions(limits))
+    from .document_structural_native import structural_functions
+    functions.update(structural_functions(namespace,plan,entries))
 
     def replace_inputs(value, replacement):
         if isinstance(value, list):
@@ -320,6 +322,10 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
     retained = record(text=get(var("next"), "/text"), narrativeMemory=get(var("next"), "/memory"), sourceMemory=get(var("next"), "/sourceMemory"),
         documentPlan=get(var("next"), "/outline"), passages=get(var("next"), "/passages"), temporal=get(var("next"), "/temporal"), pendingObligations=get(var("next"), "/pending"),
         fulfilledObligations=get(var("next"), "/fulfilled"), complete=complete, coordinateSystem=const("unicode-scalar"),
+        structuralRevision=branch(compare("eq",get(var("next"),"/mode",None),const("structural-revision")),
+            record(source=get(var("next"),"/sourceDocument/sourceHandle"),originalText=get(var("next"),"/sourceDocument/text"),
+                correspondence=get(var("next"),"/correspondence",[]),protected=get(var("next"),"/protected",[]),
+                pendingUnits=get(var("next"),"/dirty"),completedStages=get(var("next"),"/round")),const(None)),
         seed=get(request, "/seed"), empiricalAcceptance=const("pending"), canonicalAcceptance=const(False))
     final = replace_inputs(native_result("E07", namespace, plan, payload=retained, construction=retained, encoded=var("encoded_output"),
         format_=get(var("encoded_output"), "/format"), medium="media:text"), request)
@@ -329,8 +335,9 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         ("authenticated_prior", branch(first, const(True), require(both(compare("eq", get(prior, "/schema"), const("asterion.document-continuation/1")),
             compare("eq", get(prior, "/scope"), var("scope")), compare("eq", get(prior, "/document/schema"), const("asterion.document-state/1"))),
             const(True), "authenticated-document-checkpoint-scope"))),
-        ("document_state", branch(first, call("document.initialize", request), get(prior, "/document"))),
-        ("next", call("document.step", state, request)),
+        ("document_state", branch(first, branch(compare("eq",get(request,"/documentSource",None),const(None)),
+            call("document.initialize", request),call("structure.initialize",request)), get(prior, "/document"))),
+        ("next", branch(compare("eq",get(state,"/mode",None),const("structural-revision")),call("structure.step",state,request),call("document.step", state, request))),
         ("completed_obligations", require(branch(complete, compare("eq", length(get(var("next"), "/pending")), const(0)), const(True)), const(True), "complete-document-retains-no-undischarged-obligation")),
         ("result", branch(complete, bind([("encoded_output", document_export(namespace, entries, request,
             get(var("next"), "/text"), get(var("next"), "/passages")))], final), partial)),

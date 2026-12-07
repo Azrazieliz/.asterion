@@ -211,6 +211,7 @@ def spatial_motion_program(namespace,plan,operations):
     from .geometry_import import imported_geometry_functions
     from .mechanical_surface import surface_functions
     from .mechanical_cooperation import cooperation_functions
+    from .motion_verification_native import verification_functions
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
     required={"context","construction_labels","construction_fields","spatial_scene","spatial_plan","mechanical_step","mechanical_cycle","spatial_render",
         "spatial_glb","spatial_apng","spatial_gif","spatial_ugoira","spatial_mov"}
@@ -224,7 +225,7 @@ def spatial_motion_program(namespace,plan,operations):
     from .production_native import resource_functions
     functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),
         **imported_geometry_functions(namespace,plan,entries),
-        **equation_functions(namespace,plan,entries),**realization_functions(namespace,plan,entries),**surface_functions(),**cooperation_functions(namespace,plan)}
+        **equation_functions(namespace,plan,entries),**realization_functions(namespace,plan,entries),**surface_functions(),**cooperation_functions(namespace,plan),**verification_functions()}
     # A pure structural predicate may reject a learned proposal without
     # hiding resource/cancellation faults. The subsequent numerical solve is
     # outside that pure attempt and retains its real finite unclosed state.
@@ -280,6 +281,13 @@ def spatial_motion_program(namespace,plan,operations):
         ("animated",call("motion.timeline",var("scene"),var("motion"),var("solved"),get(inputs,"/motionSources",[]))),
         ("view",branch(compare("eq",get(inputs,"/view",None),const(None)),get(var("motion"),"/view"),get(inputs,"/view"))),
         ("times",times),("rendered",rendered),
+        ("inspection_end",get(native_invocation(namespace,entries["spatial_render"],record(scene=var("animated"),extent=const([width,height]),
+            view=merge(var("view"),record(time={"op":"rational","value":get(var("motion"),"/duration"),"float":True},loopAnimation=const(False))))),"/result")),
+        ("motion_verification",call("motion.verify.spatial",var("scene"),var("motion"),var("solved"),var("observations"),
+            record(start=get(at(var("rendered"),const(0)),"/rgba"),end=get(var("inspection_end"),"/rgba")),
+            record(namespace=const(namespace),revision=get(inputs,"/revision"),operation=const(plan["operation"])))),
+        ("all_Motions",require(and_(get(var("motion_verification"),"/complete"),get(var("motion_verification"),"/coherent")),const(True),
+            "every-selected-Motion-must-verify-all-actual-output-closure-obligations")),
         ("pixels",record(width=const(width),height=const(height),frames=map_(var("rendered"),"frame",get(var("frame"),"/rgba")))),
         ("durations",map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":const({"numerator":1,"denominator":frame_count})})),
         ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True)),
@@ -289,7 +297,7 @@ def spatial_motion_program(namespace,plan,operations):
         samples=var("times"),durations=var("durations"),renderMetadata=map_(var("rendered"),"frame",get(var("frame"),"/metadata")),
         importedGeometry=var("imported_geometry"),sourcePins=get(inputs,"/motionSources",[]),nativeConstruction=get(inputs,"/nativeConstruction",None),
         correction=var("search"),ownedOperations=const(entries),exportFormat=get(var("encoded"),"/format"),
-        conventionalEncoding=get(var("encoded"),"/metadata",None),empiricalAcceptance=const("pending"))
+        conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),inspectionEndpoint=var("inspection_end"),empiricalAcceptance=const("pending"))
     completed=bind(render_values,native_result("E04",namespace,plan,payload=merge(var("animated"),record(width=const(width),height=const(height),frameCount=const(frame_count),
         duration=get(var("motion"),"/duration"),native3D=const(True),complete=const(True))),construction=construction,encoded=var("encoded"),format_=get(var("encoded"),"/format"),medium="media:animation",
         alternate_exports=(("glb",var("glb")),)))

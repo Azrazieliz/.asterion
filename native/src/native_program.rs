@@ -13,6 +13,7 @@ use sha2::{Digest,Sha256};
 #[path="native_camera_fit.rs"]mod camera_fit;
 #[path="native_grammar.rs"]mod grammar;
 #[path="native_acoustic_fit.rs"]mod acoustic_fit;
+#[path="native_gesture.rs"]mod gesture;
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
 type Scope=BTreeMap<String,Value>;
 /// Only this interpreter's explicit owned assertion can be handled by the
@@ -183,7 +184,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"signal.fit-acoustics"|
+                    "linear.assign"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"signal.fit-acoustics"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -716,6 +717,14 @@ impl Machine<'_,'_,'_>{
                 self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: actual solid reconstruction peak")?);
                 self.budget.charge(numerical.work,0)?;result?
             }
+            "geometry.isolate-element"=>{
+                let native=self.eval(&e["native"],scope,depth+1)?;let owner=self.eval(&e["owner"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: actual independent element live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_element::isolate(&native,&owner,&mut numerical,self.budget.cancellation());
+                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: actual independent element workspace")?);
+                self.budget.charge(numerical.work,0)?;result?
+            }
             "geometry.fit-skin"|"geometry.verify-skin"=>{
                 let asset=self.eval(&e["asset"],scope,depth+1)?;let requirements=self.eval(&e["requirements"],scope,depth+1)?;
                 let policy=self.eval(&e["policy"],scope,depth+1)?;self.account_memory_work()?;
@@ -762,6 +771,19 @@ impl Machine<'_,'_,'_>{
                 let requirements=assignment::sum_requirements(&left,Some(&right),self.budget)?;
                 self.memory.reserve(requirements.memory)?;self.account_memory_work()?;self.budget.charge(requirements.work,0)?;
                 json!(assignment::compare_sums(&left,&right,&requirements,self.budget)?)
+            }
+            "signal.gesture-trajectory"|"signal.fit-gesture-targets"=>{
+                let model=self.eval(&e["model"],scope,depth+1)?;
+                let acquisition=e["op"]=="signal.fit-gesture-targets";
+                let data=self.eval(if acquisition{&e["observations"]}else{&e["performance"]},scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: gesture live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=if acquisition{gesture::fit_targets(&model,&data,&policy,&mut numerical,self.budget.cancellation())}
+                    else{gesture::trajectory(&model,&data,&policy,&mut numerical,self.budget.cancellation())};
+                self.memory.peak=self.memory.peak.max(self.memory.live.checked_add(numerical.peak_bytes).ok_or("E_LIMIT: gesture live peak")?);
+                self.budget.charge(numerical.work,0)?;result?
             }
             "signal.fit-acoustics"=>{
                 let model=self.eval(&e["model"],scope,depth+1)?;

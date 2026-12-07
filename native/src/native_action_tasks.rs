@@ -191,6 +191,7 @@ impl NativeSession{
                 if q["inputs"].get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: task input conflicts with its signed action binding".into());}
                 supplied.insert(name.clone(),value.clone());
             }}
+            self.bind_action_document(q,&mut supplied,&contract,b,&cancel)?;
             self.validate_action_cooperation(&object["payload"],&supplied,&contract,b,&cancel)?;
             let mut context=json!({"schema":"asterion.action-task-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
                 "object":q["object"],"action":q["action"],"selection":q.get("selection").unwrap_or(&self.view_state["selected"]),"task":q["taskContext"]});

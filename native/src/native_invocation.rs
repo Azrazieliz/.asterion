@@ -95,7 +95,7 @@ impl NativeRouter{
             host_work:remaining_work/2,request_work:remaining_work/2,allowed_imports:imports,seed,total_memory,runtime_reservation};
         let mut path=self.path.clone();path.push(call_id);
         let calls=NativeRouter{sources:self.sources.clone(),root:namespace.into(),root_revision:revision.into(),path,now:self.now,caller:self.caller.clone(),
-            trust:self.trust.clone(),leases:self.leases.clone(),clips:self.clips.clone(),mechanism:Some(id.clone()),cancel:cancel.clone(),continuations:self.continuations.clone(),live_clock:self.live_clock,
+            trust:self.trust.clone(),leases:self.leases.clone(),acceleration_qualifications:self.acceleration_qualifications.clone(),clips:self.clips.clone(),mechanism:Some(id.clone()),cancel:cancel.clone(),continuations:self.continuations.clone(),live_clock:self.live_clock,
             consumption:self.consumption.clone(),transients:self.transients.clone(),resources:self.resources.clone(),reads:self.reads.clone(),
             task_read:self.task_read.as_ref().filter(|binding|binding.owned_by(namespace,revision)).cloned(),staged_reads:self.staged_reads.clone(),acquisition_scope:self.acquisition_scope.clone(),acquisition_storage:self.acquisition_storage.clone(),acquisition_context:self.acquisition_context.clone()};
         use sha2::Digest as _;

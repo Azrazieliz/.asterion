@@ -374,6 +374,8 @@ def voice_program(namespace, plan, operations):
             merge(var("timeline"), record(segments=alignment_rows, samples=get(var("source"), "/alignment/samples"), sourceAlignment=get(var("source"), "/alignment"))), var("timeline"))),
         ("performance", merge(var("performance"), record(duration=duration, start=start, end=end))),
         ("typed_performance", call("voice.typed-performance", var("timeline"), var("pronunciation"), var("performance"), get(var("score"), "/kind"))),
+        ("typed_performance", merge(var("typed_performance"), record(articulatoryTrajectory={"op":"signal.gesture-trajectory",
+            "model":const(plan["gesture_model"]), "performance":var("typed_performance"), "policy":const(plan["gesture_policy"])}))),
         ("identity_binding", get(inputs, "/voiceIdentity", None)),
     ]
     mask = record(shape=const([1, 1, 1, capacity]), values=map_(range_(const(capacity)), "i",

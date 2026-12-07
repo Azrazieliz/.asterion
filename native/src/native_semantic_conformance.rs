@@ -82,7 +82,11 @@ impl NativeSession{
         let slots=card["payload"]["cooperationSlots"].as_array().ok_or("E_INCOMPLETE: signed receiver cooperation requirements")?;
         let matches=slots.iter().filter(|slot|slot["id"]==slot_id).collect::<Vec<_>>();
         if matches.len()!=1{return Err("E_AMBIGUOUS: exact signed cooperation slot required".into());}
-        let slot=matches[0];let required:Contract=serde_json::from_value(slot["requiredContract"].clone())?;
+        let parent_slot=matches[0];
+        let slot=if let Some(name)=q["related"].as_str(){
+            parent_slot["requiredRelatedContracts"].get(name).filter(|value|value.is_object()).ok_or("E_SCOPE: signed related cooperation requirement")?
+        }else{parent_slot};
+        let required:Contract=serde_json::from_value(slot["requiredContract"].clone())?;
         if required.owner_revision!="self"&&required.owner_revision!=self.source.revision(){return Err("E_STALE: receiver-owned conformance requirement revision".into());}
         if !required.effects.is_empty()||!required.inputs.values().any(|role|slot["semanticRole"]==role.semantic_id){
             return Err("E_INCOMPATIBLE: actual cooperation role and inference-only requirement".into());
@@ -150,7 +154,7 @@ impl NativeSession{
         if !root.is_absolute()||root.canonicalize()?!=root{return Err("E_PATH: exact existing independent observation journal".into());}
         let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(root.join("LOCK"))?;
         FileExt::try_lock_exclusive(&lock)?;
-        let context=json!({"schema":"asterion.semantic-conformance-context/1","receiver":{"namespace":self.source.namespace(),"revision":self.source.revision(),"object":q["object"],"slot":slot_id},
+        let context=json!({"schema":"asterion.semantic-conformance-context/1","receiver":{"namespace":self.source.namespace(),"revision":self.source.revision(),"object":q["object"],"slot":slot_id,"related":q["related"]},
             "source":{"namespace":namespace,"revision":revision,"operation":operation,"mechanism":mechanism,"manifestChunk":source.reader.manifest().chunk_digest()?.to_string()},
             "evaluator":{"namespace":evaluator_namespace,"revision":evaluator_revision,"suite":q["suite"],"suiteDigest":operative::digest("conformance-suite",&suite)?},
             "lease":lease.id,"leaseEpoch":lease.epoch,"generation":generation,"requirement":required.fingerprint()?,"offer":offer.fingerprint()?});

@@ -17,6 +17,8 @@ const MAX_PAGE:usize=512;
 const MAX_SOURCE_PAGE:u64=8<<20;
 const MAX_NAMESPACE:usize=4096;
 const MAX_LINKS:usize=4096;
+#[path="canonical_external.rs"]mod external;
+pub(crate) use external::refresh_snapshot_closures;
 
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
@@ -527,6 +529,9 @@ pub(crate) fn synchronize_candidate_indexes(store:&mut impl ChunkWrite,baseline:
         validate_record(def,&row,manifest.namespace)?;validate_candidate(taxonomy,&row,&catalog)?;
         let(old_hash,old)=catalog.entry(store,&reference)?.ok_or("E_INTEGRITY: canonical candidate missing from its authoritative index")?;
         if old_hash==hash{continue;}
+        if taxonomy["externalAuthority"]["mode"]=="external-authority"&&["attributes","canonicalName","aliases","relationships","lifecycle"].iter().any(|field|row["payload"][*field]!=old["payload"][*field]){
+            return Err("E_PERMISSION: canonical Character facts must be corrected at the single external authority and synchronized from its snapshot".into());
+        }
         preserve_semantic_identity(Some(&old),&row)?;protect_generic_change(Some(&old),&row)?;
         if catalog.put(store,&row,Some(&old))?!=hash{return Err("E_INTEGRITY: canonical candidate index differs from actual native record".into());}
         replacements.insert(old_hash,ChunkRef::from_chunk(&store.get(hash)?));
@@ -554,6 +559,12 @@ fn receipt(hash:Digest,row:&Value,state:&str)->Value{json!({"state":state,"canon
 /// importPage writes only a bounded verified page. A crash leaves the exact
 /// prior page/ordinal; retry is idempotent and allocation cannot start early.
 pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:NamespaceId,budget:&mut Budget<'_>)->Result<Maintenance>{
+    if matches!(action["operation"].as_str(),Some("externalBegin"|"externalPage"|"externalVerify"|"externalAbort")){
+        return external::maintain(writer,root,action,namespace,budget);
+    }
+    if !root["payload"]["data"]["taxonomy"]["externalPending"].is_null(){
+        return Err("E_CONFLICT: finish or abort the active canonical snapshot before another canonical maintenance transaction".into());
+    }
     if root["payload"]["data"]["taxonomy"]["externalAuthority"]["mode"]=="external-authority"&&
         matches!(action["operation"].as_str(),Some("add"|"update"|"retire"|"restore")){
         return Err("E_PERMISSION: an external canonical replica cannot allocate or edit its own authoritative records".into());
@@ -835,7 +846,7 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
     native_taxonomy["subjectOrder"]=json!(crate::knowledge_native::taxonomy_order(native_taxonomy,false)?);
     native_taxonomy["sceneryOrder"]=json!(crate::knowledge_native::taxonomy_order(native_taxonomy,true)?);
     native_taxonomy["canonicalIndex"]=catalog.value(&store)?;
-    Ok(Maintenance::Changed{root:next_root,records,evidence,receipt:result})
+    Ok(Maintenance::Changed{root:next_root,records,evidence,receipt:result,publication:None})
 }
 
 fn legacy_action(action:&Value)->Result<Value>{

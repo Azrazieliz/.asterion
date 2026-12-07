@@ -19054,7 +19054,7 @@
         "native/src/canonical_series.rs"
       ],
       "trace": "Configured signer-bound ContentProviderClient -> immutable corpus/taxonomy page validation -> transactional metadata/cursor replica -> expiring original read descriptor -> actual nativeImport SHA/length/source receipt -> owned preparation -> bounded observation cache and explicit temporary-input release. Resolved canonical conversation -> external-only authority handoff -> durable exact-idempotency outbox -> partner CAS receipt -> stale mirror/currentness invalidation. Local allocation/edit of an external canonical replica is rejected.",
-      "remaining": "Partner contract is newly explicit, not an existing verified Nexus endpoint. Complete native K07 mirror refresh/corpus acquisition-curriculum and population source handoff synchronization remains; no successful external interoperability claimed.",
+      "remaining": "C19-FINAL-06 connects the native K07 refresh path. Partner contract is newly explicit and unverified; acquisition-curriculum and population source handoff remain active. No successful interoperability claimed.",
       "state": "connected-source-partial-obligation",
       "runtime_verified": false,
       "tests_executed": false
@@ -19083,7 +19083,7 @@
         "asterion/owned/executable_providers.py"
       ],
       "trace": "Ordinary specialist and authenticated Laboratory constructors now use actual niche/archive selection, port-preserving offspring and population re-evaluation. Native K04 reconstruction decodes/hash-verifies original paired image/geometry evidence and derives source-bound role/stroke/color measures, robust palette fitting, weighted monotone luminance and independent heldout checks.",
-      "remaining": "Broad acquired artistic competence remains unexecuted; independent complete K04 study/pass-decomposition integration and remaining visual derivative obligations continue. Skin solver is in-progress at this checkpoint.",
+      "remaining": "Skin connection continued in C19-FINAL-07. Broad acquired artistic competence remains unexecuted; independent complete K04 study/pass-decomposition integration and remaining visual derivative obligations continue.",
       "state": "connected-source-partial-obligation",
       "runtime_verified": false,
       "tests_executed": false
@@ -19146,6 +19146,88 @@
       ],
       "trace": "Owned tensor forward/adjoint/update dispatch now connects Rust -> versioned native C ABI -> real Vulkan compute queues/shaders and official-header QNN HTP graph construction/finalization/execution; unsupported paths retain explicit CPU fallback. Per-operation precision, CPU-reference comparison, counters, private caches and NDK thermal observations are being completed.",
       "remaining": "Acceleration source remains active incomplete at this checkpoint. Qualification-governed bypass, ABI/lifetime final review and future sustained pipeline qualification are still being implemented. No SDK acquisition, compilation, dispatch, device benchmark or numerical validation was run.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-06",
+      "requirements": [
+        "F10",
+        "F13",
+        "F16",
+        "F24",
+        "F25",
+        "K07.1",
+        "E09.4"
+      ],
+      "paths": [
+        "native/src/canonical_external.rs",
+        "native/src/canonical_series_external.rs",
+        "native/src/canonical_catalog.rs",
+        "native/src/native_canonical_session.rs",
+        "native/android/src/org/asterion/runtime/NexusCanonicalMirror.java",
+        "native/android/nexus-corpus-contract-v1.json"
+      ],
+      "trace": "Authenticated opening-host provider binding -> complete cached immutable taxonomy enumeration -> signed bounded native snapshot staging with separate object/index roots -> exact replay detection, canonical identity/counter continuity, retained CH operational associations, all-family reference and Core-order checks -> atomic final semantic/index publication and operative closure replacement. Concurrent native object changes reject replacement; active taxonomy stays usable while pages arrive. External canonical attribute writes are prevented from bypassing the single authority.",
+      "remaining": "Source connection is new and unexecuted. Independent future fault/recovery cases, full partner contract interoperability, and native acquisition/population handoff remain active work. No partner endpoint or successful integration is claimed.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-07",
+      "requirements": [
+        "F01",
+        "F09",
+        "K01.1",
+        "K06.1",
+        "E03.1",
+        "E04.1"
+      ],
+      "paths": [
+        "asterion/owned/geometry_skin_native.py",
+        "native/src/owned_skin.rs",
+        "native/src/owned_skin_math.rs",
+        "asterion/owned/motion_verification_native.py",
+        "asterion/knowledge_motion_closure.py",
+        "native/src/native_action_forms.rs",
+        "native/src/native_semantic_conformance.rs",
+        "native/android/src/org/asterion/runtime/PackageView.java",
+        "asterion/web/studio.js",
+        "asterion/knowledge_character_isolation.py",
+        "native/src/owned_element.rs"
+      ],
+      "trace": "Actual finalized geometry drives rig grammar, harmonic nonnegative weights and heldout posed-skin checks. E04 direct/spatial production now resolves separately admitted verification operations from each same-revision Motion, supplies actual produced native observations and gates completed export on all applicable source-owned obligations. K01 actual primitive ownership extraction and standalone native correspondence replaces trusted independentConsumption assertions.",
+      "remaining": "General unobserved/deformed/occluded anatomy and source-specific observation-map/flux acquisition, full tiled generation and complete domain acceptance remain active source obligations; no empirical competence claim.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-08",
+      "requirements": [
+        "F01",
+        "F12",
+        "F19",
+        "K01.2",
+        "E06.1",
+        "E07.1",
+        "E09.2"
+      ],
+      "paths": [
+        "native/src/native_gesture.rs",
+        "asterion/owned/gesture_native.py",
+        "asterion/knowledge_vocal_acquisition.py",
+        "asterion/owned/voice_native.py",
+        "asterion/owned/document_structural_native.py",
+        "native/src/native_acceleration_qualification.rs",
+        "native/src/native_session.rs",
+        "native/src/native_invocation.rs",
+        "native/src/native_memory.rs"
+      ],
+      "trace": "E06 source-bound overlapping articulatory target acquisition and tridiagonal trajectory construction connect to Character vocal controls. E07 retained documents gain actual structural revision, dependency invalidation and parse-back paths. Host-only independently signed acceleration qualifications are propagated through native routers and acquisition children, separately memory-accounted; programs cannot grant themselves reference bypass.",
+      "remaining": "Native UI retained-document binding, independent numerical qualification recipe, broader speech/language/music capability and actual phone qualification remain active. All authored tests and device qualification sources are unexecuted.",
       "state": "connected-source-partial-obligation",
       "runtime_verified": false,
       "tests_executed": false
@@ -19371,9 +19453,9 @@
     ]
   },
   "last_remote_preservation": {
-    "commit": "82ac1318502c839d4cd6f10a3ffd9cf321c9256e",
-    "tree": "57a402e4bce53d8eebce09483f5c8df27e352d7f",
-    "local_checkpoint": "b6d124716bc43b46dec4e66b728c7189c060614a",
+    "commit": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
+    "tree": "4c7d81984465c10ccb54e5dbf013f186130040ea",
+    "local_checkpoint": "e2e46cd297b8d000e76922b7c756757630012671",
     "phase": "unexecuted-source-only",
     "date": "2026-12-07"
   },

@@ -22,6 +22,60 @@ from .knowledge_methodology import matching_functions
 CATEGORIES = frozenset(("phase", "pose", "velocity", "contact", "topology", "opacity", "material", "events", "conservation"))
 
 
+def produced_observation(policy):
+    """Lower owned observation selectors over the actual receiver construction.
+
+    Bindings are acquired meanings, not measurements. Each value is fetched
+    from the receiver's immutable computed snapshot/ledger. Missing bindings
+    yield missing observations and therefore an unresolved closure obligation;
+    a file cannot fill them with a learned or literal measurement here.
+    """
+    bindings=policy.get("observationBindings",[])
+    if not isinstance(bindings,list) or len({row.get("requirement") for row in bindings})!=len(bindings):
+        fail("invalid_motion_observer","Actual native observation bindings require unique owned requirement identities")
+    requirements={row["id"]:row for row in policy["requirements"]}
+    trees={"start":{},"end":{},"ledger":{}}
+    def insert(tree,pointer,value):
+        if not isinstance(pointer,str) or not pointer.startswith("/") or pointer=="/":
+            fail("invalid_motion_observer","An actual native observation requires a nonempty JSON pointer")
+        path=pointer[1:].split("/")
+        for token in path:
+            if "~" in token.replace("~0","").replace("~1",""):
+                fail("invalid_motion_observer","Invalid observation pointer escaping")
+        path=[part.replace("~1","/").replace("~0","~") for part in path]
+        for token in path[:-1]:
+            if token in tree and not isinstance(tree[token],dict):
+                fail("invalid_motion_observer","Native observation selectors overlap")
+            tree=tree.setdefault(token,{})
+        if path[-1] in tree:
+            fail("invalid_motion_observer","Native observation selectors overlap")
+        tree[path[-1]]=value
+    for row in bindings:
+        rule=requirements.get(row.get("requirement"))
+        if rule is None:
+            fail("invalid_motion_observer","Native observation names a nonexistent source obligation")
+        if rule["operator"]=="conservation":
+            source=row.get("ledgerPath")
+            if not isinstance(source,str) or not source.startswith("/ledgers/"):
+                fail("invalid_motion_observer","Conservation must read its actual integrated complete-interval ledger")
+            insert(trees["ledger"],rule["ledgerSelector"],("expression",G(V("production"),source,C(None))))
+        else:
+            for side in ("start","end"):
+                source=row.get(side+"Path")
+                if not isinstance(source,str) or not source.startswith("/"+side+"/"):
+                    fail("invalid_motion_observer","Seam observations must read their corresponding actual receiver boundary")
+                insert(trees[side],rule["selector"],("expression",G(V("production"),source,C(None))))
+    def expression(tree):
+        if isinstance(tree,tuple):return tree[1]
+        return R(**{name:expression(child) for name,child in tree.items()})
+    body=Merge(expression(trees["ledger"]),R(schema=C("asterion.motion-cycle-observation/1"),
+        clock=G(V("production"),"/clock"),motions=G(V("production"),"/motions"),receiver=G(V("production"),"/receiver"),
+        provenance=G(V("production"),"/provenance"),drivers=G(V("production"),"/drivers"),periods=G(V("production"),"/periods",C(None)),
+        retargetRequest=G(V("production"),"/retargetRequest",C(None)),start=expression(trees["start"]),end=expression(trees["end"])))
+    return {"parameters":["production"],"body":Require(Both(Q("eq",G(V("production"),"/schema"),C("asterion.motion-produced-cycle/1")),
+        Q("ne",G(V("production"),"/constructionDigest",C(None)),C(None))),body,"actual-produced-cycle-construction-boundary")}
+
+
 def closure_functions(functions):
     """Copied mathematical comparison code, never a shared Motion model."""
     matching_functions(functions, "motion.closure.events")
@@ -162,6 +216,7 @@ def compile_motion_cycle_verification(motion, profile_id, retarget_operation=Non
     functions = motion_program_functions()
     period_functions(functions)
     closure_functions(functions)
+    functions["motion.closure.observe-produced"] = produced_observation(policy)
     call = lambda name, *args: Call("motion.closure." + name, *args)
     source_query = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}
     pin = R(namespace=G(V("page"), "/namespace"), revision=G(V("page"), "/revision"), object=C(profile_id))
@@ -266,7 +321,8 @@ def compile_motion_cycle_verification(motion, profile_id, retarget_operation=Non
         receiver=G(retarget_request, "/receiver", C(None)), correspondence=G(retarget_request, "/correspondence", C(None)),
         receiverState=G(retarget_request, "/receiverState", C(None)), correspondenceState=G(retarget_request, "/correspondenceState", C(None)),
         drivers=selected))}, "/result") if retarget_operation is not None else C(None)
-    return Program(L([("page", source_query), ("source", pin), ("observation", I("/observation")),
+    return Program(L([("page", source_query), ("source", pin), ("observation",T(Q("eq",G(I("/observation"),"/schema",C(None)),C("asterion.motion-produced-cycle/1")),
+        call("observe-produced",I("/observation")),I("/observation"))),
         ("own", Require(Q("eq", Len(G(V("page"), "/records")), C(1)), G(At(G(V("page"), "/records"), C(0)), "/payload/data/motion"), "one-actual-owned-Motion-profile")),
         ("start", _rational(G(V("observation"), "/clock/start"))), ("end", _rational(G(V("observation"), "/clock/end"))),
         ("duration", _rational(V("end"), offset=_rational(V("start"), scale=C(-1))))],

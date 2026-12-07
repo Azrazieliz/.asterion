@@ -38,6 +38,7 @@ impl Tally{
         for((namespace,revision),source)in &session.pinned_sources{self.add(namespace.capacity()as u64)?;self.add(revision.capacity()as u64)?;self.reader(source)?;}
         self.values(&session.staged)?;self.values(&session.resolved)?;
         if let Some(configuration)=&session.task_runtime{self.value(configuration)?;}
+        if self.unique(7,&session.acceleration_qualifications)?{self.value(&session.acceleration_qualifications)?;}
         if self.unique(1,&session.generated)?{self.values(&session.generated)?;}
         if self.unique(2,&session.artifacts)?{self.tree(session.artifacts.len(),128)?;
             for(key,bytes)in session.artifacts.iter(){self.add(key.capacity()as u64)?;self.add(bytes.resident_bytes()?)?;}}

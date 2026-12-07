@@ -6,6 +6,36 @@ use super::*;
 use std::cell::RefCell;
 
 impl NativeSession{
+    pub(super) fn synchronize_external_canonical(&mut self,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let host=self.task_runtime.as_ref().and_then(|runtime|runtime.get("canonicalAuthority"))
+            .ok_or("E_PERMISSION: opening host has not configured the canonical snapshot provider")?;
+        if !self.edit||self.output_only||self.signing.is_none()||host["snapshotGrant"]!=true||
+            self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(7)){
+            return Err("E_PERMISSION: owner-signed K07 mirror and authenticated host snapshot capability required".into());
+        }
+        let profile=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile")?.object;
+        let root=self.source.record("objects",&profile.to_string(),b)?.ok_or("E_INCOMPLETE: K07 profile record")?;
+        if q["operation"]=="status"{
+            let taxonomy=&root["payload"]["data"]["taxonomy"];let pending=&taxonomy["externalPending"];
+            let result=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"authority":taxonomy["externalAuthority"],
+                "pending":if pending.is_null(){Value::Null}else{json!({"source":pending["source"],"nextOrdinal":pending["nextOrdinal"],"phase":pending["phase"],"verified":pending["verified"]})}});
+            b.output(&result)?;return Ok(result);
+        }
+        if q["expected"]!=self.source.revision(){return Err("E_STALE: canonical mirror head changed".into());}
+        let source=&q["source"];
+        for field in ["canonicalAuthority","authorityEpoch","providerPackage","providerSigner"]{
+            if source[field]!=host[field]||operative::field(host,field)?.is_empty(){return Err("E_AUTHORITY: external source differs from the opening host's authenticated provider".into());}
+        }
+        let operation=match operative::field(q,"operation")?{"begin"=>"externalBegin","page"=>"externalPage","verify"=>"externalVerify","abort"=>"externalAbort",
+            _=>return Err("E_UNSUPPORTED: canonical snapshot synchronization".into())};
+        if operation=="externalBegin"&&self.view_state["canonicalExternalHead"].as_str().is_some_and(|head|source["taxonomyRevision"]!=head){
+            return Err("E_STALE: requested canonical snapshot predates the observed external publication".into());
+        }
+        let mut action=q.clone();action["operation"]=json!(operation);
+        action["intent"]=json!("Synchronize the complete authenticated canonical authority snapshot");
+        let expected=self.source.revision().to_owned();let previous=b.limits.memory_bytes;
+        let result=self.maintain_canonical_inner(&expected,&action,b);b.limits.memory_bytes=previous;result
+    }
     pub(super) fn maintain_canonical(&mut self,context:&operative::conversation::Context,
         namespace:&str,expected:&str,action:&Value,budget:&mut Budget<'_>)->Result<Value>{
         if !self.edit||self.output_only||namespace!=self.source.namespace()||
@@ -28,8 +58,10 @@ impl NativeSession{
         }
         let object=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual K07 export")?.object;
         let root=self.source.record("objects",&object.to_string(),budget)?.ok_or("E_INCOMPLETE: actual K07 profile")?;
-        if let Some(external)=root["payload"]["data"]["taxonomy"].get("externalAuthority").filter(|value|!value.is_null()){
-            return self.external_canonical_action(external,expected,action,budget);
+        if !matches!(action["operation"].as_str(),Some("externalBegin"|"externalPage"|"externalVerify"|"externalAbort")){
+            if let Some(external)=root["payload"]["data"]["taxonomy"].get("externalAuthority").filter(|value|!value.is_null()){
+                return self.external_canonical_action(external,expected,action,budget);
+            }
         }
         if self.signing.is_none(){return Err("E_AUTHORITY: local canonical authority requires its actual signing capability".into());}
         let root_memory=crate::native_program::value_bytes(&root,budget.limits.memory_bytes,0)?;
@@ -47,11 +79,11 @@ impl NativeSession{
         budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(writer_ceiling).filter(|bytes|*bytes>=1<<20)
             .ok_or("E_RESOURCE_EXHAUSTED: canonical writer and live index state")?;
         let maintenance=crate::canonical_catalog::maintain(&mut writer,&root,action,namespace,budget)?;
-        let (next_root,mut records,evidence,receipt)=match maintenance{
+        let (next_root,mut records,evidence,receipt,snapshot_publication)=match maintenance{
             crate::canonical_series::Maintenance::Unchanged(mut result)=>{
                 result["revision"]=json!(expected);result["published"]=json!(false);result["budget"]=budget.receipt();return Ok(result);
             }
-            crate::canonical_series::Maintenance::Changed{root,records,evidence,receipt}=>(root,records,evidence,receipt),
+            crate::canonical_series::Maintenance::Changed{root,records,evidence,receipt,publication}=>(root,records,evidence,receipt,publication),
         };
         if records.contains_key(&object.to_string())||next_root["id"]!=object.to_string()||next_root["type"]!=root["type"]{
             return Err("E_IDENTITY: canonical entity cannot replace its owning profile".into());
@@ -64,8 +96,9 @@ impl NativeSession{
         let mut manifest=self.source.reader.manifest().manifest.clone();manifest.parents=vec![expected.parse()?];manifest.validation_receipts.clear();manifest.evidence_roots.extend(evidence);
         let mut writes=BTreeSet::new();let mut replacements=BTreeMap::new();
         let mut store=crate::canonical_series::Store{writer:&mut writer,budget:RefCell::new(budget)};
-        let mut objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};
-        let previous_profile=objects.get(&store,&object.key())?.ok_or("E_INTEGRITY: canonical prior profile root")?;
+        let baseline_objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};
+        let previous_profile=baseline_objects.get(&store,&object.key())?.ok_or("E_INTEGRITY: canonical prior profile root")?;
+        let mut objects=snapshot_publication.as_ref().map_or(baseline_objects,|publication|publication.objects);
         for(id,record)in &records{
             store.budget.borrow().check()?;let semantic:SemanticId=id.parse()?;
             if semantic.namespace!=namespace||record["id"]!=*id||record["kind"]!="Object"{
@@ -87,9 +120,27 @@ impl NativeSession{
             store.budget.borrow_mut().charge(size.div_ceil(16)+1,0)?;
             let bytes=cbor::encode(&native_value(record)?,Default::default())?;let hash=store.put(ChunkKind::OBJECT,&bytes)?;
             if let Some(old)=old{replacements.insert(old,ChunkRef{digest:hash,kind:ChunkKind::OBJECT,raw_bytes:bytes.len()as u64});}
+            if *id==object.to_string(){replacements.insert(previous_profile,ChunkRef{digest:hash,kind:ChunkKind::OBJECT,raw_bytes:bytes.len()as u64});}
             objects=objects.insert(&mut store,&semantic.key(),hash)?;writes.insert(id.clone());
         }
         manifest.semantic_roots.insert("objects".into(),objects.root.ok_or("E_INTEGRITY: canonical objects root")?);
+        if snapshot_publication.is_some(){
+            let mut cursor=None;
+            loop{
+                let maximum=usize::try_from(store.budget.borrow().limits.work.saturating_sub(store.budget.borrow().work))?;
+                let page=objects.range(&store,&[],None,cursor.as_ref(),128,maximum,cancel)?;
+                for(key,hash)in page.entries{
+                    if baseline_objects.get(&store,&key)?!=Some(hash){
+                        if key.len()!=32{return Err("E_INTEGRITY: canonical snapshot object index key".into());}
+                        let identity=SemanticId{namespace:NamespaceId(key[..16].try_into()?),local:key[16..].try_into()?};identity.validate()?;
+                        writes.insert(identity.to_string());
+                        if writes.len()as u64*256>store.budget.borrow().limits.memory_bytes/4{return Err("E_RESOURCE_EXHAUSTED: exact canonical publication write set".into());}
+                    }
+                }
+                cursor=page.next;if cursor.is_none(){break;}
+            }
+        }
+        if let Some(publication)=&snapshot_publication{crate::canonical_catalog::refresh_snapshot_closures(&mut store,&mut manifest,publication.replacements)?;}
         crate::canonical_catalog::refresh_changed_closures(&mut store,&mut manifest,&replacements,previous_profile)?;drop(store);
         let epoch=self.source.reader.manifest().signatures.iter().map(|signature|signature.scope.epoch).max().unwrap_or(0);
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: retained owner signing capability")?;
@@ -132,7 +183,9 @@ impl NativeSession{
                 "answer":{"text":"The canonical change is committed. Reopen this bounded session to inspect its new revision."}}));
         }
         self.source=PackageSnapshot::new(Arc::new(opened));
-        self.scene_cache=Default::default();self.media_cache=Default::default();self.view_state["selected"]=Value::Null;
+        self.scene_cache=Default::default();self.media_cache=Default::default();
+        if !action["operation"].as_str().is_some_and(|operation|operation.starts_with("external")){self.view_state["selected"]=Value::Null;}
+        if receipt["complete"]==true&&receipt["state"]=="external-snapshot-published"{self.view_state["canonicalExternalHead"]=receipt["source"]["taxonomyRevision"].clone();}
         self.resolved.clear();self.staged.clear();self.continuations.lock().map_err(|_|"E_INTERNAL: canonical continuation invalidation")?.clear();
         self.leases.lock().map_err(|_|"E_INTERNAL: canonical lease invalidation")?.invalidate_handles()?;
         let result=json!({"status":"committed","namespace":namespace.to_string(),"revision":revision.to_string(),"published":true,

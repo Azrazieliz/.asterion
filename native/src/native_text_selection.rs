@@ -3,7 +3,7 @@
 use super::*;
 
 impl NativeSession{
-    fn text_record(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+    pub(super) fn text_record(&self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let id=operative::field(q,"object")?;
         if self.foreign_request(q){
             let mut query=json!({"namespace":operative::field(q,"namespace")?,"revision":operative::field(q,"revision")?,

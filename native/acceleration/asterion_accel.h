@@ -46,6 +46,9 @@ typedef struct {
     uint64_t process_rss_before, process_rss_after, system_available_bytes;
     uint32_t device_vendor, device_id, driver_version, thermal_status;
     char diagnostic[192];
+    char driver_digest[65];
+    char backend_build[256];
+    char hardware_identity[512];
 } AstReceiptV1;
 int asterion_accel_dispatch_v1(const AstDispatchV1*, AstReceiptV1*);
 /* Opaque caches are bounded host-owned bytes. No file-owned ambient path is

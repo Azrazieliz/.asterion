@@ -260,6 +260,7 @@ public final class PackageView extends View implements AutoCloseable {
                     for(int j=0;j<choices.size();j++)if(choices.get(j).isChecked()){
                         JSONObject offer=compatible.getJSONObject(j),handle=new JSONObject();
                         for(String key:new String[]{"namespace","revision","operation","lease","lease_epoch","generation","selector","binding"})if(offer.has(key))handle.put(key,offer.get(key));
+                        JSONObject related=slot.optJSONObject("requiredRelatedContracts");if(related!=null)for(java.util.Iterator<String> keys=related.keys();keys.hasNext();){String key=keys.next();handle.put(key,offer.getJSONObject(key));}
                         selected.put(handle);
                     }
                     if(slot.optBoolean("required")&&selected.length()==0)throw new IOException("Choose "+slot.optString("label",id));

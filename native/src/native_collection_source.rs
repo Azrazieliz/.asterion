@@ -237,6 +237,7 @@ impl NativeSession{
         options["signingKeyFile"]=configuration["creatorSigningKeyFile"].clone();
         if options["signingKeyFile"].as_str().is_none(){return Err("E_PERMISSION: native collection worker needs its existing E09 owner signing capability from the opening host".into());}
         options["dependencies"]=json!(dependencies.values().collect::<Vec<_>>());options["taskRuntime"]=json!({"creator":context["construction"]});
+        options["accelerationQualifications"]=(*self.acceleration_qualifications).clone();
         let memory=self.available_memory()?.min(b.limits.memory_bytes)/2;let reserve=self.reserve_external(memory)?;
         let mut limits=b.limits.clone();limits.memory_bytes=memory;options["budget"]=serde_json::to_value(&limits)?;
         let saved=b.limits.memory_bytes;b.limits.memory_bytes=memory;let opened=NativeSession::open_metered(&self.path,&options,b);b.limits.memory_bytes=saved;let mut child=opened?;

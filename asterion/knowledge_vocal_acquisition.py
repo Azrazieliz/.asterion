@@ -60,7 +60,9 @@ def acquisition_policy(value):
     if not 0 < finite(p["openQuotient"]) < 1 or not isinstance(p.get("registers"), list) or not p["registers"] or len(set(p["registers"])) != len(p["registers"]):
         fail("invalid_vocal_acquisition_policy", "Actual vocal registers and source pulse policy are missing")
     axes = keyed(p["axes"])
-    allowed = {"feature-value", "feature-presence", "previous-feature-value", "previous-feature-presence", "next-feature-value", "next-feature-presence", "phase", "effort", "normalized-pitch", "voicing"}
+    allowed = {"feature-value", "feature-presence", "previous-feature-value", "previous-feature-presence", "next-feature-value", "next-feature-presence",
+        "phase", "effort", "normalized-pitch", "voicing", "gesture-value", "duration-seconds", "previous-duration-seconds", "next-duration-seconds",
+        "time-since-onset-seconds", "time-to-offset-seconds", "stress", "language-match"}
     for name, axis in axes.items():
         if axis.get("kind") not in allowed or not axis.get("semanticId") or not axis.get("unit"):
             fail("invalid_vocal_control", "Every voice control needs its actual native phonetic/acoustic meaning", axis=name)
@@ -71,6 +73,8 @@ def acquisition_policy(value):
             fail("invalid_vocal_control", "The declared native spline domain must include its clamped endpoints", axis=name)
         if "feature" in axis["kind"] and not axis.get("feature"):
             fail("invalid_vocal_control", "A phonetic control cannot be inferred from an unbound name", axis=name)
+        if axis["kind"]=="gesture-value" and not axis.get("gesture") or axis["kind"]=="language-match" and not axis.get("language"):
+            fail("invalid_vocal_control", "Gesture and language coordinates need their actual source semantic identities", axis=name)
     p["axes"] = axes
     terms = p["terms"]
     if not isinstance(terms, list) or not terms or terms[0] != [] or terms.count([]) != 1:
@@ -109,6 +113,22 @@ def control_functions(policy, prefix="vocal"):
         T(Q("gt", V("right"), C(0.0)), A("mul", A("div", A("sub", At(V("knots"), Z("add", Z("add", V("index"), V("degree")), C(1))), V("x")), V("right")),
             call("spline", V("knots"), Z("add", V("index"), C(1)), Z("sub", V("degree"), C(1)), V("x"))), C(0.0))))
     define("spline", ["knots", "index", "degree", "x"], T(Q("eq", V("degree"), C(0)), basis0, recursive))
+    gesture_axes={axis["gesture"] for axis in policy["axes"].values() if axis["kind"]=="gesture-value"}
+    gesture_values={}
+    for key in sorted(gesture_axes):
+        gesture_values[key]=L([("a",At(V("before"),Z("sub",Len(V("before")),C(1)))),
+            ("b",T(Q("gt",Len(V("after")),C(0)),At(V("after"),C(0)),V("a"))),
+            ("weight",T(Q("eq",G(V("a"),"/sample"),G(V("b"),"/sample")),C(0.0),
+                A("div",A("sub",V("sample"),G(V("a"),"/sample")),A("sub",G(V("b"),"/sample"),G(V("a"),"/sample")))))],
+            A("add",A("mul",At(G(V("a"),"/values"),C(key)),A("sub",C(1.),V("weight"))),A("mul",At(G(V("b"),"/values"),C(key)),V("weight"))))
+    define("gesture-values",["trajectory","sample","rate"],L([
+        ("frames",G(V("trajectory"),"/frames",C([]))),
+        ("before",Filter(V("frames"),Q("le",G(V("item"),"/sample"),V("sample")))),
+        ("after",Filter(V("frames"),Q("gt",G(V("item"),"/sample"),V("sample"))))],
+        Require(Both(Q("eq",G(V("trajectory"),"/schema",C(None)),C("asterion.articulatory-trajectory/1")),
+            Q("eq",G(V("trajectory"),"/sampleRate",C(None)),V("rate")),Q("gt",Len(V("before")),C(0)),
+            Q("le",V("sample"),G(At(V("frames"),Z("sub",Len(V("frames")),C(1))),"/sample"))),R(**gesture_values),
+            "observed-gesture-trajectory-clock-and-acquired-semantic-controls")) if gesture_axes else C({}))
     values = {}
     for name, axis in policy["axes"].items():
         kind = axis["kind"]
@@ -120,8 +140,14 @@ def control_functions(policy, prefix="vocal"):
                 for type_ in ("array","object")]),value,"phonetic-neighbour-context-not-observed")
         elif kind == "normalized-pitch":
             value = A("div", A("log", A("div", G(V("control"), "/frequencyHz"), C(policy["referencePitchHz"]))), C(math.log(2.0)))
+        elif kind=="gesture-value":
+            value=At(G(V("control"),"/gestures"),C(axis["gesture"]))
+        elif kind=="language-match":
+            value=T(Q("eq",G(V("control"),"/language"),C(axis["language"])),C(1.0),C(0.0))
         else:
-            value = G(V("control"), "/"+{"phase":"phase", "effort":"effort", "voicing":"voiced"}[kind])
+            value = G(V("control"), "/"+{"phase":"phase", "effort":"effort", "voicing":"voiced","stress":"stress",
+                "duration-seconds":"durationSeconds","previous-duration-seconds":"previousDurationSeconds","next-duration-seconds":"nextDurationSeconds",
+                "time-since-onset-seconds":"timeSinceOnsetSeconds","time-to-offset-seconds":"timeToOffsetSeconds"}[kind])
         values[name] = L([("value", value)], Require(Both(Q("ge", V("value"), C(axis["knots"][3])), Q("le", V("value"), C(axis["knots"][-4]))),
             V("value"), "vocal-control-outside-acquired-spline-domain"))
     define("coordinates", ["control"], R(**values))
@@ -269,13 +295,23 @@ def compile_vocal_acquisition(namespace, profile_id, policy, *, decode_operation
     sample = Z("add", V("start"), Z("mul", V("frameIndex"), C(hop)))
     start = floor(A("max", C(0), A("min", A("sub", V("sample"), C(n//2)), A("sub", G(V("signal"), "/shape/2"), C(n)))))
     samples = Map(Range(V("windowStart"), Z("add", V("windowStart"), C(n))), At(G(V("signal"), "/values"), V("sampleIndex")), "sampleIndex")
+    source_duration=lambda unit:A("div",A("sub",G(unit,"/endSample"),G(unit,"/startSample")),G(V("decoded"),"/sampleRate"))
+    original_sample=Z("add",G(V("recording"),"/sampleInterval/0"),floor(A("div",A("mul",V("sample"),G(V("decoded"),"/sampleRate")),C(rate))))
     control = R(features=G(V("unit"), "/features"),
         previousFeatures=T(Q("gt",V("unitIndex"),C(0)),G(At(V("units"),Z("sub",V("unitIndex"),C(1))),"/features"),
             G(V("recording"),"/alignment/previousFeatures",T(Q("eq",G(V("unit"),"/startSample"),C(0)),C([]),C(None)))),
         nextFeatures=T(Q("lt",Z("add",V("unitIndex"),C(1)),Len(V("units"))),G(At(V("units"),Z("add",V("unitIndex"),C(1))),"/features"),
             G(V("recording"),"/alignment/nextFeatures",T(Q("eq",G(V("unit"),"/endSample"),G(V("decoded"),"/audio/shape/2")),C([]),C(None)))),
         phase=A("div", A("sub", V("sample"), V("start")), A("sub", V("end"), V("start"))),
-        frequencyHz=G(V("measurement"), "/frequencyHz"), voiced=G(V("measurement"), "/voiced"), effort=G(V("unit"), "/effort"))
+        frequencyHz=G(V("measurement"), "/frequencyHz"), voiced=G(V("measurement"), "/voiced"), effort=G(V("unit"), "/effort"),
+        language=G(V("unit"),"/language"),stress=G(V("unit"),"/stress",C(None)),durationSeconds=source_duration(V("unit")),
+        previousDurationSeconds=T(Q("gt",V("unitIndex"),C(0)),source_duration(At(V("units"),Z("sub",V("unitIndex"),C(1)))),
+            G(V("recording"),"/alignment/previousDurationSeconds",T(Q("eq",G(V("unit"),"/startSample"),C(0)),C(0.),C(None)))),
+        nextDurationSeconds=T(Q("lt",Z("add",V("unitIndex"),C(1)),Len(V("units"))),source_duration(At(V("units"),Z("add",V("unitIndex"),C(1)))),
+            G(V("recording"),"/alignment/nextDurationSeconds",T(Q("eq",G(V("unit"),"/endSample"),G(V("decoded"),"/audio/shape/2")),C(0.),C(None)))),
+        timeSinceOnsetSeconds=A("div",A("sub",V("sample"),V("start")),C(rate)),
+        timeToOffsetSeconds=A("div",A("sub",V("end"),V("sample")),C(rate)),
+        gestures=call("gesture-values",G(V("recording"),"/alignment/articulatoryTrajectory",C(None)),original_sample,G(V("decoded"),"/sampleRate")))
     source = R(root=G(V("recording"), "/sourceRoot"), sha256=G(V("recording"), "/sha256"), interval=G(V("recording"), "/sampleInterval"),
         sourceSampleRate=G(V("decoded"), "/sampleRate"), analysisSampleRate=C(rate), analysisSample=V("sample"), windowStart=V("windowStart"), windowSamples=C(n),
         alignmentUnit=V("unitIndex"), evidence=G(V("recording"), "/evidence"), provenance=G(V("recording"), "/provenance"))
@@ -433,13 +469,20 @@ def compile_vocal_identity(model, *, fallback_operation=None, fitted_reference=N
     previous = Filter(unit_indices, Q("le", G(At(G(V("performance"), "/units"), V("index")), "/startSample"), V("sample")), "index")
     selected = T(Q("eq", Len(V("activeUnits")), C(1)), At(V("activeUnits"), C(0)),
         T(Q("gt", Len(V("previousUnits")), C(0)), At(V("previousUnits"), Z("sub", Len(V("previousUnits")), C(1))), C(0)))
+    performance_duration=lambda unit:A("div",A("sub",G(unit,"/endSample"),G(unit,"/startSample")),G(V("performance"),"/sampleRate"))
     control = R(features=G(V("unit"), "/features"),
         previousFeatures=T(Q("gt",V("unitIndex"),C(0)),G(At(G(V("performance"),"/units"),Z("sub",V("unitIndex"),C(1))),"/features"),C([])),
         nextFeatures=T(Q("lt",Z("add",V("unitIndex"),C(1)),Len(G(V("performance"),"/units"))),G(At(G(V("performance"),"/units"),Z("add",V("unitIndex"),C(1))),"/features"),C([])),
         phase=A("min", C(1.0), A("max", C(0.0), A("div", A("sub", V("sample"), G(V("unit"), "/startSample")), A("sub", G(V("unit"), "/endSample"), G(V("unit"), "/startSample"))))),
         frequencyHz=call("series", G(V("performance"), "/pitch"), V("sample"), C("valueHz"), C(True)),
         effort=call("series", G(V("performance"), "/effort"), V("sample"), C("value"), C(True)),
-        voiced=call("series", G(V("performance"), "/voicing"), V("sample"), C("value"), C(True)))
+        voiced=call("series", G(V("performance"), "/voicing"), V("sample"), C("value"), C(True)),
+        language=G(V("unit"),"/language"),stress=G(V("unit"),"/stress",C(None)),durationSeconds=performance_duration(V("unit")),
+        previousDurationSeconds=T(Q("gt",V("unitIndex"),C(0)),performance_duration(At(G(V("performance"),"/units"),Z("sub",V("unitIndex"),C(1)))),C(0.)),
+        nextDurationSeconds=T(Q("lt",Z("add",V("unitIndex"),C(1)),Len(G(V("performance"),"/units"))),performance_duration(At(G(V("performance"),"/units"),Z("add",V("unitIndex"),C(1)))),C(0.)),
+        timeSinceOnsetSeconds=A("div",A("max",C(0.),A("sub",V("sample"),G(V("unit"),"/startSample"))),G(V("performance"),"/sampleRate")),
+        timeToOffsetSeconds=A("div",A("max",C(0.),A("sub",G(V("unit"),"/endSample"),V("sample"))),G(V("performance"),"/sampleRate")),
+        gestures=call("gesture-values",G(V("performance"),"/articulatoryTrajectory",C(None)),V("sample"),G(V("performance"),"/sampleRate")))
     frame = L([("activeUnits", active), ("previousUnits", previous), ("unitIndex", selected), ("unit", At(G(V("performance"), "/units"), V("unitIndex"))),
         ("active", Q("eq", Len(V("activeUnits")), C(1))), ("control", control),
         ("register", call("series", G(V("performance"), "/register"), V("sample"), C("value"), C(False))),
@@ -453,7 +496,8 @@ def compile_vocal_identity(model, *, fallback_operation=None, fitted_reference=N
     regular = Map(Range(C(0), Z("div", Z("add", samples, Z("sub", V("step"), C(1))), V("step"))), Z("mul", V("index"), V("step")), "index")
     boundaries = Fold(G(I("/performance"), "/units"), List(C(0), Z("sub", samples, C(1))), Concat(V("acc"), List(G(V("item"), "/startSample"), Z("sub", G(V("item"), "/endSample"), C(1)))))
     controls = Fold(C(["pitch", "voicing", "effort", "register"]), C([]), Concat(V("acc"), Map(G(I("/performance"), Concat(C("/"), V("name"))), G(V("item"), "/sample"))), "name")
-    frame_times = {"op":"sort", "order":"numeric", "value":{"op":"unique", "value":Concat(V("regular"), boundaries, controls)}}
+    gesture_times=Map(G(I("/performance"),"/articulatoryTrajectory/frames",C([])),G(V("item"),"/sample"))
+    frame_times = {"op":"sort", "order":"numeric", "value":{"op":"unique", "value":Concat(V("regular"), boundaries, controls,gesture_times)}}
     unit_valid = Both(Q("ge", G(V("unit"), "/startSample"), C(0)), Q("gt", G(V("unit"), "/endSample"), G(V("unit"), "/startSample")), Q("le", G(V("unit"), "/endSample"), samples))
     integer_value = lambda value: G({"op":"match", "value":value, "pattern":{"$var":"integer", "$type":"integer"}}, "/matched")
     unit_valid = Both(unit_valid, integer_value(G(V("unit"), "/startSample")), integer_value(G(V("unit"), "/endSample")))

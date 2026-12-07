@@ -298,10 +298,12 @@ def visual_program(profile, namespace, plan, operations):
     functions.update(native_functions(namespace, plan, entries))
     if profile == "E04":
         from .artwork_motion_native import artwork_functions, prepare_artwork
+        from .motion_verification_native import verification_functions
         if not {"artwork_source", "artwork_plan", "artwork_cycle"} <= entries.keys():
             raise OwnedFault("incomplete_plan", "Direct artwork Motion needs the actual owned source perception and native correspondence path")
         functions.update(value_functions())
         functions.update(artwork_functions(namespace, plan, entries))
+        functions.update(verification_functions())
     from .construction_native import range_,and_,or_
     from .identification_native import all_
     height,width=plan["extent"][-2:]
@@ -368,6 +370,12 @@ def visual_program(profile, namespace, plan, operations):
            ("media", branch(compare("eq", var("artwork_render"), const(None)), var("media"), get(var("artwork_render"), "/media")))] if profile == "E04" else []),
     ]
     if profile == "E04":
+        values.extend([
+            ("motion_verification",branch(compare("eq",var("artwork_motion"),const(None)),const({"complete":True,"coherent":True,"sources":[],"scope":"no-selected-Motion"}),
+                call("motion.verify.artwork",var("artwork_motion"),var("artwork_render"),record(namespace=const(namespace),revision=get(inputs,"/revision"),operation=const(plan["operation"]))))),
+            ("all_Motions",require(and_(get(var("motion_verification"),"/complete"),get(var("motion_verification"),"/coherent")),const(True),
+                "every-selected-Motion-must-verify-all-actual-output-closure-obligations")),
+        ])
         values.append(("durations", map_({"op": "range", "start": const(0), "end": const(plan["extent"][0])}, "frame",
             {"op": "rational", "value": get(inputs, "/duration"), "scale": const({"numerator": 1, "denominator": plan["extent"][0]})})))
         export_inputs = record(media=var("media"), durations=var("durations"))
@@ -390,7 +398,7 @@ def visual_program(profile, namespace, plan, operations):
         numericPolicy=const("strict-reference-v1"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
     if profile == "E04":
         metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0]),
-            motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),
+            motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render"),motionVerification=var("motion_verification"),
             exportFormat=get(var("encoded_output"), "/format"), conventionalEncoding=get(var("encoded_output"), "/metadata", None)))
         body=bind(values,native_result(profile,namespace,plan,payload=record(width=const(plan["extent"][-1]),height=const(plan["extent"][-2]),
             frameCount=const(plan["extent"][0]),source=var("source_state"),native2D=const(True),durations=var("durations")),
@@ -416,6 +424,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-linguistic-acquisition":
         from .linguistic_acquisition_native import compile_linguistic_acquisition
         return compile_linguistic_acquisition(namespace,plan,operations)
+    if plan.get("kind") == "native-gesture-acquisition":
+        from .gesture_native import compile_gesture_acquisition
+        return compile_gesture_acquisition(namespace,plan,operations)
     if plan.get("kind") == "native-character-reconstruction":
         from .character_reconstruction_native import compile_character_reconstruction
         return compile_character_reconstruction(namespace, plan, operations)

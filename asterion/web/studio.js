@@ -957,6 +957,10 @@ function cooperationInputs(card) {
     const handles = [...selected].sort((a, b) => a - b).map(index => {
       const offer = offers[index], handle = {};
       for (const key of ["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "selector", "binding"]) if (offer[key] !== undefined) handle[key] = offer[key];
+      for (const key of Object.keys(slot.requiredRelatedContracts || {})) {
+        if (!offer[key]) throw new Error(`The related ${key} operation is unavailable.`);
+        handle[key] = offer[key];
+      }
       return handle;
     });
     result[slot.id] = slot.multiple ? handles : handles[0] || null;

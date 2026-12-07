@@ -98,7 +98,7 @@ impl ParameterSource for NativeParameters<'_>{
 }
 pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Budget<'_>,acquisition_authorized:bool,
     acquisition_storage:Option<&dyn crate::owned_training::CheckpointStorage>,acquisition_context:Option<&crate::owned_training::AcquisitionContext>,
-    task:Option<&operative::tasks::TaskReadBinding>)->Result<Value>{
+    task:Option<&operative::tasks::TaskReadBinding>,qualification:&Value,trust:&crate::neutral::identity::TrustedKeys,now:u64)->Result<Value>{
     budget.check()?;
     let mechanism=source.record("mechanisms",mechanism_id,budget)?.ok_or("E_INCOMPLETE: invoking mechanism")?;
     let body=mechanism.get("payload").ok_or("E_TYPE: mechanism payload")?;
@@ -114,6 +114,8 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
     let compute_memory=budget.limits.memory_bytes.checked_sub(resident).filter(|bytes|*bytes>0).ok_or("E_RESOURCE_EXHAUSTED: owned kernel live memory")?;
     let mut numeric=owned_inference::Budget::new(compute_memory,remaining);
     numeric.acceleration.configure(program)?;
+    numeric.acceleration.bind_qualifications(qualification,trust,json!({"namespace":source.namespace(),"revision":source.revision(),"mechanism":mechanism_id,
+        "mechanismDigest":operative::digest("native-acceleration-mechanism",&mechanism)?,"programDigest":operative::digest("native-acceleration-program",acquisition_context.map(|context|&context.program).unwrap_or(program))?}),now,acquisition_authorized)?;
     let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:budget.limits.read_bytes.saturating_sub(budget.read_bytes),reads:budget.read_meter()};
     let cancelled=budget.cancellation();
     if q["kernel"]=="media.encode"&&program["format"]=="wav"&&program["sampleFormat"]=="float64"&&task.is_some(){

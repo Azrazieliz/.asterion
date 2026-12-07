@@ -38,7 +38,7 @@ class NativeDocumentContinuationTests(unittest.TestCase):
         self.key.write_bytes(bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"))
         self.trust = {self.namespace: ["d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"]}
 
-    def invoke(self, expression, limits=None):
+    def invoke(self, expression, limits=None, extra_functions=None):
         item = WorkItem("authored-document-regression", "E07", "original", None, (), self.namespace,
             "local-test-fixture", ("native-mathematical-regression",), {"export_policy": {}, "maximum_input_bytes": 32 << 20}, 7)
         assembly = Assembly(item, Budget(512 << 20, 1_000_000_000, 512 << 20), self.namespace)
@@ -46,6 +46,7 @@ class NativeDocumentContinuationTests(unittest.TestCase):
         # This fixture covers pure graph/continuity terms; the independently
         # acquired semantic-parser closure belongs to the later E07 fixture.
         functions.pop("document.recheck")
+        functions.update(extra_functions or {})
         assembly.program("regression", Program(record(value=expression), functions),
             ordinary_contract("regression", "document-state", [], ["value"]))
         native = assembly.finish()
@@ -115,3 +116,62 @@ class NativeDocumentContinuationTests(unittest.TestCase):
             "requiredEvidence": [{"table": "assertions", "id": "not-observed"}]}]
         with self.assertRaises(Exception):
             self.invoke(call("document.validate-outline", const(bad), const(self.memory())))
+
+
+class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
+    """Independent literal/correspondence checks; not literary acceptance."""
+    def structure(self, expression):
+        from asterion.owned.document_structural_native import structural_functions
+        all_functions=structural_functions(self.namespace,{"document_continuation":LIMITS},{"document_outline":"authored-unused-outline"})
+        pure={name:all_functions[name] for name in ("structure.pack","structure.local-guards","structure.guard-pieces","structure.protected")}
+        return self.invoke(expression,extra_functions=pure)
+
+    def document(self, *, moved=False, cross=False):
+        first="A\u0301da.";second="雪."
+        text=first+"\n\n"+second
+        def unit(identity,title):
+            return {"id":identity,"parent":None,"kind":"scene","title":title,"instruction":title,"dependsOn":[],"references":[],"requiredEvidence":[]}
+        units=[unit("a","First"),unit("b","Second")]
+        source=[{"id":"a","start":0,"end":len(first),"text":first},
+                {"id":"b","start":len(first)+2,"end":len(text),"text":second}]
+        start,end=(3,len(first)+3) if cross else (0,2)
+        guard={"start":start,"end":end,"source":text[start:end],"guardId":0}
+        passages=[]
+        for p in source:
+            a=max(start,p["start"]);z=min(end,p["end"])
+            pieces=[] if a>=z else [{"start":a-p["start"],"end":z-p["start"],"originalStart":a,"originalEnd":z,"source":text[a:z],"guardId":0}]
+            passages.append({**p,"sourceGuards":pieces,"references":[],"originSpan":[p["start"],p["end"]],"revisionHistory":[]})
+        return {"outline":{"units":list(reversed(units)) if moved else units,"obligations":[]},"passages":passages,
+                "sourceDocument":{"text":text,"passages":source},"guards":[guard]}
+
+    def test_move_preserves_exact_unicode_source_and_rebases_protected_scalar_range(self):
+        from asterion.owned.resolver_native import bind,var
+        state=self.document(moved=True)
+        result=self.structure(bind([("packed",call("structure.pack",const(state)))],record(
+            document=var("packed"),protected=call("structure.protected",const(state),var("packed")))))
+        self.assertEqual(result["document"]["text"],"雪.\n\nA\u0301da.")
+        self.assertEqual((result["protected"][0]["start"],result["protected"][0]["end"]),(4,6))
+        self.assertEqual(result["document"]["passages"][1]["originSpan"],[0,5])
+
+    def test_protected_range_across_two_passages_includes_exact_original_separator(self):
+        from asterion.owned.resolver_native import bind,var
+        state=self.document(cross=True)
+        result=self.structure(bind([("packed",call("structure.pack",const(state)))],call("structure.protected",const(state),var("packed"))))
+        self.assertEqual(result[0]["source"],"a.\n\n雪")
+        self.assertEqual((result[0]["start"],result[0]["end"]),(3,8))
+        moved=self.document(moved=True,cross=True)
+        with self.assertRaises(Exception):
+            self.structure(bind([("packed",call("structure.pack",const(moved)))],call("structure.protected",const(moved),var("packed"))))
+
+    def test_deleting_a_protected_passage_cannot_succeed_through_repacking(self):
+        from asterion.owned.resolver_native import bind,var
+        state=self.document();state["outline"]["units"]=state["outline"]["units"][1:]
+        with self.assertRaises(Exception) as failed:
+            self.structure(bind([("packed",call("structure.pack",const(state)))],call("structure.protected",const(state),var("packed"))))
+        self.assertIn("protected-source-span-was-removed",str(failed.exception))
+
+    def test_retained_protected_piece_must_match_the_actual_revised_text(self):
+        from asterion.owned.resolver_native import bind,var
+        state=self.document();state["passages"][0]["text"]="Ada changed."
+        with self.assertRaises(Exception):
+            self.structure(bind([("packed",call("structure.pack",const(state)))],call("structure.protected",const(state),var("packed"))))

@@ -11,7 +11,7 @@ from .contracts import OwnedFault
 
 OPERATIONS = frozenset(("add", "sub", "mul", "div", "relu", "sigmoid", "silu", "tanh",
     "exp", "log", "sqrt", "sin", "cos", "softplus", "clamp", "linear", "batch_matmul",
-    "conv", "conv_transpose", "rms_norm", "group_norm", "softmax", "adamw"))
+    "conv", "conv_transpose", "rms_norm", "group_norm", "softmax", "attention", "bilinear", "adamw"))
 
 
 def policy(value):
@@ -28,10 +28,20 @@ def policy(value):
         for phase, rule in phases.items():
             if phase not in ("forward", "backward", "update") or (operation == "adamw") != (phase == "update"):
                 fail("A numerical phase must name its actual forward, adjoint, or optimizer path")
-            if not isinstance(rule, dict) or set(rule) != {"routes", "absoluteTolerance", "relativeTolerance", "verification", "required", "maximumDispatchNanoseconds"}:
+            if not isinstance(rule, dict) or not {"routes", "absoluteTolerance", "relativeTolerance", "verification", "required", "maximumDispatchNanoseconds"} <= rule.keys() or rule.keys() - {"routes", "absoluteTolerance", "relativeTolerance", "verification", "required", "maximumDispatchNanoseconds", "exactBoundaryGuards"}:
                 fail("An acceleration rule must state its full fidelity and dispatch limits")
-            if rule["verification"] != "all-output-elements" or type(rule["required"]) is not bool:
+            if rule["verification"] not in ("all-output-elements", "host-qualified-with-boundary-reference") or type(rule["required"]) is not bool:
                 fail("Actual complete independent output verification is required")
+            if rule["verification"] == "host-qualified-with-boundary-reference" and not isinstance(rule.get("exactBoundaryGuards"), list):
+                fail("A qualified route needs explicit protected exact-decision boundary guards")
+            for guard in rule.get("exactBoundaryGuards", []):
+                if not isinstance(guard, dict) or guard.get("tensor") != "output" and type(guard.get("input")) is not int:
+                    fail("A protected boundary must select an actual input or output tensor")
+                for key in ("threshold", "referenceMargin"):
+                    if type(guard.get(key)) not in (int, float) or not math.isfinite(guard[key]):
+                        fail("A protected boundary needs finite actual numerical values")
+                if guard["referenceMargin"] < 0:
+                    fail("A protected boundary needs a nonnegative reference neighborhood")
             for field in ("absoluteTolerance", "relativeTolerance"):
                 if type(rule[field]) not in (int, float) or not math.isfinite(rule[field]) or rule[field] < 0:
                     fail("A mechanism's numerical error bounds must be finite and nonnegative")

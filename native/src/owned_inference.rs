@@ -314,6 +314,7 @@ fn generated(op:&str,attrs:&Value)->Result<Tensor>{
 /// reverse-mode acquisition engine. Topology and parameters remain file-owned.
 /// The caller admits output storage before invoking this primitive.
 pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<usize>>{
+    for arg in args{if arg.shape.len()>16||arg.shape.contains(&0)||extent(&arg.shape)?!=arg.values.len(){return Err("E_MODEL: admitted tensor shape/extent".into());}}
     let valid=match op{
         "constant"|"position_grid"=>args.is_empty(),"linear"|"conv"|"conv_transpose"=>(2..=3).contains(&args.len()),
         "rms_norm"|"embedding"|"batch_matmul"=>args.len()==2,"group_norm"=>args.len()==3,"attention"=>(3..=4).contains(&args.len()),
@@ -364,7 +365,19 @@ pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<
         "bilinear"=>{if x.len()!=4{return Err("E_MODEL: interpolation rank".into());}vec![x[0],x[1],integer(attrs,"height")?,integer(attrs,"width")?]},
         "threshold_mask"=>{if x.len()!=4{return Err("E_MODEL: mask rank".into());}vec![x[0],1,x[1],extent(&x[2..])?.checked_add(integer(attrs,"prefix")?).ok_or("E_LIMIT: mask extent")?]},
         "add"|"sub"|"mul"|"div"|"not_equal"=>if let Some(y)=args.get(1){broadcast(x,&y.shape)?}else{x.to_vec()},
-        "silu"|"sigmoid"|"tanh"|"sin"|"cos"|"exp"|"log"|"sqrt"|"relu"|"softplus"|"clamp"|"rms_norm"|"group_norm"|"attention"|"unit_norm"|"softmax"=>x.to_vec(),
+        "rms_norm"=>{let width=*x.last().ok_or("E_MODEL: RMS norm rank")?;
+            if args[1].shape!=vec![width]||number(attrs,"epsilon",1e-6)?<=0.0{return Err("E_MODEL: RMS norm shape/epsilon".into());}x.to_vec()},
+        "group_norm"=>{if x.len()<3{return Err("E_MODEL: group norm rank".into());}let groups=integer(attrs,"groups")?;
+            if groups==0||x[1]%groups!=0||args[1].shape!=vec![x[1]]||args[2].shape!=vec![x[1]]||number(attrs,"epsilon",1e-5)?<=0.0{return Err("E_MODEL: group norm shape/epsilon".into());}x.to_vec()},
+        "softmax"=>{if integer(attrs,"axis")?>=x.len(){return Err("E_MODEL: softmax axis".into());}x.to_vec()},
+        "attention"=>{let k=&args[1].shape;let v=&args[2].shape;
+            if x.len()!=3||k.len()!=3||v!=k||x[0]!=k[0]||x[2]!=k[2]{return Err("E_MODEL: attention shapes".into());}let heads=integer(attrs,"heads")?;
+            if heads==0||x[2]%heads!=0||attrs.get("causal").is_some_and(|v|!v.is_boolean()){return Err("E_MODEL: attention heads/causality".into());}
+            if args.get(3).is_some_and(|mask|mask.shape.len()>4){return Err("E_MODEL: attention mask rank".into());}
+            if let Some(mask)=args.get(3){let target=vec![x[0],heads,x[1],k[1]];if broadcast(&mask.shape,&target)?!=target{return Err("E_MODEL: attention mask shape".into());}}x.to_vec()},
+        "unit_norm"=>{if x.is_empty()||number(attrs,"epsilon",1e-12)?<=0.0{return Err("E_MODEL: unit norm rank/epsilon".into());}x.to_vec()},
+        "clamp"=>{if number(attrs,"min",f32::MIN as f64)?>number(attrs,"max",f32::MAX as f64)?{return Err("E_MODEL: clamp interval".into());}x.to_vec()},
+        "silu"|"sigmoid"|"tanh"|"sin"|"cos"|"exp"|"log"|"sqrt"|"relu"|"softplus"=>x.to_vec(),
         _=>return Err("E_CAPABILITY: generic native tensor operator".into()),
     };
     if result.len()>16||result.contains(&0){return Err("E_MODEL: native primitive nonempty bounded rank".into());}

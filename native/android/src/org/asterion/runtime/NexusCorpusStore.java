@@ -84,7 +84,7 @@ public final class NexusCorpusStore implements Closeable {
             ContentValues values=new ContentValues();values.put(prefix+"_cursor",new JSONObject().put("cursor",page.get("next")).toString());
             values.put(prefix+"_count",Math.addExact(first,rows.length()));values.put(prefix+"_complete",page.getBoolean("complete")?1:0);
             if(taxonomy&&first==0)values.put("taxonomy_header",new JSONObject().put("namespaces",page.getJSONArray("namespaces"))
-                .put("families",page.getJSONArray("families")).put("recognitionOrder",page.getJSONArray("recognitionOrder")).toString());
+                .put("families",page.getJSONArray("families")).put("recognitionOrder",page.getJSONArray("recognitionOrder")).put("taxonomy",page.getJSONObject("taxonomySemantics")).toString());
             db.update("snapshots",values,"id=?",new String[]{id});checkStorage();db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }

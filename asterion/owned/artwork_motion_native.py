@@ -627,7 +627,8 @@ def _raster_functions(functions, define, call, plan, policy):
             protectedConflict=V("conflict"), originalPixelRetained={"op": "not", "value": V("editable")}))))
     frame = L([("positions", G(At(G(V("solved"), "/frames"), V("sampleIndex")), "/points")),
         ("cells", call("cells", V("artwork"), V("positions"), G(V("sampled"), "/fields"), V("sampleIndex"))),
-        ("pixels", Map(Range(C(0), C(count)), call("sample-pixel", V("cells"), V("originalCells"), V("source"), V("completion"), V("sampleIndex"), V("pixel")), "pixel"))],
+        ("pixels", Map(Range(C(0), C(count)), call("sample-pixel", V("cells"), V("originalCells"), V("source"), V("completion"),
+            T(Q("eq",V("sampleIndex"),C(frames)),C(0),V("sampleIndex")), V("pixel")), "pixel"))],
         R(cells=V("cells"), pixels=V("pixels"), protectedConflicts=Len(Filter(V("pixels"), G(V("item"), "/protectedConflict"))),
             inferredPixels=Len(Filter(V("pixels"), G(V("item"), "/inferred")))))
     define("render", ["artwork", "sampled", "solved", "source", "completion"], L([
@@ -638,11 +639,14 @@ def _raster_functions(functions, define, call, plan, policy):
             C(["displacement", "soft-trajectory", "hard-contact", "force", "opacity", "flow", "pigment"]))), C(True), "every-selected-artwork-field-has-an-actual-realization")),
         ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
         ("rendered", Map(Range(C(0), C(frames)), frame, "sampleIndex")),
+        ("inspectionEnd",L([("sampleIndex",C(frames))],frame)),
         ("protected", Require(Q("eq", _sum(Map(V("rendered"), G(V("item"), "/protectedConflicts"))), C(0)), C(True),
             "actual-planar-motion-cannot-overwrite-protected-original-pixels"))],
         R(media=R(shape=C([1, channels, frames, height, width]), values=_flat(Map(Range(C(0), C(channels)),
             _flat(Map(V("rendered"), Map(G(V("frame"), "/pixels"), At(G(V("item"), "/values"), V("channel"))), "frame")), "channel"))),
             frames=V("rendered"), sourceSha256=G(V("source"), "/sourceSha256"), sampling=C("inverse-planar-barycentric-bilinear"),
+            inspection=R(start=At(V("rendered"),C(0)),end=V("inspectionEnd"),endpointIsPlaybackFrame=C(False),
+                inferredEndpointCompletion=C("wrapped-inference-only; unknown-as-independent-seam-evidence")),
             boundary=C("out-of-source-or-occluded-sample-needs-owned-inferred-completion"),
             protectedOriginalPixels=C("exact-input-values"), inferredPixels=_sum(Map(V("rendered"), G(V("item"), "/inferredPixels"))),
             completionAuthority=C("task-local-owned-generated-pixels; never-hidden-canonical-observations"),

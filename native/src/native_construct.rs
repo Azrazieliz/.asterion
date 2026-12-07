@@ -227,6 +227,9 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
             return Err("E_CONFLICT: one canonical maintenance transaction per guarded publication".into());
         }
         if let Some(action)=q.get("canonicalMaintenance").or_else(||q.get("canonicalSeriesMaintenance")){
+            if action["operation"].as_str().is_some_and(|operation|operation.starts_with("external")){
+                return Err("E_PERMISSION: authenticated external refresh uses the opening host's nativeCanonicalSync capability".into());
+            }
             if profile!=Profile::Knowledge(7)||expected.is_none()||q.get("nexusOriginals").is_some()||
                 q["chunks"].as_array().is_none_or(|v|!v.is_empty())||
                 q["exports"].as_object().is_none_or(|v|!v.is_empty())||
@@ -244,7 +247,8 @@ fn construct_inner(q:&Value,cancel:&AtomicBool,key:&SigningKey,budget:&mut opera
                 crate::canonical_series::Maintenance::Unchanged(mut result)=>{
                     result["revision"]=json!(expected.ok_or("E_STALE")?.to_string());result["canonicalIndexAccounting"]=canonical_accounting;return Ok(result);
                 }
-                crate::canonical_series::Maintenance::Changed{root,records,evidence,receipt}=>{
+                crate::canonical_series::Maintenance::Changed{root,records,evidence,receipt,publication}=>{
+                    if publication.is_some(){return Err("E_PERMISSION: external snapshot publication requires its authenticated opening host".into());}
                     if records.contains_key(&object)||root["id"]!=object{return Err("E_IDENTITY: canonical entity cannot replace the owning profile".into());}
                     canonical_records=records;canonical_records.insert(object.clone(),root);
                     canonical_profile_replacement=Some((object,old_profile_hash));

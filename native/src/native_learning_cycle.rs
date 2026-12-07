@@ -131,7 +131,7 @@ impl NativeSession{
     }
     fn cycle_child(&self,path:&Path,revision:&str,configuration:&Value,b:&mut Budget<'_>)->Result<(NativeSession,memory::Reservation)>{
         let limits=self.cycle_limits(configuration,b)?;let reservation=self.reserve_external(limits.memory_bytes)?;
-        let options=json!({"compute":true,"edit":false,"caller":"asterion-independent-learning-observer","revision":revision,"budget":limits,
+        let options=json!({"compute":true,"edit":false,"caller":"asterion-independent-learning-observer","revision":revision,"budget":limits,"accelerationQualifications":*self.acceleration_qualifications,
             "trustedKeys":self.trust.keys.iter().map(|(namespace,keys)|(namespace.to_string(),keys.iter().map(|key|hex(key)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
             "revokedKeys":self.trust.revoked.iter().map(|key|hex(key)).collect::<Vec<_>>(),
             "minimumEpochs":self.trust.minimum_epoch.iter().map(|(namespace,epoch)|(namespace.to_string(),*epoch)).collect::<BTreeMap<_,_>>()});
