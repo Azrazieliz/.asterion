@@ -147,6 +147,8 @@ def subject_graph(subject, source, masks, *, assets, families, budget, measureme
 
 def compare_collection(context, subject, taxonomy, request, assets):
     policy = require_calibration(assets.get("identity_calibration"), "identity")
+    from ..knowledge_projection import projection_policy
+    projection = projection_policy(policy.get("projection"))
     minimum = policy.get("minimum_comparable_quantities", 1)
     if type(minimum) is not int or minimum <= 0:
         raise OwnedFault("invalid_calibration", "Identity calibration requires a positive measured-support minimum")
@@ -177,7 +179,8 @@ def compare_collection(context, subject, taxonomy, request, assets):
             if linked and linked.get("revision"):
                 try:
                     character = admitted_handle(context, linked, "character-comparison")
-                    native_inputs = {"observed": {"nodes": subject["nodes"], "relations": subject["relations"]},
+                    native_inputs = {"observed": {"nodes": subject["nodes"], "relations": subject["relations"],
+                        "source": subject["source"], "projectionPolicy": projection},
                         "unmatchedCost": policy["unmatched_cost"], "unmatchedRelationCost": policy["relation_missing_cost"],
                         "relationMismatchCost": policy["relation_conflict_cost"], "maximumSearchWork": request["graph_work_per_candidate"]}
                     profile = context.query(character, {"operation": "get", "kind": "objects", "id": character.object_id, "pointer": ""})

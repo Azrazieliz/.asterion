@@ -134,12 +134,15 @@ def comparison_functions(plan):
     minimum=policy.get("minimum_comparable_quantities",1)
     if type(minimum) is not int or minimum<=0:
         raise OwnedFault("invalid_calibration","Identity calibration requires a positive measured-support minimum")
+    from ..knowledge_projection import projection_policy
+    projection=projection_policy(policy.get("projection"))
     handle=var("character")
     graph_request=scoped_request(handle,operation=const("characterGraphMatch"),id=get(handle,"/object"),
         observed=record(nodes=get(var("subject"),"/nodes"),relations=get(var("subject"),"/relations")),
         unmatchedCost=const(policy["unmatched_cost"]),unmatchedRelationCost=const(policy["relation_missing_cost"]),
         relationMismatchCost=const(policy["relation_conflict_cost"]),maximumSearchWork=var("work"))
-    owned_inputs=record(observed=record(nodes=get(var("subject"),"/nodes"),relations=get(var("subject"),"/relations")),
+    owned_inputs=record(observed=record(nodes=get(var("subject"),"/nodes"),relations=get(var("subject"),"/relations"),
+        source=get(var("subject"),"/source"),projectionPolicy=const(projection)),
         unmatchedCost=const(policy["unmatched_cost"]),unmatchedRelationCost=const(policy["relation_missing_cost"]),
         relationMismatchCost=const(policy["relation_conflict_cost"]),maximumSearchWork=var("work"),
         maximumFrontierStates=const(plan["graph_frontier_states"]))

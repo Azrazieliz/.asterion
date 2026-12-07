@@ -829,7 +829,7 @@ def compile_correspondence(character, profile_id=None):
     return Program(L([("character", owned_profile_domain(profile_id, "character"))], result) if profile_id is not None else result)
 
 
-def compile_character_graph_match(profile_id, *, task_operation=None):
+def compile_character_graph_match(profile_id, *, task_operation=None, projection_operation=None):
     """Owned attributed graph matching with a mathematical assignment bound.
 
     Character role compatibility, quantity uncertainty, relation closure and
@@ -954,13 +954,20 @@ def compile_character_graph_match(profile_id, *, task_operation=None):
         continuation=T(complete, C(None), R(context=context_digest,
             best=G(V("search"), "/best"), bestFactors=G(V("search"), "/bestFactors"), frontier=G(V("search"), "/frontier"),
             coverage=C("authenticated-durable-task-state" if task_operation is not None else "requires-authorized-pinned-task-state"))),
-        source=R(profile=C(profile_id), revision=G(V("graphPage"), "/revision")), receiverModified=C(False))
+        source=R(profile=C(profile_id), revision=G(V("graphPage"), "/revision"),
+            projection=G(V("projected"), "/projection"), quantityPolicy=C("common-frame-evidence/v2")), receiverModified=C(False))
     graph_valid = Both(Q("ge", I("/unmatchedCost"), C(0.0)), Q("ge", I("/relationMismatchCost"), C(0.0)), Q("ge", I("/unmatchedRelationCost"), C(0.0)),
         Q("gt", I("/maximumSearchWork"), C(0)), Q("gt", I("/maximumFrontierStates"), C(0)),
         Q("eq", Len(Filter(Entries(V("observedRelations")), Q("eq", Len(Filter(Entries(G(At(V("edge"), C(1)), "/ports")),
             Q("in", At(V("item"), C(1)), {"op": "keys", "value": G(I("/observed"), "/nodes")}))), Len(G(At(V("edge"), C(1)), "/ports"))), "edge")), Len(V("observedRelations"))))
+    projection = R(graph=V("canonicalGraph"), projection=C(None))
+    if projection_operation is not None:
+        projection = T(Q("ne", G(I("/observed"), "/projectionPolicy", C(None)), C(None)),
+            G({"op": "native.invoke", "request": R(operation=C(projection_operation), revision=C("self"),
+                inputs=R(observed=I("/observed"), policy=G(I("/observed"), "/projectionPolicy")))}, "/result"), projection)
     program = Program(L([("graphPage", {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}),
-        ("graph", Require(Q("eq", Len(G(V("graphPage"), "/records")), C(1)), G(At(G(V("graphPage"), "/records"), C(0)), "/payload/data/character/graph"), "owned-Character-graph-authority")),
+        ("canonicalGraph", Require(Q("eq", Len(G(V("graphPage"), "/records")), C(1)), G(At(G(V("graphPage"), "/records"), C(0)), "/payload/data/character/graph"), "owned-Character-graph-authority")),
+        ("projected", projection), ("graph", G(V("projected"), "/graph")),
         ("observations", Entries(G(I("/observed"), "/nodes"))), ("candidates", Entries(G(V("graph"), "/nodes"))),
         ("observedRelations", G(I("/observed"), "/relations", C({}))), ("canonicalRelations", G(V("graph"), "/relations")),
         ("closedTypes", G(V("graph"), "/closedRelationTypes", C([])))], Require(graph_valid, L([
@@ -3201,15 +3208,6 @@ class KnowledgeProvider:
                              ["feature", "correspondences", "receiverModified", "authority"], nullable=["representation"]), dependencies=[profile_id, *representations.values()])
         assembly.program("character.fit", compile_character_fit(), ordinary_contract("character", "fit",
             ["observations", "iterations", "tolerance", "robustThreshold"], ["features", "scope", "canonicalMutation", "hiddenFeaturesInferred"]))
-        assembly.program("character.graph-match", compile_character_graph_match(profile_id), ordinary_contract("character", "graph-match",
-            ["observed", "unmatchedCost", "relationMismatchCost", "unmatchedRelationCost", "maximumSearchWork", "maximumFrontierStates"],
-            ["assignments", "relations", "unaryLowerBound", "bestCost", "costBounds", "exactCost", "searchWork", "unexpandedStates", "state", "identityEstablished",
-             "equivalentMappingsEnumerated", "globalOptimumWithinTolerance", "numericTolerance", "completeness", "resourceLimit", "continuation", "source", "receiverModified"]),
-            dependencies=[profile_id])
-        graph_task_id = assembly.identity("mechanism/character.graph-task")
-        assembly.program("character.graph-task", compile_character_graph_match(profile_id, task_operation=graph_task_id),
-            ordinary_contract("character", "graph-task", ["protocol", "request", "context", "task", "nativeState", "continuation", "streams", "artifacts", "operationSeed"],
-                ["protocol", "status", "phase", "nativeState", "continuation", "retainedArtifacts"], nullable=["nativeState", "continuation"]), dependencies=[profile_id])
         assembly.program("character.deform", compile_character_deform(profile_id, articulation), ordinary_contract("character", "deform",
             ["mesh", "transforms", "frame"], ["mesh", "native", "anchors", "scope", "receiverModified"]), dependencies=[profile_id, *representations.values()])
         decoder = "character.geometry.decode-glb"
@@ -3221,6 +3219,22 @@ class KnowledgeProvider:
         assembly.program("character.pose-glb", compile_character_pose(profile_id, assembly.operation("character.geometry"), articulation),
             ordinary_contract("character", "pose-glb", ["mesh", "pose"], ["mesh", "valid", "native", "anchors", "verification", "source", "scope", "canonicalMutation"]),
             dependencies=[profile_id, assembly.operation("character.geometry")])
+
+        from .knowledge_projection import compile_character_project_graph
+        assembly.program("character.project-graph",
+            compile_character_project_graph(profile_id, assembly.operation("character.geometry"), assembly.operation("character.pose-glb"), articulation),
+            ordinary_contract("character", "project-graph", ["observed", "policy"], ["graph", "projection"]),
+            dependencies=[profile_id, assembly.operation("character.geometry"), assembly.operation("character.pose-glb")])
+        projection_id = assembly.operation("character.project-graph")
+        assembly.program("character.graph-match", compile_character_graph_match(profile_id, projection_operation=projection_id), ordinary_contract("character", "graph-match",
+            ["observed", "unmatchedCost", "relationMismatchCost", "unmatchedRelationCost", "maximumSearchWork", "maximumFrontierStates"],
+            ["assignments", "relations", "unaryLowerBound", "bestCost", "costBounds", "exactCost", "searchWork", "unexpandedStates", "state", "identityEstablished",
+             "equivalentMappingsEnumerated", "globalOptimumWithinTolerance", "numericTolerance", "completeness", "resourceLimit", "continuation", "source", "receiverModified"]),
+            dependencies=[profile_id, projection_id])
+        graph_task_id = assembly.identity("mechanism/character.graph-task")
+        assembly.program("character.graph-task", compile_character_graph_match(profile_id, task_operation=graph_task_id, projection_operation=projection_id),
+            ordinary_contract("character", "graph-task", ["protocol", "request", "context", "task", "nativeState", "continuation", "streams", "artifacts", "operationSeed"],
+                ["protocol", "status", "phase", "nativeState", "continuation", "retainedArtifacts"], nullable=["nativeState", "continuation"]), dependencies=[profile_id, projection_id])
 
     def _methodology(self, assembly, method, descriptors, item, evidence, context, budget):
         source = next((record for record in evidence if record.get("role") == "canonical-concept-taxonomy"), None)
