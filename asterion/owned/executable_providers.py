@@ -176,6 +176,7 @@ class ExecutableNativeConstructor:
                 defaults["sourcePose"]=profile["source_pose"]
             if item.derivative=="E04":
                 defaults["duration"]=profile["duration"]
+                defaults.update(nativeArtwork=None, motionSources=[])
             elif item.derivative=="E05":
                 defaults.update(processing={},nativeScore=None,voiceProvider=None,producer=None)
             elif item.derivative=="E06":
@@ -225,12 +226,52 @@ class ExecutableNativeConstructor:
                     native_entries["flow_source"]=flow(prefix+"flow-source",profile,native_capacity,source=True)
                     native_entries["source_codec"]=tensor(prefix+"source-encode","source.animation" if item.derivative=="E04" else "codec.encode",
                         {"media":[1,spec.input_channels,*extent[-2:]]},output_extent=extent,outputs=["latent"])
-                    native_entries["source_decode"]=codec(prefix+"source-image","image",kernel="media.decode")
+                    native_entries["source_decode"]=codec(prefix+"source-image","image",kernel="media.decode",
+                        **({"conditioningChannels":spec.input_channels} if item.derivative=="E04" else {}))
                     native_entries["export"]=codec(prefix+"export","apng" if item.derivative=="E04" else "png",layout="NCTHW" if item.derivative=="E04" else "NCHW",sampleDomain="signed-unit",plays=0)
+                    if item.derivative=="E01":
+                        from .illustration_native import drawing_profile,drawing_schema
+                        drawing=drawing_profile(profile["drawing"])
+                        provenance=assets["analytic_drawing_acquisition"]
+                        if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
+                            raise OwnedFault("unacquired_anatomy","Intrinsic anatomy and drawing operators require their actual authorized acquisition evidence")
+                        native_entries["drawing"]=decoder(prefix+"analytic-drawing",drawing_schema(drawing),"analytic_drawing",
+                            {**profile,"decode_policy":drawing["decodePolicy"]},native_capacity)
+                        native_entries["drawing_export"]=codec(prefix+"analytic-png","png",layout="native-illustration")
+                        drawing_operation="produce/drawing/"+label
+                        drawing_defaults={**defaults,"nativeDrawing":None,"drawingConstraints":[],"editableParameters":None,
+                            "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[]}
+                        plans.append({**plan,"operation":drawing_operation,"kind":"native-analytic-drawing","drawing_profile":drawing,
+                            "input_defaults":drawing_defaults,"acquisition":provenance,
+                            "contract":contract(drawing_operation,["instruction","seed","revision",*drawing_defaults],
+                                ["artifacts","objects","outputs","construction","state"],nullable=drawing_defaults)})
+                        assembly.object("production/drawing/"+label,"owned:production-interface",{
+                            "title":"Anatomical and planar drawing","description":"Construct articulated anatomy, original planar curves, projective contours and material paint from the requested composition.",
+                            "actions":{"produce":{"operation":drawing_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct editable drawing"},
+                            "inputSlots":[],"cooperationSlots":[{"id":"styleSource","label":"Art Style","semanticRole":"asterion:style/native",
+                                "multiple":False,"required":False,"requiredContract":ordinary_contract("style","apply",["native","protectedFeatures","seed"],
+                                    ["native","protectedFeatures","receiverModified"],nullable=["seed"])}],
+                            "parameterControls":[],"inputDefaults":drawing_defaults,"nativeStateRetained":True},role="executable.production")
                     if item.derivative=="E04":
                         controls=[{"id":"duration","label":"Duration","type":"number","minimum":0.001,"units":"seconds","default":profile["duration"]}]
                         native_entries["export_ugoira"]=codec(prefix+"ugoira","ugoira",layout="NCTHW",sampleDomain="signed-unit")
                         native_entries["export_mov"]=codec(prefix+"mov","mov",layout="NCTHW",sampleDomain="signed-unit")
+                        from .artwork_motion_native import artwork_schema
+                        artwork=profile["artwork"]
+                        artwork_context_count=math.prod(profile["latent_shape"][-2:])
+                        native_entries["artwork_source"]=tensor(prefix+"artwork-source","animation.source.context",
+                            {"media":[1,spec.input_channels,*extent[-2:]]},outputs=["context"])
+                        native_entries["artwork_plan"]=decoder(prefix+"artwork-correspondence",artwork_schema(artwork["limits"]),"artwork_plan",
+                            {**profile,"decode_policy":artwork["decode_policy"]},native_capacity+artwork_context_count)
+                        from ..knowledge_motion import mechanics_program, MECHANICAL_CYCLE_OUTPUTS
+                        if artwork["mechanics"].get("continuous") is None or artwork["mechanics"].get("collision") is not None:
+                            raise OwnedFault("invalid_resource_profile", "Planar mechanics needs its own continuous 2D contact policy without a spatial collision surrogate")
+                        native_entries["artwork_cycle"]=prefix+"artwork-periodic-cycle"
+                        codecs.append({"operation":native_entries["artwork_cycle"],"program":mechanics_program(artwork["mechanics"]),
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["artwork_cycle"],["initial","stateScale","fixed","steps"],MECHANICAL_CYCLE_OUTPUTS)})
+                        plan.update(artwork_profile={**artwork,"frames":extent[0],"channels":spec.input_channels},
+                            artwork_context_count=artwork_context_count)
                         from .motion_native import mechanical_schema
                         spatial=profile["spatial"]
                         native_entries["spatial_scene"]=decoder(prefix+"spatial-scene",spatial_schema(spatial["surface_limits"]),"spatial_scene",
@@ -386,17 +427,23 @@ class ExecutableNativeConstructor:
                     native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
                         bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])
             elif item.derivative=="E03":
+                from .geometry_reference_native import reference_policy
                 plan["kind"]="native-editable-surface"
                 references=profile["references"]
                 reference_extent=references["extent"]
                 reference_count=math.prod([math.ceil(value/(2**len(spec.codec_widths))) for value in reference_extent])
-                plan.update(reference_profile=references,reference_context_count=reference_count)
+                reference_acquisition=reference_policy(assets["reference_acquisition"])
+                if not set(reference_acquisition["calibration"]["evidence"])<=actual.keys():
+                    raise OwnedFault("unavailable_calibration","3D correspondence/camera calibration refers to unavailable authorized evidence")
+                plan.update(reference_profile=references,reference_context_count=reference_count,reference_acquisition=reference_acquisition)
                 native_entries["reference_decode"]=codec(prefix+"reference-image","image",kernel="media.decode",
                     conditioningExtent=[reference_extent[1],reference_extent[0]],conditioningChannels=spec.input_channels)
                 native_entries["reference_fields"]=tensor(prefix+"reference-fields","geometry.reference-context",
                     {"media":[1,spec.input_channels,*reference_extent]},outputs=["context"])
                 native_entries["structure"]=decoder(prefix+"surface",spatial_schema(profile["surface_limits"]),"native_structure",profile,
                     native_capacity+references["maximum_views"]*reference_count)
+                native_entries["reference_observation"]=decoder(prefix+"reference-correspondence",{"type":"null"},"reference_observation",{**profile,"decode_policy":reference_acquisition["decode_policy"]},
+                    native_capacity+references["maximum_views"]*reference_count,dynamic_schema="value_schema")
                 native_entries["export"]=codec(prefix+"glb","glb")
             elif item.derivative=="E07":
                 from .document_continuation_native import document_limits, outline_schema
@@ -571,10 +618,14 @@ class ExecutableNativeConstructor:
                 if item.derivative=="E03":
                     slots.append({"id":"geometry","label":"Existing editable geometry","acceptedMimeTypes":["model/gltf-binary"],
                         "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]})
+                if item.derivative=="E04":
+                    from ..knowledge_motion_samples import sample_contract
                 production=assembly.object("production/"+label,"owned:production-interface",{
                     "title":TITLES[item.derivative],"description":configuration["purpose"],"resourceProfile":profile,
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
+                    **({"cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
+                        "requiredContract":sample_contract(),"requiresQuery":True,"multiple":True,"required":False}]} if item.derivative=="E04" else {}),
                     "parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     assembly.object("production/vocal/"+label,"owned:production-interface",{
@@ -636,6 +687,8 @@ class ExecutableNativeConstructor:
             "chunks":assembly.chunks,"ownedRoots":sorted(assembly.owned_roots),"exports":assembly.exports,"dependencies":assembly.dependencies,
             "native_entries":entries,"native_codecs":codecs,"production_plans":plans,"studies":studies,"resolver":resolver,
             "profile_export":{"contract":contract("profile",[],["native"]),"policy":policy},"identities":assembly.identities,
+            "independent_measurements":deepcopy(configuration.get("independent_measurements",[])),
+            "conformance_suites":deepcopy(configuration.get("conformance_suites",[])),
             "uncertainty":[{"scope":"empirical product quality","status":"unverified"}]}
         if item.derivative == "E09":
             result["provider_models"] = deepcopy(configuration["provider_models"])

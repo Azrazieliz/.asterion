@@ -63,7 +63,7 @@ struct NativeParameters<'a>{source:&'a PackageSnapshot,read_bytes:Cell<u64>,read
 impl ParameterSource for NativeParameters<'_>{
     fn load(&self,_name:&str,descriptor:&Value,budget:&mut owned_inference::Budget,cancelled:&AtomicBool)->Result<Tensor>{
         if cancelled.load(Ordering::Acquire){return Err("E_CANCELLED: parameter materialization".into());}
-        if !matches!(descriptor["dtype"].as_str(),Some("float32"|"f32"|"<f4")){return Err("E_TYPE: parameter dtype".into());}
+        if !matches!(descriptor["dtype"].as_str(),Some("float32"|"f32"|"<f4"|"f32le")){return Err("E_TYPE: parameter dtype".into());}
         let dimensions=shape(&descriptor["shape"])?;
         let extent=dimensions.iter().try_fold(1usize,|a,n|a.checked_mul(*n).ok_or("E_LIMIT: parameter extent"))?;
         let bytes=extent.checked_mul(4).ok_or("E_LIMIT: parameter bytes")?;
@@ -96,7 +96,7 @@ impl ParameterSource for NativeParameters<'_>{
         Tensor::new(dimensions,values)
     }
 }
-pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Budget<'_>)->Result<Value>{
+pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Budget<'_>,acquisition_authorized:bool,acquisition_storage:Option<&dyn crate::owned_training::CheckpointStorage>)->Result<Value>{
     budget.check()?;
     let mechanism=source.record("mechanisms",mechanism_id,budget)?.ok_or("E_INCOMPLETE: invoking mechanism")?;
     let body=mechanism.get("payload").ok_or("E_TYPE: mechanism payload")?;
@@ -113,6 +113,39 @@ pub fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:&mut Bu
     let mut numeric=owned_inference::Budget::new(compute_memory,remaining);
     let parameters=NativeParameters{source,read_bytes:Cell::new(0),read_limit:budget.limits.read_bytes.saturating_sub(budget.read_bytes),reads:budget.read_meter()};
     let cancelled=budget.cancellation();
+    if q["kernel"]=="tensor.acquire"{
+        if !acquisition_authorized||acquisition_storage.is_none()||body["acquisitionGrantRequired"]!=true||program["schema"]!="asterion.native-acquisition/1"{
+            return Err("E_PERMISSION: exact host-granted owned parameter acquisition required".into());
+        }
+        let mut graphs=BTreeMap::new();
+        let selected=q["inputs"]["recipe"]["stages"].as_array().ok_or("E_MODEL: actual selected acquisition stages")?.iter()
+            .map(|stage|operative::field(stage,"graph").map(str::to_owned)).collect::<Result<std::collections::BTreeSet<_>>>()?;
+        let catalog=program["graphs"].as_object().ok_or("E_MODEL: actual owned acquisition graphs")?;
+        for name in selected{
+            let reference=catalog.get(&name).ok_or("E_PERMISSION: requested acquisition graph is outside the actual owned catalog")?;
+            let identity=operative::field(reference,"object")?;let pointer=operative::field(reference,"pointer")?;
+            if !pointer.starts_with("/payload"){return Err("E_MODEL: acquisition graph must be actual owned operative state".into());}
+            let record=source.record("objects",identity,budget)?.ok_or("E_INCOMPLETE: actual owned acquisition graph")?;
+            let graph=record.pointer(pointer).ok_or("E_INCOMPLETE: native graph location")?;
+            let memory=crate::native_program::value_bytes(&record,compute_memory,0)?.checked_mul(2).ok_or("E_LIMIT: acquisition graph working set")?;
+            numeric.reserve(memory)?;let mut graph=graph.clone();
+            let parameters=graph["parameters"].as_object_mut().ok_or("E_MODEL: native acquisition parameter edges")?;
+            let mapping=reference["parameters"].as_object().ok_or("E_MODEL: actual acquisition parameter correspondence")?;
+            if parameters.len()!=mapping.len(){return Err("E_INTEGRITY: acquisition mapping must cover every actual parameter edge".into());}
+            for(local,descriptor)in parameters{
+                let key=mapping.get(local).and_then(Value::as_str).ok_or("E_INTEGRITY: actual acquisition parameter identity")?;
+                let global=program["parameters"].get(key).ok_or("E_INCOMPLETE: owned acquisition parameter catalog")?;
+                for field in ["shape","dtype","bytes","chunks","sha256","initializer"]{
+                    if descriptor.get(field)!=global.get(field){return Err("E_INTEGRITY: acquisition graph and actual parameter catalog differ".into());}
+                }
+                descriptor["acquisitionKey"]=json!(key);
+            }
+            graphs.insert(name,graph);
+        }
+        numeric.max_work=budget.limits.work.saturating_sub(budget.work);
+        let value=crate::owned_training::acquire(program,&graphs,&q["inputs"],&parameters,&mut numeric,cancelled,&tensor_for,acquisition_storage)?;
+        budget.charge(numeric.work,0)?;budget.observed_precharged_reads(parameters.read_bytes.get())?;budget.output(&value)?;return Ok(value);
+    }
     if q["kernel"]=="media.render"{
         if program["schema"]!="asterion.render/1"||program["layout"]!="native-scene"{return Err("E_UNSUPPORTED: owned native scene render program".into());}
         let scene=&q["inputs"][operative::field(program,"input")?];let view=&q["inputs"][operative::field(program,"viewInput")?];

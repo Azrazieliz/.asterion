@@ -1,0 +1,271 @@
+//! Independent measurements over actual, separately decoded observations.
+//! The file-owned program freezes selectors, arithmetic, tolerances and bounds.
+//! Missing evidence is unknown. A numeric score is never a release decision.
+use crate::{operative::{self,Budget},Result};
+use serde_json::{json,Value};
+use std::collections::BTreeSet;
+
+fn number(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite independent measurement scalar".into())}
+fn positive(value:&Value)->Result<f64>{let v=number(value)?;if v<=0.{return Err("E_RANGE: positive measurement scale".into());}Ok(v)}
+fn count(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().filter(|n|*n>0).ok_or("E_TYPE: positive independent measurement bound")?)?)}
+fn list(value:&Value)->Result<&Vec<Value>>{value.as_array().ok_or_else(||"E_TYPE: independent measurement array".into())}
+fn pointer<'a>(value:&'a Value,path:&Value)->Result<Option<&'a Value>>{
+    let path=path.as_str().ok_or("E_TYPE: frozen independent observation pointer")?;
+    if !path.is_empty()&&!path.starts_with('/'){return Err("E_TYPE: exact independent observation pointer".into());}
+    for token in path.split('/').skip(1){let mut chars=token.chars();while let Some(c)=chars.next(){if c=='~'&&!matches!(chars.next(),Some('0'|'1')){return Err("E_TYPE: observation pointer escape".into());}}}
+    Ok(value.pointer(path))
+}
+pub fn workspace(spec:&Value)->Result<u64>{
+    let elements=count(&spec["maximumElements"])? as u64;let checks=count(&spec["maximumChecks"])? as u64;
+    elements.checked_mul(1024).and_then(|n|n.checked_add(checks.checked_mul(1024)?)).and_then(|n|n.checked_add(65536))
+        .ok_or_else(||"E_LIMIT: independent measurement workspace".into())
+}
+fn flatten(value:&Value,out:&mut Vec<f64>,maximum:usize,depth:u32,b:&mut Budget<'_>)->Result<()>{
+    b.charge(1,0)?;if depth>b.limits.depth.min(128){return Err("E_RESOURCE_EXHAUSTED: independent numeric nesting".into());}
+    if let Some(values)=value.as_array(){for value in values{flatten(value,out,maximum,depth+1,b)?;}}
+    else if let Some(values)=value.get("values").or_else(||value.get("nativeBytes")){flatten(values,out,maximum,depth+1,b)?;}
+    else{if out.len()>=maximum{return Err("E_RESOURCE_EXHAUSTED: independent numeric element allocation".into());}out.push(number(value)?);}
+    Ok(())
+}
+fn values(value:&Value,maximum:usize,b:&mut Budget<'_>)->Result<Vec<f64>>{let mut result=Vec::new();flatten(value,&mut result,maximum,0,b)?;Ok(result)}
+#[derive(Debug)]struct Measurement{loss:f64,count:usize,detail:Value}
+fn measured(loss:f64,count:usize,detail:Value)->Result<Option<Measurement>>{
+    if !loss.is_finite()||loss<0.{return Err("E_NUMERIC: independent loss overflow".into());}
+    Ok(if count==0{None}else{Some(Measurement{loss,count,detail})})
+}
+fn numeric(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let maximum=count(&spec["maximumElements"])?;let a=values(actual,maximum,b)?;let t=values(truth,maximum,b)?;
+    if a.len()!=t.len(){return Err("E_INCOMPATIBLE: actual and independent numeric observations have different extents".into());}
+    if actual.get("shape").is_some()&&truth.get("shape").is_some()&&actual["shape"]!=truth["shape"]{
+        return Err("E_INCOMPATIBLE: independently observed tensor shapes differ".into());
+    }
+    let scale=positive(&spec["scale"])?;let mut total=0.;let mut largest=0f64;
+    let mode=operative::field(spec,"aggregation")?;
+    if !matches!(mode,"mae"|"rmse"|"maximum"){return Err("E_TYPE: exact independent numeric aggregation".into());}
+    for (a,t)in a.iter().zip(&t){b.charge(6,0)?;let error=((a-t)/scale).abs();largest=largest.max(error);total+=if mode=="rmse"{error*error}else{error};}
+    let loss=if a.is_empty(){0.}else if mode=="maximum"{largest}else if mode=="rmse"{(total/a.len()as f64).sqrt()}else{total/a.len()as f64};
+    measured(loss,a.len(),json!({"scale":scale,"aggregation":mode,"maximumNormalizedError":largest}))
+}
+#[derive(PartialEq)]enum Token<'a>{Scalar(char),Word(&'a str),Value(&'a Value)}
+impl Token<'_>{fn extent(&self)->u64{match self{Self::Scalar(_)=>4,Self::Word(text)=>text.len()as u64,Self::Value(value)=>value.as_str().map_or(32,|text|text.len()as u64)}}}
+fn tokens<'a>(value:&'a Value,mode:&str,maximum:usize,b:&mut Budget<'_>)->Result<Vec<Token<'a>>>{
+    if let Some(text)=value.as_str(){b.charge(text.len()as u64,0)?;}
+    let mut result=Vec::new();
+    let mut push=|token|->Result<()>{b.charge(1,0)?;if result.len()>=maximum{return Err("E_RESOURCE_EXHAUSTED: independent sequence extent".into());}result.push(token);Ok(())};
+    match mode{
+        "literal-tokens"=>for value in list(value)?{
+            if !(value.is_number()||value.is_boolean()||value.as_str().is_some_and(|s|s.len()<=256)){return Err("E_TYPE: bounded literal phonetic or symbolic sequence token".into());}
+            push(Token::Value(value))?;
+        },
+        "unicode-scalars"=>for value in value.as_str().ok_or("E_TYPE: actual decoded Unicode text")?.chars(){push(Token::Scalar(value))?;},
+        "whitespace-words"=>for value in value.as_str().ok_or("E_TYPE: actual decoded Unicode text")?.split_whitespace(){push(Token::Word(value))?;},
+        _=>return Err("E_TYPE: independently frozen sequence tokenization".into()),
+    }Ok(result)
+}
+fn sequence(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let maximum=count(&spec["maximumElements"])?;let mode=operative::field(spec,"tokenization")?;
+    let a=tokens(actual,mode,maximum,b)?;let t=tokens(truth,mode,maximum,b)?;
+    let mut previous:Vec<usize>=(0..=t.len()).collect();let mut current=vec![0;t.len()+1];
+    for (i,left)in a.iter().enumerate(){current[0]=i+1;for(j,right)in t.iter().enumerate(){b.charge(4+left.extent().min(right.extent()),0)?;
+        current[j+1]=(previous[j+1]+1).min(current[j]+1).min(previous[j]+usize::from(left!=right));
+    }std::mem::swap(&mut previous,&mut current);}
+    let distance=previous[t.len()];measured(distance as f64/t.len().max(1)as f64,a.len().max(t.len()).max(1),
+        json!({"edits":distance,"actualTokens":a.len(),"truthTokens":t.len(),"tokenization":mode,"alignment":"independent-dynamic-programming"}))
+}
+fn sets(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let maximum=count(&spec["maximumElements"])?;
+    let read=|value:&Value,b:&mut Budget<'_>|->Result<BTreeSet<String>>{let rows=list(value)?;
+        if rows.len()>maximum{return Err("E_RESOURCE_EXHAUSTED: independent canonical set".into());}
+        let mut result=BTreeSet::new();for row in rows{let id=row.as_str().ok_or("E_TYPE: actual canonical identifier")?;
+            b.charge((id.len()as u64).saturating_mul(u64::from(usize::BITS-(result.len()+1).leading_zeros())+1)+1,0)?;
+            if id.is_empty()||id.len()>256||!result.insert(id.into()){return Err("E_IDENTITY: empty or repeated observed canonical identifier".into());}}
+        Ok(result)};
+    let a=read(actual,b)?;let t=read(truth,b)?;let union=a.union(&t).count();let overlap=a.intersection(&t).count();
+    measured(if union==0{0.}else{1.-overlap as f64/union as f64},union.max(1),json!({"intersection":overlap,"union":union,
+        "falseAttributions":a.difference(&t).count(),"missedIdentifiers":t.difference(&a).count()}))
+}
+fn points(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let maximum=count(&spec["maximumElements"])?;let a=list(actual)?;let t=list(truth)?;
+    if a.len()>maximum||t.len()>maximum{return Err("E_RESOURCE_EXHAUSTED: independent geometric samples".into());}
+    let dimension=count(&spec["dimensions"])?;if dimension>4{return Err("E_TYPE: independent point dimension".into());}
+    let scale=positive(&spec["scale"])?;
+    for values in [a,t]{for point in values{if list(point)?.len()!=dimension{return Err("E_TYPE: independent point coordinates".into());}for x in list(point)?{number(x)?;}}}
+    if a.is_empty()||t.is_empty(){return Ok(None);}
+    let mut total=0.;let mut largest=0f64;
+    for(left,right)in [(a,t),(t,a)]{for p in left{let mut closest=f64::INFINITY;for q in right{b.charge((dimension*4+1)as u64,0)?;
+        let mut d=0.;for axis in 0..dimension{let x=(number(&p[axis])?-number(&q[axis])?)/scale;d+=x*x;}closest=closest.min(d.sqrt());}
+        largest=largest.max(closest);total+=closest;}}
+    measured(total/(a.len()+t.len())as f64,a.len()+t.len(),json!({"symmetricNearestSampleDistance":true,"maximumSampleDistance":largest,
+        "scale":scale,"continuousSurfaceProof":false,"hiddenSurfaceCompleteness":false}))
+}
+fn protected(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let actual_frames=list(actual)?;let truth_frames=list(&truth["frames"])?;let masks=list(&truth["editableMasks"])?;
+    let maximum=count(&spec["maximumElements"])?;
+    if actual_frames.len()!=truth_frames.len()||masks.len()!=truth_frames.len(){return measured(1.,1,json!({"frameCountMismatch":true}));}
+    let mut compared=0usize;let mut errors=0usize;let mut all=0usize;
+    for((a,t),mask)in actual_frames.iter().zip(truth_frames).zip(masks){
+        b.charge(1,0)?;
+        if a["width"]!=t["width"]||a["height"]!=t["height"]||a["duration"]!=t["duration"]{return measured(1.,1,json!({"extentOrExactClockChanged":true}));}
+        let width=count(&t["width"])?;let height=count(&t["height"])?;
+        let pixels=width.checked_mul(height).ok_or("E_LIMIT: independent pixel extent")?;
+        all=all.checked_add(pixels).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: independent protected pixels")?;
+        let av=values(&a["rgba"],maximum.checked_mul(4).ok_or("E_LIMIT: pixel channels")?,b)?;
+        let tv=values(&t["rgba"],maximum*4,b)?;let mv=values(mask,maximum,b)?;
+        if av.len()!=pixels*4||tv.len()!=pixels*4||mv.len()!=pixels{return Err("E_TYPE: complete independently decoded RGBA/mask extent".into());}
+        for pixel in 0..pixels{b.charge(6,0)?;
+            if mv[pixel]!=0.&&mv[pixel]!=1.{return Err("E_TYPE: exact independently protected edit mask".into());}
+            if av[pixel*4..pixel*4+4].iter().chain(&tv[pixel*4..pixel*4+4]).any(|v|*v<0.||*v>255.||v.fract()!=0.){return Err("E_TYPE: actual byte RGBA channels".into());}
+            if mv[pixel]==0.{compared+=1;if av[pixel*4..pixel*4+4]!=tv[pixel*4..pixel*4+4]{errors+=1;}}
+        }
+    }
+    measured(if compared==0{0.}else{errors as f64/compared as f64},compared,json!({"protectedPixels":compared,"changedProtectedPixels":errors,"sampledFrames":actual_frames.len()}))
+}
+fn waveform(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let maximum=count(&spec["maximumElements"])?;let a=values(actual,maximum,b)?;let t=values(truth,maximum,b)?;
+    if a.is_empty()||t.is_empty(){return Ok(None);}
+    let lag=usize::try_from(spec["maximumLag"].as_u64().ok_or("E_TYPE: frozen acoustic alignment bound")?)?;
+    if lag>=a.len().min(t.len())||lag>maximum{return Err("E_RANGE: acoustic alignment exceeds actual samples".into());}
+    let minimum=count(&spec["minimumOverlap"])?;let scale=positive(&spec["scale"])?;
+    let mut best:Option<(f64,i64,usize)>=None;
+    for shift in -(lag as i64)..=lag as i64{
+        b.branch()?;let a_start=if shift>0{shift as usize}else{0};let t_start=if shift<0{(-shift)as usize}else{0};
+        let n=(a.len()-a_start).min(t.len()-t_start);if n<minimum{continue;}
+        let mut error=0.;for index in 0..n{b.charge(5,0)?;let difference=(a[a_start+index]-t[t_start+index])/scale;error+=difference*difference;}
+        let rms=(error/n as f64).sqrt();
+        if best.as_ref().is_none_or(|(old,old_shift,_)|rms<*old||rms==*old&&(shift.abs(),shift)<(old_shift.abs(),*old_shift)){best=Some((rms,shift,n));}
+    }
+    let Some((loss,shift,n))=best else{return Ok(None)};
+    measured(loss,n,json!({"sampleLag":shift,"comparedSamples":n,"actualSamples":a.len(),"truthSamples":t.len(),
+        "alignmentBound":lag,"waveformOnly":true,"speakerOrMusicalQualityEstablished":false}))
+}
+fn spectrum(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let maximum=count(&spec["maximumElements"])?;let a=values(actual,maximum,b)?;let t=values(truth,maximum,b)?;
+    let n=count(&spec["windowSamples"])?;let bins=list(&spec["bins"])?;
+    if n>maximum||bins.len()>count(&spec["maximumChecks"])?{return Err("E_RESOURCE_EXHAUSTED: independent spectral window".into());}
+    if a.len()<n||t.len()<n||bins.is_empty(){return Ok(None);}
+    let floor=positive(&spec["magnitudeFloor"])?;let mut sum=0.;
+    for bin in bins{let k=usize::try_from(bin.as_u64().ok_or("E_TYPE: frozen frequency bin")?)?;if k>n/2{return Err("E_RANGE: frequency bin beyond actual Nyquist grid".into());}
+        let mut magnitude=[0.;2];
+        for (side,values)in [&a,&t].into_iter().enumerate(){let(mut re,mut im)=(0.,0.);for(index,value)in values[..n].iter().enumerate(){
+            b.charge(16,0)?;let phase=2.*std::f64::consts::PI*k as f64*index as f64/n as f64;
+            let window=if n==1{1.}else{0.5-0.5*(2.*std::f64::consts::PI*index as f64/(n-1)as f64).cos()};
+            re+=value*window*phase.cos();im-=value*window*phase.sin();}magnitude[side]=re.hypot(im)/n as f64;}
+        sum+=((magnitude[0]+floor).ln()-(magnitude[1]+floor).ln()).abs();
+    }
+    measured(sum/bins.len()as f64,bins.len(),json!({"window":"hann","windowSamples":n,"frequencyBins":bins,"spectralOnly":true}))
+}
+fn equal(left:&Value,right:&Value,extent:&mut usize,maximum:usize,depth:u32,b:&mut Budget<'_>)->Result<bool>{
+    b.charge(1,0)?;*extent=extent.checked_add(1).filter(|n|*n<=maximum).ok_or("E_RESOURCE_EXHAUSTED: exact comparison extent")?;
+    if depth>b.limits.depth.min(128){return Err("E_RESOURCE_EXHAUSTED: exact comparison nesting".into());}
+    match (left,right){
+        (Value::Array(a),Value::Array(t))=>{if a.len()!=t.len(){return Ok(false);}for(a,t)in a.iter().zip(t){if !equal(a,t,extent,maximum,depth+1,b)?{return Ok(false);}}Ok(true)},
+        (Value::Object(a),Value::Object(t))=>{if a.len()!=t.len(){return Ok(false);}for(k,a)in a{
+            b.charge(k.len()as u64+1,0)?;let Some(t)=t.get(k)else{return Ok(false)};if !equal(a,t,extent,maximum,depth+1,b)?{return Ok(false);}}Ok(true)},
+        (Value::String(a),Value::String(t))=>{b.charge(a.len().min(t.len())as u64+1,0)?;Ok(a==t)},
+        _=>Ok(left==right),
+    }
+}
+fn assertions(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let checks=list(&spec["checks"])?;if checks.len()>count(&spec["maximumChecks"])?{return Err("E_RESOURCE_EXHAUSTED: independent exact checks".into());}
+    let mut failed=Vec::new();let mut unknown=Vec::new();
+    for(index,check)in checks.iter().enumerate(){b.branch()?;
+        let a=pointer(actual,&check["actual"])?;
+        let expected=if check.get("truth").is_some(){pointer(truth,&check["truth"])?}else{check.get("literal")};
+        let(Some(a),Some(t))=(a,expected)else{unknown.push(index);continue};
+        let mut extent=0;let maximum=count(&spec["maximumElements"])?;
+        let valid=match operative::field(check,"relation")?{
+            "equal"=>equal(a,t,&mut extent,maximum,0,b)?,"different"=>!equal(a,t,&mut extent,maximum,0,b)?,
+            "less-or-equal"=>number(a)?<=number(t)?,"greater-or-equal"=>number(a)?>=number(t)?,
+            "member"=>{let mut found=false;for t in list(t)?{if equal(a,t,&mut extent,maximum,0,b)?{found=true;break;}}found},
+            "exact-set"=>{let result=sets(a,t,spec,b)?;result.is_some_and(|r|r.loss==0.)},
+            _=>return Err("E_TYPE: independently fixed exact relation".into()),
+        };if !valid{failed.push(index);}
+    }
+    if !unknown.is_empty(){return Ok(None);}
+    measured(if checks.is_empty(){0.}else{failed.len()as f64/checks.len()as f64},checks.len(),json!({"failedChecks":failed,"checked":checks.len()}))
+}
+fn observation(side:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let Some(actual)=pointer(side,&spec["actual"])?else{return Ok(None)};
+    let Some(truth)=pointer(truth,&spec["truth"])?else{return Ok(None)};
+    if actual.is_null()||truth.is_null(){return Ok(None);}
+    match operative::field(spec,"measure")?{
+        "numeric"=>numeric(actual,truth,spec,b),"sequence-edits"=>sequence(actual,truth,spec,b),"canonical-set"=>sets(actual,truth,spec,b),
+        "point-samples"=>points(actual,truth,spec,b),"protected-rgba"=>protected(actual,truth,spec,b),"waveform"=>waveform(actual,truth,spec,b),
+        "spectral-window"=>spectrum(actual,truth,spec,b),"assertions"=>assertions(actual,truth,spec,b),
+        _=>Err("E_UNSUPPORTED: independent measurement algorithm".into()),
+    }
+}
+pub fn measure(spec:&Value,request:&Value,b:&mut Budget<'_>)->Result<Value>{
+    if spec["schema"]!="asterion.independent-measurement/1"||spec["metric"]!=request["metric"]||request["evidence"].is_null()||request["independent_group"].is_null(){
+        return Err("E_EVIDENCE: exact independent metric/evidence/group scope".into());
+    }
+    if workspace(spec)?>b.limits.memory_bytes{return Err("E_RESOURCE_EXHAUSTED: independent measurement scratch".into());}
+    let scope=operative::field(spec,"observationScope")?;if scope.is_empty()||scope.len()>1024{return Err("E_TYPE: bounded stated independent observation scope".into());}
+    let metric=operative::field(spec,"metric")?;if metric.is_empty()||metric.len()>1024{return Err("E_TYPE: bounded independent metric identity".into());}
+    let candidate=observation(&request["candidate"],&request["truth"],spec,b)?;
+    let mut result=json!({"metric":request["metric"],"evidence":request["evidence"],"independent_group":request["independent_group"],
+        "stratum":request["stratum"],"source_role":"independent-frozen-truth-and-actual-observations","observationScope":scope,
+        "measurement":spec["measure"],"releaseAcceptance":false,"continuousOrUnobservedClaims":false});
+    if spec["kind"]=="exact"{
+        result["kind"]=json!("exact");let tolerance=number(&spec["maximumLoss"])?;if tolerance<0.{return Err("E_RANGE: independent exact tolerance".into());}
+        if matches!(spec["measure"].as_str(),Some("canonical-set"|"protected-rgba"|"assertions"))&&tolerance!=0.{
+            return Err("E_RANGE: required exact observations cannot admit a failed invariant".into());
+        }
+        if let Some(value)=candidate{result["verdict"]=json!(if value.loss<=tolerance{"true"}else{"false"});result["loss"]=json!(value.loss);
+            result["samples"]=json!(value.count);result["measurementDetail"]=value.detail;
+        }else{result["verdict"]=json!("unknown");result["reason"]=json!("required-actual-observation-missing-or-empty");}
+    }else if spec["kind"]=="empirical"{
+        let baseline=observation(&request["baseline"],&request["truth"],spec,b)?;
+        let(Some(candidate),Some(baseline))=(candidate,baseline)else{return Err("E_UNAVAILABLE: paired independent measurement lacks actual observations".into())};
+        let scale=positive(&spec["lossNormalization"])?;
+        result["kind"]=json!("empirical");result["baseline_loss"]=json!((baseline.loss/scale).min(1.));result["candidate_loss"]=json!((candidate.loss/scale).min(1.));
+        result["baselineRawLoss"]=json!(baseline.loss);result["candidateRawLoss"]=json!(candidate.loss);
+        result["baselineSamples"]=json!(baseline.count);result["candidateSamples"]=json!(candidate.count);
+        result["baselineDetail"]=baseline.detail;result["candidateDetail"]=candidate.detail;
+    }else{return Err("E_TYPE: exact or empirical independent instrument".into());}
+    b.output(&result)?;Ok(result)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    fn policy(method:&str)->Value{json!({"schema":"asterion.independent-measurement/1","metric":"actual-measurement","measure":method,
+        "kind":"exact","actual":"/decoded","truth":"/expected","maximumElements":128,"maximumChecks":16,
+        "maximumLoss":0.,"observationScope":"independently decoded observations only","scale":1.})}
+    fn request(actual:Value,truth:Value)->Value{json!({"metric":"actual-measurement","evidence":"independent-source","independent_group":"heldout-family", "stratum":"actual-format",
+        "candidate":{"decoded":actual,"complete":true,"quality":1.},"truth":{"expected":truth}})}
+    fn observed(spec:&Value,input:&Value)->Result<Value>{let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:16<<20,..Default::default()},&cancel);measure(spec,input,&mut b)}
+    #[test]fn absent_observation_does_not_inherit_candidate_success()->Result<()>{
+        let mut spec=policy("numeric");spec["aggregation"]=json!("maximum");
+        let mut input=request(Value::Null,json!([1.]));input["candidate"]=json!({"complete":true,"quality":1.});
+        let result=observed(&spec,&input)?;assert_eq!(result["verdict"],"unknown");assert_eq!(result["releaseAcceptance"],false);Ok(())
+    }
+    #[test]fn canonical_false_attributions_are_measured_against_actual_truth()->Result<()>{
+        let result=observed(&policy("canonical-set"),&request(json!(["CH000001","CH000003"]),json!(["CH000001","CH000002"])))?;
+        assert_eq!(result["verdict"],"false");assert_eq!(result["measurementDetail"]["falseAttributions"],1);assert_eq!(result["measurementDetail"]["missedIdentifiers"],1);Ok(())
+    }
+    #[test]fn unicode_alignment_counts_edits_without_ascii_replacement()->Result<()>{
+        let mut spec=policy("sequence-edits");spec["tokenization"]=json!("unicode-scalars");
+        let result=observed(&spec,&request(json!("声é"),json!("声e\u{301}")))?;
+        assert_eq!(result["measurementDetail"]["edits"],2);assert_eq!(result["verdict"],"false");Ok(())
+    }
+    #[test]fn exact_decoded_protected_pixels_are_not_candidate_metadata()->Result<()>{
+        let frame=|pixel:Value|json!({"width":1,"height":1,"duration":[1,24],"rgba":{"nativeBytes":pixel}});
+        let actual=json!([frame(json!([4,5,7,255]))]);let truth=json!({"frames":[frame(json!([4,5,6,255]))],"editableMasks":[[0]]});
+        let result=observed(&policy("protected-rgba"),&request(actual,truth))?;
+        assert_eq!(result["verdict"],"false");assert_eq!(result["measurementDetail"]["changedProtectedPixels"],1);Ok(())
+    }
+    #[test]fn empirical_losses_require_both_actual_sides()->Result<()>{
+        let mut spec=policy("numeric");spec["kind"]=json!("empirical");spec["aggregation"]=json!("rmse");spec["lossNormalization"]=json!(2.);
+        let mut input=request(json!([1.,2.]),json!([1.,1.]));assert!(observed(&spec,&input).is_err());
+        input["baseline"]=json!({"decoded":[3.,3.]});let result=observed(&spec,&input)?;
+        assert_eq!(result["baseline_loss"],1.);assert!(result["candidate_loss"].as_f64().unwrap()<1.);assert_eq!(result["stratum"],"actual-format");Ok(())
+    }
+    #[test]fn cancellation_and_allocation_exhaustion_cannot_return_a_score()->Result<()>{
+        let mut spec=policy("sequence-edits");spec["tokenization"]=json!("literal-tokens");spec["maximumElements"]=json!(1);
+        assert!(observed(&spec,&request(json!(["a","b"]),json!(["a"]))).is_err());
+        let cancel=AtomicBool::new(true);let mut b=Budget::new(operative::Limits::default(),&cancel);
+        assert!(measure(&policy("canonical-set"),&request(json!(["SE0001"]),json!(["SE0001"])),&mut b).is_err());Ok(())
+    }
+}

@@ -26,6 +26,12 @@ import org.json.JSONObject;
 public final class PackageView extends View implements AutoCloseable {
     public interface InputSelection { void selected(java.util.List<android.net.Uri> originals); }
     public interface InputPicker { void choose(String[] mimeTypes, boolean multiple, InputSelection selection); }
+    /** Observation of the real drawn view, for the embedding host's inspection
+     * and separately authorized device acceptance. It grants no native action. */
+    public interface FrameObserver {
+        void drawn(long generation,String nativeState,String nativeTree,String audioState,int width,int height);
+        void failed(String reason);
+    }
     private final NativePackage file;
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
@@ -40,7 +46,14 @@ public final class PackageView extends View implements AutoCloseable {
     private int tick, fromX, fromY;
     private String audioSignature="";
     private InputPicker inputPicker;
+    private FrameObserver frameObserver;
+    private long frameGeneration,reportedFrame;
+    private String frameState="{}",frameTree="{}",frameAudio="{}";
     public void setInputPicker(InputPicker picker){inputPicker=picker;}
+    public void setFrameObserver(FrameObserver observer){
+        if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())throw new IllegalStateException("Frame observation belongs to the view thread");
+        frameObserver=observer;reportedFrame=0;invalidate();
+    }
     private final Runnable advance = () -> render("{\"method\":\"tick\",\"tick\":" + (++tick) + "}");
     public PackageView(Context context, NativePackage file) {
         super(context);
@@ -103,10 +116,12 @@ public final class PackageView extends View implements AutoCloseable {
                 int[] pixels = file.frame(w,h);
                 Bitmap next = Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
                 JSONObject tree=new JSONObject(file.request("{\"method\":\"accessibilityTree\"}"));
+                String actualState=state.toString(),actualTree=tree.toString(),actualAudio=audio.observation().toString();
                 post(() -> {
                     if (closed) return;
                     boolean changed=!String.valueOf(tree.optJSONArray("nodes")).equals(String.valueOf(accessibilityTree.optJSONArray("nodes")));
                     bitmap=next; accessibilityTree=tree;pending=false; invalidate();
+                    frameGeneration++;frameState=actualState;frameTree=actualTree;frameAudio=actualAudio;
                     if(changed){
                         if(focused>=nodeCount())focused=-1;
                         if(keyboardFocus>=nodeCount())keyboardFocus=-1;
@@ -127,6 +142,7 @@ public final class PackageView extends View implements AutoCloseable {
                 });
             } catch (Exception problem) {
                 post(() -> { if (!closed) { pending=false; setContentDescription("Asterion view: action unavailable");
+                    if(frameObserver!=null)frameObserver.failed(String.valueOf(problem.getMessage()));
                     Toast.makeText(getContext(),String.valueOf(problem.getMessage()),Toast.LENGTH_LONG).show();invalidate(); }});
             }
         });
@@ -182,6 +198,22 @@ public final class PackageView extends View implements AutoCloseable {
                 if(labels.isEmpty())labels.add("Attach a compatible executable to this file");
                 producers.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));producers.setContentDescription("Actual native construction executable");form.addView(producers);
             }
+            JSONArray cooperation=descriptor.optJSONArray("cooperationSlots");
+            java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.CheckBox>> cooperationControls=new java.util.LinkedHashMap<>();
+            if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
+                JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");
+                android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
+                JSONArray compatible=slot.getJSONArray("offers");java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
+                for(int j=0;j<compatible.length();j++){
+                    JSONObject offer=compatible.getJSONObject(j);android.widget.CheckBox choice=new android.widget.CheckBox(getContext());
+                    String title=offer.isNull("title")?"":offer.optString("title");
+                    if(title.isEmpty())title=offer.optString("profile","Knowledge")+" · "+offer.getString("namespace");
+                    choice.setText(title);choice.setContentDescription(title);choices.add(choice);form.addView(choice);
+                    if(!slot.optBoolean("multiple"))choice.setOnCheckedChangeListener((button,checked)->{if(checked)for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);});
+                }
+                if(compatible.length()==0){android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Attach a compatible Knowledge file to make a selection.");form.addView(note);}
+                cooperationControls.put(id,choices);
+            }
             AlertDialog.Builder builder=new AlertDialog.Builder(getContext()).setTitle(descriptor.optString("title","Production request")).setView(scroll)
                 .setNegativeButton("Close",null).setPositiveButton("Start",null);
             if(!single)builder.setNeutralButton("Retained tasks",(d,w)->showRetainedTasks(descriptor.optString("object",null),null));
@@ -204,6 +236,18 @@ public final class PackageView extends View implements AutoCloseable {
                     for(java.util.Iterator<String> names=roles.keys();names.hasNext();){String name=names.next();if(name.equals(offer.getString("constructionRole"))||name.equals("instruction")||name.equals("seed")||name.equals("revision"))continue;
                         if(name.equals("nativeInputs"))values.put(name,originals);else if(inputs.has(name))values.put(name,inputs.get(name));else if(defaults!=null&&defaults.has(name))values.put(name,defaults.get(name));else values.put(name,JSONObject.NULL);}
                     producer.put("inputs",values);inputs.put("producer",producer);
+                }
+                if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
+                    JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");JSONArray selected=new JSONArray(),compatible=slot.getJSONArray("offers");
+                    java.util.ArrayList<android.widget.CheckBox> choices=cooperationControls.get(id);
+                    for(int j=0;j<choices.size();j++)if(choices.get(j).isChecked()){
+                        JSONObject offer=compatible.getJSONObject(j),handle=new JSONObject();
+                        for(String key:new String[]{"namespace","revision","operation","lease","lease_epoch","generation","selector","binding"})if(offer.has(key))handle.put(key,offer.get(key));
+                        selected.put(handle);
+                    }
+                    if(slot.optBoolean("required")&&selected.length()==0)throw new IOException("Choose "+slot.optString("label",id));
+                    if(!slot.optBoolean("multiple")&&selected.length()>1||slot.has("maximumSelections")&&selected.length()>slot.getInt("maximumSelections"))throw new IOException("Too many files selected for "+slot.optString("label",id));
+                    inputs.put(id,slot.optBoolean("multiple")?selected:selected.length()==0?JSONObject.NULL:selected.get(0));
                 }
                 JSONObject request=new JSONObject().put("method",single?"derivativeAction":"derivativeTask").put("operation",single?"invoke":"start").put("namespace",descriptor.getString("namespace"))
                     .put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision")).put("object",descriptor.getString("object")).put("action",descriptor.getString("action"))
@@ -522,7 +566,9 @@ public final class PackageView extends View implements AutoCloseable {
         if(focus>=0){Rect rect=bounds(focus);Paint outline=new Paint(Paint.ANTI_ALIAS_FLAG);
             outline.setColor(0xffbf812e);outline.setStyle(Paint.Style.STROKE);outline.setStrokeWidth(3*getResources().getDisplayMetrics().density);
             canvas.drawRect(rect,outline);}
-
+        if(bitmap!=null&&frameObserver!=null&&reportedFrame!=frameGeneration){
+            reportedFrame=frameGeneration;frameObserver.drawn(frameGeneration,frameState,frameTree,frameAudio,getWidth(),getHeight());
+        }
     }
     @Override public boolean onTouchEvent(MotionEvent event) {
         if(pending)return true;
@@ -627,6 +673,6 @@ public final class PackageView extends View implements AutoCloseable {
     }
     @Override public boolean performClick() { super.performClick(); return true; }
     @Override public void close() {
-        closed=true; removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
+        closed=true;frameObserver=null; removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
     }
 }

@@ -400,6 +400,13 @@ def lower(manifest, entry, input_shapes, *, root="", output_extent=None):
         batch, channels, *extent = builder.shapes[latent]
         fields = builder.transpose(builder.reshape(latent, (batch, channels, math.prod(extent))), (0,2,1))
         result = {"context": builder.linear(fields, "radiance_source_context")}
+    elif entry == "animation.source.context":
+        batch, channels, height, width = input_shapes["media"]
+        image = builder.reshape("media", (batch, channels, 1, height, width))
+        latent = codec_encode(builder, image, spec)
+        batch, channels, *extent = builder.shapes[latent]
+        fields = builder.transpose(builder.reshape(latent, (batch, channels, math.prod(extent))), (0, 2, 1))
+        result = {"context": builder.linear(fields, "artwork_source_context")}
     elif entry == "geometry.reference-context":
         state="media"
         for i in range(len(spec.codec_widths)):

@@ -294,6 +294,12 @@ def visual_program(profile, namespace, plan, operations):
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
     from .construction_native import native_functions, condition_bindings
     functions.update(native_functions(namespace, plan, entries))
+    if profile == "E04":
+        from .artwork_motion_native import artwork_functions, prepare_artwork
+        if not {"artwork_source", "artwork_plan", "artwork_cycle"} <= entries.keys():
+            raise OwnedFault("incomplete_plan", "Direct artwork Motion needs the actual owned source perception and native correspondence path")
+        functions.update(value_functions())
+        functions.update(artwork_functions(namespace, plan, entries))
     from .construction_native import range_,and_,or_
     from .identification_native import all_
     height,width=plan["extent"][-2:]
@@ -330,6 +336,7 @@ def visual_program(profile, namespace, plan, operations):
         ("seed", get(inputs, "/seed")),
         ("source", sources),
         ("encoded", get(native_invocation(namespace, entries["context"], record(text=get(inputs, "/instruction"))), "/result")),
+        *([("original_encoded", var("encoded"))] if profile == "E04" else []),
         *condition_bindings(inputs),
         ("context", get(var("encoded"), "/context")),
         ("mask", get(var("encoded"), "/mask")),
@@ -342,6 +349,10 @@ def visual_program(profile, namespace, plan, operations):
             ("locality",call("visual.locality",var("localization"),get(inputs,"/nativeProtection",None))),
             ("source_latent", get(native_invocation(namespace, entries["source_codec"], record(media=get(var("decoded"), "/pixels"))), "/result/outputs/latent")),
         ], record(latent=var("source_latent"),pixels=get(var("decoded"),"/pixels"),locality=var("locality"),handle=var("selected"), sourceSha256=get(var("decoded"), "/sourceSha256"))), const(None))),
+        *([("artwork_motion", branch(compare("gt", length(get(inputs, "/motionSources", [])), const(0)),
+                prepare_artwork(namespace, plan, entries, inputs), const(None))),
+           ("context", branch(compare("eq", var("artwork_motion"), const(None)), var("context"), get(var("artwork_motion"), "/context"))),
+           ("mask", branch(compare("eq", var("artwork_motion"), const(None)), var("mask"), get(var("artwork_motion"), "/mask")))] if profile == "E04" else []),
         ("flow_inputs", record(state=var("initial"), native=var("context"), native_mask=var("mask"),
                                time=const({"shape": [1], "values": [0]}))),
         ("latent", branch(compare("eq", var("source_state"), const(None)),
@@ -349,6 +360,10 @@ def visual_program(profile, namespace, plan, operations):
             get(native_invocation(namespace, entries["flow_source"], merge(var("flow_inputs"), record(source=get(var("source_state"), "/latent")))), "/result/outputs/state"))),
         ("media", get(native_invocation(namespace, entries["codec"], record(latent=var("latent"))), "/result/outputs/media")),
         ("media",branch(compare("eq",var("source_state"),const(None)),var("media"),call("visual.preserve",var("media"),var("source_state")))),
+        *([("artwork_render", branch(compare("eq", var("artwork_motion"), const(None)), const(None),
+                call("artwork.render", get(var("artwork_motion"), "/artwork"), get(var("artwork_motion"), "/sampled"),
+                    get(var("artwork_motion"), "/solved"), var("source_state"), var("media")))),
+           ("media", branch(compare("eq", var("artwork_render"), const(None)), var("media"), get(var("artwork_render"), "/media")))] if profile == "E04" else []),
     ]
     if profile == "E04":
         values.append(("durations", map_({"op": "range", "start": const(0), "end": const(plan["extent"][0])}, "frame",
@@ -369,7 +384,8 @@ def visual_program(profile, namespace, plan, operations):
         nativeConstruction=get(var("construction_context"), "/retained"),
         numericPolicy=const("strict-reference-v1"), ownedOperations=const(entries), empiricalAcceptance=const("pending"))
     if profile == "E04":
-        metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0])))
+        metadata = merge(metadata, record(durations=var("durations"), frames=const(plan["extent"][0]),
+            motionConstruction=var("artwork_motion"), nativeRaster=var("artwork_render")))
         if not {"export_ugoira","export_mov"}<=entries.keys():
             raise OwnedFault("incomplete_plan","Native 2D animation lacks complete independent archive/video export mechanisms")
         values.extend([
@@ -415,6 +431,9 @@ def _compile_production(profile, namespace, plan, operations):
         return radiance_program(namespace, plan, operations)
     if plan.get("kind") == "native-visual-flow":
         return visual_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-analytic-drawing":
+        from .illustration_native import drawing_program
+        return drawing_program(namespace,plan,operations)
     if plan.get("kind") == "native-score-audio":
         from .sound_native import sound_program
         return sound_program(namespace, plan, operations)

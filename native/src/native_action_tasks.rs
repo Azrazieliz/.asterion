@@ -151,11 +151,10 @@ impl NativeSession{
         if operation=="prepare"{
             let(source,object,action,mechanism,_)=self.action_task_binding(q,b)?;
             let payload=&object["payload"];let defaults=mechanism["payload"].get("requestDefaults").or_else(||action.get("requestDefaults")).unwrap_or(&payload["inputDefaults"]);
-            let offers=if payload["producerRole"].is_string(){self.contextual_clips_metered(&cancel,b)?.into_iter()
-                .flat_map(|clip|clip["offers"].as_array().cloned().unwrap_or_default()).filter(|offer|offer["semanticRole"]==payload["producerRole"]&&offer["bindingStatus"]=="bound").collect::<Vec<_>>()}else{Vec::new()};
+            let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
             let value=json!({"taskPrompt":{"namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":defaults,
-                "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"selection":self.view_state["selected"]}});
+                "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,"selection":self.view_state["selected"]}});
             b.output(&value)?;return Ok(value);
         }
         let mut host=self.action_task_host(b)?;
@@ -188,6 +187,11 @@ impl NativeSession{
             for defaults in [&object["payload"]["inputDefaults"],&payload["requestDefaults"],&action["requestDefaults"],&action["inputs"],&q["inputs"]]{
                 if let Some(fields)=defaults.as_object(){for(name,value)in fields{supplied.insert(name.clone(),value.clone());}}
             }
+            if let Some(fixed)=action["inputs"].as_object(){for(name,value)in fixed{
+                if q["inputs"].get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: task input conflicts with its signed action binding".into());}
+                supplied.insert(name.clone(),value.clone());
+            }}
+            self.validate_action_cooperation(&object["payload"],&supplied,&contract,b,&cancel)?;
             let mut context=json!({"schema":"asterion.action-task-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
                 "object":q["object"],"action":q["action"],"selection":q.get("selection").unwrap_or(&self.view_state["selected"]),"task":q["taskContext"]});
             let creative=action["mode"]=="creative"||payload["mode"]=="creative";

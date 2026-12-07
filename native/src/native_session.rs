@@ -16,6 +16,7 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_production.rs"]mod production;
 #[path="native_snapshot.rs"]mod scoped_snapshot;
 #[path="native_conformance.rs"]mod conformance;
+#[path="native_semantic_conformance.rs"]mod semantic_conformance;
 #[path="native_invocation.rs"]mod invocation;
 #[path="native_wire.rs"]mod wire;
 #[path="native_graph.rs"]mod graph;
@@ -26,6 +27,8 @@ use std::{collections::{BTreeMap,BTreeSet},io::Read,path::{Path,PathBuf},str::Fr
 #[path="native_experience_publish.rs"]mod experience_publish;
 #[path="native_learning_cycle.rs"]mod learning_cycle;
 #[path="native_manifest_metadata.rs"]mod manifest_metadata;
+#[path="native_acquisition.rs"]mod acquisition;
+#[path="native_acquisition_storage.rs"]mod acquisition_storage;
 
 pub(crate) fn protect_operational_memory(previous:Option<&Value>,next:&Value)->Result<()>{
     experience::protect_generic_change(previous,next)
@@ -455,14 +458,14 @@ impl NativeSession {
                 let Some(record)=pinned.record("mechanisms",&export.object.to_string(),&mut budget)?else{continue;};
                 let mut contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
                 if contract.owner_revision=="self"{contract.owner_revision=revision.clone();}
-                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"))
+                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:motion/sample-times"|"asterion:style/native"))
                     .map(|(name,role)|(name.clone(),role.semantic_id.clone())).collect::<Vec<_>>();
                 if roles.is_empty(){continue;}
                 let binding=router.bind_foreign(&namespace,&revision,operation,&lease,&mut budget);
                 for(construction_role,semantic_role)in roles{
                 let mut offer=json!({"namespace":namespace,"revision":revision,"operation":operation,"mechanism":export.object.to_string(),
                     "constructionRole":construction_role,"semanticRole":semantic_role,"contract":contract,"contractFingerprint":contract.fingerprint()?,"lease":lease.id,
-                    "lease_epoch":lease.epoch,"generation":clip["generation"],"profile":clip["profile"],"inputs":record["payload"]["inputDefaults"]});
+                    "lease_epoch":lease.epoch,"generation":clip["generation"],"profile":clip["profile"],"title":policy["title"],"grantedOperations":lease.operations,"inputs":record["payload"]["inputDefaults"]});
                 match &binding{
                     Ok(binding)=>{offer["bindingStatus"]=json!("bound");offer["binding"]=binding.clone();},
                     Err(error)=>{offer["bindingStatus"]=json!("unavailable");offer["reason"]=json!(error.to_string());},
@@ -639,7 +642,7 @@ impl NativeSession {
         // not an already clipped foreign invocation. Their own typed target
         // CAS, authority and transaction guards remain in the native handler.
         let receiver_operation=matches!(method.as_str(),"clipIssue"|"clipAttach"|"clipDetach"|"clipRevoke"|"nativeRegisterConstructed"|"nativeImport"|
-            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask");
+            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance");
         let selected_revision=if !receiver_operation&&self.foreign_request(&q){
             q["revision"].as_str().ok_or("E_STALE: foreign request needs an exact revision")?
         }else{self.source.revision()};
@@ -648,6 +651,7 @@ impl NativeSession {
         }
         let mut b=Budget::new(self.limits_for(&q)?,&cancel);
         match method.as_str(){
+            "nativeConformance"=>self.conformance(&q,&mut b,cancel.clone()),
             "nativeExperience"=>self.experience(&q,&mut b,cancel.clone()),
             "nativeLearningCycle"=>self.learning_cycle(&q,&mut b,cancel.clone()),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
@@ -817,7 +821,7 @@ impl NativeSession {
         NativeRouter{sources,root:self.source.namespace().into(),root_revision:self.source.revision().into(),path:Vec::new(),now:self.now,
             caller:self.caller.clone(),trust:self.trust.clone(),leases:self.leases.clone(),
             clips:self.clips.clone(),mechanism:None,cancel,continuations:self.continuations.clone(),live_clock:self.live_clock,
-            consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,staged_reads:None}
+            consumption:Arc::new(Mutex::new(ConsumptionLog::default())),transients,resources:self.host_limits.clone(),reads:Arc::new(operative::ReadMeter::new(self.host_limits.read_bytes)),task_read:None,staged_reads:None,acquisition_scope:None,acquisition_storage:None}
     }
     fn import_resource(&mut self,q:&Value,cancel:&AtomicBool)->Result<Value>{
         use std::io::Read;use sha2::Digest as _;use ed25519_dalek::Signer;
@@ -1374,6 +1378,10 @@ struct NativeRouter {
     // Exists only while the host validates one owner-authorized private
     // revision. It never mutates the canonical or session clip registry.
     staged_reads:Option<Arc<staged_reads::StagedReadScope>>,
+    // Installed only by an authorized host acquisition call. File arguments,
+    // clips and nested unrelated invocations cannot manufacture this scope.
+    acquisition_scope:Option<(String,String,String)>,
+    acquisition_storage:Option<Arc<acquisition_storage::Storage>>,
 }
 #[derive(Clone)]
 struct TaskObjects{records:Arc<BTreeMap<String,Value>>,buffers:Arc<BTreeMap<String,Vec<u8>>>}
@@ -1632,7 +1640,12 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                         self.call_value_bounded(kind,input,maximum,memory,&live_cancel)
                     };
                     crate::native_program::execute(program,&q["inputs"],&mut b,&mut nested)?
-                }else{crate::native_kernels::request(&q,&snapshot,&mechanism_id,&mut b)?}
+                }else{
+                    let acquisition=self.acquisition_scope.as_ref().is_some_and(|(namespace,revision,mechanism)|
+                        namespace==&self.root&&revision==&self.root_revision&&mechanism==&mechanism_id);
+                    let storage=if acquisition{self.acquisition_storage.as_deref().map(|storage|storage as &dyn crate::owned_training::CheckpointStorage)}else{None};
+                    crate::native_kernels::request(&q,&snapshot,&mechanism_id,&mut b,acquisition,storage)?
+                }
             },
             _=>return Err("E_PERMISSION: native call kind".into()),
         };

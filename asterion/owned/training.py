@@ -47,7 +47,7 @@ class TrainingPlan:
             raise OwnedFault("invalid_training_plan", "Invalid optimization policy")
         if self.dtype not in ("float32", "bfloat16"):
             raise OwnedFault("invalid_training_plan", "Unsupported acquisition dtype")
-        if self.sequence_root not in ("", "structure", "program", "observation", "frontend", "planner", "revision", "semantic_parser", "entailment", "linguistic", "knowledge", "native_structure", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "transcription", "radiance_scene"):
+        if self.sequence_root not in ("", "structure", "program", "observation", "frontend", "planner", "revision", "semantic_parser", "entailment", "linguistic", "knowledge", "native_structure", "reference_observation", "analytic_drawing", "voice_score", "singing_alignment", "identity_structure", "spatial_plan", "spatial_scene", "artwork_plan", "transcription", "radiance_scene"):
             raise OwnedFault("invalid_training_plan", "Sequence acquisition target is not an owned native component")
         if self.media_root not in ("", "audio", "waveform", "surface_texture"):
             raise OwnedFault("invalid_training_plan", "Media acquisition target is not an owned component")
@@ -244,6 +244,10 @@ def loss_for(model, sample, plan, generator):
             raise OwnedFault("invalid_target", "E09 observation does not have an acquired source modality")
     if model.spec.profile == "E02" and plan.sequence_root == "radiance_scene" and "media" in sample:
         native, native_mask = model.physical_context(sample["media"], native, native_mask)
+    if model.spec.profile == "E04" and plan.sequence_root == "artwork_plan":
+        if "media" not in sample:
+            raise OwnedFault("invalid_target", "Artwork correspondence supervision must retain the actual original image")
+        native, native_mask = model.artwork_context(sample["media"], native, native_mask)
     if model.spec.profile == "E03" and "reference_images" in sample:
         native,native_mask=model.observation_context(sample["reference_images"],native,native_mask,sample.get("reference_valid"))
     if plan.media_root == "surface_texture" and "material" in sample:
@@ -460,10 +464,10 @@ class Trainer:
 
 
 REQUIRED_ACQUISITION_COMPONENTS = {
-    "E01": frozenset({"codec", "image-flow", "native-conditioning", "edit-localization"}),
+    "E01": frozenset({"codec", "image-flow", "analytic-drawing", "native-conditioning", "edit-localization"}),
     "E02": frozenset({"codec", "realistic-image-flow", "native-conditioning", "radiometric-construction", "edit-localization"}),
-    "E03": frozenset({"geometry", "native-surface", "reference-reconstruction", "surface-codec", "surface-flow", "native-conditioning"}),
-    "E04": frozenset({"temporal-codec", "temporal-flow", "spatial-motion", "spatial-construction", "native-conditioning", "edit-localization"}),
+    "E03": frozenset({"geometry", "native-surface", "reference-reconstruction", "reference-correspondence", "surface-codec", "surface-flow", "native-conditioning"}),
+    "E04": frozenset({"temporal-codec", "temporal-flow", "spatial-motion", "spatial-construction", "artwork-correspondence", "native-conditioning", "edit-localization"}),
     "E05": frozenset({"sound-structure", "audio-codec", "audio-flow", "native-conditioning"}),
     "E06": frozenset({"phonology", "singing-score", "singing-alignment", "vocal-identity-construction", "speech-transcription", "acoustic-alignment", "performance", "waveform-codec", "waveform-flow"}),
     "E07": frozenset({"discourse-plan", "discourse-revision", "language-realization", "document-revision", "semantic-repair", "duplex-semantic-parser", "semantic-entailment"}),
@@ -506,10 +510,13 @@ def acquire_curriculum(model, architecture, stages, corpus_resolver, budget, *, 
             "codec": ("codec", "", ""), "image-flow": ("flow", "", ""), "realistic-image-flow": ("flow", "", ""),
             "geometry": ("geometry", "", ""), "native-surface": ("sequence", "native_structure", ""), "surface-codec": ("codec", "", "surface_texture"),
             "reference-reconstruction": ("geometry", "", ""),
+            "reference-correspondence": ("sequence", "reference_observation", ""),
+            "analytic-drawing": ("sequence", "analytic_drawing", ""),
             "surface-flow": ("flow", "", "surface_texture"), "temporal-codec": ("codec", "", ""),
             "temporal-flow": ("flow", "", ""), "sound-structure": ("sequence", "structure", ""),
             "spatial-motion": ("sequence", "spatial_plan", ""),
             "spatial-construction": ("sequence", "spatial_scene", ""),
+            "artwork-correspondence": ("sequence", "artwork_plan", ""),
             "radiometric-construction": ("sequence", "radiance_scene", ""),
             "audio-codec": ("codec", "", "audio"), "audio-flow": ("flow", "", "audio"),
             "phonology": ("sequence", "frontend", ""), "acoustic-alignment": ("voice-alignment", "", ""),

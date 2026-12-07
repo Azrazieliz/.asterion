@@ -690,7 +690,11 @@ async function invoke(card, action, inputs = {}) {
       inputs: availableInputs, selection: state.selection, taskContext: state.task });
   }
   const roles = declaration.contract?.inputs, boundInputs = roles ? Object.fromEntries(Object.keys(roles).filter(name => Object.hasOwn(availableInputs, name)).map(name => [name, availableInputs[name]])) : availableInputs;
-  const result = await rpc("derivativeInvoke", { ...nativePin(card), object: card.id, operation: action.operation, creative, inputs: boundInputs, selection: state.selection, task: state.task });
+  const actionName = Object.entries(card.actions || {}).find(([, candidate]) => candidate === action)?.[0];
+  const result = actionName
+    ? await rpc("derivativeAction", { ...nativePin(card), operation: "invoke", object: card.id, action: actionName,
+      inputs: boundInputs, selection: state.selection, task: state.task })
+    : await rpc("derivativeInvoke", { ...nativePin(card), object: card.id, operation: action.operation, creative, inputs: boundInputs, selection: state.selection, task: state.task });
   if (card.handle.namespace === state.file.namespace && result.revision && result.revision !== state.file.revision) await load(); return result;
 }
 async function contextualAction(card, action) {
@@ -770,6 +774,41 @@ function nativeProducer(card) {
     if (offer.bindingStatus !== "bound") { card.taskProducer = null; note.textContent = offer.reason || "This native operation has no admitted scoped binding."; return; }
     card.taskProducer = offer; note.textContent = "This native role is bound to the attached executable."; };
   select.onchange = choose; const admitted = offers.map((offer, index) => ({ offer, index })).filter(row => row.offer.bindingStatus === "bound"); if (admitted.length === 1) select.value = String(admitted[0].index); choose(); box.append(select, note); return box;
+}
+function nativeCooperation(card, slot) {
+  const file = card.fileView || state.file, box = el("fieldset", null, "producer-binding"), legend = el("legend", slot.label || words(slot.id)); box.append(legend);
+  const candidates = slot.offers || file.contextualOffers || (file.clips || []).flatMap(clip => (clip.offers || []).map(offer => ({ ...clip, ...offer }))), unique = new Map();
+  for (const offer of candidates) {
+    if (offer.bindingStatus !== "bound" || !offer.binding || !offer.namespace || !offer.revision || !offer.operation || !offer.lease) continue;
+    const roles = Object.values(offer.contract?.inputs || {});
+    if (offer.semanticRole !== slot.semanticRole || !roles.some(role => role.semantic_id === slot.semanticRole)) continue;
+    if (slot.requiredFingerprint && offer.binding.requirement !== slot.requiredFingerprint) continue;
+    if (slot.requiresQuery && !(offer.grantedOperations || []).includes("query")) continue;
+    unique.set(`${offer.namespace}:${offer.revision}:${offer.operation}`, offer);
+  }
+  const offers = [...unique.values()], selected = new Set(), controls = [];
+  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected };
+  for (const [index, offer] of offers.entries()) {
+    const row = el("label"), field = el("input"); field.type = "checkbox";
+    field.onchange = () => { if (field.checked) { if (!slot.multiple) { selected.clear(); for (const other of controls) if (other !== field) other.checked = false; } selected.add(index); } else selected.delete(index); };
+    controls.push(field); row.append(field, el("span", offer.title || `${offer.profile || "Knowledge"} · ${offer.namespace}`)); box.append(row);
+  }
+  if (!offers.length) box.append(el("p", "Attach a compatible Knowledge file to make a selection.", "caption"));
+  return box;
+}
+function cooperationInputs(card) {
+  const result = {};
+  for (const { slot, offers, selected } of Object.values(card.taskCooperation || {})) {
+    if (slot.required && !selected.size) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
+    if ((!slot.multiple && selected.size > 1) || (slot.maximumSelections !== undefined && selected.size > slot.maximumSelections)) throw new Error(`Too many files selected for ${slot.label || words(slot.id)}.`);
+    const handles = [...selected].sort((a, b) => a - b).map(index => {
+      const offer = offers[index], handle = {};
+      for (const key of ["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "selector", "binding"]) if (offer[key] !== undefined) handle[key] = offer[key];
+      return handle;
+    });
+    result[slot.id] = slot.multiple ? handles : handles[0] || null;
+  }
+  return result;
 }
 function producerInputs(offer, task) {
   const declared = offer.contract.inputs, result = {}, defaults = offer.inputs || offer.inputDefaults || offer.defaults || {};
@@ -864,13 +903,19 @@ async function operationOutputs(result, box, owner, expanded) {
   }
   return count;
 }
-function production(card, expanded) {
+async function production(card, expanded) {
   const box = el("div", null, "card-body"), v = card.native; if (v.description || v.purpose) box.append(el("p", v.description || display(v.purpose), "copy"));
   const instructions = el("textarea", null, "task-instructions"); instructions.placeholder = v.instructionPlaceholder || "Describe the result you want."; instructions.setAttribute("aria-label", "Production request");
   const output = el("div", null, "operation-result"), actions = el("div", null, "actions"), bound = Object.entries(card.actions || {}).filter(([, a]) => a.state === "bound");
-  if (bound.length) { if (v.producerRole) box.append(nativeProducer(card)); for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card)); box.append(taskParameters(v.parameterControls), instructions); for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
+  let cooperation = v.cooperationSlots || [];
+  if (bound.length && cooperation.length) {
+    const [name, action] = bound[0], declaration = native(action.declaration) || {}, resumable = action.binding?.taskOperation || declaration.continuationProtocol === "asterion.continuation/1";
+    const prepared = await rpc(resumable ? "derivativeTask" : "derivativeAction", { ...nativePin(card), operation: "prepare", object: card.id, action: name });
+    cooperation = (prepared.taskPrompt || prepared.actionPrompt).cooperationSlots || [];
+  }
+  if (bound.length) { if (v.producerRole) box.append(nativeProducer(card)); card.taskCooperation = {}; for (const slot of cooperation) box.append(nativeCooperation(card, slot)); for (const slot of v.inputSlots || []) box.append(inputSlot(slot, card)); box.append(taskParameters(v.parameterControls), instructions); for (const [name, action] of bound) actions.append(button(v.actionLabels?.[name] || words(name), async node => { node.disabled = true;
     try { for (const slot of v.inputSlots || []) if (slot.required && !state.task.inputs[slot.id]?.length) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
-      const inputs = { instruction: instructions.value };
+      const inputs = { instruction: instructions.value, ...cooperationInputs(card) };
       if (v.producerRole) { const offer = card.taskProducer; if (!offer) throw new Error("Choose an attached executable with the required native construction role.");
         inputs.producer = { namespace: offer.namespace, revision: offer.revision, operation: offer.operation, constructionRole: offer.constructionRole, inputs: producerInputs(offer, state.task),
           ...(offer.lease ? { lease: offer.lease, lease_epoch: offer.lease_epoch, generation: offer.generation } : {}), ...(offer.binding ? { binding: offer.binding } : {}) };

@@ -1,0 +1,191 @@
+"""Deferred native 2D Motion composition regressions; never executed here.
+
+Small authored mathematical cases exercise the actual portable substrate.
+The separate frozen product case requires real independently acquired E04/K06
+files and inspects real encoded artifacts. Neither substitutes for naturalness
+or the independently governed complete-product acceptance gates.
+"""
+from copy import deepcopy
+from fractions import Fraction
+from hashlib import sha256
+from pathlib import Path
+import io
+import json
+import os
+import struct
+import unittest
+import zlib
+
+from asterion.knowledge_providers import C, I, R, Call, Program
+from asterion.owned.artwork_motion_native import artwork_functions
+from asterion.owned.contracts import OwnedFault
+from asterion.native_host import NativeLibrary
+from test_knowledge_portable import PortableKnowledgeTests
+
+
+POLICY = {"pivotTolerance": 1e-12, "rankTolerance": 1e-11, "contactTolerance": 1e-8,
+    "seamTolerance": 1e-7, "minimumArea": 1e-10, "goalWeight": 1.0, "maximumDisplacement": 32.,
+    "maximumActiveSetSteps": 32}
+LIMITS = {"label_bytes": 128, "evidence": 16, "points": 16, "total_points": 32, "triangles": 32,
+    "regions": 8, "contacts": 16, "motion_sources": 4, "drivers": 16}
+PLAN = {"extent": [4, 4, 4], "artwork_profile": {"limits": LIMITS, "numerics": POLICY, "frames": 4, "channels": 4, "maximumCycles": 32}}
+
+
+def reachable_functions(root):
+    """Keep the real copied function closure for the selected numeric entry."""
+    all_functions = artwork_functions("authored-regression", PLAN, {"artwork_cycle": "authored-periodic-mechanism"})
+    selected = {}
+    pending = [root]
+    while pending:
+        name = pending.pop()
+        if name in selected:
+            continue
+        selected[name] = all_functions[name]
+        stack = [selected[name]["body"]]
+        while stack:
+            value = stack.pop()
+            if isinstance(value, dict):
+                if value.get("op") == "call":
+                    pending.append(value["name"])
+                stack.extend(value.values())
+            elif isinstance(value, list):
+                stack.extend(value)
+    return selected
+
+
+class NativeArtworkAlgebra(unittest.TestCase):
+    _seed = PortableKnowledgeTests._seed
+    _public = PortableKnowledgeTests._public
+    setUp = PortableKnowledgeTests.setUp
+    invoke = PortableKnowledgeTests.invoke
+    write_fixture = PortableKnowledgeTests.write_fixture
+
+    def evaluate(self, name, inputs):
+        body = R(result=Call(name, *(I("/" + key) for key in inputs)))
+        return self.invoke(Program(body, reachable_functions(name)), inputs, ["result"])["result"]
+
+    def test_overlapping_contact_uses_one_joint_solution_and_actual_derivative(self):
+        # Two independent soft goals share a hard native contact x0 == x1.
+        # The exact constrained optimum is 6.5, not either file's final write.
+        objectives = [{"weight": 1., "right": 3., "velocity": 2.}, {"weight": 3., "right": 23., "velocity": 6.}]
+        constraint = {"id": "actual-contact", "coefficients": [1., -1.], "right": 0., "velocity": 0., "kind": "equal", "source": {"contact": "attachment"}}
+        value = self.evaluate("artwork.qp", {"objectives": objectives, "constraints": [constraint]})
+        self.assertTrue(value["converged"])
+        self.assertAlmostEqual(value["coordinates"][0], 6.5)
+        self.assertAlmostEqual(value["coordinates"][1], 6.5)
+        self.assertAlmostEqual(value["velocity"][0], 2.)
+        self.assertAlmostEqual(value["velocity"][1], 2.)
+
+    def test_directed_contact_and_contradictory_hard_sources_stay_explicit(self):
+        objectives = [{"weight": 1., "right": -2., "velocity": 0.}]
+        wall = {"id": "wall", "coefficients": [1.], "right": 0., "velocity": 0., "kind": "halfspace", "source": {"contact": "wall"}}
+        result = self.evaluate("artwork.qp", {"objectives": objectives, "constraints": [wall]})
+        self.assertTrue(result["converged"])
+        self.assertAlmostEqual(result["coordinates"][0], 0.)
+        hard = {**wall, "kind": "equal"}
+        conflict = self.evaluate("artwork.qp", {"objectives": objectives,
+            "constraints": [hard, {**hard, "id": "contradiction", "right": 1.}]})
+        self.assertFalse(conflict["converged"])
+        self.assertTrue(any(row["failed"] for row in conflict["residuals"]))
+
+    def test_contact_violation_between_safe_endpoints_is_not_sampled_away(self):
+        wall = {"id": "wall", "coefficients": [1.], "right": 0., "velocity": 0., "kind": "halfspace", "source": {"contact": "wall"}}
+        frames = [{"coordinates": [1.], "velocity": [-8.], "constraints": [wall]},
+            {"coordinates": [1.], "velocity": [8.], "constraints": [wall]}]
+        value = self.evaluate("artwork.continuous-contacts", {"frames": frames, "times": [0, 1]})
+        self.assertFalse(value["passed"])
+        self.assertLess(min(value["intervals"][0]["obligations"][0]["values"]), 0.)
+        self.assertFalse(value["sampledPredicateSubstitution"])
+
+    def test_inverse_sampling_reads_actual_original_pixel_values(self):
+        pixels = {"shape": [1, 4, 4, 4], "values": [float(i % 4) / 2 - 1 for i in range(64)]}
+        value = self.evaluate("artwork.bilinear", {"pixels": pixels, "position": [1.5, 2.], "channel": 0})
+        self.assertAlmostEqual(value, -.25)
+
+    def test_source_pigment_addition_combines_before_one_declared_clamp(self):
+        law = {"value": [2.], "units": "srgb-unit", "operator": "add", "boundary": "clamp", "composition": "additive"}
+        result = self.evaluate("artwork.pigment", {"pixels": [0., 0., 0., .25], "laws": [law, {**law, "value": [-2.]}]})
+        self.assertEqual(result, [0., 0., 0., .25])
+        with self.assertRaisesRegex(Exception, "(?i)composition"):
+            self.evaluate("artwork.pigment", {"pixels": [0., 0., 0., 1.], "laws": [law, {**law, "composition": "exclusive"}]})
+
+
+def read_apng_clock(data):
+    """Independent container timing observer, not the product's encoder."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise AssertionError("Actual artifact is not a PNG stream")
+    offset, frames, declared = 8, [], None
+    while offset < len(data):
+        size = struct.unpack_from(">I", data, offset)[0]
+        kind = data[offset + 4:offset + 8]
+        payload = data[offset + 8:offset + 8 + size]
+        if len(payload) != size or zlib.crc32(kind + payload) & 0xffffffff != struct.unpack_from(">I", data, offset + 8 + size)[0]:
+            raise AssertionError("Actual APNG chunk extent or CRC differs")
+        if kind == b"acTL":
+            declared = struct.unpack_from(">I", payload)[0]
+        elif kind == b"fcTL":
+            numerator, denominator = struct.unpack_from(">HH", payload, 20)
+            frames.append(Fraction(numerator, denominator or 100))
+        offset += size + 12
+    if declared != len(frames) or not frames or any(duration <= 0 for duration in frames):
+        raise AssertionError("Actual APNG frame clock is incomplete")
+    return frames
+
+
+def test_frozen_two_file_motion_consumption_and_actual_independent_output():
+    """Later execution requires a frozen real E04/K06 acquisition case.
+
+    The manifest supplies trusted source files, exact SHA pins, separately
+    issued temporary query/invoke leases and the real ordinary production
+    request. It cannot replace those sources with precomputed field arrays.
+    """
+    from PIL import Image, ImageSequence
+    location = os.environ.get("ASTERION_ARTWORK_MOTION_ACCEPTANCE_CASE")
+    if not location:
+        raise OwnedFault("unacquired_acceptance_case", "Real acquired E04 and two independent K06 files are required in the authorized execution phase")
+    case = json.loads(Path(location).read_text("utf-8"))
+    if case.get("schema") != "asterion.artwork-motion-acceptance/1" or case.get("executionAuthorized") is not True:
+        raise OwnedFault("permission_denied", "Actual native artwork execution requires its explicit phase grant")
+    for source in case["sourceFiles"]:
+        assert sha256(Path(source["path"]).read_bytes()).hexdigest() == source["sha256"]
+    library = NativeLibrary(case["nativeLibrary"])
+    with library.open(case["executable"], **case["openOptions"]) as session:
+        for request in case["clipRequests"]:
+            assert request["method"] == "clipAttach"
+            assert session.request(request)["receiverUnchanged"] is True
+        request = deepcopy(case["productionRequest"])
+        assert request["method"] == "nativeInvoke" and request["inputs"]["nativeArtwork"] is None
+        imported = session.request({**case["imageImportGrant"], "method": "nativeImport", "path": case["originalImage"],
+            "mime": "image/png", "filename": "original.png"})
+        assert imported["receiverUnchanged"] is True
+        assert imported["sha256"] == sha256(Path(case["originalImage"]).read_bytes()).hexdigest()
+        request["inputs"]["nativeInputs"] = {"source": [imported]}
+        form = session.request({"method": "derivativeAction", "operation": "prepare", "object": case["productionObject"], "action": "produce"})
+        slot = next(row for row in form["actionPrompt"]["cooperationSlots"] if row["id"] == "motionSources")
+        selected = []
+        for expected in case["motionPins"]:
+            matches = [offer for offer in slot["offers"] if all(offer[key] == expected[key] for key in ("namespace", "revision", "operation"))]
+            assert len(matches) == 1
+            selected.append({key: matches[0][key] for key in ("namespace", "revision", "operation", "lease", "lease_epoch", "generation", "binding")})
+        request["inputs"]["motionSources"] = selected
+        assert len(selected) >= 2 and len({row["namespace"] for row in selected}) == len(selected)
+        result = session.request(request)["result"]
+    construction = next(row["payload"] for row in result["objects"] if row["id"] == result["construction"])
+    motion = construction["motionConstruction"]
+    assert len(motion["sampled"]["calls"]) == len(selected)
+    assert all(call["invocation"]["result"]["source"]["namespace"] == selected[i]["namespace"]
+        for i, call in enumerate(motion["sampled"]["calls"]))
+    assert motion["solved"]["converged"] is True and motion["sourceAuthorityUnchanged"] is True
+    artifact = next(row for row in result["artifacts"] if row["filename"].endswith(".apng"))
+    data = bytes(artifact["bytes"]["nativeBytes"])
+    assert sha256(data).hexdigest() == artifact["sha256"]
+    clock = read_apng_clock(data)
+    assert len(clock) == case["expectedFrameCount"] and sum(clock) == Fraction(*case["expectedDuration"])
+    original = Image.open(case["originalImage"]).convert("RGBA")
+    decoded = [frame.convert("RGBA").copy() for frame in ImageSequence.Iterator(Image.open(io.BytesIO(data)))]
+    assert len(decoded) == len(clock)
+    for point in case["protectedPixels"]:
+        assert all(frame.getpixel(tuple(point)) == original.getpixel(tuple(point)) for frame in decoded)
+    assert any(decoded[0].tobytes() != frame.tobytes() for frame in decoded[1:])
+    assert construction["empiricalAcceptance"] == "pending"
+    assert result["state"] == "unaccepted-candidate"

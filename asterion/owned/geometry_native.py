@@ -10,11 +10,13 @@ from .construction_native import native_functions,range_,flat,and_
 
 def surface_program(namespace,plan,operations):
     from .geometry_import import imported_geometry_functions
+    from .geometry_reference_native import functions as reference_functions,reference_policy
     entries={name:operations[operation] for name,operation in plan["entries"].items()}
-    if not {"context","construction_labels","construction_fields","reference_decode","reference_fields","structure","export"}<=entries.keys():
+    if not {"context","construction_labels","construction_fields","reference_decode","reference_fields","reference_observation","structure","export"}<=entries.keys():
         raise OwnedFault("incomplete_plan","Spatial construction lacks independent acquired visual reconstruction and native structure mechanisms")
     functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),
-        **imported_geometry_functions(namespace,plan,entries)}
+        **imported_geometry_functions(namespace,plan,entries),**reference_functions(plan["reference_acquisition"])}
+    acquisition=reference_policy(plan["reference_acquisition"])
     inputs={"op":"input","path":""}
     profile=plan["reference_profile"]
     views,count,width=profile["maximum_views"],plan["reference_context_count"],plan["context_width"]
@@ -28,7 +30,7 @@ def surface_program(namespace,plan,operations):
         ("fields",get(native_invocation(namespace,entries["reference_fields"],record(media=get(var("decoded"),"/pixels"))),"/result/outputs/context")),
     ],record(values=map_(range_(const(count*width)),"element",arithmetic("add",at(get(var("fields"),"/values"),var("element")),
         at(at(const(positions),var("view")),integer("rem",var("element"),const(width))))),
-        mask=const([1.0]*count),reference=record(handle=var("handle"),sha256=get(var("decoded"),"/sourceSha256"),native=get(var("decoded"),"/native"))))
+        mask=const([1.0]*count),pixels=get(var("decoded"),"/pixels"),reference=record(handle=var("handle"),sha256=get(var("decoded"),"/sourceSha256"),native=get(var("decoded"),"/native"))))
     absent=record(values=const([0.0]*(count*width)),mask=const([0.0]*count),reference=const(None))
     native_count=plan["context_shape"][1]+plan["construction_profile"]["nodes"]
     values=[
@@ -48,23 +50,35 @@ def surface_program(namespace,plan,operations):
         ("decoded",get(native_invocation(namespace,entries["structure"],record(context_tensor=var("context"),context_mask=var("mask"))),"/result")),
         ("selected",call("choose",var("decoded"),get(inputs,"/seed"),get(inputs,"/deterministic"))),
         ("proposed_asset",get(var("selected"),"/value")),
-        ("surface_fit",branch(compare("eq",get(inputs,"/surfaceFit",None),const(None)),
-            record(state=const("not-requested"),asset=var("proposed_asset")),
-            {"op":"geometry.fit-surface","asset":var("proposed_asset"),"cameras":get(inputs,"/referenceCameras",[]),
-             "sources":map_(range_(var("view_count")),"i",get(at(var("references"),var("i")),"/reference")),"request":get(inputs,"/surfaceFit")})),
-        ("asset",require({"op":"or","items":[compare("eq",get(var("surface_fit"),"/state"),const("not-requested")),
-            compare("eq",get(var("surface_fit"),"/state"),const("fitted"))]},get(var("surface_fit"),"/asset"),
-            "requested-independent-reprojection-fit-required-before-export")),
+        ("reference_acquisition",branch(compare("eq",var("view_count"),const(0)),const(None),bind([
+            ("asset_context",call("construction.context",record(nativeConstruction=var("proposed_asset"),sourcePins=var("handles")),get(var("encoded"),"/context"),get(var("encoded"),"/mask"))),
+            ("reference_context",record(shape=const([1,native_count+views*count,width]),values=concat(get(var("asset_context"),"/context/values"),flat(map_(var("references"),"reference",get(var("reference"),"/values")))))),
+            ("reference_mask",record(shape=const([1,1,1,native_count+views*count]),values=concat(get(var("asset_context"),"/mask/values"),flat(map_(var("references"),"reference",get(var("reference"),"/mask")))))),
+            ("schema",call("reference.schema",var("proposed_asset"),var("view_count"))),
+            ("observation",get(native_invocation(namespace,entries["reference_observation"],record(context_tensor=var("reference_context"),context_mask=var("reference_mask"),value_schema=var("schema"))),"/result")),
+            ("observation",get(call("choose",var("observation"),get(inputs,"/seed"),get(inputs,"/deterministic")),"/value")),
+        ],call("reference.acquire",var("proposed_asset"),map_(range_(var("view_count")),"i",at(var("references"),var("i"))),var("observation"),get(inputs,"/referenceCameras",[]))))),
+        ("cameras",branch(compare("eq",var("reference_acquisition"),const(None)),get(inputs,"/referenceCameras",[]),get(var("reference_acquisition"),"/cameras"))),
+        ("fit_requested",compare("ne",get(inputs,"/surfaceFit",None),const(None))),
+        ("automatic_fit",compare("eq",get(var("reference_acquisition"),"/state",None),const("ready-for-independent-surface-fit"))),
+        ("fit_request",branch(var("fit_requested"),get(inputs,"/surfaceFit"),merge(const(acquisition["surface"]),record(observations=get(var("reference_acquisition"),"/observations",[]))))),
+        ("surface_fit",branch({"op":"or","items":[var("fit_requested"),var("automatic_fit")]},
+            {"op":"geometry.fit-surface","asset":var("proposed_asset"),"cameras":var("cameras"),
+             "sources":map_(range_(var("view_count")),"i",get(at(var("references"),var("i")),"/reference")),"request":var("fit_request")},
+            record(state=branch(compare("eq",var("view_count"),const(0)),const("original-construction"),get(var("reference_acquisition"),"/state"))))),
+        ("explicit_fit",require(branch(var("fit_requested"),compare("eq",get(var("surface_fit"),"/state"),const("fitted")),const(True)),const(True),"requested-independent-reprojection-fit-required-before-export")),
+        ("asset",branch(compare("eq",get(var("surface_fit"),"/state"),const("fitted")),get(var("surface_fit"),"/asset"),var("proposed_asset"))),
         ("encoded_output",get(native_invocation(namespace,entries["export"],record(media=var("asset"))),"/result")),
     ]
     construction=record(asset=var("asset"),tokens=get(var("selected"),"/tokens"),seed=get(inputs,"/seed"),
-        referenceObservations=map_(var("references"),"reference",get(var("reference"),"/reference")),referenceCameras=get(inputs,"/referenceCameras",[]),
+        referenceObservations=map_(var("references"),"reference",get(var("reference"),"/reference")),referenceCameras=var("cameras"),referenceAcquisition=var("reference_acquisition"),
         epistemic=branch(compare("eq",var("view_count"),const(0)),const("original-construction"),const("derived-reconstruction-with-unobserved-inference")),
         surfaceFit=record(state=get(var("surface_fit"),"/state"),fitRmsSigma=get(var("surface_fit"),"/fitRmsSigma",None),
             heldoutRmsSigma=get(var("surface_fit"),"/heldoutRmsSigma",None),fitViews=get(var("surface_fit"),"/fitViews",[]),
             heldoutViews=get(var("surface_fit"),"/heldoutViews",[]),termination=get(var("surface_fit"),"/termination",None),
             acceptedIterations=get(var("surface_fit"),"/acceptedIterations",0),request=get(inputs,"/surfaceFit",None)),
         importedGeometry=var("imported_geometry"),nativeConstruction=get(var("construction_context"),"/retained"),ownedOperations=const(entries),empiricalAcceptance=const("pending"))
-    body=bind(values,native_result("E03",namespace,plan,payload=merge(var("asset"),record(nativeStateRetained=const(True))),
+    body=bind(values,native_result("E03",namespace,plan,payload=merge(var("asset"),record(nativeStateRetained=const(True),reconstructionStatus=get(var("surface_fit"),"/state"),
+        independentGeometryVerification=const("pending"))),
         construction=construction,encoded=var("encoded_output"),format_="glb",medium="media:mesh"))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}

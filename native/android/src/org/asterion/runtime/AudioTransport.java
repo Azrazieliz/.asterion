@@ -24,6 +24,20 @@ final class AudioTransport implements AutoCloseable {
     }
     int advance(int tick,boolean playing) throws Exception {return advance(tick,playing,true);}
     boolean finished(){return finished;}
+    /** Read on the owning media worker; these are actual device counters,
+     * not a perceptual, acoustic-loopback or audible-quality judgment. */
+    JSONObject observation() throws Exception {
+        JSONObject value=new JSONObject().put("scope","actual Android AudioTrack submission/playback counters")
+            .put("active",output!=null).put("finished",finished).put("audibleQualityObserved",false);
+        if(output!=null){
+            long head=Integer.toUnsignedLong(output.getPlaybackHeadPosition());
+            long epoch=playbackEpoch+(head<previousHead?(1L<<32):0);
+            value.put("sampleRate",rate).put("channels",channels).put("lengthFrames",length)
+                .put("originFrame",origin).put("submittedFrames",submitted-origin).put("playbackHeadFrames",epoch+head)
+                .put("playState",output.getPlayState()).put("underrunCount",output.getUnderrunCount());
+        }
+        return value;
+    }
     int advance(int tick,boolean playing,boolean loop) throws Exception {return advance(tick,playing,loop,(long)tick*50);}
     int advance(int tick,boolean playing,boolean loop,long timeMs) throws Exception {
         if(!playing){close();return tick;}

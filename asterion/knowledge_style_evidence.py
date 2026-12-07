@@ -341,7 +341,7 @@ def extract_style_evidence(style, evidence, *, context, budget, identity):
         budget.release(reserved)
 
 
-def proposed_style_bindings(candidate):
+def proposed_style_bindings(candidate, *, retained_catalog=None):
     """Resolve declared real owned bodies before final namespace materialization.
 
     This is candidate admission only. The ordinary materializer subsequently
@@ -361,6 +361,15 @@ def proposed_style_bindings(candidate):
         if not isinstance(specification.get("program"), dict) or not specification["program"]:
             fail("unacquired_style_operator", "A proposed callable Style program has no actual body")
         retain(specification["name"], specification["contract"])
+    for selected in candidate.get("retainedOperations", ()):
+        if not isinstance(retained_catalog, dict) or retained_catalog.get("schema") != "asterion.retained-knowledge-input/1" \
+                or retained_catalog.get("scope") != "actual-read-only-predecessor":
+            fail("unacquired_style_operator", "A retained Style operation needs the actual host-observed predecessor contract catalog")
+        matches = [row for row in retained_catalog["operations"] if all(row.get(field) == selected.get(field)
+            for field in ("operation", "namespace", "revision", "object"))]
+        if set(selected) != {"operation", "namespace", "revision", "object"} or len(matches) != 1:
+            fail("unbound_style_operator", "A retained Style selector differs from its actual prior owned mechanism")
+        retain(selected["operation"], matches[0]["contract"])
     for model in candidate.get("owned_models", ()):
         if not model.get("model") or "owned_model" in model or not model.get("revision"):
             fail("unacquired_style_operator", "A proposed learned Style closure must select an actual immutable model-registry revision")

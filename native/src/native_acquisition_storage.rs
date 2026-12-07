@@ -1,0 +1,223 @@
+//! Immutable native tensor spans in the existing private learning work journal.
+//! This is an attenuated acquisition capability, not a second model repository.
+//! A file sees content references; only the host knows the authorized directory.
+use super::*;
+use crate::owned_inference::{Budget as NumericBudget,Tensor,extent,integers};
+use crate::owned_training::CheckpointStorage;
+use sha2::{Digest as HashDigest,Sha256};
+use std::{fs::File,sync::atomic::AtomicU64};
+
+fn size(value:&Value)->Result<u64>{value["bytes"].as_u64().filter(|n|*n>0).ok_or_else(||"E_TYPE: actual acquisition span extent".into())}
+pub(super) fn span_path(root:&Path,reference:&Value)->Result<PathBuf>{
+    let sha=operative::field(reference,"sha256")?;let parsed=Digest::from_str(sha)?;
+    if parsed.to_string()!=sha{return Err("E_ENCODING: canonical acquisition span content identity required".into());}
+    Digest::from_str(operative::field(reference,"nativeDigest")?)?;size(reference)?;
+    Ok(root.join(format!("acquisition-span-{sha}")))
+}
+fn chunk_hash(bytes:u64)->Sha256{
+    let mut domain=b"chunk/v1/".to_vec();domain.extend_from_slice(&ChunkKind::NATIVE.0.to_le_bytes());
+    let mut hash=Sha256::new();hash.update(b"ASTERION\0SHA256\0");hash.update((domain.len()as u64).to_le_bytes());hash.update(&domain);hash.update(bytes.to_le_bytes());hash
+}
+struct Grants{reads:Arc<operative::ReadMeter>,output:u64}
+pub(super) struct Storage{
+    root:PathBuf,maximum:u64,used:AtomicU64,written:AtomicU64,
+    metadata:AtomicU64,metadata_limit:AtomicU64,
+    references:Mutex<BTreeMap<String,Value>>,grants:Mutex<Option<Grants>>,result:Mutex<Option<String>>,
+}
+impl Storage{
+    /// The caller holds the existing learning-work exclusive lock throughout
+    /// this capability's lifetime. Only signed previous checkpoint spans enter
+    /// the initial read set; all other readable spans are created by this call.
+    pub(super) fn open(root:&Path,maximum:u64,checkpoint:Option<&Value>,b:&mut Budget<'_>)->Result<Self>{
+        let mut used=0u64;let mut files=0u64;
+        for entry in std::fs::read_dir(root)?{
+            b.charge(1,0)?;files+=1;if files>100_000{return Err("E_RESOURCE_EXHAUSTED: bounded learning-work file index".into());}
+            let entry=entry?;if !entry.file_type()?.is_file(){return Err("E_PERMISSION: unexpected acquisition work entry".into());}
+            used=used.checked_add(entry.metadata()?.len()).ok_or("E_LIMIT: retained acquisition storage")?;
+        }
+        if used>maximum{return Err("E_RESOURCE_EXHAUSTED: actual learning work exceeds retained storage grant".into());}
+        let mut references=BTreeMap::new();
+        if let Some(checkpoint)=checkpoint{
+            for row in checkpoint["parameters"].as_object().ok_or("E_INTEGRITY: exact continued parameter set")?.values(){
+                for name in ["tensor","first","second"]{for reference in row[name]["nativeSpans"].as_array().into_iter().flatten(){
+                    b.branch()?;span_path(root,reference)?;let sha=operative::field(reference,"sha256")?.to_owned();
+                    if references.insert(sha,reference.clone()).is_some_and(|prior|prior!=*reference){return Err("E_INTEGRITY: inconsistent continued native span identity".into());}
+                }}
+            }
+        }
+        let mut metadata=8192u64;for(key,value)in &references{metadata=metadata.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?+key.len()as u64+512).ok_or("E_LIMIT: actual acquisition span index")?;}
+        Ok(Self{root:root.into(),maximum,used:AtomicU64::new(used),written:AtomicU64::new(0),metadata:AtomicU64::new(metadata),metadata_limit:AtomicU64::new(0),references:Mutex::new(references),grants:Mutex::new(None),result:Mutex::new(None)})
+    }
+    pub(super) fn admit_metadata(&self,maximum:u64)->Result<()> {
+        if self.metadata.load(Ordering::Acquire)>maximum||self.metadata_limit.compare_exchange(0,maximum,Ordering::AcqRel,Ordering::Acquire).is_err(){
+            return Err("E_RESOURCE_EXHAUSTED: exact retained acquisition span index allowance".into());
+        }Ok(())
+    }
+    pub(super) fn grant(&self,reads:Arc<operative::ReadMeter>,output:u64)->Result<()>{
+        let mut grant=self.grants.lock().map_err(|_|"E_INTERNAL: acquisition storage grant")?;
+        if grant.is_some(){return Err("E_PERMISSION: acquisition storage grant cannot be rebound".into());}
+        *grant=Some(Grants{reads,output});Ok(())
+    }
+    pub(super) fn written(&self)->u64{self.written.load(Ordering::Acquire)}
+    fn charge_read(&self,count:u64,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        b.charge(count.checked_mul(3).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: acquisition read work")?,c)?;
+        self.grants.lock().map_err(|_|"E_INTERNAL: acquisition read grant")?.as_ref().ok_or("E_PERMISSION: actual acquisition I/O capability")?.reads.reserve(count)
+    }
+    fn authorize(&self,reference:&Value)->Result<()> {
+        let key=operative::field(reference,"sha256")?;
+        if self.references.lock().map_err(|_|"E_INTERNAL: acquisition span scope")?.get(key)!=Some(reference){
+            return Err("E_PERMISSION: native acquisition span is outside this exact checkpoint capability".into());
+        }Ok(())
+    }
+    fn read_span(&self,reference:&Value,b:&mut NumericBudget,c:&AtomicBool,mut consume:impl FnMut(&[u8])->Result<()>)->Result<()> {
+        self.authorize(reference)?;let path=span_path(&self.root,reference)?;let expected=size(reference)?;
+        let metadata=std::fs::symlink_metadata(&path)?;
+        if !metadata.file_type().is_file()||metadata.len()!=expected{return Err("E_INTEGRITY: immutable acquisition span type/extent changed".into());}
+        let mut file=File::open(path)?;let mut raw=Sha256::new();let mut native=chunk_hash(expected);let mut remaining=expected;let mut buffer=[0u8;65536];
+        b.reserve(buffer.len()as u64)?;
+        let result=(||->Result<()>{
+            while remaining>0{
+                let count=usize::try_from(remaining.min(buffer.len()as u64))?;self.charge_read(count as u64,b,c)?;
+                file.read_exact(&mut buffer[..count])?;raw.update(&buffer[..count]);native.update(&buffer[..count]);consume(&buffer[..count])?;remaining-=count as u64;
+            }
+            self.charge_read(1,b,c)?;let mut extra=[0u8;1];if file.read(&mut extra)?!=0{return Err("E_CONFLICT: acquired native span grew while being read".into());}
+            if format!("{:x}",raw.finalize())!=operative::field(reference,"sha256")?||format!("{:x}",native.finalize())!=operative::field(reference,"nativeDigest")?{
+                return Err("E_INTEGRITY: acquired native bytes differ from the actual signed checkpoint".into());
+            }Ok(())
+        })();b.release(buffer.len()as u64);result
+    }
+    fn save_span(&self,raw:&[u8],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        b.charge((raw.len()as u64).checked_mul(4).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: actual acquisition output work")?,c)?;
+        let sha=format!("{:x}",Sha256::digest(raw));let native=Digest::chunk(ChunkKind::NATIVE,raw).to_string();
+        let reference=json!({"sha256":sha,"nativeDigest":native,"bytes":raw.len()});let path=span_path(&self.root,&reference)?;
+        {
+            let mut allowed=self.references.lock().map_err(|_|"E_INTERNAL: actual produced acquisition span")?;
+            if allowed.get(&sha).is_some_and(|previous|previous!=&reference){return Err("E_INTEGRITY: native acquisition span hash collision".into());}
+            if !allowed.contains_key(&sha){
+                let extra=crate::native_program::value_bytes(&reference,b.max_bytes,0)?.checked_add(sha.len()as u64+512).ok_or("E_LIMIT: actual native span index growth")?;
+                self.metadata.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(extra).filter(|n|*n<=self.metadata_limit.load(Ordering::Acquire)))
+                    .map_err(|_|"E_RESOURCE_EXHAUSTED: retained acquisition span metadata")?;
+            }
+            allowed.insert(sha,reference.clone());
+        }
+        if path.exists(){self.read_span(&reference,b,c,|_|Ok(()))?;return Ok(reference);}
+        let bytes=raw.len()as u64;
+        let maximum=self.grants.lock().map_err(|_|"E_INTERNAL: retained output capability")?.as_ref().ok_or("E_PERMISSION: retained acquisition output capability")?.output;
+        self.written.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|*n<=maximum)).map_err(|_|"E_RESOURCE_EXHAUSTED: actual retained acquisition output grant")?;
+        self.used.fetch_update(Ordering::AcqRel,Ordering::Acquire,|used|used.checked_add(bytes).filter(|n|n.checked_add(bytes).is_some_and(|peak|peak<=self.maximum)))
+            .map_err(|_|"E_RESOURCE_EXHAUSTED: immutable acquisition spans and staging storage")?;
+        operative::durable::create_immutable(&path,raw)?;Ok(reference)
+    }
+    fn save(&self,count:usize,width:usize,shape:&[usize],dtype:&str,b:&mut NumericBudget,c:&AtomicBool,mut element:impl FnMut(usize,&mut Vec<u8>)->Result<()>)->Result<Value>{
+        if extent(shape)?!=count||shape.contains(&0)||shape.len()>16{return Err("E_TYPE: exact native acquisition tensor extent".into());}
+        let size=u64::try_from(count)?.checked_mul(width as u64).ok_or("E_LIMIT: acquisition tensor bytes")?;
+        let capacity=usize::try_from((b.max_bytes.saturating_sub(b.live_bytes)/4).min(1<<20))?/width*width;
+        if capacity<width{return Err("E_RESOURCE_EXHAUSTED: actual acquisition span buffer".into());}
+        b.reserve((capacity as u64).checked_mul(3).ok_or("E_LIMIT: acquisition span workspace")?)?;
+        let result=(||->Result<Value>{
+            let mut raw=Vec::new();raw.try_reserve_exact(capacity)?;let mut full=Sha256::new();let mut spans=Vec::new();
+            for index in 0..count{
+                if index%8192==0{b.charge(1,c)?;}element(index,&mut raw)?;
+                if raw.len()==capacity||index+1==count{
+                    b.reserve(2048)?;full.update(&raw);let reference=self.save_span(&raw,b,c)?;
+                    spans.push(reference);raw.clear();
+                }
+            }
+            Ok(json!({"dtype":dtype,"shape":shape,"bytes":size,"sha256":format!("{:x}",full.finalize()),"nativeSpans":spans}))
+        })();b.release(capacity as u64*3);result
+    }
+    fn read(&self,record:&Value,width:usize,shape:&[usize],dtype:&str,b:&mut NumericBudget,c:&AtomicBool,mut element:impl FnMut(&[u8])->Result<()>)->Result<()> {
+        if record["dtype"]!=dtype||integers(&record["shape"])?!=shape{return Err("E_INTEGRITY: actual acquired native representation differs".into());}
+        let expected=u64::try_from(extent(shape)?)?.checked_mul(width as u64).ok_or("E_LIMIT: actual acquired tensor extent")?;
+        if record["bytes"].as_u64()!=Some(expected){return Err("E_INTEGRITY: acquired tensor byte coverage".into());}
+        let mut total=0u64;let mut full=Sha256::new();
+        for reference in record["nativeSpans"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: actual acquisition spans")?{
+            let size=size(reference)?;if size%(width as u64)!=0{return Err("E_INTEGRITY: acquired span scalar alignment".into());}
+            total=total.checked_add(size).filter(|n|*n<=expected).ok_or("E_INTEGRITY: acquired parameter span overrun")?;
+            self.read_span(reference,b,c,|block|{full.update(block);for word in block.chunks_exact(width){element(word)?;}Ok(())})?;
+        }
+        if total!=expected||format!("{:x}",full.finalize())!=operative::field(record,"sha256")?{return Err("E_INTEGRITY: complete acquired native tensor hash/extent".into());}Ok(())
+    }
+    pub(super) fn verify_result(&self,result:&Value,b:&mut Budget<'_>)->Result<()> {
+        let bytes=crate::native_program::value_bytes(result,b.limits.memory_bytes,0)?;b.charge(bytes.checked_mul(4).ok_or("E_LIMIT: actual acquisition result binding")?,0)?;
+        let actual=operative::digest("native-acquisition-result",result)?;
+        if self.result.lock().map_err(|_|"E_INTERNAL: observed native acquisition result")?.as_ref()!=Some(&actual){
+            return Err("E_INTEGRITY: portable acquisition return differs from the actually executed numerical acquisition".into());
+        }Ok(())
+    }
+    pub(super) fn descriptor(&self,record:&Value,shape:&Value,dtype:&str,width:u64,b:&mut Budget<'_>)->Result<(Value,Vec<Value>)>{
+        if record["dtype"]!=dtype||&record["shape"]!=shape{return Err("E_INTEGRITY: acquired parameter/optimizer representation differs from its owned graph".into());}
+        let expected=u64::try_from(extent(&integers(shape)?)?)?.checked_mul(width).ok_or("E_LIMIT: actual acquired parameter extent")?;
+        if record["bytes"].as_u64()!=Some(expected){return Err("E_INTEGRITY: acquired native descriptor extent".into());}
+        let sha=operative::field(record,"sha256")?;Digest::from_str(sha)?;let mut chunks=Vec::new();let mut emitted=Vec::new();let mut total=0u64;
+        for reference in record["nativeSpans"].as_array().ok_or("E_INCOMPLETE: actual native acquisition span list")?{
+            b.branch()?;self.authorize(reference)?;let bytes=size(reference)?;
+            total=total.checked_add(bytes).filter(|n|*n<=expected).ok_or("E_INTEGRITY: acquired native span descriptor overrun")?;
+            chunks.push(json!({"chunk":reference["nativeDigest"],"kind":ChunkKind::NATIVE.0,"bytes":bytes}));
+            emitted.push(json!({"kind":ChunkKind::NATIVE.0,"acquisitionSpan":reference}));
+        }
+        if total!=expected{return Err("E_INTEGRITY: acquired native spans incompletely cover the actual tensor".into());}
+        Ok((json!({"dtype":if dtype=="f32le"{"<f4"}else{dtype},"shape":shape,"bytes":expected,"sha256":sha,"chunks":chunks}),emitted))
+    }
+}
+impl CheckpointStorage for Storage{
+    fn save_f32(&self,tensor:&Tensor,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{self.save(tensor.values.len(),4,&tensor.shape,"f32le",b,c,|i,raw|{
+        if !tensor.values[i].is_finite(){return Err("E_NUMERIC: finite actual acquired parameter required".into());}raw.extend_from_slice(&tensor.values[i].to_le_bytes());Ok(())})}
+    fn save_f64(&self,values:&[f64],shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{self.save(values.len(),8,shape,"f64le",b,c,|i,raw|{
+        if !values[i].is_finite(){return Err("E_NUMERIC: finite actual native optimizer required".into());}raw.extend_from_slice(&values[i].to_le_bytes());Ok(())})}
+    fn load_f32(&self,record:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<Tensor>{
+        let shape=integers(&record["shape"])?;let mut values=Vec::new();values.try_reserve_exact(extent(&shape)?)?;
+        self.read(record,4,&shape,"f32le",b,c,|word|{let value=f32::from_le_bytes(word.try_into()?);if !value.is_finite(){return Err("E_NUMERIC: retained acquired parameter".into());}values.push(value);Ok(())})?;
+        Tensor::new(shape,values)
+    }
+    fn load_f64(&self,record:&Value,shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Vec<f64>>{
+        let mut values=Vec::new();values.try_reserve_exact(extent(shape)?)?;
+        self.read(record,8,shape,"f64le",b,c,|word|{let value=f64::from_le_bytes(word.try_into()?);if !value.is_finite(){return Err("E_NUMERIC: retained native optimizer".into());}values.push(value);Ok(())})?;Ok(values)
+    }
+    fn observed_result(&self,result:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
+        let memory=crate::native_program::value_bytes(result,b.max_bytes,0)?;b.reserve(memory.checked_mul(4).ok_or("E_LIMIT: numerical acquisition result fingerprint")?)?;
+        let outcome=(||{b.charge(memory.checked_mul(4).ok_or("E_LIMIT: acquisition result work")?,c)?;
+            *self.result.lock().map_err(|_|"E_INTERNAL: observed acquisition result")?=Some(operative::digest("native-acquisition-result",result)?);Ok(())})();b.release(memory*4);outcome
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    use std::io::Write;
+    #[test]
+    fn streaming_native_digest_matches_the_existing_neutral_chunk_contract(){
+        let bytes=b"actual retained native parameter bytes";let mut stream=chunk_hash(bytes.len()as u64);
+        stream.update(&bytes[..7]);stream.update(&bytes[7..]);
+        assert_eq!(format!("{:x}",stream.finalize()),Digest::chunk(ChunkKind::NATIVE,bytes).to_string());
+    }
+    #[test]
+    fn acquired_values_remain_streamed_immutable_spans_across_checkpoint_recovery(){
+        let root=tempfile::tempdir().unwrap();let cancelled=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&cancelled);
+        let storage=Storage::open(root.path(),32<<20,None,&mut host).unwrap();storage.admit_metadata(1<<20).unwrap();
+        storage.grant(Arc::new(operative::ReadMeter::new(16<<20)),8<<20).unwrap();
+        let tensor=Tensor::new(vec![1<<18],vec![0.25;1<<18]).unwrap();let mut numeric=NumericBudget::new(16<<20,1<<28);numeric.reserve(tensor.bytes().unwrap()*2).unwrap();
+        let record=storage.save_f32(&tensor,&mut numeric,&cancelled).unwrap();
+        assert!(record.get("values").is_none());assert!(record["bytes"].is_u64());assert!(serde_json::to_vec(&record).unwrap().len()<4096);
+        assert_eq!(storage.written(),1<<20);
+        let checkpoint=json!({"parameters":{"owned-parameter":{"tensor":record}}});
+        let recovered=Storage::open(root.path(),32<<20,Some(&checkpoint),&mut host).unwrap();recovered.admit_metadata(1<<20).unwrap();
+        recovered.grant(Arc::new(operative::ReadMeter::new(16<<20)),8<<20).unwrap();
+        let actual=recovered.load_f32(&checkpoint["parameters"]["owned-parameter"]["tensor"],&mut numeric,&cancelled).unwrap();
+        assert_eq!(actual.values,tensor.values);assert_eq!(actual.shape,tensor.shape);
+        let reference=&checkpoint["parameters"]["owned-parameter"]["tensor"]["nativeSpans"][0];
+        let mut file=std::fs::OpenOptions::new().write(true).open(span_path(root.path(),reference).unwrap()).unwrap();file.write_all(&[1,2,3,4]).unwrap();file.sync_all().unwrap();
+        assert!(recovered.load_f32(&checkpoint["parameters"]["owned-parameter"]["tensor"],&mut numeric,&cancelled).is_err());
+    }
+    #[test]
+    fn unbound_spans_and_fabricated_acquisition_results_do_not_gain_authority(){
+        let root=tempfile::tempdir().unwrap();let cancelled=AtomicBool::new(false);let mut host=Budget::new(Limits::default(),&cancelled);
+        let storage=Storage::open(root.path(),1<<20,None,&mut host).unwrap();storage.admit_metadata(1<<16).unwrap();storage.grant(Arc::new(operative::ReadMeter::new(1<<20)),1<<20).unwrap();
+        let forged=json!({"sha256":"00".repeat(32),"nativeDigest":"11".repeat(32),"bytes":4});
+        assert!(storage.authorize(&forged).unwrap_err().to_string().starts_with("E_PERMISSION"));
+        assert!(storage.verify_result(&json!({"acquisitionPerformed":true}),&mut host).is_err());
+        let mut numeric=NumericBudget::new(1<<20,1<<20);let actual=json!({"acquisitionPerformed":true,"complete":false,"step":1});
+        storage.observed_result(&actual,&mut numeric,&cancelled).unwrap();storage.verify_result(&actual,&mut host).unwrap();
+        assert!(storage.verify_result(&json!({"acquisitionPerformed":true,"complete":true,"step":9}),&mut host).is_err());
+    }
+}

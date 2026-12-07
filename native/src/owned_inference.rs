@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Clone, Debug)]
 pub struct Tensor { pub shape: Vec<usize>, pub values: Vec<f32> }
 
-fn extent(shape: &[usize]) -> Result<usize> {
+pub(crate) fn extent(shape: &[usize]) -> Result<usize> {
     shape.iter().try_fold(1usize, |a, b| a.checked_mul(*b).ok_or_else(|| "E_LIMIT: tensor extent overflow".into()))
 }
 impl Tensor {
@@ -49,22 +49,22 @@ pub trait ParameterSource {
     fn load(&self, name: &str, descriptor: &Value, budget: &mut Budget, cancelled: &AtomicBool) -> Result<Tensor>;
 }
 
-fn integer(v: &Value, key: &str) -> Result<usize> { Ok(usize::try_from(v[key].as_u64().ok_or_else(|| format!("E_MODEL: {key}"))?)?) }
-fn integers(v: &Value) -> Result<Vec<usize>> { v.as_array().ok_or("E_MODEL: dimensions")?.iter().map(|n| Ok(usize::try_from(n.as_u64().ok_or("E_MODEL: dimension")?)?)).collect() }
-fn number(v: &Value, key: &str, default: f64) -> Result<f64> {
+pub(crate) fn integer(v: &Value, key: &str) -> Result<usize> { Ok(usize::try_from(v[key].as_u64().ok_or_else(|| format!("E_MODEL: {key}"))?)?) }
+pub(crate) fn integers(v: &Value) -> Result<Vec<usize>> { v.as_array().ok_or("E_MODEL: dimensions")?.iter().map(|n| Ok(usize::try_from(n.as_u64().ok_or("E_MODEL: dimension")?)?)).collect() }
+pub(crate) fn number(v: &Value, key: &str, default: f64) -> Result<f64> {
     let value = v.get(key).map(|x| x.as_f64().ok_or("E_MODEL: scalar")).transpose()?.unwrap_or(default);
     if !value.is_finite() { return Err("E_MODEL: nonfinite scalar".into()); } Ok(value)
 }
-fn strides(shape: &[usize]) -> Vec<usize> {
+pub(crate) fn strides(shape: &[usize]) -> Vec<usize> {
     let mut result = vec![1; shape.len()]; let mut stride = 1;
     for (i, &size) in shape.iter().enumerate().rev() { result[i] = stride; stride *= size; } result
 }
-fn coordinates(mut index: usize, shape: &[usize]) -> Vec<usize> {
+pub(crate) fn coordinates(mut index: usize, shape: &[usize]) -> Vec<usize> {
     let mut result = vec![0; shape.len()];
     for (i, &size) in shape.iter().enumerate().rev() { if size != 0 { result[i] = index % size; index /= size; } } result
 }
-fn offset(coordinate: &[usize], stride: &[usize]) -> usize { coordinate.iter().zip(stride).map(|(a,b)| a*b).sum() }
-fn broadcast(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
+pub(crate) fn offset(coordinate: &[usize], stride: &[usize]) -> usize { coordinate.iter().zip(stride).map(|(a,b)| a*b).sum() }
+pub(crate) fn broadcast(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
     let rank = a.len().max(b.len()); let mut shape = vec![1; rank];
     for i in 0..rank {
         let x = a.iter().rev().nth(i).copied().unwrap_or(1); let y = b.iter().rev().nth(i).copied().unwrap_or(1);
@@ -72,7 +72,7 @@ fn broadcast(a: &[usize], b: &[usize]) -> Result<Vec<usize>> {
         shape[rank-1-i] = x.max(y);
     } Ok(shape)
 }
-fn broadcast_index(coordinate: &[usize], shape: &[usize]) -> usize {
+pub(crate) fn broadcast_index(coordinate: &[usize], shape: &[usize]) -> usize {
     let mut value = 0;
     for (&c, &size) in coordinate[coordinate.len()-shape.len()..].iter().zip(shape) { value = value * size + if size == 1 {0} else {c}; } value
 }
@@ -310,6 +310,93 @@ fn generated(op:&str,attrs:&Value)->Result<Tensor>{
     }else{return Err("E_CAPABILITY: generated tensor operator".into());}Tensor::new(shape,values)
 }
 
+/// The forward algebra is shared by inference and the separately authorized
+/// reverse-mode acquisition engine. Topology and parameters remain file-owned.
+/// The caller admits output storage before invoking this primitive.
+pub(crate) fn primitive_shape(op:&str,args:&[&Tensor],attrs:&Value)->Result<Vec<usize>>{
+    let valid=match op{
+        "constant"|"position_grid"=>args.is_empty(),"linear"|"conv"|"conv_transpose"=>(2..=3).contains(&args.len()),
+        "rms_norm"|"embedding"|"batch_matmul"=>args.len()==2,"group_norm"=>args.len()==3,"attention"=>(3..=4).contains(&args.len()),
+        "concat"=>!args.is_empty(),"add"|"sub"|"mul"|"div"|"not_equal"=>(1..=2).contains(&args.len()),_=>args.len()==1,
+    };
+    if !valid{return Err("E_MODEL: exact native primitive input arity".into());}
+    let x=args.first().map(|x|x.shape.as_slice()).unwrap_or(&[]);
+    let result=match op{
+        "constant"|"position_grid"|"expand"|"slice"|"pad"|"reshape"=>{
+            let shape=integers(&attrs["shape"])?;
+            match op{
+                "reshape" if extent(&shape)?!=extent(x)?=>return Err("E_MODEL: reshape extent".into()),
+                "expand" if broadcast(x,&shape)?!=shape=>return Err("E_MODEL: expand extent".into()),
+                "slice"|"pad"=>{let start=integers(&attrs["start"])?;
+                    if start.len()!=shape.len()||x.len()!=shape.len(){return Err("E_MODEL: slice/padding rank".into());}
+                    if op=="slice"&&start.iter().zip(&shape).zip(x).any(|((start,size),bound)|start.checked_add(*size).is_none_or(|end|end>*bound)){
+                        return Err("E_MODEL: slice extent".into());
+                    }
+                },_=>{},
+            }shape
+        },
+        "linear"=>{
+            let w=&args[1].shape;if x.is_empty()||w.len()!=2||x.last()!=w.get(1){return Err("E_MODEL: linear dimensions".into());}
+            let mut shape=x.to_vec();*shape.last_mut().ok_or("E_MODEL: linear rank")?=w[0];shape
+        },
+        "conv"|"conv_transpose"=>{
+            let dimensions=x.len().checked_sub(2).filter(|n|(1..=3).contains(n)).ok_or("E_MODEL: convolution rank")?;
+            let w=&args[1].shape;let stride=integers(&attrs["stride"])?;let padding=integers(&attrs["padding"])?;
+            if w.len()!=x.len()||stride.len()!=dimensions||padding.len()!=dimensions||stride.contains(&0){return Err("E_MODEL: convolution topology".into());}
+            let transposed=op=="conv_transpose";let(ic,oc)=if transposed{(w[0],w[1])}else{(w[1],w[0])};
+            if x[1]!=ic{return Err("E_MODEL: convolution channels".into());}
+            let mut shape=vec![x[0],oc];for axis in 0..dimensions{
+                let pad=padding[axis].checked_mul(2).ok_or("E_LIMIT: convolution padding")?;
+                let size=if transposed{(x[axis+2]-1).checked_mul(stride[axis]).and_then(|n|n.checked_add(w[axis+2])).and_then(|n|n.checked_sub(pad))}
+                    else{x[axis+2].checked_add(pad).and_then(|n|n.checked_sub(w[axis+2])).and_then(|n|(n/stride[axis]).checked_add(1))};
+                shape.push(size.filter(|n|*n>0).ok_or("E_MODEL: convolution extent")?);
+            }shape
+        },
+        "batch_matmul"=>{let z=&args[1].shape;if x.len()!=3||z.len()!=3||x[0]!=z[0]||x[2]!=z[1]{return Err("E_MODEL: batch matrix extent".into());}vec![x[0],x[1],z[2]]},
+        "transpose"=>{let p=integers(&attrs["permutation"])?;let mut ordered=p.clone();ordered.sort();if ordered!=(0..x.len()).collect::<Vec<_>>(){return Err("E_MODEL: permutation".into());}p.iter().map(|i|x[*i]).collect()},
+        "concat"=>{let axis=integer(attrs,"axis")?;if axis>=x.len(){return Err("E_MODEL: concatenation axis".into());}let mut shape=x.to_vec();shape[axis]=0;
+            for arg in args{if arg.shape.len()!=shape.len()||arg.shape.iter().enumerate().any(|(i,n)|i!=axis&&*n!=x[i]){return Err("E_MODEL: concatenation shape".into());}
+                shape[axis]=shape[axis].checked_add(arg.shape[axis]).ok_or("E_LIMIT: concatenation extent")?;}shape},
+        "embedding"=>{let w=&args[1].shape;if w.len()!=2{return Err("E_MODEL: embedding table rank".into());}let mut shape=x.to_vec();shape.push(w[1]);shape},
+        "adaptive_avg_pool"=>{if x.len()!=3{return Err("E_MODEL: pooling rank".into());}vec![x[0],integer(attrs,"length")?,x[2]]},
+        "time_embedding"=>{if x.len()!=1{return Err("E_MODEL: time rank".into());}vec![x[0],integer(attrs,"width")?]},
+        "bilinear"=>{if x.len()!=4{return Err("E_MODEL: interpolation rank".into());}vec![x[0],x[1],integer(attrs,"height")?,integer(attrs,"width")?]},
+        "threshold_mask"=>{if x.len()!=4{return Err("E_MODEL: mask rank".into());}vec![x[0],1,x[1],extent(&x[2..])?.checked_add(integer(attrs,"prefix")?).ok_or("E_LIMIT: mask extent")?]},
+        "add"|"sub"|"mul"|"div"|"not_equal"=>if let Some(y)=args.get(1){broadcast(x,&y.shape)?}else{x.to_vec()},
+        "silu"|"sigmoid"|"tanh"|"sin"|"cos"|"exp"|"log"|"sqrt"|"relu"|"softplus"|"clamp"|"rms_norm"|"group_norm"|"attention"|"unit_norm"|"softmax"=>x.to_vec(),
+        _=>return Err("E_CAPABILITY: generic native tensor operator".into()),
+    };
+    if result.len()>16||result.contains(&0){return Err("E_MODEL: native primitive nonempty bounded rank".into());}
+    extent(&result)?;Ok(result)
+}
+
+pub(crate) fn primitive(op:&str,args:&[&Tensor],attrs:&Value,budget:&mut Budget,cancelled:&AtomicBool)->Result<Tensor>{
+    let valid=match op{
+        "constant"|"position_grid"=>args.is_empty(),"linear"|"conv"|"conv_transpose"=>(2..=3).contains(&args.len()),
+        "rms_norm"|"embedding"|"batch_matmul"=>args.len()==2,"group_norm"=>args.len()==3,"attention"=>(3..=4).contains(&args.len()),
+        "concat"=>!args.is_empty(),"add"|"sub"|"mul"|"div"|"not_equal"=>(1..=2).contains(&args.len()),_=>args.len()==1,
+    };
+    if !valid{return Err("E_MODEL: exact native primitive input arity".into());}
+    match op{
+        "constant"|"position_grid"=>generated(op,attrs),
+        "linear"=>{let x=args[0];let w=args[1];if w.shape.len()!=2{return Err("E_MODEL: linear weight rank".into());}
+            budget.charge(u64::try_from(x.values.len())?.checked_mul(w.shape[0]as u64).ok_or("E_LIMIT: linear work")?,cancelled)?;linear(x,w,args.get(2).copied())},
+        "rms_norm"|"group_norm"=>norm(args[0],args[1],args.get(2).copied(),attrs,op=="group_norm"),
+        "attention"=>attention(args[0],args[1],args[2],args.get(3).copied(),attrs,budget,cancelled),
+        "conv"|"conv_transpose"=>convolution(args[0],args[1],args.get(2).copied(),attrs,op=="conv_transpose",budget,cancelled),
+        "batch_matmul"=>{
+            let a=args[0];let b=args[1];if a.shape.len()!=3||b.shape.len()!=3||a.shape[0]!=b.shape[0]||a.shape[2]!=b.shape[1]{return Err("E_MODEL: batched matrix shape".into());}
+            let(batch,rows,inner,columns)=(a.shape[0],a.shape[1],a.shape[2],b.shape[2]);let mut output=vec![0.0;extent(&[batch,rows,columns])?];
+            for batch_index in 0..batch{for row in 0..rows{budget.charge(u64::try_from(inner)?.checked_mul(columns as u64).ok_or("E_LIMIT: matmul work")?,cancelled)?;
+                for column in 0..columns{let mut sum=0.0;for k in 0..inner{sum+=a.values[(batch_index*rows+row)*inner+k]as f64*b.values[(batch_index*inner+k)*columns+column]as f64;}
+                    output[(batch_index*rows+row)*columns+column]=sum as f32;}}}
+            Tensor::new(vec![batch,rows,columns],output)
+        },
+        "reshape"|"transpose"|"concat"|"slice"|"pad"|"embedding"|"adaptive_avg_pool"|"softmax"|"time_embedding"|"expand"|"unit_norm"|"bilinear"|"threshold_mask"=>structural(op,args,attrs),
+        _=>elementwise(op,args[0],args.get(1).copied(),attrs),
+    }
+}
+
 /// Execute a canonical file-owned typed program. Live intermediate values are
 /// released at their final edge; parameter chunks are read only when reached.
 /// Input/output residency belongs to the caller. This function admits its
@@ -341,25 +428,9 @@ pub fn execute(program:&Value,inputs:&BTreeMap<String,Tensor>,source:&dyn Parame
             let args=input_names.iter().map(|name|values.get(*name).ok_or("E_MODEL: missing edge")).collect::<std::result::Result<Vec<_>,_>>()?;
             let op=node["op"].as_str().ok_or("E_MODEL: operator")?;let attrs=&node["attrs"];
             let expected=integers(&node["shape"])?;let bytes=u64::try_from(extent(&expected)?)?.checked_mul(4).ok_or("E_LIMIT: tensor bytes")?;
+            if primitive_shape(op,&args,attrs)?!=expected{return Err("E_MODEL: primitive allocation differs from its admitted shape".into());}
             budget.reserve(bytes)?;
-            let result=match op{
-                "constant"|"position_grid"=>generated(op,attrs),
-                "linear"=>{let x=args.first().ok_or("E_MODEL: linear input")?;let w=args.get(1).ok_or("E_MODEL: linear weight")?;budget.charge(u64::try_from(x.values.len())?.checked_mul(w.shape[0]as u64).ok_or("E_LIMIT: linear work")?,cancelled)?;linear(x,w,args.get(2).copied())},
-                "rms_norm"|"group_norm"=>norm(args.first().ok_or("E_MODEL: norm input")?,args.get(1).ok_or("E_MODEL: norm weight")?,args.get(2).copied(),attrs,op=="group_norm"),
-                "attention"=>attention(args.first().ok_or("E_MODEL: query")?,args.get(1).ok_or("E_MODEL: key")?,args.get(2).ok_or("E_MODEL: value")?,args.get(3).copied(),attrs,budget,cancelled),
-                "conv"|"conv_transpose"=>convolution(args.first().ok_or("E_MODEL: convolution input")?,args.get(1).ok_or("E_MODEL: convolution weight")?,args.get(2).copied(),attrs,op=="conv_transpose",budget,cancelled),
-                "batch_matmul"=>{
-                    let a=args.first().ok_or("E_MODEL: matrix input")?;let b=args.get(1).ok_or("E_MODEL: matrix input")?;
-                    if a.shape.len()!=3||b.shape.len()!=3||a.shape[0]!=b.shape[0]||a.shape[2]!=b.shape[1]{return Err("E_MODEL: batched matrix shape".into());}
-                    let(batch,rows,inner,columns)=(a.shape[0],a.shape[1],a.shape[2],b.shape[2]);let mut output=vec![0.0;batch*rows*columns];
-                    for batch_index in 0..batch{for row in 0..rows{budget.charge(u64::try_from(inner)?.checked_mul(columns as u64).ok_or("E_LIMIT: matmul work")?,cancelled)?;
-                        for column in 0..columns{let mut sum=0.0;for k in 0..inner{sum+=a.values[(batch_index*rows+row)*inner+k]as f64*b.values[(batch_index*inner+k)*columns+column]as f64;}
-                            output[(batch_index*rows+row)*columns+column]=sum as f32;}}}
-                    Tensor::new(vec![batch,rows,columns],output)
-                },
-                "reshape"|"transpose"|"concat"|"slice"|"pad"|"embedding"|"adaptive_avg_pool"|"softmax"|"time_embedding"|"expand"|"unit_norm"|"bilinear"|"threshold_mask"=>{if args.is_empty(){return Err("E_MODEL: structural input".into());}structural(op,&args,attrs)},
-                _=>elementwise(op,args.first().ok_or("E_MODEL: unary input")?,args.get(1).copied(),attrs),
-            }?;
+            let result=primitive(op,&args,attrs,budget,cancelled)?;
             if result.shape!=expected{return Err("E_MODEL: computed output shape differs from typed program".into());}
             budget.charge(u64::try_from(result.values.len())?,cancelled)?;
             values.insert(name.to_owned(),result);

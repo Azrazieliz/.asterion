@@ -364,7 +364,7 @@ def pools_for_taxonomy(taxonomy):
 
 
 class Assembly:
-    def __init__(self, item, budget, namespace, *, source_records=(), observed_media_assets=None):
+    def __init__(self, item, budget, namespace, *, source_records=(), observed_media_assets=None, retained=None):
         parsed = uuid.UUID(namespace)
         if parsed.version != 4:
             fail("invalid_namespace", "A Knowledge file requires an independently allocated UUIDv4 namespace")
@@ -383,6 +383,18 @@ class Assembly:
         self.uncertainty, self.dependencies = [], []
         self.source_records = {record["root"]: record for record in source_records}
         self.observed_media_assets = {} if observed_media_assets is None else observed_media_assets
+        self.retained = retained
+        if retained is not None:
+            self.dependencies = deepcopy(retained.manifest["dependencies"])
+
+    def source_label(self, prefix, value):
+        """Keep an already materialized native identity's original source key."""
+        if not isinstance(value, str) or not value.startswith(self.namespace + ":"):
+            return prefix + value
+        matches = [label for label, identity in self.identities.items() if identity == value and label.startswith(prefix)]
+        if len(matches) != 1:
+            fail("ambiguous_retained_identity", "An existing native identity has no unique original construction key", object=value, role=prefix)
+        return matches[0]
 
     def identity(self, label):
         if label not in self.identities:
@@ -440,6 +452,10 @@ class Assembly:
 
     def asset(self, label, descriptor, *, role=None):
         """Copy actual bytes or actual native buffers into this independent file."""
+        if "retainedObject" in descriptor:
+            if self.retained is None:
+                fail("unavailable_retained_knowledge", "An unchanged representation has no actual retained predecessor capability")
+            return self.retained.asset(self, label, descriptor, role)
         if "observedMedia" in descriptor:
             name = descriptor["observedMedia"]
             actual = self.observed_media_assets.get(name)
@@ -613,6 +629,7 @@ class Assembly:
         return mechanism
 
     def finish(self):
+        self.data["constructionUncertainty"] = deepcopy(self.uncertainty)
         return {"namespace": self.namespace, "content": self.content, "data": self.data,
                 "operations": self.operations, "records": self.records, "chunks": self.chunks,
                 "ownedRoots": sorted(self.owned_roots), "exports": self.exports, "identities": self.identities,
@@ -1904,9 +1921,10 @@ def compile_motion_compose(motion, profile_id, mechanical_operation=None):
     if mechanical_operation is not None:
         nonlinear_functions(functions, mechanical_operation)
     source = V("source")
-    queried = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), namespace=G(source, "/namespace"),
-        revision=G(source, "/revision"), id=G(source, "/object"), limit=C(1))}
-    peer = L([("page", queried)], Require(Q("eq", Len(G(V("page"), "/records")), C(1)),
+    queried = {"op": "native.query", "request": Merge(native_request_scope(source, required=("namespace", "revision")),
+        R(operation=C("get"), kind=C("objects"), id=G(source, "/object"), limit=C(1)))}
+    peer = L([("page", queried)], Require(Both(Q("eq", Len(G(V("page"), "/records")), C(1)),
+        Q("eq", G(V("page"), "/namespace"), G(source, "/namespace")), Q("eq", G(V("page"), "/revision"), G(source, "/revision"))),
         L([("record", At(G(V("page"), "/records"), C(0)))], Require(Q("eq", G(V("record"), "/type"), C("asterion:profile")),
             R(source=source, motion=G(V("record"), "/payload/data/motion")), "clipped-source-must-own-native-motion")), "motion-source-pin-not-readable"))
     all_drivers = Fold(V("motions"), C([]), Concat(V("acc"), Map(Entries(G(V("owned"), "/motion/drivers")),
@@ -1948,7 +1966,8 @@ def compile_motion_compose(motion, profile_id, mechanical_operation=None):
         ("motions", Concat(List(R(source=R(namespace=G(V("selfPage"), "/namespace"), revision=G(V("selfPage"), "/revision"), object=C(profile_id)), motion=V("own"))), Map(I("/sources"), peer, "source"))),
         ("drivers", all_drivers)], Require(Both(Q("gt", Len(V("drivers")), C(0)),
             Q("eq", G(V("own"), "/compositionPolicy/mechanics", C(None)), C(motion.get("compositionPolicy", {}).get("mechanics"))),
-            Q("eq", Len({"op": "unique", "value": Map(V("motions"), G(V("item"), "/source"))}), Len(V("motions")))), L([
+            Q("eq", Len({"op": "unique", "value": Map(V("motions"), R(namespace=G(V("item"), "/source/namespace"),
+                revision=G(V("item"), "/source/revision"), object=G(V("item"), "/source/object")))}), Len(V("motions")))), L([
         ("schedule", Call("motion.schedule", V("drivers"), I("/framesPerSecond"), I("/maximumDuration"), G(V("own"), "/compositionPolicy/periodSearch", C(None))))],
         T(G(V("schedule"), "/found"), composed, unclosed)), "nonempty-native-motion-composition")), functions)
 
@@ -2946,7 +2965,8 @@ def validate_native_candidate(request, value, context):
             if any(not feature.get("native") or not feature.get("role") for feature in features.values()):
                 fail("unmaterialized_character", "Character features must carry actual native role knowledge")
             from .knowledge_voice import vocal_plan
-            knowledge["voice"] = vocal_plan(knowledge["voice"], request["identity"], roots)
+            prior_evidence = request.get("objective", {}).get("retainedKnowledge", {}).get("evidenceRoots", ())
+            knowledge["voice"] = vocal_plan(knowledge["voice"], request["identity"], roots | set(prior_evidence))
         elif profile == "K02":
             validate_taxonomy(knowledge["taxonomy"])
             for entry in keyed(knowledge["taxonomy"]["entries"]).values():
@@ -2965,7 +2985,8 @@ def validate_native_candidate(request, value, context):
                     fail("incomplete_theme", "Every Theme version needs complete identity and actual representations")
         elif profile == "K04":
             from .knowledge_style_evidence import proposed_style_bindings
-            compile_style(knowledge, operation_bindings=proposed_style_bindings(candidate))
+            compile_style(knowledge, operation_bindings=proposed_style_bindings(candidate,
+                retained_catalog=request.get("objective", {}).get("retainedKnowledge")))
         elif profile == "K05":
             if not knowledge.get("scoreObservations"):
                 compile_artist(knowledge)
@@ -3031,8 +3052,12 @@ class KnowledgeProvider:
         self.model_resolver = model_resolver
         self.evidence_observer = evidence_observer
 
-    def _checked_representation(self, descriptor, item, context, budget):
+    def _checked_representation(self, descriptor, item, context, budget, *, retained=None):
         descriptor = deepcopy(descriptor)
+        if "retainedObject" in descriptor:
+            if retained is None:
+                fail("unavailable_retained_knowledge", "A retained representation selector is not a native source capability")
+            return retained.descriptor(descriptor)
         if not descriptor.get("path"):
             return descriptor
         # A model-produced string is never filesystem authority. Native producer
@@ -3078,6 +3103,10 @@ class KnowledgeProvider:
                 if self.acquirer is None:
                     fail("unacquired_style_correction", "Structural Style correction requires the actual owned reconstruction mechanism or independently bound numerical correction evidence")
                 proposal = self.acquirer(item, evidence, context, budget)
+        elif item.objective.get("counterexamples") and len(unique) == 1:
+            if self.acquirer is None:
+                fail("unacquired_knowledge_correction", "An independently reproduced failure requires actual owned reconstruction from the counterexample and retained native state")
+            proposal = self.acquirer(item, evidence, context, budget)
         if proposal.get("derivative") != item.derivative or not isinstance(proposal.get("knowledge"), dict):
             fail("invalid_acquisition", "Owned inference did not produce the requested actual native domain state")
         actual_roots = set(item.evidence_roots)
@@ -3091,9 +3120,9 @@ class KnowledgeProvider:
                 fail("unsupported_canonical_fact", "An original invention cannot silently become reconstruction truth")
         return proposal
 
-    def _represent(self, label, descriptors, item, knowledge, context, budget):
+    def _represent(self, label, descriptors, item, knowledge, context, budget, *, retained=None):
         if label in descriptors:
-            return self._checked_representation(descriptors[label], item, context, budget)
+            return self._checked_representation(descriptors[label], item, context, budget, retained=retained)
         binding = self.representation_producers.get(label) or self.representation_producers.get(label.split("/")[0])
         if binding is None:
             fail("unavailable_dependency", "A required independent native representation has no bound owned producer", representation=label)
@@ -3102,9 +3131,9 @@ class KnowledgeProvider:
                    "mode": item.mode, "protected": item.objective.get("protected", {}), "evidence": list(item.evidence_roots)}
         outputs = context.invoke(contract, {binding.get("input_role", "request"): request})
         result = outputs[binding.get("output_role", "representation")]
-        if not isinstance(result, dict) or not any(key in result for key in ("native", "path", "bytesData")):
+        if not isinstance(result, dict) or not any(key in result for key in ("native", "path", "bytesData", "observedMedia", "retainedObject")):
             fail("unmaterialized_representation", "Owned producer returned no actual native representation", representation=label)
-        result = self._checked_representation(result, item, context, budget)
+        result = self._checked_representation(result, item, context, budget, retained=retained)
         descriptors[label] = result
         return result
 
@@ -3189,6 +3218,10 @@ class KnowledgeProvider:
     def construct(self, item, context, budget):
         if item.derivative != self.derivative:
             fail("invalid_provider", "Knowledge provider and WorkItem derivative differ")
+        from .knowledge_retention import RetainedKnowledge
+        retained = RetainedKnowledge.open(item, context, budget)
+        if retained is not None:
+            item = retained.work_item()
         evidence = self.evidence_resolver(item.evidence_roots, item.grant, budget)
         media_assets = {}
         if self.evidence_observer is not None:
@@ -3207,7 +3240,7 @@ class KnowledgeProvider:
             if len(evidence) != len(source_pins) or source_authority(evidence) != source_pins:
                 fail("stale_receipt", "Owned source perception changed the exact authorized construction evidence")
         proposal = self._proposal(item, evidence, context, budget)
-        assembly = Assembly(item, budget, self.namespace_resolver(item), source_records=evidence, observed_media_assets=media_assets)
+        assembly = Assembly(item, budget, self.namespace_resolver(item), source_records=evidence, observed_media_assets=media_assets, retained=retained)
         if media_assets:
             assembly.data["observedMediaAssets"] = deepcopy(media_assets)
         assembly.uncertainty.extend(deepcopy(proposal.get("uncertainty", ())))
@@ -3216,6 +3249,10 @@ class KnowledgeProvider:
         for record in evidence:
             assembly.object("evidence/" + record["root"], "evidence:source", {"pin": source_pin(record),
                 "sha256": record["sha256"], "mime": record["mime"], "use": "construction-evidence"}, evidence=[record["root"]])
+        for selected in proposal.get("retainedOperations", ()):
+            if retained is None:
+                fail("unavailable_retained_knowledge", "Retained intelligence requires the actual previous owned closure")
+            retained.operation(assembly, selected)
         self._owned_programs(assembly, proposal)
         self._owned_models(assembly, proposal, item, context, budget)
         knowledge = deepcopy(proposal["knowledge"])
@@ -3241,8 +3278,12 @@ class KnowledgeProvider:
             bound["ports"] = {role: local_identities.get(target, target) for role, target in row.get("ports", {}).items()}
             identity = assembly.record("relations", "relation/" + row["id"], row["type"], bound, evidence=row.get("evidence", ()))
             knowledge.setdefault("relationObjects", []).append(identity)
+        if retained is not None:
+            retained.reconciliation(assembly, knowledge)
         self._reconciliation(assembly, knowledge)
         assembly.data[DOMAIN[self.derivative]] = knowledge
+        if retained is not None:
+            retained.finish(assembly)
         native = assembly.finish()
         native["profile_id"] = assembly.identity("asterion.profile")
         if self.derivative != "K07":
@@ -3288,7 +3329,8 @@ class KnowledgeProvider:
         if identity.get("canonicalForm") != item.identity:
             fail("identity_scope", "Character construction must target one exact canonical identity/form")
         features = keyed(character["features"])
-        feature_ids = {name: assembly.identity("character/feature/" + name) for name in features}
+        feature_labels = {name: assembly.source_label("character/feature/", name) for name in features}
+        feature_ids = {name: assembly.identity(label) for name, label in feature_labels.items()}
         def rebind_features(value, *, field=None):
             if isinstance(value, list):
                 return [rebind_features(child, field=field) for child in value]
@@ -3302,12 +3344,12 @@ class KnowledgeProvider:
         for name, feature in features.items():
             if not feature.get("role") or not feature.get("native"):
                 fail("incomplete_character_feature", "Character feature lacks actual role-specific native knowledge", feature=name)
-            assembly.object("character/feature/" + name, "character:feature", {**feature, "canonicalLabel": name},
+            assembly.object(feature_labels[name], "character:feature", {**feature, "canonicalLabel": feature_labels[name][len("character/feature/"):]},
                             evidence=feature.get("evidence", ()), binding="/features/" + pointer_segment(feature_ids[name]), preserve=["canonicalLabel"])
-        character["features"] = {feature_ids[name]: {**feature, "id": feature_ids[name], "canonicalLabel": name} for name, feature in features.items()}
+        character["features"] = {feature_ids[name]: {**feature, "id": feature_ids[name], "canonicalLabel": feature_labels[name][len("character/feature/"):]} for name, feature in features.items()}
         representations = {}
         for label, role in (("model", "character.model"), ("canonical", "character.canonical"), ("clinical", "character.clinical")):
-            descriptor = rebind_features(self._represent(label, descriptors, item, character, context, budget))
+            descriptor = rebind_features(self._represent(label, descriptors, item, character, context, budget, retained=assembly.retained))
             if label != "model" and (not descriptor.get("palette") or not descriptor.get("legend")):
                 fail("incomplete_illustration", "Every independent Character illustration requires its actual palette and legend", role=role)
             representations[label] = assembly.asset("character/" + label, descriptor, role=role)
@@ -3317,14 +3359,14 @@ class KnowledgeProvider:
         if not character.get("detailRoles"):
             fail("incomplete_character", "Character native detail knowledge is absent")
         for name in character["detailRoles"]:
-            descriptor = rebind_features(self._represent("detail/" + name, descriptors, item, character, context, budget))
+            descriptor = rebind_features(self._represent("detail/" + name, descriptors, item, character, context, budget, retained=assembly.retained))
             if not descriptor.get("palette") or not descriptor.get("legend"):
                 fail("incomplete_illustration", "A Character detail plate lacks its native palette/legend", detail=name)
             representations["detail/" + name] = assembly.asset("character/detail/" + name, descriptor, role="character.details")
         for kind in ("clothing", "weapons", "equipment"):
             for name, asset in keyed(character.get(kind, {})).items():
-                two = rebind_features(self._represent(f"{kind}/{name}/2d", descriptors, item, character, context, budget))
-                three = rebind_features(self._represent(f"{kind}/{name}/3d", descriptors, item, character, context, budget))
+                two = rebind_features(self._represent(f"{kind}/{name}/2d", descriptors, item, character, context, budget, retained=assembly.retained))
+                three = rebind_features(self._represent(f"{kind}/{name}/3d", descriptors, item, character, context, budget, retained=assembly.retained))
                 if not two.get("palette") or not two.get("legend") or asset.get("independentConsumption") is not True:
                     fail("incomplete_independent_asset", "Outfit/weapon/equipment must retain independent native consumption and 2D palette")
                 two_id = assembly.asset(f"character/{kind}/{name}/2d", two)
@@ -3334,16 +3376,18 @@ class KnowledgeProvider:
                 representations[f"{kind}/{name}/3d"] = three_id
                 representations[f"{kind}/{name}"] = assembly.object(f"character/{kind}/{name}", "character:independent-asset", asset, role="character." + kind)
         from .knowledge_voice import vocal_plan, attributed_sample, vocal_availability, compile_vocal_status
-        voice = vocal_plan(character["voice"], item.identity, item.evidence_roots)
+        vocal_evidence = set(item.evidence_roots) | (set(assembly.retained.manifest["evidenceRoots"]) if assembly.retained is not None else set())
+        voice = vocal_plan(character["voice"], item.identity, vocal_evidence)
         if assembly.has_operation("character.voice") or assembly.has_operation("character.voice.status"):
             fail("unbound_vocal_identity", "Public Character voice operations are bound only from its actual acquired identity and retained acquisition state")
         sample_objects, mechanism_objects = [], []
         assembly.content.setdefault("character.voice.samples", [])
         assembly.content.setdefault("character.voice.mechanisms", [])
         for name in voice["samples"]:
-            descriptor = self._represent("voice/" + name, descriptors, item, character, context, budget)
+            descriptor = self._represent("voice/" + name, descriptors, item, character, context, budget, retained=assembly.retained)
             sample = assembly.asset("character/voice/" + name, descriptor, role="character.voice.samples")
-            attributed_sample(assembly.records["objects"][sample]["payload"], item.identity, item.evidence_roots)
+            attributed_sample(assembly.records["objects"][sample]["payload"], item.identity,
+                vocal_evidence if "retainedObject" in descriptor else item.evidence_roots)
             sample_objects.append(sample)
             representations["voice/" + name] = sample
         for name in voice["mechanisms"]:
@@ -3383,9 +3427,9 @@ class KnowledgeProvider:
         identity["representations"] = representations
         assembly.object("character/identity", "character:identity", identity, role="character.identity", evidence=item.evidence_roots, binding="/identity")
         for edge in character["correspondences"]:
-            if edge["representation"] not in representations:
+            if edge["representation"] not in representations and edge["representation"] not in representations.values():
                 fail("unavailable_correspondence", "Character correspondence does not resolve an independent native representation")
-            edge["representation"] = representations[edge["representation"]]
+            edge["representation"] = representations.get(edge["representation"], edge["representation"])
             edge["feature"] = feature_ids.get(edge["feature"], edge["feature"])
             if edge["feature"] not in character["features"] or not edge.get("locator") or not edge.get("evidence"):
                 fail("unsupported_correspondence", "Character semantic link lacks actual feature locator and support")
@@ -3395,12 +3439,14 @@ class KnowledgeProvider:
                  "visibility": edge.get("visibility"), "scope": edge.get("scope")}, evidence=edge["evidence"])
         graph = character["graph"]
         nodes = keyed(graph["nodes"])
-        graph_ids = {name: feature_ids.get(name, assembly.identity("character/graph-node/" + name)) for name in nodes}
+        graph_labels = {name: assembly.source_label("character/graph-node/", name) for name in nodes if name not in feature_ids}
+        graph_ids = {name: feature_ids[name] if name in feature_ids else assembly.identity(graph_labels[name]) for name in nodes}
         graph_nodes = {}
         for name, node in nodes.items():
-            bound = {**rebind_features(node), "id": graph_ids[name], "canonicalLabel": name}
+            canonical_label = feature_labels[name][len("character/feature/"):] if name in feature_ids else graph_labels[name][len("character/graph-node/"):]
+            bound = {**rebind_features(node), "id": graph_ids[name], "canonicalLabel": canonical_label}
             if name not in feature_ids:
-                assembly.object("character/graph-node/" + name, node.get("type", "character:native-node"), bound,
+                assembly.object(graph_labels[name], node.get("type", "character:native-node"), bound,
                                 evidence=node.get("evidence", ()))
             graph_nodes[graph_ids[name]] = bound
         graph_relations = {}
@@ -3408,11 +3454,13 @@ class KnowledgeProvider:
             if any(target not in graph_ids for target in relation["ports"].values()):
                 fail("unbound_character_graph", "Character graph relation has an absent native participant", relation=name)
             bound = {**relation, "ports": {role: graph_ids[target] for role, target in relation["ports"].items()}}
-            relation_id = assembly.record("relations", "character/graph-relation/" + name,
+            relation_id = assembly.record("relations", assembly.source_label("character/graph-relation/", name),
                 relation["type"], bound, evidence=relation.get("evidence", ()))
             graph_relations[relation_id] = {**bound, "id": relation_id}
         graph["nodes"], graph["relations"] = graph_nodes, graph_relations
-        character["localIdentities"] = {**feature_ids, **graph_ids, **representations}
+        character["localIdentities"] = {**{feature_labels[name][len("character/feature/"):]: identity for name, identity in feature_ids.items()},
+            **{graph_labels[name][len("character/graph-node/"):]: graph_ids[name] for name in graph_labels},
+            **feature_ids, **graph_ids, **representations}
         character["representations"] = representations
         articulation = character["articulation"]
         if not 0 <= finite(articulation["quaternionLinearThreshold"]) < 1 or finite(articulation["barycentricSumTolerance"]) < 0:
@@ -3441,6 +3489,10 @@ class KnowledgeProvider:
                 if target["payload"].get("resource") or not target["payload"].get("vertices") or not target["payload"].get("faces"):
                     fail("incompatible_native_shape", "A buffer shape model requires retained editable native geometry; resource-backed geometry needs its actual separate reconstruction route", model=name)
                 base_native = model.pop("baseNative", None)
+                if base_native is None and assembly.retained is not None:
+                    previous = assembly.retained.body["data"]["character"].get("nativeShape", {}).get("models", {}).get(name, {})
+                    if model.get("baseObject") and model.get("baseObject") == previous.get("baseObject"):
+                        base_native = assembly.retained.read("objects", model["baseObject"])["payload"]
                 if not isinstance(base_native, dict) or not base_native.get("vertices") or not base_native.get("faces") or base_native.get("resource"):
                     fail("unacquired_native_shape", "An editable shape requires its actual acquired native reference buffers", model=name)
                 base = {**deepcopy(target["payload"]), **deepcopy(base_native)}
@@ -3628,7 +3680,7 @@ class KnowledgeProvider:
                  "default": method["selectionPolicy"]["maximumRepairs"]}],
             "actions": {"Construct": {**task_action, "inputs": {"context": method["taskContext"]}}}}, role="methodology.laboratory")
         for identity in method.get("experiments", ()):
-            assembly.asset("methodology/experiment/" + identity, self._represent(identity, descriptors, item, method, context, budget), role="methodology.experiments")
+            assembly.asset("methodology/experiment/" + identity, self._represent(identity, descriptors, item, method, context, budget, retained=assembly.retained), role="methodology.experiments")
 
     def _theme(self, assembly, theme, descriptors, item, evidence, context, budget):
         versions = keyed(theme["versions"])
@@ -3724,7 +3776,7 @@ class KnowledgeProvider:
                     representations.append(representation)
                 elif isinstance(representation, str):
                     representations.append(assembly.asset(f"theme/system/{scope}/{name}/representation/{index}",
-                        self._represent(representation, descriptors, item, theme, context, budget)))
+                        self._represent(representation, descriptors, item, theme, context, budget, retained=assembly.retained)))
                 elif isinstance(representation, dict) and representation.get("namespace") and representation.get("revision"):
                     representations.append(bind_reference(representation, identities, version=scope))
                 else:
@@ -3762,7 +3814,7 @@ class KnowledgeProvider:
             if not plates:
                 fail("incomplete_theme", "Each Theme version needs complete independent visual works", version=identity)
             content["theme.representations"] = [assembly.asset("theme/representation/" + identity + "/" + label,
-                self._represent("version/" + identity + "/" + label, descriptors, item, theme, context, budget)) for label in plates]
+                self._represent("version/" + identity + "/" + label, descriptors, item, theme, context, budget, retained=assembly.retained)) for label in plates]
             content["theme.systems"], content["theme.relations"] = [], []
             for name, system in list(version["systems"].items()):
                 version["systems"][name] = materialize_system(system, local_ids[identity], scope=identity, name=name)
@@ -3790,7 +3842,7 @@ class KnowledgeProvider:
                 assembly.native_bindings.append({"table": "relations", "id": native_id, "source": source_path, "target": "/payload", "preserve": []})
             for name in version.get("variationStudies", ()):
                 content.setdefault("theme.variation", []).append(assembly.asset(f"theme/variation/{identity}/{name}",
-                    self._represent(f"version/{identity}/variation/{name}", descriptors, item, theme, context, budget)))
+                    self._represent(f"version/{identity}/variation/{name}", descriptors, item, theme, context, budget, retained=assembly.retained)))
             version["content"] = content
         theme["versions"] = versions
         theme["localIdentities"] = {**shared_ids, **{"version/" + name: object_id for name, object_id in version_ids.items()}}
@@ -3829,7 +3881,7 @@ class KnowledgeProvider:
             native["examples"] = []
             for example in examples:
                 label = example["representation"] if isinstance(example, dict) else example
-                descriptor = self._represent(label, descriptors, item, knowledge, context, budget)
+                descriptor = self._represent(label, descriptors, item, knowledge, context, budget, retained=assembly.retained)
                 example_id = assembly.asset(f"{domain}/{name}/{identity}/{label}", descriptor)
                 native["examples"].append({**(example if isinstance(example, dict) else {}), "object": example_id})
             values[identity] = native_study(native, assembly.records)
@@ -3872,7 +3924,7 @@ class KnowledgeProvider:
             fail("incomplete_style", "Art Style must contain actual independent complete illustrations")
         illustrations = {}
         for name in style["illustrations"]:
-            illustrations[name] = assembly.asset("style/illustration/" + name, self._represent(name, descriptors, item, style, context, budget), role="style.illustrations")
+            illustrations[name] = assembly.asset("style/illustration/" + name, self._represent(name, descriptors, item, style, context, budget, retained=assembly.retained), role="style.illustrations")
         style["illustrationObjects"] = illustrations
         rules = keyed(style["rules"])
         if not rules:
@@ -3885,7 +3937,7 @@ class KnowledgeProvider:
                 if label in illustrations:
                     examples.append(illustrations[label])
                 else:
-                    examples.append(assembly.asset(f"style/grammar/{name}/example/{label}", self._represent(label, descriptors, item, style, context, budget)))
+                    examples.append(assembly.asset(f"style/grammar/{name}/example/{label}", self._represent(label, descriptors, item, style, context, budget, retained=assembly.retained)))
             rule["examples"] = examples or list(illustrations.values())
             assembly.object("style/grammar/" + name, "style:grammar", {**rule, "actions": {"Construct study": "style.study"}}, role="style.grammar",
                 binding="/rules/" + pointer_segment(name), preserve=["actions"])
@@ -3954,14 +4006,14 @@ class KnowledgeProvider:
             if not labels:
                 fail("incomplete_artist_audio", "Artist knowledge requires actual audible examples and demonstrations", role=role)
             for name in labels:
-                descriptor = self._represent(name, descriptors, item, artist, context, budget)
+                descriptor = self._represent(name, descriptors, item, artist, context, budget, retained=assembly.retained)
                 if not descriptor.get("mime", "").startswith("audio/"):
                     fail("incomplete_artist_audio", "Artist example must be independently playable audio", example=name)
                 native = deepcopy(descriptor.get("native", {}))
                 if descriptor.get("stems"):
                     native["stems"] = []
                     for stem in descriptor["stems"]:
-                        stem_descriptor = self._represent(stem, descriptors, item, artist, context, budget)
+                        stem_descriptor = self._represent(stem, descriptors, item, artist, context, budget, retained=assembly.retained)
                         stem_id = assembly.asset("artist/stem/" + name + "/" + stem, stem_descriptor)
                         native["stems"].append({"name": stem, "object": stem_id})
                 assembly.asset("artist/audio/" + name, {**descriptor, "native": native,
@@ -4094,7 +4146,7 @@ class KnowledgeProvider:
         for identity, descriptor_name in prototypes.items():
             if not isinstance(descriptor_name, str) or not descriptor_name:
                 fail("unacquired_motion_prototype", "A Motion prototype must resolve an actual owned native representation", driver=identity)
-            descriptor = self._represent(descriptor_name, descriptors, item, motion, context, budget)
+            descriptor = self._represent(descriptor_name, descriptors, item, motion, context, budget, retained=assembly.retained)
             native = descriptor.get("native", {})
             if not any(native.get(field) for field in ("paths", "regions", "vertices", "layers", "controls")):
                 fail("unacquired_motion_prototype", "Retargeting needs actual native source construction and anchors, not only a rendered loop", driver=identity)
@@ -4108,7 +4160,7 @@ class KnowledgeProvider:
             fail("incomplete_motion_examples", "Motion requires multiple actual representative cyclic clips")
         loop_objects = {}
         for name in motion["loops"]:
-            loop_objects[name] = assembly.asset("motion/loop/" + name, self._represent(name, descriptors, item, motion, context, budget), role="motion.loops")
+            loop_objects[name] = assembly.asset("motion/loop/" + name, self._represent(name, descriptors, item, motion, context, budget, retained=assembly.retained), role="motion.loops")
         motion["loopObjects"] = loop_objects
         for identity, driver in drivers.items():
             examples = driver.get("exampleLoops", list(loop_objects))
@@ -4148,6 +4200,10 @@ class KnowledgeProvider:
             ordinary_contract("motion", "mechanical-fields", ["start", "end", "receiver", "correspondence", "receiverState", "correspondenceState", "drivers", "periods"],
                 ["state", "clock", "fields", "retargeting", "source", "receiverModified", "sourceAuthorityUnchanged", "empiricalAcceptance"],
                 nullable=["receiver", "correspondence", "receiverState", "correspondenceState", "drivers", "periods"]), dependencies=[profile_id, assembly.operation("motion.retarget")])
+        from .knowledge_motion_samples import compile_motion_samples, sample_contract
+        assembly.program("motion.sample-fields", compile_motion_samples(assembly.operation("motion.mechanical-fields")),
+            sample_contract(),
+            dependencies=[profile_id, assembly.operation("motion.mechanical-fields")])
         from .knowledge_motion_closure import compile_motion_cycle_verification
         assembly.program("motion.verify-cycle", compile_motion_cycle_verification(motion, profile_id, assembly.operation("motion.retarget")),
             ordinary_contract("motion", "verify-cycle", ["observation"], ["state", "complete", "localCoherent", "obligations", "phaseClocks", "source", "receiver",

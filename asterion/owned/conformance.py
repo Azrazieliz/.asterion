@@ -669,6 +669,30 @@ class NativeIndependentInstrument:
         if set(self.offer.input_roles) != {request_role}:
             fail("incompatible_instrument", "This independent measurement contract must declare its complete observation request role")
 
+    @classmethod
+    def from_native_file(cls, context, profile, *, metric, candidates):
+        """Resolve an actual signed instrument exported by an existing file.
+
+        The E09 materializer records this catalog alongside the actual native
+        program and its declared contract. The catalog does not grant a call:
+        the exact owner/revision/mechanism must also be an admitted native offer.
+        """
+        if profile not in context.handles or not context.is_pinned(profile.namespace, profile.revision):
+            fail("stale_receipt", "Independent instrument discovery needs an exact admitted profile handle")
+        observed = context.query(profile, {"operation": "get", "kind": "objects"})
+        records = observed.get("records")
+        if not isinstance(records, list) or len(records) != 1 or records[0].get("id") != profile.object_id or records[0].get("type") != "asterion:profile":
+            fail("invalid_instrument", "Independent measurement discovery did not read the actual profile")
+        entry = records[0].get("payload", {}).get("data", {}).get("independentMeasurementOperations", {}).get(metric)
+        if not isinstance(entry, dict):
+            fail("unavailable_instrument", "This file does not own the requested concrete independent measurement")
+        matches = [offer for offer in context.offers if offer.owner == profile.namespace and offer.revision == profile.revision
+            and offer.mechanism == entry.get("mechanism") and offer.contract == entry.get("contract")]
+        if len(matches) != 1:
+            fail("unavailable_instrument", "The signed independent catalog has no exact callable native offer")
+        return cls(context, matches[0].contract, owner=profile.namespace, revision=profile.revision,
+            request_role=entry["requestRole"], result_role=entry["resultRole"], metric=metric, candidates=candidates)
+
     def measure(self, task, baseline, candidate, budget):
         if "independent_evaluation" not in self.context.grants:
             fail("permission_denied", "Independent native observation requires the separately authorized evaluation phase")
@@ -678,7 +702,8 @@ class NativeIndependentInstrument:
         prior_reservation = budget.reservations
         try:
             payload = native_value({"task": task["identity"], "evidence": task["evidence"], "independent_group": task["independent_group"],
-                       "metric": self.metric, "request": task["request"], "truth": task["truth"], "baseline": baseline, "candidate": candidate}, budget=budget)
+                       "stratum": task.get("stratum"), "metric": self.metric, "request": task["request"], "truth": task["truth"],
+                       "baseline": baseline, "candidate": candidate}, budget=budget)
             extent = len(canonical(payload))
             scoped = replace(self.context, budget=budget)
             with reserved(budget, extent * 8):
@@ -703,8 +728,10 @@ class NativeIndependentInstrument:
         if "verdict" in result and result["verdict"] not in ("true", "false", "unknown"):
             fail("invalid_verifier", "An exact observation must retain unknown separately from true")
         for name in ("baseline_loss", "candidate_loss"):
-            if name in result and not math.isfinite(float(result[name])):
+            if name in result and (type(result[name]) not in (int, float) or not math.isfinite(float(result[name]))):
                 fail("invalid_verifier", "An empirical instrument returned a nonfinite actual loss")
+        if result.get("kind") == "empirical" and not {"baseline_loss", "candidate_loss"} <= result.keys():
+            fail("unavailable_observation", "Paired empirical acceptance requires both actual losses under the independent release policy")
         return result
 
 

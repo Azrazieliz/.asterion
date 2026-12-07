@@ -44,7 +44,7 @@ impl NativeSession{
         for text in [self.source.namespace(),self.source.revision(),self.caller.as_str()]{bytes=bytes.checked_add(4*(text.len()as u64)+512).ok_or("E_LIMIT: native router context")?;}
         Ok(bytes)
     }
-    fn host_router(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<(NativeRouter,memory::Reservation)>{
+    pub(super) fn host_router(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<(NativeRouter,memory::Reservation)>{
         let mut limits=budget.limits.intersection(&self.limits_for(q)?);
         let context=self.router_copy_extent()?;
         let retention=self.reserve_external(context)?;
@@ -62,7 +62,7 @@ impl NativeSession{
         if let Some(reads)=budget.read_meter(){router.reads=reads;}
         Ok((router,retention))
     }
-    fn settle_router_reads(budget:&mut Budget<'_>,reads:u64)->Result<()>{
+    pub(super) fn settle_router_reads(budget:&mut Budget<'_>,reads:u64)->Result<()>{
         if budget.read_meter().is_some(){budget.observed_precharged_reads(reads)}else{budget.charge(0,reads)}
     }
     pub(super) fn query_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -79,8 +79,24 @@ impl NativeSession{
         Ok(result)
     }
     pub(super) fn invoke_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        self.invoke_scoped_metered(q,budget,cancel,None)
+    }
+    pub(super) fn invoke_acquisition_wire(&self,q:&Value,mechanism:&str,storage:Arc<acquisition_storage::Storage>,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let granted=self.task_runtime.as_ref().and_then(|runtime|runtime.get("evolution")).is_some_and(|runtime|
+            runtime["executionAuthorized"]==true&&runtime["evolutionGrant"]==true&&runtime["acquisitionAuthorized"]==true);
+        if !granted||!self.edit||self.signing.is_none()||self.output_only||self.foreign_request(q){
+            return Err("E_PERMISSION: actual host-granted acquisition of this independently owned file required".into());
+        }
+        self.invoke_scoped_metered(q,budget,cancel,Some((mechanism,storage)))
+    }
+    fn invoke_scoped_metered(&self,q:&Value,budget:&mut Budget<'_>,cancel:Arc<AtomicBool>,acquisition:Option<(&str,Arc<acquisition_storage::Storage>)>)->Result<Value>{
         if !self.compute||self.source.reader.authority()!=AuthorityState::Authorized{return Err("E_PERMISSION: trusted native execution grant required".into());}
         let(mut router,_context)=self.host_router(q,budget,cancel.clone())?;
+        if let Some((mechanism,storage))=&acquisition{
+            router.acquisition_scope=Some((self.source.namespace().into(),self.source.revision().into(),(*mechanism).into()));
+            let retained=router.resources.output_bytes/2;router.resources.output_bytes-=retained;
+            storage.grant(router.reads.clone(),retained)?;router.acquisition_storage=Some(storage.clone());
+        }
         let read_start=router.reads.used();let work=router.resources.work.min(q["maximumWork"].as_u64().unwrap_or(u64::MAX));let memory=router.resources.memory_bytes;
         let(mut result,used)=if self.foreign_request(q){router.call_value_bounded(1,q,work,memory,&cancel)?}else{
             if q.get("revision").is_some_and(|revision|revision!=self.source.revision()&&revision!="self"){return Err("E_STALE: invocation source pin".into());}
@@ -91,6 +107,11 @@ impl NativeSession{
         };
         let reads=router.reads.used().checked_sub(read_start).ok_or("E_INVARIANT: native invocation read observation")?;
         budget.charge(used,0)?;Self::settle_router_reads(budget,reads)?;
+        if let Some((_,storage))=&acquisition{
+            let retained=storage.written();budget.output_bytes=budget.output_bytes.checked_add(retained).filter(|bytes|*bytes<=budget.limits.output_bytes)
+                .ok_or("E_RESOURCE_EXHAUSTED: actual acquired native output bytes")?;
+            result["receipt"]["retainedBytes"]=json!(retained);
+        }
         budget.output(&result)?;
         result.as_object_mut().ok_or("E_TYPE: native host invocation result")?.insert("budget".into(),budget.receipt());
         Ok(result)

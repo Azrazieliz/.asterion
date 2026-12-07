@@ -55,7 +55,12 @@ impl NativeRouter{
         }
         if contract.owner_revision=="self"{contract.owner_revision=source.revision().to_string();}
         operative::contracts::require_all(&contract.preconditions,inputs,&mut budget)?;
-        if !contract.effects.is_empty(){return Err("E_PERMISSION: ordinary invocation is inference-only".into());}
+        let acquisition=self.acquisition_scope.as_ref().is_some_and(|(owner,pin,mechanism)|owner==namespace&&pin==revision&&mechanism==&id);
+        let acquisition_effects=BTreeSet::from(["candidate:parameters".to_owned()]);
+        if acquisition&&(mechanism["acquisitionGrantRequired"]!=true||contract.effects!=acquisition_effects){
+            return Err("E_PERMISSION: acquisition scope requires the exact owned parameter-candidate effect".into());
+        }
+        if !contract.effects.is_empty()&&!acquisition{return Err("E_PERMISSION: ordinary invocation is inference-only".into());}
         let reference=source.reference(Digest::from_str(operative::field(&mechanism["body"],"chunk")?)?)?;
         budget.charge(reference.raw_bytes.div_ceil(16)+1,reference.raw_bytes)?;
         let body=source.get_bounded(reference.digest,working/2,&cancel)?;
@@ -92,7 +97,7 @@ impl NativeRouter{
         let mut path=self.path.clone();path.push(call_id);
         let calls=NativeRouter{sources:self.sources.clone(),root:namespace.into(),root_revision:revision.into(),path,now:self.now,caller:self.caller.clone(),
             trust:self.trust.clone(),leases:self.leases.clone(),clips:self.clips.clone(),mechanism:Some(id.clone()),cancel:cancel.clone(),continuations:self.continuations.clone(),live_clock:self.live_clock,
-            consumption:self.consumption.clone(),transients:self.transients.clone(),resources:self.resources.clone(),reads:self.reads.clone(),task_read:self.task_read.clone(),staged_reads:self.staged_reads.clone()};
+            consumption:self.consumption.clone(),transients:self.transients.clone(),resources:self.resources.clone(),reads:self.reads.clone(),task_read:self.task_read.clone(),staged_reads:self.staged_reads.clone(),acquisition_scope:self.acquisition_scope.clone(),acquisition_storage:self.acquisition_storage.clone()};
         use sha2::Digest as _;
         let hash=format!("{:x}",sha2::Sha256::digest(&body.bytes));
         let mut result=operative::sandbox::invoke(&body.bytes,&hash,mechanism["entry"].as_str().unwrap_or("invoke"),vec![input],policy,Box::new(calls),cancel.clone())?;
@@ -136,7 +141,7 @@ impl NativeRouter{
             }
         }
         let dependencies=log.entries.values().cloned().collect::<Vec<_>>();let productions=log.productions.values().cloned().collect::<Vec<_>>();
-        let mut output=json!({"namespace":snapshot.namespace(),"revision":snapshot.revision(),"mechanism":id,"validatedPure":true});
+        let mut output=json!({"namespace":snapshot.namespace(),"revision":snapshot.revision(),"mechanism":id,"validatedPure":!acquisition,"acquisitionGranted":acquisition});
         output["result"]=value;output["receipt"]=result.receipt;
         output["dependencies"]=Value::Array(dependencies);output["productions"]=Value::Array(productions);
         Ok(output)

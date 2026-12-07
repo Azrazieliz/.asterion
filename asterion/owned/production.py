@@ -621,6 +621,7 @@ class ProductionSession:
         if references is None and request.get("source_pixels") is not None:
             references=[request["source_pixels"]]
         reference_state=None
+        actual_reference_views=[]
         if request.get("source_mesh") is not None:
             from .native_backend import native_value
             from .construction import direct_context
@@ -634,20 +635,49 @@ class ProductionSession:
         if references is not None:
             extent=request["reference_extent"]
             views=[]
-            for image in references:
+            for index,image in enumerate(references):
                 original=np.asarray(image)
                 exports.rgba_bytes(original)
-                pixels=torch.as_tensor(original.copy(),device=self.device,dtype=context.dtype).permute(2,0,1)[None]/127.5-1
-                if pixels.shape[1]!=self.spec.input_channels:
-                    if pixels.shape[1]==4 and self.spec.input_channels==3:
-                        pixels=pixels[:,:3]
-                    else:
-                        raise OwnedFault("incompatible_observation","Reference channels differ from the actual learned image encoder")
-                pixels=F.interpolate(pixels,size=tuple(extent),mode="bilinear",align_corners=False,antialias=True)
-                views.append(pixels[0])
+                reservation=int(original.size)*8+math.prod(extent)*self.spec.input_channels*128+8192
+                self.context.budget.charge(work=int(original.size)*8+math.prod(extent)*self.spec.input_channels*64,reserve=reservation)
+                transferred=False
+                try:
+                    pixels=torch.as_tensor(original.copy(),device=self.device,dtype=context.dtype).permute(2,0,1)[None]/127.5-1
+                    if pixels.shape[1]!=self.spec.input_channels:
+                        if pixels.shape[1]==4 and self.spec.input_channels==3:
+                            pixels=pixels[:,:3]
+                        else:
+                            raise OwnedFault("incompatible_observation","Reference channels differ from the actual learned image encoder")
+                    pixels=F.interpolate(pixels,size=tuple(extent),mode="bilinear",align_corners=False,antialias=True)
+                    from hashlib import sha256
+                    handles=request.get("reference_handles")
+                    if handles is not None and len(handles)!=len(references):
+                        raise OwnedFault("invalid_native_scope","Every supplied source handle must identify one actual reference image")
+                    handle=handles[index] if handles is not None else None;source_digest=sha256(original.tobytes()).hexdigest()
+                    observed={"handle":handle if handle is not None else {"decodedPixelsSha256":source_digest},
+                        "sha256":source_digest,"native":{"width":original.shape[1],"height":original.shape[0],
+                        "sourceDigestDomain":"actual-decoded-pixels","originalResourcePreserved":handle is not None}}
+                    actual={"pixels":{"shape":list(pixels.shape),"values":pixels.detach().float().cpu().reshape(-1).tolist()},"reference":observed}
+                    self._scratch.claim((pixels,actual),credit=reservation);transferred=True
+                    views.append(pixels[0]);actual_reference_views.append(actual)
+                finally:
+                    if not transferred:self.context.budget.release(reservation)
             if not views:
                 raise OwnedFault("unavailable_observation","Reference reconstruction has no actual images")
-            context,self._context_mask=self.model.observation_context(torch.stack(views)[None],context,self._context_mask)
+            h,w=extent;incoming=self.spec.input_channels;activation=0;work=0
+            for width in self.spec.codec_widths:
+                h,w=(h+1)//2,(w+1)//2
+                activation+=h*w*width*24;work+=h*w*(incoming*width*9+width*width*18+width*32);incoming=width
+            activation+=h*w*self.spec.context_width*16;work+=h*w*incoming*self.spec.context_width
+            reservation=len(views)*(activation+math.prod(extent)*self.spec.input_channels*8)+context.numel()*8+8192
+            self.context.budget.charge(work=work*len(views),reserve=reservation);transferred=False
+            try:
+                existing=context.shape[1]
+                context,self._context_mask=self.model.observation_context(torch.stack(views)[None],context,self._context_mask)
+                reference_features=context[:,existing:];reference_mask=self._context_mask[:,:,:,existing:]
+                self._scratch.claim((context,self._context_mask,reference_features,reference_mask,actual_reference_views,views),credit=reservation);transferred=True
+            finally:
+                if not transferred:self.context.budget.release(reservation)
             reference_state={**(reference_state or {}),"images":references,"conditioning_extent":extent,"calibration":request.get("reference_cameras"),
                 "interpretation":"image-derived-reconstruction","unobserved_geometry":"requires-owned-inference-and-uncertainty"}
         if request.get("depth_views"):
@@ -657,6 +687,32 @@ class ProductionSession:
                      "epistemic": "derived-reconstruction", "source_revision": request.get("source_revision")}
         else:
             state = construct_mesh(self.model, context, request, self.context.budget,native_mask=self._context_mask)
+        if not actual_reference_views and request.get("surfaceFit",request.get("surface_fit")) is not None:
+            raise OwnedFault("unavailable_observation","Explicit image surface fitting requires its actual source observations")
+        if actual_reference_views:
+            from .construction import direct_context
+            from .geometry_reference import infer as acquire_reference,fit_surface
+            from .geometry_reference_native import reference_policy
+            policy=reference_policy(self.assets["reference_acquisition"])
+            tokens=self.tokenizer.encode(request.get("brief",""),bos=True,eos=True)
+            intent=self.model.intent(torch.tensor([tokens],device=self.device,dtype=torch.long))
+            asset_context,asset_mask,asset_authority=direct_context(self.model,self.tokenizer,{"nativeConstruction":state,"sourcePins":[row["reference"]["handle"] for row in actual_reference_views]},
+                request.get("construction_profile",self.assets["construction_profile"]),device=self.device,budget=self.context.budget)
+            reference_context=torch.cat((intent,asset_context,reference_features),1)
+            acquisition_mask=torch.cat((torch.ones((1,1,1,intent.shape[1]),device=self.device,dtype=torch.bool),asset_mask,reference_mask),-1)
+            self._scratch.claim((state,intent,asset_context,asset_mask,reference_context,acquisition_mask))
+            acquisition=acquire_reference(self.model,self.tokenizer,state,actual_reference_views,reference_context,acquisition_mask,self.assets,request,self.context.budget)
+            self._scratch.claim(acquisition)
+            explicit=request.get("surfaceFit",request.get("surface_fit"))
+            fit={"state":acquisition["state"]}
+            if explicit is not None or acquisition["state"]=="ready-for-independent-surface-fit":
+                fit=fit_surface(state,acquisition["cameras"],[row["reference"] for row in actual_reference_views],
+                    explicit if explicit is not None else {**policy["surface"],"observations":acquisition["observations"]},self.context.budget)
+                if explicit is not None and fit["state"]!="fitted":raise OwnedFault("unaccepted_candidate","Explicit source fitting did not satisfy its independent observations",fit=fit)
+                if fit["state"]=="fitted":state=fit["asset"]
+            reference_state={**(reference_state or {}),"acquisition":acquisition,"surfaceFit":{key:value for key,value in fit.items() if key!="asset"},
+                "constructedAssetContext":asset_authority,"independentGeometryVerification":"pending"}
+            state["reconstructionStatus"]=fit["state"]
         state["reference_observations"]=reference_state
         for index, component in enumerate(state["components"]):
             actual = spatial.topology(component, area_tolerance=request.get("area_tolerance", 1e-12), require_manifold=request.get("require_manifold", False))

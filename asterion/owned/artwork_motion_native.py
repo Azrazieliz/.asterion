@@ -1,0 +1,649 @@
+"""Owned E04 direct artwork correspondence, coupled deformation and sampling.
+
+Planar control regions refer to actual source pixels. They are task-local
+interpretations, not a reconstruction of hidden Character geometry. Every
+selected Motion executes its own native sampling operation; the receiver owns
+the joint constraint solve, protected-content policy and raster realization.
+All emitted operations use the portable arithmetic/query/invocation substrate.
+"""
+from __future__ import annotations
+
+from ..knowledge_providers import (
+    C, V, I, G, A, Z, Q, R, L, T, At, List, Call, Map, Filter, Fold, Len,
+    Merge, Concat, Both, Either, Require, Range, Entries, Obj, finite, fail,
+)
+from ..knowledge_style import style_math
+from ..knowledge_motion import period_functions, _rational
+from .contracts import OwnedFault
+from .resolver import object_schema
+from .production_native import scoped_request, native_invocation
+
+
+def artwork_schema(limits):
+    """Finite variable-topology native image regions and actual contact maps."""
+    number = {"type": "number", "maxDigits": 20}
+    integer = {"type": "integer", "minimum": 0, "maxDigits": 20}
+    label = {"type": "string", "minLength": 1, "maxLength": limits["label_bytes"]}
+    arr = lambda row, maximum, minimum=0: {"type": "array", "items": row, "maxItems": maximum, "minItems": minimum}
+    nullable = lambda row: {"oneOf": [{"type": "null"}, row]}
+    vector = arr(number, 2, 2)
+    evidence = arr(label, limits["evidence"], 1)
+    locator = {"oneOf": [object_schema({"kind": {"const": "position"}}),
+        object_schema({"kind": {"const": "point"}, "index": integer}),
+        object_schema({"kind": {"const": "command-control"}, "command": integer,
+            "coordinate": {"enum": ["point", "control", "control1", "control2"]}}),
+        object_schema({"kind": {"const": "triangle-barycentric"}, "triangle": integer, "barycentric": arr(number, 3, 3)})]}
+    point = object_schema({"position": vector, "coordinate": number})
+    state_units = object_schema({"coordinate": label, "velocity": label, "force": label})
+    region = object_schema({"id": label, "role": label, "points": arr(point, limits["points"], 3),
+        "faces": arr(arr(integer, 3, 3), limits["triangles"], 1), "anchors": arr(integer, limits["points"]),
+        "localFrame": object_schema({"basis": arr(vector, 2, 2), "layout": {"const": "columns"}}),
+        "opacity": {**number, "minimum": 0, "maximum": 1}, "layer": integer,
+        "responseUnits": nullable(object_schema({"stiffness": label, "damping": label})),
+        "stateLawUnits": nullable(state_units), "evidence": evidence})
+    target = object_schema({"kind": {"const": "point"}, "index": integer})
+    transfer = {"oneOf": [object_schema({"sourceTriangle": integer, "barycentric": arr(number, 3, 3), "target": target}),
+        object_schema({"weights": arr(object_schema({"index": integer, "weight": number}), limits["points"], 1), "target": target})]}
+    binding = object_schema({"driver": label, "region": label, "sourceRecord": label, "sourceRole": label,
+        "sourceUnits": label, "receiverUnits": label, "quantityUnitScale": {**number, "minimum": 1e-12},
+        "forceUnitScale": nullable({**number, "minimum": 1e-12}),
+        "sourceStateLawUnits": nullable(state_units), "receiverStateLawUnits": nullable(state_units),
+        "positionUnitScale": {**number, "minimum": 1e-12}, "sourceOrigin": nullable(locator),
+        "receiverOrigin": nullable(locator), "sourceLengthAnchors": arr(locator, 2), "receiverLengthAnchors": arr(locator, 2),
+        "method": {"enum": ["basis", "barycentric", "cage"]}, "rows": arr(transfer, limits["points"]),
+        "targetPoints": arr(integer, limits["points"]), "evidence": evidence})
+    participant = object_schema({"region": label, "points": arr(object_schema({"point": integer, "weight": number}), limits["points"], 1)})
+    contact = object_schema({"id": label, "kind": {"enum": ["attachment", "halfspace"]}, "left": participant,
+        "right": nullable(participant), "offset": vector, "normal": vector, "evidence": evidence})
+    from .artwork_motion_dynamics import dynamics_schema
+    return object_schema({"schema": {"const": "asterion.artwork-motion/1"}, "regions": arr(region, limits["regions"], 1),
+        "dynamics": nullable(dynamics_schema(limits)),
+        "contacts": arr(contact, limits["contacts"]), "correspondences": arr(object_schema({
+            "source": {**integer, "maximum": limits["motion_sources"] - 1}, "bindings": arr(binding, limits["drivers"], 1),
+            "evidence": evidence}), limits["motion_sources"], 1), "evidence": evidence})
+
+
+def _all(value, predicate, name="item"):
+    return Q("eq", Len(Filter(value, predicate, name)), Len(value))
+
+
+def _sum(value):
+    return G({"op": "numeric.sum", "values": value}, "/value")
+
+
+def _flat(value):
+    return Fold(value, C([]), Concat(V("acc"), V("item")))
+
+
+def _integer(value):
+    return G(_rational(value), "/numerator")
+
+
+def _one(page):
+    return At(Require(Q("eq", Len(G(page, "/records")), C(1)), G(page, "/records"), "one-actual-artwork-Motion-record"), C(0))
+
+
+def artwork_functions(namespace, plan, entries):
+    policy = plan["artwork_profile"]
+    limits = policy["limits"]
+    numerical = policy["numerics"]
+    for key in ("pivotTolerance", "rankTolerance", "contactTolerance", "seamTolerance", "minimumArea", "goalWeight", "maximumDisplacement"):
+        if finite(numerical[key]) <= 0:
+            raise OwnedFault("invalid_resource_profile", "Artwork composition needs actual positive native numerical bounds", field=key)
+    if type(numerical["maximumActiveSetSteps"]) is not int or numerical["maximumActiveSetSteps"] < 1:
+        raise OwnedFault("invalid_resource_profile", "Artwork contact solve requires its actual finite active-set bound")
+    functions = style_math()
+    period_functions(functions)
+    define = lambda name, parameters, body: functions.update({"artwork." + name: {"parameters": parameters, "body": body}})
+    call = lambda name, *args: Call("artwork." + name, *args)
+    scalar = lambda expression: G({"op": "match", "value": expression, "pattern": {"$var": "number", "$type": "number"}}, "/matched")
+    index = lambda value, extent: Both(Q("ge", value, C(0)), Q("lt", value, extent), Q("eq", Z("rem", value, C(1)), C(0)))
+    source = V("source")
+    sample_inputs = lambda times, start, end, receiver, correspondence, drivers, periods: R(times=times, start=start, end=end,
+        receiver=C(None), correspondence=C(None), receiverState=receiver, correspondenceState=correspondence, drivers=drivers, periods=periods)
+    foreign = lambda inputs: {"op": "native.invoke", "request": scoped_request(source, operation=G(source, "/operation"), inputs=inputs)}
+    read = lambda identity: {"op": "native.query", "request": scoped_request(source, operation=C("get"), kind=C("objects"), id=identity, limit=C(1))}
+    observed = foreign(sample_inputs(C([0, 1]), C(0), C(1), C(None), C(None), G(source, "/drivers", C(None)), C(None)))
+    prototypes = Map(G(V("observed"), "/result/fields"), R(driver=G(V("field"), "/id"),
+        record=_one(read(At(G(V("profile"), "/payload/data/motion/retargeting/prototypes"), G(V("field"), "/id"))))), "field")
+    define("observe", ["source"], L([("observed", observed), ("pin", G(V("observed"), "/result/source")),
+        ("pinCheck", Require(Both(Q("eq", G(V("pin"), "/namespace"), G(source, "/namespace")),
+            Q("eq", G(V("pin"), "/revision"), G(source, "/revision")),
+            Q("eq", G(V("observed"), "/result/state"), C("native-sampled-fields"))), C(True), "actual-sampled-Motion-export-and-pin")),
+        ("profile", _one(read(G(V("pin"), "/object")))), ("prototypes", prototypes)],
+        R(source=source, pin=V("pin"), profile=V("profile"), prototypes=V("prototypes"), observation=V("observed"),
+            sourceObservationOnly=C(True), canonicalAuthorityChanged=C(False))))
+    define("sources", ["sources"], Require(Both(Q("le", Len(V("sources")), C(limits["motion_sources"])),
+        Q("eq", Len({"op": "unique", "value": Map(V("sources"), R(namespace=G(V("item"), "/namespace"), revision=G(V("item"), "/revision"),
+            operation=G(V("item"), "/operation")))}), Len(V("sources")))),
+        Map(V("sources"), call("observe", V("source")), "source"), "distinct-bounded-actual-Motion-clips"))
+
+    # Source SHA comes from the actual decoder, not a predicted plan field.
+    # Native frame identity includes the retained source extent and content.
+    point_count = Len(G(V("region"), "/points"))
+    admitted_region = Require(Both(Q("gt", point_count, C(2)), Q("le", point_count, C(limits["points"])),
+        Q("gt", Len(G(V("region"), "/faces")), C(0)), Q("le", Len(G(V("region"), "/faces")), C(limits["triangles"])),
+        _all(G(V("region"), "/points"), Both(Q("eq", Len(G(V("item"), "/position")), C(2)),
+            _all(G(V("item"), "/position"), scalar(V("item"))), scalar(G(V("item"), "/coordinate")))),
+        _all(G(V("region"), "/faces"), Both(Q("eq", Len(V("face")), C(3)), Q("eq", Len({"op": "unique", "value": V("face")}), C(3)),
+            _all(V("face"), index(V("item"), point_count))), "face"),
+        _all(G(V("region"), "/anchors"), index(V("item"), point_count)),
+        Q("ge", G(V("region"), "/opacity"), C(0.0)), Q("le", G(V("region"), "/opacity"), C(1.0)),
+        Q("gt", Len(G(V("region"), "/evidence")), C(0))),
+        Merge(V("region"), R(frame=V("frame"), units=C("px"), velocityUnits=C("px/s"),
+            pointOffset=G(V("acc"), "/count"), sourceAuthority=C("task-local-interpretation-of-original-pixels"))),
+        "actual-bounded-planar-region-geometry-and-anchors")
+    assembled_regions = Fold(G(V("artwork"), "/regions"), R(regions=C([]), count=C(0)),
+        L([("region", admitted_region)], R(regions=Concat(G(V("acc"), "/regions"), List(V("region"))),
+            count=Z("add", G(V("acc"), "/count"), Len(G(V("region"), "/points"))))), "region")
+    define("admit", ["artwork", "source", "sources"], L([
+        ("frame", Concat(C("artwork:"), {"op": "digest", "domain": "owned-artwork-frame/v1", "value":
+            R(source=G(source, "/sourceSha256"), extent=G(source, "/pixels/shape"))})), ("assembled", assembled_regions)],
+        Require(Both(Q("eq", G(V("artwork"), "/schema"), C("asterion.artwork-motion/1")),
+            Q("gt", Len(G(V("artwork"), "/regions")), C(0)), Q("le", Len(G(V("artwork"), "/regions")), C(limits["regions"])),
+            Q("le", G(V("assembled"), "/count"), C(limits["total_points"])),
+            Q("eq", Len({"op": "unique", "value": Map(G(V("artwork"), "/regions"), G(V("item"), "/id"))}), Len(G(V("artwork"), "/regions"))),
+            Q("le", Len(G(V("artwork"), "/contacts")), C(limits["contacts"])),
+            Q("eq", Len(G(V("artwork"), "/correspondences")), Len(V("sources"))),
+            Q("eq", Len({"op": "unique", "value": Map(G(V("artwork"), "/correspondences"), G(V("item"), "/source"))}), Len(V("sources"))),
+            _all(G(V("artwork"), "/correspondences"), index(G(V("item"), "/source"), Len(V("sources"))))),
+            Merge(V("artwork"), R(regions=G(V("assembled"), "/regions"), pointCount=G(V("assembled"), "/count"),
+                frame=V("frame"), sourceSha256=G(source, "/sourceSha256"), originalPixelsUnchanged=C(True),
+                interpretationState=C("inferred-native-correspondence-requires-independent-evidence"))),
+            "complete-distinct-native-artwork-and-Motion-correspondence-scope")))
+    define("region", ["artwork", "identity"], L([("regions", Filter(G(V("artwork"), "/regions"), Q("eq", G(V("item"), "/id"), V("identity"))))],
+        At(Require(Q("eq", Len(V("regions")), C(1)), V("regions"), "actual-selected-artwork-region"), C(0))))
+    rest = _flat(Map(G(V("artwork"), "/regions"), Map(G(V("region"), "/points"), G(V("item"), "/position")), "region"))
+    define("rest", ["artwork"], rest)
+    define("receiver", ["artwork", "source", "sources"], L([("rest", call("rest", V("artwork"))), ("extent", Z("mul", Len(V("rest")), C(2)))],
+        R(schema=C("asterion.motion-receiver-state/1"), native=R(regions=Obj(Map(G(V("artwork"), "/regions"),
+            List({"op": "digest", "domain": "owned-artwork-region/v1", "value": G(V("item"), "/id")},
+                Merge(V("item"), R(channelCapacity=V("extent"))))))),
+            qBinding=R(coordinates=_flat(V("rest")), velocity=T(Q("eq", G(V("artwork"), "/dynamics", C(None)), C(None)),
+                Map(Range(C(0), V("extent")), C(0.0)), G(V("artwork"), "/dynamics/initialVelocity")),
+                coordinateUnits=Map(Range(C(0), V("extent")), C("px")), velocityUnits=Map(Range(C(0), V("extent")), C("px/s")),
+                forceUnits=Map(Range(C(0), V("extent")), C("image-coordinate-load")), frame=G(V("artwork"), "/frame")),
+            provenance=R(sourceImage=G(source, "/handle"), sourceSha256=G(source, "/sourceSha256"),
+                sourcePins=Map(V("sources"), G(V("item"), "/pin")), nativePlanDigest={"op": "digest", "domain": "owned-artwork-plan/v1", "value": V("artwork")},
+                canonicalAuthority=C(False)))))
+    region_index = Filter(Range(C(0), Len(G(V("artwork"), "/regions"))), Q("eq", G(At(G(V("artwork"), "/regions"), V("item")), "/id"), G(V("binding"), "/region")))
+    prototype_field = Filter(G(V("observation"), "/observation/result/fields"), Q("eq", G(V("item"), "/id"), G(V("binding"), "/driver")))
+    channels = _flat(Map(V("targets"), List(Z("mul", Z("add", G(V("region"), "/pointOffset"), V("item")), C(2)),
+        Z("add", Z("mul", Z("add", G(V("region"), "/pointOffset"), V("item")), C(2)), C(1)))))
+    binding = L([("regionIndex", At(Require(Q("eq", Len(region_index), C(1)), region_index, "actual-Motion-artwork-region-index"), C(0))),
+        ("region", At(G(V("artwork"), "/regions"), V("regionIndex"))),
+        ("field", At(Require(Q("eq", Len(prototype_field), C(1)), prototype_field, "actual-selected-Motion-driver"), C(0))),
+        ("targets", T(Q("eq", G(V("field"), "/nativeDriver/retarget/valueKind"), C("regional-offset")),
+            Map(G(V("binding"), "/rows"), Require(Q("eq", G(V("item"), "/target/kind"), C("point")), G(V("item"), "/target/index"), "planar-field-needs-actual-point-locators")),
+            G(V("binding"), "/targetPoints")))],
+        Require(Both(Q("eq", Len({"op": "unique", "value": V("targets")}), Len(V("targets"))),
+            _all(V("targets"), index(V("item"), Len(G(V("region"), "/points"))))),
+            Merge(V("binding"), R(receiverRole=G(V("region"), "/role"),
+                receiverRecord=Concat(C("/regions/"), {"op": "digest", "domain": "owned-artwork-region/v1", "value": G(V("region"), "/id")}),
+                receiverChannels=T(Q("in", G(V("field"), "/effect"), C(["force", "soft-trajectory", "hard-contact"])), channels, C(None)))),
+            "actual-target-point-correspondence-and-coordinate-incidence"))
+    define("correspondence", ["artwork", "observation", "sourceIndex", "receiver"], L([
+        ("matches", Filter(G(V("artwork"), "/correspondences"), Q("eq", G(V("item"), "/source"), V("sourceIndex")))),
+        ("mapping", At(Require(Q("eq", Len(V("matches")), C(1)), V("matches"), "one-actual-artwork-source-map"), C(0))),
+        ("ids", Map(G(V("mapping"), "/bindings"), G(V("item"), "/driver"))),
+        ("distinct", Require(Q("eq", Len({"op": "unique", "value": V("ids")}), Len(V("ids"))), C(True), "distinct-native-artwork-driver-map")),
+        ("bindings", Obj(Map(G(V("mapping"), "/bindings"), List(G(V("binding"), "/driver"), binding), "binding")))],
+        R(schema=C("asterion.motion-correspondence/1"), source=G(V("observation"), "/pin"),
+            receiver=R(kind=C("supplied-native-state"), digest={"op": "digest", "domain": "motion-receiver-state/v1", "value": V("receiver")}),
+            bindings=V("bindings"), provenance=R(evidence=G(V("mapping"), "/evidence"), receiver=G(V("receiver"), "/provenance")))))
+
+    _schedule_functions(functions, define, call, policy)
+    _coupled_functions(functions, define, call, numerical)
+    _appearance_functions(functions, define, call)
+    _raster_functions(functions, define, call, plan, numerical)
+    from .artwork_motion_dynamics import functions as dynamic_functions
+    functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical))
+    return functions
+
+
+def prepare_artwork(namespace, plan, entries, inputs):
+    """Expression wired before temporal inference in ordinary E04 production."""
+    native_count = plan["context_shape"][1] + plan["construction_profile"]["nodes"]
+    source_count = plan["artwork_context_count"]
+    width = plan["context_width"]
+    observation_context = R(source=R(handle=G(V("source_state"), "/handle"), sha256=G(V("source_state"), "/sourceSha256"),
+        extent=G(V("source_state"), "/pixels/shape")), motionSources=V("sources"), nativeConstruction=G(inputs, "/nativeConstruction", C(None)))
+    source_context = G(native_invocation(namespace, entries["artwork_source"], R(media=G(V("source_state"), "/pixels"))), "/result/outputs/context")
+    proposal = L([("decoded", G(native_invocation(namespace, entries["artwork_plan"], R(
+        context_tensor=R(shape=C([1, native_count + source_count, width]), values=Concat(G(V("observations"), "/context/values"), G(V("visual"), "/values"))),
+        context_mask=R(shape=C([1, 1, 1, native_count + source_count]), values=Concat(G(V("observations"), "/mask/values"), C([1.0] * source_count))))), "/result"))],
+        G(Call("choose", V("decoded"), G(inputs, "/seed"), G(inputs, "/deterministic")), "/value"))
+    return L([("sources", Call("artwork.sources", G(inputs, "/motionSources", C([])))),
+        ("sourceRequired", Require(Q("ne", V("source_state"), C(None)), C(True), "actual-source-artwork-for-direct-Motion-consumption")),
+        ("observations", Call("construction.context", observation_context, G(V("original_encoded"), "/context"), G(V("original_encoded"), "/mask"))),
+        ("visual", source_context), ("proposal", T(Q("eq", G(inputs, "/nativeArtwork", C(None)), C(None)), proposal, G(inputs, "/nativeArtwork"))),
+        ("artwork", Call("artwork.admit", V("proposal"), V("source_state"), V("sources"))),
+        ("receiver", Call("artwork.receiver", V("artwork"), V("source_state"), V("sources"))),
+        ("sampled", Call("artwork.sample", V("artwork"), V("receiver"), V("sources"), G(inputs, "/duration"))),
+        ("solved", T(Either(Q("ne", G(V("artwork"), "/dynamics", C(None)), C(None)),
+            Q("gt", Len(Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
+                Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0))),
+            Call("artwork.dynamic-solve", V("artwork"), V("sampled"), V("receiver")),
+            Call("artwork.solve", V("artwork"), V("sampled")))),
+        ("completionContext", Call("construction.context", R(nativeConstruction=G(inputs, "/nativeConstruction", C(None)),
+            artwork=V("artwork"), sampledMotionFields=G(V("sampled"), "/fields"), solvedPlanarTrajectory=V("solved")),
+            G(V("original_encoded"), "/context"), G(V("original_encoded"), "/mask")))],
+        R(artwork=V("artwork"), receiver=V("receiver"), sources=V("sources"), sampled=V("sampled"), solved=V("solved"),
+            context=G(V("completionContext"), "/context"), mask=G(V("completionContext"), "/mask"),
+            nativeState=G(V("completionContext"), "/retained"),
+            sourceAuthorityUnchanged=C(True), receiverTrainingRequired=C(False)))
+
+
+def _schedule_functions(functions, define, call, policy):
+    from ..knowledge_providers import motion_program_functions
+    functions.update(motion_program_functions())
+    frames = policy["frames"]
+    if type(frames) is not int or frames < 2 or type(policy["maximumCycles"]) is not int or policy["maximumCycles"] < 1:
+        raise OwnedFault("invalid_resource_profile", "Artwork needs an actual positive clock and cycle-search scope")
+    choices = Map(G(V("observation"), "/observation/result/fields"), L([
+        ("choice", Call("motion.period-choice", G(V("field"), "/nativeDriver"), V("duration"), C(policy["maximumCycles"])))],
+        Require(G(V("choice"), "/valid"), R(driver=G(V("field"), "/id"), choice=V("choice")),
+            "actual-selected-artwork-duration-within-every-Motion-period-envelope")), "field")
+    sample_inputs = R(times=V("times"), start=C(0), end=V("duration"), receiver=C(None), correspondence=C(None),
+        receiverState=V("receiver"), correspondenceState=V("correspondence"),
+        drivers=G(G(V("observation"), "/source"), "/drivers", C(None)),
+        periods=Obj(Map(V("choices"), List(G(V("item"), "/driver"), G(V("item"), "/choice/period")))))
+    invocation = {"op": "native.invoke", "request": scoped_request(G(V("observation"), "/source"),
+        operation=G(V("observation"), "/source/operation"), inputs=sample_inputs)}
+    samples = L([("observation", At(V("sources"), V("sourceIndex"))), ("choices", choices),
+        ("correspondence", call("correspondence", V("artwork"), V("observation"), V("sourceIndex"), V("receiver"))),
+        ("called", invocation), ("sampled", G(V("called"), "/result"))],
+        Require(Both(Q("eq", G(V("sampled"), "/source"), G(V("observation"), "/pin")),
+            Q("eq", G(V("sampled"), "/state"), C("native-sampled-fields")),
+            Q("eq", G(V("sampled"), "/clock/times"), V("times"))),
+            R(source=G(V("observation"), "/source"), pin=G(V("observation"), "/pin"), invocation=V("called"),
+                correspondence=V("correspondence"), choices=V("choices"),
+                fields=Map(G(V("sampled"), "/fields"), Merge(V("field"), R(sourceIndex=V("sourceIndex"),
+                    mapping=At(G(V("correspondence"), "/bindings"), G(V("field"), "/id")))), "field")),
+            "actual-retargeted-Motion-samples-and-complete-artwork-clock"))
+    define("sample", ["artwork", "receiver", "sources", "requestedDuration"], L([
+        ("duration", _rational(V("requestedDuration"))),
+        ("clock", Require(Q("gt", V("duration"), C({"numerator": 0, "denominator": 1})), C(True), "positive-artwork-playback-duration")),
+        ("times", Map(Range(C(0), C(frames + 1)), _rational(V("duration"), scale=R(numerator=V("item"), denominator=C(frames))))),
+        ("calls", Map(Range(C(0), Len(V("sources"))), samples, "sourceIndex"))],
+        R(duration=V("duration"), times=V("times"), calls=V("calls"),
+            fields=_flat(Map(V("calls"), G(V("item"), "/fields"))),
+            frameCount=C(frames), duplicatePlaybackEndpoint=C(False),
+            clockAuthority=C("exact-selected-duration-and-source-admitted-cycle-counts"))))
+
+
+def _coupled_functions(functions, define, call, policy):
+    """One constrained solve over actual overlapping planar controls.
+
+    An attachment/halfspace can join regions from any number of Motion files.
+    Additive displacement is explicitly declared by the source. Conflicting
+    hard demands remain counterexamples; no ordering of successive warps can
+    conceal them. Velocity uses the same active system and true source slope.
+    """
+    extent = Z("mul", G(V("artwork"), "/pointCount"), C(2))
+    dot = lambda left, right: Call("style.dot", left, right)
+    unit = lambda index, count: Map(Range(C(0), count), T(Q("eq", V("item"), index), C(1.0), C(0.0)))
+    indices = Range(C(0), V("extent"))
+    norm = lambda value: Call("style.norm", value)
+    point = V("point")
+    knots = G(V("driver"), "/weightKnots", C(None))
+    intervals = Filter(Range(C(0), Z("sub", Len(V("knots")), C(1))), Both(
+        Q("le", At(At(V("knots"), V("item")), C(0)), V("coordinate")),
+        Q("ge", At(At(V("knots"), Z("add", V("item"), C(1))), C(0)), V("coordinate"))))
+    weight = L([("matches", intervals), ("index", At(Require(Q("gt", Len(V("matches")), C(0)), V("matches"), "actual-native-spatial-weight-domain"), C(0))),
+        ("left", At(V("knots"), V("index"))), ("right", At(V("knots"), Z("add", V("index"), C(1))))],
+        A("add", At(V("left"), C(1)), A("mul", A("div", A("sub", V("coordinate"), At(V("left"), C(0))),
+            A("sub", At(V("right"), C(0)), At(V("left"), C(0)))), A("sub", At(V("right"), C(1)), At(V("left"), C(1))))))
+    define("weight", ["driver", "coordinate"], T(Q("eq", knots, C(None)), C(1.0), L([("knots", knots)],
+        Require(Both(Q("ge", Len(V("knots")), C(2)), _all(Range(C(0), Z("sub", Len(V("knots")), C(1))),
+            Q("gt", At(At(V("knots"), Z("add", V("item"), C(1))), C(0)), At(At(V("knots"), V("item")), C(0))))),
+            weight, "ordered-actual-Motion-spatial-weight-knots"))))
+    native_driver = G(V("field"), "/nativeDriver")
+    targets = T(Q("eq", G(native_driver, "/retarget/valueKind"), C("regional-offset")),
+        Map(G(V("field"), "/transfer/targetLocators"), Require(Q("eq", G(V("item"), "/kind"), C("point")), G(V("item"), "/index"), "actual-transferred-artwork-point")),
+        T(Q("gt", Len(G(V("field"), "/mapping/targetPoints")), C(0)), G(V("field"), "/mapping/targetPoints"),
+            Range(C(0), Len(G(V("region"), "/points")))))
+    component = lambda field: T(Q("eq", Len(G(V("sample"), "/" + field)), C(2)), At(G(V("sample"), "/" + field), V("axis")),
+        Require(Q("eq", Len(G(V("sample"), "/" + field)), Z("mul", Len(V("targets")), C(2))),
+            At(G(V("sample"), "/" + field), Z("add", Z("mul", V("targetIndex"), C(2)), V("axis"))), "actual-planar-Motion-sample-extent"))
+    goal = L([("target", At(V("targets"), V("targetIndex"))), ("point", At(G(V("region"), "/points"), V("target"))),
+        ("weight", call("weight", native_driver, G(point, "/coordinate"))),
+        ("position", Map(C([0, 1]), component("value"), "axis")), ("velocity", Map(C([0, 1]), component("derivative"), "axis"))],
+        R(point=Z("add", G(V("region"), "/pointOffset"), V("target")), effect=G(V("field"), "/effect"),
+            value=T(Q("eq", G(V("field"), "/effect"), C("displacement")), Call("style.scale", V("position"), V("weight")), V("position")),
+            velocity=T(Q("eq", G(V("field"), "/effect"), C("displacement")), Call("style.scale", V("velocity"), V("weight")), V("velocity")),
+            combination=G(native_driver, "/composition", C("exclusive")),
+            objectiveWeight=T(Q("eq", G(V("field"), "/effect"), C("soft-trajectory")), G(native_driver, "/stiffness"), C(policy["goalWeight"])),
+            source=R(pin=G(V("field"), "/source"), driver=G(V("field"), "/id")), binding=G(V("field"), "/mapping")))
+    define("goals", ["artwork", "fields", "sampleIndex"], _flat(Map(Filter(V("fields"), Q("in", G(V("item"), "/effect"),
+        C(["displacement", "soft-trajectory", "hard-contact"]))), L([
+            ("region", call("region", V("artwork"), G(V("field"), "/mapping/region"))),
+            ("sample", At(G(V("field"), "/samples"), V("sampleIndex"))), ("targets", targets)],
+            Require(Both(Q("eq", G(V("field"), "/units"), C("px")), Q("eq", G(V("field"), "/frame"), G(V("artwork"), "/frame")),
+                Q("eq", Len({"op": "unique", "value": V("targets")}), Len(V("targets"))), Q("gt", Len(V("targets")), C(0))),
+                Map(Range(C(0), Len(V("targets"))), goal, "targetIndex"), "actual-planar-native-motion-unit-frame-and-targets")), "field")))
+    participants = L([("region", call("region", V("artwork"), G(V("participant"), "/region")))],
+        Map(G(V("participant"), "/points"), Require(Both(Q("ge", G(V("item"), "/point"), C(0)),
+            Q("lt", G(V("item"), "/point"), Len(G(V("region"), "/points")))),
+            R(point=Z("add", G(V("region"), "/pointOffset"), G(V("item"), "/point")), weight=G(V("item"), "/weight")), "actual-contact-native-point-index")))
+    define("participant", ["artwork", "participant"], participants)
+    coefficients = Map(indices, _sum(Map(V("left"), T(Q("eq", V("coordinate"), Z("add", Z("mul", G(V("item"), "/point"), C(2)), V("axis"))),
+        G(V("item"), "/weight"), C(0.0)))), "coordinate")
+    define("coefficients", ["left", "axis", "extent"], coefficients)
+    contact_rows = L([("left", call("participant", V("artwork"), G(V("contact"), "/left"))),
+        ("right", T(Q("eq", G(V("contact"), "/right"), C(None)), C([]), call("participant", V("artwork"), G(V("contact"), "/right")))),
+        ("axes", Map(C([0, 1]), Call("style.sub", call("coefficients", V("left"), V("axis"), V("extent")),
+            call("coefficients", V("right"), V("axis"), V("extent"))), "axis"))],
+        T(Q("eq", G(V("contact"), "/kind"), C("attachment")), Map(C([0, 1]),
+            R(coefficients=At(V("axes"), V("axis")), right=At(G(V("contact"), "/offset"), V("axis")), velocity=C(0.0),
+                kind=C("equal"), source=R(contact=G(V("contact"), "/id"), axis=V("axis"))), "axis"),
+            Require(Both(Q("eq", G(V("contact"), "/kind"), C("halfspace")), Q("gt", norm(G(V("contact"), "/normal")), C(0.0))),
+                List(R(coefficients=Map(indices, _sum(Map(C([0, 1]), A("mul", At(G(V("contact"), "/normal"), V("axis")),
+                    At(At(V("axes"), V("axis")), V("coordinate"))), "axis")), "coordinate"),
+                    right=dot(G(V("contact"), "/normal"), G(V("contact"), "/offset")), velocity=C(0.0), kind=C("halfspace"),
+                    source=R(contact=G(V("contact"), "/id")))), "actual-directed-planar-contact")))
+    anchors = _flat(Map(G(V("artwork"), "/regions"), _flat(Map(G(V("region"), "/anchors"), Map(C([0, 1]),
+        R(coefficients=unit(Z("add", Z("mul", Z("add", G(V("region"), "/pointOffset"), V("point")), C(2)), V("axis")), V("extent")),
+            right=At(G(At(G(V("region"), "/points"), V("point")), "/position"), V("axis")), velocity=C(0.0), kind=C("equal"),
+            source=R(region=G(V("region"), "/id"), anchor=V("point"), axis=V("axis"))), "axis"), "point")), "region"))
+    hard_goals = _flat(Map(Filter(V("goals"), Q("eq", G(V("item"), "/effect"), C("hard-contact"))), Map(C([0, 1]),
+        R(coefficients=unit(Z("add", Z("mul", G(V("goal"), "/point"), C(2)), V("axis")), V("extent")),
+            right=At(G(V("goal"), "/value"), V("axis")), velocity=At(G(V("goal"), "/velocity"), V("axis")),
+            kind=C("equal"), source=G(V("goal"), "/source")), "axis"), "goal"))
+    define("constraints", ["artwork", "goals"], L([("extent", extent)], Map(Concat(anchors,
+        _flat(Map(G(V("artwork"), "/contacts"), contact_rows, "contact")), hard_goals),
+        Merge(V("item"), R(id={"op": "digest", "domain": "owned-artwork-contact/v1", "value": V("item")})))))
+
+    _qp_functions(functions, define, call, policy)
+    _continuous_contact_functions(functions, define, call, policy)
+    coordinate_goals = Filter(V("goals"), Both(Q("eq", G(V("item"), "/point"), Z("div", V("coordinate"), C(2))),
+        Q("ne", G(V("item"), "/effect"), C("hard-contact"))))
+    addends = Filter(V("members"), Q("eq", G(V("item"), "/effect"), C("displacement")))
+    soft = Filter(V("members"), Q("eq", G(V("item"), "/effect"), C("soft-trajectory")))
+    offsets = lambda key: _sum(Map(V("addends"), At(G(V("item"), "/" + key), V("axis"))))
+    objectives = L([("members", coordinate_goals), ("axis", Z("rem", V("coordinate"), C(2))),
+        ("addends", addends), ("soft", soft),
+        ("commute", Require(Either(Q("le", Len(V("addends")), C(1)),
+            _all(V("addends"), Q("eq", G(V("item"), "/combination"), C("additive")))), C(True), "overlapping-planar-displacements-need-actual-source-commutativity")),
+        ("baseWeight", T(Q("gt", Len(V("addends")), C(0)), C(policy["goalWeight"]), T(Q("gt", Len(V("soft")), C(0)), C(0.0), C(1.0)))),
+        ("weight", A("add", V("baseWeight"), _sum(Map(V("soft"), G(V("item"), "/objectiveWeight")))))],
+        Require(Q("gt", V("weight"), C(0.0)), R(weight=V("weight"),
+            right=A("add", A("mul", V("baseWeight"), A("add", At(V("rest"), V("coordinate")), offsets("value"))),
+                _sum(Map(V("soft"), A("mul", G(V("item"), "/objectiveWeight"), At(G(V("item"), "/value"), V("axis")))))),
+            velocity=A("add", A("mul", V("baseWeight"), offsets("velocity")),
+                _sum(Map(V("soft"), A("mul", G(V("item"), "/objectiveWeight"), At(G(V("item"), "/velocity"), V("axis"))))))),
+            "positive-actual-artwork-objective-metric"))
+    define("frame", ["artwork", "fields", "sampleIndex"], L([("extent", extent), ("rest", _flat(call("rest", V("artwork")))),
+        ("goals", call("goals", V("artwork"), V("fields"), V("sampleIndex"))),
+        ("constraints", call("constraints", V("artwork"), V("goals"))), ("objectives", Map(indices, objectives, "coordinate")),
+        ("solution", call("qp", V("objectives"), V("constraints")))],
+        Merge(V("solution"), R(goals=V("goals"), constraints=V("constraints"),
+            points=Map(Range(C(0), G(V("artwork"), "/pointCount")), Map(C([0, 1]),
+                At(G(V("solution"), "/coordinates"), Z("add", Z("mul", V("point"), C(2)), V("axis"))), "axis"), "point"),
+            interpretation=C("actual-joint-native-2d-solve")))))
+    define("solve", ["artwork", "sampled"], L([
+        ("physical", Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
+            Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))),
+        ("physicalScope", Require(Q("eq", Len(V("physical")), C(0)), C(True), "state-dependent-artwork-fields-require-the-actual-coupled-mechanical-path")),
+        ("frames", Map(Range(C(0), Len(G(V("sampled"), "/times"))), call("frame", V("artwork"), G(V("sampled"), "/fields"), V("sampleIndex")), "sampleIndex")),
+        ("continuous", call("continuous-contacts", V("frames"), G(V("sampled"), "/times"))),
+        ("first", At(V("frames"), C(0))), ("last", At(V("frames"), Z("sub", Len(V("frames")), C(1)))),
+        ("positionError", norm(Call("style.sub", G(V("first"), "/coordinates"), G(V("last"), "/coordinates")))),
+        ("velocityError", norm(Call("style.sub", G(V("first"), "/velocity"), G(V("last"), "/velocity"))))],
+        R(frames=V("frames"), positionSeam=V("positionError"), velocitySeam=V("velocityError"),
+            converged=Both(_all(V("frames"), G(V("item"), "/converged")), G(V("continuous"), "/passed"), Q("le", V("positionError"), C(policy["seamTolerance"])),
+                Q("le", V("velocityError"), C(policy["seamTolerance"]))),
+            sourceClock=G(V("sampled"), "/times"), endpointIsObservation=C(True), continuousContacts=V("continuous"),
+            trajectory=C("cubic-hermite-from-actual-solved-native-positions-and-velocities"),
+            sourceLawBetweenFrameFidelity=C("requires-independent-Motion-obligation-check"),
+            physicalModelInferred=C(False), empiricalAcceptance=C("required"))))
+
+
+def _continuous_contact_functions(functions, define, call, policy):
+    """Evaluate every extremum of the actual retained planar contact path."""
+    dot = lambda left, right: Call("style.dot", left, right)
+    value = A("add", G(V("curve"), "/d"), A("mul", V("u"), A("add", G(V("curve"), "/c"),
+        A("mul", V("u"), A("add", G(V("curve"), "/b"), A("mul", V("u"), G(V("curve"), "/a")))))))
+    define("polynomial", ["curve", "u"], value)
+    roots = T(Q("eq", V("a"), C(0.0)), T(Q("eq", V("b"), C(0.0)), C([]), List(A("div", A("neg", V("c")), V("b")))),
+        L([("discriminant", A("sub", A("mul", V("b"), V("b")), A("mul", C(4.0), V("a"), V("c"))))],
+            T(Q("lt", V("discriminant"), C(0.0)), C([]), Map(C([-1.0, 1.0]),
+                A("div", A("add", A("neg", V("b")), A("mul", V("item"), A("sqrt", V("discriminant")))), A("mul", C(2.0), V("a")))))))
+    define("extrema", ["curve"], L([("a", A("mul", C(3.0), G(V("curve"), "/a"))),
+        ("b", A("mul", C(2.0), G(V("curve"), "/b"))), ("c", G(V("curve"), "/c")), ("roots", roots)],
+        Concat(C([0.0, 1.0]), Filter(V("roots"), Both(Q("ge", V("item"), C(0.0)), Q("le", V("item"), C(1.0)))))))
+    coefficient = G(V("row"), "/coefficients")
+    curve = L([("x0", A("sub", dot(coefficient, G(V("left"), "/coordinates")), G(V("row"), "/right"))),
+        ("x1", A("sub", dot(coefficient, G(V("right"), "/coordinates")), G(V("row"), "/right"))),
+        ("v0", dot(coefficient, G(V("left"), "/velocity"))), ("v1", dot(coefficient, G(V("right"), "/velocity")))],
+        R(a=A("add", A("mul", C(2.0), A("sub", V("x0"), V("x1"))), A("mul", V("dt"), A("add", V("v0"), V("v1")))),
+            b=A("sub", A("mul", C(3.0), A("sub", V("x1"), V("x0"))), A("mul", V("dt"), A("add", A("mul", C(2.0), V("v0")), V("v1")))) ,
+            c=A("mul", V("dt"), V("v0")), d=V("x0")))
+    checked = L([("curve", curve), ("extrema", call("extrema", V("curve"))),
+        ("values", Map(V("extrema"), call("polynomial", V("curve"), V("item"))))],
+        R(source=G(V("row"), "/source"), kind=G(V("row"), "/kind"), coefficients=V("curve"), extrema=V("extrema"), values=V("values"),
+            passed=_all(V("values"), T(Q("eq", G(V("row"), "/kind"), C("equal")),
+                Q("le", A("abs", V("item")), C(policy["contactTolerance"])), Q("ge", V("item"), C(-policy["contactTolerance"]))))))
+    rows = Filter(G(V("left"), "/constraints"), Either(Q("ne", G(V("item"), "/source/contact", C(None)), C(None)),
+        Q("ne", G(V("item"), "/source/anchor", C(None)), C(None))))
+    interval = L([("left", At(V("frames"), V("index"))), ("right", At(V("frames"), Z("add", V("index"), C(1)))),
+        ("start", At(V("times"), V("index"))), ("end", At(V("times"), Z("add", V("index"), C(1)))),
+        ("dt", _rational(V("end"), offset=_rational(V("start"), scale=C(-1)), floating=True)), ("rows", rows),
+        ("obligations", Map(V("rows"), checked, "row"))],
+        R(start=V("start"), end=V("end"), obligations=V("obligations"), passed=_all(V("obligations"), G(V("item"), "/passed"))))
+    define("continuous-contacts", ["frames", "times"], L([
+        ("intervals", Map(Range(C(0), Z("sub", Len(V("frames")), C(1))), interval, "index"))],
+        R(intervals=V("intervals"), passed=_all(V("intervals"), G(V("item"), "/passed")),
+            comparison=C("actual-cubic-path-polynomial-extrema-including-interior"), tolerance=C(policy["contactTolerance"]),
+            scope=C("all-source-static-artwork-attachments-and-directed-contacts"),
+            sampledPredicateSubstitution=C(False), physicalModelValidity=C("not-established-by-planar-contact-algebra"))))
+
+
+def _qp_functions(functions, define, call, policy):
+    dot = lambda left, right: Call("style.dot", left, right)
+    norm = lambda value: Call("style.norm", value)
+    orthogonal = Fold(G(V("basis"), "/vectors"), V("residual"), Call("style.sub", V("acc"),
+        Call("style.scale", V("item"), dot(V("item"), V("acc")))))
+    independent = Fold(V("rows"), R(rows=C([]), vectors=C([])), L([("basis", V("acc")),
+        ("residual", G(V("row"), "/coefficients")), ("residual", orthogonal), ("residual", orthogonal),
+        ("length", norm(V("residual"))), ("original", norm(G(V("row"), "/coefficients")))],
+        T(Q("gt", V("length"), A("mul", C(policy["rankTolerance"]), V("original"))),
+            R(rows=Concat(G(V("basis"), "/rows"), List(V("row"))), vectors=Concat(G(V("basis"), "/vectors"),
+                List(Call("style.scale", V("residual"), A("div", C(1.0), V("length")))))), V("basis"))), "row")
+    define("independent-constraints", ["rows"], G(independent, "/rows"))
+    n = Len(V("objectives"))
+    matrix = Concat(Map(Range(C(0), n), Concat(Map(Range(C(0), n),
+        T(Q("eq", V("row"), V("column")), G(At(V("objectives"), V("row")), "/weight"), C(0.0)), "column"),
+        Map(V("basis"), A("neg", At(G(V("item"), "/coefficients"), V("row"))))), "row"),
+        Map(V("basis"), Concat(G(V("item"), "/coefficients"), Map(V("basis"), C(0.0)))))
+    right = Concat(Map(V("objectives"), List(G(V("item"), "/right"), G(V("item"), "/velocity"))),
+        Map(V("basis"), List(G(V("item"), "/right"), G(V("item"), "/velocity"))))
+    residuals = Map(V("constraints"), L([("residual", A("sub", dot(G(V("row"), "/coefficients"), V("coordinates")), G(V("row"), "/right")))],
+        R(id=G(V("row"), "/id"), kind=G(V("row"), "/kind"), residual=V("residual"),
+            failed=T(Q("eq", G(V("row"), "/kind"), C("equal")), Q("gt", A("abs", V("residual")), C(policy["contactTolerance"])),
+                Q("lt", V("residual"), C(-policy["contactTolerance"]))), source=G(V("row"), "/source"))), "row")
+    one = L([
+        ("rows", Filter(V("constraints"), Either(Q("eq", G(V("item"), "/kind"), C("equal")), Q("in", G(V("item"), "/id"), G(V("state"), "/active"))))),
+        ("basis", call("independent-constraints", V("rows"))),
+        ("solution", {"op": "linear.solve", "matrix": matrix, "right": right, "pivotTolerance": policy["pivotTolerance"]}),
+        ("coordinates", Map(Range(C(0), n), At(At(V("solution"), V("item")), C(0)))),
+        ("velocity", Map(Range(C(0), n), At(At(V("solution"), V("item")), C(1)))),
+        ("residuals", residuals),
+        ("failedEqual", Filter(V("residuals"), Both(Q("eq", G(V("item"), "/kind"), C("equal")), G(V("item"), "/failed")))),
+        ("violations", Filter(V("residuals"), Both(Q("eq", G(V("item"), "/kind"), C("halfspace")), G(V("item"), "/failed")))),
+        ("negative", Map(Filter(Range(C(0), Len(V("basis"))), Both(Q("eq", G(At(V("basis"), V("item")), "/kind"), C("halfspace")),
+            Q("lt", At(At(V("solution"), Z("add", n, V("item"))), C(0)), C(-policy["contactTolerance"])))),
+            G(At(V("basis"), V("item")), "/id"))),
+        ("active", T(Q("gt", Len(V("negative")), C(0)), Filter(G(V("state"), "/active"), {"op": "not", "value": Q("in", V("item"), V("negative"))}),
+            {"op": "unique", "value": Concat(G(V("state"), "/active"), Map(V("violations"), G(V("item"), "/id")))})),
+        ("done", Either(Q("gt", Len(V("failedEqual")), C(0)), Both(Q("eq", Len(V("violations")), C(0)), Q("eq", Len(V("negative")), C(0))),
+            Q("eq", V("active"), G(V("state"), "/active"))))],
+        R(active=V("active"), done=V("done"), converged=Both(Q("eq", Len(V("failedEqual")), C(0)), Q("eq", Len(V("violations")), C(0)),
+            Q("eq", Len(V("negative")), C(0))), coordinates=V("coordinates"), velocity=V("velocity"),
+            residuals=V("residuals"), basis=V("basis"),
+            trace=Concat(G(V("state"), "/trace"), List(R(active=V("active"), residuals=V("residuals"), rejectedMultipliers=V("negative"))))))
+    define("qp", ["objectives", "constraints"], L([("iterations", {"op": "iterate", "stateName": "state", "indexName": "iteration",
+        "initial": R(active=C([]), done=C(False), converged=C(False), coordinates=C([]), velocity=C([]), residuals=C([]), basis=C([]), trace=C([])),
+        "condition": {"op": "not", "value": G(V("state"), "/done")}, "body": one,
+        "maximum": C(policy["maximumActiveSetSteps"])})],
+        Merge(G(V("iterations"), "/state"), R(searchComplete=G(V("iterations"), "/complete"),
+            iterations=G(V("iterations"), "/iterations"), allConstraintsRetained=C(True),
+            numericalPolicy=C("rank-revealed-native-equality-and-halfspace-active-set")))))
+
+
+def _appearance_functions(functions, define, call):
+    """Apply declared native pigment laws in their actual color domain."""
+    define("linear", ["value"], T(Q("le", V("value"), C(0.04045)), A("div", V("value"), C(12.92)),
+        A("pow", A("div", A("add", V("value"), C(0.055)), C(1.055)), C(2.4))))
+    define("srgb", ["value"], T(Q("le", V("value"), C(0.0031308)), A("mul", V("value"), C(12.92)),
+        A("sub", A("mul", C(1.055), A("pow", V("value"), C(1 / 2.4))), C(0.055))))
+    value = T(Q("eq", G(V("law"), "/operator"), C("add")), A("add", V("channel"), V("amount")),
+        Require(Q("eq", G(V("law"), "/operator"), C("multiply")), A("mul", V("channel"), V("amount")), "actual-native-pigment-operator"))
+    bounded = T(Q("eq", G(V("law"), "/boundary"), C("clamp")), A("max", C(0.0), A("min", C(1.0), V("value"))),
+        Require(Both(Q("eq", G(V("law"), "/boundary"), C("reject")), Q("ge", V("value"), C(0.0)), Q("le", V("value"), C(1.0))),
+            V("value"), "source-declared-pigment-output-domain"))
+    channel = L([("channel", A("div", A("add", At(V("pixels"), V("axis")), C(1.0)), C(2.0))),
+        ("channel", T(Q("eq", G(V("law"), "/units"), C("linear-rgb")), call("linear", V("channel")), V("channel"))),
+        ("amount", At(G(V("law"), "/value"), T(Q("eq", Len(G(V("law"), "/value")), C(1)), C(0), V("axis")))),
+        ("value", value), ("value", bounded),
+        ("value", T(Q("eq", G(V("law"), "/units"), C("linear-rgb")), call("srgb", V("value")), V("value")))],
+        A("sub", A("mul", V("value"), C(2.0)), C(1.0)))
+    define("pigment-law", ["pixels", "law"], Require(Both(Q("in", G(V("law"), "/units"), C(["linear-rgb", "srgb-unit"])),
+        Q("in", Len(G(V("law"), "/value")), C([1, 3]))), Map(Range(C(0), Len(V("pixels"))),
+            T(Q("eq", V("axis"), C(3)), At(V("pixels"), V("axis")), channel), "axis"), "actual-native-pigment-color-scope"))
+    combined = Map(C([0, 1, 2]), Fold(V("laws"), T(Q("eq", G(V("first"), "/operator"), C("add")), C(0.0), C(1.0)),
+        L([("value", Require(Q("in", Len(G(V("item"), "/value")), C([1, 3])),
+            At(G(V("item"), "/value"), T(Q("eq", Len(G(V("item"), "/value")), C(1)), C(0), V("axis"))), "actual-pigment-composition-extent"))],
+            T(Q("eq", G(V("first"), "/operator"), C("add")), A("add", V("acc"), V("value")), A("mul", V("acc"), V("value"))))), "axis")
+    define("pigment", ["pixels", "laws"], T(Q("eq", Len(V("laws")), C(0)), V("pixels"),
+        Require(Either(Q("eq", Len(V("laws")), C(1)),
+            Both(Q("eq", Len({"op": "unique", "value": Map(V("laws"), R(units=G(V("item"), "/units"), operator=G(V("item"), "/operator"),
+                boundary=G(V("item"), "/boundary")))}), C(1)),
+                _all(V("laws"), T(Q("eq", G(V("item"), "/operator"), C("add")), Q("eq", G(V("item"), "/composition"), C("additive")),
+                    Q("eq", G(V("item"), "/composition"), C("multiplicative")))))),
+            L([("first", At(V("laws"), C(0)))], call("pigment-law", V("pixels"), Merge(V("first"), R(value=combined)))),
+            "compatible-source-declared-pigment-composition")))
+
+
+def _raster_functions(functions, define, call, plan, policy):
+    height, width = plan["extent"][-2:]
+    count = height * width
+    frames = plan["extent"][0]
+    channels = plan["artwork_profile"]["channels"]
+    if channels not in (3, 4):
+        raise OwnedFault("invalid_resource_profile", "Native artwork consumes actual RGB or RGBA source pixels")
+    xy = List(Z("rem", V("pixel"), C(width)), Z("div", V("pixel"), C(width)))
+    sub = lambda a, b: Call("style.sub", a, b)
+    cross = lambda a, b: A("sub", A("mul", At(a, C(0)), At(b, C(1))), A("mul", At(a, C(1)), At(b, C(0))))
+    barycentric = L([("a", At(V("points"), C(0))), ("b", At(V("points"), C(1))), ("c", At(V("points"), C(2))),
+        ("ab", sub(V("b"), V("a"))), ("ac", sub(V("c"), V("a"))), ("ap", sub(V("point"), V("a"))),
+        ("area", cross(V("ab"), V("ac")))], Require(Q("gt", A("abs", V("area")), C(policy["minimumArea"])),
+            L([("v", A("div", cross(V("ap"), V("ac")), V("area"))), ("w", A("div", cross(V("ab"), V("ap")), V("area")))],
+                List(A("sub", A("sub", C(1.0), V("v")), V("w")), V("v"), V("w"))), "actual-nondegenerate-planar-sampling-cell"))
+    define("barycentric", ["points", "point"], barycentric)
+    define("contains", ["weights"], _all(V("weights"), Both(Q("ge", V("item"), C(0.0)), Q("le", V("item"), C(1.0)))))
+    selected_fields = lambda effect: Filter(V("fields"), Both(Q("eq", G(V("item"), "/mapping/region"), G(V("region"), "/id")),
+        Q("eq", G(V("item"), "/effect"), C(effect))))
+    opacity = L([("members", selected_fields("opacity"))], Require(Either(Q("le", Len(V("members")), C(1)),
+        _all(V("members"), Q("eq", G(V("item"), "/nativeDriver/composition", C(None)), C("multiplicative")))),
+        Fold(V("members"), G(V("region"), "/opacity"), L([("sample", At(G(V("item"), "/samples"), V("sampleIndex")))],
+            Require(Both(Q("eq", Len(G(V("sample"), "/value")), C(1)), Q("ge", At(G(V("sample"), "/value"), C(0)), C(0.0)),
+                Q("le", At(G(V("sample"), "/value"), C(0)), C(1.0))), A("mul", V("acc"), At(G(V("sample"), "/value"), C(0))),
+                "actual-native-opacity-field-range"))), "overlapping-opacity-needs-declared-native-composition"))
+    flow = L([("members", selected_fields("flow"))], Require(Either(Q("le", Len(V("members")), C(1)),
+        _all(V("members"), Q("eq", G(V("item"), "/nativeDriver/composition", C(None)), C("additive")))),
+        Fold(V("members"), C([0.0, 0.0]), Require(Both(Q("eq", G(V("item"), "/units"), C("px")),
+            Q("eq", Len(G(At(G(V("item"), "/samples"), V("sampleIndex")), "/value")), C(2))),
+            Call("style.add", V("acc"), G(At(G(V("item"), "/samples"), V("sampleIndex")), "/value")), "actual-image-native-flow-unit-and-extent")),
+        "overlapping-flow-needs-declared-native-composition"))
+    pigment = Map(selected_fields("pigment"), R(value=G(At(G(V("item"), "/samples"), V("sampleIndex")), "/value"),
+        units=G(V("item"), "/units"), operator=G(V("item"), "/nativeDriver/appearanceOperator"),
+        boundary=G(V("item"), "/nativeDriver/appearanceBoundary"), composition=G(V("item"), "/nativeDriver/composition", C("exclusive")),
+        source=G(V("item"), "/source"), driver=G(V("item"), "/id")))
+    cells = _flat(Map(G(V("artwork"), "/regions"), L([("opacity", opacity), ("flow", flow), ("pigment", pigment)],
+        Map(G(V("region"), "/faces"), L([
+            ("original", Map(V("face"), G(At(G(V("region"), "/points"), V("item")), "/position"))),
+            ("points", Map(V("face"), At(V("positions"), Z("add", G(V("region"), "/pointOffset"), V("item")))))],
+            Require(Both(Q("gt", A("mul", Call("style.area", V("original")), Call("style.area", V("points"))), C(0.0)),
+                Q("gt", A("abs", Call("style.area", V("points"))), C(policy["minimumArea"]))),
+                R(region=G(V("region"), "/id"), role=G(V("region"), "/role"), points=V("points"), original=V("original"),
+                    opacity=V("opacity"), flow=V("flow"), pigment=V("pigment"), layer=G(V("region"), "/layer"), face=V("face")),
+                "planar-deformation-preserves-actual-sampling-cell-orientation")), "face")), "region"))
+    define("cells", ["artwork", "positions", "fields", "sampleIndex"], cells)
+    hits = Filter(Map(V("cells"), L([("weights", call("barycentric", G(V("cell"), "/points"), V("point")))],
+        R(cell=V("cell"), weights=V("weights"), contains=call("contains", V("weights")))), "cell"), G(V("item"), "/contains"))
+    top = Fold(V("hits"), C(None), T(Q("eq", V("acc"), C(None)), V("item"),
+        T(Q("gt", G(V("item"), "/cell/layer"), G(V("acc"), "/cell/layer")), V("item"),
+            Require(Either(Q("ne", G(V("item"), "/cell/layer"), G(V("acc"), "/cell/layer")),
+                Q("eq", G(V("item"), "/cell/region"), G(V("acc"), "/cell/region"))), V("acc"), "explicit-order-for-overlapping-planar-regions"))))
+    define("hit", ["cells", "point"], L([("hits", hits)], top))
+    define("pixel", ["pixels", "channel", "x", "y"], At(G(V("pixels"), "/values"),
+        Z("add", Z("mul", V("channel"), C(count)), Z("add", Z("mul", V("y"), C(width)), V("x")))))
+    bilinear = L([("x0", _integer(A("floor", At(V("position"), C(0))))), ("y0", _integer(A("floor", At(V("position"), C(1))))),
+        ("x1", T(Q("eq", V("x0"), C(width - 1)), V("x0"), Z("add", V("x0"), C(1)))),
+        ("y1", T(Q("eq", V("y0"), C(height - 1)), V("y0"), Z("add", V("y0"), C(1)))),
+        ("dx", A("sub", At(V("position"), C(0)), V("x0"))), ("dy", A("sub", At(V("position"), C(1)), V("y0")))],
+        _sum(Map(C([[0, 0], [1, 0], [0, 1], [1, 1]]), A("mul",
+            T(Q("eq", At(V("corner"), C(0)), C(0)), A("sub", C(1.0), V("dx")), V("dx")),
+            T(Q("eq", At(V("corner"), C(1)), C(0)), A("sub", C(1.0), V("dy")), V("dy")),
+            call("pixel", V("pixels"), V("channel"), T(Q("eq", At(V("corner"), C(0)), C(0)), V("x0"), V("x1")),
+                T(Q("eq", At(V("corner"), C(1)), C(0)), V("y0"), V("y1")))), "corner")))
+    define("bilinear", ["pixels", "position", "channel"], bilinear)
+    generated = Map(Range(C(0), C(channels)), At(G(V("completion"), "/values"), Z("add",
+        Z("mul", Z("add", Z("mul", V("channel"), C(frames)), V("sampleIndex")), C(count)), V("pixel"))), "channel")
+    original = Map(Range(C(0), C(channels)), call("pixel", G(V("source"), "/pixels"), V("channel"), At(V("point"), C(0)), At(V("point"), C(1))), "channel")
+    source_position = T(Both(Q("eq", G(V("hit"), "/cell/points"), G(V("hit"), "/cell/original")),
+        Q("eq", G(V("hit"), "/cell/flow"), C([0.0, 0.0]))), V("point"),
+        Call("style.add", Map(C([0, 1]), _sum(Map(C([0, 1, 2]), A("mul", At(G(V("hit"), "/weights"), V("corner")),
+        At(At(G(V("hit"), "/cell/original"), V("corner")), V("axis"))), "corner")), "axis"), G(V("hit"), "/cell/flow"))
+        )
+    inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
+        Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
+    warped = L([("position", source_position), ("visible", T(inside, call("hit", V("originalCells"), V("position")), C(None))),
+        ("known", Both(Q("ne", V("visible"), C(None)), Q("eq", G(V("visible"), "/cell/region", C(None)), G(V("hit"), "/cell/region")))),
+        ("unchanged", Both(V("known"), Q("eq", V("position"), V("point")), Q("eq", G(V("hit"), "/cell/opacity"), C(1.0)),
+            Q("eq", Len(G(V("hit"), "/cell/pigment")), C(0)))),
+        ("sample", T(V("known"), Map(Range(C(0), C(channels)), call("bilinear", G(V("source"), "/pixels"), V("position"), V("channel")), "channel"), V("generated"))),
+        ("sample", call("pigment", V("sample"), G(V("hit"), "/cell/pigment"))),
+        ("background", T(Q("eq", V("originalHit"), C(None)), V("original"), V("generated"))),
+        ("alpha", A("mul", G(V("hit"), "/cell/opacity"), A("div", A("add", At(V("sample"), C(3)), C(1.0)), C(2.0))) if channels == 4 else G(V("hit"), "/cell/opacity")),
+        ("backgroundAlpha", A("div", A("add", At(V("background"), C(3)), C(1.0)), C(2.0)) if channels == 4 else C(1.0)),
+        ("outputAlpha", A("add", V("alpha"), A("mul", A("sub", C(1.0), V("alpha")), V("backgroundAlpha"))))],
+        R(values=T(V("unchanged"), V("original"), Map(Range(C(0), C(channels)), T(Q("eq", V("channel"), C(3)), A("sub", A("mul", C(2.0), V("outputAlpha")), C(1.0)),
+            T(Q("eq", V("outputAlpha"), C(0.0)), C(-1.0), A("div", A("add", A("mul", V("alpha"), At(V("sample"), V("channel"))),
+                A("mul", A("sub", C(1.0), V("alpha")), V("backgroundAlpha"), At(V("background"), V("channel")))), V("outputAlpha")))), "channel")),
+            inferred=Both({"op": "not", "value": V("unchanged")}, Either({"op": "not", "value": V("known")},
+                Both(Q("lt", V("alpha"), C(1.0)), Q("ne", V("originalHit"), C(None))))),
+            sourceCoordinate=V("position"), region=G(V("hit"), "/cell/region")))
+    define("sample-pixel", ["cells", "originalCells", "source", "completion", "sampleIndex", "pixel"], L([
+        ("point", xy), ("hit", call("hit", V("cells"), V("point"))), ("originalHit", call("hit", V("originalCells"), V("point"))),
+        ("original", original), ("generated", generated),
+        ("sample", T(Q("ne", V("hit"), C(None)), warped, T(Q("ne", V("originalHit"), C(None)),
+            R(values=V("generated"), inferred=C(True), sourceCoordinate=C(None), region=C(None)),
+            R(values=V("original"), inferred=C(False), sourceCoordinate=V("point"), region=C(None))))),
+        ("editable", At(G(V("source"), "/locality/editable"), V("pixel"))),
+        ("conflict", Both({"op": "not", "value": V("editable")}, Q("ne", G(V("sample"), "/values"), V("original"))))],
+        Merge(V("sample"), R(values=T(V("editable"), G(V("sample"), "/values"), V("original")),
+            protectedConflict=V("conflict"), originalPixelRetained={"op": "not", "value": V("editable")}))))
+    frame = L([("positions", G(At(G(V("solved"), "/frames"), V("sampleIndex")), "/points")),
+        ("cells", call("cells", V("artwork"), V("positions"), G(V("sampled"), "/fields"), V("sampleIndex"))),
+        ("pixels", Map(Range(C(0), C(count)), call("sample-pixel", V("cells"), V("originalCells"), V("source"), V("completion"), V("sampleIndex"), V("pixel")), "pixel"))],
+        R(cells=V("cells"), pixels=V("pixels"), protectedConflicts=Len(Filter(V("pixels"), G(V("item"), "/protectedConflict"))),
+            inferredPixels=Len(Filter(V("pixels"), G(V("item"), "/inferred")))))
+    define("render", ["artwork", "sampled", "solved", "source", "completion"], L([
+        ("extent", Require(Both(Q("eq", G(V("source"), "/pixels/shape"), C([1, channels, height, width])),
+            Q("eq", G(V("completion"), "/shape"), C([1, channels, frames, height, width])), G(V("solved"), "/converged")), C(True),
+            "actual-complete-source-and-temporal-pixel-extent-with-converged-contacts")),
+        ("supported", Require(_all(G(V("sampled"), "/fields"), Q("in", G(V("item"), "/effect"),
+            C(["displacement", "soft-trajectory", "hard-contact", "force", "opacity", "flow", "pigment"]))), C(True), "every-selected-artwork-field-has-an-actual-realization")),
+        ("originalCells", call("cells", V("artwork"), call("rest", V("artwork")), C([]), C(0))),
+        ("rendered", Map(Range(C(0), C(frames)), frame, "sampleIndex")),
+        ("protected", Require(Q("eq", _sum(Map(V("rendered"), G(V("item"), "/protectedConflicts"))), C(0)), C(True),
+            "actual-planar-motion-cannot-overwrite-protected-original-pixels"))],
+        R(media=R(shape=C([1, channels, frames, height, width]), values=_flat(Map(Range(C(0), C(channels)),
+            _flat(Map(V("rendered"), Map(G(V("frame"), "/pixels"), At(G(V("item"), "/values"), V("channel"))), "frame")), "channel"))),
+            frames=V("rendered"), sourceSha256=G(V("source"), "/sourceSha256"), sampling=C("inverse-planar-barycentric-bilinear"),
+            boundary=C("out-of-source-or-occluded-sample-needs-owned-inferred-completion"),
+            protectedOriginalPixels=C("exact-input-values"), inferredPixels=_sum(Map(V("rendered"), G(V("item"), "/inferredPixels"))),
+            completionAuthority=C("task-local-owned-generated-pixels; never-hidden-canonical-observations"),
+            independentAppearanceAndTemporalVerification=C("required"))))

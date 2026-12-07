@@ -91,9 +91,9 @@ pub struct BindingWitness {
     pub checks:BTreeSet<String>,pub dependency_fingerprint:String,pub epoch:u64,
     pub signature:String,
 }
-pub fn bind(offer:&Contract,required:&Contract,allowed_effects:&BTreeSet<String>,
-            witness:&BindingWitness,dependency_fingerprint:&str,epoch:u64,
-            verify:impl FnOnce(&BindingWitness)->Result<()>)->Result<Value> {
+/// Directional structural admission before independently observed conformance.
+/// Passing this check never creates a binding witness or grants execution.
+pub fn compatible(offer:&Contract,required:&Contract,allowed_effects:&BTreeSet<String>)->Result<()> {
     if offer.id!=required.id || offer.version!=required.version {
         return Err("E_INCOMPATIBLE: contract requires explicit version/semantic adapter".into());
     }
@@ -117,6 +117,12 @@ pub fn bind(offer:&Contract,required:&Contract,allowed_effects:&BTreeSet<String>
             return Err("E_INCOMPATIBLE: output fidelity".into());
         }
     }
+    Ok(())
+}
+pub fn bind(offer:&Contract,required:&Contract,allowed_effects:&BTreeSet<String>,
+            witness:&BindingWitness,dependency_fingerprint:&str,epoch:u64,
+            verify:impl FnOnce(&BindingWitness)->Result<()>)->Result<Value> {
+    compatible(offer,required,allowed_effects)?;
     // Richer logical preconditions cannot be assumed equivalent on type match.
     // The pinned independent witness covers the actual bound applicability.
     if witness.offer!=offer.fingerprint()? || witness.requirement!=required.fingerprint()? ||

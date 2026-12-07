@@ -217,7 +217,8 @@ class StyleActualEvidenceTests(unittest.TestCase):
                     records[0][field][next(iter(records[0][field]))] = "changed-after-authorization"
                 return records, {}
             provider = KnowledgeProvider("K04", lambda roots, grant, budget: [original], evidence_observer=observe)
-            item = SimpleNamespace(derivative="K04", evidence_roots=("actual-root",), grant="scope")
+            item = SimpleNamespace(derivative="K04", evidence_roots=("actual-root",), grant="scope", objective={},
+                authority="actual-independent-namespace", expected_revision=None)
             with self.assertRaises(OwnedFault) as raised:
                 provider.construct(item, None, budget())
             self.assertEqual(raised.exception.code, "stale_receipt")

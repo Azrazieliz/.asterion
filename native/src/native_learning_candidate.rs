@@ -204,6 +204,15 @@ impl NativeSession{
         let mut chunks=self.learning_transfer(work,configuration,native,b,cancel)?;
         for emitted in native["chunks"].as_array().ok_or("E_TYPE: emitted native executable chunks")?{
             if emitted.get("path").is_some()||emitted.get("hostMaterialized").is_some(){return Err("E_PERMISSION: candidate cannot manufacture an ambient source path".into());}
+            if let Some(span)=emitted.get("acquisitionSpan"){
+                if proposal["acquisitionPerformed"]!=true||proposal["sourceRevision"]!=state["baseline"]||emitted["kind"]!=ChunkKind::NATIVE.0{
+                    return Err("E_PERMISSION: acquired spans require the actual owner-bound numerical acquisition result".into());
+                }
+                let path=acquisition_storage::span_path(&work.root,span)?;let size=span["bytes"].as_u64().ok_or("E_TYPE: acquired native span extent")?;
+                let(hash,bytes)=file_digest(&path,size,b)?;
+                if bytes!=size||span["sha256"]!=hash{return Err("E_INTEGRITY: acquired immutable span changed before candidate materialization".into());}
+                chunks.push(json!({"kind":ChunkKind::NATIVE.0,"path":path,"length":size,"expectedSha256":hash,"expectedDigest":span["nativeDigest"]}));continue;
+            }
             let mut emitted=emitted.clone();if emitted["bytes"].get("nativeBytes").is_some(){emitted["bytes"]=emitted["bytes"]["nativeBytes"].clone();}chunks.push(emitted);
         }
         let limits=self.cycle_limits(configuration,b)?;let _working=self.reserve_external(limits.memory_bytes)?;

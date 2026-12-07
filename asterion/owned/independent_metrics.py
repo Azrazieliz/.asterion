@@ -1,0 +1,117 @@
+"""Construct real file-owned acceptance instruments for existing derivatives.
+
+Selectors and measurement policy are frozen into the owning native closure.
+The host still supplies independently held truth and actual decoded product
+observations through NativeIndependentInstrument. No expected result, media,
+trained evaluator or acceptance evidence is manufactured by this constructor.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+import math
+
+from .contracts import OwnedFault
+from .resolver_native import const, record
+
+
+MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
+    "waveform", "spectral-window", "assertions"})
+
+
+def fail(message, **details):
+    raise OwnedFault("invalid_instrument", message, **details)
+
+
+def pointer(value):
+    if not isinstance(value, str) or value and not value.startswith("/"):
+        fail("An independent selector must be an exact JSON pointer")
+    index = 0
+    while index < len(value):
+        if value[index] == "~":
+            if index + 1 == len(value) or value[index + 1] not in "01":
+                fail("An independent selector contains an invalid pointer escape")
+            index += 2
+        else:
+            index += 1
+
+
+def positive(specification, field, *, integral=False, zero=False):
+    value = specification.get(field)
+    if type(value) not in ((int,) if integral else (int, float)) or not math.isfinite(value) or value < 0 or value == 0 and not zero:
+        fail("An independent measurement bound must be explicit and finite", field=field)
+    return value
+
+
+def validate(specification):
+    if not isinstance(specification, dict) or specification.get("schema") != "asterion.independent-measurement/1":
+        fail("A concrete independent measurement requires its actual policy schema")
+    spec = deepcopy(specification)
+    if spec.get("measure") not in MEASURES or spec.get("kind") not in {"exact", "empirical"}:
+        fail("The selected independent algorithm or observation kind is unavailable")
+    if not all(isinstance(spec.get(key), str) and 0 < len(spec[key]) <= 1024 for key in ("metric", "observationScope")):
+        fail("Each independent instrument needs its frozen metric and precise observation scope")
+    maximum = positive(spec, "maximumElements", integral=True)
+    checks = positive(spec, "maximumChecks", integral=True)
+    pointer(spec.get("actual"))
+    pointer(spec.get("truth"))
+    if spec["kind"] == "exact":
+        positive(spec, "maximumLoss", zero=True)
+        if spec["measure"] in {"canonical-set", "protected-rgba", "assertions"} and spec["maximumLoss"] != 0:
+            fail("Exact set, protected-content and invariant gates permit no failed required observation")
+    else:
+        positive(spec, "lossNormalization")
+    measure = spec["measure"]
+    if measure in {"numeric", "point-samples", "waveform"}:
+        positive(spec, "scale")
+    if measure == "numeric" and spec.get("aggregation") not in {"mae", "rmse", "maximum"}:
+        fail("Numerical aggregation must be fixed before observing results")
+    if measure == "sequence-edits" and spec.get("tokenization") not in {"literal-tokens", "unicode-scalars", "whitespace-words"}:
+        fail("Text or phonetic alignment requires its explicit independent tokenization")
+    if measure == "point-samples" and positive(spec, "dimensions", integral=True) > 4:
+        fail("Independent coordinate sampling supports one through four dimensions")
+    if measure == "waveform":
+        if positive(spec, "maximumLag", integral=True, zero=True) >= maximum or positive(spec, "minimumOverlap", integral=True) > maximum:
+            fail("Acoustic alignment must stay within its admitted actual sample extent")
+    if measure == "spectral-window":
+        window = positive(spec, "windowSamples", integral=True)
+        positive(spec, "magnitudeFloor")
+        bins = spec.get("bins")
+        if window > maximum or not isinstance(bins, list) or not 0 < len(bins) <= checks:
+            fail("Independent spectral observations need a bounded unique frozen frequency grid")
+        if any(type(index) is not int or not 0 <= index <= window // 2 for index in bins):
+            fail("A spectral sample lies beyond its actual Nyquist grid")
+        if len(set(bins)) != len(bins):
+            fail("A frozen spectral grid cannot count one observation more than once")
+    if measure == "assertions":
+        rows = spec.get("checks")
+        if not isinstance(rows, list) or not 0 < len(rows) <= checks:
+            fail("An exact observation needs actual bounded independent predicates")
+        for row in rows:
+            if not isinstance(row, dict) or set(row) not in ({"actual", "truth", "relation"}, {"actual", "literal", "relation"}):
+                fail("Each exact predicate uses one independent expected source")
+            pointer(row["actual"])
+            if "truth" in row:
+                pointer(row["truth"])
+            if row["relation"] not in {"equal", "different", "less-or-equal", "greater-or-equal", "member", "exact-set"}:
+                fail("The exact predicate has no native independent implementation")
+    return spec
+
+
+def compile_instrument(descriptor):
+    if not isinstance(descriptor, dict) or set(descriptor) != {"operation", "specification", "export_policy", "max_input_bytes"}:
+        fail("An independent instrument descriptor must contain its code policy, export authority and complete input grant")
+    operation = descriptor["operation"]
+    if not isinstance(operation, str) or not operation.startswith("evaluation.measure/") or len(operation) > 256 or any(char.isspace() for char in operation):
+        fail("Independent exports use an exact named evaluation operation")
+    maximum = positive(descriptor, "max_input_bytes", integral=True)
+    if not isinstance(descriptor["export_policy"], dict):
+        fail("Independent invocation needs an actual file-owner export policy")
+    spec = validate(descriptor["specification"])
+    from ..knowledge_providers import ordinary_contract
+    contract = ordinary_contract("independent-measurement", operation, ["observation"], ["measurement"])
+    body = record(measurement={"op": "independent.measure", "spec": const(spec),
+        "request": {"op": "input", "path": "/observation"}})
+    program = {"schema": "asterion.program/1", "numericPolicy": "strict-reference-v1", "functions": {}, "body": body}
+    return {"operation": operation, "program": program, "contract": contract, "max_input_bytes": maximum,
+        "export_policy": deepcopy(descriptor["export_policy"]), "metric": spec["metric"], "kind": spec["kind"],
+        "observation_scope": spec["observationScope"], "request_role": "observation", "result_role": "measurement"}

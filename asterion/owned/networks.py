@@ -319,6 +319,13 @@ class MediaFlow(nn.Module):
         return self.output(x)
 
 
+class AnimeModel(MediaFlow):
+    """Independent global image generation and editable analytic construction."""
+    def __init__(self,spec):
+        super().__init__(spec)
+        self.analytic_drawing=NativeSequence(spec)
+
+
 class RealisticModel(MediaFlow):
     """Independent image fields and calibrated physical scene inference."""
     def __init__(self, spec):
@@ -346,6 +353,19 @@ class AnimationModel(MediaFlow):
         super().__init__(spec)
         self.spatial_plan = NativeSequence(spec)
         self.spatial_scene = NativeSequence(spec)
+        self.artwork_plan = NativeSequence(spec)
+        self.artwork_source_context = nn.Linear(spec.latent_channels, spec.context_width)
+
+    def artwork_context(self, image, native, native_mask=None):
+        """Observe the actual flat source before proposing native 2D regions."""
+        if image.ndim != 4:
+            raise OwnedFault("invalid_input", "Artwork correspondence requires its actual source image")
+        latent = self.codec.encode(image[:, :, None])
+        fields = self.artwork_source_context(latent.flatten(2).transpose(1, 2))
+        if native_mask is None:
+            native_mask = torch.ones((native.shape[0], 1, 1, native.shape[1]), device=native.device, dtype=torch.bool)
+        mask = torch.ones((native.shape[0], 1, 1, fields.shape[1]), device=native.device, dtype=torch.bool)
+        return torch.cat((native, fields), 1), torch.cat((native_mask, mask), -1)
 
 
 class SoundModel(nn.Module):
@@ -460,6 +480,7 @@ class GeometryModel(nn.Module):
         self.spec = spec
         self.program = NativeSequence(spec)
         self.native_structure = NativeSequence(spec)
+        self.reference_observation = NativeSequence(spec)
         self.coordinates = nn.Linear(spec.width, 3)
         self.normals = nn.Linear(spec.width, 3)
         self.uv = nn.Linear(spec.width, 2)
@@ -654,7 +675,7 @@ def create_model(spec: Architecture):
     elif spec.profile == "E02":
         model = RealisticModel(spec)
     elif spec.profile == "E01":
-        model = MediaFlow(spec)
+        model = AnimeModel(spec)
     else:
         classes = {"E03": GeometryModel, "E05": SoundModel, "E06": VoiceModel,
                    "E07": WritingModel, "E08": PerceptionModel, "E09": CreatorModel}

@@ -16,7 +16,7 @@ from .identification_native import all_, keys, object_
 
 
 DERIVATIVES = tuple([f"K{i:02}" for i in range(1, 8)] + [f"E{i:02}" for i in range(1, 10)])
-KERNELS = ("tensor.program", "tensor.flow", "native.program", "sequence.encode", "sequence.decode",
+KERNELS = ("tensor.program", "tensor.flow", "tensor.acquire", "native.program", "sequence.encode", "sequence.decode",
            "media.encode", "media.decode", "media.render", "media.transport", "signal.program", "mechanics.program", "geometry.ray-query")
 LEARNED = ("tensor.program", "tensor.flow", "sequence.encode", "sequence.decode")
 
@@ -136,6 +136,9 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
         ("contract", call("closure.bind-value", get(var("row"), "/contract"), var("ids"))),
         ("contract_valid", require(and_(compare("eq", get(var("contract"), "/owner_revision"), const("self")),
             compare("eq", get(var("contract"), "/numeric_policy"), const("strict-reference-v1"))), const(True), "actual-self-bound-operation-contract")),
+        ("acquisition_valid", require(branch(compare("eq", get(var("row"), "/kernel"), const("tensor.acquire")),
+            and_(compare("eq", get(var("contract"), "/effects"), const(["candidate:parameters"])),
+                compare("eq", get(var("program"), "/schema"), const("asterion.native-acquisition/1"))), const(True)), const(True), "separately-authorized-native-acquisition-effect")),
         ("body", call("closure.core-body", get(var("row"), "/kernel"), var("program_id"))),
         ("digest", {"op": "chunk.digest", "kind": const(6), "bytes": var("body")}),
         ("sha256", {"op": "bytes.sha256", "bytes": var("body")}),
@@ -146,6 +149,7 @@ def closure_functions(namespace, *, asset_catalog, maximum_input_bytes):
                 bodySha256=var("sha256"), entry=const("run"), abi=const("asterion.native/1"), imports=const(["length", "read", "allocate", "write", "request"]),
                 numericalPolicy=const("strict-reference-v1"), mode=get(var("row"), "/mode"), effects=get(var("contract"), "/effects"),
                 origin=const("asterion-developed"), acquisitionState=branch(var("learned"), const("trained_candidate"), const("source-constructed")),
+                acquisitionGrantRequired=compare("eq", get(var("row"), "/kernel"), const("tensor.acquire")),
                 acquiredAssets=var("acquired"))),
         chunk=record(kind=const(6), bytes=var("body"), expectedSha256=var("sha256")), ownedRoot=var("digest"), assets=var("assets"))))
     return functions

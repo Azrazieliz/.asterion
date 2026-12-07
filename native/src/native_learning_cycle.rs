@@ -271,12 +271,22 @@ impl NativeSession{
                 if configuration["acquisitionAuthorized"]!=true{state["pending"]=json!("Future acquisition requires its separately granted execution authority.");return Ok(())}
                 let public=json!({"proposal":state["proposal"],"owner":state["owner"],"baseline":state["baseline"],"episodes":state["episodes"]});
                 let inputs=bind(&acquisition["inputs"],&public,b,0)?;
-                let outcome=self.invoke_metered(&json!({"operation":operation,"revision":state["baseline"],"inputs":inputs,"seed":acquisition["seed"]}),b,cancel)?;
+                let checkpoint=state.get("acquisitionCheckpoint").filter(|value|!value.is_null());
+                let storage=Arc::new(acquisition_storage::Storage::open(&work.root,work.storage,checkpoint,b)?);
+                let outcome=self.invoke_owned_acquisition(&json!({"operation":operation,"revision":state["baseline"],"inputs":inputs,"seed":acquisition["seed"]}),
+                    &state["episodes"],checkpoint,storage,b,cancel)?;
+                if outcome["result"]["complete"]==false{
+                    state["acquisitionCheckpoint"]=outcome["result"]["checkpoint"].clone();
+                    state["acquisitionProgress"]=json!({"step":outcome["result"]["checkpoint"]["step"],"last":outcome["result"]["last"],"receipt":outcome["receipt"]});
+                    state["pending"]=json!("Actual owned parameter acquisition has a durable bounded continuation.");return Ok(());
+                }
                 if outcome["result"]["sourceRevision"]!=state["baseline"]||outcome["result"]["canonicalWrite"]!=false||
                     outcome["result"]["acquisitionPerformed"]!=true||!outcome["result"]["nativeCandidate"].is_object(){
                     return Err("E_INCOMPLETE: actual acquisition did not materialize an owned callable candidate".into());
                 }
-                state["acquisition"]=outcome.clone();state["proposal"]=outcome;state["phase"]=json!("materialization");
+                state["acquisitionCheckpoint"]=Value::Null;
+                state["acquisitionProgress"]=json!({"step":outcome["result"]["steps"],"last":outcome["result"]["last"],"receipt":outcome["receipt"]});
+                state["proposal"]=outcome;state["phase"]=json!("materialization");
             }
             "materialization"=>{self.learning_materialize(work,configuration,plan,state,b,&cancel)?;state["phase"]=json!("development");}
             "development"=>{

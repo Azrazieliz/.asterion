@@ -58,7 +58,7 @@ def native_dispatch_body(program_id, *, max_input_bytes, kernel="tensor.program"
     """
     if not 0 < max_input_bytes < 2**31 - 1024:
         raise OwnedFault("invalid_budget", "Portable input extent")
-    if kernel not in ("tensor.program", "tensor.flow", "native.program", "sequence.encode", "sequence.decode", "media.encode", "media.decode", "media.render", "media.transport", "signal.program", "mechanics.program", "geometry.ray-query"):
+    if kernel not in ("tensor.program", "tensor.flow", "tensor.acquire", "native.program", "sequence.encode", "sequence.decode", "media.encode", "media.decode", "media.render", "media.transport", "signal.program", "mechanics.program", "geometry.ray-query"):
         raise OwnedFault("unsupported_kernel", "Portable dispatcher kernel is not an admitted generic program runtime")
     def cbor_text(value):
         raw = value.encode("utf-8")
@@ -237,7 +237,7 @@ class OwnedNeutralMaterializer:
                     raise OwnedFault("corrupt_closure", "Owned program source changed")
                 reference = inline(raw)
                 resource("owned:source", {"name": name, "mime": "text/x-python", "size": len(raw), "chunks": [reference]})
-            specialized = {**manifest, "parameters": parameter_descriptors}
+            specialized = {**manifest, "parameters": parameter_descriptors, "native_model_revision": revision}
             if item.derivative == "E09":
                 # The actual E09 file owns these bytes. A portable constructor
                 # may transfer only real acquired parameters from this catalog;
@@ -293,7 +293,8 @@ class OwnedNeutralMaterializer:
             if acquired is not None:
                 payload.update(parameters=acquired["parameters"], acquisition=acquired["lineage"],
                                acquisitionState=acquired["state"], evidence=acquired["evidence_roots"],
-                               parameterAcquisition={name: acquisition[name] for name in sorted(required)})
+                               parameterAcquisition={name: acquisition[name] for name in sorted(required)},
+                               nativeModelRevision=acquired["native_model_revision"])
             records["mechanisms"][identity] = {"id": identity, "kind": "Mechanism", "type": "owned:learned-closure" if acquired else "owned:program-closure",
                                                "payload": payload}
             return identity
@@ -358,6 +359,31 @@ class OwnedNeutralMaterializer:
         for descriptor in native.get("native_codecs", ()):
             operations[descriptor["operation"]] = mechanism(descriptor["program"], descriptor["kernel"],
                 descriptor["contract"], descriptor["max_input_bytes"])
+        if native.get("independent_measurements"):
+            from .independent_metrics import compile_instrument
+            measured = native["data"].setdefault("independentMeasurementOperations", {})
+            for descriptor in native["independent_measurements"]:
+                compiled = compile_instrument(descriptor)
+                name, metric = compiled["operation"], compiled["metric"]
+                if name in operations or metric in measured:
+                    raise OwnedFault("identity_collision", "Two independent instruments claim the same operation or metric")
+                identity = mechanism(compiled["program"], "native.program", compiled["contract"], compiled["max_input_bytes"])
+                operations[name] = identity
+                operation_exports[name] = {"object": identity, "contract": compiled["contract"], "policy": compiled["export_policy"],
+                    "closureRoots": [{"table": "mechanisms", "id": identity}]}
+                measured[metric] = {"operation": name, "mechanism": identity, "contract": compiled["contract"]["id"],
+                    "requestRole": compiled["request_role"], "resultRole": compiled["result_role"], "kind": compiled["kind"],
+                    "scope": compiled["observation_scope"], "independence": "requires-separate-owner-and-frozen-truth-binding"}
+        if native.get("conformance_suites"):
+            from .semantic_conformance import prepare_suite
+            suites = native["data"].setdefault("conformanceSuites", {})
+            for descriptor in native["conformance_suites"]:
+                if descriptor["id"] in suites:
+                    raise OwnedFault("identity_collision", "Independent conformance suite identity is already owned")
+                payload = prepare_suite(descriptor, native["data"].get("independentMeasurementOperations", {}))
+                identity = resource("interop:conformance-suite", payload)
+                suites[descriptor["id"]] = {"object": identity, "contract": payload["requiredContract"]["id"],
+                    "scope": payload["scope"], "requiresActualIndependentExecution": True}
         if native.get("production_plans"):
             from .production_native import compile_production
             for descriptor in native["production_plans"]:
@@ -431,6 +457,26 @@ class OwnedNeutralMaterializer:
         export_descriptor = native.get("profile_export")
         if not export_descriptor or not all(key in export_descriptor for key in ("contract", "policy")):
             raise OwnedFault("incomplete_candidate", "Actual derivative export contract and policy are required")
+        # All actual acquired graphs, including the owned request interpreter,
+        # retain a separately granted native fitting route in the same file.
+        # Construction emits source only; ordinary invocation remains pure.
+        from .portable_acquisition import compile_acquisition
+        acquisition = compile_acquisition(records, model_cache, numerical_policy=native.get("acquisition_policy"))
+        if acquisition is not None:
+            name = acquisition["operation"]
+            if name in operations or name in exports:
+                raise OwnedFault("identity_collision", "The file already defines its native parameter-acquisition operation")
+            identity = mechanism(acquisition["program"], "tensor.acquire", acquisition["contract"], acquisition["maximumInputBytes"])
+            body = records["mechanisms"][identity]["payload"]
+            body["acquisitionGrantRequired"] = True
+            body["effects"] = ["candidate:parameters"]
+            operations[name] = identity
+            native["data"].setdefault("nativeAcquisitionOperations", {})[name] = {
+                "mechanism": identity, "program": body["program"], "source": "authenticated-operational-episodes",
+                "graphs": sorted(acquisition["program"]["graphs"]), "parameters": sorted(acquisition["program"]["parameters"]),
+                "canonicalWrite": False, "independentReleaseRequired": True}
+            exports[name] = {"object": identity, "contract": acquisition["contract"], "policy": deepcopy(export_descriptor["policy"]),
+                "closureRoots": [{"table": "mechanisms", "id": identity}]}
         # The writer builds the closure only after all new records have actual
         # hashes, recursively including the profile's operation/program roots.
         roots = list(export_descriptor.get("closureRoots", ()))

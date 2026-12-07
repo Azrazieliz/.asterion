@@ -4,6 +4,60 @@
 use super::*;
 
 impl NativeSession{
+    pub(super) fn action_cooperation(&self,payload:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<(Vec<Value>,Vec<Value>)>{
+        let declared=payload["cooperationSlots"].as_array();
+        if !payload["producerRole"].is_string()&&declared.is_none_or(Vec::is_empty){return Ok((Vec::new(),Vec::new()));}
+        let available=self.contextual_clips_metered(cancel,b)?.into_iter().flat_map(|clip|clip["offers"].as_array().cloned().unwrap_or_default())
+            .filter(|offer|offer["bindingStatus"]=="bound").collect::<Vec<_>>();
+        let producers=available.iter().filter(|offer|payload["producerRole"].is_string()&&offer["semanticRole"]==payload["producerRole"]).cloned().collect();
+        let mut slots=Vec::new();let mut ids=BTreeSet::new();
+        for declaration in declared.into_iter().flatten(){
+            b.charge(1,0)?;let id=operative::field(declaration,"id")?;let role=operative::field(declaration,"semanticRole")?;
+            if id.is_empty()||role.is_empty()||!ids.insert(id.to_owned())||!declaration["multiple"].is_boolean(){return Err("E_TYPE: unique declared native cooperation slot".into());}
+            let required=declaration.get("requiredContract").map(|value|serde_json::from_value::<operative::contracts::Contract>(value.clone())).transpose()?;
+            let fingerprint=required.as_ref().map(operative::contracts::Contract::fingerprint).transpose()?;
+            let mut slot=declaration.clone();slot["requiredFingerprint"]=json!(fingerprint);
+            slot["offers"]=json!(available.iter().filter(|offer|offer["semanticRole"]==role&&
+                fingerprint.as_ref().is_none_or(|required|offer["binding"]["requirement"]==*required)&&
+                (declaration["requiresQuery"]!=true||offer["grantedOperations"].as_array().is_some_and(|operations|operations.iter().any(|operation|operation=="query"))))
+                .collect::<Vec<_>>());
+            b.output(&slot)?;slots.push(slot);
+        }Ok((producers,slots))
+    }
+    pub(super) fn validate_action_cooperation(&self,payload:&Value,inputs:&serde_json::Map<String,Value>,contract:&operative::contracts::Contract,
+            b:&mut Budget<'_>,cancel:&AtomicBool)->Result<()>{
+        if payload["cooperationSlots"].as_array().is_none_or(Vec::is_empty){return Ok(());}
+        let(_,slots)=self.action_cooperation(payload,b,cancel)?;
+        for slot in slots{
+            let id=operative::field(&slot,"id")?;
+            if !contract.inputs.contains_key(id){return Err("E_INCOMPLETE: native cooperation slot is not an actual mechanism input".into());}
+            let value=inputs.get(id).unwrap_or(&Value::Null);let selected=if slot["multiple"]==true{
+                if value.is_null(){Vec::new()}else{value.as_array().ok_or("E_TYPE: multiple native operation selections")?.iter().collect::<Vec<_>>()}
+            }else if value.is_null(){Vec::new()}else{vec![value]};
+            if slot["required"]==true&&selected.is_empty(){return Err("E_INCOMPLETE: required native cooperation is not selected".into());}
+            let offered=slot["offers"].as_array().ok_or("E_INTERNAL: actual cooperation offers")?;
+            if selected.len()>offered.len()||slot["maximumSelections"].as_u64().is_some_and(|maximum|selected.len()as u64>maximum){return Err("E_SCOPE: native cooperation selection extent".into());}
+            let mut seen=BTreeSet::new();
+            for selection in selected{
+                let fields=selection.as_object().ok_or("E_TYPE: native cooperation handle")?;
+                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers")){
+                    return Err("E_PERMISSION: a cooperation choice cannot add producer inputs or host authority".into());
+                }
+                let key=(operative::field(selection,"namespace")?,operative::field(selection,"revision")?,operative::field(selection,"operation")?);
+                if !seen.insert(key){return Err("E_IDENTITY: duplicate native cooperation selection".into());}
+                let found=offered.iter().any(|offer|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter()
+                    .all(|field|selection.get(*field).is_some()&&selection[*field]==offer[*field])&&
+                    selection.get("selector").is_none_or(|selector|selector.as_str().is_some_and(|value|value==offer["selector"].as_str().unwrap_or(""))));
+                if !found{return Err("E_REVOKED: selected native cooperation is unavailable, stale or not exactly compatible".into());}
+                if let Some(drivers)=selection.get("drivers"){
+                    if slot["semanticRole"]!="asterion:motion/sample-times"||drivers.as_array().is_none_or(|rows|rows.iter().any(|id|id.as_str().is_none_or(str::is_empty))){
+                        return Err("E_TYPE: selected source-owned Motion driver identifiers".into());
+                    }
+                }
+                b.charge(crate::native_program::value_bytes(selection,b.limits.memory_bytes,0)?.div_ceil(32)+1,0)?;
+            }
+        }Ok(())
+    }
     fn action_record(&self,source:&PackageSnapshot,kind:&str,id:&str,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if source.namespace()==self.source.namespace()&&source.revision()==self.source.revision(){
             return source.record(kind,id,b)?.ok_or_else(||"E_REFERENT: native action declaration".into());
@@ -44,11 +98,10 @@ impl NativeSession{
             if let Some(fields)=defaults.as_object(){for(name,value)in fields{supplied.insert(name.clone(),value.clone());}}
         }
         if q["operation"]=="prepare"{
-            let offers=if payload["producerRole"].is_string(){self.contextual_clips_metered(&cancel,b)?.into_iter()
-                .flat_map(|clip|clip["offers"].as_array().cloned().unwrap_or_default()).filter(|offer|offer["semanticRole"]==payload["producerRole"]&&offer["bindingStatus"]=="bound").collect::<Vec<_>>()}else{Vec::new()};
+            let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
             let result=json!({"actionPrompt":{"execution":"single","namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":supplied,"contract":contract,
-                "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,
+                "parameterControls":payload["parameterControls"],"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,"cooperationSlots":cooperation,
                 "selection":self.view_state["selected"]}});
             b.output(&result)?;return Ok(result);
         }
@@ -61,6 +114,7 @@ impl NativeSession{
             if actual.get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: input conflicts with the signed action binding".into());}
             supplied.insert(name.clone(),value.clone());
         }}
+        self.validate_action_cooperation(payload,&supplied,&contract,b,&cancel)?;
         let creative=action["mode"]=="creative"||mechanism["payload"]["mode"]=="creative";
         let context=json!({"schema":"asterion.action-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
             "owner":{"namespace":source.namespace(),"revision":source.revision()},"object":q["object"],"action":q["action"],

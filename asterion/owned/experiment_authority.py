@@ -27,6 +27,8 @@ HOST_METHODS = {
         "/coordinators", "/independentEvaluators", "/transactionGrant", "/signingKeyFile"},
     "nativeEvolution": TRUST | {"/ledger", "/evaluatorNamespace", "/signingKeyFile", "/evaluationGrant", "/executionAuthorized",
         "/evaluatorFile", "/truthFile", "/evidenceFiles", "/maximumEvidenceBytes", "/target/candidateFile", "/target/baselineFile"},
+    "nativeConformance": frozenset({"/journal", "/evaluator/namespace", "/evaluator/revision", "/evaluator/signingKeyFile",
+        "/evaluationGrant", "/executionAuthorized", "/maximumCases", "/maximumRecordBytes", "/maximumInvocationWork"}),
     "derivativeTask": frozenset(),
     "derivativeAction": frozenset(),
     "nativeExperience": frozenset({"/publicationGrant"}),
@@ -39,6 +41,7 @@ OPERATIONS = {
     "nativeTransaction": {"coherentState", "state", "inspect", "proposalDigest", "prepared", "coordinatorDecision", "recordCoordinator",
         "initialize", "prepare", "decide", "recover", "signProposal", "signDecision", "signCoordinator"},
     "nativeEvolution": {"allocation", "inspect", "allocate", "evaluate", "review", "promotionWitness", "signPolicy", "signPartition", "signBatch"},
+    "nativeConformance": {"evaluate"},
     "derivativeTask": {"prepare", "start", "run", "pause", "resume", "cancel", "recover", "list", "state", "result"},
     "derivativeAction": {"prepare", "invoke"},
     "nativeExperience": {"policy", "capture", "learn", "abstract"},
@@ -55,7 +58,7 @@ READ_ONLY = {
 SENSITIVE_FIELDS = frozenset(pointer[1:] for pointers in HOST_METHODS.values() for pointer in pointers if pointer.count("/") == 1) - {"namespace", "profile", "maximumCandidateBytes", "maximumEvidenceBytes"}
 CHUNK_PATH = re.compile(r"/chunks/(0|[1-9][0-9]*)/path\Z")
 PATH_FIELDS = frozenset({"/path", "/stagingPath", "/baseFile", "/candidateFile", "/signingKeyFile", "/journal", "/coordinatorJournal",
-    "/ledger", "/evaluatorFile", "/truthFile", "/target/candidateFile", "/target/baselineFile"})
+    "/ledger", "/evaluatorFile", "/truthFile", "/target/candidateFile", "/target/baselineFile", "/evaluator/signingKeyFile"})
 
 
 def fail(message, **details):
