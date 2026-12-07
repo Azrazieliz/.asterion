@@ -716,9 +716,209 @@ fn ugoira(bytes:&[u8],inputs:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)-
         "colorProfiles":"retained-in-original-resource; no colorimetric calibration asserted",
         "zeroDelayMeaning":"source-declared-as-fast-as-possible"}),total))
 }
+// Native GIF87a/89a acquisition. The decoder preserves actual frame timing,
+// color tables, interlace and disposal; it never invents an FPS.
+#[derive(Clone,Copy,Default)]
+struct GifControl{delay:u16,disposal:u8,transparent:Option<u8>}
+struct GifSource<'a>{bytes:&'a[u8],at:usize}
+impl<'a> GifSource<'a>{
+    fn take(&mut self,n:usize)->Result<&'a[u8]>{
+        let data=span(self.bytes,self.at,n)?;
+        self.at=self.at.checked_add(n).ok_or("E_LIMIT: GIF source offset")?;Ok(data)
+    }
+    fn byte(&mut self)->Result<u8>{Ok(self.take(1)?[0])}
+    fn sub_blocks(&mut self,maximum:usize,retain:bool,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+        let mut out=Vec::new();let mut total=0usize;
+        loop{
+            let n=usize::from(self.byte()?);if n==0{break;}
+            total=total.checked_add(n).filter(|n|*n<=maximum).ok_or("E_BUDGET: GIF sub-block extent")?;
+            b.charge(n as u64+1,c)?;let block=self.take(n)?;
+            if retain{
+                let needed=out.len().checked_add(n).ok_or("E_LIMIT: GIF sub-block extent")?;
+                if needed>out.capacity(){
+                    let new=needed.max(out.capacity().saturating_mul(2)).min(maximum);
+                    let old=out.capacity();b.reserve(new as u64)?;
+                    out.try_reserve_exact(new-out.len())?;b.release(old as u64);
+                }
+                out.extend_from_slice(block);
+            }
+        }Ok(out)
+    }
+}
+fn gif_palette<'a>(source:&mut GifSource<'a>,packed:u8,b:&mut Budget,c:&AtomicBool)->Result<Option<&'a[u8]>>{
+    if packed&0x80==0{return Ok(None);}
+    let entries=1usize<<(usize::from(packed&7)+1);
+    let extent=amount(entries,3)?;b.charge(extent as u64,c)?;Ok(Some(source.take(extent)?))
+}
+fn gif_color(palette:&[u8],index:u8)->Result<image::Rgba<u8>>{
+    let start=usize::from(index)*3;let color=palette.get(start..start+3).ok_or("E_MEDIA: GIF color index outside actual palette")?;
+    Ok(image::Rgba([color[0],color[1],color[2],255]))
+}
+fn gif_lzw(compressed:&[u8],minimum:u8,pixels:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
+    if !(2..=8).contains(&minimum)||compressed.is_empty(){return Err("E_MEDIA: GIF LZW code size".into());}
+    let clear=1usize<<minimum;let stop=clear+1;let mut next=stop+1;
+    let mut width=usize::from(minimum)+1;let mut bit=0usize;
+    let mut previous=None::<usize>;let mut initialized=false;let mut ended=false;
+    // Fixed 4096-entry dictionary: one prefix and octet per entry, never
+    // expand an unbounded allocation for a compressed phrase.
+    let scratch=4096usize*4;b.reserve(scratch as u64)?;
+    let mut prefix=[0u16;4096];let mut suffix=[0u8;4096];let mut stack=[0u8;4096];
+    let mut output=vector::<u8>(pixels,b)?;
+    let extent=compressed.len().checked_mul(8).ok_or("E_LIMIT: GIF LZW bit extent")?;
+    while bit.checked_add(width).is_some_and(|end|end<=extent){
+        b.charge(1,c)?;let mut code=0usize;
+        for shift in 0..width{let at=bit+shift;code|=usize::from((compressed[at/8]>>(at%8))&1)<<shift;}
+        bit+=width;
+        if code==clear{next=stop+1;width=usize::from(minimum)+1;previous=None;initialized=true;continue;}
+        if !initialized{return Err("E_MEDIA: GIF LZW initial clear is missing".into());}
+        if code==stop{ended=true;break;}
+        let special=code==next;
+        if code>next||code>=4096||special&&previous.is_none(){return Err("E_MEDIA: invalid GIF LZW dictionary reference".into());}
+        let mut current=if special{previous.ok_or("E_MEDIA: GIF LZW previous code")?}else{code};
+        let mut length=0usize;
+        while current>=clear{
+            b.charge(1,c)?;
+            if current<=stop||current>=next||length>=stack.len()-1{return Err("E_MEDIA: GIF LZW dictionary chain".into());}
+            stack[length]=suffix[current];length+=1;
+            let parent=usize::from(prefix[current]);
+            if parent>=current{return Err("E_MEDIA: cyclic GIF LZW dictionary".into());}
+            current=parent;
+        }
+        let first=u8::try_from(current)?;stack[length]=first;length+=1;
+        let emitted=length+usize::from(special);
+        if output.len().checked_add(emitted).is_none_or(|n|n>pixels){return Err("E_INTEGRITY: GIF raster exceeds descriptor extent".into());}
+        b.charge(emitted as u64,c)?;
+        output.extend(stack[..length].iter().rev().copied());if special{output.push(first);}
+        if let Some(old)=previous{
+            if next<4096{prefix[next]=u16::try_from(old)?;suffix[next]=first;next+=1;
+                if next==(1usize<<width)&&width<12{width+=1;}
+            }
+        }
+        previous=Some(code);
+    }
+    if !ended||output.len()!=pixels{return Err("E_TRUNCATED: complete GIF LZW raster/end code".into());}
+    b.release(scratch as u64);Ok(output)
+}
+fn gif(bytes:&[u8],program:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<RgbaImage>,Vec<(Time,Option<Time>)>,Value,usize)>{
+    let maximum=required(program,"maximumFrames")?;let maximum_pixels=required(program,"maximumPixels")?;
+    let maximum_frame=required(program,"maximumFramePixels")?;let metadata_limit=required(program,"maximumMetadataBytes")?;
+    let encoded_limit=required(program,"maximumEncodedFrameBytes")?;
+    let mut source=GifSource{bytes,at:0};let signature=source.take(6)?;
+    if signature!=b"GIF87a"&&signature!=b"GIF89a"{return Err("E_MEDIA: GIF signature".into());}
+    let descriptor=source.take(7)?;
+    let width=u32::from(le16(descriptor,0)?);let height=u32::from(le16(descriptor,2)?);
+    let pixels=usize::try_from(u64::from(width)*u64::from(height))?;
+    if pixels==0||pixels>maximum_frame||pixels>maximum_pixels{return Err("E_BUDGET: GIF logical canvas".into());}
+    let global=gif_palette(&mut source,descriptor[4],b,c)?;
+    let background=descriptor[5];
+    let opaque_background=global.map(|palette|gif_color(palette,background)).transpose()?;
+    let transparent=image::Rgba([0,0,0,0]);
+    let canvas_bytes=amount(pixels,4)?;b.reserve(canvas_bytes as u64)?;
+    let mut canvas=RgbaImage::new(width,height);
+    let mut images=Vec::<RgbaImage>::new();let mut clocks=Vec::new();let mut controls=Vec::<Value>::new();
+    let mut time=Time::new(0,1)?;let mut pending=None::<GifControl>;let mut loop_count=None::<u16>;
+    let mut metadata_used=4096usize;let mut ended=false;
+    if metadata_used>metadata_limit{return Err("E_BUDGET: GIF metadata".into());}b.reserve(metadata_used as u64)?;
+    while source.at<bytes.len(){
+        b.charge(1,c)?;
+        match source.byte()?{
+            0x3b=>{ended=true;break;}
+            0x21=>{
+                let label=source.byte()?;
+                if label==0xf9{
+                    if pending.is_some()||source.byte()?!=4{return Err("E_MEDIA: GIF graphic control extent or repetition".into());}
+                    let control=source.take(4)?;let disposal=(control[0]>>2)&7;
+                    // User-interactive playback and undefined disposal cannot
+                    // truthfully be represented as a fixed automatic timeline.
+                    if control[0]&0xe2!=0||disposal>3||source.byte()?!=0{return Err("E_CAPABILITY: GIF unsupported graphic control".into());}
+                    pending=Some(GifControl{delay:le16(control,1)?,disposal,transparent:if control[0]&1!=0{Some(control[3])}else{None}});
+                }else if label==0xff{
+                    if source.byte()?!=11{return Err("E_MEDIA: GIF application identifier extent".into());}
+                    let app=source.take(11)?;let is_loop=app==b"NETSCAPE2.0"||app==b"ANIMEXTS1.0";
+                    let available=metadata_limit.checked_sub(metadata_used).ok_or("E_BUDGET: GIF metadata")?;
+                    let start=source.at;let data=source.sub_blocks(available,is_loop,b,c)?;
+                    metadata_used=metadata_used.checked_add(source.at-start+13).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: GIF application metadata")?;
+                    if is_loop{
+                        if data.len()!=3||data[0]!=1||loop_count.is_some(){return Err("E_MEDIA: GIF loop extension".into());}
+                        loop_count=Some(le16(&data,1)?);
+                    }
+                    let capacity=data.capacity();drop(data);b.release(capacity as u64);
+                }else if label==0xfe{
+                    let start=source.at;let available=metadata_limit.checked_sub(metadata_used).ok_or("E_BUDGET: GIF comment")?;
+                    source.sub_blocks(available,false,b,c)?;
+                    metadata_used=metadata_used.checked_add(source.at-start+2).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: GIF comment extent")?;
+                }else{
+                    // Plain text is a graphic rendering block; skipping it
+                    // would falsely claim complete visual evidence.
+                    return Err("E_CAPABILITY: unsupported GIF rendering/extension block".into());
+                }
+            }
+            0x2c=>{
+                if images.len()>=maximum||images.len().checked_add(1).and_then(|n|n.checked_mul(pixels)).is_none_or(|n|n>maximum_pixels){
+                    return Err("E_BUDGET: complete GIF canvas frames".into());
+                }
+                let image=source.take(9)?;
+                let x=u32::from(le16(image,0)?);let y=u32::from(le16(image,2)?);
+                let w=u32::from(le16(image,4)?);let h=u32::from(le16(image,6)?);let packed=image[8];
+                if w==0||h==0||x.checked_add(w).is_none_or(|n|n>width)||y.checked_add(h).is_none_or(|n|n>height)||packed&0x18!=0{
+                    return Err("E_MEDIA: GIF actual raster rectangle or reserved bits".into());
+                }
+                let palette=gif_palette(&mut source,packed,b,c)?.or(global).ok_or("E_MEDIA: GIF raster lacks actual color table")?;
+                let control=pending.take().unwrap_or_default();
+                if let Some(index)=control.transparent{gif_color(palette,index)?;}
+                let minimum=source.byte()?;let compressed=source.sub_blocks(encoded_limit,true,b,c)?;
+                let raster_pixels=usize::try_from(u64::from(w)*u64::from(h))?;
+                let indices=gif_lzw(&compressed,minimum,raster_pixels,b,c)?;
+                let allocation=compressed.capacity();drop(compressed);b.release(allocation as u64);
+                if images.is_empty(){
+                    let fill=if control.transparent.is_some(){transparent}else{opaque_background.unwrap_or(transparent)};
+                    b.charge(pixels as u64,c)?;for pixel in canvas.pixels_mut(){*pixel=fill;}
+                }
+                let previous=if control.disposal==3{b.reserve(canvas_bytes as u64)?;Some(canvas.clone())}else{None};
+                let interlaced=packed&0x40!=0;
+                let passes:&[(u32,u32)]=if interlaced{&[(0,8),(4,8),(2,4),(1,2)]}else{&[(0,1)]};
+                let mut position=0usize;
+                for &(start,step) in passes{
+                    for row in (start..h).step_by(step as usize){
+                        b.charge(u64::from(w)*4,c)?;
+                        for column in 0..w{
+                            let index=indices[position];position+=1;
+                            if control.transparent!=Some(index){canvas.put_pixel(x+column,y+row,gif_color(palette,index)?);}
+                        }
+                    }
+                }
+                if position!=raster_pixels{return Err("E_INTEGRITY: GIF interlace coverage".into());}
+                let capacity=indices.capacity();drop(indices);b.release(capacity as u64);
+                reserve_items(&mut images,1,b)?;reserve_items(&mut clocks,1,b)?;reserve_items(&mut controls,1,b)?;
+                metadata_used=metadata_used.checked_add(1024).filter(|n|*n<=metadata_limit).ok_or("E_BUDGET: GIF frame metadata")?;
+                b.reserve(canvas_bytes as u64+1024)?;images.push(canvas.clone());
+                let delay=Time::new(i128::from(control.delay),100)?;
+                clocks.push((time,Some(delay)));time=time.add(delay)?;
+                controls.push(json!({"rectangle":[x,y,w,h],"delayCentiseconds":control.delay,"disposal":control.disposal,
+                    "transparentIndex":control.transparent,"interlaced":interlaced,"localPalette":packed&0x80!=0}));
+                if control.disposal==2{
+                    let fill=if control.transparent.is_some(){transparent}else{opaque_background.unwrap_or(transparent)};
+                    for row in y..y+h{b.charge(u64::from(w),c)?;for column in x..x+w{canvas.put_pixel(column,row,fill);}}
+                }else if let Some(previous)=previous{canvas=previous;b.release(canvas_bytes as u64);}
+            }
+            _=>return Err("E_MEDIA: invalid GIF block introducer".into()),
+        }
+    }
+    if !ended||source.at!=bytes.len()||pending.is_some()||images.is_empty(){
+        return Err("E_TRUNCATED: complete GIF rendering blocks and trailer".into());
+    }
+    let total=pixels.checked_mul(images.len()).ok_or("E_LIMIT: complete GIF pixel extent")?;
+    drop(canvas);b.release(canvas_bytes as u64);
+    Ok((images,clocks,json!({"container":"gif","codec":"gif-lzw","sourceVersion":std::str::from_utf8(signature)?,
+        "sourceCanvas":[width,height],"backgroundIndex":background,"pixelAspectByte":descriptor[6],
+        "loopRepeatCount":loop_count,"frameControls":controls,"zeroDelayMeaning":"source-declared; playback may apply a display policy",
+        "backgroundPolicy":"transparent-if-frame-declares-transparency-otherwise-global-background",
+        "originalResourcePreserved":true,"colorProfiles":"original-resource-retained; no colorimetric calibration asserted"}),total))
+}
+
 fn finish(images:Vec<RgbaImage>,clocks:Vec<(Time,Option<Time>)>,metadata:Value,total:usize,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if images.is_empty()||images.len()!=clocks.len(){return Err("E_MEDIA: actual source has no complete displayed frame clock".into());}
-    let zero_allowed=metadata["container"]=="apng"||metadata["container"]=="ugoira";
+    let zero_allowed=metadata["container"]=="apng"||metadata["container"]=="ugoira"||metadata["container"]=="gif";
     let vp8=metadata["codec"]=="vp8";
     let(width,height)=images[0].dimensions();let frame_count=images.len();
     let expected=usize::try_from(u64::from(width)*u64::from(height))?.checked_mul(frame_count).ok_or("E_LIMIT: actual decoded frame total")?;
@@ -782,6 +982,10 @@ fn packet_index(bytes:&[u8],inputs:&Value,program:&Value,maximum:usize,b:&mut Bu
 }
 
 fn decode_inner(program:&Value,inputs:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if bytes.starts_with(b"GIF87a")||bytes.starts_with(b"GIF89a"){
+        let(images,clocks,metadata,total)=gif(bytes,program,b,c)?;
+        return finish(images,clocks,metadata,total,bytes,b,c);
+    }
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n"){
         let(images,clocks,metadata,total)=apng(bytes,program,b,c)?;
         return finish(images,clocks,metadata,total,bytes,b,c);
@@ -964,5 +1168,30 @@ mod tests{
         let mut budget=Budget::new(1024,1<<20);
         assert!(checksum(b"IDAT",&[0;128],&mut budget,&AtomicBool::new(true)).is_err());
         assert_eq!(budget.work,0);
+    }
+}
+
+#[cfg(test)]
+mod gif_source_tests {
+    use super::*;
+    #[test]
+    fn exact_single_pixel_gif_lzw_and_clock(){
+        let bytes=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff\x21\xf9\x04\x00\x07\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+        let program=json!({"maximumFrames":4,"maximumPixels":16,"maximumFramePixels":4,"maximumMetadataBytes":65536,"maximumEncodedFrameBytes":1024});
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(1<<20,1<<20);
+        let(images,clocks,metadata,total)=gif(bytes,&program,&mut budget,&cancel).unwrap();
+        assert_eq!(total,1);assert_eq!(images[0].get_pixel(0,0).0,[255,0,0,255]);
+        assert_eq!(clocks[0].1.unwrap().value().unwrap(),json!({"numerator":7,"denominator":100}));
+        assert_eq!(metadata["container"],"gif");
+        let mut budget=Budget::new(1<<20,1<<20);
+        assert!(gif(&bytes[..bytes.len()-1],&program,&mut budget,&cancel).is_err());
+    }
+    #[test]
+    fn lzw_rejects_missing_end_or_wrong_pixel_extent(){
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,1<<20);
+        assert!(gif_lzw(&[0x44],2,1,&mut budget,&cancel).is_err());
+        let mut budget=Budget::new(1<<20,1<<20);
+        assert!(gif_lzw(&[0x44,0x01],2,2,&mut budget,&cancel).is_err());
     }
 }

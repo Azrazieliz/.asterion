@@ -60,6 +60,18 @@ def audio_samples(raw, *, maximum_samples):
 
 
 def video_frames(raw, *, maximum_pixels, maximum_frames):
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        decoded = image_pixels(raw, maximum_pixels=maximum_pixels, maximum_frames=maximum_frames)
+        if decoded["format"] != "GIF":
+            raise OwnedFault("invalid_resource", "GIF signature and decoded format differ")
+        positions, elapsed = [], Fraction(0)
+        for delay in decoded["durations"]:
+            if delay < 0:
+                raise OwnedFault("invalid_resource", "Negative actual GIF delay")
+            positions.append(elapsed)
+            elapsed += delay
+        return {"frames": decoded["frames"], "durations": decoded["durations"], "positions": positions,
+                "time_base": Fraction(1, 100), "codec": "gif-lzw", "zero_delay_policy": "source-preserved"}
     import av
     frames, durations, positions = [], [], []
     with av.open(BytesIO(raw), mode="r") as container:

@@ -15,7 +15,7 @@ from .contracts import OwnedFault
 
 def modality(record, budget):
     mime = record["mime"]
-    if mime in ("image/apng", "video/mp4", "video/quicktime", "video/webm", "video/x-ivf", "application/zip"):
+    if mime in ("image/apng", "image/gif", "video/mp4", "video/quicktime", "video/webm", "video/x-ivf", "application/zip"):
         return "video"
     if mime == "image/png":
         # PNG/APNG share a file signature. Read actual chunk boundaries until
@@ -65,7 +65,7 @@ def observe_records(item, context, records, budget, *, operations, execution_aut
         imported_mime = record["mime"]
         # The host import stores unmodified bytes. Container aliases affect
         # discovery only; the owned decoder reads and verifies the real format.
-        if imported_mime not in {"image/png", "image/apng", "image/jpeg", "image/webp", "audio/wav", "audio/flac", "audio/mpeg", "audio/ogg", "video/mp4", "video/webm", "application/zip", "model/gltf-binary", "text/plain"}:
+        if imported_mime not in {"image/png", "image/apng", "image/gif", "image/jpeg", "image/webp", "audio/wav", "audio/flac", "audio/mpeg", "audio/ogg", "video/mp4", "video/webm", "application/zip", "model/gltf-binary", "text/plain"}:
             imported_mime = "text/plain" if selected == "text" else "application/octet-stream"
         imported = context.backend._request({"method":"nativeImport", "path":record["path"], "filename":Path(record["path"]).name,
             "mime":imported_mime, "maximumBytes":record["bytes"], "expectedSha256":record["sha256"],
