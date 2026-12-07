@@ -18,8 +18,26 @@ fn declaration<'a>(configuration:&'a Value,name:&str)->Result<&'a Value>{let val
     decode_hex::<32>(operative::field(source,"providerSigner")?)?;decode_hex::<32>(operative::field(source,"queryDigest")?)?;
     if value["count"].as_u64().is_none_or(|v|v==0)||value["count"]!=source["assetCount"]||value["pageSize"].as_u64().is_none_or(|v|v==0||v>512)||value["sourceChunkBytes"].as_u64().is_none_or(|v|v<4096)||value["preparations"].as_array().is_none_or(Vec::is_empty){return Err("E_RESOURCE: exact nonempty Nexus corpus, page and source chunk layout".into());}
     if value["rightsReceipt"].as_str().is_none_or(str::is_empty)||value["purposes"].as_array().is_none_or(|v|!v.iter().any(|v|v=="train_owned_candidate")){return Err("E_PERMISSION: native acquisition needs an explicit original-source construction grant".into());}
-    transport_purpose(source)?;
+    let transport=transport_purpose(source)?;
+    if let Some(selected)=source.get("observedSelection"){
+        if transport!="library_read"||operative::field(selected,"inventoryId")?.is_empty()||selected["count"]!=value["count"]||
+            source["snapshotAssetCount"].as_u64().is_none_or(|n|n<value["count"].as_u64().unwrap_or(u64::MAX)){
+            return Err("E_AUTHORITY: observed selection must retain exact embedded snapshot and population extents".into());
+        }
+        decode_hex::<32>(operative::field(selected,"digest")?)?;
+    }else if source.get("snapshotAssetCount").is_some(){return Err("E_SCHEMA: ambiguous selected corpus extent".into());}
     Ok(value)
+}
+fn observed_selection_seed()->String{
+    use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(b"ASTERION/observed-selection/1"))
+}
+fn observed_selection_step(previous:&str,asset:&Value)->Result<String>{
+    use sha2::{Digest,Sha256};
+    decode_hex::<32>(previous)?;
+    for key in ["assetRevision","metadataRevision","originalSha256"]{decode_hex::<32>(operative::field(asset,key)?)?;}
+    let input=format!("ASTERION/observed-selection/1:{}:{}:{}:{}:{}",previous,asset["assetRevision"].as_str().ok_or("E_SCHEMA")?,
+        asset["metadataRevision"].as_str().ok_or("E_SCHEMA")?,asset["originalSha256"].as_str().ok_or("E_SCHEMA")?,operative::field(asset,"assetId")?);
+    Ok(format!("{:x}",Sha256::digest(input.as_bytes())))
 }
 fn index_identity(value:&Value)->Result<Value>{Ok(json!({"source":value["source"],"count":value["count"],"pageSize":value["pageSize"],"sourceChunkBytes":value["sourceChunkBytes"],"preparations":value["preparations"],"rightsReceipt":value["rightsReceipt"],"purposes":value["purposes"]}))}
 fn index_job(value:&Value)->Result<String>{Ok(format!("nexus-{}",operative::digest("native-nexus-index-identity",&index_identity(value)?)?))}
@@ -28,6 +46,9 @@ fn open_index(session:&NativeSession,configuration:&Value,name:&str,b:&mut Budge
     let state=work.load(session.source.namespace(),&session.trust,b)?.ok_or("E_PENDING: actual Nexus metadata index not enumerated")?;
     if state["schema"]!="asterion.nexus-acquisition-index-state/1"||state["baseline"]!=session.source.revision()||state["identity"]!=index_identity(declared)?{return Err("E_REBASE_REQUIRED: Nexus index source, preparation recipe or owner revision changed".into());}
     if state["complete"]!=true||state["nextOrdinal"]!=declared["count"]{return Err("E_PENDING: exact Nexus metadata index is incomplete".into());}
+    if let Some(selected)=declared["source"].get("observedSelection"){
+        if state["observedSelectionChain"]!=selected["digest"]{return Err("E_INTEGRITY: signed native observed selection differs from the admitted population".into());}
+    }
     let digest=operative::digest("native-nexus-corpus-index",&index_payload(&state))?;
     if declared.get("indexDigest").is_some_and(|expected|expected!=&digest){return Err("E_STALE: authorized Nexus corpus index digest differs".into());}Ok((work,state))
 }
@@ -92,13 +113,26 @@ impl NativeSession{
             if state["complete"]==true{return Err("E_CONFLICT: sealed corpus index cannot accept more pages".into());}let first=q["first"].as_u64().ok_or("E_TYPE: exact metadata page ordinal")?;let size=declared["pageSize"].as_u64().ok_or("E_TYPE: metadata page size")?;
             let count=declared["count"].as_u64().ok_or("E_TYPE: metadata corpus count")?;let assets=q["assets"].as_array().ok_or("E_TYPE: actual Nexus snapshot metadata rows")?;
             if first!=state["nextOrdinal"]||first>=count||assets.len()as u64!=(count-first).min(size){return Err("E_CONFLICT: exact metadata cursor or page extent changed".into());}
-            let mut rows=Vec::new();let mut seen=BTreeSet::new();for(index,asset)in assets.iter().enumerate(){b.branch()?;if !seen.insert(operative::field(asset,"assetId")?){return Err("E_IDENTITY: duplicate actual asset within snapshot page".into());}rows.push(row(declared,asset,first+index as u64)?);}
+            let selected=declared["source"].get("observedSelection").is_some();
+            let mut chain=if selected&&first!=0{operative::field(&state,"observedSelectionChain")?.to_owned()}else{observed_selection_seed()};
+            let mut rows=Vec::new();let mut seen=BTreeSet::new();for(index,asset)in assets.iter().enumerate(){
+                b.branch()?;if !seen.insert(operative::field(asset,"assetId")?){return Err("E_IDENTITY: duplicate actual asset within snapshot page".into());}
+                if selected{chain=observed_selection_step(&chain,asset)?;}
+                rows.push(row(declared,asset,first+index as u64)?);
+            }
+            if selected{state["observedSelectionChain"]=json!(chain);}
             let page=json!({"schema":"asterion.nexus-acquisition-page/1","index":id,"first":first,"rows":rows});let bytes=operative::canonical(&page)?;
             if bytes.len()as u64>configuration["maximumStateBytes"].as_u64().ok_or("E_RESOURCE: source metadata page storage")?||bytes.len()as u64>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: reduce Nexus metadata page size before starting this index".into());}
             b.charge(bytes.len()as u64*4+1,0)?;work.admit_growth(bytes.len()as u64,b)?;input_store::retain_output(b,bytes.len()as u64)?;
             let digest=operative::digest("native-nexus-corpus-page",&page)?;operative::durable::create_immutable(&work.root.join(format!("corpus-page-{digest}.json")),&bytes)?;
             state["pages"].as_array_mut().ok_or("E_INTEGRITY: metadata index page list")?.push(json!(digest));state["nextOrdinal"]=json!(first+assets.len()as u64);
-        }else if operation=="index-seal"{if state["nextOrdinal"]!=state["count"]{return Err("E_INCOMPLETE: source enumeration has not covered the exact immutable snapshot".into());}state["complete"]=json!(true);}
+        }else if operation=="index-seal"{
+            if state["nextOrdinal"]!=state["count"]{return Err("E_INCOMPLETE: source enumeration has not covered the exact immutable snapshot or selection".into());}
+            if let Some(selected)=declared["source"].get("observedSelection"){
+                if state["observedSelectionChain"]!=selected["digest"]{return Err("E_INTEGRITY: native index differs from the exact admitted observed selection".into());}
+            }
+            state["complete"]=json!(true);
+        }
         else if !matches!(operation,"index-start"|"index-status"){return Err("E_UNSUPPORTED: Nexus metadata index operation".into());}
         if operation=="index-page"||operation=="index-seal"||operation=="index-start"&&!existed{work.save(&mut state,self.signing.as_ref().ok_or("E_AUTHORITY: actual metadata index owner")?,configuration,b)?;}
         let result=json!({"protocol":"asterion.nexus-acquisition-index/1","corpus":name,"source":declared["source"],"nextOrdinal":state["nextOrdinal"],"count":state["count"],"pageSize":state["pageSize"],"complete":state["complete"],"indexDigest":if state["complete"]==true{Some(operative::digest("native-nexus-corpus-index",&index_payload(&state))?)}else{None},"canonicalWrite":false,"originalMediaCopied":false});b.output(&result)?;Ok(result)

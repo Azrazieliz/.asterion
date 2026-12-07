@@ -81,8 +81,9 @@ public final class NexusCorpusClient implements Closeable {
         if(value instanceof Number)return JSONObject.numberToString((Number)value);
         if(value instanceof Boolean)return value.toString();throw new IOException("E_SCHEMA: native JSON value required");
     }
-    static String sha256(JSONObject value)throws Exception {
-        byte[] bytes=MessageDigest.getInstance("SHA-256").digest(canonical(value).getBytes(StandardCharsets.UTF_8));
+    static String sha256(JSONObject value)throws Exception {return sha256Text(canonical(value));}
+    static String sha256Text(String value)throws Exception {
+        byte[] bytes=MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
         StringBuilder text=new StringBuilder(64);for(byte b:bytes)text.append(String.format(java.util.Locale.ROOT,"%02x",b&255));return text.toString();
     }
     private void checkProvider(Uri uri)throws IOException {

@@ -20,6 +20,7 @@ public final class NexusAcquisition {
     private final NexusCorpusClient client;
     private final NexusCorpusStore store;
     private final JSONObject corpusSnapshots;
+    private JSONObject observedSelections=new JSONObject();
     private final int pageSize,maximumOpenOriginals;
     private final long maximumOriginalBytes;
     private final AtomicLong cancellations=new AtomicLong();
@@ -70,6 +71,34 @@ public final class NexusAcquisition {
         try{if(client.isEmbedded())runtime.bindNexusLibrary(client);runtime.bindNexusAcquisition(new NexusAcquisition(client,store,corpusSnapshots,pageSize,maximumOpenOriginals,maximumCacheBytes));return runtime;}
         catch(IOException failure){runtime.close();throw failure;}
     }
+    /** Admit the exact selected observed population, including arbitrary
+     * combinations of MIME rules, without widening it to the full provider snapshot. */
+    public static NativePackage openObserved(File file,JSONObject ownerOptions,NexusCorpusClient client,NexusCorpusStore store,JSONObject corpusBindings,
+            String providerPackage,String providerSigner,int pageSize,long sourceChunkBytes,long maximumCacheBytes,long maximumSourceWork,int maximumOpenOriginals)throws IOException{
+        try{
+            NexusCorpusClient.require(client.isEmbedded()&&client.matchesProvider(providerPackage,providerSigner)&&corpusBindings.length()>0,"E_PERMISSION: exact embedded observed corpus bindings");
+            JSONObject snapshots=new JSONObject(),selections=new JSONObject();
+            for(String corpus:keys(corpusBindings)){
+                JSONObject binding=corpusBindings.getJSONObject(corpus);
+                String inventory=binding.getString("inventoryId"),snapshot=binding.getString("snapshotId");
+                JSONObject admitted=store.requireObservedAdmission(client,inventory,snapshot);
+                snapshots.put(corpus,snapshot);selections.put(corpus,admitted);
+            }
+            JSONObject options=openingOptions(ownerOptions,store,snapshots,providerPackage,providerSigner,pageSize,sourceChunkBytes,maximumCacheBytes,maximumSourceWork,true);
+            JSONObject corpora=options.getJSONObject("taskRuntime").getJSONObject("acquisition").getJSONObject("corpora");
+            for(String corpus:keys(selections)){
+                JSONObject selected=selections.getJSONObject(corpus),declaration=corpora.getJSONObject(corpus),source=declaration.getJSONObject("source");
+                source.put("snapshotAssetCount",source.getLong("assetCount")).put("assetCount",selected.getLong("count"))
+                    .put("observedSelection",new JSONObject().put("inventoryId",selected.getString("inventoryId")).put("count",selected.getLong("count")).put("digest",selected.getString("digest")));
+                declaration.put("count",selected.getLong("count"));
+            }
+            NativePackage runtime=new NativePackage(file,options.toString());
+            try{
+                NexusAcquisition acquisition=new NexusAcquisition(client,store,snapshots,pageSize,maximumOpenOriginals,maximumCacheBytes);
+                acquisition.observedSelections=selections;runtime.bindNexusLibrary(client);runtime.bindNexusAcquisition(acquisition);return runtime;
+            }catch(IOException failure){runtime.close();throw failure;}
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: admitted observed acquisition opening",e);}
+    }
     /** One trusted, bounded activation for discovery and source verification.
      * This is not a grandfathered grant of training or canonical effects. The
      * operating host decides the acquisition policy once, not per image. */
@@ -94,6 +123,7 @@ public final class NexusAcquisition {
             NexusCorpusClient.require(client.isEmbedded()&&snapshotRequestId!=null&&snapshotRequestId.matches(
                 "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"),"E_SCHEMA: exact embedded verified snapshot request");
             JSONObject current=store.observedProgress(inventory);
+            NexusCorpusClient.require(current.getBoolean("compatibleOriginalsVerified"),"E_PENDING: selected discovery and verification must complete before retaining the verified snapshot");
             NexusCorpusClient.require(current.getString("authorityEpoch").equals(client.capabilities().getString("authorityEpoch")),
                 "E_STALE: observed corpus authority changed");
             JSONObject query=new JSONObject().put("collectionId",current.getString("collectionId")).put("verifiedOnly",true)
@@ -153,13 +183,16 @@ public final class NexusAcquisition {
         for(String corpus:keys(corpusSnapshots)){
             check(token);if(signal!=null)signal.throwIfCanceled();String id=corpusSnapshots.getString(corpus);JSONObject pin=renewed(id);
             NexusCorpusClient.require(pin.getString("canonicalAuthority").equals(capabilities.getString("canonicalAuthority"))&&pin.getString("authorityEpoch").equals(capabilities.getString("authorityEpoch")),"E_AUTHORITY: renewed source owner changed");
+            JSONObject selected=observedSelections.optJSONObject(corpus);
+            long expectedCount=selected==null?pin.getLong("assetCount"):selected.getLong("count");
+            if(selected!=null)store.requireObservedAdmission(client,selected.getString("inventoryId"),id);
             JSONObject state=invoke(file,new JSONObject().put("operation","index-start").put("corpus",corpus));
             while(!state.getBoolean("complete")&&pages<maximumPages){check(token);if(signal!=null)signal.throwIfCanceled();long next=state.getLong("nextOrdinal"),count=state.getLong("count");
-                NexusCorpusClient.require(count==pin.getLong("assetCount")&&state.getInt("pageSize")==pageSize,"E_STALE: immutable corpus/count or page layout changed");
+                NexusCorpusClient.require(count==expectedCount&&state.getInt("pageSize")==pageSize,"E_STALE: immutable corpus/count or page layout changed");
                 if(next==count){state=invoke(file,new JSONObject().put("operation","index-seal").put("corpus",corpus));pages++;continue;}
                 int wanted=(int)Math.min(pageSize,count-next);JSONObject retained=store.progress(id);
-                if(retained.getLong("assetCount")<next+wanted){store.advance(client,id,pageSize,1,false,signal);pages++;continue;}
-                JSONArray assets=store.assets(id,next,wanted);NexusCorpusClient.require(assets.length()==wanted,"E_INTEGRITY: retained Nexus source metadata has a hole");
+                if(selected==null&&retained.getLong("assetCount")<next+wanted){store.advance(client,id,pageSize,1,false,signal);pages++;continue;}
+                JSONArray assets=selected==null?store.assets(id,next,wanted):store.selectedAssets(selected.getString("inventoryId"),id,next,wanted);NexusCorpusClient.require(assets.length()==wanted,"E_INTEGRITY: retained Nexus source metadata has a hole");
                 state=invoke(file,new JSONObject().put("operation","index-page").put("corpus",corpus).put("first",next).put("assets",assets));pages++;
             }
             complete&=state.getBoolean("complete");observations.put(state);
@@ -183,6 +216,11 @@ public final class NexusAcquisition {
                 check(token);JSONObject source=sources.getJSONObject(key),frozen=source.getJSONObject("pin");String id=corpusSnapshots.getString(source.getString("corpus"));
                 NexusCorpusClient.require(id.equals(frozen.getString("snapshotId")),"E_STALE: requested original belongs to another snapshot");
                 JSONObject pin=renewed(id),asset=store.asset(id,frozen.getString("assetId"));
+                JSONObject selected=observedSelections.optJSONObject(source.getString("corpus"));
+                if(selected!=null){
+                    JSONArray rows=store.selectedAssets(selected.getString("inventoryId"),id,source.getLong("ordinal"),1);
+                    NexusCorpusClient.require(rows.length()==1&&asset.getString("assetId").equals(rows.getJSONObject(0).getString("assetId")),"E_INTEGRITY: acquisition source escaped the admitted observed selection");
+                }
                 for(String field:new String[]{"assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime"})NexusCorpusClient.require(asset.get(field).equals(frozen.get(field)),"E_STALE: current metadata differs from frozen acquisition source");
                 NexusCorpusClient.require(pin.getString("revision").equals(frozen.getString("snapshotRevision"))&&pin.getString("taxonomyRevision").equals(frozen.getString("taxonomyRevision"))&&asset.getLong("originalBytes")<=maximumOriginalBytes,
                     "E_PERMISSION: source pin or actual byte grant changed");
