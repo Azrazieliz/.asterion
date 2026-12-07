@@ -35,3 +35,7 @@ Still open: connect this bridge to default production host scheduling and native
 ## Guarded immediate rollback
 
 Native `rollback` requires a fresh host-side rollback grant for the exact activation revision and the same recorded legacy-writer freeze. The runtime opens and verifies the actual signed activation parent, reads its ready stage and restores the historical object/taxonomy view through the existing head CAS. It reverses changed export targets and includes removed identities in the publication write set. The activated revision and original evidence stay in history. This does not turn the old external delegate back on; both allocators stay off in the recovery view. A later native write cannot be silently rolled back: recovery after subsequent decisions still needs an independently reconciled forward transaction. The generic constructor cannot enter any native migration/snapshot operation. No rollback has been executed.
+
+## Historical Character spellings
+
+An owner-reviewed CH namespace may explicitly list historical suffixed spellings in `authorityContract.legacyIdentifierOrdinals`, paired with their exact numeric stem for high-water checks. These rows still have distinct exact IDs, must be present in the independently verified archive projection, do not imply franchise or hierarchy relations, and never change or widen the ordinary CH allocator. A refresh cannot remove or reinterpret an already admitted spelling. No concrete exception table or actual owner IDs were inferred from unavailable inputs.

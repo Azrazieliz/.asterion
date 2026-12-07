@@ -61,6 +61,18 @@ impl Definition{
         if (self.kind=="character"&&self.code!="CH")||matches!(self.kind.as_str(),"series"|"franchise"|"voice-pack"|"voice_pack"|"character-voice"){
             return Err("E_IDENTITY: characters use CH, series/franchises use SE, and character voice knowledge remains attached to its CH identity".into());
         }
+        if let Some(exceptions)=self.authority_contract.get("legacyIdentifierOrdinals"){
+            let records=exceptions.as_object().filter(|rows|!rows.is_empty()&&rows.len()<=4096)
+                .ok_or("E_SCHEMA: explicit bounded legacy identifier exceptions")?;
+            if self.code!="CH"{return Err("E_IDENTITY: legacy opaque identifier exceptions do not change another namespace rule".into());}
+            for (id,ordinal) in records {
+                let (stem,suffix)=id.strip_prefix("CH").and_then(|tail|tail.split_once('-')).ok_or("E_ID: exact historical CH suffix")?;
+                if stem.len()!=self.allocation_digits||!stem.bytes().all(|b|b.is_ascii_digit())||!token(suffix)||
+                    ordinal.as_u64().filter(|n|*n>0).is_none()||stem.parse::<u64>().ok()!=ordinal.as_u64(){
+                    return Err("E_ID: a historical spelling must bind its exact numeric CH stem without inventing a branch".into());
+                }
+            }
+        }
         if self.kind=="tag"&&(self.code.len()!=2||self.minimum_digits<2||self.allocation_digits<3){
             return Err("E_IDENTITY: preserve the established canonical tag family convention".into());
         }
@@ -74,7 +86,12 @@ impl Definition{
     }
     /// Source IDs retain their exact historical spelling. Width controls new
     /// allocations; it never renumbers a source's valid shorter legacy IDs.
+    fn legacy_ordinal(&self,id:&str)->Option<u64>{
+        if self.code!="CH"{return None;}
+        self.authority_contract["legacyIdentifierOrdinals"].get(id).and_then(Value::as_u64)
+    }
     fn parse(&self,id:&str)->Result<Vec<u64>>{
+        if let Some(ordinal)=self.legacy_ordinal(id){return Ok(vec![ordinal]);}
         if id.len()>1024{return Err("E_ID: canonical identifier extent".into());}
         let tail=id.strip_prefix(&self.code).ok_or("E_ID: canonical namespace mismatch")?;
         let parts=tail.split('-').collect::<Vec<_>>();
@@ -84,7 +101,19 @@ impl Definition{
         }
         parts.iter().map(|part|Ok(part.parse::<u64>()?)).collect()
     }
-    fn parent<'a>(&self,id:&'a str)->Result<Option<&'a str>>{self.parse(id)?;Ok(id.rsplit_once('-').map(|(parent,_)|parent))}
+    fn parent<'a>(&self,id:&'a str)->Result<Option<&'a str>>{
+        self.parse(id)?;
+        Ok(if self.legacy_ordinal(id).is_some(){None}else{id.rsplit_once('-').map(|(parent,_)|parent)})
+    }
+    fn counter_entries<'a>(&self,id:&'a str)->Result<Vec<(&'a str,u64)>>{
+        let ordinals=self.parse(id)?;
+        if self.legacy_ordinal(id).is_some(){return Ok(vec![("",ordinals[0])]);}
+        let mut path=self.code.len();
+        Ok(id[self.code.len()..].split('-').zip(ordinals).enumerate().map(|(index,(spelling,ordinal))|{
+            let parent=if index==0{""}else{&id[..path-1]};
+            path+=spelling.len()+1;(parent,ordinal)
+        }).collect())
+    }
     fn next(&self,parent:Option<&str>,ordinal:u64)->Result<String>{
         if ordinal==0{return Err("E_LIMIT: canonical ordinal overflow".into());}
         if let Some(parent)=parent{
@@ -238,11 +267,9 @@ impl Catalog{
             .transpose().map(|v|v.unwrap_or(0))
     }
     fn advance(&mut self,store:&mut impl ChunkWrite,def:&Definition,id:&str)->Result<()>{
-        let parts=def.parse(id)?;let mut path=def.code.len();
-        for(index,spelling)in id[def.code.len()..].split('-').enumerate(){
-            let parent=if index==0{""}else{&id[..path-1]};
-            let next=self.high(store,&def.code,parent)?.max(parts[index]);let hash=raw_put(store,&json!(next))?;
-            self.counters=self.counters.insert(store,&key(&def.code,parent),hash)?;path+=spelling.len()+1;
+        for(parent,ordinal)in def.counter_entries(id)?{
+            let next=self.high(store,&def.code,parent)?.max(ordinal);let hash=raw_put(store,&json!(next))?;
+            self.counters=self.counters.insert(store,&key(&def.code,parent),hash)?;
         }Ok(())
     }
     fn resolve(&self,store:&impl ChunkRead,code:&str,name:&str,loc:&str,scope:&str,cancel:&AtomicBool)->Result<BTreeSet<String>>{

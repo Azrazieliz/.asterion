@@ -125,6 +125,11 @@ fn begin(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Valu
             if (d.kind.as_str(),d.minimum_digits,d.allocation_digits,d.max_depth)!=(definition.kind.as_str(),definition.minimum_digits,definition.allocation_digits,definition.max_depth){
                 return Err("E_IDENTITY: external refresh changes established canonical identifier semantics".into());
             }
+            if let Some(historical)=d.authority_contract["legacyIdentifierOrdinals"].as_object(){
+                if historical.iter().any(|(id,ordinal)|definition.authority_contract["legacyIdentifierOrdinals"].get(id)!=Some(ordinal)){
+                    return Err("E_IDENTITY: canonical refresh removed or reinterpreted a retained historical spelling".into());
+                }
+            }
         }
         let high=entry["highWater"].as_u64().ok_or("E_SCHEMA: authority allocation counter")?;
         if high<prior.high(store,code,"")?{return Err("E_IDENTITY: authoritative allocation history regressed".into());}
@@ -211,7 +216,12 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
         }else{
             if payload["canonicalId"]!=id{return Err("E_IDENTITY: canonical payload identifier disagreement".into());}
             let def=catalog.namespace(code,false)?.definition.clone();let reference=Reference{canonical_namespace:code.into(),canonical_id:id.into()};
-            let previous=if prior.namespaces.contains_key(code){prior.entry(store,&reference)?}else{prior_native(store,baseline,root,&def,id)?};
+            let previous=if let Some(existing)=prior.namespaces.get(code){
+                if def.legacy_ordinal(id).is_some()&&existing.definition.legacy_ordinal(id).is_none(){
+                    if prior.ids.get(store,&key(code,id))?.is_some(){return Err("E_INTEGRITY: previous spelling exists without its authority definition".into());}
+                    prior_native(store,baseline,root,&def,id)?
+                }else{prior.entry(store,&reference)?}
+            }else{prior_native(store,baseline,root,&def,id)?};
             if catalog.entry(store,&reference)?.is_some(){return Err("E_IDENTITY: duplicate canonical source identity across pages".into());}
             if let Some((_,old))=&previous{preserve_source_revision(old,&entry)?;}
             // External canonical metadata cannot replace or manufacture an
@@ -223,10 +233,8 @@ fn page(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value
                 preserve_semantic_identity(Some(old),&row)?;row["payload"]["maintenance"]=json!({"operation":"external-snapshot","previousEntry":chunk_ref(store,*hash)?});
                 refresh_record(&mut row)?;catalog.archive(store,&reference,*hash)?;
             }
-            let parts=def.parse(id)?;let mut position=def.code.len();
-            for(index,spelling)in id[def.code.len()..].split('-').enumerate(){
-                let parent=if index==0{""}else{&id[..position-1]};
-                if parts[index]>catalog.high(store,code,parent)?{return Err("E_IDENTITY: external canonical ID exceeds admitted allocator history".into());}position+=spelling.len()+1;
+            for(parent,ordinal)in def.counter_entries(id)?{
+                if ordinal>catalog.high(store,code,parent)?{return Err("E_IDENTITY: imported canonical identity exceeds admitted allocator history".into());}
             }
             catalog.put(store,&row,None)?;install_taxonomy_projection(&mut state["taxonomy"],&catalog,&row)?;
             (row,previous.map(|(hash,_)|hash))
@@ -452,6 +460,20 @@ mod tests{
         "authority":namespace.to_string(),"payload":{"data":{"taxonomy":{"families":{},"terms":{}}}}})}
     fn object(store:&mut impl ChunkWrite,row:&Value)->Digest{
         store.put(ChunkKind::OBJECT,&cbor::encode(&native_value(row).unwrap(),Default::default()).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn explicitly_sourced_ch_spelling_does_not_create_new_hierarchy_or_change_new_allocations(){
+        let mut def=definition("CH","character");
+        assert!(def.parse("CH001234-A").is_err());
+        def.authority_contract["legacyIdentifierOrdinals"]=json!({"CH001234-A":1234});
+        def.validate().unwrap();
+        assert_eq!(def.counter_entries("CH001234-A").unwrap(),vec![("",1234)]);
+        assert_eq!(def.parent("CH001234-A").unwrap(),None);
+        assert!(def.parse("CH001234-B").is_err());
+        assert_eq!(def.next(None,1235).unwrap(),"CH001235");
+        def.authority_contract["legacyIdentifierOrdinals"]["CH001234-A"]=json!(1235);
+        assert!(def.validate().is_err());
     }
 
     #[test]
