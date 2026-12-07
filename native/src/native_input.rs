@@ -83,13 +83,25 @@ impl NativeSession{
             "application/pdf","application/octet-stream","application/vnd.openxmlformats-officedocument.wordprocessingml.document"];
         if !admitted.contains(&mime){return Err("E_TYPE: conventional input media type".into());}
         budget.charge(1,0)?;
-        let mut input=std::fs::File::open(path)?;let before=input.metadata()?;let expected=before.len();
+        let mut input=std::fs::File::open(path)?;let before=input.metadata()?;
+        #[cfg(target_os="android")]
+        let sequential={
+            use std::os::unix::fs::FileTypeExt;
+            before.file_type().is_fifo()&&path.to_str().and_then(|value|value.strip_prefix("/proc/self/fd/"))
+                .is_some_and(|fd|fd.parse::<i32>().is_ok_and(|value|value>=3)&&fd.bytes().all(|byte|byte.is_ascii_digit()))
+                &&q.get("sourceReceipt").is_some()
+        };
+        #[cfg(not(target_os="android"))]
+        let sequential=false;
+        let expected=if sequential{
+            q["expectedBytes"].as_u64().filter(|bytes|*bytes>0).ok_or("E_EVIDENCE: exact byte extent required for a live Nexus stream")?
+        }else{before.len()};
         if q.get("expectedBytes").is_some_and(|bytes|bytes.as_u64()!=Some(expected)){
             return Err("E_INTEGRITY: selected original descriptor extent differs from its grant".into());
         }
         let original=original_receipt(q,expected,mime)?;
         let maximum=q["maximumBytes"].as_u64().unwrap_or(8u64<<30);
-        if !before.is_file()||expected>maximum||expected>budget.limits.read_bytes.saturating_sub(budget.read_bytes){
+        if ((!before.is_file())&&!(sequential&&original.is_some()))||expected>maximum||expected>budget.limits.read_bytes.saturating_sub(budget.read_bytes){
             return Err("E_RESOURCE_EXHAUSTED: selected original type/extent/read grant".into());
         }
         let available=budget.limits.memory_bytes.min(self.available_memory()?);
@@ -141,7 +153,13 @@ impl NativeSession{
             chunks.push(json!({"chunk":digest.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":count}));size+=count as u64;
         }
         writer.budget().charge(1,1)?;let mut extra=[0u8;1];
-        if input.read(&mut extra)?!=0||!same_source(&before,&input.metadata()?)?{return Err("E_CONFLICT: selected original changed while captured".into());}
+        // An Android pipe has no meaningful mtime or stat extent; the exact
+        // live descriptor grant, independently verified source hash, expected
+        // byte count and observed EOF are its identity witness. Ordinary
+        // files retain the inode/time check as well.
+        if input.read(&mut extra)?!=0||(!sequential&&!same_source(&before,&input.metadata()?)?){
+            return Err("E_CONFLICT: selected original changed while captured".into());
+        }
         drop(block);drop(input);
         let sha256=format!("{:x}",hash.finalize());
         original_live(original.as_ref())?;
