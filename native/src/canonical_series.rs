@@ -3,12 +3,12 @@
 //! Canonical SE codes and internal qualified UUIDs are distinct. All changes
 //! are staged by the same locked native constructor that publishes the K07
 //! manifest, so counters and records advance atomically under its parent CAS.
-use crate::{neutral::{cbor,Chunk,ChunkKind,ChunkRead,ChunkWrite,container::Writer,
-    closure::ChunkRef,identity::{Digest,NamespaceId,SemanticId},merkle::MerkleMap},
+use crate::{neutral::{cbor,Chunk,ChunkKind,ChunkRead,ChunkWrite,container::{Writer,Reader,AuthorityState},
+    closure::ChunkRef,identity::{Digest,NamespaceId,SemanticId,Profile},merkle::{MerkleMap,RangeCursor}},
     native_session::{native_value,projection},operative::{self,Budget},Result};
 use serde_json::{json,Value};
 use sha2::{Digest as HashDigest,Sha256};
-use std::{cell::RefCell,collections::{BTreeMap,BTreeSet},io::Read,
+use std::{cell::{Cell,RefCell},collections::{BTreeMap,BTreeSet},io::Read,
     str::FromStr,sync::atomic::{AtomicBool,Ordering}};
 use unicode_normalization::UnicodeNormalization;
 
@@ -74,6 +74,9 @@ fn validate(payload:&Value)->Result<(String,String,u64,Option<u64>)>{
         return Err("E_RELATION: series franchise contradicts canonical SE identifier".into());
     }
     if payload["verified"].as_bool().is_none(){return Err("E_TYPE: canonical verification state".into());}
+    if payload.get("lifecycle").is_some()&&!matches!(payload["lifecycle"].as_str(),Some("active"|"retired")){
+        return Err("E_TYPE: canonical series lifecycle".into());
+    }
     names(payload)?;Ok((code,franchise,base,child))
 }
 fn map_ref(store:&impl ChunkRead,map:MerkleMap)->Result<Value>{
@@ -153,6 +156,124 @@ impl Index{
         self.ids=self.ids.insert(store,code.as_bytes(),hash)?;Ok(())
     }
 }
+fn public_entry(hash:Digest,record:&Value)->Value{
+    json!({"canonicalId":record["payload"]["series_code"],"object":record["id"],"entryDigest":hash.to_string(),
+        "canonical_name":record["payload"]["canonical_name"],"aliases":record["payload"]["aliases"],
+        "franchise":record["payload"]["franchise"],"verified":record["payload"]["verified"],
+        "lifecycle":record["payload"]["lifecycle"].as_str().unwrap_or("active")})
+}
+fn checked_entry(store:&impl ChunkRead,objects:MerkleMap,namespace:NamespaceId,index:&Index,code:&str)->Result<Option<(Digest,Value)>>{
+    let Some((hash,entry))=index.lookup(store,code)? else{return Ok(None);};
+    let identity=SemanticId::from_str(operative::field(&entry,"id")?)?;
+    if identity.namespace!=namespace||entry["authority"]!=namespace.to_string()||
+        objects.get(store,&identity.key())?!=Some(hash){
+        return Err("E_INTEGRITY: canonical SE index does not match signed semantic record".into());
+    }
+    validate(&entry["payload"])?;Ok(Some((hash,entry)))
+}
+
+/// Machine-facing catalog reads use the signed revision's actual persistent
+/// index. An unrestricted catalog selector is needed for name resolution and
+/// population metadata: partial leases must not disclose hidden alias owners.
+pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:u64,budget:&mut Budget<'_>)->Result<Value>{
+    let manifest=&reader.manifest().manifest;
+    let namespace=manifest.namespace;let revision=reader.revision().to_string();
+    lease.check(&namespace.to_string(),&revision,"query",now)?;
+    lease.select("*","")?;
+    if manifest.profile!=Some(Profile::Knowledge(7))||reader.authority()!=AuthorityState::Authorized||q["revision"]!=revision{
+        return Err("E_AUTHORITY: exact authorized K07 catalog revision required".into());
+    }
+    let root=manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: K07 profile export")?.object;
+    lease.select(&root.to_string(),"")?;
+    let objects=MerkleMap{root:manifest.semantic_roots.get("objects").copied()};
+    let memory=budget.limits.memory_bytes;let maximum=usize::try_from(budget.limits.work.saturating_sub(budget.work))?;
+    let cancel=budget.cancellation();let retained=Cell::new(0u64);
+    let store=reader.checked(|reference|{
+        budget.charge(reference.raw_bytes.div_ceil(64)+1,reference.raw_bytes)?;
+        memory.checked_sub(retained.get()).map(|n|n/4).filter(|n|*n>=65536)
+            .ok_or_else(||"E_RESOURCE_EXHAUSTED: catalog retained results".into())
+    },cancel);
+    reader.verify_semantic_index("objects",&store,maximum,usize::try_from(memory/2)?,cancel)?;
+    let hash=objects.get(&store,&root.key())?.ok_or("E_INTEGRITY: canonical profile root")?;
+    let chunk=store.get(hash)?;
+    if chunk.kind!=ChunkKind::OBJECT{return Err("E_INTEGRITY: canonical profile object kind".into());}
+    let profile=projection(&cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/8)?)?)?;
+    if profile["id"]!=root.to_string(){return Err("E_INTEGRITY: canonical profile identity".into());}
+    let held=crate::native_program::value_bytes(&profile,memory,0)?.checked_add(chunk.bytes.len()as u64).ok_or("E_LIMIT: canonical profile extent")?;
+    if held>memory/3{return Err("E_RESOURCE_EXHAUSTED: canonical profile workspace".into());}
+    retained.set(held);
+    let index=Index::load(&store,&profile["payload"]["data"]["taxonomy"]["seriesIndex"])?;
+    let mut entries=Vec::new();let mut next=Value::Null;
+    let mode=operative::field(q,"mode")?;
+    let mut push=|hash:Digest,entry:Value|->Result<()>{
+        lease.select(operative::field(&entry,"id")?,"")?;
+        let row=public_entry(hash,&entry);
+        let extent=crate::native_program::value_bytes(&row,memory,0)?.checked_add(512).ok_or("E_LIMIT: series result extent")?;
+        retained.set(retained.get().checked_add(extent).filter(|n|*n<=memory/2).ok_or("E_RESOURCE_EXHAUSTED: series result page")?);
+        entries.push(row);Ok(())
+    };
+    match mode{
+        "get"=>{
+            let code=operative::field(q,"canonicalId")?;parse(code)?;
+            if let Some((hash,entry))=checked_entry(&store,objects,namespace,&index,code)?{push(hash,entry)?;}
+        },
+        "resolve"=>{
+            let name=normalize(operative::field(q,"name")?)?;
+            let owners=index.owners(&store,&name)?;
+            for code in owners{
+                let(hash,entry)=checked_entry(&store,objects,namespace,&index,&code)?.ok_or("E_INTEGRITY: dangling series alias")?;
+                if !names(&entry["payload"])?.contains(&name){return Err("E_INTEGRITY: series alias posting no longer belongs to canonical record".into());}
+                push(hash,entry)?;
+            }
+        },
+        "page"=>{
+            let limit=q["limit"].as_u64().filter(|n|(1..=512).contains(n)).ok_or("E_LIMIT: canonical series page")? as usize;
+            let plan=operative::digest("canonical-series-page/1",&json!({"revision":revision,"root":index.ids.root.map(|h|h.to_string()),"lease":lease.fingerprint()?}))?;
+            let cursor=q.get("cursor").filter(|v|!v.is_null()).map(|cursor|->Result<RangeCursor>{
+                if cursor["revision"]!=revision||cursor["query"]!=plan{return Err("E_STALE: canonical series page cursor".into());}
+                let code=operative::field(cursor,"after")?;parse(code)?;
+                Ok(RangeCursor{root:index.ids.root,after:code.as_bytes().to_vec(),end_exclusive:None})
+            }).transpose()?;
+            // Verify the exact signed index's full ordering before claiming a
+            // complete scan. A resource-limited query fails rather than
+            // returning a silently truncated or invented population.
+            let verification=index.ids.verify_bounded(&store,maximum,usize::try_from(memory/4)?,cancel)?;
+            if verification.entries!=index.count{return Err("E_INTEGRITY: canonical series population count".into());}
+            let page=index.ids.range(&store,&[],None,cursor.as_ref(),limit,maximum,cancel)?;
+            for(key,hash)in page.entries{
+                let code=std::str::from_utf8(&key)?;
+                let(actual,entry)=checked_entry(&store,objects,namespace,&index,code)?.ok_or("E_INTEGRITY: series page entry absent")?;
+                if actual!=hash{return Err("E_INTEGRITY: series page entry digest".into());}
+                push(hash,entry)?;
+            }
+            if let Some(cursor)=page.next{
+                next=json!({"revision":revision,"query":plan,"after":std::str::from_utf8(&cursor.after)?});
+            }
+        },
+        _=>return Err("E_UNSUPPORTED: canonical series query mode".into()),
+    }
+    drop(push);drop(store);
+    let state=if mode=="resolve"{match entries.len(){0=>"not-found",1=>if entries[0]["lifecycle"]=="retired"{"retired"}else{"resolved"},_=>"ambiguous"}}
+        else if entries.is_empty(){"not-found"}else{"available"};
+    let result=json!({"namespace":namespace.to_string(),"revision":revision,"state":state,"entries":entries,
+        "next":next,"complete":next.is_null(),"count":index.count,"order":"canonical-code-lexical",
+        "canonicalAuthority":"pinned-signed-K07","ownerWrite":false});
+    budget.output(&result)?;Ok(result)
+}
+
+/// Direct generic construction/reconciliation must not mutate the index or
+/// its records independently. Only the dedicated guarded owner maintenance
+/// changes all affected roots in the same revision.
+pub(crate) fn protect_generic_change(old:Option<&Value>,new:&Value)->Result<()>{
+    let prior=old.unwrap_or(&Value::Null);
+    if (prior["type"]=="taxonomy:series"||new["type"]=="taxonomy:series")&&prior!=new{
+        return Err("E_PERMISSION: canonical series records require indexed maintenance".into());
+    }
+    let before=&prior["payload"]["data"]["taxonomy"]["seriesIndex"];
+    let after=&new["payload"]["data"]["taxonomy"]["seriesIndex"];
+    if before!=after{return Err("E_PERMISSION: canonical series index requires indexed maintenance".into());}
+    Ok(())
+}
 fn record(namespace:NamespaceId,payload:Value)->Result<Value>{
     let id=SemanticId::mint(namespace)?.to_string();
     Ok(json!({"id":id,"kind":"Object","type":"taxonomy:series","authority":namespace.to_string(),"payload":payload}))
@@ -223,13 +344,14 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
             if !matches.is_empty(){
                 let mut candidates=Vec::new();
                 for code in matches{let(hash,entry)=index.lookup(&store,&code)?.ok_or("E_INTEGRITY: canonical alias points outside index")?;
-                    candidates.push(json!({"canonicalId":code,"object":entry["id"],"canonical_name":entry["payload"]["canonical_name"],"franchise":entry["payload"]["franchise"],"entryDigest":hash.to_string()}));}
+                    candidates.push(public_entry(hash,&entry));}
                 let existing=candidates.len()==1&&franchise.is_none_or(|f|candidates[0]["franchise"]==f);
-                return Ok(Maintenance::Unchanged(json!({"state":if existing{"existing"}else{"clarification-required"},"candidates":candidates,"published":false})));
+                let state=if existing{if candidates[0]["lifecycle"]=="retired"{"retired-existing"}else{"existing"}}else{"clarification-required"};
+                return Ok(Maintenance::Unchanged(json!({"state":state,"candidates":candidates,"published":false})));
             }
             let(code,franchise)=if let Some(franchise)=franchise{
                 let(base,child)=parse(franchise)?;
-                if child.is_some()||index.lookup(&store,franchise)?.is_none_or(|(_,entry)|entry["payload"]["franchise"]!=franchise){
+                if child.is_some()||index.lookup(&store,franchise)?.is_none_or(|(_,entry)|entry["payload"]["franchise"]!=franchise||entry["payload"]["lifecycle"]=="retired"){
                     return Err("E_RELATION: existing canonical franchise root required".into());
                 }
                 let next=index.branch_high(&store,franchise)?.checked_add(1).ok_or("E_LIMIT: franchise ordinal")?;
@@ -244,22 +366,49 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
             let(hash,_)=index.lookup(&store,code)?.ok_or("E_INTEGRITY: canonical series insertion missing")?;
             let receipt=json!({"state":"added","canonicalId":code,"object":entry["id"],"entryDigest":hash.to_string()});
             insert_record(&mut records,entry)?;(index,receipt)
-        }else if operation=="update"{
+        }else if matches!(operation,"update"|"retire"|"restore"){
             let code=operative::field(action,"series_code")?;
             let(hash,old)=index.lookup(&store,code)?.ok_or("E_UNAVAILABLE: canonical series ID")?;
             if action["expectedEntryDigest"]!=hash.to_string(){return Err("E_CONFLICT: canonical series entry revision changed".into());}
-            let changes=action["changes"].as_object().filter(|o|!o.is_empty()&&o.keys().all(|k|matches!(k.as_str(),"canonical_name"|"aliases"|"verified")))
-                .ok_or("E_PERMISSION: explicit series metadata changes only; IDs/franchise remain immutable")?;
             let mut next=old.clone();
-            for (key,value) in changes{next["payload"][key]=value.clone();}
-            if next["payload"]["verified"].as_bool().is_none(){return Err("E_TYPE: canonical verification state".into());}
+            if operation=="update"{
+                let changes=action["changes"].as_object().filter(|o|!o.is_empty()&&o.keys().all(|k|matches!(k.as_str(),"canonical_name"|"aliases"|"verified")))
+                    .ok_or("E_PERMISSION: explicit series metadata changes only; IDs/franchise remain immutable")?;
+                for (key,value) in changes{next["payload"][key]=value.clone();}
+            }else if operation=="retire"{
+                // Retraction never deletes the ID, aliases or allocation
+                // high-water. Related records continue to resolve history.
+                next["payload"]["lifecycle"]=json!("retired");
+            }else{
+                let restore=Digest::from_str(operative::field(action,"restoreEntryDigest")?)?;
+                let mut ancestor=old.clone();let mut selected=None;let mut seen=BTreeSet::new();
+                for _ in 0..4096{
+                    let reference=&ancestor["payload"]["maintenance"]["previousEntry"];
+                    if reference.is_null(){break;}
+                    let reference=ChunkRef::from_value(&native_value(reference)?)?;
+                    if reference.kind!=ChunkKind::OBJECT||!seen.insert(reference.digest){return Err("E_INTEGRITY: canonical entry history".into());}
+                    let chunk=store.get(reference.digest)?;reference.verify(&chunk)?;
+                    ancestor=projection(&cbor::decode(&chunk.bytes,Default::default())?)?;
+                    if ancestor["id"]!=old["id"]||ancestor["type"]!="taxonomy:series"||
+                        ancestor["payload"]["series_code"]!=old["payload"]["series_code"]||ancestor["payload"]["franchise"]!=old["payload"]["franchise"]{
+                        return Err("E_INTEGRITY: canonical entry history changes identity".into());
+                    }
+                    if reference.digest==restore{selected=Some(ancestor.clone());break;}
+                }
+                next=selected.ok_or("E_UNAVAILABLE: requested prior entry is not in retained canonical history")?;
+            }
+            validate(&next["payload"])?;
             let old_names=names(&old["payload"])?;let new_names=names(&next["payload"])?;
             for name in new_names.difference(&old_names){let mut owners=index.owners(&store,name)?;owners.remove(code);
                 if !owners.is_empty()&&action["allowAmbiguousAliases"]!=true{return Err("E_CONFLICT: canonical alias already identifies another series".into());}}
-            next["payload"]["maintenance"]=json!({"previousEntryDigest":hash.to_string(),"provenance":provenance});
+            let previous=ChunkRef::from_chunk(&store.get(hash)?);
+            next["payload"]["maintenance"]=json!({"previousEntryDigest":hash.to_string(),
+                "previousEntry":{"chunk":hash.to_string(),"kind":previous.kind.0,"bytes":previous.raw_bytes},
+                "operation":operation,"restoredEntryDigest":action["restoreEntryDigest"],"provenance":provenance});
             index.replace(&mut store,&old,&next)?;
             let(new_hash,_)=index.lookup(&store,code)?.ok_or("E_INTEGRITY: canonical series update missing")?;
-            let receipt=json!({"state":"updated","canonicalId":code,"object":next["id"],"previousEntryDigest":hash.to_string(),"entryDigest":new_hash.to_string()});
+            let receipt=json!({"state":if operation=="retire"{"retired"}else if operation=="restore"{"restored"}else{"updated"},
+                "canonicalId":code,"object":next["id"],"previousEntryDigest":hash.to_string(),"entryDigest":new_hash.to_string()});
             insert_record(&mut records,next)?;(index,receipt)
         }else{return Err("E_UNSUPPORTED: canonical series maintenance operation".into());}
     };

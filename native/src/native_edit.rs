@@ -111,7 +111,17 @@ impl NativeSession{
                 }
                 let old=map.get(&store,&id.key())?;
                 let native=match old{Some(hash)=>{let chunk=store.get(hash)?;
-                    let decoded=cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/4)?)?;merge_native(&decoded,record)?},None=>native_value(record)?};
+                    let decoded=cbor::decode_bounded(&chunk.bytes,Default::default(),usize::try_from(memory/4)?)?;
+                    if manifest.profile==Some(Profile::Knowledge(7))&&table=="objects"{
+                        let prior=projection(&decoded)?;
+                        crate::canonical_series::protect_generic_change(Some(&prior),record)?;
+                    }
+                    merge_native(&decoded,record)?},None=>{
+                    if manifest.profile==Some(Profile::Knowledge(7))&&table=="objects"{
+                        crate::canonical_series::protect_generic_change(None,record)?;
+                    }
+                    native_value(record)?
+                }};
                 if cbor::value_bytes(&native,memory/4)?>memory/4{return Err("E_RESOURCE_EXHAUSTED: staged native record tree".into());}
                 let codec=cbor::Limits{bytes:usize::try_from(memory/8)?.min(64<<20),items:usize::try_from(memory/256)?.min(1_000_000),depth:128};
                 let bytes=cbor::encode(&native,codec)?;let hash=store.put(kind(table)?,&bytes)?;

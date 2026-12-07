@@ -259,6 +259,12 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
                         return Err("E_IDENTITY: update changes an existing semantic foundation kind".into());
                     }
                 }
+                if profile==Profile::Knowledge(7)&&table=="objects"&&!canonical_records.contains_key(id){
+                    let old=index.get(&writer,&semantic.key())?.map(|hash|->Result<Value>{
+                        let chunk=writer.get(hash)?;projection(&cbor::decode(&chunk.bytes,Default::default())?)
+                    }).transpose()?;
+                    crate::canonical_series::protect_generic_change(old.as_ref(),record)?;
+                }
                 let bytes=cbor::encode(&native_value(record)?,Default::default())?;let hash=writer.put(table_kind(table)?,&bytes)?;
                 if table=="objects"&&nexus_records.contains_key(id){manifest.evidence_roots.insert(hash);}
                 index=index.insert(&mut writer,&semantic.key(),hash)?;
