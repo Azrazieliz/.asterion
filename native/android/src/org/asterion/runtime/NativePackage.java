@@ -34,6 +34,15 @@ public final class NativePackage implements Closeable {
         return new NativePackage("/proc/self/fd/"+fd,wasm?"{\"wasm\":true}":"{}");
     }
     public String request(String json) throws IOException { return request0(handle.get(), json); }
+    /** Worker-thread only. The caller must expose this as its approved asset.import capability.
+     * A live Nexus grant is held until native construction returns; no library copy,
+     * remote compute service, or credential transfer is involved. */
+    public String requestNexusOriginal(android.content.Context context, String constructionJson,
+            String expectedNexusPackage, String trustedNexusSigner, String expectedImportCapability,
+            String nexusActionPayload, String evidenceObject) throws IOException {
+        return NexusOriginalImport.construct(this,context,constructionJson,expectedNexusPackage,
+                trustedNexusSigner,expectedImportCapability,nexusActionPayload,evidenceObject);
+    }
     public int[] frame(int width, int height) throws IOException { return frame0(handle.get(), width, height); }
     public byte[] range(String resource, long start, long end) throws IOException {
         return range0(handle.get(), resource, start, end);

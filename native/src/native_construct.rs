@@ -87,6 +87,71 @@ fn source_chunk(q:&Value,limits:ReadLimits)->Result<Vec<u8>>{
     };
     if format!("{:x}",Sha256::digest(&data))!=operative::field(q,"expectedSha256")?{return Err("E_INTEGRITY: acquired chunk changed".into());}Ok(data)
 }
+/// Import one actually granted original through a bounded streaming reader.
+/// The grant and transport are host-side. This routine writes only immutable
+/// evidence bytes and a byte-verified provenance object, not canonical tags,
+/// acquired competence, or an automatically admitted training example.
+fn nexus_evidence(writer:&mut Writer,descriptor:&Value,namespace:NamespaceId,budget:&mut operative::Budget<'_>,limits:ReadLimits)->Result<(String,Value,BTreeSet<Digest>)>{
+    fn fresh(d:&Value)->Result<()>{
+        let expiry=d["expiresAtEpochMs"].as_u64().ok_or("E_AUTHORITY: Nexus grant expiry")?;
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
+        if now>=u128::from(expiry){return Err("E_AUTHORITY: Nexus original read grant expired".into());}Ok(())
+    }
+    fn hash(s:&str)->bool{s.len()==64&&s.bytes().all(|b|b.is_ascii_digit()||matches!(b,b'a'..=b'f'))}
+    let id=operative::field(descriptor,"object")?.to_owned();
+    if SemanticId::from_str(&id)?.namespace!=namespace{return Err("E_AUTHORITY: Nexus evidence object is foreign".into());}
+    let expected=operative::field(descriptor,"sha256")?;
+    let nexus=operative::field(descriptor,"nexusId")?;
+    let signer=operative::field(descriptor,"callerSigner")?;
+    let caller=operative::field(descriptor,"callerPackage")?;
+    let request=operative::field(descriptor,"requestId")?;
+    let uri=operative::field(descriptor,"locationRef")?;
+    let mime=operative::field(descriptor,"mime")?;
+    if !hash(expected)||nexus!=expected||!hash(signer)||caller.is_empty()||request.len()!=36||
+        descriptor["ownerApprovalScope"]!=request||uri!=format!("content://{caller}.library/grant/{request}")||
+        descriptor["contractVersion"]!="asterion.asset-action.v1"||descriptor["sourceKind"]!="NEXUS"{
+        return Err("E_AUTHORITY: Nexus v1 original reference or grant binding".into());
+    }
+    let size=descriptor["bytes"].as_u64().filter(|n|*n>0).ok_or("E_EVIDENCE: Nexus original byte extent")?;
+    let block_size=(1u64<<20).min(limits.raw_record_bytes).min(budget.limits.memory_bytes/32);
+    if block_size<4096||size.div_ceil(block_size).checked_mul(512).is_none_or(|n|n>budget.limits.memory_bytes/8){
+        return Err("E_RESOURCE_EXHAUSTED: Nexus evidence chunk index or buffer".into());
+    }
+    if size.checked_add(1).is_none_or(|n|n>budget.limits.read_bytes.saturating_sub(budget.read_bytes)){
+        return Err("E_RESOURCE_EXHAUSTED: Nexus original read grant".into());
+    }
+    let source=operative::field(descriptor,"sourcePath")?;
+    #[cfg(target_os="android")]
+    if source.strip_prefix("/proc/self/fd/").is_none_or(|fd|fd.is_empty()||!fd.bytes().all(|b|b.is_ascii_digit())){
+        return Err("E_AUTHORITY: Android Nexus original requires a live host-granted descriptor".into());
+    }
+    fresh(descriptor)?;budget.check()?;
+    let mut input=std::fs::File::open(source)?;
+    let mut block=Vec::new();block.try_reserve_exact(usize::try_from(block_size)?)?;block.resize(usize::try_from(block_size)?,0);
+    let mut digest=Sha256::new();let mut offset=0u64;let mut chunks=Vec::new();let mut roots=BTreeSet::new();
+    while offset<size{
+        fresh(descriptor)?;budget.check()?;
+        let count=(size-offset).min(block_size);budget.charge(count.div_ceil(64)+1,count)?;
+        let bytes=&mut block[..usize::try_from(count)?];input.read_exact(bytes)?;
+        fresh(descriptor)?;budget.check()?;digest.update(&*bytes);
+        let reference=writer.put_chunk(ChunkKind::NATIVE,bytes,Codec::Raw)?;
+        roots.insert(reference.digest);
+        chunks.push(json!({"chunk":reference.digest.to_string(),"kind":ChunkKind::NATIVE.0,"bytes":count}));
+        offset+=count;
+    }
+    budget.charge(1,1)?;let mut extra=[0u8;1];
+    if input.read(&mut extra)?!=0||format!("{:x}",digest.finalize())!=expected{
+        return Err("E_INTEGRITY: Nexus original extent or SHA-256 mismatch".into());
+    }
+    fresh(descriptor)?;budget.check()?;
+    let record=json!({"id":id,"kind":"Object","type":"evidence:nexus-original","authority":namespace.to_string(),
+        "payload":{"mime":mime,"size":size,"sha256":expected,"chunks":chunks,"origin":"empirically_observed",
+        "source":{"authority":"Nexus","asset":nexus,"request":request,"callerPackage":caller,"callerSigner":signer,
+            "contractVersion":"asterion.asset-action.v1","sourceKind":"NEXUS"},
+        "verificationState":"byte-verified","canonicalEvidenceState":"unadmitted","trainingAdmission":"requires-independent-evidence-review"}});
+    Ok((id,record,roots))
+}
+
 pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
     if q["construct"]!=true||q["edit"]!=true{return Err("E_PERMISSION: explicit host construction grant".into());}
     let path=Path::new(operative::field(q,"path")?);let namespace=NamespaceId::from_str(operative::field(q,"namespace")?)?;
@@ -127,11 +192,34 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
             let data=source_chunk(descriptor,limits)?;let reference=writer.put_chunk(chunk_kind,&data,Codec::Raw)?;
             if descriptor.get("expectedDigest").is_some_and(|v|v!=reference.digest.to_string()){return Err("E_INTEGRITY: native digest mismatch".into());}
         }
+        let mut nexus_records=BTreeMap::<String,Value>::new();let mut nexus_receipts=Vec::new();
+        if let Some(originals)=q.get("nexusOriginals"){
+            let originals=originals.as_array().ok_or("E_TYPE: Nexus original acquisition list")?;
+            let resource_limits=q.get("budget").map(|v|serde_json::from_value::<operative::Limits>(v.clone())).transpose()?.unwrap_or_default();
+            let mut budget=operative::Budget::new(resource_limits,cancel);
+            for descriptor in originals{
+                let id=operative::field(descriptor,"object")?;
+                let semantic=SemanticId::from_str(id)?;
+                if semantic.namespace!=namespace||nexus_records.contains_key(id)||q["records"]["objects"].get(id).is_some(){
+                    return Err("E_IDENTITY: Nexus evidence target collides with existing construction object".into());
+                }
+                for root in manifest.semantic_roots.values(){
+                    if (MerkleMap{root:Some(*root)}).get(&writer,&semantic.key())?.is_some(){
+                        return Err("E_IDENTITY: Nexus evidence acquisition may not replace an existing semantic identity".into());
+                    }
+                }
+                let(id,record,roots)=nexus_evidence(&mut writer,descriptor,namespace,&mut budget,limits)?;
+                manifest.evidence_roots.extend(roots);
+                nexus_receipts.push(json!({"object":id,"nexusId":record["payload"]["source"]["asset"],"sha256":record["payload"]["sha256"],
+                    "bytes":record["payload"]["size"],"state":"byte-verified","trainingAdmission":"pending"}));
+                nexus_records.insert(id,record);
+            }
+        }
         let mut records=BTreeMap::<String,(String,Value,Digest)>::new();
         for table in ["objects","assertions","relations","mechanisms"]{
             let values=q["records"][table].as_object().ok_or("E_TYPE: required four native record tables")?;
             let mut index=MerkleMap{root:manifest.semantic_roots.get(table).copied()};
-            for (id,record) in values{
+            for (id,record) in values.iter().chain(nexus_records.iter().filter(|_|table=="objects")){
                 if cancel.load(Ordering::Acquire){return Err("E_CANCELLED: native record construction".into());}
                 let semantic=SemanticId::from_str(id)?;
                 if semantic.namespace!=namespace||record["id"]!=*id||record["type"].as_str().is_none_or(str::is_empty)||record.get("payload").is_none(){
@@ -145,6 +233,7 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
                     }
                 }
                 let bytes=cbor::encode(&native_value(record)?,Default::default())?;let hash=writer.put(table_kind(table)?,&bytes)?;
+                if table=="objects"&&nexus_records.contains_key(id){manifest.evidence_roots.insert(hash);}
                 index=index.insert(&mut writer,&semantic.key(),hash)?;
                 if records.insert(id.clone(),(table.into(),record.clone(),hash)).is_some(){return Err("E_ID: ID occurs in multiple semantic tables".into());}
             }
@@ -235,7 +324,7 @@ pub fn construct(q:&Value,cancel:&AtomicBool)->Result<Value>{
         Ok(json!({"path":path,"namespace":namespace.to_string(),"revision":revision.to_string(),"profile":profile.to_string(),
             "object":object,"manifestChunk":manifest_chunk,
             "nativeProfileValid":true,"closureVerified":true,"profileAdmission":admission,
-            "empiricalReleaseVerified":false,"implementationComplete":false}))
+            "empiricalReleaseVerified":false,"implementationComplete":false,"nexusOriginalReceipts":nexus_receipts}))
     })();
     drop(writer);
     match outcome{
