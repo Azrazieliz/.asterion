@@ -127,7 +127,7 @@ fn time(value:&Value)->Result<f64>{
 fn gain(points:&Value,samples:usize,rate:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<Vec<f64>>{
     let points=points.as_array().filter(|p|!p.is_empty()).ok_or("E_TYPE: actual gain field")?;
     let controls=points.iter().map(|p|Ok((time(&p["time"])?*rate as f64,number(&p["gain"])?))).collect::<Result<Vec<_>>>()?;
-    if controls.iter().any(|(t,g)|*t<0.||*g<0.)||controls.windows(2).any(|p|p[0].0>=p[1].0){return Err("E_TYPE: monotone nonnegative gain controls".into());}
+    if controls.iter().any(|(t,g)|!t.is_finite()||*t<0.||*g<0.)||controls.windows(2).any(|p|p[0].0>=p[1].0){return Err("E_TYPE: monotone nonnegative gain controls".into());}
     budget.reserve(amount(samples,8)?)?;let mut values=Vec::with_capacity(samples);let mut cursor=0;
     for sample in 0..samples{
         budget.charge(1,cancel)?;let position=sample as f64;
@@ -157,6 +157,191 @@ fn mix(inputs:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Signal>{
             output.values[channel*samples+start+frame]+=sum*envelope[frame];
         }}budget.release(amount(envelope.len(),8)?);source.release(budget);
     }Ok(output)
+}
+
+// A file owns the graph, its routing matrices, clocks, nonlinear parameters
+// and declared filter tails. This generic executor contains no musical policy.
+// All edges refer to previously realized sources/nodes; an explicit delay is
+// an exact sample offset, not a resampling or implicit truncation operation.
+const CHANNEL_LAYOUTS:[&[&str];8]=[
+    &["M"],&["FL","FR"],&["FL","FR","FC"],&["FL","FR","BL","BR"],
+    &["FL","FR","FC","BL","BR"],&["FL","FR","FC","LFE","BL","BR"],
+    &["FL","FR","FC","LFE","BC","SL","SR"],&["FL","FR","FC","LFE","BL","BR","SL","SR"],
+];
+fn graph_id(value:&Value)->Result<&str>{
+    value.as_str().filter(|s|!s.is_empty()&&s.len()<=4096).ok_or_else(||"E_TYPE: actual signal graph identity".into())
+}
+fn graph_field_set(value:&Value,fields:&[&str])->Result<()>{
+    let object=value.as_object().ok_or("E_TYPE: explicit signal graph record")?;
+    if object.len()!=fields.len()||fields.iter().any(|name|!object.contains_key(*name)){
+        return Err("E_TYPE: signal graph record differs from declared semantic fields".into());
+    }Ok(())
+}
+fn graph_layout(value:&Value)->Result<usize>{
+    let layout=value.as_array().filter(|v|(1..=8).contains(&v.len())).ok_or("E_TYPE: supported conventional channel layout")?;
+    if layout.iter().zip(CHANNEL_LAYOUTS[layout.len()-1]).any(|(actual,expected)|actual.as_str()!=Some(*expected)){
+        return Err("E_TYPE: explicit conventional channel order required; arbitrary channel permutations are not silently relabeled".into());
+    }
+    Ok(layout.len())
+}
+fn graph_number(value:&Value)->Result<f64>{number(value)}
+fn graph_matrix(edge:&Value,source:&Signal,target:&mut Signal,budget:&mut Budget,cancel:&AtomicBool)->Result<()>{
+    let delay=size(&edge["delaySamples"])?;let gain=graph_number(&edge["gain"])?;
+    if gain<0.||delay.checked_add(source.samples).is_none_or(|end|end>target.samples){
+        return Err("E_TYPE: causal signal routing gain or complete source tail".into());
+    }
+    let rows=edge["matrix"].as_array().filter(|rows|rows.len()==target.channels).ok_or("E_TYPE: graph output channel map")?;
+    let count=source.channels.checked_mul(target.channels).ok_or("E_LIMIT: signal matrix")?;
+    let memory=amount(count,8)?;budget.reserve(memory)?;
+    let mut matrix=Vec::with_capacity(count);
+    for row in rows{
+        for value in row.as_array().filter(|r|r.len()==source.channels).ok_or("E_TYPE: graph input channel map")?{
+            matrix.push(graph_number(value)?);
+        }
+    }
+    for to in 0..target.channels{
+        for frame in 0..source.samples{
+            budget.charge(u64::try_from(source.channels)?.saturating_mul(2).saturating_add(2),cancel)?;
+            let value=(0..source.channels).map(|from|source.value(from,frame)*matrix[to*source.channels+from]).sum::<f64>()*gain;
+            let sample=&mut target.values[to*target.samples+delay+frame];*sample+=value;
+            if !sample.is_finite(){return Err("E_NUMERIC: graph summation left finite domain".into());}
+        }
+    }
+    drop(matrix);budget.release(memory);Ok(())
+}
+fn graph_effect(signal:Signal,effect:&Value,rate:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<(Signal,Value)>{
+    let kind=graph_id(&effect["kind"])?;
+    match kind{
+        "sum"=>{graph_field_set(effect,&["kind"])?;Ok((signal,Value::Null))},
+        "biquad"=>{
+            graph_field_set(effect,&["kind","coefficients"])?;
+            let(output,memory)=biquad(&signal,&effect["coefficients"],&Value::Null,budget,cancel)?;
+            if output.values.iter().any(|x|!x.is_finite()){return Err("E_NUMERIC: graph biquad trajectory".into());}
+            signal.release(budget);Ok((output,memory))
+        },
+        "tanh"=>{
+            graph_field_set(effect,&["kind","drive","ceiling"])?;
+            let drive=number(&effect["drive"])?;let ceiling=number(&effect["ceiling"])?;
+            if drive<=0.||ceiling<=0.{return Err("E_TYPE: finite positive saturation controls".into());}
+            let mut output=signal;
+            for x in &mut output.values{
+                budget.charge(1,cancel)?;
+                let driven=*x*drive;if !driven.is_finite(){return Err("E_NUMERIC: nonlinear graph drive overflow".into());}
+                *x=ceiling*libm::tanh(driven);
+            }
+            Ok((output,Value::Null))
+        },
+        "compressor"=>{
+            graph_field_set(effect,&["kind","threshold","ratio","attackSeconds","releaseSeconds","makeupGain"])?;
+            let threshold=number(&effect["threshold"])?;let ratio=number(&effect["ratio"])?;
+            let attack=number(&effect["attackSeconds"])?;let release=number(&effect["releaseSeconds"])?;let makeup=number(&effect["makeupGain"])?;
+            if threshold<=0.||ratio<1.||attack<=0.||release<=0.||makeup<0.{
+                return Err("E_TYPE: nonlinear dynamic-range controls".into());
+            }
+            let attack=libm::exp(-1./(attack*rate as f64));let release=libm::exp(-1./(release*rate as f64));
+            if !(0. ..1.).contains(&attack)||!(0. ..1.).contains(&release){
+                return Err("E_NUMERIC: representable compressor response constants".into());
+            }
+            let mut output=signal;let mut envelope=0f64;let mut minimum=1f64;
+            for frame in 0..output.samples{
+                budget.charge(u64::try_from(output.channels)?.saturating_mul(3).saturating_add(12),cancel)?;
+                let peak=(0..output.channels).map(|ch|output.value(ch,frame).abs()).fold(0.,f64::max);
+                let coefficient=if peak>envelope{attack}else{release};
+                envelope=coefficient*envelope+(1.-coefficient)*peak;
+                let gain=if envelope>threshold{libm::exp(libm::log(envelope/threshold)*(1./ratio-1.))}else{1.};
+                minimum=minimum.min(gain);
+                for ch in 0..output.channels{
+                    let x=&mut output.values[ch*output.samples+frame];*x*=gain*makeup;
+                    if !x.is_finite(){return Err("E_NUMERIC: compressor trajectory".into());}
+                }
+            }
+            Ok((output,json!({"detector":"linked-channel-peak","envelope":envelope,"minimumGain":minimum})))
+        },
+        _=>Err("E_UNSUPPORTED: file-owned signal graph effect".into()),
+    }
+}
+fn signal_graph(inputs:&Value,program:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<(Signal,Value)>{
+    use std::collections::{BTreeMap,BTreeSet};
+    let graph=&inputs["graph"];graph_field_set(graph,&["schema","sampleRate","channelLayout","nodes","output"])?;
+    let rate=size(&inputs["sampleRate"])?;let minimum=size(&inputs["minimumSamples"])?;
+    let maximum=size(&program["maximumSamples"])?;let max_nodes=size(&program["maximumNodes"])?;let max_edges=size(&program["maximumEdges"])?;
+    if graph["schema"]!="asterion.signal-graph/1"||size(&graph["sampleRate"])?!=rate||rate==0||minimum==0||minimum>maximum{
+        return Err("E_TYPE: exact file-owned signal graph clock".into());
+    }
+    let channels=graph_layout(&graph["channelLayout"])?;
+    let nodes=graph["nodes"].as_array().filter(|n|!n.is_empty()&&n.len()<=max_nodes).ok_or("E_BUDGET: graph node population")?;
+    let stems=inputs["stems"].as_array().filter(|v|!v.is_empty()&&v.len()<=max_nodes).ok_or("E_BUDGET: graph source population")?;
+    let final_id=graph_id(&graph["output"])?;
+    if graph_id(&nodes.last().ok_or("E_TYPE: graph output")?["id"])?!=final_id{return Err("E_TYPE: graph output must be the final topological node".into());}
+    let metadata=(nodes.len().checked_add(stems.len()).and_then(|n|n.checked_mul(2048)).ok_or("E_LIMIT: graph metadata")?)as u64;
+    budget.reserve(metadata)?;
+    let mut declared=BTreeSet::<&str>::new();let mut uses=BTreeMap::<&str,usize>::new();let mut total_edges=0usize;
+    for stem in stems{
+        graph_field_set(stem,&["id","signal","gain"])?;
+        let id=graph_id(&stem["id"])?;
+        if !declared.insert(id){return Err("E_IDENTITY: repeated graph source".into());}
+        uses.insert(id,0);
+    }
+    // Validate the entire dependency graph before any signal realization.
+    for node in nodes{
+        graph_field_set(node,&["id","channels","inputs","tailSamples","effect"])?;
+        let id=graph_id(&node["id"])?;let extent=size(&node["channels"])?;
+        if declared.contains(id)||!(1..=8).contains(&extent){return Err("E_TYPE: distinct signal node and admitted channel extent".into());}
+        let edges=node["inputs"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: graph node input edges")?;
+        total_edges=total_edges.checked_add(edges.len()).filter(|n|*n<=max_edges).ok_or("E_BUDGET: graph edge population")?;
+        for edge in edges{
+            budget.charge(1,cancel)?;graph_field_set(edge,&["from","delaySamples","matrix","gain"])?;
+            let source=graph_id(&edge["from"])?;
+            let count=uses.get_mut(source).ok_or("E_CAUSALITY: graph edge is not an earlier actual source or node")?;
+            *count=count.checked_add(1).ok_or("E_LIMIT: graph edge count")?;
+        }
+        let tail=size(&node["tailSamples"])?;
+        if tail>maximum||tail!=0&&node["effect"]["kind"]!="biquad"{return Err("E_TYPE: explicit filter-tail extent".into());}
+        declared.insert(id);uses.insert(id,0);
+    }
+    if uses.iter().any(|(id,uses)|*id!=final_id&&*uses==0)||uses[final_id]!=0{
+        return Err("E_SCOPE: every realized source and intermediate must contribute to the declared graph output".into());
+    }
+    let mut live=BTreeMap::<&str,Signal>::new();let mut trace=Vec::with_capacity(nodes.len());
+    for stem in stems{
+        let id=graph_id(&stem["id"])?;let mut signal=Signal::read(&stem["signal"],budget,cancel)?;
+        if !(1..=8).contains(&signal.channels)||signal.samples>maximum{return Err("E_BUDGET: complete graph source extent".into());}
+        let envelope=gain(&stem["gain"],signal.samples,rate,budget,cancel)?;
+        for ch in 0..signal.channels{for (frame,scale) in envelope.iter().enumerate(){
+            budget.charge(1,cancel)?;let value=&mut signal.values[ch*signal.samples+frame];*value*=scale;
+            if !value.is_finite(){return Err("E_NUMERIC: source automation".into());}
+        }}
+        let held=amount(envelope.len(),8)?;drop(envelope);budget.release(held);live.insert(id,signal);
+    }
+    for node in nodes{
+        budget.charge(1,cancel)?;
+        let id=graph_id(&node["id"])?;let extent=size(&node["channels"])?;
+        let edges=node["inputs"].as_array().ok_or("E_TYPE: graph edges")?;
+        let mut samples=0usize;
+        for edge in edges{
+            let signal=live.get(graph_id(&edge["from"])?).ok_or("E_INTEGRITY: live graph input")?;
+            samples=samples.max(size(&edge["delaySamples"])?.checked_add(signal.samples).ok_or("E_LIMIT: graph sample extent")?);
+        }
+        samples=samples.checked_add(size(&node["tailSamples"])?).ok_or("E_LIMIT: graph filter tail")?;
+        if id==final_id{samples=samples.max(minimum);if extent!=channels{return Err("E_TYPE: graph output channel layout mismatch".into());}}
+        if samples>maximum{return Err("E_BUDGET: complete graph response exceeds admitted duration".into());}
+        let mut signal=Signal::zeros(extent,samples,budget)?;
+        for edge in edges{
+            let source=graph_id(&edge["from"])?;
+            graph_matrix(edge,live.get(source).ok_or("E_INTEGRITY: graph source lifetime")?,&mut signal,budget,cancel)?;
+            let count=uses.get_mut(source).ok_or("E_INTEGRITY: graph use count")?;
+            *count=count.checked_sub(1).ok_or("E_INTEGRITY: graph use underflow")?;
+            if *count==0{let retired=live.remove(source).ok_or("E_INTEGRITY: graph source release")?;retired.release(budget);drop(retired);}
+        }
+        let(signal,memory)=graph_effect(signal,&node["effect"],rate,budget,cancel)?;
+        trace.push(json!({"id":id,"channels":extent,"samples":signal.samples,"effect":node["effect"]["kind"],"finalState":memory}));
+        live.insert(id,signal);
+    }
+    let output=live.remove(final_id).ok_or("E_INTEGRITY: actual graph output")?;
+    if !live.is_empty(){return Err("E_INTEGRITY: unconsumed graph state".into());}
+    Ok((output,json!({"schema":"asterion.signal-graph-receipt/1","output":final_id,"channelLayout":graph["channelLayout"],
+        "nodes":trace,"sourceGainAppliedOnce":true,"panAuthority":"explicit-matrix","completeDeclaredTail":true,
+        "filterTailPolicy":"authored-finite-support; no infinite-response claim"})))
 }
 
 struct WaveFrame{sample:usize,areas:Vec<f64>,retention:Vec<f64>,reflection:[f64;2],frequency:f64,gain:f64,
@@ -294,7 +479,9 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     let operation=program["operation"].as_str().ok_or("E_TYPE: actual signal operator")?;
     let rate=size(&inputs["sampleRate"])?;if rate==0{return Err("E_TYPE: positive native signal sample rate".into());}
     let mut state=Value::Null;let mut measurement=Value::Null;
-    let output=if operation=="mix"{mix(inputs,budget,cancel)?}else if operation=="waveguide"{
+    let output=if operation=="mix"{mix(inputs,budget,cancel)?}else if operation=="graph"{
+        let(output,receipt)=signal_graph(inputs,program,budget,cancel)?;measurement=receipt;output
+    }else if operation=="waveguide"{
         let(output,memory,measure)=waveguide(inputs,program,budget,cancel)?;state=memory;measurement=measure;output
     }else{
         let source=Signal::read(&inputs["signal"],budget,cancel)?;

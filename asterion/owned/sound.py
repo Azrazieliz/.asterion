@@ -25,7 +25,36 @@ def clock(value):
     return Fraction(str(value)) if isinstance(value, float) else Fraction(value)
 
 
-def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_bytes=4096):
+CHANNEL_LAYOUTS = (("M",), ("FL","FR"), ("FL","FR","FC"), ("FL","FR","BL","BR"),
+                   ("FL","FR","FC","BL","BR"), ("FL","FR","FC","LFE","BL","BR"),
+                   ("FL","FR","FC","LFE","BC","SL","SR"), ("FL","FR","FC","LFE","BL","BR","SL","SR"))
+
+
+def signal_graph_schema(*, maximum_nodes, maximum_edges, text_bytes=4096):
+    """The owned score decoder may construct this actual executable routing graph."""
+    label = {"type":"string","minLength":1,"maxLength":text_bytes}
+    number = {"type":"number","maxDigits":20}
+    positive = {**number,"minimum":0}
+    count = {"type":"integer","minimum":0,"maxDigits":18}
+    channels = {**count,"minimum":1,"maximum":8}
+    array = lambda item,maximum,minimum=0:{"type":"array","items":item,"minItems":minimum,"maxItems":maximum}
+    coefficients = object_schema({"a":array(number,3,3),"b":array(number,3,3)})
+    effect = {"oneOf":[object_schema({"kind":{"const":"sum"}}),
+        object_schema({"kind":{"const":"biquad"},"coefficients":coefficients}),
+        object_schema({"kind":{"const":"tanh"},"drive":positive,"ceiling":positive}),
+        object_schema({"kind":{"const":"compressor"},"threshold":positive,"ratio":{**number,"minimum":1},
+                       "attackSeconds":positive,"releaseSeconds":positive,"makeupGain":positive})]}
+    edge = object_schema({"from":label,"delaySamples":count,"gain":positive,
+                          "matrix":array(array(number,8,1),8,1)})
+    node = object_schema({"id":label,"channels":channels,"inputs":array(edge,maximum_edges,1),
+                          "tailSamples":count,"effect":effect})
+    return object_schema({"schema":{"const":"asterion.signal-graph/1"},"sampleRate":{**count,"minimum":1},
+                          "channelLayout":{"enum":[list(layout) for layout in CHANNEL_LAYOUTS]},
+                          "nodes":array(node,maximum_nodes,1),"output":label})
+
+
+def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_bytes=4096,
+                     maximum_graph_nodes=None, maximum_graph_edges=None):
     label = {"type": "string", "minLength": 1, "maxLength": text_bytes}
     number = {"type": "number", "maxDigits": 20}
     positive = {**number, "minimum": 0}
@@ -44,8 +73,12 @@ def structure_schema(*, maximum_events, maximum_sections, maximum_sources, text_
                              "meter_denominator": {"type": "integer", "minimum": 1, "maxDigits": 4},
                              "tempo_bpm": {**positive, "maximum": 1000}, "tonal_context": label,
                              "motif_relations": array(label, maximum_sections)})
-    return object_schema({"sources": array(source, maximum_sources, 1), "events": array(event, maximum_events, 1),
+    schema = object_schema({"sources": array(source, maximum_sources, 1), "events": array(event, maximum_events, 1),
                           "sections": array(section, maximum_sections, 1), "intent": label})
+    graph_nodes = maximum_events if maximum_graph_nodes is None else maximum_graph_nodes
+    graph_edges = maximum_events + maximum_sources if maximum_graph_edges is None else maximum_graph_edges
+    schema["properties"]["signalGraph"] = signal_graph_schema(maximum_nodes=graph_nodes, maximum_edges=graph_edges, text_bytes=text_bytes)
+    return schema
 
 
 def verify_structure(score, *, samples, sample_rate, budget):
@@ -138,6 +171,11 @@ def artist_score(native, proposal, *, sample_rate, maximum_samples, budget):
     samples = form_samples + tail_samples
     if form_samples.denominator != 1 or not 0 < form_samples or samples > maximum_samples:
         raise OwnedFault("resource_exhausted", "Complete Artist passage needs a compatible admitted sample extent", samples=str(samples))
+    # Artist-owned routing remains authoritative when present. A learned
+    # receiver proposal may supply its own graph only if the Artist has none.
+    artist_graph=score["signalChains"].get("graph")
+    if artist_graph is not None:
+        result["signalGraph"]=deepcopy(artist_graph)
     result.update(events=events,sources=[source for source in result["sources"] if source["id"] in roles], sections=sections,
                   nativeArtistAuthority=deepcopy(native), protectedArtistEventIds=[event["id"] for event in events],
                   renderExtent={"sampleRate":sample_rate,"formSamples":int(form_samples),"tailSamples":tail_samples,"sampleCount":int(samples),"tailAuthority":deepcopy(timing)},

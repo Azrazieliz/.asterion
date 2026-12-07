@@ -422,7 +422,7 @@ class ProductionSession:
                     from .native_backend import tensor_values
                     signal=tensor_values(signal)
                 signal=np.asarray(signal)
-                if waveform["sampleRate"]!=self.spec.sample_rate or waveform["clock"]["sampleRate"]!=self.spec.sample_rate or waveform["clock"]["sampleCount"]!=request["samples"] or signal.ndim!=3 or signal.shape[0]!=1 or signal.shape[1] not in (1,2) or signal.shape[2]!=request["samples"] or not np.isfinite(signal).all():
+                if waveform["sampleRate"]!=self.spec.sample_rate or waveform["clock"]["sampleRate"]!=self.spec.sample_rate or waveform["clock"]["sampleCount"]!=request["samples"] or signal.ndim!=3 or signal.shape[0]!=1 or not 1<=signal.shape[1]<=8 or signal.shape[2]!=request["samples"] or not np.isfinite(signal).all():
                     raise OwnedFault("semantic_incompatibility","Actual Artist waveform is not on the bound complete sample clock")
                 samples,latent=signal[0].T,None
                 state["native_sources"][identity]={"binding":binding,"waveform":waveform}
@@ -468,7 +468,19 @@ class ProductionSession:
             state["components"][identity], state["latents"][identity], state["processing"][identity] = samples, latent, effects
         mix = [{"stem": source["id"], "start": 0, "gain": source["gain"], "pan": source["pan"]} for source in arrangement["score"]["sources"]]
         output_samples = max(request["samples"], *(len(samples) for samples in state["components"].values()))
-        state["audio"] = dsp.mix_stems(state["components"], mix, self.spec.sample_rate, output_samples, self.context.budget)
+        graph=arrangement["score"].get("signalGraph")
+        if graph is None:
+            state["audio"] = dsp.mix_stems(state["components"], mix, self.spec.sample_rate, output_samples, self.context.budget)
+            state["channelLayout"]=["FL","FR"]
+        else:
+            limits=request.get("structure_limits",self.assets.get("sound_structure_limits"))
+            graph_nodes=max(limits.get("maximum_graph_nodes",limits["maximum_events"]),limits["maximum_sources"])
+            graph_edges=limits.get("maximum_graph_edges",limits["maximum_events"]+limits["maximum_sources"])
+            state["audio"],state["signalGraphReceipt"]=dsp.signal_graph(
+                [{"id":source["id"],"signal":state["components"][source["id"]],"gain":source["gain"]} for source in arrangement["score"]["sources"]],
+                graph,sample_rate=self.spec.sample_rate,minimum_samples=output_samples,maximum_samples=request["maximum_output_samples"],
+                maximum_nodes=graph_nodes,maximum_edges=graph_edges,budget=self.context.budget,retention=self._scratch)
+            state["signalGraph"]=graph;state["channelLayout"]=graph["channelLayout"]
         state["arrangement"] = mix
         peak, measurement = dsp.true_peak(state["audio"], self.spec.sample_rate, self.context.budget)
         maximum_peak = peak

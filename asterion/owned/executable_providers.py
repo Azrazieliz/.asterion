@@ -323,6 +323,14 @@ class ExecutableNativeConstructor:
                         "token_capacity":profile["token_capacity"],"max_input_bytes":maximum_input,"input_name":"captured","text_only":False,
                         "contract":contract(native_entries["score_tokens"],["captured"],["tokens","mask","tokenCount"])})
                     native_entries["mix"]=signal(prefix+"mix","mix",["stems","sampleRate","samples","channels"])
+                    graph_limits=assets["sound_structure_limits"]
+                    graph_nodes=graph_limits.get("maximum_graph_nodes",graph_limits["maximum_events"])
+                    graph_edges=graph_limits.get("maximum_graph_edges",graph_limits["maximum_events"]+graph_limits["maximum_sources"])
+                    if any(type(n) is not int or n<=0 for n in (graph_nodes,graph_edges)):
+                        raise OwnedFault("invalid_resource_profile","Sound graph node/edge budgets must be explicit positive extents")
+                    native_entries["signal_graph"]=signal(prefix+"signal-graph","graph",["stems","graph","minimumSamples","sampleRate"],
+                        maximumNodes=max(graph_nodes,graph_limits["maximum_sources"]),maximumEdges=graph_edges,
+                        maximumSamples=profile["maximum_output_samples"])
                     native_entries["master"]=signal(prefix+"master","master-gain",["signal","sampleRate","ceiling","references"],
                         support=profile["reconstruction_support"],oversampling=profile["peak_oversampling"])
                     native_entries["gain"]=signal(prefix+"gain","gain",["signal","sampleRate","gain"])

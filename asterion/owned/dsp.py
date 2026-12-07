@@ -193,6 +193,188 @@ def mix_stems(stems, arrangement, sample_rate, total_samples, budget):
         budget.release(total_samples * 2 * 8)
 
 
+def signal_graph(stems, graph, *, sample_rate, minimum_samples, maximum_samples, maximum_nodes, maximum_edges, budget, retention):
+    """Evaluate the same finite, authored causal graph as the native kernel.
+
+    Sources remain separately retained. Matrices, delays, nonlinear effects,
+    and explicit finite filter tails belong to the score, not a host preset.
+    """
+    from .sound import CHANNEL_LAYOUTS
+    def fail(message):
+        raise OwnedFault("invalid_signal_graph",message)
+    def record(value, fields):
+        if not isinstance(value,dict) or set(value)!=set(fields):
+            fail("Graph record does not match its exact typed fields")
+    def count(value,minimum=0,maximum=None):
+        if type(value) is not int or value<minimum or maximum is not None and value>maximum:
+            fail("Graph extent is outside its admitted integer domain")
+        return value
+    def number(value,minimum=None,strict=False):
+        if type(value) not in (int,float) or not math.isfinite(value) or minimum is not None and (value<minimum or strict and value==minimum):
+            fail("Graph scalar is outside its finite admitted domain")
+        return float(value)
+    def identity(value):
+        if not isinstance(value,str) or not value or len(value.encode("utf-8"))>4096:
+            fail("Invalid source or graph identity")
+        return value
+    record(graph,("schema","sampleRate","channelLayout","nodes","output"))
+    if graph["schema"]!="asterion.signal-graph/1" or graph["sampleRate"]!=sample_rate or tuple(graph["channelLayout"]) not in CHANNEL_LAYOUTS:
+        fail("Exact sample clock and conventional channel order required")
+    count(minimum_samples,1,maximum_samples)
+    nodes=graph["nodes"]
+    if not isinstance(nodes,list) or not 0<len(nodes)<=maximum_nodes or not 0<len(stems)<=maximum_nodes:
+        fail("Graph node/source count exceeds its bound")
+    output=identity(graph["output"])
+    if nodes[-1].get("id")!=output:
+        fail("Graph output must be the final topological node")
+    uses={}
+    for stem in stems:
+        record(stem,("id","signal","gain"))
+        key=identity(stem["id"])
+        if key in uses:fail("Duplicate graph source")
+        uses[key]=0
+    edge_count=0
+    for node in nodes:
+        record(node,("id","channels","inputs","tailSamples","effect"))
+        key=identity(node["id"])
+        if key in uses:fail("Duplicate graph node")
+        count(node["channels"],1,8)
+        tail=count(node["tailSamples"],0,maximum_samples)
+        if tail and node["effect"].get("kind")!="biquad":
+            fail("Only declared filter tails extend a graph node")
+        edges=node["inputs"]
+        if not isinstance(edges,list) or not edges:fail("Graph node has no actual inputs")
+        edge_count+=len(edges)
+        if edge_count>maximum_edges:fail("Graph edge population exceeds its grant")
+        for edge in edges:
+            budget.charge(work=1)
+            record(edge,("from","delaySamples","matrix","gain"))
+            source=identity(edge["from"])
+            if source not in uses:fail("Graph edge is not causal")
+            uses[source]+=1
+        uses[key]=0
+    if uses[output] or any(not n for key,n in uses.items() if key!=output):
+        fail("Graph has disconnected sources or nodes")
+    from .ownership import MemoryOwner
+    live, owners, trace = {}, {}, []
+    metadata=(len(nodes)+len(stems))*2048
+    budget.charge(reserve=metadata)
+    def retain(key,signal,credit):
+        owner=MemoryOwner(budget)
+        try:owner.claim(signal,credit=credit)
+        except BaseException:owner.close();raise
+        owners[key]=owner;live[key]=signal
+    try:
+        for stem in stems:
+            source=np.asarray(stem["signal"])
+            if source.ndim!=2 or not 1<=source.shape[1]<=8 or not 0<len(source)<=maximum_samples:
+                fail("Graph source extent is outside its declared clock")
+            extent=source.size*8
+            budget.charge(work=source.size,reserve=extent*2+len(source)*8)
+            reserved=extent*2+len(source)*8
+            try:
+                envelope=gain_curve(stem["gain"],len(source),sample_rate)
+                if (envelope<0).any():fail("Source gain must be nonnegative")
+                signal=np.asarray(source,dtype=np.float64)*envelope[:,None]
+                if not np.isfinite(signal).all():fail("Nonfinite source automation")
+                retain(stem["id"],signal,extent)
+                reserved-=extent
+            finally:budget.release(reserved)
+        for node in nodes:
+            key=node["id"];channels=node["channels"]
+            samples=max(count(edge["delaySamples"],0,maximum_samples)+len(live[edge["from"]]) for edge in node["inputs"])+node["tailSamples"]
+            if key==output:
+                samples=max(samples,minimum_samples)
+                if channels!=len(graph["channelLayout"]):fail("Graph output channel order mismatch")
+            count(samples,1,maximum_samples)
+            extent=samples*channels*8
+            budget.charge(reserve=extent)
+            reserved=extent
+            try:
+                signal=np.zeros((samples,channels),dtype=np.float64)
+                for edge in node["inputs"]:
+                    source=live[edge["from"]]
+                    gain=number(edge["gain"],0)
+                    matrix=edge["matrix"]
+                    if not isinstance(matrix,list) or len(matrix)!=channels or any(not isinstance(row,list) or len(row)!=source.shape[1] for row in matrix):
+                        fail("Explicit graph channel matrix differs from the actual source")
+                    coefficients=np.asarray([[number(v) for v in row] for row in matrix],dtype=np.float64)
+                    offset=edge["delaySamples"]
+                    # Only a small bounded working tile is allocated.
+                    work=len(source)*channels*(2*source.shape[1]+2)
+                    tile=min(4096,len(source))*channels*16+coefficients.nbytes
+                    budget.charge(work=work,reserve=tile)
+                    try:
+                        for start in range(0,len(source),4096):
+                            budget.charge()
+                            end=min(start+4096,len(source))
+                            signal[offset+start:offset+end]+=source[start:end]@coefficients.T*gain
+                    finally:budget.release(tile)
+                    uses[edge["from"]]-=1
+                    if uses[edge["from"]]==0:
+                        del live[edge["from"]];owners.pop(edge["from"]).close()
+                    del source
+                effect=node["effect"];kind=effect["kind"];memory=None
+                if kind=="sum":record(effect,("kind",))
+                elif kind=="biquad":
+                    record(effect,("kind","coefficients"))
+                    record(effect["coefficients"],("a","b"))
+                    a,b=(np.asarray([number(v) for v in effect["coefficients"][role]],dtype=np.float64) for role in ("a","b"))
+                    if a.shape!=(3,) or b.shape!=(3,) or a[0]==0:fail("Invalid graph transfer function")
+                    b,a=b/a[0],a/a[0]
+                    if abs(a[2])>=1 or 1+a[1]+a[2]<=0 or 1-a[1]+a[2]<=0:fail("Unstable graph transfer function")
+                    z=np.zeros((2,channels),dtype=np.float64)
+                    budget.charge(work=signal.size*5,reserve=channels*64)
+                    try:
+                        for i in range(samples):
+                            if i%4096==0:budget.charge()
+                            value=signal[i].copy()
+                            result=b[0]*value+z[0]
+                            z[0]=b[1]*value-a[1]*result+z[1]
+                            z[1]=b[2]*value-a[2]*result
+                            signal[i]=result
+                        memory=z.tolist()
+                    finally:budget.release(channels*64)
+                elif kind=="tanh":
+                    record(effect,("kind","drive","ceiling"))
+                    drive=number(effect["drive"],0,strict=True);ceiling=number(effect["ceiling"],0,strict=True)
+                    budget.charge(work=signal.size)
+                    signal*=drive
+                    if not np.isfinite(signal).all():fail("Nonlinear drive overflow")
+                    np.tanh(signal,out=signal);signal*=ceiling
+                elif kind=="compressor":
+                    record(effect,("kind","threshold","ratio","attackSeconds","releaseSeconds","makeupGain"))
+                    threshold=number(effect["threshold"],0,strict=True);ratio=number(effect["ratio"],1)
+                    attack=math.exp(-1/(number(effect["attackSeconds"],0,strict=True)*sample_rate))
+                    release=math.exp(-1/(number(effect["releaseSeconds"],0,strict=True)*sample_rate))
+                    makeup=number(effect["makeupGain"],0)
+                    if not 0<=attack<1 or not 0<=release<1:fail("Unrepresentable compressor response")
+                    envelope=0.;minimum=1.
+                    budget.charge(work=samples*(channels*3+12))
+                    for i in range(samples):
+                        if i%4096==0:budget.charge()
+                        peak=max(abs(float(v)) for v in signal[i])
+                        coefficient=attack if peak>envelope else release
+                        envelope=coefficient*envelope+(1-coefficient)*peak
+                        gain=math.exp(math.log(envelope/threshold)*(1/ratio-1)) if envelope>threshold else 1.
+                        minimum=min(minimum,gain);signal[i]*=gain*makeup
+                    memory={"detector":"linked-channel-peak","envelope":envelope,"minimumGain":minimum}
+                else:fail("Unsupported declared signal operator")
+                if not np.isfinite(signal).all():fail("Nonfinite graph trajectory")
+                trace.append({"id":key,"channels":channels,"samples":samples,"effect":kind,"finalState":memory})
+                retain(key,signal,extent);reserved=0
+            finally:budget.release(reserved)
+        signal=live[output]
+        receipt={"schema":"asterion.signal-graph-receipt/1","output":output,"channelLayout":graph["channelLayout"],
+                 "nodes":trace,"sourceGainAppliedOnce":True,"panAuthority":"explicit-matrix","completeDeclaredTail":True,
+                 "filterTailPolicy":"authored-finite-support; no infinite-response claim"}
+        retention.claim((signal,receipt))
+        return signal,receipt
+    finally:
+        for owner in owners.values():owner.close()
+        budget.release(metadata)
+
+
 def true_peak(samples, sample_rate, budget, *, oversampling=4):
     if oversampling < 2:
         raise OwnedFault("invalid_audio_policy", "True-peak estimate requires declared oversampling")

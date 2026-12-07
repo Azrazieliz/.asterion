@@ -1213,7 +1213,11 @@
         "asterion/owned/production.py",
         "asterion/owned/training.py",
         "native/src/derivatives.rs",
-        "native/src/owned_inference.rs"
+        "native/src/owned_inference.rs",
+        "native/src/owned_signal.rs",
+        "asterion/owned/sound_native.py",
+        "asterion/owned/sound.py",
+        "asterion/owned/dsp.py"
       ],
       "future_tests": [],
       "omissions": [
@@ -6654,7 +6658,8 @@
     "Development EvidencePreparer now handles actual Ugoira archives, embedded animation.json or a separately hash-pinned companion timing source in the same source/work partition, without guessed FPS or path extraction; preserves exact clock lineage in prepared acquisition records. Native E09 accepts application/x-ugoira as the existing ZIP carrier. Independent GIF observation retains actual centisecond timings rather than pixel hashes alone. Future Ugoira provenance/clock and native-vs-independent acceptance remain unexecuted.",
     "K07 canonical SE registry connected to machine-facing nativeQuery/canonicalSeries get, alias resolution and bounded revision/lease-pinned paging. Reads verify signed semantic record/index consistency; catalog-wide grants are required to avoid disclosing hidden alias owners. Generic construction and canonical edits cannot independently mutate SE records/index. Guarded retirement preserves IDs/aliases/high-water; restore follows retained typed historical entry chunks and creates a new revision. No separate taxonomy app. Full cross-source authority sync, other namespaces and conversational binding remain open.",
     "K01/K06/E03/E04/E09: added actual KKBP 1.x exported bundle evidence dependency binding in authorized File Creator raw-observation path. Each manifest/member is an explicitly granted original with verified extent and SHA; body/outfit GLBs, skeleton, materials/textures, expressions, physics and card/extension data remain separately addressable; source-local IDs stay scoped by manifest root. Missing or inconsistent declared dependencies fail rather than reconstructing from portraits. This is exported-bundle ingestion, not original PNG card-to-game conversion, complete shader/native-rig translation, Android-native bundle discovery, or validated geometry acceptance. No acquisition or execution.",
-    "Ugoira and KKBP source audit: actual native File Creator observation now resolves external Ugoira clocks only from distinct authorized SHA-pinned raw JSON in the same source/work provenance; timing roots enter inference and media lineage. PreparedCorpusResolver includes companion timing roots in task-specific grants before preparing. KKBP declared exporter provenance and expression cross-pass integrity tightened. No source evidence was acquired or executed."
+    "Ugoira and KKBP source audit: actual native File Creator observation now resolves external Ugoira clocks only from distinct authorized SHA-pinned raw JSON in the same source/work provenance; timing roots enter inference and media lineage. PreparedCorpusResolver includes companion timing roots in task-specific grants before preparing. KKBP declared exporter provenance and expression cross-pass integrity tightened. No source evidence was acquired or executed.",
+    "E05/K05 intrinsic sound production: file-owned score can now contain an executable typed branching signal graph. Native generic DSP and development production paths realize explicit 1–8 channel conventional routing matrices, exact causal sample delays, fan-out/fan-in, linked-channel compressor and saturation nonlinearities, stable biquad with declared finite tails, graph node state and complete source lineage; source automation applies once and original stems remain independently playable. Existing K05 era signalChains may supply authoritative graph without receiver reinterpretation; old mono/stereo path retained. Exact form coverage and unique section identities tightened. Source-only, not executed; feedback beyond declared finite DAG, generalized acoustic acquisition, long-form resource scaling, output playback and new learned graph competence remain open."
   ],
   "prior_preserved_source": {
     "local_commit": "502fd809b5466195e779ecca2e51d95315eb09bc",
