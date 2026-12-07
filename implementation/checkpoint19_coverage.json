@@ -20995,5 +20995,27 @@
     "external_benchmark_status": "Owner-provided Geekbench AI results are reference inference workloads, not Asterion throughput or training evidence.",
     "code_only": true,
     "supersedes": "All prior allowances for mandatory external initial acquisition are superseded."
+  },
+  "wp01": {
+    "state": "source-reconciled-partial",
+    "starting_checkpoint": "7469b6c54702823d2918b9b9539651bdfe6db903",
+    "issue": 2,
+    "source_slice": "Same-APK read-only source admission, ordinary Library and discovery/verification APIs, bounded exact descriptor range and sequential streaming, trusted NativePackage binding, explicit rejection of external canonical delegation for embedded source.",
+    "remaining": [
+      "Connect restricted native mechanism host dispatch, decoded content and acquisition/sealing to the embedded read APIs.",
+      "Implement exact original JSON ingestion, correction reconciliation and native signed K07 activation, rollback and Character associations.",
+      "Legacy migration raw record verification, durable population and source-only acquisition reconciliation."
+    ],
+    "source_paths": [
+      "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
+      "native/android/src/org/asterion/runtime/NexusLibraryOriginal.java",
+      "native/android/src/org/asterion/runtime/NativePackage.java",
+      "native/src/native_canonical_session.rs",
+      "native/src/canonical_external.rs",
+      "native/src/native_corpus_acquisition.rs"
+    ],
+    "product_executed": false,
+    "tests_executed": false,
+    "actual_migration_executed": false
   }
 }

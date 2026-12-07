@@ -11,6 +11,7 @@ public final class NativePackage implements Closeable {
     private final AtomicLong handle;
     private volatile NexusCanonicalActions canonicalActions;
     private volatile NexusAcquisition nexusAcquisition;
+    private volatile NexusCorpusClient nexusLibrary;
     public NativePackage(File file) throws IOException { this(file, "{}"); }
     public NativePackage(File file, String hostOptionsJson) throws IOException {
         this(file.getCanonicalPath(),hostOptionsJson);
@@ -51,7 +52,21 @@ public final class NativePackage implements Closeable {
     /** The embedding owner binds its explicit single-authority grant once.
      * Subsequent unambiguous canonical conversation executes the real remote
      * transaction through that provider; no second local taxonomy is edited. */
-    public void bindCanonicalAuthority(NexusCanonicalActions actions){canonicalActions=actions;}
+    public synchronized void bindCanonicalAuthority(NexusCanonicalActions actions){
+        if(actions!=null&&nexusLibrary!=null)throw new IllegalStateException("Embedded canonical authority is native K07");
+        canonicalActions=actions;
+    }
+    /** All admitted embedded packages share the host's read-only Library.
+     * Binding is a trusted host action, independent of learning grants. The
+     * embedding host owns the lifetime of the shared client. */
+    public synchronized void bindNexusLibrary(NexusCorpusClient library)throws IOException {
+        NexusCorpusClient.require(handle.get()!=0&&library!=null&&library.isEmbedded()&&canonicalActions==null,"E_AUTHORITY: embedded read-only Library session required");
+        library.capabilities();nexusLibrary=library;
+    }
+    public NexusCorpusClient nexusLibrary()throws IOException {
+        NexusCorpusClient library=nexusLibrary;
+        NexusCorpusClient.require(handle.get()!=0&&library!=null,"E_UNAVAILABLE: no embedded Nexus Library bound");return library;
+    }
     /** Supply the explicit partner and source-window grants once. Subsequent
      * native acquisition continuations enumerate metadata, renew exact grants
      * and bind the actual next originals automatically on this phone. */

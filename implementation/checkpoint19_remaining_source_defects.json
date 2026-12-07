@@ -242,5 +242,25 @@
       "runtime_verified": false,
       "connected_source_change": "C19-FINAL-21"
     }
-  ]
+  ],
+  "wp01": {
+    "state": "open",
+    "source_complete": false,
+    "runtime_verified": false,
+    "issue": "https://github.com/Azrazieliz/.asterion/issues/2",
+    "completed_source_slice": "Same-APK read-only source admission, ordinary Library and discovery/verification APIs, bounded exact descriptor range and sequential streaming, trusted NativePackage binding, explicit rejection of external canonical delegation for embedded source.",
+    "remaining": [
+      "Connect restricted native mechanism host dispatch, decoded content and acquisition/sealing to the embedded read APIs.",
+      "Implement exact original JSON ingestion, correction reconciliation and native signed K07 activation, rollback and Character associations.",
+      "Legacy migration raw record verification, durable population and source-only acquisition reconciliation."
+    ],
+    "paths": [
+      "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
+      "native/android/src/org/asterion/runtime/NexusLibraryOriginal.java",
+      "native/android/src/org/asterion/runtime/NativePackage.java",
+      "native/src/native_canonical_session.rs",
+      "native/src/canonical_external.rs",
+      "native/src/native_corpus_acquisition.rs"
+    ]
+  }
 }
