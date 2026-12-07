@@ -663,7 +663,7 @@ impl NativeSession {
         let method=operative::field(&q,"method")?.to_owned();
         if self.output_only&&!matches!(method.as_str(),"capabilities"|"inspect"|"packages"|"nativeQuery"|"query"|"nativeResourceRead"|"resourceInfo"|"nativeExport"|
             "derivativeSelect"|"derivativeDescribe"|"derivativeView"|"viewState"|"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewOrbit"|"viewMode"|
-            "viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"){
+            "viewIsolate"|"viewImage"|"viewScroll"|"viewGraph"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"nativeText"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
             return Err("E_PERMISSION: retained production view conveys inspection/export rights, not source owner authority".into());
         }
         if q.get("consumerRevision").is_some_and(|revision|revision!=self.source.revision()){return Err("E_STALE: receiver revision changed".into());}
@@ -837,7 +837,7 @@ impl NativeSession {
                 let result=self.invoke_metered(&operation["operationRequest"],&mut b,cancel.clone())?;self.accept_production_metered(&result,&mut b,&cancel)
             }
             "sceneDescribe"|"scenePick"|"imagePick"|"viewSection"|"viewSelect"|"viewOrbit"|"viewMode"|"viewIsolate"|
-            "viewImage"|"viewScroll"|"viewGraph"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"=>
+            "viewImage"|"viewScroll"|"viewGraph"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"toggle"|"tick"|"textScale"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"=>
                 crate::neutral_view::request_bounded(self,&q,&mut b),
             "history"=>self.history(&q,&mut b),
             "compare"=>self.compare(&q,&mut b),

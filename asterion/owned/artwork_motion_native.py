@@ -93,6 +93,8 @@ def artwork_functions(namespace, plan, entries):
     if type(numerical["maximumActiveSetSteps"]) is not int or numerical["maximumActiveSetSteps"] < 1:
         raise OwnedFault("invalid_resource_profile", "Artwork contact solve requires its actual finite active-set bound")
     functions = style_math()
+    from .mechanical_cooperation import scalar_functions
+    functions.update(scalar_functions())
     period_functions(functions)
     define = lambda name, parameters, body: functions.update({"artwork." + name: {"parameters": parameters, "body": body}})
     call = lambda name, *args: Call("artwork." + name, *args)
@@ -198,6 +200,20 @@ def artwork_functions(namespace, plan, entries):
     _raster_functions(functions, define, call, plan, numerical)
     from .artwork_motion_dynamics import functions as dynamic_functions
     functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical))
+    if "artwork_observe" in entries:
+        # The QP path has already produced real positions and velocities. Its
+        # source-owned flux/event equations are measured on those exact paths,
+        # through the same independent interval observer as physical dynamics.
+        retained=functions["artwork.solve"]["body"]
+        clocks=G(V("sampled"),"/times")
+        segment=L([("start",At(clocks,Z("sub",V("index"),C(1)))),("end",At(clocks,V("index")))],
+            R(integration=R(observations=G(native_invocation(namespace,entries["artwork_observe"],R(
+                previous=At(G(V("computed"),"/frames"),Z("sub",V("index"),C(1))),current=At(G(V("computed"),"/frames"),V("index")),
+                time=_rational(V("start"),floating=True),dt=_rational(V("end"),offset=_rational(V("start"),scale=C(-1)),floating=True),
+                clock=R(start=V("start"),end=V("end"),units=C("s")),trajectory=R(interpolation=C("cubic-hermite")),
+                controlReceipts=G(V("sampled"),"/calls"))),"/result/observations"))))
+        functions["artwork.solve"]["body"]=L([("computed",retained)],Merge(V("computed"),
+            R(observationFrames=Map(Range(C(1),Len(clocks)),segment,"index"))))
     return functions
 
 

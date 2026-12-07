@@ -43,18 +43,26 @@ fn asset_receipt(source:&Value,asset:&Value)->Result<Value>{
     for key in ["providerPackage","providerSigner","snapshotId","snapshotRevision","taxonomyRevision"]{result[key]=source[key].clone();}
     for key in ["assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime","metadata","canonicalAssociations","observations","ratings","corrections","sourceGroups"]{
         if matches!(key,"canonicalAssociations"|"observations"|"ratings"|"corrections"|"sourceGroups")&&!asset[key].is_array(){return Err("E_TYPE: canonical source associations and observations remain distinct arrays".into());}result[key]=asset[key].clone();
-    }Ok(result)
+    }
+    for key in ["provenance","groups","memoryRights"]{if let Some(value)=asset.get(key){
+        if (key=="groups"&&!value.is_array())||(key!="groups"&&!value.is_object()){return Err("E_TYPE: exact optional Nexus experience provenance and rights".into());}
+        result[key]=value.clone();
+    }}Ok(result)
 }
 fn source_key(pin:&Value,identity:&Value)->Result<String>{operative::digest("native-nexus-original-identity",&json!({"pin":pin,"nativeIdentity":identity}))}
 fn row(declared:&Value,asset:&Value,ordinal:u64)->Result<Value>{let pin=asset_receipt(&declared["source"],asset)?;
     let namespace=NamespaceId::mint()?;let original=SemanticId::mint(namespace)?;let metadata=SemanticId::mint(namespace)?;
     let identity=json!({"namespace":namespace.to_string(),"object":original.to_string(),"metadata":metadata.to_string(),"chunkBytes":declared["sourceChunkBytes"]});
-    let source=json!({"pin":pin,"key":source_key(&pin,&identity)?,"nativeIdentity":identity,"sha256":pin["originalSha256"],"bytes":pin["originalBytes"],"mime":pin["mime"],"canonicalAssetId":pin["assetId"],"provenance":pin});
+    let groups=pin.get("groups").unwrap_or(&pin["sourceGroups"]);
+    let mut provenance=pin.get("provenance").cloned().unwrap_or_else(||json!({}));provenance["nexusOriginal"]=pin.clone();
+    let mut source=json!({"pin":pin,"key":source_key(&pin,&identity)?,"nativeIdentity":identity,"sha256":pin["originalSha256"],"bytes":pin["originalBytes"],"mime":pin["mime"],"canonicalAssetId":pin["assetId"],"provenance":provenance,"groups":groups});
+    if let Some(rights)=pin.get("memoryRights"){source["memoryRights"]=rights.clone();}
     let mut sources=serde_json::Map::new();let mut original=source.clone();original["kind"]=json!("nexus-original");sources.insert("original".into(),original);
     if declared["preparations"].as_array().ok_or("E_TYPE: declared preparation recipes")?.iter().any(|recipe|recipe["source"]=="metadata"){
         let mut metadata=source;metadata["kind"]=json!("nexus-metadata");sources.insert("metadata".into(),metadata);}
     for preparation in declared["preparations"].as_array().ok_or("E_TYPE: declared preparation recipes")?{if preparation["source"]!="original"&&preparation["source"]!="metadata"{return Err("E_TYPE: Nexus recipe must consume its actual original or actual paired metadata".into());}}
-    Ok(json!({"ordinal":ordinal,"partition":"construction","rightsReceipt":declared["rightsReceipt"],"groups":pin["sourceGroups"],"sources":sources,"preparations":declared["preparations"]}))
+    let mut row=json!({"ordinal":ordinal,"partition":"construction","rightsReceipt":declared["rightsReceipt"],"groups":groups,"provenance":provenance,"sources":sources,"preparations":declared["preparations"]});
+    if let Some(rights)=pin.get("memoryRights"){row["memoryRights"]=rights.clone();}Ok(row)
 }
 pub(super) fn resolved_sample(row:&Value,configuration:&Value)->Result<Value>{let mut actual=row.clone();let sources=actual["sources"].as_object_mut().ok_or("E_TYPE: Nexus original-source declarations")?;
     for source in sources.values_mut(){if !matches!(source["kind"].as_str(),Some("nexus-original"|"nexus-metadata")){continue;}
@@ -171,6 +179,20 @@ mod future_source_and_recovery_cases{
         assert_eq!(crate::native_session::input::immutable_nexus_receipt(&original).unwrap(),crate::native_session::input::immutable_nexus_receipt(&renewed).unwrap());
         renewed["metadataRevision"]=json!("different-correction-revision");assert_ne!(crate::native_session::input::immutable_nexus_receipt(&original).unwrap(),crate::native_session::input::immutable_nexus_receipt(&renewed).unwrap());
         assert_eq!(pin["canonicalAssociations"][0]["canonicalId"],"CH000017");assert_eq!(pin["observations"][0]["scope"],"image");
+    }
+    #[test]fn exact_experience_rights_and_work_groups_survive_original_handoff(){
+        let declared=declared();let mut original=asset();
+        original["provenance"]=json!({"sourceWork":"actual-recording-or-work","ownerCorrectionRevision":"correction-7"});
+        original["groups"]=json!(["actual-character-group","actual-recording-or-work"]);
+        original["memoryRights"]=json!({"remember":true,"learn":false,"rightsReceipt":"actual-experience-grant"});
+        let sample=row(&declared,&original,0).unwrap();let source=&sample["sources"]["original"];
+        assert_eq!(sample["groups"],original["groups"]);assert_eq!(sample["memoryRights"],original["memoryRights"]);
+        assert_eq!(source["provenance"]["sourceWork"],original["provenance"]["sourceWork"]);
+        let pin=crate::native_session::input::immutable_nexus_receipt(&source["pin"]).unwrap();
+        assert_eq!(pin["memoryRights"]["learn"],false);assert_eq!(pin["provenance"],original["provenance"]);
+        let mut changed=source["pin"].clone();changed["memoryRights"]["learn"]=json!(true);
+        assert_ne!(pin,crate::native_session::input::immutable_nexus_receipt(&changed).unwrap());
+        let missing=row(&declared,&asset(),1).unwrap();assert!(missing.get("memoryRights").is_none());
     }
     #[test]fn original_window_binding_rejects_retargeting_and_keeps_real_metadata_paired(){
         let declared=declared();let sample=row(&declared,&asset(),0).unwrap();let source=&sample["sources"]["original"];let key=source["key"].as_str().unwrap();let identity=&source["nativeIdentity"];

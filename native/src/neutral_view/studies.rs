@@ -1,24 +1,32 @@
 //! A study displays its actual independently retained examples. The study
 //! record is never treated as if it were an audio/image resource itself.
 use super::*;
+#[path="study_images.rs"]mod images;
 
 pub(super) fn applicable(card:&Value)->bool{
     matches!(card["medium"].as_str(),Some("study"|"audio-study"|"animation-study"|"mechanism-study"|"evolution"))&&
-        ["comparisons","examples","demonstrations"].iter().any(|key|card["native"][*key].as_array().is_some_and(|rows|!rows.is_empty()))
+        ["comparisons","renderPasses","boundaryComparisons","examples","demonstrations"].iter().any(|key|card["native"][*key].as_array().is_some_and(|rows|!rows.is_empty()))
 }
 fn examples(value:&Value)->Option<&Vec<Value>>{value["demonstrations"].as_array().filter(|rows|!rows.is_empty()).or_else(||value["examples"].as_array())}
 fn count(value:&Value)->Result<usize>{
-    value["comparisons"].as_array().map_or(0,Vec::len).checked_add(examples(value).map_or(0,Vec::len))
-        .filter(|count|*count>0&&*count<=100_000).ok_or_else(||"E_LIMIT: actual native study entries".into())
+    let mut total=examples(value).map_or(0,Vec::len);
+    for field in ["comparisons","renderPasses","boundaryComparisons"]{total=total.checked_add(value[field].as_array().map_or(0,Vec::len)).ok_or("E_LIMIT: native study index extent")?;}
+    if total==0{return Err("E_INCOMPLETE: actual native study entries".into());}Ok(total)
 }
-struct Entry<'a>{left:&'a Value,right:Option<&'a Value>,pair:Option<&'a Value>}
+struct Entry<'a>{left:&'a Value,right:Option<&'a Value>,pair:Option<&'a Value>,path:String,kind:&'static str}
 fn entry(value:&Value,index:usize)->Result<Entry<'_>>{
-    let comparisons=value["comparisons"].as_array();let pairs=comparisons.map_or(0,Vec::len);
-    if index<pairs{let pair=&comparisons.ok_or("E_TYPE: study comparisons")?[index];
-        let left=pair.get("reference").or_else(||pair.get("before")).ok_or("E_INCOMPLETE: actual comparison reference")?;
-        let right=pair.get("generated").or_else(||pair.get("after")).ok_or("E_INCOMPLETE: actual comparison construction")?;
-        Ok(Entry{left,right:Some(right),pair:Some(pair)})
-    }else{Ok(Entry{left:examples(value).and_then(|rows|rows.get(index-pairs)).ok_or("E_RANGE: native study entry")?,right:None,pair:None})}
+    let mut offset=index;
+    for(field,kind)in [("comparisons","Comparison"),("renderPasses","Rendering pass"),("boundaryComparisons","Boundary comparison")]{
+        let rows=value[field].as_array();let length=rows.map_or(0,Vec::len);
+        if offset<length{let pair=&rows.ok_or("E_TYPE: actual study pairs")?[offset];
+            let left=pair.get("reference").or_else(||pair.get("before")).ok_or("E_INCOMPLETE: actual comparison reference")?;
+            let right=pair.get("generated").or_else(||pair.get("after"));
+            if field!="renderPasses"&&right.is_none(){return Err("E_INCOMPLETE: actual comparison construction".into());}
+            return Ok(Entry{left,right,pair:Some(pair),path:format!("/{field}/{offset}"),kind});
+        }offset-=length;
+    }
+    let field=if value["demonstrations"].as_array().is_some_and(|rows|!rows.is_empty()){"demonstrations"}else{"examples"};
+    Ok(Entry{left:examples(value).and_then(|rows|rows.get(offset)).ok_or("E_RANGE: native study entry")?,right:None,pair:None,path:format!("/{field}/{offset}"),kind:"Example"})
 }
 fn identity<'a>(reference:&'a Value,snapshot:&Value)->Result<&'a str>{
     if reference.get("namespace").is_some_and(|value|value!=&snapshot["namespace"])||reference.get("revision").is_some_and(|value|value!=&snapshot["revision"]){
@@ -38,12 +46,14 @@ fn aligned_offset(pair:&Value)->Result<Option<f64>>{
 }
 fn child(s:&NativeSession,snapshot:&Value,reference:&Value,f:&mut Frame,r:[f32;4],expanded:bool,depth:usize,
     grant:&media::Grant<'_>,held:u64,c:&AtomicBool,caption:&str,pair:Option<(usize,&str,bool,&str)>)->Result<()>{
-    let id=identity(reference,snapshot)?;let card=card_for(snapshot,id,grant)?;
+    let id=identity(reference,snapshot)?;let mut card=card_for(snapshot,id,grant)?;
+    let _projection=grant.hold(images::project_card(&mut card,reference,grant)?)?;
     let bytes=value_memory(&[&card])?;let _card=grant.hold(bytes)?;let retained=held.checked_add(bytes).ok_or("E_LIMIT: study child retention")?;
     let ui=Ui{session:s,grant,held:retained,cancel:c};
     let title=reference["label"].as_str().or_else(||card["title"].as_str()).filter(|value|!value.is_empty()).unwrap_or(caption);
     ui.text(f,r[0],r[1]+18.,16.,caption,ACCENT,r[2],Face::Serif)?;
-    ui.button(f,[r[0],r[1]+26.,r[2],30.],title,select_action(snapshot,id),false)?;
+    let mut select=select_action(snapshot,id);if let Some(path)=reference["nativePath"].as_str(){select["nativePath"]=json!(path);}
+    ui.button(f,[r[0],r[1]+26.,r[2],30.],title,select,false)?;
     let mut top=r[1]+66.;
     if let Some((index,side,aligned,study))=pair.filter(|_|audio(&card)){
         let mut listen=action(snapshot,"mediaCompare");listen["object"]=json!(study);listen["index"]=json!(index);listen["side"]=json!(side);
@@ -67,8 +77,21 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     }
     ui.text(f,r[0]+width+8.,r[1]+20.,13.,&format!("{} / {}",index+1,total),MUTED,80.,Face::Sans)?;
     let mut top=r[1]+42.;
-    if let Some(brief)=value["brief"].as_str().or_else(||value["description"].as_str()){
+    let heading=selected.pair.and_then(|pair|pair["label"].as_str().or_else(||pair["title"].as_str())).unwrap_or(selected.kind);
+    let mut select=select_action(snapshot,id);select["nativePath"]=json!(selected.path);
+    ui.button(f,[r[0],top,r[2],28.],heading,select,false)?;top+=36.;
+    if let Some(brief)=selected.pair.and_then(|pair|pair["description"].as_str()).or_else(||value["brief"].as_str()).or_else(||value["description"].as_str()){
         top+=ui.paragraph(f,[r[0],top,r[2],44.],brief,13.,INK)?.min(44.)+10.;
+    }
+    if selected.right.is_some()&&selected.pair.is_some_and(|pair|pair["alignment"]["imageRegistration"].is_object()){
+        let width=(r[2]-16.)/3.;
+        for(position,mode,title)in[(0,"sources","Sources"),(1,"overlay","Registered overlay"),(2,"difference","Registered difference")]{
+            let mut q=action(snapshot,"viewStudy");q["object"]=json!(id);q["index"]=json!(index);q["mode"]=json!(mode);
+            ui.button(f,[r[0]+position as f32*(width+8.),top,width,28.],title,q,s.view_state["studyOwner"]==id&&s.view_state["studyMode"]==mode)?;
+        }top+=36.;
+        if s.view_state["studyOwner"]==id&&matches!(s.view_state["studyMode"].as_str(),Some("overlay"|"difference")){
+            return images::draw(s,snapshot,&selected,id,index,f,[r[0],top,r[2],(r[1]+r[3]-top).max(1.)],grant,held,c);
+        }
     }
     let remaining=(r[1]+r[3]-top).max(1.);
     if let Some(right)=selected.right{
@@ -91,6 +114,12 @@ pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,gran
         // Resolve selected examples before exposing a new view state. Broken
         // references and absent authority never become a blank demonstration.
         object(snapshot,left)?;if let Some(right)=selected.right{object(snapshot,identity(right,snapshot)?)?;}
+        if q["operation"]=="point"{return images::pick(s,snapshot,&selected,id,index,q,grant,held,state,c);}
+        if let Some(mode)=q["mode"].as_str(){
+            if !matches!(mode,"sources"|"overlay"|"difference"){return Err("E_TYPE: actual study display mode".into());}
+            if mode!="sources"{images::registration(snapshot,&selected,grant)?;}
+            state["studyMode"]=json!(mode);
+        }else if state["studyOwner"]!=id||state["studyIndex"].as_u64()!=Some(index as u64){state["studyMode"]=json!("sources");}
         state["studyOwner"]=json!(id);state["studyIndex"]=json!(index);state["detailScroll"]=json!(0);
         return Ok(json!({"study":id,"index":index,"count":total,"reference":left,"candidate":selected.right.map(|value|identity(value,snapshot)).transpose()?,"revision":snapshot["revision"]}));
     }
@@ -98,7 +127,7 @@ pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,gran
     let target=match q["side"].as_str(){Some("reference")=>left,Some("candidate")=>right,_=>return Err("E_TYPE: native comparison side".into())};
     let info=media_info(s,snapshot,target,None,grant,held,c)?;let _info=grant.hold(value_memory(&[&info])?)?;
     if info["playable"]!=true||info["medium"]!="audio"{return Err("E_CAPABILITY: actual playable comparison audio required".into());}
-    let mut time=0u64;
+    let mut time=0u64;let mut phrase_range=Value::Null;
     if q["matchTime"]==true{
         let offset=aligned_offset(selected.pair.ok_or("E_TYPE: actual comparison pair")?)?.ok_or("E_UNAVAILABLE: no actual correspondence between these audio clocks")?;
         let from=state["media"].as_str().ok_or("E_CONTEXT: play one of the paired sources before matching its position")?;
@@ -112,10 +141,13 @@ pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,gran
         if !mapped.is_finite()||mapped<0.||mapped>=info["durationMs"].as_u64().ok_or("E_TYPE: actual comparison duration")?as f64{
             return Err("E_RANGE: current source interval has no aligned counterpart".into());
         }time=mapped.floor()as u64;
+        phrase_range=music::aligned_phrase_range(snapshot,&state["mediaRange"],from,target,
+            if from==target{0.}else if target==right{offset}else{-offset},grant,c)?;
     }
     let generation=state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: comparison media generation")?;
     check(c)?;state["media"]=json!(target);state["timeMs"]=json!(time);state["tick"]=json!(time/50);
-    state["mediaGeneration"]=json!(generation);state["mediaLoop"]=json!(false);state["playing"]=json!(true);
+    state["mediaGeneration"]=json!(generation);state["mediaLoop"]=json!(phrase_range.is_object()&&state["mediaLoop"]==true);
+    state["mediaRange"]=phrase_range;state["playing"]=json!(true);
     state["studyOwner"]=json!(id);state["studyIndex"]=json!(index);
-    Ok(json!({"study":id,"index":index,"object":target,"timeMs":time,"aligned":q["matchTime"]==true,"revision":snapshot["revision"]}))
+    Ok(json!({"study":id,"index":index,"object":target,"timeMs":time,"aligned":q["matchTime"]==true,"playbackRange":state["mediaRange"],"revision":snapshot["revision"]}))
 }

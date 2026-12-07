@@ -35,7 +35,8 @@ INSPECTION = frozenset({"capabilities", "inspect", "packages", "nativeQuery", "q
     "derivativeDescribe", "derivativeSelect", "derivativeValidate", "derivativeProfiles", "verifyClosure", "viewState",
     "derivativeView", "sceneDescribe", "scenePick", "imagePick", "viewSection", "viewSelect", "viewOrbit", "viewMode",
     "viewIsolate", "viewImage", "viewScroll", "viewGraph", "viewVersion", "viewMenu", "mediaInfo", "mediaWaveform",
-    "mediaSelect", "mediaSeek", "audio", "toggle", "tick", "textScale", "history", "compare"})
+    "mediaSelect", "mediaSeek", "audio", "toggle", "tick", "textScale", "history", "compare", "nativeText",
+    "viewStudy", "mediaCompare", "viewScore", "mediaStem", "viewEditorial", "viewRecognitionEvidence"})
 EXECUTION = frozenset({"nativeInvoke", "derivativeInvoke", "viewOperation", "nativeExport", "conversationResolve", "contextCommand"})
 OWNER_EFFECTS = frozenset({"conversationCommit", "nativeStagePatch", "nativeCommitPatch", "clipIssue", "clipAttach", "clipRevoke", "clipDetach"})
 HOST_FIELDS = frozenset({"path", "journal", "directory", "outputPath", "signingKeyFile", "trustedKeys", "revokedKeys",

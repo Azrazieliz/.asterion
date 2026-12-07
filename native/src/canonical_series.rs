@@ -152,10 +152,10 @@ impl Index{
     }
 }
 fn public_entry(hash:Digest,record:&Value)->Value{
-    json!({"canonicalId":record["payload"]["series_code"],"object":record["id"],"entryDigest":hash.to_string(),
-        "canonical_name":record["payload"]["canonical_name"],"aliases":record["payload"]["aliases"],
-        "franchise":record["payload"]["franchise"],"verified":record["payload"]["verified"],
-        "lifecycle":record["payload"]["lifecycle"].as_str().unwrap_or("active")})
+    let mut value=record["payload"].clone();value["canonicalId"]=record["payload"]["series_code"].clone();
+    value["object"]=record["id"].clone();value["entryDigest"]=json!(hash.to_string());
+    value["lifecycle"]=json!(record["payload"]["lifecycle"].as_str().unwrap_or("active"));
+    if value.get("relationships").is_none(){value["relationships"]=json!([]);}value
 }
 fn checked_entry(store:&impl ChunkRead,objects:MerkleMap,namespace:NamespaceId,index:&Index,code:&str)->Result<Option<(Digest,Value)>>{
     let Some((hash,entry))=index.lookup(store,code)? else{return Ok(None);};

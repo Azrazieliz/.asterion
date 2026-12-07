@@ -3,11 +3,12 @@
 use super::*;
 
 pub(crate) fn begin(store:&mut impl ChunkWrite,prior:&Value,source:&Value,definition:&Value)->Result<Value>{
+    crate::canonical_catalog::validate_series_definition(&definition["definition"])?;
     let old=if prior.is_null(){Index::default()}else{Index::load(store,prior)?};
     let high=definition["highWater"].as_u64().ok_or("E_SCHEMA: authoritative SE high-water")?;
     if high<old.base{return Err("E_IDENTITY: external SE snapshot lowers allocation history".into());}
     let mut index=Index{base:high,branches:old.branches,source:json!({"admission":"owner-authorized-namespace-snapshot",
-        "sourceRevision":source["taxonomyRevision"],"externalSnapshot":source,"count":definition["count"]}),..Index::default()};
+        "sourceRevision":source["taxonomyRevision"],"externalSnapshot":source,"count":definition["count"],"definition":definition["definition"]}),..Index::default()};
     for(parent,value)in definition["branchHighWater"].as_object().ok_or("E_SCHEMA: authoritative SE branch counters")?{
         let(_,child)=parse(parent)?;let high=value.as_u64().ok_or("E_SCHEMA: SE branch high-water")?;
         if child.is_some()||high<index.branch_high(store,parent)?{return Err("E_IDENTITY: external franchise counter regressed".into());}
@@ -17,6 +18,7 @@ pub(crate) fn begin(store:&mut impl ChunkWrite,prior:&Value,source:&Value,defini
 pub(crate) fn append(store:&mut impl ChunkWrite,current:&Value,prior:&Value,namespace:NamespaceId,payload:Value)->Result<(Value,Value,Option<Digest>)>{
     let(code,_,base,child)=validate(&payload)?;
     let old=if prior.is_null(){None}else{Index::load(store,prior)?.lookup(store,&code)?};
+    if let Some((_,previous))=&old{crate::canonical_catalog::preserve_source_revision(previous,&payload["sourceRecord"])?;}
     let mut index=Index::load(store,current)?;
     if base>index.base||child.is_some_and(|ordinal|index.branch_high(store,&base_code(base)).map_or(true,|high|ordinal>high)){
         return Err("E_IDENTITY: external SE identity exceeds admitted allocation history".into());

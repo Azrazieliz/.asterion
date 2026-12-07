@@ -73,11 +73,64 @@ def native_study(study, records, *, mechanisms=()):
     objects = records.get("objects", {})
     declared = records.get("mechanisms", {})
     references = []
-    for pair in result.get("comparisons", ()):
-        left, right = pair.get("reference", pair.get("before")), pair.get("generated", pair.get("after"))
-        if left is None or right is None:
-            fail("incomplete_study", "A comparison needs both actual native artifacts")
-        references.extend((left, right))
+    for field in ("comparisons", "renderPasses", "boundaryComparisons"):
+        for pair in result.get(field, ()):
+            left, right = pair.get("reference", pair.get("before")), pair.get("generated", pair.get("after"))
+            if left is None or right is None and field != "renderPasses":
+                fail("incomplete_study", "A comparison needs actual retained source and construction artifacts", field=field)
+            references.append(left)
+            if right is not None:
+                references.append(right)
+            registration = pair.get("alignment", {}).get("imageRegistration")
+            if registration is not None:
+                if right is None or registration.get("schema") != "asterion.study-image-registration/1" \
+                        or registration.get("coordinateSpace") != "pixel-centers":
+                    fail("invalid_study_registration", "Registered studies require the actual paired image coordinate contract")
+                for name, reference in (("reference", left), ("generated", right)):
+                    expected = {"object": reference} if isinstance(reference, str) else reference
+                    actual = registration.get(name, {})
+                    if any(actual.get(key) != expected.get(key) for key in ("object", "nativePath", "projection")):
+                        fail("stale_study_registration", "Registered comparisons must bind the exact retained source and rendering pass", side=name)
+                matrix = registration.get("homography")
+                if not isinstance(matrix, list) or len(matrix) != 3 or any(not isinstance(row, list) or len(row) != 3 for row in matrix):
+                    fail("invalid_study_registration", "Actual native projective image map required")
+                for row in matrix:
+                    for coefficient in row:
+                        finite(coefficient)
+                for field in ("referenceExtent", "generatedExtent"):
+                    extent = registration.get(field)
+                    if not isinstance(extent, list) or len(extent) != 2 or any(type(n) is not int or not 0 < n <= 0xffffffff for n in extent):
+                        fail("invalid_study_registration", "Registered images need their actual positive pixel extents", field=field)
+                if finite(registration["maximumErrorPixels"]) < 0:
+                    fail("invalid_study_registration", "The registration error tolerance cannot be negative")
+                landmarks = registration.get("landmarks", ())
+                if sum(row.get("partition") == "fit" for row in landmarks) < 4 or not any(row.get("partition") == "evaluation" for row in landmarks):
+                    fail("unverified_study_registration", "Actual fit and separate evaluation landmark selectors are required")
+                if any(row.get("partition") not in ("fit", "evaluation") for row in landmarks):
+                    fail("invalid_study_registration", "Every registration landmark needs its actual fit or evaluation partition")
+                for side in ("reference", "generated"):
+                    reference = registration[side]
+                    identity = reference["object"]
+                    if identity not in objects:
+                        fail("unavailable_study_artifact", "Registered source object is not retained", object=identity)
+                    source = objects[identity].get("payload", {})
+                    selectors = set()
+                    for landmark in landmarks:
+                        path = landmark.get(side + "Path")
+                        if not isinstance(path, str) or not path.startswith("/") or path in selectors:
+                            fail("invalid_study_registration", "Registration selects distinct actual source landmarks")
+                        selectors.add(path)
+                        selected = source
+                        try:
+                            for part in path[1:].split("/"):
+                                key = part.replace("~1", "/").replace("~0", "~")
+                                selected = selected[int(key)] if isinstance(selected, list) else selected[key]
+                        except (KeyError, IndexError, ValueError, TypeError):
+                            fail("unbound_study_registration", "Registration landmark is absent from the actual source", path=path)
+                        if not isinstance(selected, list) or len(selected) != 2:
+                            fail("invalid_study_registration", "Native registration landmark must contain its actual pixel coordinates", path=path)
+                        for coordinate in selected:
+                            finite(coordinate)
     references.extend(result.get("demonstrations", result.get("examples", ())))
     if not references:
         fail("unmaterialized_study", "A study must contain actual native demonstration or comparison artifacts")
@@ -88,6 +141,18 @@ def native_study(study, records, *, mechanisms=()):
         payload = objects[identity].get("payload", {})
         if not any(payload.get(key) for key in ("resource", "paths", "layers", "regions", "vertices", "controls", "events", "drivers", "frames", "samples", "blocks", "text", "targetFile", "observations")):
             fail("unmaterialized_study", "Study artifact contains no actual native content", object=identity)
+        if isinstance(reference, dict) and reference.get("nativePath") is not None:
+            path = reference["nativePath"]
+            if not isinstance(path, str) or not path.startswith("/layers/") or reference.get("projection", "isolate") not in ("isolate", "cumulative"):
+                fail("unbound_rendering_pass", "Rendering passes select actual native layer stacks and preserve their construction order")
+            selected = payload
+            try:
+                for part in path[len("/layers/"):].split("/layers/"):
+                    if not part.isdecimal() or str(int(part)) != part:
+                        raise ValueError("exact layer index")
+                    selected = selected["layers"][int(part)]
+            except (KeyError, IndexError, ValueError, TypeError):
+                fail("unbound_rendering_pass", "Selected rendering pass is absent from the native construction", path=path)
     for mechanism in mechanisms:
         if mechanism not in declared or not declared[mechanism].get("payload", {}).get("program"):
             fail("unavailable_study_mechanism", "Study mechanism lacks its actual owned program", mechanism=mechanism)
@@ -2039,28 +2104,9 @@ def compile_style(style, profile_id=None, operation_bindings=None):
     return compile_style_program(style, profile_id, operation_bindings)
 
 
-def compile_style_study(namespace, operation, encoder):
-    """Retain the actual construction and independently encoded study image."""
-    source = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=I("/source"), limit=C(1))}
-    apply = {"op": "native.invoke", "request": R(operation=C(operation), revision=C("self"),
-        inputs=R(native=V("sourceNative"), protectedFeatures=I("/protectedFeatures"), seed=I("/seed")))}
-    encode = {"op": "native.invoke", "request": R(operation=C(encoder), revision=C("self"), inputs=R(media=V("constructed")))}
-    seed = R(source=I("/source"), revision=G(V("page"), "/revision"), nativeState=V("constructed"), protectedFeatures=I("/protectedFeatures"), seed=I("/seed"))
-    construction = R(source=R(namespace=C(namespace), revision=G(V("page"), "/revision"), object=I("/source")),
-        operation=C(operation), protectedFeatures=I("/protectedFeatures"), nativeStateRetained=C(True))
-    native = Merge(V("constructed"), R(resource=V("imageID"), mime=G(V("encoded"), "/mime"),
-        title=Concat(G(V("sourceNative"), "/title", C("Native study")), C(" · stylistic construction")),
-        construction=construction, exports=List(R(format=C("png"), label=C("PNG"), resource=V("imageID"), filename=C("style-study.png")))))
-    return Program(L([("page", source)], Require(Q("eq", Len(G(V("page"), "/records")), C(1)), L([
-        ("sourceNative", G(At(G(V("page"), "/records"), C(0)), "/payload")), ("constructionCall", apply),
-        ("constructed", G(V("constructionCall"), "/result/native")), ("encodedCall", encode), ("encoded", G(V("encodedCall"), "/result")),
-        ("imageID", {"op": "identity", "namespace": C(namespace), "seed": seed, "stream": "style-study-image"}),
-        ("nativeID", {"op": "identity", "namespace": C(namespace), "seed": seed, "stream": "style-study-native"})],
-        R(artifacts=List(R(id=V("imageID"), bytes=G(V("encoded"), "/bytes"), mime=G(V("encoded"), "/mime"), sha256=G(V("encoded"), "/sha256"),
-            filename=C("style-study.png"), construction=construction)),
-          objects=List(R(id=V("nativeID"), kind=C("Object"), type=C("style:constructed-study"), authority=C(namespace), payload=native)),
-          outputs=List(V("nativeID")), source=G(construction, "/source"), protectedFeatures=I("/protectedFeatures"), scope=C("task-state"), receiverModified=C(False))),
-        "actual-owned-style-study-source")))
+def compile_style_study(namespace, operation, encoder, *, experiment=None):
+    from .knowledge_style_study import compile_study
+    return compile_study(namespace, operation, encoder, experiment=experiment)
 
 
 def dependency_order(records):
@@ -2817,17 +2863,23 @@ def _validate_program(program, allowed_references):
                 elif isinstance(child, list):
                     stack.extend(item for item in child if isinstance(item, dict))
     elif program.get("schema") == "asterion.mechanics/1":
-        if program.get("numericPolicy") != "strict-reference-v1" or program.get("operation") not in ("constrained-step", "periodic-cycle", "expression-gradient"):
+        if program.get("numericPolicy") != "strict-reference-v1" or program.get("operation") not in ("constrained-step", "periodic-cycle", "expression-gradient", "observe-path"):
             fail("invalid_owned_program", "Native mechanics has no supported actual numerical operation")
         for field in ("maximumExpressionNodes", "maximumExpressionDepth"):
             if type(program.get(field)) is not int or program[field] <= 0:
                 fail("invalid_owned_program", "Native mechanical expression evaluation needs its actual bounded policy", field=field)
-        if program["operation"] != "expression-gradient":
+        if program["operation"] not in ("expression-gradient","observe-path"):
             if type(program.get("maximumIterations")) is not int or program["maximumIterations"] <= 0 or finite(program["residualTolerance"]) <= 0:
                 fail("invalid_owned_program", "Native constrained mechanics needs explicit residual/iteration bounds")
         if program["operation"] == "periodic-cycle":
             from .knowledge_motion import mechanics_program
             mechanics_program(program)
+        if program["operation"] == "observe-path":
+            continuous=program.get("continuous",{})
+            if (type(continuous.get("maximumIntervals")) is not int or continuous["maximumIntervals"]<=0
+                    or type(continuous.get("maximumDepth")) is not int or not 1<=continuous["maximumDepth"]<=53
+                    or not 0<finite(continuous["minimumParameterWidth"])<=1 or finite(continuous["scaledTolerance"])<0):
+                fail("invalid_owned_program","Actual path/flow/event observation needs bounded complete interval enclosures")
     elif program.get("version") == 1 and program.get("origin") == "asterion-developed":
         if not program.get("nodes") or not program.get("outputs"):
             fail("invalid_owned_program", "Learned native program has no actual topology")
@@ -3960,14 +4012,33 @@ class KnowledgeProvider:
         for identity, study in values.items():
             native = deepcopy(study)
             examples = study.get("examples", ())
-            if not examples:
-                fail("unmaterialized_study", "A study requires actual comparable native examples", study=identity)
+            if not examples and not any(study.get(field) for field in ("comparisons", "renderPasses", "boundaryComparisons")):
+                fail("unmaterialized_study", "A study requires actual comparable native examples or retained paired constructions", study=identity)
             native["examples"] = []
+            materialized = {}
+            def reference(value):
+                if isinstance(value, str) and value in assembly.records["objects"]:
+                    return value
+                if isinstance(value, dict) and value.get("object") in assembly.records["objects"]:
+                    return deepcopy(value)
+                label = value.get("representation") if isinstance(value, dict) else value
+                if not isinstance(label, str) or not label:
+                    fail("unavailable_study_artifact", "Study source needs an exact retained object or acquired representation", study=identity)
+                if label not in materialized:
+                    descriptor = self._represent(label, descriptors, item, knowledge, context, budget, retained=assembly.retained)
+                    materialized[label] = assembly.asset(f"{domain}/{name}/{identity}/{label}", descriptor)
+                return {**(deepcopy(value) if isinstance(value, dict) else {}), "object": materialized[label]}
             for example in examples:
-                label = example["representation"] if isinstance(example, dict) else example
-                descriptor = self._represent(label, descriptors, item, knowledge, context, budget, retained=assembly.retained)
-                example_id = assembly.asset(f"{domain}/{name}/{identity}/{label}", descriptor)
-                native["examples"].append({**(example if isinstance(example, dict) else {}), "object": example_id})
+                native["examples"].append(reference(example))
+            for field in ("comparisons", "renderPasses", "boundaryComparisons"):
+                for pair in native.get(field, ()):
+                    for side, alias in (("reference", "before"), ("generated", "after")):
+                        key = side if side in pair else alias if alias in pair else None
+                        if key is not None:
+                            pair[key] = reference(pair[key])
+                            registration = pair.get("alignment", {}).get("imageRegistration")
+                            if registration is not None:
+                                registration[side] = reference(registration[side])
             values[identity] = native_study(native, assembly.records)
             assembly.object(f"{domain}/{name}/{identity}", f"{domain}:study", values[identity], role=f"{domain}.{name}", binding="/" + name + "/" + pointer_segment(identity))
         knowledge[name] = values
@@ -4023,7 +4094,10 @@ class KnowledgeProvider:
                 else:
                     examples.append(assembly.asset(f"style/grammar/{name}/example/{label}", self._represent(label, descriptors, item, style, context, budget, retained=assembly.retained)))
             rule["examples"] = examples or list(illustrations.values())
-            assembly.object("style/grammar/" + name, "style:grammar", {**rule, "actions": {"Construct study": "style.study"}}, role="style.grammar",
+            study_source=rule["examples"][0]
+            study_protected=assembly.records["objects"][study_source]["payload"].get("protectedFeatures",[])
+            assembly.object("style/grammar/" + name, "style:grammar", {**rule, "actions": {"Construct study": {
+                "operation":"style.study","inputs":{"source":study_source,"protectedFeatures":study_protected}}}}, role="style.grammar",
                 binding="/rules/" + pointer_segment(name), preserve=["actions"])
         style["rules"] = rules
         self._studies(assembly, style, descriptors, item, context, budget, "style", "studies")
@@ -4038,11 +4112,54 @@ class KnowledgeProvider:
                 dependencies.append(operation)
         assembly.program("style.apply", compile_style(style, profile_id, bindings), ordinary_contract("style", "apply", ["native", "protectedFeatures", "seed"],
             ["native", "protectedFeatures", "receiverModified"], nullable=["seed"]), dependencies=dependencies)
+        from .knowledge_style import compile_style_program
+        from .knowledge_style_study import prepare_experiments,compile_variant,_pointer
+        pass_operation=assembly.program("style.construct-passes",compile_style_program(style,profile_id,bindings,record_passes=True),
+            ordinary_contract("style","construct-passes",["native","protectedFeatures","seed"],["native","passes","protectedFeatures","receiverModified"],nullable=["seed"]),
+            dependencies=dependencies)
         assembly.program("style.study.encode", {"schema": "asterion.codec/1", "format": "png", "input": "media", "layout": "native-illustration"},
             ordinary_contract("style", "study-encode", ["media"], ["bytes", "mime", "sha256", "format"]))
-        assembly.program("style.study", compile_style_study(assembly.namespace, assembly.operation("style.apply"), assembly.operation("style.study.encode")),
+        assembly.program("style.study", compile_style_study(assembly.namespace, pass_operation, assembly.operation("style.study.encode")),
             ordinary_contract("style", "study", ["source", "protectedFeatures", "seed"], ["artifacts", "objects", "outputs", "source", "protectedFeatures", "scope", "receiverModified"], nullable=["seed"]),
-            creative=True, dependencies=[*illustrations.values(), assembly.operation("style.apply"), assembly.operation("style.study.encode")])
+            creative=True, dependencies=[*sorted(set([*illustrations.values(),*[example for rule in rules.values() for example in rule["examples"]]])),
+                pass_operation,assembly.operation("style.study.encode")])
+        experiments=prepare_experiments(style)
+        for name,experiment in experiments.items():
+            label=experiment["source"]
+            if label in illustrations:
+                experiment["source"]=illustrations[label]
+            elif label not in assembly.records["objects"]:
+                experiment["source"]=assembly.asset("style/study-subject/"+name,
+                    self._represent(label,descriptors,item,style,context,budget,retained=assembly.retained))
+            subject_payload=assembly.records["objects"][experiment["source"]]["payload"]
+            for path in experiment["controlledPaths"]:
+                _pointer(subject_payload,path)
+            if experiment.get("registration"):
+                for landmark in experiment["registration"]["landmarks"]:
+                    _pointer(subject_payload,landmark["referencePath"])
+            experiment_dependencies=[profile_id,experiment["source"],pass_operation,assembly.operation("style.study.encode")]
+            for variant_name,variant in experiment["variants"].items():
+                program,edits=compile_variant(style,experiment,variant,profile_id,bindings)
+                variant["operation"]=assembly.program("style.experiment/"+name+"/variant/"+variant_name,program,
+                    ordinary_contract("style","experiment-variant",["native","protectedFeatures","seed"],["native","passes","protectedFeatures","receiverModified"],nullable=["seed"]),
+                    dependencies=dependencies)
+                variant["edits"]=edits
+                experiment_dependencies.append(variant["operation"])
+            operation="style.experiment/"+name
+            program=compile_style_study(assembly.namespace,pass_operation,assembly.operation("style.study.encode"),experiment=experiment)
+            program["body"]=L([("current",owned_profile_domain(profile_id,"style"))],Require(
+                Q("eq",G(V("current"),"/studyConstruction/experiments/"+pointer_segment(name)),C(experiment)),program["body"],
+                "actual-current-owned-comparative-experiment"))
+            assembly.program(operation,program,ordinary_contract("style","construct-experiment",["seed"],
+                ["artifacts","objects","outputs","source","protectedFeatures","scope","receiverModified"],nullable=["seed"]),
+                creative=True,dependencies=experiment_dependencies)
+            assembly.object("style/study-constructor/"+name,"style:study-constructor",{
+                **experiment,"title":experiment.get("title",name),
+                "actions":{"Construct comparison":{"operation":operation,"mode":"creative"}},
+                "independentArtisticAcceptance":"pending"},role="style.grammar",
+                binding="/studyConstruction/experiments/"+pointer_segment(name),preserve=["actions","independentArtisticAcceptance"])
+        if experiments:
+            style.setdefault("studyConstruction",{})["experiments"]=experiments
 
     def _artist(self, assembly, artist, descriptors, item, evidence, context, budget):
         from .knowledge_music_evidence import grounded_artist_observations

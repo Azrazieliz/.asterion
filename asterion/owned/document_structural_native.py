@@ -184,11 +184,15 @@ def structural_functions(namespace,plan,entries):
             compare("ge",get(passage,"/index"),call("document.position",get(state,"/outline/units"),get(var("obligation"),"/openedAt"))),
             compare("le",get(passage,"/index"),call("document.position",get(state,"/outline/units"),get(var("obligation"),"/dueAt"))),call("document.supported",passage,var("reference"))))),const(0)))),const(True),"reordered-document-obligations-keep-their-actual-deadlines")),
     ],merge(state,record(text=get(var("packed"),"/text"),passages=var("passages"),protected=var("protected"),cursor=length(get(state,"/outline/units")),
-        pending=const([]),fulfilled=get(state,"/outline/obligations"),correspondence=map_(var("passages"),"passage",record(unit=get(passage,"/id"),
+        pending=const([]),fulfilled=get(state,"/outline/obligations"),correspondence=concat(map_(var("passages"),"passage",record(unit=get(passage,"/id"),
             source=get(passage,"/originSpan",None),target=array(get(passage,"/start"),get(passage,"/end")),
             kind=branch(compare("eq",get(passage,"/originSpan",None),const(None)),const("inserted"),
                 branch(compare("eq",get(passage,"/text"),text_slice(get(state,"/sourceDocument/text"),get(passage,"/originSpan/0"),get(passage,"/originSpan/1"))),const("unchanged-or-moved"),const("revised"))),
-            references=get(passage,"/references"),revisionHistory=get(passage,"/revisionHistory",[])))))))
+            references=get(passage,"/references"),revisionHistory=get(passage,"/revisionHistory",[]))),
+            map_(filter_(get(state,"/sourceDocument/passages"),"passage",negate(compare("in",get(passage,"/id"),
+                map_(var("passages"),"target",get(var("target"),"/id"))))),"passage",record(unit=get(passage,"/id"),
+                source=array(get(passage,"/start"),get(passage,"/end")),target=const(None),kind=const("deleted"),
+                references=get(passage,"/references",[]),revisionHistory=const([]))))))))
     f["structure.step"]=function(["state","request"],bind([
         ("next",branch(compare("eq",length(get(state,"/dirty")),const(0)),state,call("structure.revise-unit",state,request)))],
         branch(compare("eq",length(get(var("next"),"/dirty")),const(0)),call("structure.finish",var("next")),var("next"))))

@@ -122,9 +122,11 @@ impl NativeSession{
                     return Err("E_STALE: acquisition needs the actual original byte identity and media representation".into());
                 }
                 Digest::from_str(operative::field(source,"sha256")?)?;evidence.insert(operative::field(source,"sha256")?.to_owned());originals.insert(name.clone(),actual["info"].clone());
-                media.insert(format!("source/{}@{}/{}",operative::field(&handle,"namespace")?,operative::field(&handle,"revision")?,operative::field(&handle,"object")?),json!({"origin":"observed-input","state":"materialized-evidence",
+                let mut asset=json!({"origin":"observed-input","state":"materialized-evidence",
                     "resource":handle,"descriptor":{"bytes":actual["info"]["size"],"size":actual["info"]["size"],"sha256":actual["info"]["sha256"],"chunks":actual["info"]["chunks"],"mime":actual["info"]["mime"]},
-                    "evidence":[source["sha256"]],"canonicalAssetId":source["canonicalAssetId"],"provenance":source["provenance"],"claimsCanonicalTruth":false}));
+                    "evidence":[source["sha256"]],"canonicalAssetId":source["canonicalAssetId"],"provenance":source["provenance"],"claimsCanonicalTruth":false});
+                for key in ["groups","memoryRights"]{if let Some(value)=source.get(key){asset[key]=value.clone();}}
+                media.insert(format!("source/{}@{}/{}",operative::field(&handle,"namespace")?,operative::field(&handle,"revision")?,operative::field(&handle,"object")?),asset);
             }else{return Err("E_EVIDENCE: descriptions or generated labels cannot replace actual acquisition sources".into());}
             retained=retained.checked_add(crate::native_program::value_bytes(originals.get(name).ok_or("E_INVARIANT: actual source")?,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: source preparation state")?;
             if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: paired original-source metadata working set".into());}handles.insert(name.clone(),handle);
@@ -160,8 +162,9 @@ impl NativeSession{
                 "execution":operative::digest("native-acquisition-preparation-execution",&output["receipt"])?,"fields":preparation["fields"]}));
         }
         if used!=sources.keys().cloned().collect(){return Err("E_EVIDENCE: claimed acquisition source was never actually consumed".into());}
-        let sample=json!({"ordinal":ordinal,"fields":fields,"evidence":evidence,"groups":groups,"preparation":receipts,
+        let mut sample=json!({"ordinal":ordinal,"fields":fields,"evidence":evidence,"groups":groups,"preparation":receipts,
             "corpus":corpus,"sampleDigest":result["sampleDigest"],"sourceRevision":self.source.revision(),"rightsReceipt":row["rightsReceipt"],"partition":"construction","mediaAssets":media});
+        for key in ["provenance","memoryRights"]{if let Some(value)=row.get(key){sample[key]=value.clone();}}
         if crate::native_program::value_bytes(&sample,b.limits.memory_bytes,0)?>maximum{return Err("E_RESOURCE_EXHAUSTED: complete sample and actual provenance retention".into());}Ok(sample)
     }
     fn corpus_enrollment(&self,profile:&Value,operation:&str,b:&mut Budget<'_>)->Result<(String,Value)>{
@@ -258,9 +261,16 @@ impl NativeSession{
                     for(name,value)in sample["mediaAssets"].as_object().ok_or("E_TYPE: actual original input resources")?{
                         if media.insert(name.clone(),value.clone()).is_some_and(|prior|prior!=*value){return Err("E_CONFLICT: original media byte identity has conflicting native authority or provenance".into());}
                     }
-                    let row=json!({"root":sample["sampleDigest"],"sha256":sample["sampleDigest"],"native":sample["fields"],"rightsReceipt":sample["rightsReceipt"],"groups":sample["groups"],
-                        "provenance":{"corpus":observed[corpus],"ordinal":ordinal,"sources":sample["evidence"],"groups":sample["groups"],"preparation":sample["preparation"]},
+                    let mut provenance=sample.get("provenance").cloned().unwrap_or_else(||json!({}));
+                    if !provenance.is_object(){return Err("E_TYPE: actual original acquisition provenance".into());}
+                    provenance["nativeAcquisition"]=json!({"corpus":observed[corpus],"ordinal":ordinal,"sources":sample["evidence"],"groups":sample["groups"],"preparation":sample["preparation"]});
+                    // Retain original source/work and optional memory grants
+                    // exactly. A construction grant never invents them.
+                    if provenance.get("sources").is_none(){provenance["sources"]=sample["evidence"].clone();}
+                    let mut row=json!({"root":sample["sampleDigest"],"sha256":sample["sampleDigest"],"native":sample["fields"],"rightsReceipt":sample["rightsReceipt"],"groups":sample["groups"],
+                        "provenance":provenance,
                         "uncertainty":["construction evidence; independent acceptance is separate"]});
+                    if let Some(rights)=sample.get("memoryRights"){row["memoryRights"]=rights.clone();}
                     retained=retained.checked_add(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?).ok_or("E_LIMIT: actual source context")?;
                     if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: complete source context for owned topology construction".into());}
                     evidence_memory.push(self.reserve_external(crate::native_program::value_bytes(&row,b.limits.memory_bytes,0)?)?);evidence.push(row);

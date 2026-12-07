@@ -17,9 +17,14 @@ pub(super) struct Path<'a>{pub previous:&'a[f64],pub previous_velocity:&'a[f64],
 impl Path<'_>{
     pub fn value(&self,index:usize,u:Range,velocity:bool)->Result<Range>{
         let q0=Range::exact(*self.previous.get(index).ok_or("E_TYPE: actual trajectory coordinate")?);let q1=Range::exact(*self.current.get(index).ok_or("E_TYPE: actual trajectory coordinate")?);
+        // These are exact defining endpoint identities of the retained path,
+        // not an approximate polynomial evaluation. Avoid widening an exact
+        // endpoint through canceling Hermite coefficients.
+        if !velocity&&u.defined&&u.low==u.high{if u.low==0.{return Ok(q0);}if u.low==1.{return Ok(q1);}}
         let one=Range::exact(1.);let two=Range::exact(2.);let three=Range::exact(3.);let six=Range::exact(6.);let dt=Range::exact(self.dt);
         if !self.cubic{return Ok(if velocity{q1.sub(q0).div(dt)}else{one.sub(u).mul(q0).add(u.mul(q1))});}
         let v0=Range::exact(*self.previous_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);let v1=Range::exact(*self.current_velocity.get(index).ok_or("E_TYPE: actual trajectory velocity")?);
+        if velocity&&u.defined&&u.low==u.high{if u.low==0.{return Ok(v0);}if u.low==1.{return Ok(v1);}}
         let u2=u.mul(u);let u3=u2.mul(u);
         Ok(if velocity{
             six.mul(u2).sub(six.mul(u)).mul(q0).div(dt)

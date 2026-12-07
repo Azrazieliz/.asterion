@@ -48,6 +48,8 @@ def curve_functions(functions,p):
             R(op=C("cubic"),control1=At(V("controls"),C(1)),control2=At(V("controls"),C(2)),point=At(V("controls"),C(3)))),
             curveConstruction=R(sourcePath=V("path"),geometricBounds=G(V("selected"),"/bounds"),endpointContinuity=C("exact-source-endpoints"),
                 tangentTransition=T(G(V("selected"),"/smooth"),C("bounded-native-cubic"),C("explicit-corner-fallback"))))))
+    one=T(Both(Q("eq",Len(G(V("path"),"/points",C([]))),C(2)),Q("gt",norm(sub(G(V("path"),"/points/1"),G(V("path"),"/points/0"))),C(0.)),
+        {"op":"not","value":Q("in",G(V("path"),"/feature",C(None)),I("/protectedFeatures"))}),construct,V("path"))
+    define("one",["path","paths"],one)
     define("fit",["native"],L([("paths",G(V("native"),"/paths"))],Merge(V("native"),R(paths=Map(V("paths"),
-        T(Both(Q("eq",Len(G(V("path"),"/points",C([]))),C(2)),Q("gt",norm(sub(G(V("path"),"/points/1"),G(V("path"),"/points/0"))),C(0.)),
-            {"op":"not","value":Q("in",G(V("path"),"/feature",C(None)),I("/protectedFeatures"))}),construct,V("path")),"path")))))
+        call("one",V("path"),V("paths")),"path")))))

@@ -16,93 +16,12 @@
   "product_executed": false,
   "tests_executed": false,
   "acquisition_executed": false,
-  "status": "Active precise continuation backlog; individual controlling requirement, decision and Annex rows remain authoritative and are not discharged by this condensed list.",
+  "status": "Active remaining source defects are listed in defects; resolved_source_defects preserves exact bounded repairs with no executed acceptance claim. Individual controlling source-audit rows remain binding.",
   "defects": [
-    {
-      "id": "ASRC-001",
-      "scope": "K07/F10",
-      "defect": "canonical_catalog::maintain and external staging use Writer.head(), which can be a newer physical branch than the caller logical revision; profile-only concurrent edits and supplied association fields need additional baseline/preservation guards.",
-      "paths": [
-        "native/src/canonical_catalog.rs",
-        "native/src/canonical_external.rs",
-        "native/src/canonical_series_external.rs",
-        "native/src/native_canonical_session.rs"
-      ],
-      "state": "active-implementation",
-      "source_complete": false,
-      "runtime_verified": false
-    },
-    {
-      "id": "ASRC-002",
-      "scope": "E09/F19",
-      "defect": "Complete resource-exhausted phase observation recovery and exact child accounting/lease renewal in the new automatic Creator experience path.",
-      "paths": [
-        "native/src/native_creator.rs",
-        "native/src/native_creator_source.rs",
-        "native/src/native_creator_experience.rs",
-        "native/src/native_experience.rs"
-      ],
-      "state": "active-implementation",
-      "source_complete": false,
-      "runtime_verified": false
-    },
-    {
-      "id": "ASRC-003",
-      "scope": "K06/E04",
-      "defect": "Acquire actual conserved-flow/event/endpoint observation maps from continuous sources and emitted solver trajectories; populate exact closure bindings without treating declarations as observed evidence.",
-      "paths": [
-        "asterion/knowledge_motion_native_fit.py",
-        "asterion/knowledge_motion_closure.py",
-        "asterion/owned/motion_verification_native.py",
-        "native/src/owned_mechanics.rs"
-      ],
-      "state": "active-implementation",
-      "source_complete": false,
-      "runtime_verified": false
-    },
-    {
-      "id": "ASRC-004",
-      "scope": "E08/F06",
-      "defect": "Depth-first search and canonical scans resume, but completed ambiguity alternatives and candidate traces remain resident in task JSON. Implement durable bounded result pagination without dropping alternatives or imposing a population ceiling.",
-      "paths": [
-        "asterion/owned/identification_continuation_native.py",
-        "native/src/native_mechanism_continuation.rs",
-        "native/src/operative/tasks.rs"
-      ],
-      "state": "open",
-      "source_complete": false,
-      "runtime_verified": false
-    },
-    {
-      "id": "ASRC-005",
-      "scope": "K04",
-      "defect": "Native study UI needs actual render-pass decomposition, registered matched-subject alignment and boundary-study comparisons; paired example traversal alone does not provide these operations.",
-      "paths": [
-        "native/src/neutral_view/studies.rs",
-        "native/src/neutral_view/media.rs",
-        "asterion/knowledge_style_native_evidence.py"
-      ],
-      "state": "open",
-      "source_complete": false,
-      "runtime_verified": false
-    },
-    {
-      "id": "ASRC-006",
-      "scope": "K05/E07",
-      "defect": "Finish native phrase/harmony/lyric/acoustic views and synchronized editorial comparisons, including exact source selection and revision-bound counterpart maps.",
-      "paths": [
-        "native/src/neutral_view/music.rs",
-        "native/src/neutral_view/studies.rs",
-        "native/src/native_text_selection.rs"
-      ],
-      "state": "open",
-      "source_complete": false,
-      "runtime_verified": false
-    },
     {
       "id": "ASRC-007",
       "scope": "E01/E02",
-      "defect": "High-resolution image/transport tasks are connected; analytic geometry/paint continuation and arbitrary compressed original reference streaming are separate remaining source mechanisms.",
+      "defect": "Analytic E01 geometry/paint continuation is now connected in C19-FINAL-19. Implement bounded decoding/streaming of arbitrary compressed original reference media without retaining the whole original decoded image as the mandatory acquisition/generation path.",
       "paths": [
         "asterion/owned/illustration_native.py",
         "asterion/owned/visual_tiling_native.py",
@@ -120,7 +39,8 @@
       "paths": [
         "native/src/native_independent_metrics.rs",
         "native/src/owned_mechanics_collision.rs",
-        "native/src/owned_mechanics.rs"
+        "native/src/owned_mechanics.rs",
+        "native/src/owned_surface_export.rs"
       ],
       "state": "open",
       "source_complete": false,
@@ -170,7 +90,7 @@
     {
       "id": "ASRC-012",
       "scope": "K01/K02/E06/E07/E09",
-      "defect": "Complete outstanding mechanism induction, decomposition and general semantic/artistic/linguistic acquisition mechanisms identified in individual requirement and Annex source_audit records. Do not equate existing provider declarations or learned topology with acquired competence.",
+      "defect": "Complete outstanding mechanism induction, decomposition and general semantic/artistic/linguistic acquisition mechanisms identified in individual requirement and Annex source_audit records. Do not equate existing provider declarations or learned topology with acquired competence. Explicit independently operational K01 body extraction/actual region paint and acquired E03 joint-envelope/cross-component deformation checks are being completed next.",
       "paths": [
         "asterion/knowledge_providers.py",
         "asterion/owned/executable_providers.py",
@@ -193,19 +113,6 @@
         "native/android/tests/org/asterion/runtime"
       ],
       "state": "open",
-      "source_complete": false,
-      "runtime_verified": false
-    },
-    {
-      "id": "ASRC-014",
-      "scope": "phone acceleration",
-      "defect": "Require mapped/bound Vulkan buffer success before reusing pooled allocations; add in-loop NEON cancellation/deadline/thermal checks and exact host/device qualification identity receipts.",
-      "paths": [
-        "native/acceleration/driver.cpp",
-        "native/src/native_acceleration.rs",
-        "native/src/native_acceleration_android.rs"
-      ],
-      "state": "active-implementation",
       "source_complete": false,
       "runtime_verified": false
     }
@@ -232,5 +139,108 @@
     "independent runtime/quality/identity checks",
     "sustained device dispatch/memory/thermal/performance qualification",
     "production acceptance"
+  ],
+  "resolved_source_defects": [
+    {
+      "id": "ASRC-001",
+      "scope": "K07/F10",
+      "defect": "canonical_catalog::maintain and external staging use Writer.head(), which can be a newer physical branch than the caller logical revision; profile-only concurrent edits and supplied association fields need additional baseline/preservation guards.",
+      "paths": [
+        "native/src/canonical_catalog.rs",
+        "native/src/canonical_external.rs",
+        "native/src/canonical_series_external.rs",
+        "native/src/native_canonical_session.rs"
+      ],
+      "state": "bounded-source-defect-addressed-unexecuted",
+      "source_complete": true,
+      "runtime_verified": false,
+      "connected_source_change": "C19-FINAL-14"
+    },
+    {
+      "id": "ASRC-002",
+      "scope": "E09/F19",
+      "defect": "Complete resource-exhausted phase observation recovery and exact child accounting/lease renewal in the new automatic Creator experience path.",
+      "paths": [
+        "native/src/native_creator.rs",
+        "native/src/native_creator_source.rs",
+        "native/src/native_creator_experience.rs",
+        "native/src/native_experience.rs"
+      ],
+      "state": "bounded-source-defect-addressed-unexecuted",
+      "source_complete": true,
+      "runtime_verified": false,
+      "connected_source_change": "C19-FINAL-15"
+    },
+    {
+      "id": "ASRC-004",
+      "scope": "E08/F06",
+      "defect": "Depth-first search and canonical scans resume, but completed ambiguity alternatives and candidate traces remain resident in task JSON. Implement durable bounded result pagination without dropping alternatives or imposing a population ceiling.",
+      "paths": [
+        "asterion/owned/identification_continuation_native.py",
+        "native/src/native_mechanism_continuation.rs",
+        "native/src/operative/tasks.rs"
+      ],
+      "state": "bounded-source-defect-addressed-unexecuted",
+      "source_complete": true,
+      "runtime_verified": false,
+      "connected_source_change": "C19-FINAL-16"
+    },
+    {
+      "id": "ASRC-005",
+      "scope": "K04",
+      "defect": "Native study UI needs actual render-pass decomposition, registered matched-subject alignment and boundary-study comparisons; paired example traversal alone does not provide these operations.",
+      "paths": [
+        "native/src/neutral_view/studies.rs",
+        "native/src/neutral_view/media.rs",
+        "asterion/knowledge_style_native_evidence.py"
+      ],
+      "state": "bounded-source-defect-addressed-unexecuted",
+      "source_complete": true,
+      "runtime_verified": false,
+      "connected_source_change": "C19-FINAL-17"
+    },
+    {
+      "id": "ASRC-006",
+      "scope": "K05/E07",
+      "defect": "Finish native phrase/harmony/lyric/acoustic views and synchronized editorial comparisons, including exact source selection and revision-bound counterpart maps.",
+      "paths": [
+        "native/src/neutral_view/music.rs",
+        "native/src/neutral_view/studies.rs",
+        "native/src/native_text_selection.rs"
+      ],
+      "state": "bounded-source-defect-addressed-unexecuted",
+      "source_complete": true,
+      "runtime_verified": false,
+      "connected_source_change": "C19-FINAL-18"
+    },
+    {
+      "id": "ASRC-014",
+      "scope": "phone acceleration",
+      "defect": "Require mapped/bound Vulkan buffer success before reusing pooled allocations; add in-loop NEON cancellation/deadline/thermal checks and exact host/device qualification identity receipts.",
+      "paths": [
+        "native/acceleration/driver.cpp",
+        "native/src/native_acceleration.rs",
+        "native/src/native_acceleration_android.rs"
+      ],
+      "state": "bounded-source-defect-addressed-unexecuted",
+      "source_complete": true,
+      "runtime_verified": false,
+      "connected_source_change": "C19-FINAL-20"
+    },
+    {
+      "id": "ASRC-003",
+      "scope": "K06/E04",
+      "defect": "Acquire actual conserved-flow/event/endpoint observation maps from continuous sources and emitted solver trajectories; populate exact closure bindings without treating declarations as observed evidence.",
+      "paths": [
+        "asterion/knowledge_motion_native_fit.py",
+        "asterion/knowledge_motion_closure.py",
+        "asterion/owned/motion_verification_native.py",
+        "native/src/owned_mechanics.rs"
+      ],
+      "state": "bounded-source-defect-addressed-unexecuted",
+      "source_complete": true,
+      "runtime_verified": false,
+      "connected_source_change": "C19-FINAL-21"
+    }
   ]
 }

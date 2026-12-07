@@ -215,6 +215,9 @@ impl NativeSession{
     /// Creator checkpoint and captured these actual bounded phase results.
     /// This operation has no file-program import or arbitrary UI payload.
     pub(super) fn append_creator_experience(&mut self,assignment:&Value,event:&Value,anchor:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let held=[assignment,event,anchor].iter().try_fold(0u64,|sum,value|->Result<u64>{sum.checked_add(crate::native_program::value_bytes(value,b.limits.memory_bytes,0)?)
+            .filter(|n|*n<=b.limits.memory_bytes/3).ok_or_else(||"E_RESOURCE_EXHAUSTED: exact Creator origin and event authentication".into())})?;
+        b.charge(held.checked_mul(16).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: complete Creator origin/event authentication work")?,0)?;
         if !self.edit||self.output_only||self.signing.is_none()||assignment["schema"]!="asterion.creator-experience-assignment/1"||
             assignment["owner"]!=self.source.namespace()||assignment["publishMemory"]!=true||event["schema"]!="asterion.creator-experience-event/1"||
             event["sourceAssignment"]!=*assignment||anchor["body"]["experienceAssignment"]!=*assignment||anchor["body"]["sequence"]!=1||
@@ -227,7 +230,8 @@ impl NativeSession{
         if event["anchor"]!=operative::digest("learning-cycle-envelope",anchor)?||event["key"]["anchor"]!=event["anchor"]||event["producerRevision"]!=assignment["baseline"]||
             anchor["body"]["requestDigest"]!=assignment["requestDigest"]||anchor["body"]["baseline"]!=assignment["baseline"]||
             statement["schema"]!="asterion.creator-experience-origin/1"||statement["assignment"]!=*assignment||statement["owner"]!=self.source.namespace()||
-            statement["job"]!=anchor["body"]["id"]||statement["baseline"]!=assignment["baseline"]||statement["requestDigest"]!=assignment["requestDigest"]{
+            statement["job"]!=anchor["body"]["id"]||statement["baseline"]!=assignment["baseline"]||statement["requestDigest"]!=assignment["requestDigest"]||
+            statement["purpose"]!="bind-original-partition-before-first-Creator-stage"{
             return Err("E_INTEGRITY: Creator event is detached from its exact original assignment".into());
         }
         let evidence:BTreeMap<String,Evidence>=serde_json::from_value(assignment["evidence"].clone())?;
@@ -237,7 +241,7 @@ impl NativeSession{
         let actual:Experience=serde_json::from_value(event["experience"].clone())?;
         if actual.id!=operative::digest("owned-creator-operational-episode/1",&event["key"])?||actual.before!=operative::digest("creator-experience-before",&event["before"]["native_state"])?||
             actual.after!=operative::digest("creator-experience-after",&event["after"]["native_state"])?||actual.result["state"]!=event["after"]["native_state"]||
-            actual.evidence!=evidence.keys().cloned().collect()||event["key"]["owner"]!=assignment["owner"]||event["key"]["job"]!=anchor["body"]["id"]{
+            actual.evidence!=evidence.keys().cloned().collect()||event["key"]["owner"]!=assignment["owner"]||event["key"]["job"]!=anchor["body"]["id"]||event["key"]["phase"]!=event["phase"]{
             return Err("E_INTEGRITY: actual Creator observation identity, state or evidence changed".into());
         }
         let phase=operative::field(event,"phase")?;let learning=matches!(phase,"construction"|"fitting"|"assembly"|"materialization"|"retained")&&

@@ -48,11 +48,22 @@ def reconstruction_policy(value, derivative):
     if calibration.get("independent") is not True or not calibration.get("revision") or not calibration.get("evidence"):
         fail("unacquired_reconstruction_calibration", "Actual held-out numerical calibration is required before native fitting is enrolled")
     if derivative == "K06":
-        for field in ("periodGrid", "harmonics", "minimumTrackSamples", "maximumWarpCells", "maximumWarpBand"):
+        for field in ("periodGrid", "harmonics", "minimumTrackSamples", "maximumWarpCells", "maximumWarpBand", "maximumNativeSourceBytes", "maximumPixelsPerObservation"):
             if type(policy.get(field)) is not int or policy[field] <= 0:
                 fail("invalid_motion_acquisition", "Native periodic fitting needs its actual bounded search/alignment extent", field=field)
         if not 0 < finite(policy["minimumPeriod"]) < finite(policy["maximumPeriod"]) or policy["periodGrid"] < 2:
             fail("invalid_motion_acquisition", "Native periodic fitting requires an ordered observed period search domain")
+        numerics=policy.get("observationNumerics")
+        if not isinstance(numerics,dict) or set(numerics)!={"maximumExpressionNodes","maximumExpressionDepth","continuous"}:
+            fail("invalid_motion_acquisition","Source trajectory observation needs its bounded owned numerical policy")
+        for field in ("maximumExpressionNodes","maximumExpressionDepth"):
+            if type(numerics.get(field)) is not int or numerics[field]<=0:
+                fail("invalid_motion_acquisition","Source observer expression bounds must be positive",field=field)
+        continuous=numerics["continuous"]
+        if (type(continuous.get("maximumIntervals")) is not int or continuous["maximumIntervals"]<=0
+                or type(continuous.get("maximumDepth")) is not int or not 1<=continuous["maximumDepth"]<=53
+                or not 0<finite(continuous["minimumParameterWidth"])<=1 or finite(continuous["scaledTolerance"])<=0):
+            fail("invalid_motion_acquisition","Source event and flow enclosure needs bounded independent precision")
     if derivative == "K05" and policy.get("acoustics") is not None:
         acoustic=policy["acoustics"]
         for field in ("maximumObservations","maximumPartials","maximumSamples","maximumSourceBytes","maximumIterations","minimumFitWorks","minimumSelectionWorks"):
@@ -112,6 +123,7 @@ def common_functions(policy, derivative):
             Q("gt",Len(Filter(G(row,"/sourceRoots"),Q("in",V("item"),Call("fit.source-roots",G(V("package"),"/source"))))),C(0)),
             Q("in",G(row,"/sourceWork"),G(G(V("package"),"/source"),"/groups",G(G(G(V("package"),"/source"),"/provenance",{}),"/groups",[])))),
             Merge(row,R(sourceRoots=Unique(Concat(G(row,"/sourceRoots"),List(G(G(V("package"),"/source"),"/root")))),
+                sourceMeasurementRoot=G(G(V("package"),"/source"),"/root"),
                 extractorRevision=G(V("package"),"/extractorRevision"),epistemic=G(V("package"),"/epistemic"))),
             "actual-observation-source-and-work-partition"),"row"),"package")))],
         Require(Both(Q("le",Len(V("rows")),C(policy["maximumObservations"])),
@@ -219,7 +231,9 @@ def compile_reconstruction(namespace, plan, operations):
         functions.update(music_source_functions(namespace,plan,operations))
     elif derivative == "K06":
         from ..knowledge_motion_native_fit import motion_functions
+        from ..knowledge_motion_native_evidence import motion_source_functions
         functions.update(motion_functions(policy))
+        functions.update(motion_source_functions(namespace,plan,operations))
     else:
         fail("unacquired_reconstruction", "No native reconstruction implementation was enrolled for this derivative", derivative=derivative)
     body=L([("sources",Require(Q("le",Len(I("/evidence")),C(policy["maximumSources"])),I("/evidence"),"bounded-native-reconstruction-sources")),
@@ -228,7 +242,8 @@ def compile_reconstruction(namespace, plan, operations):
         ("packages",Flat(Map(V("sources"),Call("fit.packages",V("item"))))),
         ("scopeRoots",Unique(Flat(Map(V("sources"),Call("fit.source-roots",V("item")))))),
         ("rows",Map(Call("fit.rows",V("packages"),V("scopeRoots")),Call("music.prepare-source",V("item")))
-            if derivative=="K05" and policy.get("acoustics") is not None else Call("fit.rows",V("packages"),V("scopeRoots"))),
+            if derivative=="K05" and policy.get("acoustics") is not None else
+            Call("motion.source.prepare",Call("fit.rows",V("packages"),V("scopeRoots"))) if derivative=="K06" else Call("fit.rows",V("packages"),V("scopeRoots"))),
         ("systems",Unique(Map(V("rows"),G(V("item"),"/system")))),
         ("bounded",Require(Q("le",Len(V("systems")),C(policy["maximumSystems"])),C(True),"bounded-native-reconstruction-systems")),
         ("results",Map(V("systems"),Call("fit.system",V("system"),Filter(V("rows"),Q("eq",G(V("item"),"/system"),V("system")))),"system")),

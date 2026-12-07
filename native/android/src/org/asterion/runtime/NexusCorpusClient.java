@@ -221,6 +221,11 @@ public final class NexusCorpusClient implements Closeable {
                     .put("canonicalAssociations",asset.getJSONArray("canonicalAssociations")).put("observations",asset.getJSONArray("observations"))
                     .put("ratings",asset.getJSONArray("ratings")).put("corrections",asset.getJSONArray("corrections"))
                     .put("sourceGroups",asset.getJSONArray("sourceGroups")).put("claimsCanonicalTruth",false);
+                for(String key:new String[]{"provenance","groups","memoryRights"})if(asset.has(key)&&!asset.isNull(key)){
+                    Object actual=asset.get(key);
+                    require("groups".equals(key)?actual instanceof JSONArray:actual instanceof JSONObject,"E_TYPE: actual Nexus "+key);
+                    receipt.put(key,actual instanceof JSONArray?new JSONArray(actual.toString()):new JSONObject(actual.toString()));
+                }
                 Original original=new Original(descriptor,receipt);original.checkLive();return original;
             }catch(Exception error){descriptor.close();throw error;}
         }catch(IOException error){throw error;}catch(Exception error){throw new IOException("E_UNAVAILABLE: Nexus original descriptor",error);}

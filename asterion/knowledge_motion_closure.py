@@ -142,15 +142,18 @@ def closure_functions(functions):
     # declared boundary/source channel. A sparse sampled rate is not treated as
     # a measured integral or a proof of conservation between samples.
     interval = V("interval")
-    check_interval = L([("start", _rational(G(interval, "/start"))), ("end", _rational(G(interval, "/end")))],
+    check_interval = L([("start", _rational(G(interval, "/start"))), ("end", _rational(G(interval, "/end"))),
+        ("errors",G(interval,"/absoluteError",Map(Range(C(0),V("extent")),C(0.0))))],
         Require(Both(Q("eq", V("start"), G(V("acc"), "/end")), Q("gt", V("end"), V("start")),
             Q("eq", G(interval, "/quantity"), C("integrated")), Q("eq", G(interval, "/units"), G(V("rule"), "/units")),
             Q("eq", G(interval, "/frame"), G(V("rule"), "/frame")), Q("in", G(interval, "/status"), C(["observed", "known"])),
-            Q("eq", Len(G(interval, "/amount")), V("extent"))),
+            Q("eq", Len(G(interval, "/amount")), V("extent")),Q("eq",Len(V("errors")),V("extent")),
+            Q("eq",Len(Filter(V("errors"),Q("ge",V("item"),C(0.0)))),V("extent"))),
             R(end=V("end"), amounts=Concat(G(V("acc"), "/amounts"), List(G(interval, "/amount"))),
+                errors=Concat(G(V("acc"),"/errors"),List(V("errors"))),
                 sourceIntervals=Concat(G(V("acc"), "/sourceIntervals"), List(interval))), "actual-complete-integrated-native-flow-clock"))
     define("flow-channel", ["channel", "rule", "start", "end", "extent"], L([("ledger", Fold(G(V("channel"), "/intervals"),
-        R(end=V("start"), amounts=C([]), sourceIntervals=C([])), check_interval, "interval"))],
+        R(end=V("start"), amounts=C([]),errors=C([]), sourceIntervals=C([])), check_interval, "interval"))],
         Require(Q("eq", G(V("ledger"), "/end"), V("end")), Merge(V("ledger"), R(id=G(V("channel"), "/id"), kind=G(V("channel"), "/kind"))),
             "native-flow-ledger-covers-the-full-required-loop")))
     channel_rows = Map(G(V("value"), "/channels"), L([("declared", Filter(G(V("rule"), "/channels"), Q("eq", G(V("declaration"), "/id"), G(V("channel"), "/id")), "declaration"))],
@@ -159,16 +162,23 @@ def closure_functions(functions):
     terms = lambda side: Concat(List(At(G(V("value"), "/storedStart" if side == "left" else "/storedEnd"), V("coordinate"))),
         Fold(Filter(V("channels"), Q("in", G(V("item"), "/kind"), C(["inflow", "source"] if side == "left" else ["outflow", "sink"]))), C([]),
             Concat(V("acc"), Map(G(V("channel"), "/amounts"), At(V("item"), V("coordinate")))), "channel"))
-    conservation = Map(Range(C(0), V("extent")), L([("left", terms("left")), ("right", terms("right"))],
+    uncertainty=Concat(List(At(V("startError"),V("coordinate")),At(V("endError"),V("coordinate"))),
+        Fold(V("channels"),C([]),Concat(V("acc"),Map(G(V("channel"),"/errors"),At(V("item"),V("coordinate")))),"channel"))
+    conservation = Map(Range(C(0), V("extent")), L([("left", terms("left")), ("right", terms("right")),("errors",uncertainty)],
         R(coordinate=V("coordinate"), left={"op": "numeric.sum", "values": V("left")}, right={"op": "numeric.sum", "values": V("right")},
-            passed=Both(Q("le", {"op": "numeric.compare-sums", "left": V("left"), "right": Concat(V("right"), List(G(V("rule"), "/absoluteTolerance")))}, C(0)),
-                Q("le", {"op": "numeric.compare-sums", "left": V("right"), "right": Concat(V("left"), List(G(V("rule"), "/absoluteTolerance")))}, C(0))))), "coordinate")
+            numericalUncertainty={"op":"numeric.sum","values":V("errors")},
+            passed=Both(Q("le", {"op": "numeric.compare-sums", "left": Concat(V("left"),V("errors")), "right": Concat(V("right"), List(G(V("rule"), "/absoluteTolerance")))}, C(0)),
+                Q("le", {"op": "numeric.compare-sums", "left": Concat(V("right"),V("errors")), "right": Concat(V("left"), List(G(V("rule"), "/absoluteTolerance")))}, C(0))))), "coordinate")
     define("conservation", ["value", "rule", "start", "end"], L([("extent", Len(G(V("value"), "/storedStart")))], Require(Both(
         Q("gt", V("extent"), C(0)), Q("eq", Len(G(V("value"), "/storedEnd")), V("extent")),
         Q("eq", G(V("value"), "/units"), G(V("rule"), "/units")), Q("eq", G(V("value"), "/frame"), G(V("rule"), "/frame")),
         Q("eq", Len({"op": "unique", "value": Map(G(V("value"), "/channels"), G(V("item"), "/id"))}), Len(G(V("value"), "/channels"))),
         Q("eq", {"op": "sort", "value": Map(G(V("value"), "/channels"), G(V("item"), "/id"))}, {"op": "sort", "value": Map(G(V("rule"), "/channels"), G(V("item"), "/id"))})),
-        L([("channels", channel_rows), ("coordinates", conservation)], R(complete=C(True), passed=Q("eq", Len(Filter(V("coordinates"), G(V("item"), "/passed"))), V("extent")),
+        L([("startError",G(V("value"),"/storedStartAbsoluteError",Map(Range(C(0),V("extent")),C(0.0)))),
+            ("endError",G(V("value"),"/storedEndAbsoluteError",Map(Range(C(0),V("extent")),C(0.0)))),
+            ("boundedError",Require(Both(Q("eq",Len(V("startError")),V("extent")),Q("eq",Len(V("endError")),V("extent")),
+                Q("eq",Len(Filter(Concat(V("startError"),V("endError")),Q("ge",V("item"),C(0.0)))),Z("mul",V("extent"),C(2)))),C(True),"actual-conserved-storage-enclosure-errors")),
+            ("channels", channel_rows), ("coordinates", conservation)], R(complete=C(True), passed=Q("eq", Len(Filter(V("coordinates"), G(V("item"), "/passed"))), V("extent")),
             coordinates=V("coordinates"), channels=V("channels"), units=G(V("rule"), "/units"), frame=G(V("rule"), "/frame"),
             materialParticleIdentityRequired=C(False), scope=C("complete-observable-storage-and-integrated-boundary-flux"))), "actual-owned-conserved-native-observation-scope")))
 

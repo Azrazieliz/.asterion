@@ -103,7 +103,8 @@ public final class PackageView extends View implements AutoCloseable {
                         if("asterion.action-task/1".equals(reply.optString("protocol")))taskReply=reply;
                         if("asterion.native-creator/1".equals(reply.optString("protocol")))creatorReply=reply;
                         if("asterion.native-collection/1".equals(reply.optString("protocol")))collectionReply=reply;
-                        if("asterion.native-text/1".equals(reply.optString("protocol"))&&reply.optBoolean("open")&&"read".equals(reply.optString("operation")))textReply=reply;
+                        if("asterion.native-text/1".equals(reply.optString("protocol"))&&reply.optBoolean("open")&&
+                            ("read".equals(reply.optString("operation"))||"compare".equals(reply.optString("operation"))))textReply=reply;
                     }
                 }
                 final JSONObject selectedContext=selection,commandContext=prompt,editorContext=editor,conversationReply=conversation,menuContext=nativeMenu,searchContext=nativeSearch;
@@ -115,7 +116,8 @@ public final class PackageView extends View implements AutoCloseable {
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
                 String signature=state.optString("media")+"@"+state.optLong("mediaGeneration");
                 if(!signature.equals(audioSignature)){audio.close();audioSignature=signature;}
-                int clock = audio.advance(state.optInt("tick"), state.optBoolean("playing"),!state.has("media")||state.optBoolean("mediaLoop"),state.optLong("timeMs",(long)state.optInt("tick")*50));
+                int clock = audio.advance(state.optInt("tick"), state.optBoolean("playing"),!state.has("media")||state.optBoolean("mediaLoop"),
+                    state.optLong("timeMs",(long)state.optInt("tick")*50),state.optJSONObject("mediaRange"));
                 if(audio.finished()&&state.has("media")){
                     file.request(new JSONObject().put("method","mediaSelect").put("object",state.getString("media")).put("playing",false).toString());
                     state.put("playing",false);

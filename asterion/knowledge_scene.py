@@ -365,6 +365,16 @@ def compile_solver(prefix, construction, functions):
         G({"op": "iterate", "initial": R(values=V("initial"), evaluation=V("evaluation"), iterations=C(0), trace=C([]), stopped=C(not names), reason=C("iteration-budget")),
             "condition": {"op": "not", "value": G(V("iterate"), "/stopped")}, "body": guarded_step,
             "maximum": C(policy["iterations"]), "stateName": "iterate", "indexName": "iteration"}, "/state"))
+    # Native task owners retain this exact numerical state between admitted
+    # activations. Advancing one iteration uses the same feasibility checks,
+    # finite differences and line search as the ordinary complete solve.
+    functions[prefix + "/begin-bound"] = {"parameters": ["state", "context"], "body": L([
+        ("initial", deepcopy(initial)), ("evaluation", Call(prefix + "/evaluate", V("initial"), V("state"), V("context")))],
+        R(values=V("initial"), evaluation=V("evaluation"), iterations=C(0), trace=C([]), stopped=C(not names), reason=C("iteration-budget")))}
+    functions[prefix + "/step-bound"] = {"parameters": ["state", "context", "iterate"], "body": Require(Both(
+        Q("eq", Len(G(V("iterate"), "/values")), C(len(names))), Q("ge", G(V("iterate"), "/iterations"), C(0)),
+        Q("lt", G(V("iterate"), "/iterations"), C(policy["iterations"])), {"op": "not", "value": G(V("iterate"), "/stopped")}),
+        deepcopy(guarded_step), "actual-retained-native-numerical-step-domain")}
     materialize = construction["materialize"]
     if not isinstance(materialize, dict) or not materialize.get("op"):
         fail("unmaterialized_scene", "A Theme construction must own its actual native state materialization program")
@@ -377,6 +387,7 @@ def compile_solver(prefix, construction, functions):
           state=T(G(G(V("solution"), "/evaluation"), "/hardValid"), C("native-hard-obligations-satisfied"), C("unresolved-continuous-construction")),
           nativeInputs=G(V("state"), "/nativeInputs", C({})),
           globalInfeasibilityProved=C(False), numericalMethod=C("bounded-feasibility-first-Gauss-Newton-with-guarded-soft-steps")))
+    functions[prefix + "/finish-bound"] = {"parameters": ["state", "context", "solution"], "body": deepcopy(result["body"])}
     functions[prefix + "/solve-bound"] = {"parameters": ["state", "context"], "body": L([("attempt", {"op": "attempt", "value": solve})],
         T(G(V("attempt"), "/accepted"), result, R(native=C(None), verification=C(None), state=C("unresolved-continuous-construction"),
             failure=G(V("attempt"), "/error"), originalState=V("state"), nativeInputs=G(V("state"), "/nativeInputs", C({})),

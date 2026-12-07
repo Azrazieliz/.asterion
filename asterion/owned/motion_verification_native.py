@@ -22,9 +22,17 @@ def related_verifier():
 
 
 def verification_functions():
-    f={}
+    from ..knowledge_motion_observation import observation_collection_functions
+    f=observation_collection_functions()
     f["motion.verify.common"]=function(["values"],bind([("unique",{"op":"unique","value":var("values")})],
         branch(compare("eq",length(var("unique")),const(1)),at(var("unique"),const(0)),var("values"))))
+    dot={"op":"numeric.sum","values":map_(range_(length(get(var("state"),"/coordinates"))),"axis",
+        arithmetic("mul",at(get(var("constraint"),"/coefficients"),var("axis")),at(get(var("state"),"/coordinates"),var("axis"))))}
+    f["motion.verify.contacts"]=function(["constraints","state","time"],map_(var("constraints"),"constraint",record(
+        id=get(var("constraint"),"/id"),kind=get(var("constraint"),"/kind"),units=get(var("constraint"),"/unit","px"),
+        residual=branch(compare("eq",get(var("constraint"),"/expression",None),const(None)),
+            arithmetic("sub",get(dot,"/value"),get(var("constraint"),"/right")),
+            call("motion.scalar",get(var("constraint"),"/expression"),get(var("state"),"/coordinates"),get(var("state"),"/velocity"),var("time"))))))
     observed=lambda value,units,frame:record(value=value,units=units,frame=frame,status=const("known"),
         observation=const("actual-native-receiving-construction"))
     fields=get(var("control"),"/result/fields")
@@ -66,14 +74,16 @@ def verification_functions():
     produced=record(schema=const("asterion.motion-produced-cycle/1"),clock=record(start=const({"numerator":0,"denominator":1}),end=get(var("motion"),"/duration"),units=const("s")),
         motions=map_(var("sources"),"source",get(var("source"),"/pin")),receiver=record(kind=const("supplied-native-state"),digest={"op":"digest","domain":"motion-receiver-state/v1","value":var("receiver")}),
         constructionDigest={"op":"digest","domain":"motion-produced-spatial/v1","value":record(scene=var("scene"),motion=var("motion"),solved=var("solved"),appearance=var("appearance"))},
-        provenance=record(producer=var("producer"),source=pin,fullNativePath=get(var("solved"),"/definitions")),
+        provenance=record(producer=var("producer"),source=pin,fullNativePath=get(var("solved"),"/definitions"),
+            eventTimelines=get(var("measured"),"/eventTimelines")),
         drivers=map_(get(controls(var("firstDefinition")),"/result/fields"),"field",get(var("field"),"/id")),
         periods=call("motion.selected-periods",var("motion"),var("sourceIndex")),
         retargetRequest=record(receiver=const(None),correspondence=const(None),receiverState=var("receiver"),
             correspondenceState=call("motion.correspondence-state",var("motion"),var("sourceIndex"),pin,var("receiver"))),
-        start=call("motion.verify.spatial-snapshot",var("scene"),get(var("solved"),"/initial"),controls(var("firstDefinition")),var("receiver"),const(0.),appearance(get(var("appearance"),"/start",None))),
-        end=call("motion.verify.spatial-snapshot",var("scene"),get(var("lastFrame"),"/state"),controls(var("lastDefinition")),var("receiver"),{"op":"rational","value":get(var("motion"),"/duration"),"float":True},appearance(get(var("appearance"),"/end",None))),
-        ledgers=get(var("solved"),"/conservationLedgers",{}))
+        start=call("motion.observation.attach",call("motion.verify.spatial-snapshot",var("scene"),get(var("solved"),"/initial"),controls(var("firstDefinition")),var("receiver"),const(0.),appearance(get(var("appearance"),"/start",None))),get(var("measured"),"/startByDriver")),
+        end=call("motion.observation.attach",call("motion.verify.spatial-snapshot",var("scene"),get(var("lastFrame"),"/state"),controls(var("lastDefinition")),var("receiver"),{"op":"rational","value":get(var("motion"),"/duration"),"float":True},appearance(get(var("appearance"),"/end",None))),get(var("measured"),"/endByDriver")),
+        ledgers=get(var("measured"),"/ledgers"))
+    produced=bind([("measured",call("motion.observation.collect",get(var("solved"),"/frames"),pin))],produced)
     f["motion.verify.spatial"]=function(["scene","motion","solved","sources","appearance","producer"],branch(compare("eq",length(var("sources")),const(0)),
         const({"complete":True,"coherent":True,"sources":[],"scope":"no-selected-Motion"}),bind([
             ("receiver",get(var("solved"),"/receiverState")),("firstDefinition",at(get(var("solved"),"/definitions"),const(0))),
@@ -83,12 +93,14 @@ def verification_functions():
         ],record(complete=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/complete"))),length(var("checks"))),
             coherent=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/coherent"))),length(var("checks"))),sources=var("checks"),
             scope=const("every-selected-independent-Motion-complete-owned-closure-obligations")))))
-    f["motion.verify.artwork-snapshot"]=function(["artwork","sampled","solved","index","appearance"],bind([
+    f["motion.verify.artwork-snapshot"]=function(["artwork","sampled","solved","index","appearance","selectedFields","receiver"],bind([
         ("frame",at(get(var("solved"),"/frames"),var("index"))),
+        ("state",var("frame")),("time",{"op":"rational","value":at(get(var("sampled"),"/times"),var("index")),"float":True}),
         ("cells",call("artwork.cells",var("artwork"),get(var("frame"),"/points"),get(var("sampled"),"/fields"),var("index"))),
-    ],record(pose=observed(get(var("frame"),"/points"),const("px"),get(var("artwork"),"/frame")),
+    ],record(byDriver={"op":"object","entries":map_(var("selectedFields"),"field",array(get(var("field"),"/id"),field))},
+        pose=observed(get(var("frame"),"/points"),const("px"),get(var("artwork"),"/frame")),
         velocity=observed(get(var("frame"),"/velocity"),const("px/s"),get(var("artwork"),"/frame")),
-        contact=observed(get(var("frame"),"/constraints"),const("native-planar-contact"),get(var("artwork"),"/frame")),
+        contact=observed(call("motion.verify.contacts",get(var("frame"),"/constraints"),var("frame"),var("time")),const("native-planar-contact"),get(var("artwork"),"/frame")),
         topology=observed(map_(get(var("artwork"),"/regions"),"region",record(id=get(var("region"),"/id"),faces=get(var("region"),"/faces"))),const("index-incidence"),get(var("artwork"),"/frame")),
         opacity=observed(map_(var("cells"),"cell",get(var("cell"),"/opacity")),const("unit"),get(var("artwork"),"/frame")),
         material=observed(map_(var("cells"),"cell",get(var("cell"),"/pigment")),const("native-pigment-laws"),get(var("artwork"),"/frame")),
@@ -101,13 +113,15 @@ def verification_functions():
     artwork_production=record(schema=const("asterion.motion-produced-cycle/1"),clock=record(start=const({"numerator":0,"denominator":1}),end=get(var("prepared"),"/sampled/duration"),units=const("s")),
         motions=map_(get(var("prepared"),"/sources"),"s",get(var("s"),"/pin")),receiver=record(kind=const("supplied-native-state"),digest={"op":"digest","domain":"motion-receiver-state/v1","value":get(var("prepared"),"/receiver")}),
         constructionDigest={"op":"digest","domain":"motion-produced-artwork/v1","value":record(prepared=var("prepared"),raster=var("raster"))},
-        provenance=record(producer=var("producer"),source=get(var("selected"),"/pin"),trajectory=get(var("prepared"),"/solved")),
+        provenance=record(producer=var("producer"),source=get(var("selected"),"/pin"),trajectory=get(var("prepared"),"/solved"),
+            eventTimelines=get(var("measured"),"/eventTimelines")),
         drivers=map_(get(var("selected"),"/fields"),"field",get(var("field"),"/id")),
         periods={"op":"object","entries":map_(get(var("selected"),"/choices"),"choice",array(get(var("choice"),"/driver"),get(var("choice"),"/choice/period")))},
         retargetRequest=record(receiver=const(None),correspondence=const(None),receiverState=get(var("prepared"),"/receiver"),correspondenceState=get(var("selected"),"/correspondence")),
-        start=call("motion.verify.artwork-snapshot",get(var("prepared"),"/artwork"),get(var("prepared"),"/sampled"),get(var("prepared"),"/solved"),const(0),raster("start")),
-        end=call("motion.verify.artwork-snapshot",get(var("prepared"),"/artwork"),get(var("prepared"),"/sampled"),get(var("prepared"),"/solved"),
-            integer("sub",length(get(var("prepared"),"/sampled/times")),const(1)),raster("end")),ledgers=get(var("prepared"),"/solved/conservationLedgers",{}))
+        start=call("motion.observation.attach",call("motion.verify.artwork-snapshot",get(var("prepared"),"/artwork"),get(var("prepared"),"/sampled"),get(var("prepared"),"/solved"),const(0),raster("start"),get(var("selected"),"/fields"),get(var("prepared"),"/receiver")),get(var("measured"),"/startByDriver")),
+        end=call("motion.observation.attach",call("motion.verify.artwork-snapshot",get(var("prepared"),"/artwork"),get(var("prepared"),"/sampled"),get(var("prepared"),"/solved"),
+            integer("sub",length(get(var("prepared"),"/sampled/times")),const(1)),raster("end"),get(var("selected"),"/fields"),get(var("prepared"),"/receiver")),get(var("measured"),"/endByDriver")),ledgers=get(var("measured"),"/ledgers"))
+    artwork_production=bind([("measured",call("motion.observation.collect",get(var("prepared"),"/solved/observationFrames",[]),get(var("selected"),"/pin")))],artwork_production)
     f["motion.verify.artwork"]=function(["prepared","raster","producer"],bind([
         ("checks",map_(actual,"selected",call("motion.verify.source",get(var("selected"),"/source"),get(var("selected"),"/pin"),artwork_production))),
     ],record(complete=compare("eq",length(filter_(var("checks"),"check",get(var("check"),"/complete"))),length(var("checks"))),

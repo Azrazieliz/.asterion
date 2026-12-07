@@ -86,14 +86,14 @@
           "branchHighWater",
           "definition"
         ],
-        "definition": "Non-SE entries use the authority-defined code, kind, minimumDigits, allocationDigits, maxDepth, names, relationships and authorityContract; established CH and tag conventions remain unchanged. SE uses its established series/franchise parser and counters."
+        "definition": "Every entry supplies the authority-defined code, kind, minimumDigits, allocationDigits, maxDepth, names, relationships and authorityContract; established CH and tag conventions remain unchanged. SE declares code SE, kind series, minimumDigits 4, allocationDigits 4 and maxDepth 1 while retaining its established exact series/franchise parser, counters, authority-defined names and relationship rules. Relationship rules name actual allowed target kinds, minimum/maximum cardinality, acyclicity and optional allowRetired. Empty rules are valid when there are no explicit source relationships. Every tag definition's authorityContract.recognitionFamily equals its complete taxonomySemantics.families entry."
       },
       "taxonomySemantics": {
         "schema": "asterion.canonical-taxonomy-semantics/1",
         "families": "Complete map keyed by actual canonical family ID, including scope, dependencies, applicability and recognition semantics. The separate first-page families array contains each exact canonical family ID string once; its set must equal this map's keys.",
         "terms": "Empty map; actual canonical terms arrive only through entry pages.",
         "recognitionOrder": "Complete actual owner-approved Core sequence, checked by Asterion against family scopes and precedence.",
-        "payload": "Each entry payload retains exact authority fields, aliases, relationships, attributes, evidence, lifecycle and revisions. SE payload has series_code, canonical_name, franchise and verified; other namespaces have canonicalId and canonicalName. Existing native Character associations remain distinct from canonical attributes."
+        "payload": "Each entry payload retains exact authority fields, aliases, relationships, attributes, evidence, lifecycle and revisions. SE payload has series_code, canonical_name, franchise and verified; other namespaces have canonicalId and canonicalName. Existing native Character associations remain distinct from canonical attributes and are preserved from the pinned native revision; source-provided character handles never manufacture or replace an acquired operational association. SE explicit relationships use the same canonicalNamespace/canonicalId target contract and participate in target, cardinality, lifecycle, incoming-reference and cycle verification across all namespaces."
       }
     },
     "asterion.corpus.v1.original": {
@@ -247,6 +247,30 @@
     "corrections",
     "sourceGroups"
   ],
+  "optionalAssetExperience": {
+    "provenance": {
+      "type": "object",
+      "sourceWork": "When present, the exact nonempty original work identity used for independent fit/selection partitioning. It is not derived from the asset ID, a filename, or sourceGroups.",
+      "additionalFields": "Original provenance fields remain intact. Asterion appends its own acquisition lineage separately."
+    },
+    "groups": {
+      "type": "array",
+      "items": "Original machine-readable subject/work grouping strings, preserved without normalization, synthesis, or dropping groups."
+    },
+    "memoryRights": {
+      "type": "object",
+      "remember": "Actual Boolean authorization for retaining this source as experience.",
+      "learn": "Actual Boolean authorization for learning from this source's retained experience.",
+      "rightsReceipt": "The nonempty actual authorization receipt covering these grants; construction/original-read grants are not substituted for it."
+    },
+    "grantInvariants": [
+      "These fields are optional; absence does not confer any experience or learning permission.",
+      "When present, enumerate and original must return identical values pinned by the asset and metadata revisions.",
+      "Renewal changes only live grant fields and preserves these immutable original metadata values.",
+      "Asterion retains the exact fields through original capture, native preparation, source/work partitions and recovery.",
+      "Changed provenance, groups or memory rights require a new metadata revision and cannot silently rebind an acquisition checkpoint."
+    ]
+  },
   "taxonomyEntry": [
     "canonicalNamespace",
     "canonicalId",

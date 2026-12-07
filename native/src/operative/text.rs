@@ -109,6 +109,17 @@ fn actual_links(record:&Value,path:&str,text:&str,start:u64,end:u64,memory:&mut 
     }else if let Some(parent)=path.strip_suffix("/text").and_then(|parent|record.pointer(parent).map(|value|(parent,value))){
         semantic_links(text,&parent.1["semantic"],&format!("{}/semantic",parent.0),0,start,end,&mut links,memory,b)?;
     }
+    let revision_side=if path==format!("{root}/text"){Some("target")}else if path==format!("{root}/structuralRevision/originalText"){Some("source")}else{None};
+    if let Some(side)=revision_side{if let Some(rows)=content["structuralRevision"]["correspondence"].as_array(){
+        for(index,row)in rows.iter().enumerate(){b.charge(1,0)?;if row[side].is_null(){continue;}
+            let pair=row[side].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: actual editorial correspondence interval")?;
+            let(a,z)=(pair[0].as_u64().ok_or("E_TYPE: editorial start")?,pair[1].as_u64().ok_or("E_TYPE: editorial end")?);
+            if a>z{return Err("E_RANGE: reversed editorial correspondence".into());}if !overlap(a,z,start,end){continue;}
+            scalar_slice(text,a,z,b)?;
+            add_link(&mut links,&format!("{root}/structuralRevision/correspondence/{index}"),
+                if side=="source"{"original-revision-unit"}else{"revised-unit"},a,z,row,memory,b)?;
+        }
+    }}
     Ok(links)
 }
 pub fn select(record:&Value,path:&str,start:u64,end:u64,expected_hash:&str,expected_text:&str,b:&mut Budget<'_>)->Result<Selection>{

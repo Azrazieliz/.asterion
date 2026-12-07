@@ -10,6 +10,7 @@ use tiny_skia::{Color,Pixmap};
 #[path="neutral_view/media.rs"]mod media;
 #[path="neutral_view/knowledge.rs"]mod knowledge;
 #[path="neutral_view/identification.rs"]mod identification;
+#[path="neutral_view/recognition_pages.rs"]mod recognition_pages;
 #[path="neutral_view/studies.rs"]mod studies;
 #[path="neutral_view/music.rs"]mod music;
 
@@ -23,6 +24,8 @@ pub fn rasterize_illustration_bounded(native:&Value,extent:Option<[u32;2]>,resol
     maximum_memory:u64,maximum_work:u64)->Result<(image::RgbaImage,u64,u64)>{
     media::rasterize_illustration_bounded(native,extent,resolve,cancel,maximum_memory,maximum_work)
 }
+
+#[path="neutral_view/editorial.rs"] pub(crate) mod editorial;
 
 const BG:[u8;3]=[16,25,30];const CARD:[u8;3]=[24,36,42];const LINE:[u8;3]=[47,65,70];
 const INK:[u8;3]=[232,236,230];const MUTED:[u8;3]=[154,172,174];const ACCENT:[u8;3]=[132,215,193];
@@ -296,6 +299,7 @@ fn draw_image(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4
     let state=if expanded{&s.view_state}else{&Value::Null};let image_bounds=image_rect(&image,r,state);
     ui.blit(f,image.as_raw(),image.width(),image.height(),image_bounds,r)?;
     let mut q=action(snapshot,"imagePick");q["object"]=card["id"].clone();q["imageRect"]=json!(image_bounds);q["imageExtent"]=json!([image.width(),image.height()]);
+    if let Some(path)=card["nativePath"].as_str(){q["nativePath"]=json!(path);q["studyProjection"]=card["studyProjection"].clone();}
     q["pan"]=json!(expanded);q["imagePanX"]=state["imagePanX"].as_f64().unwrap_or(0.).into();q["imagePanY"]=state["imagePanY"].as_f64().unwrap_or(0.).into();
     ui.interaction(f,r,q,Some(("image",card["title"].as_str().unwrap_or("Native illustration"))))?;
     if let Some(feature)=s.view_state["selected"]["feature"].as_str(){
@@ -433,6 +437,7 @@ fn draw_content_at(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     let medium=card["medium"].as_str().unwrap_or("native");let v=&card["native"];
     if studies::applicable(card){return studies::draw(s,snapshot,card,f,r,expanded,depth,grant,held,c);}
     if identification::applicable(v){return identification::draw(s,snapshot,card,f,r,expanded,grant,held,c);}
+    if editorial::available(v){return editorial::draw(s,snapshot,card,f,r,grant,held,c);}
     if is_mesh(snapshot,card){return draw_mesh(s,snapshot,card,f,r,grant,held,c);}
     if matches!(medium,"audio"|"audio-study")||v["audio"].is_object()||v["mime"].as_str().is_some_and(|mime|mime.starts_with("audio/")){
         return audio_card(s,snapshot,card,f,r,grant,held,c);}
@@ -824,6 +829,15 @@ fn image_pick(snapshot:&Value,q:&Value,grant:&media::Grant<'_>,state:&mut Value,
     let point=[(x-rect[0])/rect[2]*extent[0],(y-rect[1])/rect[3]*extent[1]];
     if point.iter().any(|value|!value.is_finite()){return Err("E_NUMERIC: native image point transform".into());}
     if point[0]<0.||point[1]<0.||point[0]>=extent[0]||point[1]>=extent[1]{return Ok(json!({"selection":null}));}
+    if let Some(path)=q["nativePath"].as_str(){
+        if !path.starts_with("/layers/")||native.pointer(path).is_none_or(|value|!value.is_object())||
+            !matches!(q["studyProjection"].as_str(),Some("isolate"|"cumulative")){
+            return Err("E_REFERENT: selected rendering pass is absent from the actual source".into());
+        }
+        state["selected"]=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"],"nativePath":path,
+            "point":point,"coordinateSpace":"parent-image-pixels","projection":q["studyProjection"]});
+        return Ok(json!({"selection":state["selected"],"state":"actual-native-pass-point","feature":Value::Null}));
+    }
     let bindings=image_bindings(snapshot,id,native,grant)?;
     let binding_bytes=bindings.iter().try_fold((bindings.capacity()as u64)*std::mem::size_of::<Value>()as u64,|sum,value|->Result<u64>{sum.checked_add(value_memory(&[value])?).ok_or_else(||"E_LIMIT: image binding retention".into())})?;
     let _bindings=grant.hold(binding_bytes.checked_mul(2).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: image pick projection memory")?)?;
@@ -887,7 +901,7 @@ pub fn request(s:&mut NativeSession,q:&Value,c:&AtomicBool)->Result<Value>{
 pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operative::Budget<'_>)->Result<Value>{
     let c=budget.cancellation();guard(s,q)?;check(c)?;let method=q["method"].as_str().ok_or("E_TYPE: view operation")?;
     if let Some(value)=state_request(s,q,method,budget)?{return Ok(value);}
-    if !matches!(method,"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"){
+    if !matches!(method,"sceneDescribe"|"scenePick"|"imagePick"|"viewSelect"|"viewVersion"|"viewMenu"|"mediaInfo"|"mediaWaveform"|"mediaSelect"|"mediaSeek"|"audio"|"viewOperation"|"viewStudy"|"mediaCompare"|"viewScore"|"mediaStem"|"viewEditorial"|"viewRecognitionEvidence"){
         return Err("E_OPERATION: native view method".into());
     }
     let state_bytes=value_memory(&[&s.view_state,q])?.checked_mul(4).and_then(|n|n.checked_add(196608)).ok_or("E_LIMIT: native view request state")?;
@@ -914,6 +928,8 @@ pub fn request_bounded(s:&mut NativeSession,q:&Value,budget:&mut crate::operativ
 fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:&media::Grant<'_>,held:u64,state:&mut Value,c:&AtomicBool)->Result<Value>{
     match method{
         "viewStudy"|"mediaCompare"=>studies::request(s,snapshot,q,method,grant,held,state,c),
+        "viewRecognitionEvidence"=>recognition_pages::request(s,snapshot,q,grant,held,state,c),
+        "viewEditorial"=>editorial::request(s,snapshot,q,grant,held,state,c),
         "viewScore"|"mediaStem"=>music::request(s,snapshot,q,method,grant,held,state,c),
         "sceneDescribe"=>{let id=q["object"].as_str().or_else(||selected(s)).ok_or("E_TYPE: mesh object")?;
             let(_,asset,_)=asset(s,snapshot,id,grant,held,c)?;let bytes=value_memory(&[asset.describe()])?;
@@ -952,13 +968,15 @@ fn request_readonly(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:
             let animation=q.get("animation").map(|v|v.as_u64().ok_or("E_TYPE: animation clip index")).transpose()?;
             let info=media_info(s,snapshot,id,animation,grant,held,c)?;
             if info["playable"]!=true{return Err("E_CAPABILITY: selected media is not playable".into());}
-            if state["media"]!=id{state["tick"]=json!(0);state["timeMs"]=json!(0);state["mediaGeneration"]=json!(state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: media generation")?);}
+            if state["media"]!=id||!state["mediaRange"].is_null(){state["tick"]=json!(0);state["timeMs"]=json!(0);state["mediaGeneration"]=json!(state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: media generation")?);}
+            state["mediaRange"]=Value::Null;
             state["media"]=json!(id);state["playing"]=json!(q["playing"]!=false);
             if !info["animation"].is_null(){state["animation"]=info["animation"].clone();state["animationStart"]=info["startSeconds"].clone();}
             state["mediaLoop"]=q.get("loop").cloned().unwrap_or(json!(info["medium"]=="animation"));Ok(info)},
         "mediaSeek"=>{let id=q["object"].as_str().or_else(||s.view_state["media"].as_str()).ok_or("E_TYPE: media object")?.to_owned();let info=media_info(s,snapshot,&id,None,grant,held,c)?;
             let time=q["milliseconds"].as_u64().ok_or("E_TYPE: media time")?;if time>=info["durationMs"].as_u64().ok_or("E_TYPE: duration")?{return Err("E_RANGE: media time".into());}
             state["media"]=json!(id);state["tick"]=json!(time/50);state["timeMs"]=json!(time);
+            state["mediaRange"]=Value::Null;
             state["mediaGeneration"]=json!(state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: media generation")?);Ok(state.clone())},
         "audio"=>media::audio_in(grant,snapshot,q,c),
         "viewOperation"=>{let id=q["object"].as_str().ok_or("E_TYPE: operation object")?;let card=card_for(snapshot,id,grant)?;let _card=grant.hold(value_memory(&[&card])?)?;

@@ -127,11 +127,11 @@ def functions(namespace, operation, policy):
         ("constraints", Concat(Map(call("constraints", V("artwork"), C([])), static_constraint, "row"),
             _flat(Map(V("checked"), G(V("item"), "/constraints"))), Map(G(V("dynamics"), "/elasticEdges"), edge, "edge"), displaced)),
         ("cycle", invocation), ("states", states)],
-        R(frames=Map(V("states"), Merge(V("state"), R(points=Map(Range(C(0), G(V("artwork"), "/pointCount")),
+        R(frames=Map(V("states"), Merge(V("state"), R(constraints=V("constraints"),points=Map(Range(C(0), G(V("artwork"), "/pointCount")),
             Map(C([0, 1]), At(G(V("state"), "/coordinates"), Z("add", Z("mul", V("point"), C(2)), V("axis"))), "axis"), "point"),
             converged=G(V("cycle"), "/converged"))), "state"),
             converged=Both(G(V("cycle"), "/converged"), Q("eq", Len(V("states")), Len(G(V("sampled"), "/times")))),
-            nativeMechanicalCycle=V("cycle"), sourceClock=G(V("sampled"), "/times"), continuousContacts=G(V("cycle"), "/continuousVerification"),
+            nativeMechanicalCycle=V("cycle"),observationFrames=G(V("cycle"),"/frames"), sourceClock=G(V("sampled"), "/times"), continuousContacts=G(V("cycle"), "/continuousVerification"),
             trajectory=C("actual-native-generalized-planar-cubic-hermite"), physicalModelValidity=C("requires-independent-material-and-force-evidence"),
             endpointIsObservation=C(True), empiricalAcceptance=C("required"))))
     return result

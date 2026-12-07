@@ -31,7 +31,12 @@ def policy():
         "coefficientBounds":[-100.0,100.0],"periodGrid":3,"harmonics":1,"minimumTrackSamples":5,"maximumWarpCells":81,
         "maximumWarpBand":2,"minimumPeriod":.5,"maximumPeriod":1.5,"phaseSamples":9,"periodClock":100,
         "minimumCompleteCycles":2,"minimumPeriodSeparation":.001,"maximumAlignmentCost":1.0,"coefficientBound":100.0,
-        "maximumInterpolationGap":.13,"calibration":{"independent":True,"revision":"authored-equations-only","evidence":["equations"]}}
+        "maximumInterpolationGap":.13,"maximumNativeSourceBytes":1<<20,"maximumPixelsPerObservation":64,
+        "observationNumerics":{"maximumExpressionNodes":4096,"maximumExpressionDepth":64,
+            "continuous":{"maximumIntervals":4096,"maximumDepth":24,"minimumParameterWidth":1e-8,"scaledTolerance":1e-8}},
+        "closureCalibration":{category:{"absoluteTolerance":1e-7,"relativeTolerance":0.0} for category in
+            ("phase","pose","velocity","contact","topology","opacity","material","events","conservation")},
+        "calibration":{"independent":True,"revision":"authored-equations-only","evidence":["equations"]}}
 
 
 def source(root,work,derivative,rows):

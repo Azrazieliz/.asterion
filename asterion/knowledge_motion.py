@@ -220,6 +220,8 @@ def nonlinear_functions(functions, mechanism):
     define = lambda name, parameters, body: functions.update({"motion." + name: {"parameters": parameters, "body": body}})
     continuous_driver_functions(functions)
     native_law_functions(functions)
+    from .knowledge_motion_observation import observation_plan_functions
+    observation_plan_functions(functions)
     number = lambda value: R(op=C("constant"), value=value)
     operation = lambda name, *values: R(op=C(name), args=List(*values))
     channel_units = G(V("dynamics"), "/forceUnits")
@@ -339,6 +341,8 @@ def compile_motion_mechanical_fields(motion, profile_id, retarget_operation):
     functions = motion_program_functions()
     continuous_driver_functions(functions)
     native_law_functions(functions)
+    from .knowledge_motion_observation import observation_plan_functions
+    observation_plan_functions(functions)
     period_functions(functions)
     request = lambda name: G(I(), "/" + name, C(None))
     number = lambda value: R(op=C("constant"), value=value)
@@ -399,7 +403,8 @@ def compile_motion_mechanical_fields(motion, profile_id, retarget_operation):
                 receiver=G(V("driver"), "/receiver", C(None)), frame=G(V("driver"), "/frame"), units=G(V("driver"), "/units"), effect=G(V("driver"), "/effect"),
                 coordinateBinding=R(scope=V("coordinateScope"), indices=V("channels"), receiver=G(V("driver"), "/receiver", C(None)),
                     sourceBinding=G(V("driver"), "/receiverBinding", C(None))),
-                phaseExpressions=G(V("driver"), "/phaseExpressions"), forceExpressions=forces, constraints=contacts, nativeDriver=V("driver")),
+                phaseExpressions=G(V("driver"), "/phaseExpressions"), forceExpressions=forces, constraints=contacts, nativeDriver=V("driver"),
+                observationPlan=Call("motion.observation.bind",G(V("driver"),"/observationPlan",C(None)),V("driver"))),
             "actual-owned-continuous-Motion-channel-incidence"))
     clock = R(start=V("start"), end=V("end"), interval=V("interval"), units=C("s"),
         numerical=R(start=V("startTime"), end=V("endTime"), dt=V("dt"), policy=C("strict-reference-v1")))

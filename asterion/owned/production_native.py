@@ -299,7 +299,7 @@ def visual_program(profile, namespace, plan, operations):
     if profile == "E04":
         from .artwork_motion_native import artwork_functions, prepare_artwork
         from .motion_verification_native import verification_functions
-        if not {"artwork_source", "artwork_plan", "artwork_cycle"} <= entries.keys():
+        if not {"artwork_source", "artwork_plan", "artwork_cycle", "artwork_observe"} <= entries.keys():
             raise OwnedFault("incomplete_plan", "Direct artwork Motion needs the actual owned source perception and native correspondence path")
         functions.update(value_functions())
         functions.update(artwork_functions(namespace, plan, entries))
@@ -467,6 +467,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-analytic-drawing":
         from .illustration_native import drawing_program
         return drawing_program(namespace,plan,operations)
+    if plan.get("kind") == "native-analytic-drawing-task":
+        from .illustration_continuation_native import drawing_task_program
+        return drawing_task_program(namespace,plan,operations)
     if plan.get("kind") in ("native-score-audio","native-long-sound-task"):
         from .sound_native import sound_program
         return sound_program(namespace, plan, operations)

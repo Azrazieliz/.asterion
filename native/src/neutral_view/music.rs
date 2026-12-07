@@ -2,6 +2,7 @@
 //! correspond to native events; they are not decorative waveforms or notation
 //! inferred from metadata. Unknown score/audio alignment stays explicit.
 use super::*;
+#[path="music_detail.rs"]mod detail;
 
 struct Score<'a>{value:&'a Value,events:&'a Vec<Value>,path:&'static str,clock:&'a Value,ticks:bool}
 fn score(native:&Value)->Option<Score<'_>>{
@@ -52,7 +53,36 @@ fn interval(score:&Score<'_>,event:&Value,grant:&media::Grant<'_>)->Result<(f64,
 fn role(event:&Value)->&str{event["role"].as_str().or_else(||event["source"].as_str()).or_else(||event["kind"].as_str()).unwrap_or("Unpitched event")}
 fn stem_id(value:&Value)->Result<&str>{value.as_str().or_else(||value["object"].as_str()).ok_or_else(||"E_TYPE: actual independent audio component".into())}
 fn page(s:&NativeSession,id:&str,field:&str)->usize{if s.view_state["musicOwner"]==id{s.view_state[field].as_u64().unwrap_or(0)as usize}else{0}}
-pub(super) fn available(native:&Value)->bool{score(native).is_some()||native["stems"].as_array().is_some_and(|rows|!rows.is_empty())}
+pub(super) fn available(native:&Value)->bool{score(native).is_some()||native["stems"].as_array().is_some_and(|rows|!rows.is_empty())||detail::available(native)}
+
+/// A matched listening operation transports an existing exact phrase range
+/// through the same retained study clock map as the playhead. It does not
+/// infer a counterpart phrase from similar labels or note names.
+pub(super) fn aligned_phrase_range(snapshot:&Value,range:&Value,from:&str,target:&str,offset:f64,grant:&media::Grant<'_>,c:&AtomicBool)->Result<Value>{
+    if range.is_null(){return Ok(Value::Null);}
+    if range["object"]!=from||range["revision"]!=snapshot["revision"]{return Err("E_STALE: actual phrase loop belongs to another pinned audio source".into());}
+    let before=media::audio_in(grant,snapshot,&json!({"object":from,"frames":0}),c)?;let _before=grant.hold(value_memory(&[&before])?)?;
+    let after=media::audio_in(grant,snapshot,&json!({"object":target,"frames":0}),c)?;let _after=grant.hold(value_memory(&[&after])?)?;
+    let source_rate=before["sampleRate"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual source loop clock")?;
+    let target_rate=after["sampleRate"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual counterpart loop clock")?;
+    let first=range["startFrame"].as_u64().ok_or("E_TYPE: actual loop first sample")?;let end=range["endFrame"].as_u64().ok_or("E_TYPE: actual loop last sample")?;
+    if range["sampleRate"]!=source_rate||first>=end||end>before["lengthFrames"].as_u64().unwrap_or(0){return Err("E_INTEGRITY: actual original phrase loop changed".into());}
+    let anchor=range.get("anchor").filter(|row|row.is_object()).cloned().unwrap_or_else(||json!({"object":from,"revision":snapshot["revision"],
+        "sampleRate":source_rate,"startFrame":first,"endFrame":end,"nativePath":range["nativePath"]}));
+    let anchor_rate=anchor["sampleRate"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: original counterpart loop anchor clock")?;
+    let anchor_first=anchor["startFrame"].as_u64().ok_or("E_TYPE: original counterpart first sample")?;
+    let anchor_end=anchor["endFrame"].as_u64().filter(|n|*n>anchor_first).ok_or("E_RANGE: original counterpart anchor interval")?;
+    let prior=range["offsetFromAnchorSeconds"].as_f64().unwrap_or(0.);let offset_from_anchor=prior+offset;
+    if !prior.is_finite()||!offset_from_anchor.is_finite()||anchor["revision"]!=snapshot["revision"]{
+        return Err("E_INTEGRITY: original counterpart loop anchor changed".into());}
+    let mapped_first=(anchor_first as f64/anchor_rate as f64+offset_from_anchor)*target_rate as f64;
+    let mapped_end=(anchor_end as f64/anchor_rate as f64+offset_from_anchor)*target_rate as f64;
+    if !mapped_first.is_finite()||!mapped_end.is_finite()||mapped_first<0.||mapped_first>=mapped_end||mapped_end.ceil()>after["lengthFrames"].as_u64().unwrap_or(0)as f64{
+        return Err("E_RANGE: original phrase has no complete aligned counterpart interval".into());}
+    Ok(json!({"object":target,"revision":snapshot["revision"],"sampleRate":target_rate,"startFrame":mapped_first.floor()as u64,"endFrame":mapped_end.ceil()as u64,
+        "clockRounding":"floor start and ceil end from original anchor; at most one sample at each boundary","anchor":anchor,
+        "offsetFromAnchorSeconds":offset_from_anchor,"mappedFrom":{"object":from,"sampleRate":source_rate,"startFrame":first,"endFrame":end},"offsetSeconds":offset}))
+}
 
 pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],grant:&media::Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
     let id=card["id"].as_str().ok_or("E_TYPE: musical object")?;let native=&card["native"];
@@ -60,11 +90,17 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
     let has_score=score(native).is_some();let stems=native["stems"].as_array().filter(|rows|!rows.is_empty());
     if r[3]<140.{let mut q=action(snapshot,"viewScore");q["object"]=json!(id);q["operation"]=json!("menu");
         return ui.button(f,[r[0],r[1],r[2],30.],"Inspect musical structure and parts",q,false);}
-    let components=stems.is_some()&&(!has_score||s.view_state["musicOwner"]==id&&s.view_state["musicPane"]=="components");
-    if has_score&&stems.is_some(){let width=(r[2]-12.)*0.5;
-        for(pane,title,x)in[("score","Musical structure",r[0]),("components","Isolated components",r[0]+width+12.)]{
-            let mut q=action(snapshot,"viewScore");q["object"]=json!(id);q["operation"]=json!("panel");q["panel"]=json!(pane);
-            ui.button(f,[x,top,width,28.],title,q,components==(pane=="components"))?;}top+=36.;}
+    let mut panels=Vec::new();if has_score{panels.push(("score","Musical structure"));}if stems.is_some(){panels.push(("components","Isolated components"));}panels.extend(detail::panels(native));
+    let default=panels.first().map(|(key,_)|*key).ok_or("E_UNAVAILABLE: actual musical inspection")?;
+    let pane=if s.view_state["musicOwner"]==id{s.view_state["musicPane"].as_str().filter(|key|panels.iter().any(|(name,_)|name==key)).unwrap_or(default)}else{default};
+    if panels.len()>1{let width=(r[2]-12.)*0.5;for(index,(name,title))in panels.iter().enumerate(){
+        let x=r[0]+(index%2)as f32*(width+12.);let y=top+(index/2)as f32*34.;if y+28.>r[1]+r[3]{break;}
+        let mut q=action(snapshot,"viewScore");q["object"]=json!(id);q["operation"]=json!("panel");q["panel"]=json!(name);
+        ui.button(f,[x,y,width,28.],title,q,pane==*name)?;}top+=panels.len().div_ceil(2)as f32*34.+4.;}
+    if !matches!(pane,"score"|"components"){
+        if top+28.<=r[1]+r[3]{return detail::draw(s,snapshot,id,pane,f,[r[0],top,r[2],r[1]+r[3]-top],grant,held,c);}return Ok(());
+    }
+    let components=pane=="components";
     if let Some(score)=score(native).filter(|_|!components){
         let first=page(s,id,"scoreStart");if first>=score.events.len(){return Err("E_RANGE: native score page".into());}
         let end=first.saturating_add(128).min(score.events.len());let notes=&score.events[first..end];
@@ -124,6 +160,9 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
 pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,grant:&media::Grant<'_>,held:u64,state:&mut Value,c:&AtomicBool)->Result<Value>{
     let id=q["object"].as_str().ok_or("E_TYPE: musical object")?;let native=body(object(snapshot,id)?);
     if method=="viewScore"{
+        if matches!(q["operation"].as_str(),Some("detailPage"|"detailSelect"|"phraseLoop"|"spectrum"|"acousticChannel")){
+            return detail::request(s,snapshot,q,grant,held,state,c);
+        }
         if q["operation"]=="menu"{
             let mut options=Vec::new();let offset=usize::try_from(q["start"].as_u64().unwrap_or(0))?;
             let stems=native["stems"].as_array().filter(|rows|!rows.is_empty());let count=stems.map_or(0,Vec::len);
@@ -135,6 +174,8 @@ pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,gran
                 bytes=bytes.checked_add(extent).ok_or("E_LIMIT: component menu retention")?;grant.charge(extent+1)?;}
             let _menu=grant.hold(bytes)?;
             if score(native).is_some(){let mut request=select_action(snapshot,id);request["pane"]=json!("knowledge");options.push(json!({"label":"Inspect actual native score","request":request}));}
+            for(panel,title)in detail::panels(native){let mut request=action(snapshot,"viewScore");request["object"]=json!(id);request["operation"]=json!("panel");
+                request["panel"]=json!(panel);request["open"]=json!(true);options.push(json!({"label":title,"request":request}));}
             if let Some(stems)=stems{let mut request=action(snapshot,"mediaStem");request["object"]=json!(id);request["stem"]=Value::Null;
                 options.push(json!({"label":"Hear complete mix","request":request}));
                 for(index,stem)in stems.iter().enumerate().skip(offset).take(32){grant.charge(1)?;object(snapshot,stem_id(stem)?)?;
@@ -149,9 +190,11 @@ pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,gran
         if q["operation"]=="panel"{
             if q["panel"]=="score"{score(native).ok_or("E_UNAVAILABLE: actual native score")?;}
             else if q["panel"]=="components"{native["stems"].as_array().filter(|rows|!rows.is_empty()).ok_or("E_UNAVAILABLE: actual independent components")?;}
-            else{return Err("E_TYPE: native musical panel".into());}
+            else if !detail::panels(native).iter().any(|(key,_)|q["panel"]==*key){return Err("E_TYPE: native musical panel".into());}
             if state["musicOwner"]!=id{state["scoreStart"]=json!(0);state["stemStart"]=json!(0);}
+            if state["musicOwner"]!=id||state["musicPane"]!=q["panel"]{state["musicDetailStart"]=json!(0);state["musicChannel"]=json!(0);}
             state["musicOwner"]=json!(id);state["musicPane"]=q["panel"].clone();
+            if q["open"]==true{state["selected"]=json!({"object":id,"namespace":snapshot["namespace"],"revision":snapshot["revision"]});state["pane"]=json!("knowledge");}
             return Ok(json!({"object":id,"panel":state["musicPane"],"revision":snapshot["revision"]}));
         }
         if q["operation"]=="page"{
@@ -169,6 +212,7 @@ pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,gran
             if info["medium"]=="audio"&&info["playable"]==true{let milliseconds=(a*1000.).floor();
                 if !milliseconds.is_finite()||milliseconds<0.||milliseconds>=info["durationMs"].as_u64().ok_or("E_TYPE: actual audio duration")?as f64{return Err("E_RANGE: native event audio correspondence".into());}
                 state["media"]=json!(id);state["timeMs"]=json!(milliseconds as u64);state["tick"]=json!((milliseconds as u64)/50);
+                state["mediaRange"]=Value::Null;
                 state["mediaGeneration"]=json!(state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: score media generation")?);
             }
         }
@@ -190,6 +234,7 @@ pub(super) fn request(s:&NativeSession,snapshot:&Value,q:&Value,method:&str,gran
         }else{0};
         if time>=info["durationMs"].as_u64().ok_or("E_TYPE: actual component duration")?{return Err("E_RANGE: this component has no sample at the current mix position".into());}
         check(c)?;state["media"]=json!(target);state["timeMs"]=json!(time);state["tick"]=json!(time/50);state["mediaLoop"]=json!(false);state["playing"]=json!(true);
+        state["mediaRange"]=Value::Null;
         state["mediaGeneration"]=json!(state["mediaGeneration"].as_u64().unwrap_or(0).checked_add(1).ok_or("E_LIMIT: component media generation")?);
         Ok(json!({"mix":id,"object":target,"timeMs":time,"independentComponent":target!=id,"revision":snapshot["revision"]}))
     }

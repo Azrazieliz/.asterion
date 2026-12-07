@@ -60,7 +60,7 @@ def acoustic_functions(namespace,plan,entries):
             ("identity",{"op":"digest","domain":"owned-physical-source-construction/v1","value":construction}),
             ("tail",require(both(compare("ge",get(construction,"/tailSamples"),const(0)),compare("le",get(construction,"/tailSamples"),const(p["maximumTailSamples"])),
                 branch(compare("eq",get(construction,"/room"),const(None)),const(True),compare("ge",get(construction,"/tailSamples"),
-                    integer("add",integer("sub",get(construction,"/room/samples"),const(1)),const(p["blockSize"]))))),const(True),
+                    integer("sub",get(construction,"/room/samples"),const(1))))),const(True),
                 "declared-physical-response-tail-covers-complete-finite-room-filter-and-processing-latency")),
             ("clock",require(both(compare("ge",get(construction,"/excitationChannel"),const(0)),compare("lt",get(construction,"/excitationChannel"),get(signal,"/shape/1")),
                 branch(compare("eq",state,const(None)),compare("eq",offset,const(0)),both(compare("eq",get(state,"/schema"),const("asterion.physical-source-state/1")),
@@ -80,6 +80,6 @@ def acoustic_functions(namespace,plan,entries):
                 sourceUnit=get(construction,"/sourceUnit"),outputUnit=get(construction,"/outputUnit"),forceScale=get(construction,"/forceScale"),observationGain=get(construction,"/observationGain"),
                 declaredTailSamples=get(construction,"/tailSamples"),remainingMechanicalEnergyJ=get(var("modal"),"/measurement/finalMechanicalEnergyJ",None),
                 modalResidualRetained=compare("ne",get(var("modal"),"/state"),const(None)),
-                algorithmicLatencySamples=branch(compare("eq",var("room"),const(None)),const(0),const(p["fractionalSupport"]+p["blockSize"])),
+                algorithmicLatencySamples=branch(compare("eq",var("room"),const(None)),const(0),const(p["fractionalSupport"])),
                 independentAcousticAcceptance=const("required"))))))
     return f

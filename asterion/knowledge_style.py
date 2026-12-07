@@ -485,8 +485,8 @@ def compile_contours(rule, identity, functions):
         ("extent", call("interval", V("near"), A("sub", G(V("camera"), "/far"), V("aDepth")), A("sub", V("aDepth"), V("bDepth"))))],
         Merge(V("segment"), R(clip=V("extent"), a=lerp(G(V("segment"), "/a"), G(V("segment"), "/b"), G(V("extent"), "/minimum")),
             b=lerp(G(V("segment"), "/a"), G(V("segment"), "/b"), G(V("extent"), "/maximum")))))
-    paths = Fold(V("segments"), C([]), L([("visibility", call("visible", V("camera"), V("segment"), V("occluders")))],
-        Concat(V("acc"), Map(G(V("visibility"), "/intervals"), L([
+    segment_paths = L([("visibility", call("visible", V("camera"), V("segment"), V("occluders")))],
+        Map(G(V("visibility"), "/intervals"), L([
             ("a", lerp(G(V("segment"), "/a"), G(V("segment"), "/b"), G(V("interval"), "/minimum"))),
             ("b", lerp(G(V("segment"), "/a"), G(V("segment"), "/b"), G(V("interval"), "/maximum"))),
             ("projectedA", call("project", V("camera"), V("a"))), ("projectedB", call("project", V("camera"), V("b")))],
@@ -496,7 +496,9 @@ def compile_contours(rule, identity, functions):
                 worldPoints=List(V("a"), V("b")), visible=C(True), included=C(True),
                 salience=Call("style.norm", sub(G(V("projectedB"), "/point"), G(V("projectedA"), "/point"))),
                 derivedFrom=R(edge=G(V("segment"), "/id"), adjacent=G(V("segment"), "/adjacent"), clippedInterval=G(V("segment"), "/clip"), visibilityInterval=V("interval")),
-                styleRule=C(identity))), "interval"))), "segment")
+                styleRule=C(identity))), "interval"))
+    functions[prefix + ".segment-paths"] = {"parameters": ["camera", "segment", "occluders"], "body": segment_paths}
+    paths = Fold(V("segments"), C([]), Concat(V("acc"), call("segment-paths", V("camera"), V("segment"), V("occluders"))), "segment")
     origin = T(Q("eq", G(V("camera"), "/projection"), C("perspective")), G(V("camera"), "/origin"),
         sub(V("middle"), Call("style.scale", G(V("camera"), "/forward"), A("sub", call("depth", V("camera"), V("middle")), G(V("camera"), "/near")))))
     rays = Map(V("paths"), L([("middle", lerp(G(V("path"), "/worldPoints/0"), G(V("path"), "/worldPoints/1"), C(0.5))), ("origin", origin)],
@@ -506,22 +508,31 @@ def compile_contours(rule, identity, functions):
     basis = [G(V("camera"), "/" + name) for name in ("right", "up", "forward")]
     basis_valid = Both(*[Q("le", A("abs", A("sub", dot(vector, vector), C(1.0))), C(camera_tolerance)) for vector in basis],
         *[Q("le", A("abs", dot(basis[a], basis[b])), C(camera_tolerance)) for a, b in ((0, 1), (0, 2), (1, 2))])
-    return L([("camera", G(V("native"), "/camera"))], Require(Both(basis_valid,
+    prepared = L([("camera", G(V("native"), "/camera"))], Require(Both(basis_valid,
         Q("gt", G(V("camera"), "/near"), C(0.0)), Q("gt", G(V("camera"), "/far"), G(V("camera"), "/near")),
         Q("eq", G(V("camera"), "/frame"), G(V("native"), "/frame")), Q("eq", G(V("camera"), "/units"), G(V("native"), "/units"))),
         L([("faces", faces), ("edges", edge_rows), ("groups", {"op": "group", "value": V("edges"), "key": G(V("item"), "/key")}),
             ("candidates", candidates), ("segments", Filter(Map(Filter(V("candidates"), Both(Q("gt", Len(G(V("item"), "/classes")), C(0)),
                 Call("style.matches", V("item"), C(rule)))), clip_segment, "segment"), G(V("item"), "/clip/valid"))),
-            ("occluders", Fold(V("faces"), C([]), Concat(V("acc"), call("clip-face", V("camera"), V("item"))))),
-            ("paths", paths), ("rayChecks", {"op": "geometry.ray-query", "triangles": Map(Filter(V("occluders"), G(V("item"), "/occludes")),
-                R(id=G(V("item"), "/id"), vertices=G(V("item"), "/vertices"))), "rays": rays})],
-            Require(Q("eq", Len(Filter(V("rayChecks"), Q("ne", V("item"), C(None)))), C(0)),
-                Merge(V("native"), R(paths=Concat(G(V("native"), "/paths", C([])), V("paths")),
-                    contourCandidates=V("candidates"), styleConstruction=Concat(G(V("native"), "/styleConstruction", C([])),
-                        List(R(rule=C(identity), kind=C("native-projective-contours"), camera=V("camera"), edgeCount=Len(V("groups")),
-                            visibleIntervals=Len(V("paths")), independentMidpointChecks=V("rayChecks"),
-                            retainedSourceTopology=C(True), occlusionBoundaryPolicy=C("closed-native-halfspaces-with-exact-midpoint-rays")))))),
-                "independent-native-visibility-predicate-disagrees-with-owned-contour-interval")), "explicit-oriented-native-camera-and-depth-scope"))
+            ("occluders", Fold(V("faces"), C([]), Concat(V("acc"), call("clip-face", V("camera"), V("item")))))],
+            R(camera=V("camera"), candidates=V("candidates"), segments=V("segments"), occluders=V("occluders"), edgeCount=Len(V("groups")))),
+        "explicit-oriented-native-camera-and-depth-scope"))
+    functions[prefix + ".prepare"] = {"parameters": ["native"], "body": prepared}
+    checks = L([("rayChecks", {"op": "geometry.ray-query", "triangles": Map(Filter(V("occluders"), G(V("item"), "/occludes")),
+        R(id=G(V("item"), "/id"), vertices=G(V("item"), "/vertices"))), "rays": rays})],
+        Require(Q("eq", Len(Filter(V("rayChecks"), Q("ne", V("item"), C(None)))), C(0)), V("rayChecks"),
+            "independent-native-visibility-predicate-disagrees-with-owned-contour-interval"))
+    functions[prefix + ".verify-paths"] = {"parameters": ["camera", "paths", "occluders"], "body": checks}
+    finished = Merge(V("native"), R(paths=Concat(G(V("native"), "/paths", C([])), V("paths")),
+        contourCandidates=G(V("prepared"), "/candidates"), styleConstruction=Concat(G(V("native"), "/styleConstruction", C([])),
+            List(R(rule=C(identity), kind=C("native-projective-contours"), camera=G(V("prepared"), "/camera"), edgeCount=G(V("prepared"), "/edgeCount"),
+                visibleIntervals=Len(V("paths")), independentMidpointChecks=V("rayChecks"), retainedSourceTopology=C(True),
+                occlusionBoundaryPolicy=C("closed-native-halfspaces-with-exact-midpoint-rays"))))))
+    functions[prefix + ".finish"] = {"parameters": ["native", "prepared", "paths", "rayChecks"], "body": finished}
+    return L([("prepared", call("prepare", V("native"))), ("camera", G(V("prepared"), "/camera")),
+        ("occluders", G(V("prepared"), "/occluders")), ("segments", G(V("prepared"), "/segments")), ("paths", paths),
+        ("rayChecks", call("verify-paths", V("camera"), V("paths"), V("occluders")))],
+        call("finish", V("native"), V("prepared"), V("paths"), V("rayChecks")))
 
 
 def curve_functions(functions):
@@ -648,10 +659,14 @@ def compile_stroke(rule, identity, functions):
             L([("coordinates", samples)], emitted), "nondegenerate-native-two-dimensional-stroke"))
     prepared = Fold(Call("style.curves.prepare", V("path"), C(sampling_policy)), C([]),
         Concat(V("parts"), L([("path", V("preparedPath"))], one_path)), "preparedPath", "parts")
-    constructed = Fold(G(V("native"), "/paths"), C([]), Concat(V("acc"), T(applicable, prepared, List(V("path")))), "path")
-    return Merge(V("native"), R(paths=constructed, styleConstruction=Concat(G(V("native"), "/styleConstruction", C([])),
+    prefix = "style.stroke." + identity
+    functions[prefix + ".one"] = {"parameters": ["path"], "body": T(applicable, prepared, List(V("path")))}
+    constructed = Fold(G(V("native"), "/paths"), C([]), Concat(V("acc"), Call(prefix + ".one", V("path"))), "path")
+    finished = Merge(V("native"), R(paths=V("paths"), styleConstruction=Concat(G(V("native"), "/styleConstruction", C([])),
         List(R(rule=C(identity), kind=C("native-arclength-stroke"), sourcePaths=G(V("native"), "/paths"), intervals=C(intervals),
             widthControls=C(knots), widthConditioners=C(factors), roughness=C(roughness), nativeCurveProjection=C(sampling_policy), seed=I("/seed"))))))
+    functions[prefix + ".finish"] = {"parameters": ["native", "paths"], "body": finished}
+    return Call(prefix + ".finish", V("native"), constructed)
 
 
 def compile_selection(rule, identity):
@@ -747,12 +762,12 @@ def compile_simple_rule(rule, identity):
     fail("unsupported_style_rule", "A style rule has no actual native construction program", rule=identity)
 
 
-def compile_style_program(style, profile_id=None, operation_bindings=None):
+def compile_style_program(style, profile_id=None, operation_bindings=None, *, record_passes=False):
     """Compile complete owned rule execution with native identity preservation."""
     rules, bindings = keyed(style["rules"]), operation_bindings or {}
     functions = style_math()
     functions.update(protected_functions())
-    state = I("/native")
+    state = R(native=I("/native"), passes=C([])) if record_passes else I("/native")
     for identity in dependency_order(rules):
         rule = rules[identity]
         if rule["kind"] == "morphology-cage":
@@ -780,16 +795,23 @@ def compile_style_program(style, profile_id=None, operation_bindings=None):
             changed = G({"op": "native.invoke", "request": R(operation=C(binding["operation"]), revision=C("self"), inputs=R(**inputs))}, "/result/native")
         else:
             changed = compile_simple_rule(rule, identity)
-        if "nativeApplicability" in rule:
-            changed = T(deepcopy(rule["nativeApplicability"]), changed, V("native"))
+        applicable = deepcopy(rule.get("nativeApplicability", C(True)))
+        changed = T(V("applicable"), changed, V("native"))
         before = Call("style.protected", V("native"), I("/protectedFeatures"), C([]))
         after = Call("style.protected", V("changed"), I("/protectedFeatures"), C([]))
         retained = Q("eq", Len(Filter(V("protectedBefore"), Q("in", V("item"), V("protectedAfter")))), Len(V("protectedBefore")))
-        state = L([("native", state), ("protectedBefore", before), ("changed", changed), ("protectedAfter", after)],
-            Require(retained, V("changed"), "actual-protected-native-feature-survives-every-style-operator"))
+        bindings_ = [("stage", state), ("native", G(V("stage"), "/native"))] if record_passes else [("native", state)]
+        bindings_.extend([("protectedBefore", before), ("applicable", applicable), ("changed", changed), ("protectedAfter", after)])
+        result = R(native=V("changed"), passes=Concat(G(V("stage"), "/passes"), List(R(rule=C(identity), kind=C(rule["kind"]),
+            applied=V("applicable"), native=V("changed"), sourceDigest={"op": "digest", "domain": "actual-style-stage/v1", "value": V("native")},
+            nativeDigest={"op": "digest", "domain": "actual-style-stage/v1", "value": V("changed")},
+            protectedBefore=V("protectedBefore"), protectedAfter=V("protectedAfter"))))) if record_passes else V("changed")
+        state = L(bindings_, Require(retained, result, "actual-protected-native-feature-survives-every-style-operator"))
     initial = Call("style.protected", I("/native"), I("/protectedFeatures"), C([]))
     reachable = Q("eq", Len(Filter(I("/protectedFeatures"), Q("gt", Len(Filter(V("protected"), Q("eq", G(V("record"), "/feature"), V("feature")), "record")), C(0)), "feature")), Len(I("/protectedFeatures")))
-    body = L([("protected", initial)], Require(reachable, R(native=state, protectedFeatures=I("/protectedFeatures"), receiverModified=C(False)),
+    result = L([("constructed", state)], R(native=G(V("constructed"), "/native"), passes=G(V("constructed"), "/passes"),
+        protectedFeatures=I("/protectedFeatures"), receiverModified=C(False))) if record_passes else R(native=state, protectedFeatures=I("/protectedFeatures"), receiverModified=C(False))
+    body = L([("protected", initial)], Require(reachable, result,
         "protected-features-must-be-actual-native-objects-or-anchors"))
     if profile_id is not None:
         body = L([("current", owned_profile_domain(profile_id, "style"))], Require(Q("eq", G(V("current"), "/rules"), C(rules)), body,

@@ -51,6 +51,8 @@ def projection_functions(functions,profile):
     define("project-face",["face","camera"],L([("projected",projected),("points",Map(V("projected"),G(V("item"),"/point")))],
         T(Q("le",call("area",V("points")),C(p["minimumProjectedArea"])),C(None),Merge(V("face"),R(polygon=V("points"),depthPlane=plane,projected=V("projected"),
             depthDomain=T(Q("eq",G(V("camera"),"/projection"),C("perspective")),C("inverse-depth"),C("orthographic-depth")))))))
+    define("project-world-face",["face","camera"],Filter(Map(Call("drawing.projective.clip-face",V("camera"),V("face")),
+        call("project-face",V("item"),V("camera"))),Q("ne",V("item"),C(None))))
     edge_plane=L([("a",At(G(V("occluder"),"/polygon"),V("i"))),("b",At(G(V("occluder"),"/polygon"),Z("rem",Z("add",V("i"),C(1)),C(3)))),
         ("edge",sub(V("b"),V("a"))),("direction",T(Q("gt",call("cross2",sub(G(V("occluder"),"/polygon/1"),G(V("occluder"),"/polygon/0")),
             sub(G(V("occluder"),"/polygon/2"),G(V("occluder"),"/polygon/0"))),C(0.)),C(1.),C(-1.)))],
@@ -96,6 +98,7 @@ def projection_functions(functions,profile):
         Map(V("pieces"),Merge(V("paint"),R(id=R(source=G(V("face"),"/id"),piece=V("index")),role=G(V("face"),"/role"),feature=G(V("face"),"/feature"),
             material=G(V("face"),"/material"),points=G(V("item"),"/polygon"),frontCount=G(V("item"),"/frontCount"),closed=C(True),fill=G(V("paint"),"/color"),sourceFace=G(V("face"),"/id"),
             depthPlane=G(V("face"),"/depthPlane"),visible=C(True),included=C(True)))))
+    define("face-regions",["native","worldFaces","faces","face"],region)
     define("regions",["native"],L([("worldFaces",call("faces",V("native"))),
         ("clipped",Fold(V("worldFaces"),C([]),Concat(V("acc"),Call("drawing.projective.clip-face",G(V("native"),"/camera"),V("item"))))),
         ("faces",Filter(Map(V("clipped"),call("project-face",V("item"),G(V("native"),"/camera"))),Q("ne",V("item"),C(None))))],
@@ -126,7 +129,8 @@ def projection_functions(functions,profile):
     # parameters. Reusing the algebra introduces no dependency on a K04 file.
     contour=compile_contours(default["contours"],"intrinsic-anime-contours",functions)
     styled=L([("native",V("native")),("native",contour)],Call("drawing.curve.fit",V("native")))
+    define("select",["native"],compile_selection(default["selection"],"intrinsic-anime-selection") if default.get("selection") else V("native"))
     if default.get("selection"):
-        styled=L([("native",styled)],compile_selection(default["selection"],"intrinsic-anime-selection"))
+        styled=L([("native",styled)],call("select",V("native")))
     styled=L([("native",styled)],compile_stroke(default["stroke"],"intrinsic-anime-stroke",functions))
     define("finish",["native"],L([("native",Merge(V("native"),R(regions=call("regions",V("native"))))),("native",styled)],V("native")))

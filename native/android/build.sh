@@ -15,6 +15,9 @@ tool_bin="$ndk/toolchains/llvm/prebuilt/${ANDROID_NDK_HOST:-linux-x86_64}/bin"
 # This is a future authorized build step. QAIRT supplies generic HTP runtime
 # libraries and public headers, never model weights or an external AI service.
 qnn_sdk=${QNN_SDK_ROOT:?Set QNN_SDK_ROOT to the licensed installed QAIRT SDK}
+# Numerical qualifications bind the actual Rust toolchain and flags as well as
+# the owned source digest. These are captured only by this future build.
+rust_build_identity=$(rustc --version --verbose)
 glslc=${GLSLC:-$ndk/shader-tools/${ANDROID_NDK_HOST:-linux-x86_64}/glslc}
 [ -x "$glslc" ] || { echo "Set GLSLC to the installed Vulkan shader compiler" >&2; exit 2; }
 "$glslc" --target-env=vulkan1.1 -O "$here/../acceleration/shaders/tensor.comp" -o "$stage/tensor.spv"
@@ -38,7 +41,7 @@ for abi in "${abis[@]}"; do
    for library in "$dsp_libs"/*.so; do cp "$library" "$stage/jni/$abi/"; done
  fi
  cargo_key=${triple//-/_}
- env "RUSTFLAGS=${RUSTFLAGS:-} -L native=$stage/jni/$abi" "CC_$cargo_key=$cc" "AR_$cargo_key=$tool_bin/llvm-ar" "CARGO_TARGET_${cargo_key^^}_LINKER=$cc" \
+ env "RUSTFLAGS=${RUSTFLAGS:-} -L native=$stage/jni/$abi" "ASTERION_NUMERIC_RUST_BUILD=$rust_build_identity" "ASTERION_NUMERIC_RUST_FLAGS=${RUSTFLAGS:-};target=$triple;profile=release" "CC_$cargo_key=$cc" "AR_$cargo_key=$tool_bin/llvm-ar" "CARGO_TARGET_${cargo_key^^}_LINKER=$cc" \
    cargo build --locked --release --lib --target "$triple" --manifest-path "$here/../Cargo.toml"
  mkdir -p "$stage/jni/$abi"
  cp "${CARGO_TARGET_DIR:-$here/../target}/$triple/release/libasterion_store.so" "$stage/jni/$abi/"

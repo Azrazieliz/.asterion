@@ -29,6 +29,7 @@ fn authority_scope(configuration:&Value)->Result<String>{
     // change evidence identity, rights, target, policy or any host effect.
     if let Some(evidence)=scope["evidence"].as_object_mut(){for source in evidence.values_mut(){
         if let Some(handle)=source["resource"].as_object_mut(){handle.retain(|key,_|!matches!(key.as_str(),"lease"|"lease_epoch"|"generation"));}
+        if let Some(fields)=source.as_object_mut(){fields.remove("notBefore");fields.remove("expires");}
     }}
     operative::digest("native-creator-opening-authority",&scope)
 }
@@ -49,7 +50,13 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
 }
 fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
     let published=state["publication"]["published"]==true;
-    let mut result=json!({"protocol":"asterion.native-creator/1","job":state["id"],"phase":state["phase"],"sequence":state["sequence"],
+    let pending=experience::pending(state)?;
+    // The target may be published while an already checkpointed observation
+    // still needs its separate owner-memory CAS. Native and collection loops
+    // must keep advancing that queue before reporting a terminal job.
+    let draining=pending>0&&matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected"));
+    let mut result=json!({"protocol":"asterion.native-creator/1","job":state["id"],"phase":if draining{json!("memory-enrollment")}else{state["phase"].clone()},
+        "constructionPhase":state["phase"],"pendingMemoryEpisodes":pending,"sequence":state["sequence"],
         "producerNamespace":state["owner"],"producerRevision":state["baseline"],"derivative":state["request"]["derivative"],
         "namespace":if published{&state["publication"]["namespace"]}else{&state["candidate"]["namespace"]},
         "revision":if published{&state["publication"]["revision"]}else{&state["candidate"]["revision"]},"published":published,
@@ -57,7 +64,7 @@ fn summary(state:&Value,b:&mut Budget<'_>)->Result<Value>{
         "completedTasks":state["observations"].as_array().map(Vec::len).unwrap_or(0),"verification":state["reviewSummary"],
         "uncertainty":state["native"]["uncertainty"],"successor":state["successorSummary"],"pending":state["pending"],"operationalMemory":state["experienceStatus"],
         "status":if published&&state["retainedCandidate"]==true{"independently_readmitted_unchanged_file"}else if published{"independently_admitted_native_file"}else{"incomplete_candidate"},"protectedTruthExposed":false});
-    if state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
+    if !draining&&state["phase"]=="complete"&&state["targetFile"]["hostView"]==true{result["outputs"]=json!([state["targetFile"]]);}
     b.output(&result)?;result["budget"]=b.receipt();Ok(result)
 }
 
@@ -182,6 +189,21 @@ impl NativeSession{
         b.limits.memory_bytes=saved.checked_sub(retained).filter(|memory|*memory>=8<<20).ok_or("E_RESOURCE_EXHAUSTED: actual Creator state and next bounded phase")?;
         let changed=(||->Result<()>{
             if operation!="start"{self.creator_experience_anchor(work,configuration,&mut state,b)?;}
+            if !state["experienceCapturePending"].is_null(){
+                self.creator_experience_recover_capture(configuration,&mut state,b)?;
+                work.save(&mut state,&key,&configuration,b)?;
+            }
+            if operation=="advance"&&state["experienceAssignment"]["publishMemory"]==true&&state["experienceCursor"].as_u64().unwrap_or(0)==0{
+                // Reserve original/work partition membership under the real
+                // owner CAS before any source observer or fitter can run.
+                self.creator_experience_reservation(configuration,&mut state,b)?;
+                work.save(&mut state,&key,&configuration,b)?;
+                self.creator_experience_enroll(work,configuration,&mut state,b,&cancel)?;
+                return work.save(&mut state,&key,&configuration,b);
+            }
+            if matches!(state["phase"].as_str(),Some("construction"|"fitting"|"assembly"|"retained")){
+                self.creator_refresh_evidence_grants(configuration,&mut state,b)?;
+            }
             self.creator_recover_publication(&configuration,&mut state,b)?;
             if operation=="cancel"{
                 // A durable publication is irreversible within this work
@@ -189,14 +211,28 @@ impl NativeSession{
                 if state["publication"]["published"]!=true{state["phase"]=json!("cancelled");}
                 else{self.creator_restore_view(&configuration,&mut state,b,&cancel)?;}
             }else if operation=="advance"&&!matches!(state["phase"].as_str(),Some("complete"|"cancelled"|"rejected")){
-                let before=self.creator_experience_before(&state,b)?;
+                let mut before=self.creator_experience_before(&state,b)?;
+                let original_limits=self.creator_experience_stage_grant(configuration,&state,b)?;
                 let advanced=self.advance_creator(&work,&configuration,&mut state,b,&cancel);
-                self.creator_experience_observe(configuration,&mut state,before,advanced.as_ref().err().map(|error|error.to_string()),b)?;
+                if let Some(limits)=original_limits{b.limits=limits;}
+                if !before.is_null(){
+                    before["outcomeResources"]=b.receipt();before["outcomeError"]=advanced.as_ref().err().map(|error|json!(error.to_string())).unwrap_or(Value::Null);
+                    state["experienceCapturePending"]=before;
+                    // This signed checkpoint retains the actual outcome and
+                    // original counters even if subsequent projection or the
+                    // memory append needs another resource grant.
+                    work.save(&mut state,&key,&configuration,b)?;
+                    self.creator_experience_recover_capture(configuration,&mut state,b)?;
+                }
                 if let Err(error)=advanced{work.save(&mut state,&key,&configuration,b)?;return Err(error);}
             }
             work.save(&mut state,&key,&configuration,b)?;
             if state["experienceAssignment"].is_null(){return Ok(());}
-            if operation=="start"{self.creator_experience_anchor(work,configuration,&mut state,b)?;}
+            if operation=="start"{
+                self.creator_experience_anchor(work,configuration,&mut state,b)?;
+                self.creator_experience_reservation(configuration,&mut state,b)?;
+                work.save(&mut state,&key,&configuration,b)?;
+            }
             self.creator_experience_enroll(work,configuration,&mut state,b,&cancel)?;
             work.save(&mut state,&key,&configuration,b)
         })();b.limits.memory_bytes=saved;changed?;summary(&state,b)

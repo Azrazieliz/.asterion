@@ -78,7 +78,10 @@ impl NativeSession{
         writer.inherit_semantic_admission(&self.source.reader)?;
         budget.limits.memory_bytes=budget.limits.memory_bytes.checked_sub(writer_ceiling).filter(|bytes|*bytes>=1<<20)
             .ok_or("E_RESOURCE_EXHAUSTED: canonical writer and live index state")?;
-        let maintenance=crate::canonical_catalog::maintain(&mut writer,&root,action,namespace,budget)?;
+        // A retained common-publication pin can be older than the physical
+        // file tail. Allocation and snapshot preservation must use that pin;
+        // Writer.head() intentionally identifies the physical storage tail.
+        let maintenance=crate::canonical_catalog::maintain(&mut writer,&self.source.reader.manifest().manifest.semantic_roots,&root,action,namespace,budget)?;
         let (next_root,mut records,evidence,receipt,snapshot_publication)=match maintenance{
             crate::canonical_series::Maintenance::Unchanged(mut result)=>{
                 result["revision"]=json!(expected);result["published"]=json!(false);result["budget"]=budget.receipt();return Ok(result);
@@ -140,7 +143,10 @@ impl NativeSession{
                 cursor=page.next;if cursor.is_none(){break;}
             }
         }
-        if let Some(publication)=&snapshot_publication{crate::canonical_catalog::refresh_snapshot_closures(&mut store,&mut manifest,publication.replacements)?;}
+        if let Some(publication)=&snapshot_publication{
+            let memory=store.budget.borrow().limits.memory_bytes;
+            crate::canonical_catalog::refresh_snapshot_closures(&mut store,&mut manifest,publication.replacements,memory)?;
+        }
         crate::canonical_catalog::refresh_changed_closures(&mut store,&mut manifest,&replacements,previous_profile)?;drop(store);
         let epoch=self.source.reader.manifest().signatures.iter().map(|signature|signature.scope.epoch).max().unwrap_or(0);
         let key=self.signing.as_ref().ok_or("E_AUTHORITY: retained owner signing capability")?;

@@ -178,7 +178,11 @@ def retarget_functions(functions, policy, prefix="motion.retarget"):
     transformed_leaf = Require(index(G(V("expression"), "/index"), V("dimension")),
         R(op=C("add"), args=Concat(List(constant(T(position_leaf, At(G(V("transform"), "/sourceOrigin"), G(V("expression"), "/index")), C(0.0)))),
             Map(Range(C(0), V("dimension")), component, "axis"))), "actual-source-native-force-law-channel")
-    law = T(Q("in", G(V("expression"), "/op"), C(["coordinate", "velocity", "field", "field-derivative"])), transformed_leaf,
+    scalar_leaf=Require(Both(Q("in",G(V("expression"),"/op"),C(["field","field-derivative"])),
+        index(G(V("expression"),"/index"),V("dimension"))),
+        term("div",V("expression"),constant(G(V("transform"),"/factor"))),"scalar-observation-needs-an-actual-field-unit-map")
+    law = T(Q("in", G(V("expression"), "/op"), C(["coordinate", "velocity", "field", "field-derivative"])),
+        T(Q("eq",G(V("transform"),"/rotation"),C(None)),scalar_leaf,transformed_leaf),
         T(Q("in", G(V("expression"), "/op"), C(["constant", "time"])), V("expression"),
             Require(Q("in", G(V("expression"), "/op"), C(["add", "sub", "mul", "div", "neg", "sqrt", "sin", "cos", "exp", "log", "atan2", "min", "max", "sinc-sqrt", "cos-sqrt"])),
                 Merge(V("expression"), R(args=Map(G(V("expression"), "/args"), call("law", V("item"), V("transform"), V("dimension"), V("coordinateKind"))))),
@@ -237,6 +241,8 @@ def compile_motion_retarget(motion, profile_id):
         fail("invalid_motion_retargeting", "A UV map needs its explicit native chart-coordinate residual envelope")
     functions = {}
     retarget_functions(functions, policy)
+    from .knowledge_motion_observation import retarget_observation_functions
+    retarget_observation_functions(functions)
     receiver_state_functions(functions)
     call = lambda name, *args: Call("motion.retarget." + name, *args)
     request = lambda name: G(I(), "/" + name, C(None))
@@ -318,7 +324,8 @@ def compile_motion_retarget(motion, profile_id):
         forceUnits=T(Q("eq", channels, C(None)), C(None), Map(channels, At(G(V("receiverState"), "/qBinding/forceUnits"), V("item")))),
         frames=T(Q("eq", channels, C(None)), C(None), Map(channels, At(V("receiverFrames"), V("item")))),
         canonicalAuthority=C(False)), R(scope=C("pinned-file-object"), identity=V("receiverPin")))
-    mapped = L([("coefficients", coefficients), ("mapped", Merge(ordinary_driver, V("coefficients"), channel_metadata, state_laws, response,
+    observation_plan=R(observationPlan=call("observation-plan",G(V("driver"),"/observationPlan",C(None)),V("transform"),V("dimension")))
+    mapped = L([("coefficients", coefficients), ("mapped", Merge(ordinary_driver, V("coefficients"), channel_metadata, state_laws, response,observation_plan,
         R(id=V("identity"), source=V("selfPin"), receiver=V("receiverPin"), correspondence=V("correspondencePin"), receiverBinding=receiver_binding,
             target=G(V("binding"), "/receiverRole"), frame=G(V("receiverRecord"), "/frame"), units=G(V("binding"), "/receiverUnits"))))], Require(channels_valid,
         R(id=V("identity"), driver=V("mapped"), reduction=projected, targetLocators=Map(V("rows"), G(V("item"), "/target")),

@@ -82,7 +82,7 @@ pub fn gesture(hits: &[Hit], start: [f32; 2], end: [f32; 2]) -> Option<Value> {
         let milliseconds=((fraction as f64*duration as f64).floor()as u64).min(duration.saturating_sub(1));
         return Some(json!({"method":"mediaSeek","object":hit.action["object"],"expected":hit.action["expected"],"milliseconds":milliseconds}));
     }
-    if hit.action["method"]=="imagePick"{
+    if hit.action["method"]=="imagePick"||(hit.action["method"]=="viewStudy"&&hit.action["operation"]=="point"){
         if (start[0]-end[0]).abs()+(start[1]-end[1]).abs()>=5.{
             if hit.action["pan"]==true{
                 return Some(json!({"method":"viewImage","object":hit.action["object"],"expected":hit.action["expected"],

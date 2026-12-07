@@ -37,13 +37,24 @@ struct Definition{
 }
 fn token(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.'))}
 impl Definition{
-    fn validate(&self)->Result<()>{
-        if !(2..=16).contains(&self.code.len())||!self.code.bytes().all(|b|b.is_ascii_uppercase())||self.code=="SE"||
+    fn validate_shape(&self)->Result<()>{
+        if !(2..=16).contains(&self.code.len())||!self.code.bytes().all(|b|b.is_ascii_uppercase())||
             !token(&self.kind)||!(1..=20).contains(&self.minimum_digits)||self.allocation_digits<self.minimum_digits||
             self.allocation_digits>20||self.max_depth>32||self.names.is_empty()||self.names.len()>64||
             self.relationships.len()>128||!self.authority_contract.is_object(){
             return Err("E_TYPE: admitted canonical namespace definition".into());
         }
+        for name in &self.names{normalize(name)?;}
+        for(role,rule)in &self.relationships{
+            if !token(role)||rule.target_kinds.is_empty()||rule.target_kinds.iter().any(|kind|!token(kind))||
+                rule.minimum>rule.maximum||rule.maximum as usize>MAX_LINKS{
+                return Err("E_TYPE: canonical relationship definition".into());
+            }
+        }Ok(())
+    }
+    fn validate(&self)->Result<()>{
+        self.validate_shape()?;
+        if self.code=="SE"{return Err("E_IDENTITY: SE keeps its established series index and parser".into());}
         if self.code=="CH"&&(self.kind!="character"||self.minimum_digits!=6||self.allocation_digits!=6||self.max_depth!=0){
             return Err("E_IDENTITY: preserve the established CH identity convention".into());
         }
@@ -53,12 +64,12 @@ impl Definition{
         if self.kind=="tag"&&(self.code.len()!=2||self.minimum_digits<2||self.allocation_digits<3){
             return Err("E_IDENTITY: preserve the established canonical tag family convention".into());
         }
-        for name in &self.names{normalize(name)?;}
-        for(role,rule)in &self.relationships{
-            if !token(role)||rule.target_kinds.is_empty()||rule.target_kinds.iter().any(|kind|!token(kind))||
-                rule.minimum>rule.maximum||rule.maximum as usize>MAX_LINKS{
-                return Err("E_TYPE: canonical relationship definition".into());
-            }
+        Ok(())
+    }
+    fn validate_series(&self)->Result<()>{
+        self.validate_shape()?;
+        if self.code!="SE"||self.kind!="series"||self.minimum_digits!=4||self.allocation_digits!=4||self.max_depth!=1{
+            return Err("E_IDENTITY: preserve the established SE base and franchise suffix conventions".into());
         }Ok(())
     }
     /// Source IDs retain their exact historical spelling. Width controls new
@@ -81,6 +92,16 @@ impl Definition{
             Ok(format!("{parent}-{ordinal}"))
         }else{Ok(format!("{}{:0width$}",self.code,ordinal,width=self.allocation_digits))}
     }
+}
+pub(crate) fn validate_series_definition(value:&Value)->Result<()>{
+    serde_json::from_value::<Definition>(value.clone())?.validate_series()
+}
+pub(crate) fn preserve_source_revision(previous:&Value,entry:&Value)->Result<()>{
+    let old=&previous["payload"]["sourceRecord"];
+    if old["canonicalNamespace"]==entry["canonicalNamespace"]&&old["canonicalId"]==entry["canonicalId"]&&
+        old["revision"].as_str().is_some_and(|revision|!revision.is_empty())&&old["revision"]==entry["revision"]&&old!=entry{
+        return Err("E_INTEGRITY: canonical source changed immutable entry content without a new revision".into());
+    }Ok(())
 }
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq,PartialOrd,Ord)]
 #[serde(deny_unknown_fields,rename_all="camelCase")]
@@ -250,7 +271,7 @@ impl Catalog{
             self.names=if !add{self.names.remove(store,&key)?}else{let hash=raw_put(store,&binding)?;self.names.insert(store,&key,hash)?};
         }Ok(())
     }
-    fn referenced(&self,store:&impl ChunkRead,target:&Reference,budget:&RefCell<&mut Budget<'_>>)->Result<bool>{
+    fn referenced(&self,store:&impl ChunkRead,taxonomy:&Value,target:&Reference,budget:&RefCell<&mut Budget<'_>>)->Result<bool>{
         let mut start=key(&target.canonical_namespace,&target.canonical_id);start.push(0);
         let mut end=start.clone();*end.last_mut().ok_or("E_INTERNAL")?=1;let mut cursor=None;
         loop{
@@ -258,7 +279,7 @@ impl Catalog{
             let cancel=budget.borrow().cancellation();let page=self.incoming.range(store,&start,Some(&end),cursor.as_ref(),MAX_PAGE,maximum,cancel)?;
             for(_,hash)in page.entries{
                 let incoming=raw_json(store,hash)?;let source:Reference=serde_json::from_value(incoming["source"].clone())?;
-                let(_,row)=self.entry(store,&source)?.ok_or("E_INTEGRITY: incoming canonical source missing")?;
+                let(_,row)=self.relation_target(store,taxonomy,&source,false)?;
                 if active(&row){return Ok(true);}
             }cursor=page.next;if cursor.is_none(){return Ok(false);}
         }
@@ -277,12 +298,22 @@ impl Catalog{
                 }
             }
         }
+        self.index_explicit_links(store,&reference,items,add)
+    }
+    fn index_explicit_links(&mut self,store:&mut impl ChunkWrite,reference:&Reference,items:Vec<Link>,add:bool)->Result<()>{
         for link in items{
             let mut key=key(&link.target.canonical_namespace,&link.target.canonical_id);key.push(0);
             key.extend_from_slice(&crate::operative::canonical(&json!([reference,link.role]))?);
             let binding=json!({"source":reference,"role":link.role});
             self.incoming=if !add{self.incoming.remove(store,&key)?}else{let hash=raw_put(store,&binding)?;self.incoming.insert(store,&key,hash)?};
         }Ok(())
+    }
+    fn index_series_links(&mut self,store:&mut impl ChunkWrite,record:&Value,add:bool)->Result<()>{
+        let payload=&record["payload"];let code=operative::field(payload,"series_code")?;
+        let reference=Reference{canonical_namespace:"SE".into(),canonical_id:code.into()};
+        let mut items=links(payload)?;let franchise=operative::field(payload,"franchise")?;
+        if franchise!=code{items.push(Link{role:"$franchise".into(),target:Reference{canonical_namespace:"SE".into(),canonical_id:franchise.into()}});}
+        self.index_explicit_links(store,&reference,items,add)
     }
     fn put(&mut self,store:&mut impl ChunkWrite,record:&Value,old:Option<&Value>)->Result<Digest>{
         let reference=ref_of(record)?;let def=self.namespace(&reference.canonical_namespace,false)?.definition.clone();
@@ -332,15 +363,28 @@ impl Catalog{
     fn validate_links(&self,store:&impl ChunkRead,taxonomy:&Value,record:&Value,allow_importing:bool,budget:&RefCell<&mut Budget<'_>>)->Result<()>{
         let reference=ref_of(record)?;let def=&self.namespace(&reference.canonical_namespace,!allow_importing)?.definition;
         if def.kind=="character"{validate_candidate(taxonomy,record,self)?;}
-        let mut counts=BTreeMap::<String,u32>::new();
         if let Some(parent)=def.parent(&reference.canonical_id)?{
             let(_,p)=self.relation_target(store,taxonomy,&Reference{canonical_namespace:def.code.clone(),canonical_id:parent.into()},allow_importing)?;
             if active(record)&&!active(&p){return Err("E_RELATION: active hierarchical entity has a retired parent".into());}
         }
+        self.validate_explicit_links(store,taxonomy,record,&reference,&def.relationships,allow_importing,budget)
+    }
+    fn validate_series_links(&self,store:&impl ChunkRead,taxonomy:&Value,record:&Value,budget:&RefCell<&mut Budget<'_>>)->Result<()>{
+        let definition:Definition=serde_json::from_value(taxonomy["seriesIndex"]["source"]["definition"].clone())?;
+        definition.validate_series()?;
+        if let Some(schema)=definition.authority_contract.get("attributesSchema"){
+            if !crate::owned_decode::valid(&record["payload"]["attributes"],schema){return Err("E_TYPE: SE attributes violate their authority-defined native schema".into());}
+        }
+        let reference=Reference{canonical_namespace:"SE".into(),canonical_id:operative::field(&record["payload"],"series_code")?.into()};
+        self.validate_explicit_links(store,taxonomy,record,&reference,&definition.relationships,false,budget)
+    }
+    fn validate_explicit_links(&self,store:&impl ChunkRead,taxonomy:&Value,record:&Value,reference:&Reference,
+        rules:&BTreeMap<String,RelationRule>,allow_importing:bool,budget:&RefCell<&mut Budget<'_>>)->Result<()>{
+        let mut counts=BTreeMap::<String,u32>::new();
         for link in links(&record["payload"])?{
             budget.borrow_mut().charge(1,0)?;
-            let rule=def.relationships.get(&link.role).ok_or("E_RELATION: relationship is not defined by the canonical namespace authority")?;
-            let(kind,target)=self.relation_target(store,taxonomy,&link.target,allow_importing&&link.target.canonical_namespace==def.code)?;
+            let rule=rules.get(&link.role).ok_or("E_RELATION: relationship is not defined by the canonical namespace authority")?;
+            let(kind,target)=self.relation_target(store,taxonomy,&link.target,allow_importing&&link.target.canonical_namespace==reference.canonical_namespace)?;
             if !rule.target_kinds.contains(&kind)||(active(record)&&!rule.allow_retired&&!active(&target)){
                 return Err("E_RELATION: canonical relationship target kind or lifecycle".into());
             }
@@ -350,16 +394,20 @@ impl Catalog{
                 let mut pending=BTreeSet::from([link.target.clone()]);let mut seen=BTreeSet::new();
                 while let Some(node)=pending.pop_first(){
                     budget.borrow_mut().charge(1,0)?;
-                    if node==reference{return Err("E_RELATION: canonical relationship cycle".into());}
+                    if &node==reference{return Err("E_RELATION: canonical relationship cycle".into());}
                     if !seen.insert(node.clone()){continue;}
                     if (seen.len()+pending.len())as u64*1024>budget.borrow().limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: canonical relation traversal".into());}
                     let(_,target)=self.relation_target(store,taxonomy,&node,allow_importing)?;
-                    if node.canonical_namespace=="SE"{continue;}
+                    // Legacy SE records without explicit relationships have
+                    // only their established franchise link. An admitted SE
+                    // snapshot has actual declared links and must participate
+                    // in the same cross-namespace cycle proof as every entity.
+                    if node.canonical_namespace=="SE"&&target["payload"].get("relationships").is_none(){continue;}
                     for child in links(&target["payload"])?{if child.role==link.role{pending.insert(child.target);}}
                 }
             }
         }
-        for(role,rule)in &def.relationships{if active(record)&&counts.get(role).copied().unwrap_or(0)<rule.minimum{return Err("E_RELATION: mandatory canonical relationship missing".into());}}
+        for(role,rule)in rules{if active(record)&&counts.get(role).copied().unwrap_or(0)<rule.minimum{return Err("E_RELATION: mandatory canonical relationship missing".into());}}
         Ok(())
     }
 }
@@ -381,6 +429,9 @@ pub(crate) fn protect_generic_change(old:Option<&Value>,new:&Value)->Result<()>{
     }
     if prior["payload"]["data"]["taxonomy"]["canonicalIndex"]!=new["payload"]["data"]["taxonomy"]["canonicalIndex"]{
         return Err("E_PERMISSION: canonical namespace indexes require indexed owner maintenance".into());
+    }
+    if prior["payload"]["data"]["taxonomy"]["externalPending"]!=new["payload"]["data"]["taxonomy"]["externalPending"]{
+        return Err("E_PERMISSION: canonical snapshot progress requires authenticated snapshot maintenance".into());
     }
     if old.is_some()&&prior["payload"]["data"]["taxonomy"]["externalAuthority"]!=new["payload"]["data"]["taxonomy"]["externalAuthority"]{
         return Err("E_PERMISSION: canonical authority mode cannot be changed by an ordinary content edit".into());
@@ -456,11 +507,11 @@ fn refresh_record(record:&mut Value)->Result<()>{
         payload["revision"]=json!(operative::digest("taxonomy-entry/v1",payload)?);
     }Ok(())
 }
-fn prior_native(store:&Store<'_,'_,'_>,root:&Value,def:&Definition,id:&str)->Result<Option<(Digest,Value)>>{
+fn prior_native(store:&Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Value,def:&Definition,id:&str)->Result<Option<(Digest,Value)>>{
     let label=match def.kind.as_str(){"character"=>format!("taxonomy/candidate/{id}"),"tag"=>format!("taxonomy/term/{id}"),_=>return Ok(None)};
     let Some(object)=root["payload"]["data"]["constructionIdentityMap"][&label].as_str()else{return Ok(None);};
     let semantic:SemanticId=object.parse()?;
-    let object_root=store.writer.head().and_then(|head|head.manifest.semantic_roots.get("objects")).copied();
+    let object_root=baseline.get("objects").copied();
     let hash=(MerkleMap{root:object_root}).get(store,&semantic.key())?.ok_or("E_INTEGRITY: retained taxonomy identity map points outside semantic state")?;
     let chunk=store.get(hash)?;let row=crate::native_session::decode_projection(&chunk.bytes,store.budget.borrow().limits.memory_bytes/2)?;
     let expected_type=if def.kind=="character"{"taxonomy:candidate"}else{"taxonomy:term"};
@@ -469,8 +520,8 @@ fn prior_native(store:&Store<'_,'_,'_>,root:&Value,def:&Definition,id:&str)->Res
     if def.kind=="tag"&&row["payload"]["canonicalID"].as_str().or_else(||row["payload"]["id"].as_str()).is_some_and(|prior|prior!=id){return Err("E_IDENTITY: retained term canonical association".into());}
     Ok(Some((hash,row)))
 }
-fn legacy_candidate_reference(store:&Store<'_,'_,'_>,family:&str,id:&str)->Result<bool>{
-    let objects=MerkleMap{root:store.writer.head().and_then(|head|head.manifest.semantic_roots.get("objects")).copied()};let mut cursor=None;
+fn legacy_candidate_reference(store:&Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,family:&str,id:&str)->Result<bool>{
+    let objects=MerkleMap{root:baseline.get("objects").copied()};let mut cursor=None;
     loop{
         let maximum=usize::try_from(store.budget.borrow().limits.work.saturating_sub(store.budget.borrow().work))?;
         let cancel=store.budget.borrow().cancellation();let page=objects.range(store,&[],None,cursor.as_ref(),128,maximum,cancel)?;
@@ -558,9 +609,9 @@ fn receipt(hash:Digest,row:&Value,state:&str)->Value{json!({"state":state,"canon
 /// A source checkpoint names a complete canonical namespace, while each
 /// importPage writes only a bounded verified page. A crash leaves the exact
 /// prior page/ordinal; retry is idempotent and allocation cannot start early.
-pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:NamespaceId,budget:&mut Budget<'_>)->Result<Maintenance>{
+pub(crate) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root:&Value,action:&Value,namespace:NamespaceId,budget:&mut Budget<'_>)->Result<Maintenance>{
     if matches!(action["operation"].as_str(),Some("externalBegin"|"externalPage"|"externalVerify"|"externalAbort")){
-        return external::maintain(writer,root,action,namespace,budget);
+        return external::maintain(writer,baseline,root,action,namespace,budget);
     }
     if !root["payload"]["data"]["taxonomy"]["externalPending"].is_null(){
         return Err("E_CONFLICT: finish or abort the active canonical snapshot before another canonical maintenance transaction".into());
@@ -587,7 +638,7 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
             let source_revision=operative::field(action,"sourceRevision")?;
             if source_revision.is_empty()||action["expectedCount"].as_u64().is_none()||action["highWater"].as_u64().is_none()||
                 action["ownerAdmitsCompleteNamespace"]!=true{return Err("E_AUTHORITY: authoritative complete namespace/count/high-water admission".into());}
-            let baseline=if def.kind=="character"{map_ref(&store,MerkleMap{root:store.writer.head().and_then(|head|head.manifest.semantic_roots.get("objects")).copied()})?}else{Value::Null};
+            let baseline=if def.kind=="character"{map_ref(&store,MerkleMap{root:baseline.get("objects").copied()})?}else{Value::Null};
             let source=json!({"admission":"owner-authorized-canonical-source","sourceRevision":source_revision,"expectedCount":action["expectedCount"],
                 "baselineObjects":baseline,
                 "declaredHighWater":action["highWater"],"nextOrdinal":0,"pages":[],"provenance":provenance});
@@ -624,7 +675,7 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
             for(row_index,row)in rows.into_iter().enumerate(){
                 if !row.is_object(){return Err("E_TYPE: canonical source page entity".into());}
                 let mut payload=row.clone();payload["sourceRecord"]=row;payload["provenance"]=json!({"sourceRevision":action["sourceRevision"],"sha256":expected,"ordinal":ordinal+row_index as u64});
-                let id=operative::field(&payload,"canonicalId")?.to_owned();let prior=prior_native(&store,root,&n.definition,&id)?;
+                let id=operative::field(&payload,"canonicalId")?.to_owned();let prior=prior_native(&store,baseline,root,&n.definition,&id)?;
                 if let Some((_,old))=&prior{
                     // Existing approved native state wins over conflicting
                     // source projections. The exact newly supplied source is
@@ -771,8 +822,8 @@ pub(crate) fn maintain(writer:&mut Writer,root:&Value,action:&Value,namespace:Na
                     let aliases=next["payload"]["aliases"].as_array_mut().ok_or("E_TYPE: canonical rename aliases")?;if !aliases.contains(&alias){aliases.push(alias);}
                 }
             }else if operation=="retire"{
-                if catalog.referenced(&store,&reference,&store.budget)?{return Err("E_RELATION: canonical entity still has active references".into());}
-                if def.kind=="tag"&&!catalog.namespaces.get("CH").is_some_and(|namespace|namespace.state=="active")&&legacy_candidate_reference(&store,&def.code,&reference.canonical_id)?{
+                if catalog.referenced(&store,taxonomy,&reference,&store.budget)?{return Err("E_RELATION: canonical entity still has active references".into());}
+                if def.kind=="tag"&&!catalog.namespaces.get("CH").is_some_and(|namespace|namespace.state=="active")&&legacy_candidate_reference(&store,baseline,&def.code,&reference.canonical_id)?{
                     return Err("E_RELATION: legacy Character candidate still references the canonical tag".into());
                 }
                 next["payload"]["lifecycle"]=json!("retired");
@@ -863,7 +914,7 @@ fn legacy_action(action:&Value)->Result<Value>{
 
 pub(crate) fn ensure_unreferenced(store:&impl ChunkRead,taxonomy:&Value,code:&str,id:&str,budget:&RefCell<&mut Budget<'_>>)->Result<()>{
     let catalog=Catalog::load(store,&taxonomy["canonicalIndex"])?;
-    if catalog.referenced(store,&Reference{canonical_namespace:code.into(),canonical_id:id.into()},budget)?{
+    if catalog.referenced(store,taxonomy,&Reference{canonical_namespace:code.into(),canonical_id:id.into()},budget)?{
         return Err("E_RELATION: canonical identity has active entity references".into());
     }Ok(())
 }
@@ -883,9 +934,9 @@ fn conversation_schema(reader:&Reader,q:&Value,lease:&operative::leases::Lease,n
         if row["state"]!="active"{continue;}
         let code=operative::field(row,"canonicalNamespace")?;
         let mut fields=json!({"canonicalName":text_schema(2048),"aliases":{"type":"array","maxItems":64,"items":text_schema(2048)}});
-        if code!="SE"{
+        if code!="SE"||row["definition"].get("relationships").is_some(){
             let def:Definition=serde_json::from_value(row["definition"].clone())?;
-            fields["locale"]=text_schema(64);fields["scope"]=json!({"type":"string","maxLength":256});
+            if code=="SE"{def.validate_series()?;}else{def.validate()?;fields["locale"]=text_schema(64);fields["scope"]=json!({"type":"string","maxLength":256});}
             if let Some(schema)=def.authority_contract.get("attributesSchema").filter(|schema|schema.is_object()){fields["attributes"]=schema.clone();}
             let mut relation_schemas=Vec::new();
             for(role,rule)in &def.relationships{
@@ -985,8 +1036,24 @@ fn prepare(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:u64,budge
         if values.as_object().is_none_or(|fields|fields.is_empty()||fields.keys().any(|key|!matches!(key.as_str(),"canonicalName"|"aliases"|"locale"|"scope"|"attributes"|"relationships"))){
             return Err("E_PERMISSION: conversational canonical fields are not an allocator or source admission".into());
         }
-        if code=="SE"&&values.as_object().is_some_and(|fields|fields.keys().any(|key|!matches!(key.as_str(),"canonicalName"|"aliases"))){
+        if code=="SE"&&values.as_object().is_some_and(|fields|fields.keys().any(|key|!matches!(key.as_str(),"canonicalName"|"aliases"|"relationships"|"attributes"))){
             return Err("E_PERMISSION: existing canonical series field contract".into());
+        }
+        if code=="SE"&&(values.get("relationships").is_some()||values.get("attributes").is_some()){
+            let namespaces=query(reader,&json!({"revision":q["revision"],"mode":"namespaces","name":"SE"}),lease,now,budget)?;
+            let series=namespaces["entries"].as_array().and_then(|entries|entries.iter().find(|entry|entry["canonicalNamespace"]=="SE"))
+                .ok_or("E_INCOMPLETE: actual canonical SE relationship authority")?;
+            validate_series_definition(&series["definition"])?;
+            if let Some(attributes)=values.get("attributes"){
+                let schema=series["definition"]["authorityContract"].get("attributesSchema").ok_or("E_INCOMPLETE: source SE attribute schema")?;
+                if !crate::owned_decode::valid(attributes,schema){return Err("E_TYPE: canonical SE requested attributes".into());}
+            }
+            if let Some(relationships)=values.get("relationships"){
+                for link in relationships.as_array().ok_or("E_TYPE: canonical SE requested relationships")?{
+                    let role=operative::field(link,"role")?;
+                    if series["definition"]["relationships"].get(role).is_none(){return Err("E_RELATION: undeclared SE relationship role".into());}
+                }
+            }
         }
     }
     let mut variants=vec![action.clone()];let root=reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: canonical profile")?.object.to_string();
@@ -1095,8 +1162,13 @@ pub(crate) fn query(reader:&Reader,q:&Value,lease:&operative::leases::Lease,now:
             let matches=wanted.as_ref().is_none_or(|name|normalize(code).is_ok_and(|v|&v==name)||n.definition.names.iter().any(|s|normalize(s).is_ok_and(|v|&v==name)));
             if matches{entries.push(json!({"canonicalNamespace":code,"definition":n.definition,"count":n.count,"state":n.state}));}
         }
-        if !taxonomy["seriesIndex"].is_null()&&wanted.as_ref().is_none_or(|name|matches!(name.as_str(),"se"|"series"|"franchise")){
-            entries.push(json!({"canonicalNamespace":"SE","kind":"series","state":"active","definition":{"code":"SE","kind":"series","names":["series","franchise"],"source":"retained-series-index"}}));
+        if !taxonomy["seriesIndex"].is_null(){
+            let definition=if taxonomy["seriesIndex"]["source"]["definition"].is_null(){
+                json!({"code":"SE","kind":"series","names":["series","franchise"],"source":"retained-series-index"})
+            }else{validate_series_definition(&taxonomy["seriesIndex"]["source"]["definition"])?;taxonomy["seriesIndex"]["source"]["definition"].clone()};
+            if wanted.as_ref().is_none_or(|name|name=="se"||definition["names"].as_array().is_some_and(|names|names.iter().any(|value|value.as_str().is_some_and(|text|normalize(text).is_ok_and(|value|&value==name))))){
+                entries.push(json!({"canonicalNamespace":"SE","kind":"series","state":"active","count":taxonomy["seriesIndex"]["count"],"definition":definition}));
+            }
         }
         count=entries.len()as u64;
     }else{
@@ -1212,11 +1284,11 @@ mod tests{
         let taxonomy=json!({"families":{"HC":{"scope":"subject"}},"terms":{"HC001":{"family":"HC"}}});
         let mut budget=Budget::new(Default::default(),&cancel);let budget=RefCell::new(&mut budget);
         catalog.validate_links(&store,&taxonomy,&person,false,&budget).unwrap();catalog.put(&mut store,&person,None).unwrap();
-        assert!(catalog.referenced(&store,&ref_of(&red).unwrap(),&budget).unwrap());
+        assert!(catalog.referenced(&store,&taxonomy,&ref_of(&red).unwrap(),&budget).unwrap());
         let mut missing=person.clone();missing["payload"]["attributes"]["HC"]=json!({"status":"unknown"});
         catalog.validate_links(&store,&taxonomy,&missing,false,&budget).unwrap();
         catalog.put(&mut store,&missing,Some(&person)).unwrap();
-        assert!(!catalog.referenced(&store,&ref_of(&red).unwrap(),&budget).unwrap());
+        assert!(!catalog.referenced(&store,&taxonomy,&ref_of(&red).unwrap(),&budget).unwrap());
         let mut unsupported=person.clone();unsupported["payload"]["attributes"]["HC"]["evidence"]=json!([]);
         assert!(catalog.validate_links(&store,&taxonomy,&unsupported,false,&budget).is_err());
     }
@@ -1237,7 +1309,7 @@ mod tests{
         let mut apply=|action:Value,root:&mut Value|->Value{
             let mut action=action;for(key,value)in base.as_object().unwrap(){action[key]=value.clone();}
             let mut budget=Budget::new(operative::Limits{work:10_000_000,read_bytes:128<<20,..Default::default()},&cancel);
-            match maintain(&mut writer,root,&action,namespace,&mut budget).unwrap(){Maintenance::Changed{root:next,receipt,..}=>{*root=next;receipt},Maintenance::Unchanged(receipt)=>receipt}
+            match maintain(&mut writer,&BTreeMap::new(),root,&action,namespace,&mut budget).unwrap(){Maintenance::Changed{root:next,receipt,..}=>{*root=next;receipt},Maintenance::Unchanged(receipt)=>receipt}
         };
         apply(json!({"operation":"enroll","definition":definition("CH","character"),"expectedCount":2,"highWater":7}),&mut root);
         let page=json!({"operation":"importPage","ordinal":0,"sourcePath":source,"sha256":format!("{:x}",Sha256::digest(&bytes))});

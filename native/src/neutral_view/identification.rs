@@ -158,17 +158,7 @@ fn menu_action(snapshot:&Value,id:&str,group:&str,offset:usize)->Value{
     request["kind"]=json!("identification");request["group"]=json!(group);request["offset"]=json!(offset);request
 }
 
-pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,
-    grant:&Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
-    let id=card["id"].as_str().ok_or("E_TYPE: evidence result identity")?;let native=&card["native"];
-    let choice=Choice::read(&s.view_state,id,&snapshot["revision"])?;let evidence=Evidence::new(native,choice,grant)?;
-    let live=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: evidence viewport retention")?;
-    let _cap=grant.cap(available(s,live)?)?;
-    let allocation=(evidence.area as u64).checked_mul(4).and_then(|n|n.checked_add(evidence.mask_area as u64))
-        .and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: evidence raster memory")?;
-    let _raster=grant.hold(allocation)?;
-    grant.charge((evidence.area as u64).checked_mul(40).ok_or("E_LIMIT: source pixel projection work")?)?;
-    let subject=evidence.subject()?;
+fn raster(evidence:&Evidence<'_>,subject:Option<&Value>,grant:&Grant<'_>,c:&AtomicBool)->Result<image::RgbaImage>{
     let mask=subject.map(|subject|evidence.union(subject,grant,c)).transpose()?;
     let mut rgba=Vec::new();rgba.try_reserve_exact(evidence.area.checked_mul(4).ok_or("E_LIMIT: evidence pixels")?)?;
     for pixel in 0..evidence.area{
@@ -188,7 +178,30 @@ pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[
         }
         rgba.extend_from_slice(&sample);
     }
-    let image=image::RgbaImage::from_raw(evidence.width as u32,evidence.height as u32,rgba).ok_or("E_INTEGRITY: evidence pixel extent")?;
+    image::RgbaImage::from_raw(evidence.width as u32,evidence.height as u32,rgba).ok_or_else(||"E_INTEGRITY: evidence pixel extent".into())
+}
+pub(super) fn draw_retained_subject(s:&NativeSession,_snapshot:&Value,native:&Value,subject:&Value,f:&mut Frame,r:[f32;4],grant:&Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    let evidence=Evidence::new(native,Choice::default(),grant)?;
+    let live=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: retained subject viewport")?;let _cap=grant.cap(available(s,live)?)?;
+    let _raster=grant.hold((evidence.area as u64).checked_mul(4).and_then(|n|n.checked_add(evidence.mask_area as u64+65536)).ok_or("E_LIMIT: retained source mask raster")?)?;
+    grant.charge((evidence.area as u64).checked_mul(40).ok_or("E_LIMIT: actual source mask pixels")?)?;
+    let image=raster(&evidence,Some(subject),grant,c)?;let rect=image_rect(&image,r,&Value::Null);
+    Ui{session:s,grant,held:live,cancel:c}.blit(f,image.as_raw(),image.width(),image.height(),rect,r)
+}
+
+pub(super) fn draw(s:&NativeSession,snapshot:&Value,card:&Value,f:&mut Frame,r:[f32;4],expanded:bool,
+    grant:&Grant<'_>,held:u64,c:&AtomicBool)->Result<()>{
+    if super::recognition_pages::draw(s,snapshot,card,f,r,grant,held,c)?{return Ok(());}
+    let id=card["id"].as_str().ok_or("E_TYPE: evidence result identity")?;let native=&card["native"];
+    let choice=Choice::read(&s.view_state,id,&snapshot["revision"])?;let evidence=Evidence::new(native,choice,grant)?;
+    let live=held.checked_add(frame_memory(f)?).ok_or("E_LIMIT: evidence viewport retention")?;
+    let _cap=grant.cap(available(s,live)?)?;
+    let allocation=(evidence.area as u64).checked_mul(4).and_then(|n|n.checked_add(evidence.mask_area as u64))
+        .and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: evidence raster memory")?;
+    let _raster=grant.hold(allocation)?;
+    grant.charge((evidence.area as u64).checked_mul(40).ok_or("E_LIMIT: source pixel projection work")?)?;
+    let subject=evidence.subject()?;
+    let image=raster(&evidence,subject,grant,c)?;
     let ui=Ui{session:s,grant,held:live,cancel:c};
     let toolbar=if expanded{42.}else{0.};let viewport=[r[0],r[1]+toolbar,r[2],(r[3]-toolbar-78.).max(1.)];
     if expanded{
@@ -262,6 +275,10 @@ pub(super) fn menu(s:&NativeSession,snapshot:&Value,q:&Value,card:&Value,grant:&
                 push(format!("Partition {} · {} subjects",i+1,rows(&alternative["subjects"])?.len()),
                     selection(snapshot,id,&format!("/interpretations/{}/partitions/alternatives/{i}",choice.reading),false))?;
             }
+            for(i,page)in reading["partitions"]["alternativePages"].as_array().into_iter().flatten().enumerate(){
+                push(format!("Retained partition page {} · {} alternatives",i+1,page["selection"]["count"]),
+                    super::recognition_pages::open(snapshot,id,&format!("/interpretations/{}/partitions/alternativePages/{i}",choice.reading)))?;
+            }
         }},
         "subjects"=>{for(i,subject)in evidence.subjects()?.iter().enumerate(){
             push(caption(subject,format!("Subject {}",i+1))?,selection(snapshot,id,&format!("{}/subjects/{i}",choice.prefix()),false))?;
@@ -280,6 +297,14 @@ pub(super) fn menu(s:&NativeSession,snapshot:&Value,q:&Value,card:&Value,grant:&
                 }Ok(())})?;
             }
             if let Some(reading)=evidence.reading(){
+                for(i,decision)in rows(&reading["identifications"])?.iter().enumerate(){
+                    let applies=evidence.subject()?.is_none_or(|subject|subject["identity"]==decision["subject"]||
+                        subject["members"].as_array().is_some_and(|members|members.iter().any(|member|member["identity"]==decision["subject"])));
+                    if applies{for(j,page)in decision["candidatePages"].as_array().into_iter().flatten().enumerate(){
+                        push(format!("Region {} comparison page {} · {} candidates",i+1,j+1,page["selection"]["count"]),
+                            super::recognition_pages::open(snapshot,id,&format!("/interpretations/{}/identifications/{i}/candidatePages/{j}",choice.reading)))?;
+                    }}
+                }
                 for(field,label)in[("imageObservations","Image observations"),("sceneRelations","Scene relationships"),("scene","Ordered taxonomy traversal")]{
                     if !reading[field].is_null(){push(label.into(),selection(snapshot,id,&format!("/interpretations/{}/{field}",choice.reading),true))?;}
                 }

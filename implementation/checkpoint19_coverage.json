@@ -19,10 +19,18 @@
         "asterion/knowledge_laboratory.py",
         "asterion/knowledge_methodology_archive.py",
         "asterion/knowledge_motion.py",
+        "asterion/knowledge_motion_applicability.py",
+        "asterion/knowledge_motion_closure.py",
+        "asterion/knowledge_motion_native_closure_fit.py",
+        "asterion/knowledge_motion_native_evidence.py",
         "asterion/knowledge_motion_native_fit.py",
+        "asterion/knowledge_motion_native_observer.py",
+        "asterion/knowledge_motion_observation.py",
         "asterion/knowledge_motion_retarget.py",
         "asterion/knowledge_music_native_fit.py",
         "asterion/knowledge_providers.py",
+        "asterion/knowledge_scene.py",
+        "asterion/knowledge_style.py",
         "asterion/knowledge_style_native_evidence.py",
         "asterion/knowledge_style_native_fit.py",
         "asterion/knowledge_style_native_palette.py",
@@ -31,6 +39,8 @@
         "asterion/knowledge_voice.py",
         "asterion/owned/acceleration_policy.py",
         "asterion/owned/acoustics_native.py",
+        "asterion/owned/artwork_motion_dynamics.py",
+        "asterion/owned/artwork_motion_native.py",
         "asterion/owned/bundle.py",
         "asterion/owned/character_reconstruction_native.py",
         "asterion/owned/character_reconstruction_profile.py",
@@ -44,11 +54,15 @@
         "asterion/owned/host.py",
         "asterion/owned/identification_continuation_native.py",
         "asterion/owned/identification_native.py",
+        "asterion/owned/identification_pages_native.py",
         "asterion/owned/illustration_constraints.py",
+        "asterion/owned/illustration_continuation_native.py",
         "asterion/owned/illustration_curves.py",
         "asterion/owned/illustration_native.py",
         "asterion/owned/illustration_projection.py",
         "asterion/owned/knowledge_reconstruction_native.py",
+        "asterion/owned/mechanical_cooperation.py",
+        "asterion/owned/motion_verification_native.py",
         "asterion/owned/native_backend.py",
         "asterion/owned/native_corpus.py",
         "asterion/owned/networks.py",
@@ -75,11 +89,15 @@
         "asterion/owned/vocal_acquisition.py",
         "asterion/owned/voice_native.py",
         "asterion/web/studio.js",
+        "native/acceleration/asterion_accel.h",
+        "native/acceleration/driver.cpp",
+        "native/acceleration/embed_spirv.py",
         "native/android/build.sh",
         "native/android/nexus-corpus-contract-v1.json",
         "native/android/src/org/asterion/runtime/NativeAcceleration.java",
         "native/android/src/org/asterion/runtime/NativePackage.java",
         "native/android/src/org/asterion/runtime/NexusAcquisition.java",
+        "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java",
         "native/src/derivatives_bounded.rs",
@@ -120,6 +138,9 @@
         "native/src/native_wire.rs",
         "native/src/neutral/closure.rs",
         "native/src/neutral/container.rs",
+        "native/src/neutral_view.rs",
+        "native/src/neutral_view/identification.rs",
+        "native/src/neutral_view/recognition_pages.rs",
         "native/src/operative/conversation.rs",
         "native/src/operative/leases.rs",
         "native/src/owned_acoustics.rs",
@@ -129,15 +150,22 @@
         "native/src/owned_image_stream.rs",
         "native/src/owned_image_stream_tests.rs",
         "native/src/owned_inference.rs",
+        "native/src/owned_mechanics.rs",
+        "native/src/owned_mechanics_continuous.rs",
+        "native/src/owned_mechanics_observation.rs",
         "native/src/owned_mechanics_rotation.rs",
+        "native/src/owned_mechanics_step.rs",
         "native/src/owned_signal.rs",
         "native/src/owned_skin.rs",
         "native/src/owned_training.rs",
         "native/src/owned_transport.rs",
         "native/src/owned_transport_sampling.rs",
         "tests/test_character_isolation.py",
+        "tests/test_native_analytic_drawing.py",
         "tests/test_native_creator_conversation.py",
-        "tests/test_native_knowledge_reconstruction.py"
+        "tests/test_native_creator_experience.py",
+        "tests/test_native_knowledge_reconstruction.py",
+        "tests/test_owned_recognition_pages_native.py"
       ],
       "future_tests": [
         "tests/test_knowledge_retention.py",
@@ -172,7 +200,12 @@
         "C19-FINAL-10",
         "C19-FINAL-11",
         "C19-FINAL-12",
-        "C19-FINAL-13"
+        "C19-FINAL-13",
+        "C19-FINAL-15",
+        "C19-FINAL-16",
+        "C19-FINAL-19",
+        "C19-FINAL-20",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
@@ -404,6 +437,12 @@
         "asterion/owned/experiment_authority.py",
         "asterion/owned/full_product_validation.py",
         "asterion/owned/host.py",
+        "asterion/owned/identification_continuation_native.py",
+        "asterion/owned/identification_pages_native.py",
+        "asterion/owned/illustration_continuation_native.py",
+        "asterion/owned/illustration_curves.py",
+        "asterion/owned/illustration_native.py",
+        "asterion/owned/illustration_projection.py",
         "asterion/owned/knowledge_reconstruction_native.py",
         "asterion/owned/native_backend.py",
         "asterion/owned/package.py",
@@ -421,6 +460,9 @@
         "asterion/owned/vocal_acquisition.py",
         "asterion/owned/voice_native.py",
         "asterion/web/studio.js",
+        "native/acceleration/asterion_accel.h",
+        "native/acceleration/driver.cpp",
+        "native/acceleration/embed_spirv.py",
         "native/android/AndroidManifest.xml",
         "native/android/build.sh",
         "native/android/nexus-corpus-contract-v1.json",
@@ -477,6 +519,8 @@
         "native/src/neutral/identity.rs",
         "native/src/neutral/identity_accounting.rs",
         "native/src/neutral_view.rs",
+        "native/src/neutral_view/identification.rs",
+        "native/src/neutral_view/recognition_pages.rs",
         "native/src/operative/contracts.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/sandbox.rs",
@@ -493,7 +537,9 @@
         "native/src/owned_transport.rs",
         "native/src/owned_transport_sampling.rs",
         "tests/test_character_isolation.py",
-        "tests/test_native_knowledge_reconstruction.py"
+        "tests/test_native_analytic_drawing.py",
+        "tests/test_native_knowledge_reconstruction.py",
+        "tests/test_owned_recognition_pages_native.py"
       ],
       "future_tests": [
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
@@ -519,7 +565,10 @@
         "C19-RESUME-48",
         "C19-FINAL-05",
         "C19-FINAL-10",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-16",
+        "C19-FINAL-19",
+        "C19-FINAL-20"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
@@ -736,10 +785,21 @@
         "asterion/knowledge_articulated_projection.py",
         "asterion/knowledge_character_isolation.py",
         "asterion/knowledge_geometry.py",
+        "asterion/knowledge_motion.py",
+        "asterion/knowledge_motion_applicability.py",
+        "asterion/knowledge_motion_closure.py",
+        "asterion/knowledge_motion_native_closure_fit.py",
+        "asterion/knowledge_motion_native_evidence.py",
+        "asterion/knowledge_motion_native_fit.py",
+        "asterion/knowledge_motion_native_observer.py",
+        "asterion/knowledge_motion_observation.py",
+        "asterion/knowledge_motion_retarget.py",
         "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_projection.py",
         "asterion/knowledge_providers.py",
         "asterion/knowledge_scene.py",
+        "asterion/knowledge_style.py",
+        "asterion/knowledge_style_study.py",
         "asterion/knowledge_theme_bindings.py",
         "asterion/owned/acceleration_policy.py",
         "asterion/owned/acoustics_native.py",
@@ -755,6 +815,10 @@
         "asterion/owned/identification.py",
         "asterion/owned/identification_continuation_native.py",
         "asterion/owned/identification_native.py",
+        "asterion/owned/identification_pages_native.py",
+        "asterion/owned/knowledge_reconstruction_native.py",
+        "asterion/owned/mechanical_cooperation.py",
+        "asterion/owned/motion_verification_native.py",
         "asterion/owned/native_backend.py",
         "asterion/owned/native_experiments.py",
         "asterion/owned/package.py",
@@ -775,6 +839,9 @@
         "asterion/owned/sound_voice_native.py",
         "asterion/owned/visual_tiling_native.py",
         "asterion/web/studio.js",
+        "native/acceleration/asterion_accel.h",
+        "native/acceleration/driver.cpp",
+        "native/acceleration/embed_spirv.py",
         "native/android/AndroidManifest.xml",
         "native/android/build.sh",
         "native/android/nexus-corpus-contract-v1.json",
@@ -783,7 +850,9 @@
         "native/android/src/org/asterion/runtime/NativeAcceleration.java",
         "native/android/src/org/asterion/runtime/NativeCollection.java",
         "native/android/src/org/asterion/runtime/NativeCollectionPane.java",
+        "native/android/src/org/asterion/runtime/NativeEditorialPane.java",
         "native/android/src/org/asterion/runtime/NativePackage.java",
+        "native/android/src/org/asterion/runtime/NativeTextPane.java",
         "native/android/src/org/asterion/runtime/NexusAcquisition.java",
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
@@ -839,6 +908,7 @@
         "native/src/native_snapshot.rs",
         "native/src/native_task_stage.rs",
         "native/src/native_tasks.rs",
+        "native/src/native_text_selection.rs",
         "native/src/native_transactions.rs",
         "native/src/native_wire.rs",
         "native/src/neutral/container.rs",
@@ -846,18 +916,31 @@
         "native/src/neutral/identity.rs",
         "native/src/neutral/identity_accounting.rs",
         "native/src/neutral_view.rs",
+        "native/src/neutral_view/editorial.rs",
+        "native/src/neutral_view/identification.rs",
+        "native/src/neutral_view/music.rs",
+        "native/src/neutral_view/music_detail.rs",
+        "native/src/neutral_view/music_spectrum.rs",
+        "native/src/neutral_view/recognition_pages.rs",
+        "native/src/neutral_view/studies.rs",
+        "native/src/neutral_view/study_images.rs",
         "native/src/operative/contracts.rs",
         "native/src/operative/conversation.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/tasks.rs",
         "native/src/operative/tasks_collection.rs",
         "native/src/operative/tasks_collection_tests.rs",
+        "native/src/operative/text.rs",
         "native/src/owned_acoustics.rs",
         "native/src/owned_backward.rs",
         "native/src/owned_element.rs",
         "native/src/owned_image_stream.rs",
         "native/src/owned_image_stream_tests.rs",
         "native/src/owned_inference.rs",
+        "native/src/owned_mechanics.rs",
+        "native/src/owned_mechanics_continuous.rs",
+        "native/src/owned_mechanics_observation.rs",
+        "native/src/owned_mechanics_step.rs",
         "native/src/owned_signal.rs",
         "native/src/owned_skin.rs",
         "native/src/owned_surface.rs",
@@ -871,7 +954,11 @@
         "tests/test_articulated_character_projection.py",
         "tests/test_character_isolation.py",
         "tests/test_experiment_authority.py",
-        "tests/test_native_surface_production.py"
+        "tests/test_native_audio_editorial_views.py",
+        "tests/test_native_study_images.py",
+        "tests/test_native_style_construction.py",
+        "tests/test_native_surface_production.py",
+        "tests/test_owned_recognition_pages_native.py"
       ],
       "future_tests": [
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
@@ -904,7 +991,12 @@
         "C19-FINAL-09",
         "C19-FINAL-10",
         "C19-FINAL-11",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-16",
+        "C19-FINAL-17",
+        "C19-FINAL-18",
+        "C19-FINAL-20",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
@@ -963,7 +1055,9 @@
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
         "native/src/canonical_catalog.rs",
+        "native/src/canonical_external.rs",
         "native/src/canonical_series.rs",
+        "native/src/canonical_series_external.rs",
         "native/src/host.rs",
         "native/src/native_action_forms.rs",
         "native/src/native_action_tasks.rs",
@@ -1042,7 +1136,8 @@
         "C19-RESUME-41",
         "C19-RESUME-43",
         "C19-RESUME-45",
-        "C19-FINAL-02"
+        "C19-FINAL-02",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -1133,18 +1228,39 @@
       "sources": [
         "asterion/knowledge_character_isolation.py",
         "asterion/knowledge_character_studies.py",
+        "asterion/knowledge_motion.py",
+        "asterion/knowledge_motion_applicability.py",
+        "asterion/knowledge_motion_closure.py",
+        "asterion/knowledge_motion_native_closure_fit.py",
+        "asterion/knowledge_motion_native_evidence.py",
+        "asterion/knowledge_motion_native_fit.py",
+        "asterion/knowledge_motion_native_observer.py",
+        "asterion/knowledge_motion_observation.py",
+        "asterion/knowledge_motion_retarget.py",
         "asterion/knowledge_providers.py",
+        "asterion/knowledge_scene.py",
+        "asterion/knowledge_style.py",
         "asterion/knowledge_vocal_acquisition.py",
         "asterion/knowledge_vocal_construction.py",
         "asterion/knowledge_voice.py",
         "asterion/owned/acceleration_policy.py",
         "asterion/owned/acoustics_native.py",
+        "asterion/owned/artwork_motion_dynamics.py",
+        "asterion/owned/artwork_motion_native.py",
         "asterion/owned/collection.py",
         "asterion/owned/document_structural_native.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/host.py",
         "asterion/owned/identification_continuation_native.py",
         "asterion/owned/identification_native.py",
+        "asterion/owned/identification_pages_native.py",
+        "asterion/owned/illustration_continuation_native.py",
+        "asterion/owned/illustration_curves.py",
+        "asterion/owned/illustration_native.py",
+        "asterion/owned/illustration_projection.py",
+        "asterion/owned/knowledge_reconstruction_native.py",
+        "asterion/owned/mechanical_cooperation.py",
+        "asterion/owned/motion_verification_native.py",
         "asterion/owned/native_backend.py",
         "asterion/owned/production_native.py",
         "asterion/owned/radiance_inverse_native.py",
@@ -1159,15 +1275,22 @@
         "asterion/owned/vocal_acquisition.py",
         "asterion/owned/voice_native.py",
         "asterion/web/studio.js",
+        "native/acceleration/asterion_accel.h",
+        "native/acceleration/driver.cpp",
+        "native/acceleration/embed_spirv.py",
         "native/android/AndroidManifest.xml",
         "native/android/build.sh",
         "native/android/nexus-corpus-contract-v1.json",
+        "native/android/src/org/asterion/runtime/AudioTransport.java",
         "native/android/src/org/asterion/runtime/CollectionJobService.java",
         "native/android/src/org/asterion/runtime/NativeAcceleration.java",
         "native/android/src/org/asterion/runtime/NativeCollection.java",
         "native/android/src/org/asterion/runtime/NativeCollectionPane.java",
+        "native/android/src/org/asterion/runtime/NativeEditorialPane.java",
         "native/android/src/org/asterion/runtime/NativePackage.java",
+        "native/android/src/org/asterion/runtime/NativeTextPane.java",
         "native/android/src/org/asterion/runtime/NexusAcquisition.java",
+        "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
         "native/android/tests/org/asterion/runtime/OwnerQualityReview.java",
@@ -1213,6 +1336,7 @@
         "native/src/native_session.rs",
         "native/src/native_task_stage.rs",
         "native/src/native_tasks.rs",
+        "native/src/native_text_selection.rs",
         "native/src/native_transactions.rs",
         "native/src/native_wire.rs",
         "native/src/neutral/container.rs",
@@ -1220,23 +1344,38 @@
         "native/src/neutral/identity.rs",
         "native/src/neutral/identity_accounting.rs",
         "native/src/neutral_view.rs",
+        "native/src/neutral_view/editorial.rs",
         "native/src/neutral_view/identification.rs",
+        "native/src/neutral_view/music.rs",
+        "native/src/neutral_view/music_detail.rs",
+        "native/src/neutral_view/music_spectrum.rs",
+        "native/src/neutral_view/recognition_pages.rs",
+        "native/src/neutral_view/studies.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/tasks.rs",
         "native/src/operative/tasks_collection.rs",
         "native/src/operative/tasks_collection_tests.rs",
+        "native/src/operative/text.rs",
         "native/src/owned_acoustics.rs",
         "native/src/owned_backward.rs",
         "native/src/owned_element.rs",
         "native/src/owned_image_stream.rs",
         "native/src/owned_image_stream_tests.rs",
         "native/src/owned_inference.rs",
+        "native/src/owned_mechanics.rs",
+        "native/src/owned_mechanics_continuous.rs",
+        "native/src/owned_mechanics_observation.rs",
+        "native/src/owned_mechanics_step.rs",
         "native/src/owned_signal.rs",
         "native/src/owned_skin.rs",
         "native/src/owned_training.rs",
         "native/src/owned_transport.rs",
         "native/src/owned_transport_sampling.rs",
-        "tests/test_character_isolation.py"
+        "tests/test_character_isolation.py",
+        "tests/test_native_analytic_drawing.py",
+        "tests/test_native_audio_editorial_views.py",
+        "tests/test_native_creator_experience.py",
+        "tests/test_owned_recognition_pages_native.py"
       ],
       "future_tests": [
         "tests/test_character_native_studies.py",
@@ -1260,7 +1399,13 @@
         "C19-FINAL-10",
         "C19-FINAL-11",
         "C19-FINAL-12",
-        "C19-FINAL-13"
+        "C19-FINAL-13",
+        "C19-FINAL-15",
+        "C19-FINAL-16",
+        "C19-FINAL-18",
+        "C19-FINAL-19",
+        "C19-FINAL-20",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
@@ -1301,7 +1446,9 @@
         "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/src/canonical_catalog.rs",
+        "native/src/canonical_external.rs",
         "native/src/canonical_series.rs",
+        "native/src/canonical_series_external.rs",
         "native/src/native_acquisition.rs",
         "native/src/native_acquisition_storage.rs",
         "native/src/native_action_forms.rs",
@@ -1355,7 +1502,8 @@
         "C19-RESUME-26",
         "C19-RESUME-30",
         "C19-RESUME-40",
-        "C19-FINAL-02"
+        "C19-FINAL-02",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -1627,7 +1775,9 @@
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
         "native/android/tests/org/asterion/runtime/OwnerQualityReview.java",
         "native/src/canonical_catalog.rs",
+        "native/src/canonical_external.rs",
         "native/src/canonical_series.rs",
+        "native/src/canonical_series_external.rs",
         "native/src/lib.rs",
         "native/src/native_action_forms.rs",
         "native/src/native_action_tasks.rs",
@@ -1689,7 +1839,8 @@
         "C19-RESUME-42",
         "C19-RESUME-47",
         "C19-RESUME-48",
-        "C19-FINAL-02"
+        "C19-FINAL-02",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -1939,6 +2090,7 @@
         "native/android/src/org/asterion/runtime/NativeCollectionPane.java",
         "native/android/src/org/asterion/runtime/NativePackage.java",
         "native/android/src/org/asterion/runtime/NexusAcquisition.java",
+        "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
         "native/android/tests/org/asterion/runtime/OwnerQualityReview.java",
@@ -2006,6 +2158,7 @@
         "native/src/owned_training.rs",
         "native/tests/checkpoint19_inverse_transport.rs",
         "tests/test_native_creator_conversation.py",
+        "tests/test_native_creator_experience.py",
         "tests/test_native_inverse_production.py",
         "tests/test_native_knowledge_reconstruction.py"
       ],
@@ -2029,7 +2182,8 @@
         "C19-FINAL-05",
         "C19-FINAL-09",
         "C19-FINAL-12",
-        "C19-FINAL-13"
+        "C19-FINAL-13",
+        "C19-FINAL-15"
       ],
       "source_audit": {
         "method": "static connected source inspection",
@@ -2327,6 +2481,9 @@
         "asterion/owned/training.py",
         "asterion/web/studio.js",
         "asterion/web/style.css",
+        "native/acceleration/asterion_accel.h",
+        "native/acceleration/driver.cpp",
+        "native/acceleration/embed_spirv.py",
         "native/android/AndroidManifest.xml",
         "native/android/build.sh",
         "native/android/src/org/asterion/runtime/CollectionJobService.java",
@@ -2475,7 +2632,8 @@
         "C19-RESUME-44",
         "C19-RESUME-45",
         "C19-RESUME-48",
-        "C19-FINAL-05"
+        "C19-FINAL-05",
+        "C19-FINAL-20"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -2606,7 +2764,9 @@
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
         "native/src/canonical_catalog.rs",
+        "native/src/canonical_external.rs",
         "native/src/canonical_series.rs",
+        "native/src/canonical_series_external.rs",
         "native/src/lib.rs",
         "native/src/native_action_forms.rs",
         "native/src/native_action_tasks.rs",
@@ -2698,7 +2858,8 @@
         "C19-RESUME-43",
         "C19-RESUME-45",
         "C19-RESUME-48",
-        "C19-FINAL-02"
+        "C19-FINAL-02",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -2768,7 +2929,9 @@
         "native/android/tests/org/asterion/runtime/AndroidProductProbe.java",
         "native/android/tests/org/asterion/runtime/OwnerQualityReview.java",
         "native/src/canonical_catalog.rs",
+        "native/src/canonical_external.rs",
         "native/src/canonical_series.rs",
+        "native/src/canonical_series_external.rs",
         "native/src/derivatives.rs",
         "native/src/derivatives_bounded.rs",
         "native/src/knowledge_native.rs",
@@ -2880,7 +3043,8 @@
         "C19-RESUME-45",
         "C19-RESUME-47",
         "C19-RESUME-48",
-        "C19-FINAL-02"
+        "C19-FINAL-02",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -3581,6 +3745,7 @@
         "asterion/knowledge_style_native_fit.py",
         "asterion/knowledge_style_native_palette.py",
         "asterion/knowledge_style_response.py",
+        "asterion/knowledge_style_study.py",
         "asterion/knowledge_vocal_acquisition.py",
         "asterion/owned/character_reconstruction_native.py",
         "asterion/owned/character_reconstruction_profile.py",
@@ -3593,7 +3758,11 @@
         "native/src/knowledge_native.rs",
         "native/src/neutral_view.rs",
         "native/src/neutral_view/media.rs",
-        "tests/test_native_knowledge_reconstruction.py"
+        "native/src/neutral_view/studies.rs",
+        "native/src/neutral_view/study_images.rs",
+        "tests/test_native_knowledge_reconstruction.py",
+        "tests/test_native_study_images.py",
+        "tests/test_native_style_construction.py"
       ],
       "future_tests": [],
       "omissions": [
@@ -3604,7 +3773,8 @@
       "connected_source_changes": [
         "C19-RESUME-08",
         "C19-RESUME-39",
-        "C19-FINAL-03"
+        "C19-FINAL-03",
+        "C19-FINAL-17"
       ],
       "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified.",
       "source_audit": {
@@ -3628,6 +3798,7 @@
         "asterion/knowledge_style_evidence.py",
         "asterion/knowledge_style_native_fit.py",
         "asterion/knowledge_style_response.py",
+        "asterion/knowledge_style_study.py",
         "asterion/owned/resolver.py",
         "asterion/owned/resolver_native.py",
         "asterion/owned/sound_continuation_native.py",
@@ -3640,7 +3811,10 @@
         "native/src/neutral_view/media.rs",
         "native/src/neutral_view/music.rs",
         "native/src/neutral_view/studies.rs",
-        "tests/test_native_study_music.py"
+        "native/src/neutral_view/study_images.rs",
+        "tests/test_native_study_images.py",
+        "tests/test_native_study_music.py",
+        "tests/test_native_style_construction.py"
       ],
       "future_tests": [],
       "omissions": [
@@ -3651,7 +3825,8 @@
       "connected_source_changes": [
         "C19-RESUME-08",
         "C19-RESUME-39",
-        "C19-RESUME-45"
+        "C19-RESUME-45",
+        "C19-FINAL-17"
       ],
       "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified.",
       "source_audit": {
@@ -3679,6 +3854,7 @@
         "asterion/owned/character_reconstruction_native.py",
         "asterion/owned/character_reconstruction_profile.py",
         "asterion/owned/closure_native.py",
+        "asterion/owned/document_structural_native.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/knowledge_reconstruction_native.py",
         "asterion/owned/linguistic_acquisition_native.py",
@@ -3688,6 +3864,10 @@
         "asterion/owned/sound_continuation_native.py",
         "asterion/owned/sound_native.py",
         "asterion/web/studio.js",
+        "native/android/src/org/asterion/runtime/AudioTransport.java",
+        "native/android/src/org/asterion/runtime/NativeEditorialPane.java",
+        "native/android/src/org/asterion/runtime/NativeTextPane.java",
+        "native/android/src/org/asterion/runtime/PackageView.java",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
         "native/src/native_acoustic_fit.rs",
@@ -3696,10 +3876,18 @@
         "native/src/native_grammar.rs",
         "native/src/native_linguistic_acquisition.rs",
         "native/src/native_program.rs",
+        "native/src/native_text_selection.rs",
         "native/src/neutral_view.rs",
+        "native/src/neutral_view/editorial.rs",
+        "native/src/neutral_view/music.rs",
+        "native/src/neutral_view/music_detail.rs",
+        "native/src/neutral_view/music_spectrum.rs",
+        "native/src/neutral_view/studies.rs",
+        "native/src/operative/text.rs",
         "native/src/owned_acoustics.rs",
         "native/src/owned_signal.rs",
         "native/src/owned_signal_graph.rs",
+        "tests/test_native_audio_editorial_views.py",
         "tests/test_native_knowledge_reconstruction.py"
       ],
       "future_tests": [],
@@ -3712,7 +3900,8 @@
         "C19-RESUME-28",
         "C19-RESUME-39",
         "C19-FINAL-04",
-        "C19-FINAL-11"
+        "C19-FINAL-11",
+        "C19-FINAL-18"
       ],
       "source_audit": {
         "method": "static connected source inspection",
@@ -3736,9 +3925,11 @@
         "asterion/knowledge_providers.py",
         "asterion/knowledge_style_native_fit.py",
         "asterion/knowledge_vocal_acquisition.py",
+        "asterion/owned/acoustics_native.py",
         "asterion/owned/character_reconstruction_native.py",
         "asterion/owned/character_reconstruction_profile.py",
         "asterion/owned/closure_native.py",
+        "asterion/owned/document_structural_native.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/knowledge_reconstruction_native.py",
         "asterion/owned/linguistic_acquisition_native.py",
@@ -3748,6 +3939,10 @@
         "asterion/owned/sound_continuation_native.py",
         "asterion/owned/sound_native.py",
         "asterion/web/studio.js",
+        "native/android/src/org/asterion/runtime/AudioTransport.java",
+        "native/android/src/org/asterion/runtime/NativeEditorialPane.java",
+        "native/android/src/org/asterion/runtime/NativeTextPane.java",
+        "native/android/src/org/asterion/runtime/PackageView.java",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
         "native/src/native_acoustic_fit.rs",
@@ -3757,9 +3952,16 @@
         "native/src/native_linguistic_acquisition.rs",
         "native/src/native_program.rs",
         "native/src/native_session.rs",
+        "native/src/native_text_selection.rs",
         "native/src/neutral_view.rs",
+        "native/src/neutral_view/editorial.rs",
         "native/src/neutral_view/music.rs",
+        "native/src/neutral_view/music_detail.rs",
+        "native/src/neutral_view/music_spectrum.rs",
         "native/src/neutral_view/studies.rs",
+        "native/src/operative/text.rs",
+        "native/src/owned_acoustics.rs",
+        "tests/test_native_audio_editorial_views.py",
         "tests/test_native_knowledge_reconstruction.py",
         "tests/test_native_study_music.py"
       ],
@@ -3772,7 +3974,8 @@
       "connected_source_changes": [
         "C19-RESUME-39",
         "C19-RESUME-45",
-        "C19-FINAL-04"
+        "C19-FINAL-04",
+        "C19-FINAL-18"
       ],
       "source_audit": {
         "method": "static connected source inspection",
@@ -3791,8 +3994,13 @@
       "sources": [
         "asterion/knowledge_motion.py",
         "asterion/knowledge_motion_acquisition.py",
+        "asterion/knowledge_motion_applicability.py",
         "asterion/knowledge_motion_closure.py",
+        "asterion/knowledge_motion_native_closure_fit.py",
+        "asterion/knowledge_motion_native_evidence.py",
         "asterion/knowledge_motion_native_fit.py",
+        "asterion/knowledge_motion_native_observer.py",
+        "asterion/knowledge_motion_observation.py",
         "asterion/knowledge_motion_retarget.py",
         "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_providers.py",
@@ -3800,6 +4008,9 @@
         "asterion/owned/artwork_motion_native.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/independent_mechanics.py",
+        "asterion/owned/knowledge_reconstruction_native.py",
+        "asterion/owned/mechanical_cooperation.py",
+        "asterion/owned/motion_verification_native.py",
         "asterion/owned/production_native.py",
         "asterion/web/studio.js",
         "native/android/src/org/asterion/runtime/AudioTransport.java",
@@ -3818,6 +4029,7 @@
         "native/src/owned_mechanics_expression.rs",
         "native/src/owned_mechanics_interval.rs",
         "native/src/owned_mechanics_metric.rs",
+        "native/src/owned_mechanics_observation.rs",
         "native/src/owned_mechanics_step.rs"
       ],
       "future_tests": [
@@ -3833,7 +4045,8 @@
       "connected_source_changes": [
         "C19-RESUME-21",
         "C19-RESUME-23",
-        "C19-RESUME-39"
+        "C19-RESUME-39",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified.",
       "source_audit": {
@@ -3851,8 +4064,13 @@
       "state": "source-reconciled-partial",
       "sources": [
         "asterion/knowledge_motion.py",
+        "asterion/knowledge_motion_applicability.py",
         "asterion/knowledge_motion_closure.py",
+        "asterion/knowledge_motion_native_closure_fit.py",
+        "asterion/knowledge_motion_native_evidence.py",
         "asterion/knowledge_motion_native_fit.py",
+        "asterion/knowledge_motion_native_observer.py",
+        "asterion/knowledge_motion_observation.py",
         "asterion/knowledge_motion_retarget.py",
         "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_music_native_fit.py",
@@ -3868,6 +4086,7 @@
         "asterion/owned/independent_mechanics.py",
         "asterion/owned/knowledge_reconstruction_native.py",
         "asterion/owned/mechanical_cooperation.py",
+        "asterion/owned/motion_verification_native.py",
         "asterion/owned/production_native.py",
         "asterion/owned/resolver.py",
         "asterion/owned/resolver_native.py",
@@ -3887,6 +4106,7 @@
         "native/src/owned_mechanics_expression.rs",
         "native/src/owned_mechanics_interval.rs",
         "native/src/owned_mechanics_metric.rs",
+        "native/src/owned_mechanics_observation.rs",
         "native/src/owned_mechanics_rotation.rs",
         "native/src/owned_mechanics_step.rs",
         "tests/test_native_knowledge_reconstruction.py",
@@ -3907,7 +4127,8 @@
         "C19-RESUME-01",
         "C19-RESUME-23",
         "C19-RESUME-39",
-        "C19-RESUME-45"
+        "C19-RESUME-45",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified.",
       "source_audit": {
@@ -3953,7 +4174,9 @@
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/android/tests/org/asterion/runtime/PhonePerformanceQualification.java",
         "native/src/canonical_catalog.rs",
+        "native/src/canonical_external.rs",
         "native/src/canonical_series.rs",
+        "native/src/canonical_series_external.rs",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
         "native/src/native_acceleration_qualification.rs",
@@ -3996,7 +4219,8 @@
         "C19-RESUME-07",
         "C19-RESUME-48",
         "C19-FINAL-02",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
@@ -4024,12 +4248,15 @@
         "asterion/owned/resolver_native.py",
         "asterion/web/studio.js",
         "native/android/AndroidManifest.xml",
+        "native/android/nexus-corpus-contract-v1.json",
         "native/android/src/org/asterion/runtime/CollectionJobService.java",
         "native/android/src/org/asterion/runtime/NativeCollection.java",
         "native/android/src/org/asterion/runtime/NativeCollectionPane.java",
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/src/canonical_catalog.rs",
+        "native/src/canonical_external.rs",
         "native/src/canonical_series.rs",
+        "native/src/canonical_series_external.rs",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
         "native/src/native_action_forms.rs",
@@ -4067,7 +4294,8 @@
         "C19-RESUME-02",
         "C19-RESUME-07",
         "C19-RESUME-46",
-        "C19-RESUME-48"
+        "C19-RESUME-48",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Individual controlling requirement row reconciled against actual connected source; execution, acquisition and quality remain unverified.",
       "source_audit": {
@@ -4085,8 +4313,13 @@
       "state": "source-reconciled-partial",
       "sources": [
         "asterion/knowledge_character_isolation.py",
+        "asterion/knowledge_providers.py",
+        "asterion/knowledge_scene.py",
+        "asterion/knowledge_style.py",
+        "asterion/knowledge_style_study.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/illustration_constraints.py",
+        "asterion/owned/illustration_continuation_native.py",
         "asterion/owned/illustration_curves.py",
         "asterion/owned/illustration_native.py",
         "asterion/owned/illustration_projection.py",
@@ -4101,6 +4334,9 @@
         "asterion/owned/training.py",
         "asterion/owned/visual_tiling_native.py",
         "native/src/derivatives.rs",
+        "native/src/neutral_view.rs",
+        "native/src/neutral_view/studies.rs",
+        "native/src/neutral_view/study_images.rs",
         "native/src/owned_element.rs",
         "native/src/owned_image_stream.rs",
         "native/src/owned_image_stream_tests.rs",
@@ -4108,7 +4344,10 @@
         "native/src/owned_skin.rs",
         "native/src/owned_transport.rs",
         "native/src/owned_transport_sampling.rs",
-        "tests/test_character_isolation.py"
+        "tests/test_character_isolation.py",
+        "tests/test_native_analytic_drawing.py",
+        "tests/test_native_study_images.py",
+        "tests/test_native_style_construction.py"
       ],
       "future_tests": [
         "tests/test_native_analytic_drawing.py"
@@ -4120,7 +4359,9 @@
       "runtime_verified": false,
       "connected_source_changes": [
         "C19-RESUME-25",
-        "C19-FINAL-10"
+        "C19-FINAL-10",
+        "C19-FINAL-17",
+        "C19-FINAL-19"
       ],
       "source_audit": {
         "method": "static connected source inspection",
@@ -4138,8 +4379,11 @@
       "state": "source-reconciled-partial",
       "sources": [
         "asterion/knowledge_character_isolation.py",
+        "asterion/knowledge_scene.py",
+        "asterion/knowledge_style.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/illustration_constraints.py",
+        "asterion/owned/illustration_continuation_native.py",
         "asterion/owned/illustration_curves.py",
         "asterion/owned/illustration_native.py",
         "asterion/owned/illustration_projection.py",
@@ -4161,7 +4405,8 @@
         "native/src/owned_skin.rs",
         "native/src/owned_transport.rs",
         "native/src/owned_transport_sampling.rs",
-        "tests/test_character_isolation.py"
+        "tests/test_character_isolation.py",
+        "tests/test_native_analytic_drawing.py"
       ],
       "future_tests": [
         "tests/test_native_analytic_drawing.py"
@@ -4173,7 +4418,8 @@
       "runtime_verified": false,
       "connected_source_changes": [
         "C19-RESUME-25",
-        "C19-FINAL-10"
+        "C19-FINAL-10",
+        "C19-FINAL-19"
       ],
       "source_audit": {
         "method": "static connected source inspection",
@@ -4326,6 +4572,13 @@
       "state": "source-reconciled-partial",
       "sources": [
         "asterion/knowledge_motion.py",
+        "asterion/knowledge_motion_applicability.py",
+        "asterion/knowledge_motion_closure.py",
+        "asterion/knowledge_motion_native_closure_fit.py",
+        "asterion/knowledge_motion_native_evidence.py",
+        "asterion/knowledge_motion_native_fit.py",
+        "asterion/knowledge_motion_native_observer.py",
+        "asterion/knowledge_motion_observation.py",
         "asterion/knowledge_motion_retarget.py",
         "asterion/knowledge_motion_samples.py",
         "asterion/knowledge_providers.py",
@@ -4337,9 +4590,11 @@
         "asterion/owned/geometry_import.py",
         "asterion/owned/gif_export.py",
         "asterion/owned/independent_mechanics.py",
+        "asterion/owned/knowledge_reconstruction_native.py",
         "asterion/owned/mechanical_cooperation.py",
         "asterion/owned/mechanical_surface.py",
         "asterion/owned/motion_native.py",
+        "asterion/owned/motion_verification_native.py",
         "asterion/owned/networks.py",
         "asterion/owned/package.py",
         "asterion/owned/portable.py",
@@ -4366,6 +4621,7 @@
         "native/src/owned_mechanics_friction.rs",
         "native/src/owned_mechanics_interval.rs",
         "native/src/owned_mechanics_metric.rs",
+        "native/src/owned_mechanics_observation.rs",
         "native/src/owned_mechanics_rotation.rs",
         "native/src/owned_mechanics_solid.rs",
         "native/src/owned_mechanics_step.rs",
@@ -4387,7 +4643,8 @@
         "C19-RESUME-01",
         "C19-RESUME-21",
         "C19-RESUME-23",
-        "C19-RESUME-27"
+        "C19-RESUME-27",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -4407,6 +4664,7 @@
         "asterion/knowledge_music_evidence.py",
         "asterion/knowledge_music_native_fit.py",
         "asterion/owned/acoustics_native.py",
+        "asterion/owned/document_structural_native.py",
         "asterion/owned/dsp.py",
         "asterion/owned/executable_providers.py",
         "asterion/owned/experiment_authority.py",
@@ -4426,6 +4684,9 @@
         "asterion/owned/sound_voice.py",
         "asterion/owned/sound_voice_native.py",
         "asterion/owned/training.py",
+        "native/android/src/org/asterion/runtime/AudioTransport.java",
+        "native/android/src/org/asterion/runtime/NativeEditorialPane.java",
+        "native/android/src/org/asterion/runtime/NativeTextPane.java",
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/src/derivatives.rs",
         "native/src/native_acoustic_fit.rs",
@@ -4446,12 +4707,17 @@
         "native/src/native_resource_buffer.rs",
         "native/src/native_session.rs",
         "native/src/native_task_stage.rs",
+        "native/src/native_text_selection.rs",
         "native/src/neutral_view.rs",
+        "native/src/neutral_view/editorial.rs",
         "native/src/neutral_view/music.rs",
+        "native/src/neutral_view/music_detail.rs",
+        "native/src/neutral_view/music_spectrum.rs",
         "native/src/neutral_view/studies.rs",
         "native/src/operative/tasks.rs",
         "native/src/operative/tasks_stream.rs",
         "native/src/operative/tasks_vfs.rs",
+        "native/src/operative/text.rs",
         "native/src/owned_acoustics.rs",
         "native/src/owned_audio_blocks.rs",
         "native/src/owned_audio_stream.rs",
@@ -4459,6 +4725,7 @@
         "native/src/owned_inference.rs",
         "native/src/owned_signal.rs",
         "native/src/owned_signal_graph.rs",
+        "tests/test_native_audio_editorial_views.py",
         "tests/test_native_study_music.py"
       ],
       "future_tests": [
@@ -4477,7 +4744,8 @@
         "C19-RESUME-36",
         "C19-RESUME-45",
         "C19-FINAL-04",
-        "C19-FINAL-11"
+        "C19-FINAL-11",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
@@ -4553,6 +4821,7 @@
       "sources": [
         "asterion/knowledge_music_evidence.py",
         "asterion/knowledge_music_native_fit.py",
+        "asterion/owned/acoustics_native.py",
         "asterion/owned/discourse.py",
         "asterion/owned/discourse_native.py",
         "asterion/owned/document_continuation_native.py",
@@ -4577,6 +4846,8 @@
         "asterion/web/studio.js",
         "asterion/web/style.css",
         "native/android/nexus-corpus-contract-v1.json",
+        "native/android/src/org/asterion/runtime/AudioTransport.java",
+        "native/android/src/org/asterion/runtime/NativeEditorialPane.java",
         "native/android/src/org/asterion/runtime/NativePackage.java",
         "native/android/src/org/asterion/runtime/NativeTextPane.java",
         "native/android/src/org/asterion/runtime/NexusAcquisition.java",
@@ -4599,14 +4870,21 @@
         "native/src/native_tasks.rs",
         "native/src/native_text_selection.rs",
         "native/src/neutral_view.rs",
+        "native/src/neutral_view/editorial.rs",
+        "native/src/neutral_view/music.rs",
+        "native/src/neutral_view/music_detail.rs",
+        "native/src/neutral_view/music_spectrum.rs",
+        "native/src/neutral_view/studies.rs",
         "native/src/operative/conversation.rs",
         "native/src/operative/leases.rs",
         "native/src/operative/mod.rs",
         "native/src/operative/tasks.rs",
         "native/src/operative/text.rs",
+        "native/src/owned_acoustics.rs",
         "native/src/owned_codec.rs",
         "native/src/owned_document_codec.rs",
         "native/src/owned_inference.rs",
+        "tests/test_native_audio_editorial_views.py",
         "tests/test_native_document_output.py"
       ],
       "future_tests": [],
@@ -4620,7 +4898,8 @@
         "C19-RESUME-41",
         "C19-RESUME-43",
         "C19-FINAL-04",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
@@ -4641,11 +4920,13 @@
         "asterion/knowledge_geometry.py",
         "asterion/knowledge_projection.py",
         "asterion/knowledge_providers.py",
+        "asterion/owned/executable_providers.py",
         "asterion/owned/identification.py",
         "asterion/owned/identification_continuation_native.py",
         "asterion/owned/identification_correction_native.py",
         "asterion/owned/identification_default.py",
         "asterion/owned/identification_native.py",
+        "asterion/owned/identification_pages_native.py",
         "asterion/owned/identification_partitions.py",
         "asterion/owned/identification_partitions_native.py",
         "asterion/owned/networks.py",
@@ -4658,6 +4939,7 @@
         "asterion/owned/resolver.py",
         "asterion/owned/resolver_native.py",
         "asterion/owned/training.py",
+        "asterion/web/studio.js",
         "native/android/nexus-corpus-contract-v1.json",
         "native/android/src/org/asterion/runtime/NativePackage.java",
         "native/android/src/org/asterion/runtime/NexusCanonicalActions.java",
@@ -4674,12 +4956,15 @@
         "native/src/native_mechanism_continuation.rs",
         "native/src/native_program.rs",
         "native/src/native_recognition_calibration.rs",
+        "native/src/native_session.rs",
         "native/src/native_task_stage.rs",
         "native/src/neutral_view.rs",
         "native/src/neutral_view/identification.rs",
+        "native/src/neutral_view/recognition_pages.rs",
         "native/src/operative/conversation.rs",
         "native/src/owned_inference.rs",
-        "tests/test_articulated_character_projection.py"
+        "tests/test_articulated_character_projection.py",
+        "tests/test_owned_recognition_pages_native.py"
       ],
       "future_tests": [
         "tests/test_owned_identification_evidence.py"
@@ -4695,7 +4980,8 @@
         "C19-RESUME-07",
         "C19-RESUME-46",
         "C19-FINAL-02",
-        "C19-FINAL-09"
+        "C19-FINAL-09",
+        "C19-FINAL-16"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
@@ -4860,7 +5146,15 @@
       "sources": [
         "asterion/knowledge_laboratory.py",
         "asterion/knowledge_methodology_archive.py",
+        "asterion/knowledge_motion.py",
+        "asterion/knowledge_motion_applicability.py",
+        "asterion/knowledge_motion_closure.py",
+        "asterion/knowledge_motion_native_closure_fit.py",
+        "asterion/knowledge_motion_native_evidence.py",
         "asterion/knowledge_motion_native_fit.py",
+        "asterion/knowledge_motion_native_observer.py",
+        "asterion/knowledge_motion_observation.py",
+        "asterion/knowledge_motion_retarget.py",
         "asterion/knowledge_music_evidence.py",
         "asterion/knowledge_music_native_fit.py",
         "asterion/knowledge_providers.py",
@@ -4874,6 +5168,8 @@
         "asterion/knowledge_style_response.py",
         "asterion/knowledge_vocal_acquisition.py",
         "asterion/owned/acceleration_policy.py",
+        "asterion/owned/artwork_motion_dynamics.py",
+        "asterion/owned/artwork_motion_native.py",
         "asterion/owned/character_reconstruction_native.py",
         "asterion/owned/character_reconstruction_profile.py",
         "asterion/owned/closure_native.py",
@@ -4889,6 +5185,8 @@
         "asterion/owned/identification_native.py",
         "asterion/owned/knowledge_reconstruction_native.py",
         "asterion/owned/linguistic_acquisition_native.py",
+        "asterion/owned/mechanical_cooperation.py",
+        "asterion/owned/motion_verification_native.py",
         "asterion/owned/native_backend.py",
         "asterion/owned/native_corpus.py",
         "asterion/owned/networks.py",
@@ -4970,8 +5268,13 @@
         "native/src/owned_backward.rs",
         "native/src/owned_graph.rs",
         "native/src/owned_inference.rs",
+        "native/src/owned_mechanics.rs",
+        "native/src/owned_mechanics_continuous.rs",
+        "native/src/owned_mechanics_observation.rs",
+        "native/src/owned_mechanics_step.rs",
         "native/src/owned_training.rs",
         "tests/test_native_creator_conversation.py",
+        "tests/test_native_creator_experience.py",
         "tests/test_native_knowledge_reconstruction.py"
       ],
       "future_tests": [
@@ -5004,7 +5307,9 @@
         "C19-FINAL-05",
         "C19-FINAL-09",
         "C19-FINAL-12",
-        "C19-FINAL-13"
+        "C19-FINAL-13",
+        "C19-FINAL-15",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
@@ -5047,6 +5352,7 @@
         "asterion/owned/synthesis_native.py",
         "asterion/owned/training.py",
         "asterion/web/studio.js",
+        "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
         "native/android/src/org/asterion/runtime/PackageView.java",
         "native/src/derivatives.rs",
         "native/src/knowledge_native.rs",
@@ -5065,12 +5371,14 @@
         "native/src/native_creator_verify.rs",
         "native/src/native_evolution.rs",
         "native/src/native_experience.rs",
+        "native/src/native_input.rs",
         "native/src/native_input_store.rs",
         "native/src/native_invocation.rs",
         "native/src/native_kernels.rs",
         "native/src/native_learning_candidate.rs",
         "native/src/native_learning_cycle.rs",
         "native/src/native_learning_observation.rs",
+        "native/src/native_nexus_corpus.rs",
         "native/src/native_session.rs",
         "native/src/native_transactions.rs",
         "native/src/native_wire.rs",
@@ -5079,7 +5387,8 @@
         "native/src/owned_backward.rs",
         "native/src/owned_inference.rs",
         "native/src/owned_training.rs",
-        "tests/test_native_creator_conversation.py"
+        "tests/test_native_creator_conversation.py",
+        "tests/test_native_creator_experience.py"
       ],
       "future_tests": [
         "tests/test_knowledge_retention.py",
@@ -5100,7 +5409,8 @@
         "C19-RESUME-22",
         "C19-RESUME-26",
         "C19-RESUME-40",
-        "C19-FINAL-13"
+        "C19-FINAL-13",
+        "C19-FINAL-15"
       ],
       "source_review_scope": "Connected paths listed in source_continuation_changes; these changes do not discharge the entire requirement.",
       "source_audit": {
@@ -5191,7 +5501,8 @@
         "native/src/owned_graph.rs",
         "native/src/owned_inference.rs",
         "native/src/owned_training.rs",
-        "tests/test_native_creator_conversation.py"
+        "tests/test_native_creator_conversation.py",
+        "tests/test_native_creator_experience.py"
       ],
       "future_tests": [
         "tests/test_knowledge_retention.py",
@@ -5217,7 +5528,8 @@
         "C19-RESUME-40",
         "C19-FINAL-02",
         "C19-FINAL-12",
-        "C19-FINAL-13"
+        "C19-FINAL-13",
+        "C19-FINAL-15"
       ],
       "source_review_scope": "Connected source changes include the explicit implementation and remaining limits in source_continuation_changes; they do not discharge this whole requirement by association.",
       "source_audit": {
@@ -8457,18 +8769,18 @@
     "K01: Articulated perspective fitting, held-out occlusion reasoning, native independent primitive extraction with skin/shape/intrinsic/correspondence remapping, and proved historical vocal-closure reuse now have connected source. Mixed occluded pixels or primitives still require actual decomposition evidence; general intrinsic predicates over removed topology require independent reconstruction. Competence and acceptance remain unacquired.",
     "K02: Actual leaf-specific construction dispatch, selected niche archive, all-subset exploration and port-preserving crossover are connected. Broad joint concept abstraction/induction, higher-order artistic interaction and full independent population acceptance remain source/evidence work; do not replace them with taxonomy selection.",
     "K03: Preserve established connected per-version laws, construction, propagation and native interaction. Complete applicable independent native fixture recipes and acceptance integration; acquired quality/device evidence remains future.",
-    "K04: Actual raw paired-media role/geometry/color evidence, monotone palette/material-response fitting, studies and paired object traversal are connected. Native render-pass decomposition, registered matched-subject alignment and boundary-study comparison remain incomplete.",
-    "K05: Actual measured score/structure/instrument/fingerprint selectors, native modal/acoustic/mix fitting and matched listening are connected. Rich native phrase/harmony/lyric/acoustic representations and complete comparison parity remain source work.",
-    "K06: E04 invokes each selected same-revision Motion verifier with actual produced endpoint/material/topology/contact/flow observations. General conservation-ledger/event observation acquisition and automatic closure-binding population, continuous cyclic/spatial source fitting and all applicable independent physical interactions remain to complete.",
-    "K07: Asterion-side explicit one-authority Nexus contract, complete paged external canonical snapshot staging, taxonomy-defined recognition and transactional writeback are connected. External snapshot ID/counter/association/reference/closure consistency is under focused source correction. Partner implementation and native interoperability remain unverified.",
-    "E01: Owned image flow and analytic anatomy/constraint/contour/material routes produce actual PNGs in source. High-resolution image flow now has authenticated overview/detail tile continuation and streamed PNG8/16; analytic geometry/paint continuation and protected identity/appearance acceptance remain.",
+    "K04: Source-owned comparative/control/boundary studies, actual drawable pass encoding, protected-feature witnesses, native pass selection and independently checked landmark registration are connected by C19-FINAL-17. Artistic adequacy and independent acquired style acceptance remain unverified.",
+    "K05: Native source-grounded score/instrument/acoustic fitting and matched listening now include exact phrase/harmony/lyric/acoustic views and sample-based counterpart loops. General acoustic source mechanisms and independent expressive/identity acceptance remain.",
+    "K06: Actual interval storage/flux/event observation, E04 spatial/direct-2D wiring, inverse retarget equation binding, source-original/Ugoira-clock reread and all-nine closure fitting with evidenced applicability are connected in C19-FINAL-21. Independent geometric/contact scene completeness and actual physical/periodic acceptance remain separate.",
+    "K07: Versioned one-authority Nexus indexing/writeback and exact external canonical staging now guard session logical roots, profile-only baselines, immutable IDs, operational Character associations and namespace/relationship closure. Partner implementation and executed interoperability remain external/unverified.",
+    "E01: Owned image flow, overview/detail high-resolution tiles and analytic anatomy/constraint/visibility/contour/material stages now have authenticated continuation and actual conventional output paths. Arbitrary compressed-original streaming and independent identity/artistic acceptance remain.",
     "E02: Actual source-calibrated inverse transport and forward spectral transport now have full-sensor tile continuation, globally indexed pilot/production samples and lossless radiometric checkpoints. Sensor/noise acquisition breadth, general direct Knowledge physical constraints and independent physical-quality comparison remain.",
     "E03: Screened-Poisson/thin surface recovery, protected retopology/UV rebaking, camera/lens fitting, harmonic skin and held-out deformation checks now connect to editable GLB. Complete independent geometric pair/solid/contact/rendered-surface verification and remaining native asset edit correspondence.",
     "E04: Direct artwork and native spatial routes couple multiple Motion sources and invoke complete source-owned closure verification. Finish acquisition of event/flux/closure maps, applicable output-format/export equivalence and general spatial contact/history/SO(3) multi-chart behavior.",
     "E05: Long-form exact-clock composition, causal state, WAV/FLAC/stems, native matched listening and actual modal/room/convolution responses are connected. Broader feedback stability classes, general nonrectangular/diffuse acoustic inference and independent audible/novelty instruments remain.",
     "E06: Actual speech/singing/Character voice production, native linguistic and vocal reconstruction, overlapping gesture target fitting and coarticulation trajectories are connected. Complete broad source linguistic/expression control, native views and independent output verification.",
     "E07: Native grammar/morphology induction and long-source structural revision are connected through actual selected document actions, Unicode protected ranges, dependency invalidation and parse-back. Broad semantic/narrative construction, synchronized editorial comparison and independent long-form acceptance remain.",
-    "E08: Actual calibrated family admission, FP64 selective calibration from pinned disjoint evidence, authenticated depth-first partition/canonical paging and task-durable native Character comparisons are connected. Out-of-core ambiguity/candidate-result paging, independent perception coverage and all protected recognition acceptance remain.",
+    "E08: Source-bound calibration and actual canonical/Character comparisons now resume with one active candidate page, exact ranking reductions, retained full evidence pages and depth-first partition artifacts. Native/web readers expose verified page content and source masks. Actual full-scale throughput and independent recognition acceptance remain future.",
     "E09: Native original-evidence fitting, provider construction, isolated succession, durable population sweep and bounded Nexus source-window acquisition are connected. Automatic Creator experience now captures actual safe phase observations through a separate memory publication path. Resource-interrupted capture recovery, child accounting/lease renewal, broader graph/continuous-fragment abstraction and complete autonomous mechanism evolution remain.",
     "Preserve and finish all 102 requirement rows, 93 architecture-decision rows (85 ARC/INT/NCA and eight alternatives), and 117 Annex A clauses, including both separately keyed R01-R06 sets. No row is declared complete solely from file existence or commit count.",
     "Native experiment sequences admit exact host task/construction/evolution/conformance operations with independently captured paths, trust and grants. Concrete independent measurements and an Android view/device observation probe are now source-connected; finish all actual fixture recipes, protected evidence, device recovery and quality/owner instruments.",
@@ -8791,20 +9103,20 @@
       "K01: Articulated perspective fitting, held-out occlusion reasoning, native independent primitive extraction with skin/shape/intrinsic/correspondence remapping, and proved historical vocal-closure reuse now have connected source. Mixed occluded pixels or primitives still require actual decomposition evidence; general intrinsic predicates over removed topology require independent reconstruction. Competence and acceptance remain unacquired.",
       "K02: Actual leaf-specific construction dispatch, selected niche archive, all-subset exploration and port-preserving crossover are connected. Broad joint concept abstraction/induction, higher-order artistic interaction and full independent population acceptance remain source/evidence work; do not replace them with taxonomy selection.",
       "K03: Preserve established connected per-version laws, construction, propagation and native interaction. Complete applicable independent native fixture recipes and acceptance integration; acquired quality/device evidence remains future.",
-      "K04: Actual raw paired-media role/geometry/color evidence, monotone palette/material-response fitting, studies and paired object traversal are connected. Native render-pass decomposition, registered matched-subject alignment and boundary-study comparison remain incomplete.",
-      "K05: Actual measured score/structure/instrument/fingerprint selectors, native modal/acoustic/mix fitting and matched listening are connected. Rich native phrase/harmony/lyric/acoustic representations and complete comparison parity remain source work.",
-      "K06: E04 invokes each selected same-revision Motion verifier with actual produced endpoint/material/topology/contact/flow observations. General conservation-ledger/event observation acquisition and automatic closure-binding population, continuous cyclic/spatial source fitting and all applicable independent physical interactions remain to complete.",
-      "K07: Asterion-side explicit one-authority Nexus contract, complete paged external canonical snapshot staging, taxonomy-defined recognition and transactional writeback are connected. External snapshot ID/counter/association/reference/closure consistency is under focused source correction. Partner implementation and native interoperability remain unverified."
+      "K04: Source-owned comparative/control/boundary studies, actual drawable pass encoding, protected-feature witnesses, native pass selection and independently checked landmark registration are connected by C19-FINAL-17. Artistic adequacy and independent acquired style acceptance remain unverified.",
+      "K05: Native source-grounded score/instrument/acoustic fitting and matched listening now include exact phrase/harmony/lyric/acoustic views and sample-based counterpart loops. General acoustic source mechanisms and independent expressive/identity acceptance remain.",
+      "K06: Actual interval storage/flux/event observation, E04 spatial/direct-2D wiring, inverse retarget equation binding, source-original/Ugoira-clock reread and all-nine closure fitting with evidenced applicability are connected in C19-FINAL-21. Independent geometric/contact scene completeness and actual physical/periodic acceptance remain separate.",
+      "K07: Versioned one-authority Nexus indexing/writeback and exact external canonical staging now guard session logical roots, profile-only baselines, immutable IDs, operational Character associations and namespace/relationship closure. Partner implementation and executed interoperability remain external/unverified."
     ],
     "executables": [
-      "E01: Owned image flow and analytic anatomy/constraint/contour/material routes produce actual PNGs in source. High-resolution image flow now has authenticated overview/detail tile continuation and streamed PNG8/16; analytic geometry/paint continuation and protected identity/appearance acceptance remain.",
+      "E01: Owned image flow, overview/detail high-resolution tiles and analytic anatomy/constraint/visibility/contour/material stages now have authenticated continuation and actual conventional output paths. Arbitrary compressed-original streaming and independent identity/artistic acceptance remain.",
       "E02: Actual source-calibrated inverse transport and forward spectral transport now have full-sensor tile continuation, globally indexed pilot/production samples and lossless radiometric checkpoints. Sensor/noise acquisition breadth, general direct Knowledge physical constraints and independent physical-quality comparison remain.",
       "E03: Screened-Poisson/thin surface recovery, protected retopology/UV rebaking, camera/lens fitting, harmonic skin and held-out deformation checks now connect to editable GLB. Complete independent geometric pair/solid/contact/rendered-surface verification and remaining native asset edit correspondence.",
       "E04: Direct artwork and native spatial routes couple multiple Motion sources and invoke complete source-owned closure verification. Finish acquisition of event/flux/closure maps, applicable output-format/export equivalence and general spatial contact/history/SO(3) multi-chart behavior.",
       "E05: Long-form exact-clock composition, causal state, WAV/FLAC/stems, native matched listening and actual modal/room/convolution responses are connected. Broader feedback stability classes, general nonrectangular/diffuse acoustic inference and independent audible/novelty instruments remain.",
       "E06: Actual speech/singing/Character voice production, native linguistic and vocal reconstruction, overlapping gesture target fitting and coarticulation trajectories are connected. Complete broad source linguistic/expression control, native views and independent output verification.",
       "E07: Native grammar/morphology induction and long-source structural revision are connected through actual selected document actions, Unicode protected ranges, dependency invalidation and parse-back. Broad semantic/narrative construction, synchronized editorial comparison and independent long-form acceptance remain.",
-      "E08: Actual calibrated family admission, FP64 selective calibration from pinned disjoint evidence, authenticated depth-first partition/canonical paging and task-durable native Character comparisons are connected. Out-of-core ambiguity/candidate-result paging, independent perception coverage and all protected recognition acceptance remain.",
+      "E08: Source-bound calibration and actual canonical/Character comparisons now resume with one active candidate page, exact ranking reductions, retained full evidence pages and depth-first partition artifacts. Native/web readers expose verified page content and source masks. Actual full-scale throughput and independent recognition acceptance remain future.",
       "E09: Native original-evidence fitting, provider construction, isolated succession, durable population sweep and bounded Nexus source-window acquisition are connected. Automatic Creator experience now captures actual safe phase observations through a separate memory publication path. Resource-interrupted capture recovery, child accounting/lease renewal, broader graph/continuous-fragment abstraction and complete autonomous mechanism evolution remain."
     ],
     "acceptance": [
@@ -15478,7 +15790,8 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-RESUME-08"
+        "C19-RESUME-08",
+        "C19-FINAL-17"
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "source_audit": {
@@ -15516,7 +15829,8 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-RESUME-08"
+        "C19-RESUME-08",
+        "C19-FINAL-17"
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "source_audit": {
@@ -15563,7 +15877,8 @@
       "runtime_verified": false,
       "related_scope_changes": [
         "C19-RESUME-08",
-        "C19-RESUME-45"
+        "C19-RESUME-45",
+        "C19-FINAL-17"
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "source_audit": {
@@ -15623,7 +15938,8 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-FINAL-11"
+        "C19-FINAL-11",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -15657,7 +15973,8 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-FINAL-11"
+        "C19-FINAL-11",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -15700,7 +16017,8 @@
       "runtime_verified": false,
       "related_scope_changes": [
         "C19-RESUME-45",
-        "C19-FINAL-11"
+        "C19-FINAL-11",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -15736,7 +16054,8 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-RESUME-01"
+        "C19-RESUME-01",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "related_source_changes": [
@@ -15777,7 +16096,8 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-RESUME-01"
+        "C19-RESUME-01",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "related_source_changes": [
@@ -15827,7 +16147,8 @@
       "runtime_verified": false,
       "related_scope_changes": [
         "C19-RESUME-01",
-        "C19-RESUME-45"
+        "C19-RESUME-45",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "related_source_changes": [
@@ -15871,7 +16192,8 @@
         "C19-RESUME-02",
         "C19-RESUME-06",
         "C19-RESUME-07",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -15910,7 +16232,8 @@
         "C19-RESUME-02",
         "C19-RESUME-06",
         "C19-RESUME-07",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -15949,7 +16272,8 @@
         "C19-RESUME-02",
         "C19-RESUME-06",
         "C19-RESUME-07",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -15988,7 +16312,8 @@
         "C19-RESUME-02",
         "C19-RESUME-06",
         "C19-RESUME-07",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-14"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -16223,7 +16548,9 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-FINAL-10"
+        "C19-FINAL-10",
+        "C19-FINAL-17",
+        "C19-FINAL-19"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
@@ -16258,7 +16585,9 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-FINAL-10"
+        "C19-FINAL-10",
+        "C19-FINAL-17",
+        "C19-FINAL-19"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
@@ -16293,7 +16622,9 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-FINAL-10"
+        "C19-FINAL-10",
+        "C19-FINAL-17",
+        "C19-FINAL-19"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
@@ -16547,7 +16878,8 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-RESUME-01"
+        "C19-RESUME-01",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "related_source_changes": [
@@ -16583,7 +16915,8 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-RESUME-01"
+        "C19-RESUME-01",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "related_source_changes": [
@@ -16619,7 +16952,8 @@
       "precedence": "Final owner clarification and Checkpoint19 code-only boundary override historical phase statements; functional outcome remains binding.",
       "runtime_verified": false,
       "related_scope_changes": [
-        "C19-RESUME-01"
+        "C19-RESUME-01",
+        "C19-FINAL-21"
       ],
       "source_review_scope": "Derivative-level connected changes are related evidence only; this individual clause remains open until its complete interaction/content path is reconciled.",
       "related_source_changes": [
@@ -16656,7 +16990,8 @@
       "runtime_verified": false,
       "related_scope_changes": [
         "C19-RESUME-14",
-        "C19-FINAL-11"
+        "C19-FINAL-11",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -16688,7 +17023,8 @@
       "runtime_verified": false,
       "related_scope_changes": [
         "C19-RESUME-14",
-        "C19-FINAL-11"
+        "C19-FINAL-11",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -16720,7 +17056,8 @@
       "runtime_verified": false,
       "related_scope_changes": [
         "C19-RESUME-14",
-        "C19-FINAL-11"
+        "C19-FINAL-11",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -16868,7 +17205,8 @@
       "runtime_verified": false,
       "related_scope_changes": [
         "C19-RESUME-05",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -16923,7 +17261,8 @@
       "runtime_verified": false,
       "related_scope_changes": [
         "C19-RESUME-05",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -16978,7 +17317,8 @@
       "runtime_verified": false,
       "related_scope_changes": [
         "C19-RESUME-05",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-18"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -17014,7 +17354,8 @@
       "related_scope_changes": [
         "C19-RESUME-02",
         "C19-RESUME-07",
-        "C19-FINAL-09"
+        "C19-FINAL-09",
+        "C19-FINAL-16"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -17047,7 +17388,8 @@
       "related_scope_changes": [
         "C19-RESUME-02",
         "C19-RESUME-07",
-        "C19-FINAL-09"
+        "C19-FINAL-09",
+        "C19-FINAL-16"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -17080,7 +17422,8 @@
       "related_scope_changes": [
         "C19-RESUME-02",
         "C19-RESUME-07",
-        "C19-FINAL-09"
+        "C19-FINAL-09",
+        "C19-FINAL-16"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "source_audit": {
@@ -17122,7 +17465,8 @@
         "C19-RESUME-12",
         "C19-RESUME-13",
         "C19-FINAL-09",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-15"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
@@ -17171,7 +17515,8 @@
         "C19-RESUME-12",
         "C19-RESUME-13",
         "C19-FINAL-09",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-15"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
@@ -17220,7 +17565,8 @@
         "C19-RESUME-12",
         "C19-RESUME-13",
         "C19-FINAL-09",
-        "C19-FINAL-12"
+        "C19-FINAL-12",
+        "C19-FINAL-15"
       ],
       "source_review_scope": "Related connected implementations and remaining defects are recorded in the latest source_continuation_changes; previous audit conclusions are historical where these actual paths supersede them. This clause is not upgraded without complete connected-path reconciliation.",
       "related_source_changes": [
@@ -19733,7 +20079,228 @@
         "native/src/native_experience.rs"
       ],
       "trace": "Creator start captures actual host-assigned development/construction source/work/rights and a separately signed safe origin. Per-phase observation captures bounded actual source/fit/constructor receipts; protected inspection/test/review/publication phases yield nonlearnable audits excluding sealed evidence. A signed pending queue appends idempotent experiences through a separately opened current-head memory child, preserving the active producer revision and checking actual record/closure equivalence before recovery.",
-      "remaining": "Resource-exhausted observation-capture recovery, exact memory-child resource accounting/lease renewal and expanded independent acceptance counterexamples remain source hardening. No acquired experience, product run or competence claim.",
+      "remaining": "Exact interrupted observation/counter recovery, child accounting, source-work reservation, lease renewal and automatic terminal queue drain now have connected source in C19-FINAL-15. Actual acquired experience and independent acceptance remain future.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-14",
+      "requirements": [
+        "F10",
+        "F13",
+        "F16",
+        "F24",
+        "F25",
+        "K07.1",
+        "K07.2"
+      ],
+      "paths": [
+        "native/src/canonical_catalog.rs",
+        "native/src/canonical_external.rs",
+        "native/src/canonical_series.rs",
+        "native/src/canonical_series_external.rs",
+        "native/src/native_canonical_session.rs",
+        "native/android/nexus-corpus-contract-v1.json"
+      ],
+      "trace": "Canonical maintenance receives the session logical semantic roots explicitly. External staging pins profile content and nonprofile baselines, preserves local operational Character associations, rejects forged pending state/immutable entry or header changes, validates SE namespace definitions and complete target/cardinality/lifecycle/cycle/inverse relationships, and checks exact authority-defined recognition families.",
+      "remaining": "Actual Core/Nexus partner implementation and independent concurrent publication/recovery/device acceptance remain unverified. These guards do not create a second canonical authority.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-15",
+      "requirements": [
+        "F01",
+        "F12",
+        "F19",
+        "E09.2",
+        "E09.3",
+        "E09.4"
+      ],
+      "paths": [
+        "native/src/native_creator.rs",
+        "native/src/native_creator_experience.rs",
+        "native/src/native_experience.rs",
+        "native/src/native_nexus_corpus.rs",
+        "native/src/native_corpus_acquisition.rs",
+        "native/src/native_input.rs",
+        "native/android/src/org/asterion/runtime/NexusCorpusClient.java",
+        "tests/test_native_creator_experience.py"
+      ],
+      "trace": "Creator source/work/partition assignment is durably CAS-reserved before any observer. Observation retry retains exact original counters and a capture-pending marker; fresh budgets cannot erase consumed work. A separately signed safe origin excludes sealed/review truth, latest-head memory appends preserve the frozen producer closure, and renewed handles must match immutable scope. Terminal UI/collection runners drain pending memory enrollment. Nexus actual provenance/groups/memoryRights are retained without inferred rights or source-work identity.",
+      "remaining": "Host-assigned memory policy and valid source grants remain necessary. Nexus partner must provide the versioned actual optional rights/work fields; no acquired experience or tested interoperability is claimed.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-16",
+      "requirements": [
+        "F01",
+        "F06",
+        "F09",
+        "F12",
+        "E08.1"
+      ],
+      "paths": [
+        "asterion/owned/identification_pages_native.py",
+        "asterion/owned/identification_continuation_native.py",
+        "asterion/owned/executable_providers.py",
+        "native/src/neutral_view/recognition_pages.rs",
+        "native/src/neutral_view/identification.rs",
+        "native/src/neutral_view.rs",
+        "native/src/native_session.rs",
+        "asterion/web/studio.js",
+        "tests/test_owned_recognition_pages_native.py"
+      ],
+      "trace": "Native E08 resumes one active canonical comparison page until all retained Character searches finish, encodes complete candidate graphs and rejection traces as actual JSON artifacts, and reduces exact counts/best/runner/missing statistics with source-page references. Depth-first partition work materializes one complete subject-mask alternative per output page. Authenticated task checkpoints retain the artifact index, while native/web inspection verifies actual byte/content hashes, source, subject, scope and row coverage before exposing page values or masks. No ambiguity alternative or missing comparison is silently discarded.",
+      "remaining": "Artifact-index metadata remains explicitly accounted by task resource grants. Actual 50,000-identity memory/throughput and independent recognition/uncertainty acceptance are future execution, not inferred from source.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-17",
+      "requirements": [
+        "F09",
+        "K04.1",
+        "K04.2",
+        "E01.1"
+      ],
+      "paths": [
+        "asterion/knowledge_style_study.py",
+        "asterion/knowledge_style.py",
+        "asterion/knowledge_providers.py",
+        "native/src/neutral_view/studies.rs",
+        "native/src/neutral_view/study_images.rs",
+        "native/src/neutral_view.rs",
+        "tests/test_native_study_images.py",
+        "tests/test_native_style_construction.py"
+      ],
+      "trace": "Style studies run actual source-owned rules on the retained same subject/seed, separately retain source and drawable passes with actual PNG encoding, retain nondrawable spatial stages as construction, execute actual control/boundary variants, and preserve protected-feature witnesses. Native pass selection preserves ancestor transforms/opacity; fit-landmark homographies require separate withheld coordinates and reject poles/rank failures. Native registered overlay/difference uses premultiplied linear-sRGB pixels and alpha. Failed variants/alignment remain explicit incomplete evidence.",
+      "remaining": "Artistic adequacy, identity preservation, actual generated comparative studies and independent acquired style acceptance require the separately authorized execution phase.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-18",
+      "requirements": [
+        "F09",
+        "F12",
+        "K05.1",
+        "K05.2",
+        "E05.1",
+        "E07.1"
+      ],
+      "paths": [
+        "native/src/neutral_view/editorial.rs",
+        "native/src/neutral_view/music.rs",
+        "native/src/neutral_view/music_detail.rs",
+        "native/src/neutral_view/music_spectrum.rs",
+        "native/src/neutral_view/studies.rs",
+        "native/src/native_text_selection.rs",
+        "native/src/operative/text.rs",
+        "native/android/src/org/asterion/runtime/NativeEditorialPane.java",
+        "native/android/src/org/asterion/runtime/NativeTextPane.java",
+        "native/android/src/org/asterion/runtime/AudioTransport.java",
+        "native/android/src/org/asterion/runtime/PackageView.java",
+        "asterion/owned/document_structural_native.py",
+        "native/src/owned_acoustics.rs",
+        "asterion/owned/acoustics_native.py",
+        "tests/test_native_audio_editorial_views.py"
+      ],
+      "trace": "Native musical phrase/harmony/lyric/acoustic views select actual source relationships; original-precision bounded Hann/STFT windows and sample-accurate phrase loops retain exact source/clock anchors across counterpart switching. Editorial views retain and compare original/revised/deleted Unicode units through exact source pins and scalar ranges; changed interiors do not invent alignment. Streaming convolution now uses a compensated direct head with FFT tail and no artificial block latency, with schema-bound interruption state and actual cost counts.",
+      "remaining": "General nonrectangular/diffuse acoustic fitting and further verified stable feedback remain ASRC-009. Musical/editorial quality, Android playback and numerical behavior remain unexecuted.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-19",
+      "requirements": [
+        "F01",
+        "F06",
+        "F12",
+        "E01.1",
+        "E01.2"
+      ],
+      "paths": [
+        "asterion/owned/illustration_continuation_native.py",
+        "asterion/owned/illustration_native.py",
+        "asterion/owned/illustration_curves.py",
+        "asterion/owned/illustration_projection.py",
+        "asterion/owned/production_native.py",
+        "asterion/owned/executable_providers.py",
+        "asterion/knowledge_scene.py",
+        "asterion/knowledge_style.py",
+        "tests/test_native_analytic_drawing.py"
+      ],
+      "trace": "Analytic E01 has authenticated retained Gauss-Newton, projected-face, visibility-paint, contour/ray, cubic and stroke stages using the existing equations. Exact request/revision/dependency scope prevents stale resume; supplied native drawings bypass unused learned decoding. Final authority retains the actual unpainted source solution and incomplete proposals remain explicit.",
+      "remaining": "Arbitrary compressed-original bounded decoding/streaming remains ASRC-007; artistic and protected-identity acceptance are later authorized work.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-20",
+      "requirements": [
+        "F01",
+        "F06",
+        "F09",
+        "F12",
+        "F22"
+      ],
+      "paths": [
+        "native/acceleration/asterion_accel.h",
+        "native/acceleration/driver.cpp",
+        "native/acceleration/embed_spirv.py",
+        "native/android/build.sh",
+        "native/src/native_acceleration.rs"
+      ],
+      "trace": "Failed Vulkan buffer binding/mapping destroys the allocation before pool reuse. Native NEON kernels poll cancellation/deadline/thermal state inside bounded loops, retain actual Android hardware/code/RSS identity, and include Rust compiler/flags in qualification scope. Future cancellation/thermal/no-false-dispatch cases are authored only.",
+      "remaining": "No QNN/Vulkan/NEON path, performance, compiler linkage or device qualification has been executed in this code-only phase.",
+      "state": "connected-source-partial-obligation",
+      "runtime_verified": false,
+      "tests_executed": false
+    },
+    {
+      "id": "C19-FINAL-21",
+      "requirements": [
+        "F01",
+        "F09",
+        "F12",
+        "K06.1",
+        "K06.2",
+        "E04.1",
+        "E09.2"
+      ],
+      "paths": [
+        "asterion/knowledge_motion.py",
+        "asterion/knowledge_motion_closure.py",
+        "asterion/knowledge_motion_retarget.py",
+        "asterion/knowledge_motion_applicability.py",
+        "asterion/knowledge_motion_native_fit.py",
+        "asterion/knowledge_motion_native_closure_fit.py",
+        "asterion/knowledge_motion_native_evidence.py",
+        "asterion/knowledge_motion_native_observer.py",
+        "asterion/knowledge_motion_observation.py",
+        "asterion/knowledge_providers.py",
+        "asterion/owned/artwork_motion_dynamics.py",
+        "asterion/owned/artwork_motion_native.py",
+        "asterion/owned/mechanical_cooperation.py",
+        "asterion/owned/motion_verification_native.py",
+        "asterion/owned/executable_providers.py",
+        "asterion/owned/knowledge_reconstruction_native.py",
+        "native/src/owned_mechanics.rs",
+        "native/src/owned_mechanics_continuous.rs",
+        "native/src/owned_mechanics_step.rs",
+        "native/src/owned_mechanics_observation.rs"
+      ],
+      "trace": "Native observe-path evaluates actual solved endpoint storage, interval-enclosed flux integrals and event predicate partitions over retained linear/Hermite trajectories, preserving explicit numerical uncertainty. Motion-owned observer equations undergo inverse-retarget substitution and actual solver channel binding. Both direct 2D and native 3D E04 paths consume these records. K06 acquisition rereads original bytes and Ugoira clocks, fits all nine closure categories with evidenced applicability and separates fit/selection work observations before observer publication.",
+      "remaining": "Compilation, native integration, broad physical/artistic competence, fully independent geometric scene/contact completeness and end-to-end cyclic/spatial acceptance remain unexecuted or explicitly open in ASRC-008/013; source-path connection is not empirical conservation or quality evidence.",
       "state": "connected-source-partial-obligation",
       "runtime_verified": false,
       "tests_executed": false
@@ -19960,10 +20527,10 @@
     "active_connected_source_defects": "implementation/checkpoint19_remaining_source_defects.json"
   },
   "last_remote_preservation": {
-    "commit": "9692ff0837343d355d1460063b1cec0bcd6eb305",
-    "tree": "9ca630efae0f1388484cc0e6550130ad0b9ed70d",
-    "local_checkpoint": "5d1690af2c3ff42b963b69655c05e66f2de3818c",
-    "phase": "unexecuted-source-only",
+    "commit": "02654709ef3397bdfa49d08447afb79ffce9ecbd",
+    "tree": "290b288cdf5059db687a7ad2ce8467bd3e05572a",
+    "local_checkpoint": "267e8f9b68a689b9027cc6e6182028c5415f5775",
+    "phase": "strictly-code-only",
     "date": "2026-12-07"
   },
   "acceptance_gates": [

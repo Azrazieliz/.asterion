@@ -71,7 +71,9 @@ class Vulkan {
     uint64_t allocated()const{uint64_t n=0;for(auto&b:buffers)n=checked_add(n,b.allocation);return n;}
     void allocation(Buffer&b,VkDeviceSize bytes,uint64_t maximum){
         bytes=std::max<VkDeviceSize>(bytes,4);if(bytes>props.limits.maxStorageBufferRange)throw Failure(AST_UNSUPPORTED,"tensor requires smaller admitted native tiles than Vulkan storage range");
-        if(b.size>=bytes&&allocated()<=maximum)return;destroy(b);
+        // A failed bind/map must never leave a reusable, merely sized buffer.
+        if(b.handle&&b.memory&&b.mapped&&b.size>=bytes&&allocated()<=maximum)return;destroy(b);
+        try{
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};info.size=bytes;info.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
         vkcheck(vkCreateBuffer(device,&info,nullptr,&b.handle),"vkCreateBuffer");VkMemoryRequirements need{};vkGetBufferMemoryRequirements(device,b.handle,&need);
         if(checked_add(allocated(),need.size)>maximum)throw Failure(AST_LIMIT,"Vulkan persistent buffer residency exceeds invocation grant");
@@ -82,6 +84,7 @@ class Vulkan {
         vkcheck(vkAllocateMemory(device,&alloc,nullptr,&b.memory),"vkAllocateMemory");b.allocation=need.size;b.size=bytes;
         vkcheck(vkBindBufferMemory(device,b.handle,b.memory,0),"vkBindBufferMemory");vkcheck(vkMapMemory(device,b.memory,0,VK_WHOLE_SIZE,0,&b.mapped),"vkMapMemory");
         b.coherent=(memories.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
+        }catch(...){destroy(b);throw;}
     }
     void flush(Buffer&b){if(b.coherent)return;VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};range.memory=b.memory;range.offset=0;range.size=VK_WHOLE_SIZE;vkcheck(vkFlushMappedMemoryRanges(device,1,&range),"vkFlushMappedMemoryRanges");}
     void upload(Buffer&b,const void*data,size_t bytes,AstReceiptV1&receipt){
@@ -199,6 +202,17 @@ extern "C" int asterion_accel_cache_read_v1(uint32_t backend,void*bytes,uint64_t
 extern "C" int asterion_accel_cache_write_v1(uint32_t backend,const void*bytes,uint64_t length){try{if(!bytes&&length)return AST_INVALID;if(backend==AST_BACKEND_QNN_HTP)return ast::qnn_cache_write(bytes,length);if(backend!=AST_BACKEND_VULKAN)return AST_INVALID;if(!ast::vulkan)ast::vulkan=std::make_unique<ast::Vulkan>();return ast::vulkan->write(bytes,length);}catch(...){return AST_UNAVAILABLE;}}
 extern "C" void asterion_accel_trim_v1(){if(ast::vulkan)ast::vulkan->trim();ast::qnn_trim();}
 extern "C" void asterion_accel_thermal_v1(uint32_t status){if(status<=6)ast::thermal.store(status);}
+extern "C" uint32_t asterion_accel_thermal_status_v1(){return ast::thermal_status();}
+extern "C" int asterion_accel_host_receipt_v1(AstReceiptV1*receipt){
+    if(!receipt)return AST_INVALID;std::memset(receipt,0,sizeof(*receipt));receipt->abi=AST_ACCEL_ABI;receipt->backend=AST_BACKEND_CPU_NEON;receipt->precision=AST_F32;
+    receipt->thermal_status=ast::thermal_status();receipt->process_rss_before=ast::process_rss();receipt->process_rss_after=receipt->process_rss_before;receipt->system_available_bytes=ast::available_memory();
+    std::strncpy(receipt->driver_digest,ASTERION_ACCELERATION_CODE_DIGEST,sizeof(receipt->driver_digest)-1);ast::hardware_identity(receipt->hardware_identity,sizeof(receipt->hardware_identity));
+#if defined(__aarch64__)
+    receipt->status=AST_OK;return AST_OK;
+#else
+    receipt->status=AST_UNSUPPORTED;return AST_UNSUPPORTED;
+#endif
+}
 
 extern "C" int asterion_accel_library_path_v1(const char*path){if(!path||path[0]!='/'||std::strchr(path,';')||std::strchr(path,'\n'))return AST_INVALID;
     // Android Context supplies this directory before first HTP use. It contains

@@ -49,7 +49,7 @@ def cooperation_schema(limits):
             "evidence":arr(label,limits["evidence"],1)}),limits["motion_sources"])}
 
 
-def cooperation_functions(namespace,plan):
+def scalar_functions():
     functions={}
     expression=var("expression")
     operations=("add","sub","mul","div","neg","sqrt","sin","cos","exp","log","atan2","min","max","sinc-sqrt","cos-sqrt")
@@ -70,6 +70,12 @@ def cooperation_functions(namespace,plan):
         branch(compare("eq",get(expression,"/op"),const("velocity")),at(var("velocity"),get(expression,"/index")),
         branch(compare("eq",get(expression,"/op"),const("time")),var("time"),operation)))))
     functions["motion.scalar"] = function(["expression","q","velocity","time"],scalar)
+    return functions
+
+
+def cooperation_functions(namespace,plan):
+    functions=scalar_functions()
+    expression=var("expression")
     source=var("source")
     def scope(handle):
         return {"op":"object","entries":{"op":"filter","value":{"op":"entries","value":handle},"itemName":"field",

@@ -1085,6 +1085,31 @@ async function production(card, expanded) {
   const history = retainedTasks(card, output, expanded); if (history) box.append(history);
   if (state.file.profile.startsWith("E") && state.file.clips?.length) { const clips = el("details", null, "native-details"); clips.append(el("summary", "Knowledge in this task")); for (const clip of state.file.clips) { const row = el("div", null, "clipped-knowledge"); row.append(button(clip.title || clip.namespace, () => selectNative(clip.object || clip.namespace)), button("Detach", async () => { await rpc("clipDetach", { namespace: clip.namespace, revision: clip.revision }); await load(); })); clips.append(row); } box.append(clips); } return box;
 }
+function recognitionPageBrowser(card, pagePath, title) {
+  const box = el("details", null, "native-details"), content = el("div"); box.append(el("summary", title), content);
+  let loading = false, loaded = false;
+  const open = async (pointer = "/content", offset = 0) => {
+    const reply = await rpc("viewRecognitionEvidence", { ...nativePin(card), object: card.id, operation: "read", pagePath, pointer });
+    const value = reply.value, controls = el("div", null, "view-controls"); content.replaceChildren(controls);
+    if (pointer !== "/content") controls.append(button("Parent field", () => open(pointer.slice(0, pointer.lastIndexOf("/")))));
+    controls.append(button("Select this evidence", async () => {
+      const selected = await rpc("viewRecognitionEvidence", { ...nativePin(card), object: card.id, operation: "open", pagePath, pointer });
+      state.selection = selected.selection;
+    }));
+    content.append(el("p", pointer, "caption"));
+    if (value === null || typeof value !== "object") { content.append(el("pre", typeof value === "string" ? value : JSON.stringify(value), "copy")); return; }
+    const rows = Array.isArray(value) ? value.map((v, i) => [String(i), v]) : Object.entries(value), end = Math.min(rows.length, offset + 24);
+    for (let index = offset; index < end; index++) { const [key, child] = rows[index], path = pointer + "/" + key.replaceAll("~", "~0").replaceAll("/", "~1");
+      const summary = Array.isArray(child) ? `${child.length} actual entries` : child && typeof child === "object" ? `${Object.keys(child).length} recorded fields` : String(child);
+      content.append(button(`${words(key)} · ${summary.length > 100 ? summary.slice(0, 100) + "…" : summary}`, () => open(path), "source-link"));
+    }
+    if (offset > 0) controls.append(button("Previous values", () => open(pointer, Math.max(0, offset - 24))));
+    if (end < rows.length) controls.append(button("Next values", () => open(pointer, end)));
+  };
+  box.addEventListener("toggle", async () => { if (!box.open || loaded || loading) return; loading = true;
+    try { await open(); loaded = true; } catch (failure) { error(failure); } finally { loading = false; }
+  }); return box;
+}
 function identificationView(card, expanded) {
   const v = card.native, box = el("div", null, "identification-result"), toolbar = el("div", null, "view-controls"),
     stateLabel = el("p", words(v.interpretationState || "unresolved interpretation"), "caption"),
@@ -1114,9 +1139,16 @@ function identificationView(card, expanded) {
   }
   const maskCanvas = el("canvas", null, "identification-mask"), landmarks = svg("svg", { viewBox: `0 0 ${width} ${height}`, "aria-label": "Actual measured source landmarks" });
   landmarks.classList.add("identification-landmarks"); stage.append(maskCanvas, landmarks); viewport.append(stage, choices); layout.append(viewport, detail);
-  let readingIndex = 0, partitionIndex = null, subjects = [], subjectsPath = "", decisions = [], decisionsPath = "";
+  let readingIndex = 0, partitionIndex = null, partitionPage = null, subjects = [], subjectsPath = "", decisions = [], decisionsPath = "";
   const nativePath = parts => "/" + parts.map(part => String(part).replaceAll("~", "~0").replaceAll("/", "~1")).join("/");
-  const selectPath = path => selectFeature(card, { nativePath: path });
+  const selectPath = async path => {
+    const prefix = `/interpretations/${readingIndex}/partitions/alternatives/`;
+    if (partitionPage && path.startsWith(prefix)) {
+      const selected = await rpc("viewRecognitionEvidence", { ...nativePin(card), object: card.id, operation: "open",
+        pagePath: partitionPage.path, pointer: "/content/alternatives/" + path.slice(prefix.length) }); state.selection = selected.selection; return selected;
+    }
+    return selectFeature(card, { nativePath: path });
+  };
   const table = (values, path, title) => { const section = el("section", null, "detail-section"), rows = el("table", null, "evidence-table"); section.append(el("h3", title));
     const head = el("thead"), header = el("tr"); for (const text of ["Observed role", "Retained value", "Evidence state"]) header.append(el("th", text)); head.append(header); rows.append(head);
     const body = el("tbody"); for (const [key, value] of Object.entries(values || {})) { const row = el("tr"), name = el("td"), observed = el("td"), status = el("td");
@@ -1154,7 +1186,15 @@ function identificationView(card, expanded) {
     const decisionIndex = decisions.findIndex(value => value.subject === subject.identity), decision = decisions[decisionIndex];
     detail.append(el("p", decision?.identity ? `Identity: ${display(decision.identity)}` : "Identity remains unresolved.", "identification-status"));
     if (decision) { const section = el("section", null, "detail-section"); section.append(el("h3", words(decision.status || "Identification evidence")),
-      button("Inspect identity evidence", () => selectPath(`${decisionsPath}/${decisionIndex}`), "source-link"), valueView(decision, card)); detail.append(section); }
+      button("Inspect identity evidence", () => selectPath(`${decisionsPath}/${decisionIndex}`), "source-link"), valueView(decision, card));
+      const pageOwners = decision.members?.length ? decision.members : [decision];
+      for (const owner of pageOwners) for (const [pageIndex, page] of (owner.candidatePages || []).entries()) {
+        const sourceReading = interpretations[page.selection.reading], sourceIndex = sourceReading?.identifications?.findIndex(row => row.subject === page.selection.subject);
+        if (sourceIndex === undefined || sourceIndex < 0 || sourceReading.identifications[sourceIndex].candidatePages?.[pageIndex]?.resource !== page.resource)
+          throw new Error("Comparison evidence page has no exact retained observed-subject owner.");
+        section.append(recognitionPageBrowser(card, `/interpretations/${page.selection.reading}/identifications/${sourceIndex}/candidatePages/${pageIndex}`,
+          `Actual comparison page ${pageIndex + 1} · ${page.selection.count} candidates`));
+      } detail.append(section); }
     const members = subject.members?.length ? subject.members : [subject];
     for (const [memberIndex, member] of members.entries()) { const path = subject.members?.length ? `${subjectsPath}/${index}/members/${memberIndex}` : `${subjectsPath}/${index}`;
       detail.append(table(member.observations, `${path}/observations`, members.length > 1 ? `Region ${member.region + 1}` : "Subject observations"));
@@ -1164,13 +1204,16 @@ function identificationView(card, expanded) {
     }
     if (inspect) await selectPath(`${subjectsPath}/${index}`);
   };
-  const readingSelect = el("select"), partitionSelect = el("select"); readingSelect.setAttribute("aria-label", "Retained interpretation"); partitionSelect.setAttribute("aria-label", "Subject partition");
+  const readingSelect = el("select"), partitionSelect = el("select"), partitionPageSelect = el("select"); partitionPageSelect.setAttribute("aria-label", "Retained partition evidence page"); readingSelect.setAttribute("aria-label", "Retained interpretation"); partitionSelect.setAttribute("aria-label", "Subject partition");
   const imageFacts = el("section", null, "identification-image-facts");
   const update = () => { clearMask(); choices.replaceChildren(); detail.replaceChildren(); const reading = interpretations[readingIndex]; imageFacts.replaceChildren();
     if (!reading) { unavailable(detail, "The owned analysis retained no complete interpretation. Its source evidence and correction record remain available."); return; }
-    const alternatives = reading.partitions?.alternatives || []; partitionSelect.replaceChildren();
+    const alternatives = partitionPage?.alternatives || reading.partitions?.alternatives || []; partitionSelect.replaceChildren(); partitionPageSelect.replaceChildren();
+    const inline = el("option", "Region observations / inline partition"); inline.value = ""; partitionPageSelect.append(inline);
+    for (const [index, page] of (reading.partitions?.alternativePages || []).entries()) { const option = el("option", `Evidence page ${index + 1} · ${page.selection.count} alternatives`); option.value = String(index); partitionPageSelect.append(option); }
+    partitionPageSelect.value = partitionPage === null ? "" : String(partitionPage.index);
     const regions = el("option", "Individual region observations"); regions.value = ""; partitionSelect.append(regions);
-    alternatives.forEach((value, index) => { const option = el("option", `Subject partition ${index + 1} · ${value.subjects?.length ?? 0} subjects`); option.value = String(index); partitionSelect.append(option); });
+    alternatives.forEach((value, index) => { const option = el("option", `Subject partition ${(partitionPage?.start || 0) + index + 1} · ${value.subjects?.length ?? 0} subjects`); option.value = String(index); partitionSelect.append(option); });
     if (partitionIndex !== null && !alternatives[partitionIndex]) partitionIndex = null;
     partitionSelect.value = partitionIndex === null ? "" : String(partitionIndex);
     const partition = partitionIndex === null ? null : alternatives[partitionIndex]; subjects = partition?.subjects || reading.subjects || []; decisions = partition?.identifications || reading.identifications || [];
@@ -1185,7 +1228,17 @@ function identificationView(card, expanded) {
     if (subjects.length === 1) showSubject(0, false).catch(error); else detail.append(el("p", subjects.length ? "Select an actual subject region to inspect its evidence and identity alternatives." : "This interpretation retains no established subject region.", "copy"));
   };
   interpretations.forEach((value, index) => { const option = el("option", `Interpretation ${index + 1}`); option.value = String(index); readingSelect.append(option); });
-  readingSelect.onchange = () => { readingIndex = Number(readingSelect.value); partitionIndex = null; update(); selectPath(nativePath(["interpretations", readingIndex])).catch(error); };
+  readingSelect.onchange = () => { readingIndex = Number(readingSelect.value); partitionIndex = null; partitionPage = null; update(); selectPath(nativePath(["interpretations", readingIndex])).catch(error); };
+  partitionPageSelect.onchange = async () => { const index = partitionPageSelect.value === "" ? null : Number(partitionPageSelect.value), requestedReading = readingIndex;
+    partitionPageSelect.disabled = true;
+    try { if (index === null) partitionPage = null; else {
+      const path = `/interpretations/${requestedReading}/partitions/alternativePages/${index}`, descriptor = interpretations[requestedReading].partitions.alternativePages[index];
+      const reply = await rpc("viewRecognitionEvidence", { ...nativePin(card), object: card.id, operation: "read", pagePath: path, pointer: "/content/alternatives" });
+      if (readingIndex !== requestedReading) return;
+      if (!Array.isArray(reply.value) || reply.value.length !== descriptor.selection.count) throw new Error("Retained partition evidence page coverage changed.");
+      partitionPage = { path, index, start: descriptor.selection.start, alternatives: reply.value };
+    } partitionIndex = null; update(); } catch (failure) { error(failure); } finally { partitionPageSelect.disabled = false; }
+  };
   partitionSelect.onchange = () => { partitionIndex = partitionSelect.value === "" ? null : Number(partitionSelect.value); update(); if (partitionIndex !== null) selectPath(nativePath(["interpretations", readingIndex, "partitions", "alternatives", partitionIndex])).catch(error); };
   let press = null; stage.addEventListener("pointerdown", event => { press = [event.clientX, event.clientY]; });
   stage.onclick = event => { if (press && Math.hypot(event.clientX - press[0], event.clientY - press[1]) > 4) return;
@@ -1196,7 +1249,7 @@ function identificationView(card, expanded) {
     if (matches.length === 1) showSubject(matches[0]).catch(error);
     else if (matches.length > 1) { detail.replaceChildren(el("h3", "Overlapping subject evidence")); for (const index of matches) detail.append(button(subjects[index].label || `Subject ${index + 1}`, () => showSubject(index))); }
   };
-  toolbar.append(readingSelect, partitionSelect); if (sourceObject && source?.namespace && source?.revision) toolbar.append(sourceButton({ ...source, object: sourceObject }, "Open source evidence", card));
+  toolbar.append(readingSelect, partitionPageSelect, partitionSelect); if (sourceObject && source?.namespace && source?.revision) toolbar.append(sourceButton({ ...source, object: sourceObject }, "Open source evidence", card));
   const correction = el("details", null, "native-details"); correction.append(el("summary", "Correction and evidence search"), button("Inspect recorded corrections", () => selectPath("/correction"), "source-link"), valueView(v.correction, card));
   box.append(toolbar, stateLabel, layout, imageFacts, correction); imageExploration(stage, expanded, null, card.viewGroup, card.viewScope); update(); return box;
 }

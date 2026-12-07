@@ -1,0 +1,133 @@
+//! Actual source-owned observables on the retained receiving trajectory.
+//! Storage is measured from the computed endpoints; flux is independently
+//! enclosed over the entire same linear/Hermite path. No balance residual is
+//! inserted as an invented source/sink. An exhausted enclosure stays unknown.
+use super::{bytes,continuous::Path,copy,interval,real,size,Budget,Result};
+use interval::Range;
+use serde_json::{json,Map,Value};
+use sha2::{Digest,Sha256};
+use std::{collections::BTreeSet,sync::atomic::AtomicBool};
+
+#[derive(Clone,Copy)]struct Slice{low:f64,high:f64,depth:usize}
+struct Bound{range:Range,partitions:usize,complete:bool}
+fn scope<'a>(value:&'a Value,name:&str)->Result<&'a str>{value[name].as_str().filter(|v|!v.is_empty()).ok_or_else(||format!("E_TYPE: actual observation {name}").into())}
+fn numeric(value:Range)->Value{if value.defined{json!([value.low,value.high])}else{Value::Null}}
+fn center(value:Range)->Option<f64>{if !value.defined{return None;}let middle=value.low*0.5+value.high*0.5;middle.is_finite().then_some(middle)}
+fn radius(value:Range,middle:f64)->f64{let deviation=Range::exact(middle).sub(value);deviation.low.abs().max(deviation.high.abs())}
+fn state_digest(coordinates:&[f64],velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<String>{
+    b.charge(u64::try_from(coordinates.len().checked_add(velocity.len()).ok_or("E_LIMIT: actual path identity extent")?)?,c)?;
+    let mut hash=Sha256::new();hash.update(b"asterion.actual-motion-path-state/1\0");hash.update((coordinates.len()as u64).to_le_bytes());
+    for value in coordinates.iter().chain(velocity){hash.update(value.to_bits().to_le_bytes());}b.reserve(128)?;Ok(format!("{:x}",hash.finalize()))
+}
+fn evaluate(expr:&Value,path:&Path<'_>,start:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    let coordinate=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
+    interval::evaluate(expr,&interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(path.dt))))},program,b,c)
+}
+fn integrate(expr:&Value,path:&Path<'_>,start:f64,tolerance:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Bound>{
+    let policy=&program["continuous"];let maximum=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
+    if maximum==0||depth==0||depth>53||width<=0.||width>1.||tolerance<0.{return Err("E_TYPE: bounded real native flux enclosure policy".into());}
+    let held=bytes(depth+2,std::mem::size_of::<Slice>())?;b.reserve(held)?;let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Slice{low:0.,high:1.,depth:0});
+    let mut total=Range::exact(0.);let mut visited=0usize;let mut partitions=0usize;let mut cursor=0.;let mut complete=true;
+    while let Some(slice)=pending.pop(){b.charge(1,c)?;let parameter=Range::interval(slice.low,slice.high);
+        let bound=if visited<maximum{visited+=1;evaluate(expr,path,start,parameter,program,b,c)?}else{Range::interval(f64::NEG_INFINITY,f64::INFINITY)};
+        let span=Range::exact(slice.high).sub(Range::exact(slice.low));let integral=bound.mul(span).mul(Range::exact(path.dt));
+        let allowed=tolerance*(slice.high-slice.low);let precise=center(integral).is_some_and(|middle|radius(integral,middle)<=allowed);
+        if !precise&&visited<maximum&&slice.depth<depth&&slice.high-slice.low>width{
+            let middle=slice.low+(slice.high-slice.low)*0.5;if middle>slice.low&&middle<slice.high{
+                pending.push(Slice{low:middle,high:slice.high,depth:slice.depth+1});pending.push(Slice{low:slice.low,high:middle,depth:slice.depth+1});continue;}}
+        if slice.low!=cursor||slice.high<=slice.low{return Err("E_INVARIANT: actual native flux partition has a gap".into());}cursor=slice.high;partitions+=1;
+        total=total.add(integral);complete&=precise;
+    }
+    b.release(held);if cursor!=1.{return Err("E_INVARIANT: actual flux does not cover the whole retained interval".into());}
+    complete&=center(total).is_some_and(|middle|radius(total,middle)<=tolerance);
+    Ok(Bound{range:total,partitions,complete})
+}
+fn phase(clock:&Value,period:&Value)->Result<f64>{
+    let pair=period.as_array().filter(|v|v.len()==2).ok_or("E_CLOCK: exact owned observable period")?;
+    let numerator=clock["numerator"].as_i64().ok_or("E_CLOCK: actual observable clock numerator")?;
+    let denominator=clock["denominator"].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: actual observable clock denominator")?;
+    let pn=pair[0].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: positive owned event period")?;let pd=pair[1].as_u64().filter(|v|*v>0).ok_or("E_CLOCK: positive owned event period denominator")?;
+    let top=i128::from(numerator).checked_mul(i128::from(pd)).ok_or("E_LIMIT: exact event phase numerator")?;
+    let bottom=i128::from(denominator).checked_mul(i128::from(pn)).ok_or("E_LIMIT: exact event phase denominator")?;
+    let remainder=top.rem_euclid(bottom);let projected=remainder as f64/bottom as f64;
+    if !projected.is_finite()||projected<0.||projected>=1.{return Err("E_NUMERIC: exact event phase is unresolved at binary64 boundary".into());}Ok(projected)
+}
+fn classification(value:Range,threshold:f64)->Option<bool>{if !value.defined{None}else if value.high<=threshold{Some(true)}else if value.low>threshold{Some(false)}else{None}}
+fn events(plan:&Value,path:&Path<'_>,start:f64,clock:&Value,period:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if plan.get("eventUnits").is_none_or(Value::is_null)||plan.get("eventFrame").is_none_or(Value::is_null){return Err("E_TYPE: actual event measurement units and frame".into());}
+    let rows=plan["events"].as_array().ok_or("E_TYPE: explicit owned event observer set")?;let mut ids=BTreeSet::new();let mut before=Vec::new();let mut after=Vec::new();let mut traces=Vec::new();let mut boundaries=true;let mut resolved=true;
+    b.reserve(bytes(rows.len(),4096)?)?;let policy=&program["continuous"];let maximum=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
+    if maximum==0||depth==0||depth>53||width<=0.||width>1.{return Err("E_TYPE: finite owned event observation partitions".into());}
+    for row in rows{let id=scope(row,"id")?;if !ids.insert(id){return Err("E_TYPE: duplicate actual event observer identity".into());}let kind=scope(row,"kind")?;let threshold=real(&row["activeAtOrBelow"])?;
+        let left=evaluate(&row["expression"],path,start,Range::exact(0.),program,b,c)?;let right=evaluate(&row["expression"],path,start,Range::exact(1.),program,b,c)?;
+        let active_start=classification(left,threshold);let active_end=classification(right,threshold);boundaries&=active_start.is_some()&&active_end.is_some();
+        if active_start==Some(true){before.push(json!({"id":id,"kind":kind,"phase":phase(&clock["start"],period)?,"predicateEnclosure":numeric(left)}));}
+        if active_end==Some(true){after.push(json!({"id":id,"kind":kind,"phase":phase(&clock["end"],period)?,"predicateEnclosure":numeric(right)}));}
+        let held=bytes(depth+2,std::mem::size_of::<Slice>())?;b.reserve(held)?;let mut queue=Vec::new();queue.try_reserve_exact(depth+2)?;queue.push(Slice{low:0.,high:1.,depth:0});let mut visited=0usize;let mut leaves=Vec::new();let mut cursor=0.;
+        while let Some(slice)=queue.pop(){b.charge(1,c)?;let range=if visited<maximum{visited+=1;evaluate(&row["expression"],path,start,Range::interval(slice.low,slice.high),program,b,c)?}else{Range::interval(f64::NEG_INFINITY,f64::INFINITY)};
+            let active=classification(range,threshold);if active.is_none()&&visited<maximum&&slice.depth<depth&&slice.high-slice.low>width{
+                let middle=slice.low+(slice.high-slice.low)*0.5;if middle>slice.low&&middle<slice.high{queue.push(Slice{low:middle,high:slice.high,depth:slice.depth+1});queue.push(Slice{low:slice.low,high:middle,depth:slice.depth+1});continue;}}
+            if cursor!=slice.low||slice.high<=slice.low{return Err("E_INVARIANT: complete event observation partition".into());}cursor=slice.high;resolved&=active.is_some();b.reserve(1024)?;
+            leaves.push(json!({"parameter":[slice.low,slice.high],"predicateEnclosure":numeric(range),"active":active,"state":if active.is_some(){"known"}else{"unresolved-transition-window"}}));
+        }b.release(held);if cursor!=1.{return Err("E_INVARIANT: native event timeline omitted an interval".into());}
+        traces.push(json!({"id":id,"kind":kind,"clock":clock,"parameterCoverage":[0,1],"coverageComplete":true,"intervals":leaves,"before":active_start,"after":active_end}));
+    }
+    let status=if boundaries{"known"}else{"unknown"};Ok(json!({"start":{"value":before,"units":plan["eventUnits"],"frame":plan["eventFrame"],"status":status},
+        "end":{"value":after,"units":plan["eventUnits"],"frame":plan["eventFrame"],"status":status},"timeline":{"events":traces,"coverageComplete":true,"allTransitionsResolved":resolved,"transitionTimesAreEnclosures":true}}))
+}
+fn ledger(plan:&Value,path:&Path<'_>,start:f64,clock:&Value,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let _=scope(plan,"id")?;if plan.get("units").is_none()||plan.get("frame").is_none(){return Err("E_TYPE: actual conserved quantity units and frame".into());}
+    let expressions=plan["storageExpressions"].as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual source-owned conserved storage")?;let count=expressions.len();let tolerance=real(&plan["absoluteIntegralTolerance"])?;
+    if tolerance<0.{return Err("E_TYPE: nonnegative actual flow integration tolerance".into());}
+    b.reserve(bytes(count,2048)?)?;let mut before=Vec::new();let mut after=Vec::new();let mut before_error=Vec::new();let mut after_error=Vec::new();let mut known=true;
+    for expression in expressions{let left=evaluate(expression,path,start,Range::exact(0.),program,b,c)?;let right=evaluate(expression,path,start,Range::exact(1.),program,b,c)?;
+        let a=center(left);let z=center(right);let ae=a.map(|v|radius(left,v)).filter(|v|v.is_finite());let ze=z.map(|v|radius(right,v)).filter(|v|v.is_finite());
+        known&=a.is_some()&&z.is_some()&&ae.is_some()&&ze.is_some();before.push(a);after.push(z);before_error.push(ae);after_error.push(ze);}
+    let channels=plan["channels"].as_array().ok_or("E_TYPE: complete declared conservation boundary/source channels")?;let mut names=BTreeSet::new();let mut result=Vec::new();b.reserve(bytes(channels.len(),2048)?)?;
+    for channel in channels{let id=scope(channel,"id")?;let kind=scope(channel,"kind")?;if !names.insert(id)||!matches!(kind,"inflow"|"outflow"|"source"|"sink"){return Err("E_TYPE: distinct directed actual conserved-flow channels".into());}
+        let rates=channel["rateExpressions"].as_array().filter(|v|v.len()==count).ok_or("E_TYPE: actual flux/storage coordinate correspondence")?;let mut amounts=Vec::new();let mut errors=Vec::new();let mut enclosures=Vec::new();let mut partitions=Vec::new();let mut supported=true;b.reserve(bytes(count,1024)?)?;
+        for expression in rates{let actual=integrate(expression,path,start,tolerance,program,b,c)?;let middle=center(actual.range);supported&=actual.complete&&middle.is_some();amounts.push(middle);errors.push(middle.map(|v|radius(actual.range,v)));enclosures.push(numeric(actual.range));partitions.push(actual.partitions);}
+        known&=supported;result.push(json!({"id":id,"kind":kind,"intervals":[{"start":clock["start"],"end":clock["end"],"quantity":"integrated","units":plan["units"],"frame":plan["frame"],
+            "status":if supported{"known"}else{"unknown"},"amount":amounts,"absoluteError":errors,"integralEnclosure":enclosures,"partitions":partitions,
+            "integration":"outward-real-enclosure-of-actual-retained-coordinate-path","clockProjection":"exact-source-clock-with-declared-binary64-numerical-map"}]}));}
+    let law=copy(plan,b,c)?;Ok(json!({"value":{"storedStart":before,"storedEnd":after,"storedStartAbsoluteError":before_error,"storedEndAbsoluteError":after_error,"units":plan["units"],"frame":plan["frame"],"channels":result},
+        "units":plan["units"],"frame":plan["frame"],"status":if known{"known"}else{"unknown"},"sourceLaw":law,"scope":"actual-retained-trajectory;physical-model-validity-remains-independent"}))
+}
+pub(super) fn step(program:&Value,inputs:&Value,previous:&[f64],previous_velocity:&[f64],current:&[f64],current_velocity:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let controls=inputs["controlReceipts"].as_array();let mut observed=Vec::new();let mut unique=BTreeSet::new();
+    if let Some(controls)=controls{for control in controls{let fields=control.get("result").and_then(|v|v.get("fields")).or_else(||control.get("fields")).and_then(Value::as_array).ok_or("E_TYPE: actual source field receipt")?;
+        for field in fields{let Some(plan)=field.get("observationPlan").filter(|v|!v.is_null())else{continue;};let id=scope(field,"id")?;
+            let source_extent=super::held(&field["source"],b,c)?;
+            let temporary=source_extent.checked_mul(8).and_then(|v|v.checked_add((id.len()as u64).checked_mul(8)?.checked_add(1024)?)).ok_or("E_LIMIT: exact observation source scope")?;b.reserve(temporary)?;
+            let source_key=crate::operative::canonical(&json!({"source":field["source"],"driver":id}))?;b.charge(source_key.len()as u64,c)?;
+            b.release(temporary);b.reserve(source_key.len()as u64+128)?;
+            if !unique.insert(source_key){return Err("E_INCONSISTENT: duplicate source-owned mechanical observation scope".into());}
+            if plan["schema"]!="asterion.motion-observation-plan/1"||plan["coordinateScope"]!="receiver-native"||plan["source"]!=field["source"]||plan["driver"]!=id||plan["evidence"].as_array().is_none_or(|v|v.is_empty()){
+                return Err("E_SCOPE: observations must remain bound to the actual transformed Motion source".into());}
+            if inputs["clock"]["units"]!="s"{return Err("E_CLOCK: owned observables need the exact complete source clock".into());}super::cycle::validate_step_clock(inputs)?;
+            let path=Path{previous,previous_velocity,current,current_velocity,dt:real(&inputs["dt"])?,cubic:match inputs["trajectory"]["interpolation"].as_str(){Some("linear")=>false,Some("cubic-hermite")=>true,_=>return Err("E_TYPE: retained observable trajectory".into())}};
+            let start=real(&inputs["time"])?;let declarations=plan["ledgers"].as_array().ok_or("E_TYPE: actual source-owned conserved quantities")?;let mut ledgers=Map::new();
+            for declaration in declarations{let key=scope(declaration,"id")?;if ledgers.contains_key(key){return Err("E_TYPE: duplicate owned conserved quantity".into());}let actual=ledger(declaration,&path,start,&inputs["clock"],program,b,c)?;ledgers.insert(key.to_owned(),actual);}
+            let events=if plan.get("events").is_some_and(|value|!value.is_null()){events(plan,&path,start,&inputs["clock"],&field["nativeDriver"]["period"],program,b,c)?}else{Value::Null};
+            let source=copy(&field["source"],b,c)?;let clock=copy(&inputs["clock"],b,c)?;b.reserve(4096+id.len()as u64)?;
+            let start_digest=state_digest(previous,previous_velocity,b,c)?;let end_digest=state_digest(current,current_velocity,b,c)?;
+            observed.push(json!({"source":source,"driver":id,"clock":clock,"startStateDigest":start_digest,"endStateDigest":end_digest,"ledgers":ledgers,"events":events,"measuredFrom":"actual-receiving-solver-path","sourceAuthorityUnchanged":true}));
+        }
+    }}Ok(json!({"schema":"asterion.actual-motion-step-observations/1","fields":observed,"canonicalWrite":false,"empiricalAcceptance":false}))
+}
+
+#[cfg(test)]mod source_authored_tests{
+    use super::*;
+    fn program()->Value{json!({"maximumExpressionNodes":4096,"maximumExpressionDepth":64,"continuous":{"maximumIntervals":4096,"maximumDepth":24,"minimumParameterWidth":1e-8,"scaledTolerance":1e-9}})}
+    #[test]fn a_true_flux_integral_does_not_replace_the_actual_storage_difference(){
+        let q0=[0.];let q1=[3.];let v=[2.];let path=Path{previous:&q0,previous_velocity:&v,current:&q1,current_velocity:&v,dt:1.,cubic:false};let mut b=Budget::new(1<<24,1_000_000);let c=AtomicBool::new(false);
+        let declaration=json!({"id":"quantity","units":"u","frame":"source","absoluteIntegralTolerance":1e-10,"storageExpressions":[{"op":"coordinate","index":0}],"channels":[{"id":"in","kind":"inflow","rateExpressions":[{"op":"constant","value":2.}]}]});
+        let actual=ledger(&declaration,&path,0.,&json!({"start":{"numerator":0,"denominator":1},"end":{"numerator":1,"denominator":1}}),&program(),&mut b,&c).unwrap();
+        assert_eq!(actual["value"]["storedStart"][0],0.);assert_eq!(actual["value"]["storedEnd"][0],3.);assert_eq!(actual["value"]["channels"][0]["intervals"][0]["amount"][0],2.);
+    }
+    #[test]fn unseen_singular_flux_remains_unknown_over_its_complete_interval(){
+        let q0=[-1.];let q1=[1.];let v=[2.];let path=Path{previous:&q0,previous_velocity:&v,current:&q1,current_velocity:&v,dt:1.,cubic:false};let mut b=Budget::new(1<<24,10_000_000);let c=AtomicBool::new(false);
+        let source=json!({"op":"div","args":[{"op":"constant","value":1.},{"op":"coordinate","index":0}]});let actual=integrate(&source,&path,0.,1e-9,&program(),&mut b,&c).unwrap();assert!(!actual.complete);assert!(!actual.range.defined);
+    }
+    #[test]fn exact_source_clock_closes_event_phase_without_wrapping_away_an_extra_frame(){assert_eq!(phase(&json!({"numerator":1001,"denominator":300}),&json!([1001,600])).unwrap(),0.);}
+}

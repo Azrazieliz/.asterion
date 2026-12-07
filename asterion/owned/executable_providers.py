@@ -291,7 +291,9 @@ class ExecutableNativeConstructor:
                             "inputDefaults":image_defaults,"nativeStateRetained":True},role="executable.production")
                     if item.derivative=="E01":
                         from .illustration_native import drawing_profile,drawing_schema
+                        from .illustration_continuation_native import continuation_policy
                         drawing=drawing_profile(profile["drawing"])
+                        continuation_policy(drawing)
                         provenance=assets["analytic_drawing_acquisition"]
                         if not provenance.get("revision") or not provenance.get("evidence") or not set(provenance["evidence"])<=actual.keys():
                             raise OwnedFault("unacquired_anatomy","Intrinsic anatomy and drawing operators require their actual authorized acquisition evidence")
@@ -301,17 +303,26 @@ class ExecutableNativeConstructor:
                         drawing_operation="produce/drawing/"+label
                         drawing_defaults={**defaults,"nativeDrawing":None,"drawingConstraints":[],"editableParameters":None,
                             "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[]}
-                        plans.append({**plan,"operation":drawing_operation,"kind":"native-analytic-drawing","drawing_profile":drawing,
+                        drawing_plan={**plan,"operation":drawing_operation,"kind":"native-analytic-drawing","drawing_profile":drawing,
                             "input_defaults":drawing_defaults,"acquisition":provenance,
                             "contract":contract(drawing_operation,["instruction","seed","revision",*drawing_defaults],
-                                ["artifacts","objects","outputs","construction","state"],nullable=drawing_defaults)})
+                                ["artifacts","objects","outputs","construction","state"],nullable=drawing_defaults)}
+                        plans.append(drawing_plan)
+                        drawing_task="produce/drawing-task/"+label
+                        drawing_task_defaults={**drawing_defaults,"maximumStageSteps":1}
+                        plans.append({**drawing_plan,"operation":drawing_task,"kind":"native-analytic-drawing-task",
+                            "mode":"creative","continuation_protocol":"asterion.continuation/1",
+                            "request_contract":contract(drawing_task+".request",["instruction","seed","revision",*drawing_task_defaults],[],nullable=drawing_task_defaults),
+                            "request_defaults":drawing_task_defaults,"input_defaults":{},
+                            "contract":contract(drawing_task,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
+                                ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
                         assembly.object("production/drawing/"+label,"owned:production-interface",{
                             "title":"Anatomical and planar drawing","description":"Construct articulated anatomy, original planar curves, projective contours and material paint from the requested composition.",
-                            "actions":{"produce":{"operation":drawing_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct editable drawing"},
+                            "actions":{"produce":{"operation":drawing_operation,"taskOperation":drawing_task,"continuationProtocol":"asterion.continuation/1","mode":"creative"}},"actionLabels":{"produce":"Construct editable drawing"},
                             "inputSlots":[],"cooperationSlots":[{"id":"styleSource","label":"Art Style","semanticRole":"asterion:style/native",
                                 "multiple":False,"required":False,"requiredContract":ordinary_contract("style","apply",["native","protectedFeatures","seed"],
                                     ["native","protectedFeatures","receiverModified"],nullable=["seed"])}],
-                            "parameterControls":[],"inputDefaults":drawing_defaults,"nativeStateRetained":True},role="executable.production")
+                            "parameterControls":[],"inputDefaults":drawing_task_defaults,"nativeStateRetained":True},role="executable.production")
                     if item.derivative=="E04":
                         from .animation_exports import format_control, gif_policy
                         from .motion_verification_native import related_verifier
@@ -334,6 +345,11 @@ class ExecutableNativeConstructor:
                         codecs.append({"operation":native_entries["artwork_cycle"],"program":mechanics_program(artwork["mechanics"]),
                             "kernel":"mechanics.program","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["artwork_cycle"],["initial","stateScale","fixed","steps"],MECHANICAL_CYCLE_OUTPUTS)})
+                        native_entries["artwork_observe"]=prefix+"artwork-retained-path-observations"
+                        codecs.append({"operation":native_entries["artwork_observe"],
+                            "program":{**mechanics_program(artwork["mechanics"]),"operation":"observe-path"},
+                            "kernel":"mechanics.program","max_input_bytes":maximum_input,
+                            "contract":contract(native_entries["artwork_observe"],["previous","current","time","dt","clock","trajectory","controlReceipts"],["observations"])})
                         plan.update(artwork_profile={**artwork,"frames":extent[0],"channels":spec.input_channels},
                             artwork_context_count=artwork_context_count)
                         from .motion_native import mechanical_schema
@@ -734,6 +750,7 @@ class ExecutableNativeConstructor:
                     contract(measurement_operation,["pixels","masks","maskShape","landmarks","source"],
                         ["measurements","catalog","summary","calibration","canonicalWrite"]))
                 native_entries["measurements"]=measurement_operation
+                native_entries["recognition_page_encode"]=codec(prefix+"recognition-evidence-page","json",maximumBytes=maximum_input)
                 plan.update(kind="native-perception",instances=spec.instances,context_capacity=context_capacity,
                     default_taxonomy=default_taxonomy,
                     observation_limits=assets["observation_limits"],mask_calibration=assets["mask_calibration"],
@@ -828,9 +845,19 @@ class ExecutableNativeConstructor:
                     reconstruction=reconstruction_policy(assets["knowledge_reconstruction"][derivative],derivative)
                     if not set(reconstruction["calibration"]["evidence"]) <= set(item.evidence_roots):
                         raise OwnedFault("permission_denied","Native Knowledge reconstruction calibration is outside actual acquired evidence")
+                    reconstruction_entries=({"audio_decode":prefix+"source-audio"} if derivative=="K05" else
+                        {"image_decode":prefix+"source-image","geometry_decode":geometry_decode} if derivative=="K04" else
+                        {"geometry_decode":geometry_decode,"video_decode":prefix+"source-video",
+                            "json_decode":codec(prefix+"motion-original-json","json",kernel="media.decode")})
+                    if derivative=="K06":
+                        observer_operation=prefix+"motion-original-path-observations"
+                        observer_program={"schema":"asterion.mechanics/1","numericPolicy":"strict-reference-v1",
+                            **reconstruction["observationNumerics"],"operation":"observe-path"}
+                        codecs.append({"operation":observer_operation,"kernel":"mechanics.program","program":observer_program,
+                            "contract":contract(observer_operation,["previous","current","time","dt","clock","trajectory","controlReceipts"],["observations"])})
+                        reconstruction_entries["motion_observe"]=observer_operation
                     plans.append({**plan,"operation":"reconstruct/native/"+derivative+"/"+label,"kind":"native-knowledge-reconstruction",
-                        "derivative":derivative,"entries":({"audio_decode":prefix+"source-audio"} if derivative=="K05" else
-                            {"image_decode":prefix+"source-image","geometry_decode":geometry_decode} if derivative=="K04" else {}),"reconstruction_policy":reconstruction,
+                        "derivative":derivative,"entries":reconstruction_entries,"reconstruction_policy":reconstruction,
                         "mode":"deterministic","input_defaults":{},"contract":reconstruction_contract(derivative)})
                 for derivative in (f"K{i:02}" for i in range(1,8)):
                     name=prefix+derivative+"-construction"

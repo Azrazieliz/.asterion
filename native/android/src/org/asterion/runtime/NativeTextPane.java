@@ -26,6 +26,7 @@ final class NativeTextPane implements AutoCloseable {
     private final Conversation conversation;
     private AlertDialog dialog;
     private AlertDialog contextDialog;
+    private NativeEditorialPane editorial;
     private TextView text,position,selection;
     private LinearLayout navigation;
     private Button previous,next,ask;
@@ -39,6 +40,9 @@ final class NativeTextPane implements AutoCloseable {
     }
     void show(JSONObject actual){
         if(disposed)return;
+        if("compare".equals(actual.optString("operation"))){try{
+            if(editorial!=null)editorial.close();editorial=new NativeEditorialPane(host,file,worker,conversation,this::showContext);editorial.show(actual);
+        }catch(Exception error){if(selection!=null)failure(error);else Toast.makeText(host.getContext(),String.valueOf(error.getMessage()),Toast.LENGTH_LONG).show();}return;}
         if(dialog!=null)dialog.dismiss();if(contextDialog!=null)contextDialog.dismiss();
         generation++;busy=false;
         LinearLayout form=new LinearLayout(host.getContext());form.setOrientation(LinearLayout.VERTICAL);
@@ -57,6 +61,7 @@ final class NativeTextPane implements AutoCloseable {
         LinearLayout actions=new LinearLayout(host.getContext());actions.setOrientation(LinearLayout.HORIZONTAL);
         ask=button("Ask or change selection",()->choose(true));actions.addView(ask);
         actions.addView(button("Inspect selection",()->choose(false)));form.addView(actions);
+        if(actual.optBoolean("editorialComparisonAvailable"))form.addView(button("Compare original and revision",()->compare()));
         text.setCustomSelectionActionModeCallback(new ActionMode.Callback(){
             public boolean onCreateActionMode(ActionMode mode,Menu menu){menu.add(0,0x4153,0,"Inspect native context");return true;}
             public boolean onPrepareActionMode(ActionMode mode,Menu menu){return false;}
@@ -96,6 +101,10 @@ final class NativeTextPane implements AutoCloseable {
         .put("start",page.getLong("start")).put("maximumCharacters",CHARACTERS).put("structureAfter",after));}catch(Exception error){failure(error);}}
     private void move(long change){if(page==null||busy)return;try{long start=change>0?page.getLong("next"):Math.max(0,page.getLong("start")+change);
         load(request("read").put("textPath",page.getString("textPath")).put("sha256",page.getString("sha256")).put("start",start).put("maximumCharacters",CHARACTERS));
+    }catch(Exception error){failure(error);}}
+    private void compare(){if(disposed||dialog==null||busy)return;try{JSONObject q=request("compare").put("open",true);final long ticket=++generation;busy=true;
+        worker.execute(()->{try{JSONObject actual=new JSONObject(file.request(q.toString()));host.post(()->{if(disposed||dialog==null||ticket!=generation)return;busy=false;show(actual);});}
+            catch(Exception error){host.post(()->{if(!disposed&&dialog!=null&&ticket==generation){busy=false;failure(error);}});}});
     }catch(Exception error){failure(error);}}
     private void load(JSONObject q){
         if(disposed||dialog==null||busy)return;busy=true;final long ticket=++generation;previous.setEnabled(false);next.setEnabled(false);ask.setEnabled(false);
@@ -149,5 +158,5 @@ final class NativeTextPane implements AutoCloseable {
     private void failure(Exception error){selection.setText(String.valueOf(error.getMessage()));
         if(page!=null&&!busy){previous.setEnabled(page.optLong("start")>0);next.setEnabled(!page.isNull("next"));ask.setEnabled(page.optBoolean("conversationAvailable"));}
         Toast.makeText(host.getContext(),String.valueOf(error.getMessage()),Toast.LENGTH_LONG).show();}
-    @Override public void close(){disposed=true;generation++;host.post(()->{if(dialog!=null)dialog.dismiss();if(contextDialog!=null)contextDialog.dismiss();page=null;});}
+    @Override public void close(){disposed=true;generation++;if(editorial!=null)editorial.close();host.post(()->{if(dialog!=null)dialog.dismiss();if(contextDialog!=null)contextDialog.dismiss();page=null;});}
 }

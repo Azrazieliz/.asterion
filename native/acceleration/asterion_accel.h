@@ -7,7 +7,7 @@ extern "C" {
 /* Generic numerical ABI. The driver owns no model, weights or domain policy.
  * Backends are explicit; a successful GPU/HTP receipt never names a CPU path.
  * All outputs are private scratch until Rust checks cancellation and fidelity. */
-enum { AST_ACCEL_ABI=1, AST_BACKEND_VULKAN=1, AST_BACKEND_QNN_HTP=2 };
+enum { AST_ACCEL_ABI=1, AST_BACKEND_VULKAN=1, AST_BACKEND_QNN_HTP=2, AST_BACKEND_CPU_NEON=3 };
 enum { AST_F32=1, AST_F16=2, AST_I8=3 };
 enum { AST_FORWARD=0, AST_BACKWARD=1, AST_UPDATE=2 };
 enum { AST_OK=0, AST_UNAVAILABLE=1, AST_UNSUPPORTED=2, AST_LIMIT=3,
@@ -51,6 +51,10 @@ typedef struct {
     char hardware_identity[512];
 } AstReceiptV1;
 int asterion_accel_dispatch_v1(const AstDispatchV1*, AstReceiptV1*);
+/* Observation only: Rust owns the NEON instructions. This cannot assert that
+ * any numerical work ran; it supplies the actual Android host/code identity. */
+int asterion_accel_host_receipt_v1(AstReceiptV1*);
+uint32_t asterion_accel_thermal_status_v1(void);
 /* Opaque caches are bounded host-owned bytes. No file-owned ambient path is
  * accepted. Imported bytes are disposable and may be rejected by the driver. */
 int asterion_accel_cache_read_v1(uint32_t backend, void* bytes, uint64_t capacity, uint64_t* written);

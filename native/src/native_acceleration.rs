@@ -103,6 +103,7 @@ impl Default for Receipt{fn default()->Self{Self{abi:1,backend:0,precision:1,sta
 #[cfg(target_os="android")]
 #[link(name="asterion_accel")]
 extern "C" {fn asterion_accel_dispatch_v1(request:*const Request,receipt:*mut Receipt)->c_int;
+    fn asterion_accel_host_receipt_v1(receipt:*mut Receipt)->c_int;fn asterion_accel_thermal_status_v1()->u32;
     fn asterion_accel_library_path_v1(path:*const c_char)->c_int;
     fn asterion_accel_thermal_v1(status:u32);fn asterion_accel_trim_v1();
     fn asterion_accel_cache_read_v1(backend:u32,bytes:*mut c_void,capacity:u64,written:*mut u64)->c_int;
@@ -189,7 +190,25 @@ fn observe_probe(op:&str,phase:&str,attrs:&Value,args:&[&Tensor],out:&Tensor,ref
     let scope=b.acceleration.parameter_scope.clone();b.acceleration.qualifications.observe(op,phase,attrs,args,out,reference,&device,[rule.absolute,rule.relative],&rule.boundaries,&scope,originals)
 }
 fn dispatch(r:&Request,op:&str,args:&[&Tensor],out:&mut Tensor)->Result<Receipt>{let mut receipt=Receipt{backend:r.backend,precision:r.precision,..Receipt::default()};
-    if r.backend==3{let start=Instant::now();if r.stage!=0||!neon(op,args,&mut out.values){receipt.status=2;}receipt.execute_ns=nanos(start);receipt.submitted_work=r.maximum_work;return Ok(receipt);}
+    if r.backend==3{
+        #[cfg(target_os="android")]unsafe{let _=asterion_accel_host_receipt_v1(&mut receipt);}
+        if receipt.abi!=1||receipt.backend!=3||receipt.precision!=1{return Err("E_INTEGRITY: actual NEON host receipt identity mismatch".into());}
+        if r.stage!=0||r.precision!=1{receipt.status=2;return Ok(receipt);}
+        // A standalone build with no captured toolchain identity can execute
+        // and compare, but cannot obtain a repeat-oracle bypass qualification.
+        if let (Some(compiler),Some(flags))=(option_env!("ASTERION_NUMERIC_RUST_BUILD"),option_env!("ASTERION_NUMERIC_RUST_FLAGS")){
+            use sha2::{Digest,Sha256};let build=format!("aarch64-owned-neon/1;{:x}",Sha256::digest(format!("{compiler}\n{flags}")));
+            for(slot,byte)in receipt.backend_build.iter_mut().zip(build.bytes()){*slot=byte as c_char;}
+        }
+        let start=Instant::now();let mut control=CpuControl::new(r,receipt.thermal_status);
+        receipt.status=match neon(op,args,&mut out.values,&mut control){Ok(true)=>0,Ok(false)=>2,Err(status)=>status};receipt.execute_ns=nanos(start);receipt.submitted_work=control.completed;
+        let diagnostic=match receipt.status{2=>"no actual NEON operator lowering",3=>"bounded NEON dispatch time/work allowance exhausted; private result withheld",4=>"NEON cancelled before result promotion",7=>"Android reports critical thermal pressure; native checkpoint required",_=>""};
+        for(slot,byte)in receipt.diagnostic.iter_mut().zip(diagnostic.bytes()){*slot=byte as c_char;}
+        if let Some(thermal)=control.peak_thermal{receipt.thermal_status=thermal;}
+        #[cfg(target_os="android")]{let mut after=Receipt::default();unsafe{let _=asterion_accel_host_receipt_v1(&mut after);}
+            receipt.process_rss_after=after.process_rss_after;if after.system_available_bytes>0{receipt.system_available_bytes=if receipt.system_available_bytes==0{after.system_available_bytes}else{receipt.system_available_bytes.min(after.system_available_bytes)};}}
+        return Ok(receipt);
+    }
     #[cfg(target_os="android")]{let _=unsafe{asterion_accel_dispatch_v1(r,&mut receipt)};}
     #[cfg(not(target_os="android"))]{receipt.status=1;}
     if receipt.abi!=1||receipt.backend!=r.backend||receipt.precision!=r.precision{return Err("E_INTEGRITY: actual backend receipt identity mismatch".into());}Ok(receipt)
@@ -238,7 +257,7 @@ pub(crate) fn backward(op:&str,args:&[&Tensor],out:&Tensor,g:&[f64],attrs:&Value
                 r.maximum_work=work(op,args,attrs,input.values.len(),1,argument)?;b.charge(r.maximum_work,c)?;let receipt=dispatch(&r,op,args,&mut candidate)?;observe_driver(b,&receipt,c)?;
                 if receipt.status==4{return Err("E_CANCELLED: adjoint acceleration".into());}if receipt.status==7{return Err("E_THERMAL: actual adjoint pause".into());}
                 if receipt.status!=0{b.acceleration.record(op,"backward",&receipt,0,None);supported=false;break;}candidates.push(candidate);receipts.push(receipt);}
-            if !supported{continue;}
+            if !supported{for prior in &receipts{b.acceleration.record(op,"backward",prior,0,None);}continue;}
             let mut qualification_args=args.to_vec();qualification_args.push(&gradient);let mut qualifications=Vec::new();
             for(index,(candidate,receipt))in candidates.iter().zip(&receipts).enumerate(){let attributes=json!({"operator":attrs,"adjointInput":index,"upstreamStorage":"f64-to-f32-nearest-even"});
                 if let Some(proof)=b.acceleration.qualified(op,"backward",&attributes,&qualification_args,candidate,receipt,&rule,&[(args.len(),g)]){qualifications.push(proof);}else{break;}}
@@ -278,7 +297,7 @@ pub(crate) fn adamw(values:&mut [f32],first:&mut[f64],second:&mut[f64],gradient:
                 qualifications.push(b.acceleration.qualified("adamw","update",&attrs,&qualified_args,&target,&receipt,&rule,&[(1,gradient),(2,first),(3,second),(4,&coefficients)]));
                 proposed.push(target);receipts.push(receipt);
             }
-            if !supported{continue;}let qualified=qualifications.iter().all(Option::is_some);let mut good=true;
+            if !supported{for prior in &receipts{b.acceleration.record("adamw","update",prior,0,None);}continue;}let qualified=qualifications.iter().all(Option::is_some);let mut good=true;
             if qualified{for(receipt,proof)in receipts.iter().zip(qualifications){b.acceleration.record_qualified("adamw","update",receipt,proof.ok_or("E_INVARIANT: actual optimizer qualification")?);}}
             else{
                 let start=Instant::now();if reference.is_none(){let mut refs=[vec![0.0f64;n],vec![0.0;n],vec![0.0;n]];
@@ -296,41 +315,58 @@ pub(crate) fn adamw(values:&mut [f32],first:&mut[f64],second:&mut[f64],gradient:
     })();b.live_bytes=baseline;result
 }
 
+/// Bounded cooperative CPU slices. A large reduction cannot hold cancellation
+/// until its last output; partial numerical results stay private to dispatch.
+struct CpuControl<'a>{request:&'a Request,started:Instant,completed:u64,last_probe:u64,next_thermal_ns:u64,peak_thermal:Option<u32>}
+impl<'a> CpuControl<'a>{
+    fn new(request:&'a Request,thermal:u32)->Self{Self{request,started:Instant::now(),completed:0,last_probe:0,next_thermal_ns:0,peak_thermal:if thermal<=6{Some(thermal)}else{None}}}
+    fn check(&mut self,work:u64,force:bool)->std::result::Result<(),u32>{
+        self.completed=self.completed.checked_add(work).ok_or(3u32)?;if self.completed>self.request.maximum_work{return Err(3);}
+        if !force&&self.completed-self.last_probe<1024{return Ok(());}self.last_probe=self.completed;
+        if self.request.cancelled.is_some_and(|check|check(self.request.cancellation)!=0){return Err(4);}
+        let elapsed=nanos(self.started);if elapsed>=self.request.timeout_ns{return Err(3);}
+        if elapsed>=self.next_thermal_ns{
+            #[cfg(target_os="android")]{let observed=unsafe{asterion_accel_thermal_status_v1()};if observed<=6{self.peak_thermal=Some(self.peak_thermal.map(|prior|prior.max(observed)).unwrap_or(observed));}}
+            self.next_thermal_ns=elapsed.saturating_add(2_000_000);
+        }
+        if self.peak_thermal.is_some_and(|status|status>=4){return Err(7);}Ok(())
+    }
+}
 #[cfg(target_arch="aarch64")]
-fn neon(op:&str,args:&[&Tensor],output:&mut[f32])->bool{
+fn neon(op:&str,args:&[&Tensor],output:&mut[f32],control:&mut CpuControl<'_>)->std::result::Result<bool,u32>{
     use std::arch::aarch64::*;
-    if args.is_empty(){return false;}
+    if args.is_empty(){return Ok(false);}control.check(0,true)?;
     if op=="linear"&&args.len()>=2{
         let x=args[0];let w=args[1];let outputs=w.shape[0];let width=w.shape[1];
         unsafe{for row in 0..x.values.len()/width{for column in 0..outputs{
             let mut accumulator=vdupq_n_f64(0.0);let mut k=0;
             while k+2<=width{let a=vcvt_f64_f32(vld1_f32(x.values.as_ptr().add(row*width+k)));let z=vcvt_f64_f32(vld1_f32(w.values.as_ptr().add(column*width+k)));
-                accumulator=vaddq_f64(accumulator,vmulq_f64(a,z));k+=2;}
+                accumulator=vaddq_f64(accumulator,vmulq_f64(a,z));k+=2;control.check(4,false)?;}
             let mut lanes=[0.0f64;2];vst1q_f64(lanes.as_mut_ptr(),accumulator);let mut sum=lanes[0]+lanes[1]+args.get(2).map(|v|v.values[column]as f64).unwrap_or(0.0);
-            while k<width{sum+=x.values[row*width+k]as f64*w.values[column*width+k]as f64;k+=1;}output[row*outputs+column]=sum as f32;
-        }}}return true;
+            while k<width{sum+=x.values[row*width+k]as f64*w.values[column*width+k]as f64;k+=1;control.check(2,false)?;}output[row*outputs+column]=sum as f32;control.check(2,false)?;
+        }}}control.check(0,true)?;return Ok(true);
     }
     if op=="batch_matmul"&&args.len()==2{
         let x=args[0];let z=args[1];let(batch,rows,width,columns)=(x.shape[0],x.shape[1],x.shape[2],z.shape[2]);
         unsafe{for batch in 0..batch{for row in 0..rows{let mut column=0;
             while column+2<=columns{let mut sum=vdupq_n_f64(0.0);for k in 0..width{let a=vdupq_n_f64(x.values[(batch*rows+row)*width+k]as f64);
-                let q=vcvt_f64_f32(vld1_f32(z.values.as_ptr().add((batch*width+k)*columns+column)));sum=vaddq_f64(sum,vmulq_f64(a,q));}
+                let q=vcvt_f64_f32(vld1_f32(z.values.as_ptr().add((batch*width+k)*columns+column)));sum=vaddq_f64(sum,vmulq_f64(a,q));control.check(4,false)?;}
                 vst1_f32(output.as_mut_ptr().add((batch*rows+row)*columns+column),vcvt_f32_f64(sum));column+=2;}
-            if column<columns{let mut sum=0.0;for k in 0..width{sum+=x.values[(batch*rows+row)*width+k]as f64*z.values[(batch*width+k)*columns+column]as f64;}output[(batch*rows+row)*columns+column]=sum as f32;}
-        }}}return true;
+            if column<columns{let mut sum=0.0;for k in 0..width{sum+=x.values[(batch*rows+row)*width+k]as f64*z.values[(batch*width+k)*columns+column]as f64;control.check(2,false)?;}output[(batch*rows+row)*columns+column]=sum as f32;}
+        }}}control.check(0,true)?;return Ok(true);
     }
     // These lanes perform the same elementary operations as the reference;
     // nonlinear and reordered reductions remain independently compared routes.
-    if !matches!(op,"add"|"sub"|"mul"|"div"|"relu")||args[0].values.len()!=output.len()||args.get(1).is_some_and(|x|x.shape!=args[0].shape){return false;}
-    if op!="relu"&&args.len()!=2{return false;}
+    if !matches!(op,"add"|"sub"|"mul"|"div"|"relu")||args[0].values.len()!=output.len()||args.get(1).is_some_and(|x|x.shape!=args[0].shape){return Ok(false);}
+    if op!="relu"&&args.len()!=2{return Ok(false);}
     unsafe{let a=args[0].values.as_ptr();let z=output.as_mut_ptr();let mut i=0;
         while i+4<=output.len(){let x=vld1q_f32(a.add(i));let y=if args.len()>1{vld1q_f32(args[1].values.as_ptr().add(i))}else{vdupq_n_f32(0.0)};
-            let v=match op{"add"=>vaddq_f32(x,y),"sub"=>vsubq_f32(x,y),"mul"=>vmulq_f32(x,y),"div"=>vdivq_f32(x,y),_=>vmaxq_f32(x,y)};vst1q_f32(z.add(i),v);i+=4;}
-        for j in i..output.len(){let x=args[0].values[j];let y=args.get(1).map(|t|t.values[j]).unwrap_or(0.0);output[j]=match op{"add"=>x+y,"sub"=>x-y,"mul"=>x*y,"div"=>x/y,_=>x.max(0.0)};}}
-    true
+            let v=match op{"add"=>vaddq_f32(x,y),"sub"=>vsubq_f32(x,y),"mul"=>vmulq_f32(x,y),"div"=>vdivq_f32(x,y),_=>vmaxq_f32(x,y)};vst1q_f32(z.add(i),v);i+=4;control.check(4,false)?;}
+        for j in i..output.len(){let x=args[0].values[j];let y=args.get(1).map(|t|t.values[j]).unwrap_or(0.0);output[j]=match op{"add"=>x+y,"sub"=>x-y,"mul"=>x*y,"div"=>x/y,_=>x.max(0.0)};control.check(1,false)?;}}
+    control.check(0,true)?;Ok(true)
 }
 #[cfg(not(target_arch="aarch64"))]
-fn neon(_op:&str,_args:&[&Tensor],_output:&mut[f32])->bool{false}
+fn neon(_op:&str,_args:&[&Tensor],_output:&mut[f32],_control:&mut CpuControl<'_>)->std::result::Result<bool,u32>{Ok(false)}
 
 /// Host-only Android thermal signal. Critical pressure requests an existing
 /// authenticated checkpoint; this does not change model fidelity or parameters.
@@ -383,6 +419,29 @@ mod source_authored_tests {
         let mut state=State::default();state.record_reference("linear","forward",3,8);let receipt=state.receipt();
         assert_eq!(receipt["paths"][0]["path"],"linear/forward/cpu-reference/float32/0");
         assert_eq!(receipt["paths"][0]["qualifiedCallsWithoutRepeatedOracle"],0);
+    }
+    #[test]
+    fn cpu_reductions_observe_cancellation_between_bounded_private_slices(){
+        let cancelled=AtomicBool::new(false);let tensor=Tensor::new(vec![1],vec![1.0]).unwrap();let b=Budget::new(1<<20,100_000);
+        let mut policy=rule();policy.timeout_ns=u64::MAX;let route=Route{backend:3,precision:1,quantization:Value::Null};
+        let mut r=request("relu",&[&tensor],&tensor,&json!({}),&route,0,0,&policy,&b,&cancelled).unwrap();r.maximum_work=4096;
+        let mut control=CpuControl::new(&r,u32::MAX);control.check(0,true).unwrap();cancelled.store(true,Ordering::Relaxed);
+        assert_eq!(control.check(1024,false),Err(4));assert_eq!(control.completed,1024);
+    }
+    #[test]
+    fn cpu_dispatch_refuses_critical_heat_and_expired_dispatch_before_any_arithmetic(){
+        let cancelled=AtomicBool::new(false);let tensor=Tensor::new(vec![1],vec![1.0]).unwrap();let b=Budget::new(1<<20,100_000);
+        let mut policy=rule();policy.timeout_ns=u64::MAX;let route=Route{backend:3,precision:1,quantization:Value::Null};
+        let mut r=request("relu",&[&tensor],&tensor,&json!({}),&route,0,0,&policy,&b,&cancelled).unwrap();r.maximum_work=32;
+        let mut thermal=CpuControl::new(&r,4);assert_eq!(thermal.check(0,true),Err(7));assert_eq!(thermal.completed,0);
+        r.timeout_ns=0;let mut expired=CpuControl::new(&r,u32::MAX);assert_eq!(expired.check(0,true),Err(3));assert_eq!(expired.completed,0);
+    }
+    #[cfg(not(target_arch="aarch64"))]
+    #[test]
+    fn unavailable_neon_does_not_claim_submitted_numerical_work(){
+        let cancelled=AtomicBool::new(false);let tensor=Tensor::new(vec![1],vec![1.0]).unwrap();let mut output=tensor.clone();let b=Budget::new(1<<20,100_000);
+        let route=Route{backend:3,precision:1,quantization:Value::Null};let mut r=request("relu",&[&tensor],&output,&json!({}),&route,0,0,&rule(),&b,&cancelled).unwrap();r.maximum_work=32;
+        let receipt=dispatch(&r,"relu",&[&tensor],&mut output).unwrap();assert_eq!(receipt.status,2);assert_eq!(receipt.submitted_work,0);
     }
     #[cfg(target_os="android")]
     #[test]

@@ -25,7 +25,11 @@ mod future_original_authority_tests{
 pub(super) fn immutable_nexus_receipt(receipt:&Value)->Result<Value>{
     let mut pin=serde_json::Map::new();for name in ["contract","sourceKind","providerPackage","providerSigner","snapshotId","snapshotRevision","taxonomyRevision","assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime","metadata","canonicalAssociations","observations","ratings","corrections","sourceGroups","claimsCanonicalTruth"]{
         pin.insert(name.to_owned(),receipt.get(name).ok_or_else(||format!("E_INTEGRITY: original provenance missing {name}"))?.clone());
-    }Ok(Value::Object(pin))
+    }
+    for name in ["provenance","groups","memoryRights"]{if let Some(value)=receipt.get(name){
+        if (name=="groups"&&!value.is_array())||(name!="groups"&&!value.is_object()){return Err("E_TYPE: exact optional original experience lineage".into());}
+        pin.insert(name.to_owned(),value.clone());
+    }}Ok(Value::Object(pin))
 }
 pub(super) fn metadata_record(id:SemanticId,receipt:&Value)->Result<Value>{Ok(json!({"id":id.to_string(),"kind":"Object","type":"acquisition:source-metadata",
     "payload":{"schema":"asterion.nexus-source-metadata/1","source":immutable_nexus_receipt(receipt)?,"epistemic":"observed","claimsCanonicalTruth":false}}))}
@@ -142,11 +146,17 @@ impl NativeSession{
         let sha256=format!("{:x}",hash.finalize());
         original_live(original.as_ref())?;
         if q.get("expectedSha256").is_some_and(|expected|expected!=&sha256){return Err("E_INTEGRITY: incoming evidence digest changed".into());}
-        let provenance=if let Some(receipt)=&original{let observation=if capture.is_some(){immutable_nexus_receipt(receipt)?}else{receipt.clone()};json!({"kind":"nexus_original","sourceDigest":sha256,"receipt":observation,
+        let mut provenance=if let Some(receipt)=&original{let observation=if capture.is_some(){immutable_nexus_receipt(receipt)?}else{receipt.clone()};json!({"kind":"nexus_original","sourceDigest":sha256,"receipt":observation,
             "authorityStatus":"transport-bound observation; canonical claims require the pinned canonical authority","claimsCanonicalTruth":false})}
             else{json!({"kind":"host_selected_input","sourceDigest":sha256,"claimsCanonicalTruth":false})};
-        let record=json!({"id":id.to_string(),"kind":"Object","type":"native:resource","payload":{"mime":mime,"size":size,"sha256":sha256,"chunks":chunks,
+        if let Some(supplied)=original.as_ref().and_then(|value|value.get("provenance")){
+            if !supplied.is_object(){return Err("E_TYPE: original experience provenance object".into());}
+            provenance["originalProvenance"]=supplied.clone();
+            if let Some(work)=supplied.get("sourceWork"){provenance["sourceWork"]=work.clone();}
+        }
+        let mut record=json!({"id":id.to_string(),"kind":"Object","type":"native:resource","payload":{"mime":mime,"size":size,"sha256":sha256,"chunks":chunks,
             "filename":q["filename"],"epistemic":"observed","provenance":provenance}});
+        if let Some(receipt)=&original{for key in ["groups","memoryRights"]{if let Some(value)=receipt.get(key){record["payload"][key]=value.clone();}}}
         let native=native_value(&record)?;let bytes=cbor::encode(&native,Default::default())?;
         let digest=writer.put(ChunkKind::OBJECT,&bytes)?;drop(bytes);drop(native);drop(record);
         let mut index=MerkleMap{root:None}.insert(&mut writer,&id.key(),digest)?;let mut metadata_digest=Value::Null;

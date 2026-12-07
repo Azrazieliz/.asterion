@@ -28,7 +28,7 @@ impl NativeSession{
     }
     pub(super) fn native_text(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let operation=q["operation"].as_str().unwrap_or("read");
-        if !matches!(operation,"read"|"select"){return Err("E_UNSUPPORTED: native text interaction".into());}
+        if !matches!(operation,"read"|"select"|"compare"){return Err("E_UNSUPPORTED: native text interaction".into());}
         let record=self.text_record(q,b,cancel)?;
         let bytes=crate::native_program::value_bytes(&record,b.limits.memory_bytes,0)?;
         let _record=self.reserve_external(bytes)?;let original=b.limits.memory_bytes;
@@ -38,7 +38,9 @@ impl NativeSession{
             let revision=q["revision"].as_str().unwrap_or(self.source.revision());
             let id=operative::field(q,"object")?;
             let conversation=!self.output_only&&!self.foreign_request(q);
-            let mut result=if operation=="read"{operative::text::read(&record,q,b)?}else{
+            let mut result=if operation=="compare"{
+                json!({"schema":"asterion.native-text/1","comparison":crate::neutral_view::editorial::page_record(&record,q,b)?})
+            }else if operation=="read"{operative::text::read(&record,q,b)?}else{
                 let selected=operative::text::select(&record,operative::field(q,"textPath")?,
                     q["start"].as_u64().ok_or("E_TYPE: text range start")?,q["end"].as_u64().ok_or("E_TYPE: text range end")?,
                     operative::field(q,"sha256")?,operative::field(q,"text")?,b)?;
@@ -55,6 +57,7 @@ impl NativeSession{
             result["protocol"]=json!("asterion.native-text/1");result["operation"]=json!(operation);
             result["namespace"]=json!(namespace);result["revision"]=json!(revision);result["object"]=json!(id);
             result["conversationAvailable"]=json!(conversation);result["open"]=json!(q["open"]==true);
+            result["editorialComparisonAvailable"]=json!(crate::neutral_view::editorial::available(operative::text::body(&record).1));
             for key in ["lease","lease_epoch","generation","hostView","outputView"]{if let Some(value)=q.get(key){result[key]=value.clone();}}
             let retained=crate::native_program::value_bytes(&result,b.limits.memory_bytes,0)?;
             let view_copy=crate::native_program::value_bytes(&result["selection"],b.limits.memory_bytes,0)?;

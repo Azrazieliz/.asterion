@@ -104,9 +104,10 @@ pub(super) fn room(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Re
 fn state_signal(v:&Value,length:usize,b:&mut Budget)->Result<Vec<f64>>{
     let rows=v.as_array().filter(|v|v.len()==length).ok_or("E_SHAPE: retained partitioned-convolution buffer")?;b.reserve(amount(length,8)?)?;rows.iter().map(number).collect()
 }
-/// A causal streaming partition engine. Every output block has the same B
-/// sample processing latency, even when callers interrupt at arbitrary sample
-/// counts. That latency is explicit; it is never confused with room travel.
+/// A causal direct head plus partitioned FFT tail. The first B impulse taps
+/// use actual retained sample history; later partitions are ready before the
+/// sample that needs them. Thus arbitrary interruption adds no block latency
+/// to the score clock or to another independently realized component.
 pub(super) fn convolve_block(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Signal,Value,Value)>{
     let source=Signal::read(&inputs["signal"],b,c)?;let impulse=Signal::read(&inputs["impulse"],b,c)?;let rate=size(&inputs["sampleRate"])?;
     let block=size(&program["blockSize"])?;if block==0||!block.is_power_of_two()||rate==0||source.samples>size(&program["maximumSamples"])?||
@@ -125,38 +126,48 @@ pub(super) fn convolve_block(program:&Value,inputs:&Value,b:&mut Budget,c:&Atomi
         if offset!=0{return Err("E_CONTINUATION: missing retained acoustic convolution state".into());}
         b.reserve(amount(buffer_len,24)?)?;(vec![0.;buffer_len],vec![0.;buffer_len],vec![0.;buffer_len],0usize,0usize)
     }else{
-        if state["schema"]!="asterion.partitioned-convolution-state/1"||state["model"]!=model||state["nextSample"]!=offset{return Err("E_CONTINUATION: actual convolution impulse, channel map or clock changed".into());}
+        if state["schema"]!="asterion.partitioned-convolution-state/2"||state["model"]!=model||state["nextSample"]!=offset{return Err("E_CONTINUATION: actual convolution impulse, channel map or clock changed".into());}
         let spectral=state["history"].as_array().filter(|v|v.len()==spectra).ok_or("E_SHAPE: frequency delay line")?;
         for(i,v)in spectral.iter().enumerate(){b.charge(2,c)?;let a=v.as_array().filter(|v|v.len()==2).ok_or("E_SHAPE: retained complex acoustic state")?;history[i]=Complex{real:number(&a[0])?,imaginary:number(&a[1])?};}
         (state_signal(&state["pending"],buffer_len,b)?,state_signal(&state["queued"],buffer_len,b)?,state_signal(&state["overlap"],buffer_len,b)?,size(&state["fill"] )?,size(&state["cursor"] )?)
     };
-    if fill>=block||cursor>=partitions||fill as u64!=offset%block as u64{return Err("E_CONTINUATION: exact acoustic partition phase".into());}
-    for ch in 0..channels{for p in 0..partitions{let begin=(ch*partitions+p)*width;let kernel=&mut kernels[begin..begin+width];
+    if fill>=block||cursor>=partitions||fill as u64!=offset%block as u64||cursor as u64!=(offset/block as u64)%partitions as u64{return Err("E_CONTINUATION: exact acoustic partition phase".into());}
+    for ch in 0..channels{for p in 1..partitions{let begin=(ch*partitions+p)*width;let kernel=&mut kernels[begin..begin+width];
         for i in 0..block{let index=p*block+i;if index<impulse.samples{kernel[i].real=impulse.value(if impulse.channels==1{0}else{ch},index);}}
         fft(kernel,false,b,c)?;}}
     b.reserve(amount(width,16)?)?;let mut frequency=vec![Complex::default();width];let mut output=Signal::zeros(channels,source.samples,b)?;let mut transforms=0usize;
+    let head=impulse.samples.min(block);let mut direct_products=0u64;
     for sample in 0..source.samples{
         b.charge(channels as u64*2,c)?;
-        for ch in 0..channels{output.values[ch*source.samples+sample]=queued[ch*block+fill];pending[ch*block+fill]=source.value(if source.channels==1{0}else{ch},sample);}
-        fill+=1;if fill<block{continue;}
         for ch in 0..channels{
+            pending[ch*block+fill]=source.value(if source.channels==1{0}else{ch},sample);let mut sum=queued[ch*block+fill];let mut correction=0.;
+            for tap in 0..head{b.charge(6,c)?;let index=(fill+block-tap)%block;
+                let product=impulse.value(if impulse.channels==1{0}else{ch},tap)*pending[ch*block+index];
+                let adjusted=product-correction;let next=sum+adjusted;correction=(next-sum)-adjusted;sum=next;}
+            direct_products=direct_products.checked_add(head as u64).ok_or("E_LIMIT: actual direct convolution operation count")?;
+            output.values[ch*source.samples+sample]=sum;
+        }
+        fill+=1;if fill<block{continue;}
+        if partitions>1{for ch in 0..channels{
             let base=(ch*partitions+cursor)*width;let current=&mut history[base..base+width];current.fill(Complex::default());
             for i in 0..block{current[i].real=pending[ch*block+i];}fft(current,false,b,c)?;
             frequency.fill(Complex::default());
-            for p in 0..partitions{let old=(cursor+partitions-p)%partitions;let a=(ch*partitions+old)*width;let h=(ch*partitions+p)*width;
+            // This tail is for the following block. H_1 consumes the
+            // just-finished X_n; H_2 consumes X_(n-1), and so forth.
+            for p in 1..partitions{let old=(cursor+partitions-(p-1))%partitions;let a=(ch*partitions+old)*width;let h=(ch*partitions+p)*width;
                 for i in 0..width{b.charge(8,c)?;let product=history[a+i].multiply(kernels[h+i]);frequency[i].real+=product.real;frequency[i].imaginary+=product.imaginary;}}
             fft(&mut frequency,true,b,c)?;for i in 0..block{queued[ch*block+i]=frequency[i].real+overlap[ch*block+i];overlap[ch*block+i]=frequency[block+i].real;}
             transforms+=2;
-        }cursor=(cursor+1)%partitions;fill=0;
+        }}cursor=(cursor+1)%partitions;fill=0;
     }
     if pending.iter().chain(&queued).chain(&overlap).any(|x|!x.is_finite())||history.iter().any(|z|!z.real.is_finite()||!z.imaginary.is_finite()){
         return Err("E_NUMERIC: finite retained acoustic convolution state".into());}
     let retained=spectra.checked_mul(160).and_then(|n|n.checked_add(buffer_len.checked_mul(120)?)).ok_or("E_LIMIT: retained acoustic convolution JSON")?;b.reserve(retained as u64)?;
-    let memory=json!({"schema":"asterion.partitioned-convolution-state/1","model":model,"nextSample":next,"fill":fill,"cursor":cursor,
+    let memory=json!({"schema":"asterion.partitioned-convolution-state/2","model":model,"nextSample":next,"fill":fill,"cursor":cursor,
         "pending":pending,"queued":queued,"overlap":overlap,"history":history.iter().map(|z|[z.real,z.imaginary]).collect::<Vec<_>>()});
     source.release(b);impulse.release(b);b.release(amount(spectra,32)?);b.release(amount(buffer_len,24)?);b.release(amount(width,16)?);
-    Ok((output,memory,json!({"method":"uniform-partitioned-overlap-add-frequency-delay-line","blockSize":block,"partitions":partitions,"channels":channels,
-        "algorithmicLatencySamples":block,"sampleOffset":offset,"transforms":transforms,"impulseTransforms":channels*partitions,
+    Ok((output,memory,json!({"method":"causal-direct-head-and-partitioned-overlap-add-tail","blockSize":block,"partitions":partitions,"channels":channels,
+        "algorithmicLatencySamples":0,"directHeadTaps":head,"directMultiplyAdds":direct_products,"sampleOffset":offset,"transforms":transforms,"impulseTransforms":channels*(partitions-1),
         "continuation":"arbitrary-sample-boundaries-with-exact-retained-partition-phase","independentAcousticAcceptance":"required"})))
 }
 
@@ -175,11 +186,18 @@ mod future_acceptance{
     #[test]
     fn interrupted_partitioned_convolution_matches_independent_direct_sum(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(1_000_000_000,1_000_000_000);let p=json!({"blockSize":4,"maximumSamples":100,"maximumImpulseSamples":100,"maximumChannels":8,"maximumTotalSamples":1000});
-        let original=[0.1,-0.2,0.3,1.,0.2,-0.5,0.7];let impulse=[0.5,0.2,-0.1,0.,0.25,0.05];let mut input=original.to_vec();input.resize(original.len()+impulse.len()-1+4,0.);
+        let original=[0.1,-0.2,0.3,1.,0.2,-0.5,0.7];let impulse=[0.5,0.2,-0.1,0.,0.25,0.05];let mut input=original.to_vec();input.resize(original.len()+impulse.len()-1,0.);
         let mut state=Value::Null;let mut actual=Vec::new();let mut offset=0;
-        for n in[3,5,2,6]{let(out,next,_)=convolve_block(&p,&json!({"signal":signal(&input[offset..offset+n]),"impulse":signal(&impulse),"sampleRate":1000,"sampleOffset":offset,"state":state}),&mut b,&cancel).unwrap();actual.extend(out.values);state=next;offset+=n;}
-        for t in 0..actual.len(){let expected=if t<4{0.}else{(0..original.len()).filter_map(|s|t.checked_sub(4+s).filter(|&j|j<impulse.len()).map(|j|original[s]*impulse[j])).sum()};assert!((actual[t]-expected).abs()<1e-12);}
+        for n in[3,5,2,2]{let(out,next,receipt)=convolve_block(&p,&json!({"signal":signal(&input[offset..offset+n]),"impulse":signal(&impulse),"sampleRate":1000,"sampleOffset":offset,"state":state}),&mut b,&cancel).unwrap();
+            assert_eq!(receipt["algorithmicLatencySamples"],0);actual.extend(out.values);state=next;offset+=n;}
+        for t in 0..actual.len(){let expected=(0..original.len()).filter_map(|s|t.checked_sub(s).filter(|&j|j<impulse.len()).map(|j|original[s]*impulse[j])).sum::<f64>();assert!((actual[t]-expected).abs()<1e-12);}
         let mut changed=impulse;changed[0]=0.7;assert!(convolve_block(&p,&json!({"signal":signal(&[0.]),"impulse":signal(&changed),"sampleRate":1000,"sampleOffset":offset,"state":state}),&mut b,&cancel).is_err());
+    }
+    #[test]
+    fn a_short_response_uses_the_causal_head_without_creating_a_block_delay(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1_000_000_000,1_000_000_000);let p=json!({"blockSize":8,"maximumSamples":100,"maximumImpulseSamples":100,"maximumChannels":8,"maximumTotalSamples":1000});
+        let(out,_,receipt)=convolve_block(&p,&json!({"signal":signal(&[1.,2.,3.,4.]),"impulse":signal(&[0.25,0.5]),"sampleRate":1000,"sampleOffset":0,"state":null}),&mut b,&cancel).unwrap();
+        assert_eq!(out.values,vec![0.25,1.,1.75,2.5]);assert_eq!(receipt["transforms"],0);assert_eq!(receipt["algorithmicLatencySamples"],0);
     }
     #[test]
     fn direct_room_path_preserves_distance_gain_and_declared_fractional_latency(){
