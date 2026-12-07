@@ -51,6 +51,9 @@ def observe_records(item, context, records, budget, *, operations, execution_aut
     from .native_backend import SessionBackend
     if not isinstance(context.backend, SessionBackend):
         raise OwnedFault("incompatible_host", "Owned raw perception requires the actual pinned native session")
+    records = tuple(records)
+    from .geometry_evidence import bind_bundles
+    bound_geometry = bind_bundles(records, set(item.evidence_roots), budget)
     output, resources = [], {}
     for record in records:
         if record["root"] not in item.evidence_roots:
@@ -58,6 +61,8 @@ def observe_records(item, context, records, budget, *, operations, execution_aut
         if record.get("native") is not None:
             output.append(record)
             continue
+        binding = record.get("kkbp_bundle")
+        geometry_source = bound_geometry.get((binding["manifest_root"], binding["member"])) if binding is not None else None
         selected = modality(record, budget)
         operation = operations.get(selected) if isinstance(operations, dict) else None
         if not isinstance(operation, str) or not operation:
@@ -79,7 +84,8 @@ def observe_records(item, context, records, budget, *, operations, execution_aut
         resources[resource_name] = {"origin":"observed-input", "state":"materialized-evidence", "resource":handle,
             "descriptor":{"mime":record["mime"], "size":info["size"], "bytes":info["size"], "sha256":info["sha256"], "chunks":info["chunks"]},
             "evidence":[record["root"]], "lineage":{"rights":record.get("rights_receipt", record.get("rights")), "source":record.get("source"),
-                "provenance":record.get("provenance"), "sourceHash":record["sha256"]}, "claimsCanonicalTruth":False}
+                "provenance":record.get("provenance"), "sourceHash":record["sha256"],
+                **({"geometryBundle":{"manifestRoot":geometry_source["bundleManifestRoot"],"member":geometry_source["member"]}} if geometry_source is not None else {})}, "claimsCanonicalTruth":False}
         observed = context.backend._request({"method":"nativeInvoke", "namespace":context.backend.namespace, "revision":context.backend.revision,
             "operation":operation, "inputs":{"resource":handle, "objective":{"derivative":item.derivative,"identity":item.identity,
                 "mode":item.mode,"obligations":list(item.obligations),"goals":item.objective.get("portable_objective", {}).get("goals")},
@@ -90,6 +96,7 @@ def observe_records(item, context, records, budget, *, operations, execution_aut
         output.append({**record, "native":{"observations":observed["observations"], "source":observed["source"],
             "nativeResource":{"name":resource_name,"descriptor":resources[resource_name]["descriptor"],"source":handle},
             "perception":{"namespace":context.backend.namespace,"revision":context.backend.revision,"operation":operation,"seed":item.seed},
+            **({"sourceGeometry":geometry_source} if geometry_source is not None else {}),
             "epistemic":"inferred-from-observed-source","claimsCanonicalTruth":False},
             "uncertainty":[{"scope":"semantic perception of actual source","status":"requires-independent-verification"}]})
     return output, resources
