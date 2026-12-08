@@ -266,6 +266,24 @@ fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copie
     let tree=crate::native_program::value_bytes(&result,available,0)?;
     let available=available.checked_sub(tree).and_then(|size|size.checked_sub(4096)).ok_or("E_RESOURCE_EXHAUSTED: host response tree and serialization scratch")?;
     let maximum=(available/transfer_copies).min(output);
+    let extent=count_json(&result,maximum,&host.cancel)?;
+    // The extra JNI input amount remains charged until the Java copy returns.
+    // It is already charged by the envelope during serialization; split the
+    // accounting at the lock boundary rather than reserving it twice.
+    let transfer=(extent as u64).checked_mul(transfer_copies).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: FFI reply copy extent")?;
+    let _tree=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(tree)?),HostSession::Legacy(_)=>None};
+    let mut held=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(transfer)?),HostSession::Legacy(_)=>None};
+    let bytes=encode_json(&result,extent,&host.cancel)?;
+    drop(result);drop(q);drop(_tree);
+    if transfer_copies==1{if let Some(token)=&mut held{token.shrink(extent as u64+256)?;}}
+    let mut input_held=_envelope;
+    if let Some(token)=&mut input_held{token.shrink(source_memory)?;}
+    let held=match (held,input_held){
+        (Some(reply),input)=>Some(Box::new((reply,input)) as Box<dyn Send>),_=>None,
+    };
+    Ok(EncodedReply{bytes,held})
+}
+fn count_json(result:&Value,maximum:u64,cancel:&AtomicBool)->Result<usize>{
     struct Count<'a>{bytes:u64,maximum:u64,cancel:&'a AtomicBool}
     impl std::io::Write for Count<'_>{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
@@ -275,14 +293,10 @@ fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copie
         }
         fn flush(&mut self)->std::io::Result<()>{Ok(())}
     }
-    let mut count=Count{bytes:0,maximum,cancel:&host.cancel};serde_json::to_writer(&mut count,&result)?;
-    let extent=usize::try_from(count.bytes)?;
-    // The extra JNI input amount remains charged until the Java copy returns.
-    // It is already charged by the envelope during serialization; split the
-    // accounting at the lock boundary rather than reserving it twice.
-    let transfer=count.bytes.checked_mul(transfer_copies).and_then(|n|n.checked_add(4096)).ok_or("E_LIMIT: FFI reply copy extent")?;
-    let _tree=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(tree)?),HostSession::Legacy(_)=>None};
-    let mut held=match &state.session{HostSession::Native(session)=>Some(session.reserve_external(transfer)?),HostSession::Legacy(_)=>None};
+    let mut count=Count{bytes:0,maximum,cancel};serde_json::to_writer(&mut count,result)?;
+    Ok(usize::try_from(count.bytes)?)
+}
+fn encode_json(result:&Value,extent:usize,cancel:&AtomicBool)->Result<Vec<u8>>{
     struct Encode<'a>{bytes:Vec<u8>,maximum:usize,cancel:&'a AtomicBool}
     impl std::io::Write for Encode<'_>{
         fn write(&mut self,bytes:&[u8])->std::io::Result<usize>{
@@ -292,18 +306,11 @@ fn request_encoded_locked(host:&Host,state:&mut State,bytes:&[u8],transfer_copie
         }
         fn flush(&mut self)->std::io::Result<()>{Ok(())}
     }
-    let mut encoded=Encode{bytes:Vec::new(),maximum:extent,cancel:&host.cancel};encoded.bytes.try_reserve_exact(extent)?;
+    let mut encoded=Encode{bytes:Vec::new(),maximum:extent,cancel};encoded.bytes.try_reserve_exact(extent)?;
     if encoded.bytes.capacity()>extent{return Err("E_RESOURCE_EXHAUSTED: actual FFI reply buffer capacity".into());}
-    serde_json::to_writer(&mut encoded,&result)?;
+    serde_json::to_writer(&mut encoded,result)?;
     if encoded.bytes.len()!=extent{return Err("E_INTEGRITY: response encoding disagrees with actual count".into());}
-    drop(result);drop(q);drop(_tree);
-    if transfer_copies==1{if let Some(token)=&mut held{token.shrink(count.bytes+256)?;}}
-    let mut input_held=_envelope;
-    if let Some(token)=&mut input_held{token.shrink(source_memory)?;}
-    let held=match (held,input_held){
-        (Some(reply),input)=>Some(Box::new((reply,input)) as Box<dyn Send>),_=>None,
-    };
-    Ok(EncodedReply{bytes:encoded.bytes,held})
+    Ok(encoded.bytes)
 }
 fn frame_extent(w:u32,h:u32)->Result<u64>{
     u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).ok_or_else(||"E_LIMIT: FFI viewport extent".into())
@@ -502,40 +509,72 @@ pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> As
         request_encoded(id,std::slice::from_raw_parts(data,len),1)
     })
 }
+/// No session owns these host-authorized controls. Keep the existing default
+/// pre-parse guard, then account for ingress, the dispatched operation and
+/// its ABI response in the host-supplied operation budget.
+fn standalone_reply(bytes:&[u8],
+    invoke:impl FnOnce(&mut Value,&AtomicBool,&mut crate::operative::Budget<'_>)->Result<Value>,
+)->Result<Vec<u8>>{
+    use serde::Deserialize;
+    let cancel=AtomicBool::new(false);
+    let(mut q,parser_work)=parse_json_metered(bytes,crate::operative::Limits::default(),&cancel)?;
+    q.as_object().ok_or("E_TYPE: standalone host operation envelope")?;
+    let limits=q.get("budget").map(crate::operative::Limits::deserialize).transpose()?.unwrap_or_default();
+    let input=crate::native_program::value_bytes(&q,limits.memory_bytes,0)?;
+    let wire=bytes.len()as u64;
+    let mut budget=crate::operative::Budget::new(limits.clone(),&cancel);
+    let(reply_work,output)=reply_work_grant(limits.work,parser_work,limits.output_bytes)?;
+    budget.charge(parser_work.checked_add(reply_work).ok_or("E_LIMIT: standalone host wire work")?,0)?;
+    // The caller-owned input bytes remain live while the native operation
+    // consumes its request tree. Do not lend their space to engine caches.
+    let available=limits.memory_bytes.checked_sub(wire).and_then(|n|n.checked_sub(input))
+        .and_then(|n|n.checked_sub(4096)).filter(|n|*n>=65536).ok_or("E_RESOURCE_EXHAUSTED: standalone input and native workspace")?;
+    let result=budget.with_memory_cap(available,|b|invoke(&mut q,&cancel,b))?;
+    drop(q);
+    let output_workspace=limits.memory_bytes.checked_sub(wire).and_then(|n|n.checked_sub(4096))
+        .ok_or("E_RESOURCE_EXHAUSTED: standalone host response scratch")?;
+    let tree=crate::native_program::value_bytes(&result,output_workspace,0)?;
+    let maximum=output_workspace.checked_sub(tree).ok_or("E_RESOURCE_EXHAUSTED: standalone host response tree")?.min(output);
+    let extent=count_json(&result,maximum,&cancel)?;
+    let bytes=encode_json(&result,extent,&cancel)?;
+    Ok(bytes)
+}
+fn run_standalone(q:&mut Value,cancel:&AtomicBool,b:&mut crate::operative::Budget<'_>,
+    operation:impl FnOnce(&Value,&AtomicBool)->Result<Value>,
+)->Result<Value>{
+    // These legacy host-only entrypoints still create their own local
+    // Budget; they receive the exact remainder and cannot reset the host
+    // parser/transfer allowance by replaying the submitted Budget.
+    let mut remaining=b.limits.clone();
+    remaining.work=remaining.work.checked_sub(b.work).ok_or("E_RESOURCE_EXHAUSTED: standalone child work")?;
+    remaining.read_bytes=remaining.read_bytes.checked_sub(b.read_bytes).ok_or("E_RESOURCE_EXHAUSTED: standalone child reads")?;
+    remaining.output_bytes=remaining.output_bytes.checked_sub(b.output_bytes).ok_or("E_RESOURCE_EXHAUSTED: standalone child output")?;
+    remaining.branches=remaining.branches.checked_sub(b.branches).ok_or("E_RESOURCE_EXHAUSTED: standalone child branches")?;
+    q["budget"]=serde_json::to_value(remaining)?;
+    operation(q,cancel)
+}
+unsafe fn standalone_bytes<'a>(data:*const u8,len:usize)->Result<&'a[u8]>{
+    if data.is_null()||len>64<<20{return Err("E_LIMIT: standalone host control envelope".into());}
+    Ok(std::slice::from_raw_parts(data,len))
+}
 /// File construction is deliberately a host entry point, never a mechanism
 /// import or an operation available through a foreign native clip.
 #[no_mangle]
 pub unsafe extern "C" fn ast_construct(data:*const u8,len:usize)->AstBuffer{
-    guard(||{
-        if data.is_null()||len>64<<20{return Err("E_LIMIT: construction envelope".into());}
-        let q=parse_control(std::slice::from_raw_parts(data,len))?;
-        Ok(serde_json::to_vec(&crate::native_construct::construct(&q,&AtomicBool::new(false))?)?)
-    })
+    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|crate::native_construct::construct_metered(q,cancel,b)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_stage_candidate(data:*const u8,len:usize)->AstBuffer{
-    guard(||{
-        if data.is_null()||len>64<<20{return Err("E_LIMIT: candidate staging envelope".into());}
-        let q=parse_control(std::slice::from_raw_parts(data,len))?;
-        Ok(serde_json::to_vec(&crate::native_construct::stage_candidate(&q,&AtomicBool::new(false))?)?)
-    })
+    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|crate::native_construct::stage_candidate_metered(q,cancel,b)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_publish_candidate(data:*const u8,len:usize)->AstBuffer{
-    guard(||{
-        if data.is_null()||len>64<<20{return Err("E_LIMIT: candidate publication envelope".into());}
-        let q=parse_control(std::slice::from_raw_parts(data,len))?;
-        Ok(serde_json::to_vec(&crate::native_construct::publish_candidate(&q,&AtomicBool::new(false))?)?)
-    })
+    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|crate::native_construct::publish_candidate_metered(q,cancel,b)))
 }
 /// A host-authorized publication journal is separate from all file mechanisms.
 #[no_mangle]
 pub unsafe extern "C" fn ast_transaction(data:*const u8,len:usize)->AstBuffer{
-    guard(||{
-        if data.is_null()||len>64<<20{return Err("E_LIMIT: transaction envelope".into());}
-        let q=parse_control(std::slice::from_raw_parts(data,len))?;
-        Ok(serde_json::to_vec(&crate::native_transactions::request(&q,&AtomicBool::new(false))?)?)
-    })
+    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|run_standalone(q,cancel,b,crate::native_transactions::request)))
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,h:u32)->AstBuffer{
@@ -543,21 +582,13 @@ pub unsafe extern "C" fn ast_object_frame(id:u64,data:*const u8,len:usize,w:u32,
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_evolution(data:*const u8,len:usize)->AstBuffer{
-    guard(||{
-        if data.is_null()||len>64<<20{return Err("E_LIMIT: independent evaluation envelope".into());}
-        let q=parse_control(std::slice::from_raw_parts(data,len))?;
-        Ok(serde_json::to_vec(&crate::native_evolution::request(&q,&AtomicBool::new(false))?)?)
-    })
+    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|run_standalone(q,cancel,b,crate::native_evolution::request)))
 }
 /// Durable task control is a host capability. A task's file-owned stages run
 /// only through an explicitly authorized live session, never this entry point.
 #[no_mangle]
 pub unsafe extern "C" fn ast_task(data:*const u8,len:usize)->AstBuffer{
-    guard(||{
-        if data.is_null()||len>64<<20{return Err("E_LIMIT: durable task envelope".into());}
-        let q=parse_control(std::slice::from_raw_parts(data,len))?;
-        Ok(serde_json::to_vec(&crate::native_tasks::request(&q,&AtomicBool::new(false))?)?)
-    })
+    guard(||standalone_reply(standalone_bytes(data,len)?,|q,cancel,b|run_standalone(q,cancel,b,crate::native_tasks::request)))
 }
 #[no_mangle]
 pub extern "C" fn ast_frame(id: u64, w: u32, h: u32) -> AstBuffer {
@@ -646,6 +677,27 @@ mod deferred_control_admission_tests{
         let receipt=frame_owned_locked(&host,&mut state,300,250,0,|output,_|Ok(output.bytes.len()))?;
         assert_eq!(receipt,300_000);assert_eq!(state.frame_id,before+1);
         drop(state);close(id);Ok(())
+    }
+
+    #[test]
+    fn standalone_adapter_lends_only_remaining_resources_and_bounds_actual_wire_output()->Result<()>{
+        use serde::Deserialize;
+        let request=serde_json::to_vec(&json!({"budget":{"work":10000,"read_bytes":10000,
+            "output_bytes":80,"memory_bytes":1000000,"depth":64,"branches":10}}))?;
+        let reply=standalone_reply(&request,|q,cancel,b|{
+            let used=b.work;assert!(used>0);
+            b.charge(0,11)?;
+            run_standalone(q,cancel,b,|q,_|{
+                let remaining=crate::operative::Limits::deserialize(&q["budget"])?;
+                assert_eq!(remaining.work,10000-used);assert_eq!(remaining.read_bytes,9989);
+                assert!(remaining.memory_bytes<1000000);
+                Ok(json!({"complete":true}))
+            })
+        })?;
+        assert_eq!(serde_json::from_slice::<Value>(&reply)?["complete"],true);
+        let oversized=standalone_reply(&request,|_,_,_|Ok(json!({"text":".".repeat(80)})));
+        assert!(oversized.is_err());
+        Ok(())
     }
 
 }

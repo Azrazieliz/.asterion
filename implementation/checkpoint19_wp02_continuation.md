@@ -67,3 +67,7 @@ The native semantic conformance path now settles measured evaluator work and rea
 ## ASRC-010: signing, staged codec and portable materialization workspace
 
 The native storage path bounds manifest/signature normalization before signing and verification, distinguishes a pre-reserved writer locator from fresh scratch, and uses the metered neutral publication API. Materialization admits root inventory, accurate physical reads, the live writer locator and decoded copy separately. The staged writer streams table traversal and charges physical reads. An oversized-signing fixture was authored only.
+
+## ASRC-010: standalone C request ceilings
+
+Standalone construction, staging and publication use their existing metered engines under the remaining parser/operation/encoding grant. Task, evolution and transaction adapters receive only the remaining resources; conventional JSON response encoding uses a pre-counted exact extent. Oversized reply fixture source was authored, not run; a generic compact receipt for every standalone durable effect is not implied.
