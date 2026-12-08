@@ -15,7 +15,7 @@ from .resolver_native import const, record
 
 
 MEASURES = frozenset({"numeric", "sequence-edits", "canonical-set", "point-samples", "protected-rgba",
-    "waveform", "spectral-window", "acoustic-decay", "assertions", "owner-review"})
+    "waveform", "spectral-window", "acoustic-decay", "voice-periodicity", "stem-additivity", "assertions", "owner-review"})
 
 
 def fail(message, **details):
@@ -81,7 +81,7 @@ def validate(specification):
             fail("Use separate blinded output quality and native UX observations")
         if spec["kind"] == "empirical" and spec["lossNormalization"] != 1:
             fail("The frozen human rating range already normalizes its loss")
-    if measure in {"numeric", "point-samples", "waveform", "acoustic-decay"}:
+    if measure in {"numeric", "point-samples", "waveform", "acoustic-decay", "stem-additivity"}:
         positive(spec, "scale")
     if measure == "numeric" and spec.get("aggregation") not in {"mae", "rmse", "maximum"}:
         fail("Numerical aggregation must be fixed before observing results")
@@ -102,6 +102,16 @@ def validate(specification):
             fail("A spectral sample lies beyond its actual Nyquist grid")
         if len(set(bins)) != len(bins):
             fail("A frozen spectral grid cannot count one observation more than once")
+    if measure == "stem-additivity":
+        positive(spec, "channel", integral=True, zero=True)
+    if measure == "voice-periodicity":
+        positive(spec, "channel", integral=True, zero=True)
+        if positive(spec, "minimumHz") >= positive(spec, "maximumHz"):
+            fail("The speech/singing F0 domain has ordered positive bounds")
+        if positive(spec, "differenceThreshold") >= 1:
+            fail("The normalized period difference threshold must be below one")
+        for field in ("minimumVariance", "voicingMismatchLoss", "centsScale"):
+            positive(spec, field)
     if measure == "acoustic-decay":
         positive(spec, "channel", integral=True, zero=True)
         positive(spec, "excludeInitialFrames", integral=True, zero=True)

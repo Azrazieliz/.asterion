@@ -13,3 +13,5 @@ WP08 should call the existing `derivativeDescribe` through the native host for t
 ## Next source entry points and deferred proof
 
 ASRC-009, Artist composition/studies and E06 vocal/linguistic mechanisms remain open. Subsequent checkpoints will identify each actual source witness and remaining gap. Independent G07/G08 listening, attributed identity, multilingual acceptance and physical playback are deferred; no absent owner recordings or authorizations are manufactured.
+
+- Added independent voice-periodicity and stem-additivity instruments. The first measures F0 from decoded PCM against external frozen voicing/timing windows using cumulative mean normalized differences; the second measures exact independently authorized linear stem reconstruction without treating nonlinear mastering residuals as an error. Neither result asserts intelligibility or perceptual artistry. A synthetic signal fixture was authored only.

@@ -99,10 +99,128 @@ pub(super) fn decay(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->R
 }
 
 
+fn period(samples:&[f64],rate:u64,spec:&Value,b:&mut Budget<'_>)->Result<Option<f64>>{
+    let low=positive(&spec["minimumHz"])?;let high=positive(&spec["maximumHz"])?;
+    if !(low<high&&high<(rate as f64)/2.){return Err("E_RANGE: frozen phonetic clock search".into());}
+    let first=(rate as f64/high).ceil().max(2.)as usize;
+    let last=(rate as f64/low).floor()as usize;
+    if first>last||last>=samples.len()/2{return Err("E_RANGE: actual voice window cannot observe the frozen pitch search".into());}
+    let span=samples.len()-last;
+    let mut total_energy=0.;
+    b.charge((samples.len()as u64).checked_mul(6).ok_or("E_LIMIT: voice energy work")?,0)?;
+    let mean=samples.iter().sum::<f64>()/samples.len()as f64;
+    for v in samples{total_energy+=(*v-mean).powi(2);}
+    if total_energy/(samples.len()as f64)<positive(&spec["minimumVariance"])?{return Ok(None);}
+    let threshold=positive(&spec["differenceThreshold"])?;
+    if threshold>=1.{return Err("E_RANGE: frozen voice periodicity threshold".into());}
+    let mut normalized=Vec::new();normalized.try_reserve_exact(last+1)?;normalized.push(1.);
+    let mut accumulated=0.;
+    for lag in 1..=last{
+        b.charge((span as u64).checked_mul(4).and_then(|n|n.checked_add(8)).ok_or("E_LIMIT: voice period search")?,0)?;
+        let mut difference=0.;
+        for i in 0..span{difference+=(samples[i]-samples[i+lag]).powi(2);}
+        accumulated+=difference;
+        normalized.push(if accumulated==0.{1.}else{difference*lag as f64/accumulated});
+    }
+    let Some(mut lag)=(first..=last).find(|i|normalized[*i]<threshold)else{return Ok(None)};
+    while lag<last&&normalized[lag+1]<normalized[lag]{b.charge(1,0)?;lag+=1;}
+    // A lower/upper endpoint is still a valid discrete result. Only refine
+    // when the measured curve has both neighbours inside the frozen range.
+    let mut fitted=lag as f64;
+    if lag>first&&lag<last{
+        let(left,mid,right)=(normalized[lag-1],normalized[lag],normalized[lag+1]);
+        let divisor=left-2.*mid+right;
+        if divisor>1e-12{fitted+=(0.5*(left-right)/divisor).clamp(-0.5,0.5);}
+    }
+    Ok(Some(rate as f64/fitted))
+}
+pub(super) fn pitch(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    let actual=signal(actual,spec,b)?;
+    if truth["sampleRate"].as_u64()!=Some(actual.rate){return Err("E_INCOMPATIBLE: independently annotated and decoded pitch clocks".into());}
+    let windows=list(&truth["windows"])?;
+    if windows.len()>count(&spec["maximumChecks"])?{return Err("E_LIMIT: admitted voice windows".into());}
+    let scale=positive(&spec["centsScale"])?;
+    let mismatch=positive(&spec["voicingMismatchLoss"])?;
+    let(mut worst,mut prior)=(0f64,0usize);let mut observations=Vec::new();
+    for row in windows{
+        b.branch()?;
+        let start=usize::try_from(row["startFrame"].as_u64().ok_or("E_TYPE: independent pitch window start")?)?;
+        let stop=count(&row["endFrame"])?;
+        if start<prior||stop<=start||stop>actual.samples.len(){return Err("E_RANGE: ordered independent voice windows".into());}
+        prior=stop;
+        let expected=if row["voiced"]==true{
+            let value=positive(&row["frequencyHz"])?;
+            if value<positive(&spec["minimumHz"])?||value>positive(&spec["maximumHz"])?{return Err("E_RANGE: held-out F0 outside the observed regime".into());}
+            Some(value)
+        }else if row["voiced"]==false&&row.get("frequencyHz").is_some_and(Value::is_null){None}
+        else{return Ok(None)};
+        let got=period(&actual.samples[start..stop],actual.rate,spec,b)?;
+        let cents=got.zip(expected).map(|(a,t)|1200.*(a/t).log2());
+        let loss=match (got,expected){(Some(_),Some(_))=>cents.unwrap_or(0.).abs()/scale,(None,None)=>0.,_=>mismatch};
+        worst=worst.max(loss);
+        observations.push(json!({"startFrame":start,"endFrame":stop,"observedHz":got,"annotatedHz":expected,"errorCents":cents,"loss":loss}));
+    }
+    measured(worst,observations.len(),json!({"windows":observations,"method":"independent cumulative mean normalized difference",
+        "scope":"observed periodicity and F0 only; does not establish intelligibility, lyric accuracy or speaker identity"}))
+}
+
+pub(super) fn stem_sum(actual:&Value,truth:&Value,spec:&Value,b:&mut Budget<'_>)->Result<Option<Measurement>>{
+    if truth["linearMix"]!=true||truth["commonOriginFrame"].as_u64().is_none(){return Ok(None);}
+    let mix_value=&actual["mix"];
+    let components=list(&actual["components"])?;let expected=list(&truth["components"])?;
+    if expected.is_empty()||expected.len()>count(&spec["maximumChecks"])?||components.len()!=expected.len(){
+        return Err("E_INTEGRITY: independently enumerated complete stem set required".into());
+    }
+    let frames=count(&mix_value["frames"])?;let channels=count(&mix_value["channels"])?;
+    let total=frames.checked_mul(channels).and_then(|n|n.checked_mul(components.len()+1)).ok_or("E_LIMIT: aggregate stem PCM extent")?;
+    if total>count(&spec["maximumElements"])?{return Err("E_RESOURCE_EXHAUSTED: aggregate mixed/stem PCM extent".into());}
+    let mix=signal(mix_value,spec,b)?;
+    let mut input:BTreeSet<&str>=BTreeSet::new();
+    let mut sum=vec![0.;frames];
+    for frozen in expected{
+        b.branch()?;
+        let id=operative::field(frozen,"id")?;
+        if !input.insert(id){return Err("E_INTEGRITY: duplicate held-out stem identity".into());}
+        let gain=number(&frozen["gain"])?;
+        if gain.abs()>32.{return Err("E_RANGE: frozen independent stem gain domain".into());}
+        b.charge(components.len()as u64,0)?;
+        let mut matches=components.iter().filter(|row|row["id"]==id);
+        let row=matches.next().ok_or("E_INTEGRITY: an independently required playable component is missing")?;
+        if matches.next().is_some(){return Err("E_INTEGRITY: ambiguous independently selected stem".into());}
+        if row["audio"]["frames"].as_u64()!=Some(frames as u64)||row["audio"]["channels"].as_u64()!=Some(channels as u64){
+            return Err("E_INCOMPATIBLE: independently decoded stem/mix frame or channel extent".into());
+        }
+        let track=signal(&row["audio"],spec,b)?;
+        if track.rate!=mix.rate{return Err("E_INCOMPATIBLE: independently decoded stem/mix rates".into());}
+        b.charge((frames as u64).checked_mul(4).ok_or("E_LIMIT: actual independent stem sum work")?,0)?;
+        for (total,sample) in sum.iter_mut().zip(track.samples){*total+=sample*gain;}
+    }
+    let scale=positive(&spec["scale"])?;let(mut squared,mut peak)=(0.,0f64);
+    for (a,t) in mix.samples.iter().zip(sum){b.charge(5,0)?;let difference=(a-t)/scale;squared+=difference*difference;peak=peak.max(difference.abs());}
+    measured(peak,frames,json!({"normalizedPeakResidual":peak,"normalizedRmsResidual":(squared/frames as f64).sqrt(),"countedStems":expected.len(),
+        "sampleRate":mix.rate,"channel":spec["channel"],"scope":"independently specified linear bus; nonlinear mastering and perceptual quality require separate evidence"}))
+}
+
 #[cfg(test)]
 mod future_audio_observations{
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn pitch_is_measured_from_pcm_and_silence_cannot_certify_expected_voicing()->Result<()>{
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits::default(),&cancel);
+        let spec=json!({"channel":0,"maximumElements":320,"maximumChecks":2,"minimumHz":200.,
+            "maximumHz":500.,"differenceThreshold":0.12,"minimumVariance":0.00001,"voicingMismatchLoss":2.,"centsScale":50.});
+        let wave=(0..320).map(|i|(2.*std::f64::consts::PI*i as f64/20.).sin()*0.5).collect::<Vec<_>>();
+        let mut actual=json!({"sampleRate":8000,"frames":320,"channels":1,
+            "audio":{"shape":[320,1],"dtype":"float64","values":wave}});
+        let truth=json!({"sampleRate":8000,"windows":[{"startFrame":0,"endFrame":320,"voiced":true,"frequencyHz":400.}]});
+        assert!(pitch(&actual,&truth,&spec,&mut b)?.unwrap().loss<0.1);
+        actual["audio"]["values"]=json!(vec![0.;320]);
+        assert_eq!(pitch(&actual,&truth,&spec,&mut b)?.unwrap().loss,2.);
+        Ok(())
+    }
 
     #[test]
     fn exact_audio_identity_does_not_make_silence_a_valid_room_observation()->Result<()>{
