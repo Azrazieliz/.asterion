@@ -26,6 +26,8 @@ import org.json.JSONObject;
 public final class PackageView extends View implements AutoCloseable {
     public interface InputSelection { void selected(java.util.List<android.net.Uri> originals); }
     public interface InputPicker { void choose(String[] mimeTypes, boolean multiple, InputSelection selection); }
+    public interface OutputSelection { void selected(android.net.Uri destination); }
+    public interface OutputPicker { void choose(String mime,String name,OutputSelection selection); }
     /** Observation of the real drawn view, for the embedding host's inspection
      * and separately authorized device acceptance. It grants no native action. */
     public interface FrameObserver {
@@ -36,8 +38,10 @@ public final class PackageView extends View implements AutoCloseable {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final AudioTransport audio;
+    private NativeResultPane resultPane;
     private final NativeTextPane textPane;
     private final NativeCollectionPane collectionPane;
+    private final NativeResearchPane researchPane;
     private Bitmap bitmap;
     private volatile boolean closed;
     private boolean pending;
@@ -48,10 +52,12 @@ public final class PackageView extends View implements AutoCloseable {
     private int tick, fromX, fromY;
     private String audioSignature="";
     private InputPicker inputPicker;
+    private OutputPicker outputPicker;
     private FrameObserver frameObserver;
     private long frameGeneration,reportedFrame;
     private String frameState="{}",frameTree="{}",frameAudio="{}";
     public void setInputPicker(InputPicker picker){inputPicker=picker;}
+    public void setOutputPicker(OutputPicker picker){outputPicker=picker;}
     public void setFrameObserver(FrameObserver observer){
         if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())throw new IllegalStateException("Frame observation belongs to the view thread");
         frameObserver=observer;reportedFrame=0;invalidate();
@@ -61,8 +67,9 @@ public final class PackageView extends View implements AutoCloseable {
         super(context);
         this.file = file;
         this.audio = new AudioTransport(file);
-        this.textPane = new NativeTextPane(this,file,worker,this::editCommand);
+        this.textPane = new NativeTextPane(this,file,worker,this::editCommand,this::editTask);
         this.collectionPane = new NativeCollectionPane(this,file,worker,this::taskError,this::openCreatedFile);
+        this.researchPane = new NativeResearchPane(this,file,worker,this::taskError);
         worker.execute(()->{try{NativeAcceleration.initialize(getContext());}
             catch(IOException error){post(()->{if(!closed)taskError(error);});}});
         setFocusable(true);
@@ -72,7 +79,7 @@ public final class PackageView extends View implements AutoCloseable {
     }
     public void refresh() { render(null); }
     private void render(String event) {
-        if (closed || getWidth() <= 0 || getHeight() <= 0) return;
+        if (closed || resultPane!=null || getWidth() <= 0 || getHeight() <= 0) return;
         removeCallbacks(advance);
         if (pending && event == null) return;
         pending = true;
@@ -87,7 +94,7 @@ public final class PackageView extends View implements AutoCloseable {
                     file.request("{\"method\":\"textScale\",\"percent\":"+textScale+"}");
                     appliedScale=textScale;
                 }
-                JSONObject selection=null,prompt=null,editor=null,conversation=null,nativeMenu=null,nativeSearch=null,taskPrompt=null,taskReply=null,creatorReply=null,collectionReply=null,textReply=null;
+                JSONObject selection=null,prompt=null,editor=null,conversation=null,nativeMenu=null,nativeSearch=null,taskPrompt=null,taskReply=null,creatorReply=null,collectionReply=null,textReply=null,researchSurface=null;
                 if (event != null) {
                     String response=file.request(event);
                     if(response.startsWith("{")){
@@ -103,6 +110,7 @@ public final class PackageView extends View implements AutoCloseable {
                         if("asterion.action-task/1".equals(reply.optString("protocol")))taskReply=reply;
                         if("asterion.native-creator/1".equals(reply.optString("protocol")))creatorReply=reply;
                         if("asterion.native-collection/1".equals(reply.optString("protocol")))collectionReply=reply;
+                        if("asterion.research-view/1".equals(reply.optString("protocol")))researchSurface=reply;
                         if("asterion.native-text/1".equals(reply.optString("protocol"))&&reply.optBoolean("open")&&
                             ("read".equals(reply.optString("operation"))||"compare".equals(reply.optString("operation"))))textReply=reply;
                     }
@@ -111,6 +119,7 @@ public final class PackageView extends View implements AutoCloseable {
                 final JSONObject productionPrompt=taskPrompt,productionTask=taskReply;
                 final JSONObject constructionJob=creatorReply;
                 final JSONObject collectionWork=collectionReply;
+                final JSONObject research=researchSurface;
                 final JSONObject authoredText=textReply;
                 if(closed)return;
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
@@ -167,9 +176,10 @@ public final class PackageView extends View implements AutoCloseable {
                     if(productionTask!=null)showTask(productionTask,true);
                     if(constructionJob!=null)showCreator(constructionJob,true);
                     if(collectionWork!=null)collectionPane.show(collectionWork,true);
+                    if(research!=null)researchPane.open(research);
                     if(authoredText!=null)textPane.show(authoredText);
                     removeCallbacks(advance);
-                    if (state.optBoolean("playing")) postDelayed(advance,50);
+                    if (resultPane==null&&state.optBoolean("playing")) postDelayed(advance,50);
                 });
             } catch (Exception problem) {
                 post(() -> { if (!closed) { pending=false; setContentDescription("Asterion view: action unavailable");
@@ -182,17 +192,40 @@ public final class PackageView extends View implements AutoCloseable {
         if(closed)return;
         try{
             final boolean single="single".equals(descriptor.optString("execution"));
+            final boolean protectedCorrection=descriptor.optBoolean("protectedTextCorrection");
             android.widget.LinearLayout form=new android.widget.LinearLayout(getContext());form.setOrientation(1);
             android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(form);
             EditText instruction=new EditText(getContext());instruction.setMinLines(3);instruction.setContentDescription("Production request");
             instruction.setHint(descriptor.optString("instructionPlaceholder","Describe the result you want."));form.addView(instruction);
-            if(descriptor.optBoolean("hideInstruction"))instruction.setVisibility(View.GONE);
+            final JSONObject fixedInputs=descriptor.optJSONObject("fixedInputs");
+            final boolean fixedInstruction=fixedInputs!=null&&fixedInputs.has("instruction");
+            final boolean hiddenInstruction=descriptor.optBoolean("hideInstruction")||fixedInstruction;
+            if(hiddenInstruction)instruction.setVisibility(View.GONE);
             JSONObject inputs=descriptor.optJSONObject("inputDefaults")==null?new JSONObject():new JSONObject(descriptor.getJSONObject("inputDefaults").toString());
             if(inputs.has("instruction")&&!inputs.isNull("instruction"))instruction.setText(inputs.getString("instruction"));
-            JSONObject originals=new JSONObject();JSONArray slots=descriptor.optJSONArray("inputSlots");
+            if(protectedCorrection){
+                JSONObject selected=descriptor.getJSONObject("selection").getJSONObject("textRange");
+                android.widget.TextView source=new android.widget.TextView(getContext());
+                source.setText("Selected text: "+selected.getString("text")+"\nThe original remains retained. Unselected source text is protected by the document producer.");
+                source.setTextIsSelectable(true);form.addView(source,0);instruction.setVisibility(View.VISIBLE);
+            }else if(!hiddenInstruction){
+                android.widget.CheckBox optional=new android.widget.CheckBox(getContext());
+                optional.setText("Add a written instruction (optional)");
+                optional.setChecked(instruction.length()>0);
+                instruction.setVisibility(optional.isChecked()?View.VISIBLE:View.GONE);
+                optional.setOnCheckedChangeListener((button,checked)->instruction.setVisibility(checked?View.VISIBLE:View.GONE));
+                form.addView(optional,0);
+            }
+            JSONObject method=descriptor.optJSONObject("methodologySelection");
+            final NativeMethodologyPane methodology=method==null?null:new NativeMethodologyPane(getContext(),method,inputs);
+            if(methodology!=null)form.addView(methodology.view());
+            JSONObject originals=inputs.optJSONObject("nativeInputs")==null?new JSONObject():new JSONObject(inputs.getJSONObject("nativeInputs").toString());JSONArray slots=descriptor.optJSONArray("inputSlots");
             if(slots!=null)for(int i=0;i<slots.length();i++){
                 final JSONObject slot=slots.getJSONObject(i);final String id=slot.getString("id");final android.widget.TextView selection=new android.widget.TextView(getContext());
-                android.widget.Button pick=new android.widget.Button(getContext());pick.setAllCaps(false);pick.setText("Choose "+slot.optString("label",id));
+                final boolean fixedNativeInputs=fixedInputs!=null&&fixedInputs.has("nativeInputs");
+                JSONArray previous=originals.optJSONArray(id);
+                if(previous!=null&&previous.length()>0)selection.setText(previous.length()+" retained original input(s)");
+                android.widget.Button pick=new android.widget.Button(getContext());pick.setAllCaps(false);pick.setText("Choose "+slot.optString("label",id));pick.setEnabled(!fixedNativeInputs);
                 pick.setOnClickListener(v->{
                     if(inputPicker==null){Toast.makeText(getContext(),"The opening host has not connected its granted document picker.",Toast.LENGTH_LONG).show();return;}
                     JSONArray allowed=slot.optJSONArray("acceptedMimeTypes");if(allowed==null)allowed=slot.optJSONArray("mimeTypes");
@@ -201,6 +234,8 @@ public final class PackageView extends View implements AutoCloseable {
                         pick.setEnabled(false);selection.setText("Capturing the selected original…");
                         worker.execute(()->{try{
                             JSONArray handles=new JSONArray();long maximum=slot.getLong("maxBytes");
+                            if(!slot.optBoolean("multiple")&&uris.size()!=1)throw new IOException("Choose one original for "+slot.optString("label",id));
+                            if(slot.has("maximumItems")&&uris.size()>slot.getInt("maximumItems"))throw new IOException("Too many originals for "+slot.optString("label",id));
                             for(android.net.Uri uri:uris){if(closed)return;String mime=getContext().getContentResolver().getType(uri);boolean admitted=types.length==0;
                                 for(String type:types)if(type.equals(mime)||(type.endsWith("/*")&&mime!=null&&mime.startsWith(type.substring(0,type.length()-1))))admitted=true;
                                 if(!admitted)throw new IOException("E_TYPE: the selected original does not match this native input slot");
@@ -210,19 +245,52 @@ public final class PackageView extends View implements AutoCloseable {
                         }catch(Exception e){post(()->{if(!closed){pick.setEnabled(true);selection.setText("Original selection was not completed");taskError(e);}});}});
                     });
                 });form.addView(pick);form.addView(selection);
+                if(!fixedNativeInputs){android.widget.Button clear=new android.widget.Button(getContext());clear.setAllCaps(false);clear.setText("Clear "+slot.optString("label",id));
+                    clear.setOnClickListener(v->{if(pick.isEnabled()){originals.remove(id);selection.setText("No original selected");}});form.addView(clear);}
             }
             JSONArray parameters=descriptor.optJSONArray("parameterControls");java.util.LinkedHashMap<String,View> controls=new java.util.LinkedHashMap<>();
             if(parameters!=null)for(int i=0;i<parameters.length();i++){
-                JSONObject field=parameters.getJSONObject(i);String id=field.getString("id");android.widget.TextView label=new android.widget.TextView(getContext());label.setText(field.optString("label",id));form.addView(label);
+                JSONObject field=parameters.getJSONObject(i);String id=field.getString("id");
+                if(fixedInputs!=null&&fixedInputs.has(id)){android.widget.TextView fixed=new android.widget.TextView(getContext());fixed.setText(field.optString("label",id)+": "+String.valueOf(fixedInputs.opt(id)));form.addView(fixed);continue;}
+                final Object initial=inputs.has(id)&&!inputs.isNull(id)?inputs.get(id):field.opt("default");
+                if(method!=null&&"count".equals(id)&&!method.isNull("fixedCount")){android.widget.TextView fixed=new android.widget.TextView(getContext());fixed.setText("Population: "+method.getLong("fixedCount"));form.addView(fixed);continue;}
+                android.widget.TextView label=new android.widget.TextView(getContext());label.setText(field.optString("label",id));form.addView(label);
                 View control;
                 if("choice".equals(field.optString("type"))){android.widget.Spinner choices=new android.widget.Spinner(getContext());JSONArray options=field.getJSONArray("options");java.util.ArrayList<String> labels=new java.util.ArrayList<>();int chosen=0;
-                    for(int j=0;j<options.length();j++){JSONObject option=options.getJSONObject(j);labels.add(option.optString("label",String.valueOf(option.get("value"))));if(option.get("value").equals(field.opt("default")))chosen=j;}
+                    for(int j=0;j<options.length();j++){JSONObject option=options.getJSONObject(j);labels.add(option.optString("label",String.valueOf(option.get("value"))));if(option.get("value").equals(initial))chosen=j;}
                     choices.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));choices.setSelection(chosen);control=choices;
-                }else if("boolean".equals(field.optString("type"))){android.widget.CheckBox value=new android.widget.CheckBox(getContext());value.setChecked(field.optBoolean("default"));control=value;
-                }else{EditText value=new EditText(getContext());value.setSingleLine(true);value.setText(field.has("default")?String.valueOf(field.opt("default")):"");
+                }else if("boolean".equals(field.optString("type"))){android.widget.CheckBox value=new android.widget.CheckBox(getContext());value.setChecked(Boolean.TRUE.equals(initial));control=value;
+                }else{EditText value=new EditText(getContext());value.setSingleLine(!field.optBoolean("multiline"));if(field.optBoolean("multiline"))value.setMinLines(3);value.setText(initial==null||initial==JSONObject.NULL?"":String.valueOf(initial));
                     if("number".equals(field.optString("type"))||"integer".equals(field.optString("type")))value.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
                     control=value;}
                 control.setContentDescription(field.optString("label",id));controls.put(id,control);form.addView(control);
+                // Only expose a range declared by the real operation. Keep
+                // the precise typed field so the visual scale never narrows
+                // the admitted numerical domain or silently changes a default.
+                String numericType=field.optString("type");
+                double minimum=field.optDouble("minimum",Double.NaN),maximum=field.optDouble("maximum",Double.NaN);
+                if(control instanceof EditText&&("number".equals(numericType)||"integer".equals(numericType))&&Double.isFinite(minimum)&&Double.isFinite(maximum)&&maximum>minimum&&Double.isFinite(maximum-minimum)){
+                    final boolean integer="integer".equals(numericType);
+                    final double lo=integer?Math.ceil(minimum):minimum,hi=integer?Math.floor(maximum):maximum;
+                    if(hi>lo&&(!integer||Math.abs(lo)<=9007199254740991d&&Math.abs(hi)<=9007199254740991d)){
+                        final int steps=integer&&hi-lo<1000?(int)(hi-lo):1000;
+                        EditText exact=(EditText)control;android.widget.SeekBar range=new android.widget.SeekBar(getContext());range.setMax(steps);
+                        range.setContentDescription(field.optString("label",id)+" visual adjustment");
+                        final Runnable synchronize=()->{try{double value=Double.parseDouble(exact.getText().toString().trim());
+                            if(Double.isFinite(value)&&value>=lo&&value<=hi){range.setEnabled(true);range.setProgress((int)Math.round((value-lo)/(hi-lo)*steps));}else range.setEnabled(false);
+                        }catch(NumberFormatException ignored){range.setEnabled(false);}};
+                        range.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+                            public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user){if(user){double value=progress==steps?hi:lo+(hi-lo)*progress/steps;
+                                exact.setText(integer?Long.toString(Math.round(value)):Double.toString(value));}}
+                            public void onStartTrackingTouch(android.widget.SeekBar bar){}
+                            public void onStopTrackingTouch(android.widget.SeekBar bar){}
+                        });
+                        exact.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+                            public void onTextChanged(CharSequence s,int start,int before,int count){synchronize.run();}
+                            public void afterTextChanged(android.text.Editable editable){}});
+                        synchronize.run();form.addView(range);
+                    }
+                }
             }
             JSONArray offers=descriptor.optJSONArray("producers");android.widget.Spinner producers=new android.widget.Spinner(getContext());
             if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
@@ -232,8 +300,19 @@ public final class PackageView extends View implements AutoCloseable {
             }
             JSONArray cooperation=descriptor.optJSONArray("cooperationSlots");
             java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.CheckBox>> cooperationControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>>> driverControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>>> periodControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,EditText>>> intensityControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>>> featureControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.Spinner>> themeControls=new java.util.LinkedHashMap<>();
             if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
                 JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");
+                if(fixedInputs!=null&&fixedInputs.has(id)){android.widget.TextView note=new android.widget.TextView(getContext());note.setText(slot.optString("label",id)+": bound by this operation");form.addView(note);continue;}
+                java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>> byOffer=new java.util.ArrayList<>();driverControls.put(id,byOffer);
+                java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>> periodsByOffer=new java.util.ArrayList<>();periodControls.put(id,periodsByOffer);
+                java.util.ArrayList<java.util.LinkedHashMap<String,EditText>> intensitiesByOffer=new java.util.ArrayList<>();intensityControls.put(id,intensitiesByOffer);
+                java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>> featuresByOffer=new java.util.ArrayList<>();featureControls.put(id,featuresByOffer);
+                java.util.ArrayList<android.widget.Spinner> themesByOffer=new java.util.ArrayList<>();themeControls.put(id,themesByOffer);
                 android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
                 JSONArray compatible=slot.getJSONArray("offers");java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
                 for(int j=0;j<compatible.length();j++){
@@ -241,54 +320,323 @@ public final class PackageView extends View implements AutoCloseable {
                     String title=offer.isNull("title")?"":offer.optString("title");
                     if(title.isEmpty())title=offer.optString("profile","Knowledge")+" · "+offer.getString("namespace");
                     choice.setText(title);choice.setContentDescription(title);choices.add(choice);form.addView(choice);
-                    if(!slot.optBoolean("multiple"))choice.setOnCheckedChangeListener((button,checked)->{if(checked)for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);});
+                    java.util.LinkedHashMap<String,android.widget.CheckBox> driverChoices=new java.util.LinkedHashMap<>();byOffer.add(driverChoices);
+                    java.util.LinkedHashMap<String,android.widget.SeekBar> periodChoices=new java.util.LinkedHashMap<>();periodsByOffer.add(periodChoices);
+                    java.util.LinkedHashMap<String,EditText> intensityChoices=new java.util.LinkedHashMap<>();intensitiesByOffer.add(intensityChoices);
+                    LinearLayout driverPane=new LinearLayout(getContext());driverPane.setOrientation(LinearLayout.VERTICAL);driverPane.setPadding(24,0,0,0);driverPane.setVisibility(View.GONE);
+                    JSONArray drivers=offer.optJSONArray("driverChoices");
+                    if(drivers!=null)for(int k=0;k<drivers.length();k++){
+                        JSONObject driver=drivers.getJSONObject(k);String key=driver.getString("id");
+                        android.widget.CheckBox item=new android.widget.CheckBox(getContext());
+                        String detail=driver.isNull("effect")?"":" · "+driver.optString("effect");
+                        if(!driver.isNull("target"))detail+="\nAffected source region: "+String.valueOf(driver.opt("target"));
+                        if(!driver.isNull("period"))detail+="\nPeriod: "+String.valueOf(driver.opt("period"));
+                        if(!driver.isNull("periodInterval"))detail+=" · allowed: "+String.valueOf(driver.opt("periodInterval"));
+                        JSONArray dependencies=driver.optJSONArray("dependencies");
+                        if(dependencies!=null&&dependencies.length()>0)detail+="\nRequires: "+dependencies.toString();
+                        item.setText(driver.optString("label",key)+detail);item.setContentDescription(driver.optString("label",key)+detail);
+                        item.setChecked(true);driverChoices.put(key,item);driverPane.addView(item);
+                        LinearLayout driverParameters=new LinearLayout(getContext());driverParameters.setOrientation(LinearLayout.VERTICAL);
+                        JSONArray periodOptions=driver.optJSONArray("periodOptions");
+                        if(periodOptions!=null&&periodOptions.length()>0){
+                            LinearLayout periodPane=new LinearLayout(getContext());periodPane.setOrientation(LinearLayout.VERTICAL);
+                            android.widget.TextView periodLabel=new android.widget.TextView(getContext());periodLabel.setText("Period: automatic (within native interval)");
+                            android.widget.SeekBar periodSlider=new android.widget.SeekBar(getContext());periodSlider.setMax(periodOptions.length());periodSlider.setProgress(0);
+                            periodSlider.setContentDescription("Exact cycle period for "+driver.optString("label",key));
+                            periodSlider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+                                public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user){
+                                    if(progress==0){periodLabel.setText("Period: automatic (within native interval)");return;}
+                                    JSONArray pair=periodOptions.optJSONArray(progress-1);
+                                    if(pair!=null)periodLabel.setText(String.format(java.util.Locale.getDefault(),"Period: %.4g s (%d/%d s)",pair.optDouble(0)/pair.optDouble(1),pair.optLong(0),pair.optLong(1)));
+                                }
+                                public void onStartTrackingTouch(android.widget.SeekBar bar){}
+                                public void onStopTrackingTouch(android.widget.SeekBar bar){}
+                            });
+                            periodPane.addView(periodLabel);periodPane.addView(periodSlider);driverParameters.addView(periodPane);periodChoices.put(key,periodSlider);
+                        }
+                        JSONObject intensity=driver.optJSONObject("intensityControl");
+                        if(intensity!=null){
+                            double lower=intensity.getDouble("minimum"),upper=intensity.getDouble("maximum");
+                            if(!Double.isFinite(lower)||!Double.isFinite(upper)||lower<0||lower>1||upper<1||upper<=lower)throw new IOException("Invalid actual Motion intensity interval");
+                            android.widget.TextView intensityLabel=new android.widget.TextView(getContext());
+                            EditText exact=new EditText(getContext());exact.setSingleLine(true);exact.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+                            exact.setContentDescription("Exact intensity for "+driver.optString("label",key));exact.setText("1");
+                            android.widget.SeekBar range=new android.widget.SeekBar(getContext());range.setMax(1000);range.setContentDescription("Movement intensity for "+driver.optString("label",key));
+                            Runnable sync=()->{try{
+                                double factor=Double.parseDouble(exact.getText().toString().trim());
+                                if(!Double.isFinite(factor)||factor<lower||factor>upper)throw new IllegalArgumentException();
+                                exact.setError(null);range.setProgress((int)Math.round((factor-lower)/(upper-lower)*1000.0));
+                                intensityLabel.setText(factor==1.0?"Original amplitude (1×)":factor+"× authored harmonic amplitude");
+                            }catch(RuntimeException invalid){exact.setError("Outside authored intensity interval");}};
+                            range.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+                                public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user){if(user)exact.setText(Double.toString(lower+(upper-lower)*progress/1000.0));}
+                                public void onStartTrackingTouch(android.widget.SeekBar bar){}
+                                public void onStopTrackingTouch(android.widget.SeekBar bar){}
+                            });
+                            exact.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence value,int start,int count,int after){}
+                                public void onTextChanged(CharSequence value,int start,int before,int count){sync.run();}
+                                public void afterTextChanged(android.text.Editable editable){}});
+                            sync.run();driverParameters.addView(intensityLabel);driverParameters.addView(range);driverParameters.addView(exact);intensityChoices.put(key,exact);
+                        }
+                        driverPane.addView(driverParameters);
+                        item.setOnCheckedChangeListener((button,checked)->driverParameters.setVisibility(checked?View.VISIBLE:View.GONE));
+                    }
+                    java.util.LinkedHashMap<String,android.widget.CheckBox> features=new java.util.LinkedHashMap<>();featuresByOffer.add(features);
+                    JSONArray knowledge=offer.optJSONArray("knowledgeChoices");android.widget.Spinner versions=null;
+                    if("characterSources".equals(id)&&knowledge!=null){
+                        EditText filter=new EditText(getContext());filter.setSingleLine(true);filter.setHint("Find a Character feature");filter.setContentDescription("Find actual Character features");
+                        driverPane.addView(filter);
+                        android.widget.TextView count=new android.widget.TextView(getContext());count.setText("0 selected");driverPane.addView(count);
+                        java.util.LinkedHashMap<String,String> search=new java.util.LinkedHashMap<>();
+                        Runnable updateCount=()->{int n=0;for(android.widget.CheckBox field:features.values())if(field.isChecked())n++;count.setText(n+" selected");};
+                        for(int k=0;k<knowledge.length();k++){
+                            JSONObject feature=knowledge.getJSONObject(k);String key=feature.getString("id");
+                            android.widget.CheckBox field=new android.widget.CheckBox(getContext());String label=feature.optString("label",key);
+                            field.setText(label);field.setContentDescription(label);features.put(key,field);
+                            android.widget.Spinner representation=new android.widget.Spinner(getContext());representation.setContentDescription("Representation of "+label);
+                            java.util.ArrayList<String> representationLabels=new java.util.ArrayList<>();representationLabels.add("All corresponding representations");
+                            JSONArray actualRepresentations=feature.optJSONArray("representations");for(int a=0;actualRepresentations!=null&&a<actualRepresentations.length();a++)representationLabels.add(actualRepresentations.getJSONObject(a).optString("label"));
+                            representation.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,representationLabels));representation.setVisibility(View.GONE);field.setTag(representation);
+                            search.put(key,(label+" "+feature.optString("role","")+" "+key).toLowerCase(java.util.Locale.ROOT));driverPane.addView(field);
+                            driverPane.addView(representation);field.setOnCheckedChangeListener((button,checked)->{representation.setVisibility(checked?View.VISIBLE:View.GONE);updateCount.run();});
+                        }
+                        filter.addTextChangedListener(new android.text.TextWatcher(){
+                            public void beforeTextChanged(CharSequence value,int start,int count,int after){}
+                            public void onTextChanged(CharSequence value,int start,int before,int count){
+                                String query=value.toString().trim().toLowerCase(java.util.Locale.ROOT);
+                                for(java.util.Map.Entry<String,android.widget.CheckBox> row:features.entrySet()){boolean visible=search.get(row.getKey()).contains(query);row.getValue().setVisibility(visible?View.VISIBLE:View.GONE);((View)row.getValue().getTag()).setVisibility(visible&&row.getValue().isChecked()?View.VISIBLE:View.GONE);}
+                            }
+                            public void afterTextChanged(android.text.Editable editable){}
+                        });
+                    }else if("themeSource".equals(id)&&knowledge!=null){
+                        versions=new android.widget.Spinner(getContext());java.util.ArrayList<String> labels=new java.util.ArrayList<>();labels.add("Choose version");
+                        for(int k=0;k<knowledge.length();k++){JSONObject version=knowledge.getJSONObject(k);labels.add(version.optString("label",version.getString("id")));}
+                        versions.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));
+                        versions.setContentDescription("Exact Theme version");driverPane.addView(versions);
+                        android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Construct the first verified feasible native state within the actual search grant.");driverPane.addView(note);
+                    }else if("styleKnowledgeSource".equals(id)){
+                        android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Apply this Art Style to an actual retained native depiction or constructed Theme. Protect any existing native features.");driverPane.addView(note);
+                        versions=new android.widget.Spinner(getContext());java.util.ArrayList<String> labels=new java.util.ArrayList<>();labels.add("Constructed Theme / bound native subject");
+                        JSONArray subjects=offer.optJSONArray("retainedSubjectChoices");for(int k=0;subjects!=null&&k<subjects.length();k++){JSONObject row=subjects.getJSONObject(k);labels.add(row.optString("label",row.getJSONObject("handle").getString("object")));}
+                        versions.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));versions.setContentDescription("Actual retained native Style subject");driverPane.addView(versions);
+                        LinearLayout protection=new LinearLayout(getContext());protection.setOrientation(1);driverPane.addView(protection);
+                        versions.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+                            public void onItemSelected(android.widget.AdapterView<?> parent,View item,int position,long itemId){
+                                features.clear();protection.removeAllViews();if(position<=0||subjects==null)return;JSONObject row=subjects.optJSONObject(position-1);if(row==null)return;
+                                JSONArray ids=row.optJSONArray("protectedFeatureChoices");for(int k=0;ids!=null&&k<ids.length();k++){
+                                    String feature=ids.optString(k);android.widget.CheckBox protect=new android.widget.CheckBox(getContext());protect.setText(feature);protect.setContentDescription("Protect "+feature);features.put(feature,protect);protection.addView(protect);
+                                }
+                            }
+                            public void onNothingSelected(android.widget.AdapterView<?> parent){features.clear();protection.removeAllViews();}
+                        });
+                    }
+                    themesByOffer.add(versions);
+                    final boolean selectableContext=!features.isEmpty()||versions!=null||"styleKnowledgeSource".equals(id);
+                    form.addView(driverPane);
+                    choice.setOnCheckedChangeListener((button,checked)->{
+                        if(checked&&!slot.optBoolean("multiple"))for(android.widget.CheckBox other:choices)if(other!=choice)other.setChecked(false);
+                        driverPane.setVisibility(checked&&(!driverChoices.isEmpty()||selectableContext)?View.VISIBLE:View.GONE);
+                    });
                 }
                 if(compatible.length()==0){android.widget.TextView note=new android.widget.TextView(getContext());note.setText("Attach a compatible Knowledge file to make a selection.");form.addView(note);}
                 cooperationControls.put(id,choices);
             }
-            AlertDialog.Builder builder=new AlertDialog.Builder(getContext()).setTitle(descriptor.optString("title","Production request")).setView(scroll)
-                .setNegativeButton("Close",null).setPositiveButton("Start",null);
+            AlertDialog.Builder builder=new AlertDialog.Builder(getContext()).setTitle(protectedCorrection?"Correct selected text":descriptor.optString("title","Production request")).setView(scroll)
+                .setNegativeButton("Close",null).setPositiveButton(protectedCorrection?"Correct":"Start",null);
             if(!single)builder.setNeutralButton("Retained tasks",(d,w)->showRetainedTasks(descriptor.optString("object",null),null));
             AlertDialog dialog=builder.create();
+            if(!protectedCorrection&&(cooperation!=null&&cooperation.length()>0||descriptor.has("producerRole")&&!descriptor.isNull("producerRole"))){
+                android.widget.Button knowledge=new android.widget.Button(getContext());knowledge.setAllCaps(false);knowledge.setText("Choose contextual Knowledge");
+                knowledge.setOnClickListener(v->showContextClips(descriptor,single,dialog,null));form.addView(knowledge,0);
+            }
             dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
                 if(slots!=null)for(int i=0;i<slots.length();i++){JSONObject slot=slots.getJSONObject(i);if(slot.optBoolean("required")&&(originals.optJSONArray(slot.getString("id"))==null||originals.getJSONArray(slot.getString("id")).length()==0))throw new IOException("Choose "+slot.optString("label",slot.getString("id")));}
-                if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);Object value;
+                if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);if(control==null)continue;Object value;
                     if(control instanceof android.widget.Spinner)value=field.getJSONArray("options").getJSONObject(((android.widget.Spinner)control).getSelectedItemPosition()).get("value");
                     else if(control instanceof android.widget.CheckBox)value=((android.widget.CheckBox)control).isChecked();
-                    else{String text=((EditText)control).getText().toString();if("integer".equals(type))value=Long.parseLong(text.trim());else if("number".equals(type))value=Double.parseDouble(text.trim());else value=text;
+                    else{String text=((EditText)control).getText().toString();if("integer".equals(type))value=Long.parseLong(text.trim());else if("number".equals(type))value=Double.parseDouble(text.trim());else{if(field.has("maximumCharacters")&&text.codePointCount(0,text.length())>field.getLong("maximumCharacters"))throw new IOException(field.optString("label",id)+": exceeds the native text extent");value=field.optBoolean("nullable")&&text.isEmpty()?JSONObject.NULL:text;}
                         if(value instanceof Number){double number=((Number)value).doubleValue();if(!Double.isFinite(number)||field.has("minimum")&&number<field.getDouble("minimum")||field.has("maximum")&&number>field.getDouble("maximum"))throw new IOException(field.optString("label",id)+": outside the native control range");}}
                     inputs.put(id,value);
                 }
-                inputs.put("instruction",instruction.getText().toString());
-                if(!"nativeCollection".equals(descriptor.optString("hostOperation")))inputs.put("nativeInputs",originals);
+                JSONObject contract=descriptor.optJSONObject("contract"),roles=contract==null?null:contract.optJSONObject("inputs");
+                if(protectedCorrection&&instruction.getText().toString().trim().isEmpty())throw new IOException("Describe the change to the selected passage.");
+                if(!fixedInstruction&&(roles==null||roles.has("instruction")))inputs.put("instruction",instruction.getVisibility()==View.VISIBLE?instruction.getText().toString():"");
+                if(methodology!=null)methodology.bind(inputs);
+                if(roles!=null&&roles.has("nativeInputs")&&(fixedInputs==null||!fixedInputs.has("nativeInputs")))inputs.put("nativeInputs",originals);
                 if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
                     if(offers==null||offers.length()==0)throw new IOException("Attach a compatible native executable before construction.");
+                    if(producers.getSelectedItemPosition()<0)throw new IOException("Choose a compatible native executable.");
                     JSONObject offer=offers.getJSONObject(producers.getSelectedItemPosition()),producer=new JSONObject(),values=new JSONObject();
                     for(String key:new String[]{"namespace","revision","operation","constructionRole","lease","lease_epoch","generation","binding"})if(offer.has(key))producer.put(key,offer.get(key));
-                    JSONObject roles=offer.getJSONObject("contract").getJSONObject("inputs"),defaults=offer.optJSONObject("inputs");
-                    for(java.util.Iterator<String> names=roles.keys();names.hasNext();){String name=names.next();if(name.equals(offer.getString("constructionRole"))||name.equals("instruction")||name.equals("seed")||name.equals("revision"))continue;
+                    JSONObject producerRoles=offer.getJSONObject("contract").getJSONObject("inputs"),defaults=offer.optJSONObject("inputs");
+                    for(java.util.Iterator<String> names=producerRoles.keys();names.hasNext();){String name=names.next();if(name.equals(offer.getString("constructionRole"))||name.equals("instruction")||name.equals("seed")||name.equals("revision"))continue;
                         if(name.equals("nativeInputs"))values.put(name,originals);else if(inputs.has(name))values.put(name,inputs.get(name));else if(defaults!=null&&defaults.has(name))values.put(name,defaults.get(name));else values.put(name,JSONObject.NULL);}
                     producer.put("inputs",values);inputs.put("producer",producer);
                 }
                 if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
                     JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");JSONArray selected=new JSONArray(),compatible=slot.getJSONArray("offers");
                     java.util.ArrayList<android.widget.CheckBox> choices=cooperationControls.get(id);
+                    if(choices==null)continue; // signed fixed input
+                    JSONArray selectedFeatures=new JSONArray();JSONObject selectedTheme=null,selectedStyle=null;
                     for(int j=0;j<choices.size();j++)if(choices.get(j).isChecked()){
                         JSONObject offer=compatible.getJSONObject(j),handle=new JSONObject();
-                        for(String key:new String[]{"namespace","revision","operation","lease","lease_epoch","generation","selector","binding"})if(offer.has(key))handle.put(key,offer.get(key));
+                        for(String key:new String[]{"namespace","revision","operation","lease","lease_epoch","generation","selector","binding","object"})if(offer.has(key))handle.put(key,offer.get(key));
                         JSONObject related=slot.optJSONObject("requiredRelatedContracts");if(related!=null)for(java.util.Iterator<String> keys=related.keys();keys.hasNext();){String key=keys.next();handle.put(key,offer.getJSONObject(key));}
+                        java.util.LinkedHashMap<String,android.widget.CheckBox> drivers=driverControls.get(id).get(j);
+                        if(!drivers.isEmpty()){
+                            JSONArray picked=new JSONArray();for(java.util.Map.Entry<String,android.widget.CheckBox> entry:drivers.entrySet())if(entry.getValue().isChecked())picked.put(entry.getKey());
+                            if(picked.length()==0)throw new IOException("Select at least one movement in "+offer.optString("title","Motion"));
+                            JSONArray declared=offer.getJSONArray("driverChoices");for(int k=0;k<declared.length();k++){
+                                JSONObject driver=declared.getJSONObject(k);if(!drivers.get(driver.getString("id")).isChecked())continue;
+                                JSONArray dependencies=driver.getJSONArray("dependencies");for(int q=0;q<dependencies.length();q++){
+                                    String required=dependencies.getString(q);if(!drivers.containsKey(required)||!drivers.get(required).isChecked())throw new IOException(driver.optString("label",driver.getString("id"))+" requires "+required);
+                                }
+                            }
+                            handle.put("drivers",picked);
+                            JSONObject periods=new JSONObject();
+                            java.util.LinkedHashMap<String,android.widget.SeekBar> sliders=periodControls.get(id).get(j);
+                            for(int k=0;k<declared.length();k++){
+                                JSONObject driver=declared.getJSONObject(k);String key=driver.getString("id");
+                                android.widget.SeekBar slider=sliders.get(key);
+                                if(drivers.get(key).isChecked()&&slider!=null&&slider.getProgress()>0)
+                                    periods.put(key,driver.getJSONArray("periodOptions").getJSONArray(slider.getProgress()-1));
+                            }
+                            if(periods.length()>0)handle.put("periods",periods);
+                            JSONObject intensities=new JSONObject();java.util.LinkedHashMap<String,EditText> amplitude=intensityControls.get(id).get(j);
+                            for(int k=0;k<declared.length();k++){
+                                JSONObject driver=declared.getJSONObject(k);String key=driver.getString("id");EditText exact=amplitude.get(key);
+                                if(!drivers.get(key).isChecked()||exact==null)continue;
+                                double factor=Double.parseDouble(exact.getText().toString().trim());JSONObject bounds=driver.getJSONObject("intensityControl");
+                                if(!Double.isFinite(factor)||factor<bounds.getDouble("minimum")||factor>bounds.getDouble("maximum"))throw new IOException("Intensity outside the actual Motion interval");
+                                if(factor!=1.0)intensities.put(key,factor);
+                            }
+                            if(intensities.length()>0)handle.put("intensities",intensities);
+                        }
+                        if("characterSources".equals(id)){
+                            java.util.LinkedHashMap<String,android.widget.CheckBox> features=featureControls.get(id).get(j);int n=0;
+                            for(java.util.Map.Entry<String,android.widget.CheckBox> feature:features.entrySet())if(feature.getValue().isChecked()){
+                                Object representationId=JSONObject.NULL;int selectedRepresentation=((android.widget.Spinner)feature.getValue().getTag()).getSelectedItemPosition();
+                                if(selectedRepresentation>0){JSONArray rows=offer.getJSONArray("knowledgeChoices");JSONObject actualFeature=null;for(int a=0;a<rows.length();a++)if(feature.getKey().equals(rows.getJSONObject(a).getString("id"))){actualFeature=rows.getJSONObject(a);break;}
+                                    if(actualFeature==null)throw new IOException("Selected Character feature no longer exists");representationId=actualFeature.getJSONArray("representations").getJSONObject(selectedRepresentation-1).getString("id");}
+                                selectedFeatures.put(new JSONObject().put("namespace",offer.getString("namespace")).put("revision",offer.getString("revision"))
+                                    .put("feature",feature.getKey()).put("representation",representationId).put("conditioningPaths",new JSONArray()));n++;
+                            }
+                            if(n==0)throw new IOException("Choose actual features of each selected Character.");
+                        }else if("themeSource".equals(id)){
+                            android.widget.Spinner versions=themeControls.get(id).get(j);
+                            if(versions==null||versions.getSelectedItemPosition()<=0)throw new IOException("Choose an actual Theme version.");
+                            JSONObject search=offer.getJSONObject("themeSearch");String version=offer.getJSONArray("knowledgeChoices").getJSONObject(versions.getSelectedItemPosition()-1).getString("id");
+                            selectedTheme=new JSONObject(search.toString()).put("version",version).put("context",new JSONObject()).put("conditioningPaths",new JSONArray()).put("directRealization","conditioning");
+                        }else if("styleKnowledgeSource".equals(id)){
+                            android.widget.Spinner subjects=themeControls.get(id).get(j);int selectedSubject=subjects==null?0:subjects.getSelectedItemPosition();
+                            Object subjectSource=JSONObject.NULL;JSONArray protectedFeatures=new JSONArray();
+                            if(selectedSubject>0){subjectSource=offer.getJSONArray("retainedSubjectChoices").getJSONObject(selectedSubject-1).getJSONObject("handle");
+                                for(java.util.Map.Entry<String,android.widget.CheckBox> feature:featureControls.get(id).get(j).entrySet())if(feature.getValue().isChecked())protectedFeatures.put(feature.getKey());}
+                            selectedStyle=new JSONObject().put("subject",JSONObject.NULL).put("subjectSource",subjectSource).put("subjectPath","").put("protectedFeatures",protectedFeatures).put("conditioningPaths",new JSONArray()).put("directRealization","conditioning");
+                        }
                         selected.put(handle);
                     }
+                    if("characterSources".equals(id))inputs.put("characterSelections",selectedFeatures);
+                    else if("themeSource".equals(id))inputs.put("themeSelection",selectedTheme==null?JSONObject.NULL:selectedTheme);
+                    else if("styleKnowledgeSource".equals(id))inputs.put("styleSelection",selectedStyle==null?JSONObject.NULL:selectedStyle);
                     if(slot.optBoolean("required")&&selected.length()==0)throw new IOException("Choose "+slot.optString("label",id));
                     if(!slot.optBoolean("multiple")&&selected.length()>1||slot.has("maximumSelections")&&selected.length()>slot.getInt("maximumSelections"))throw new IOException("Too many files selected for "+slot.optString("label",id));
                     inputs.put(id,slot.optBoolean("multiple")?selected:selected.length()==0?JSONObject.NULL:selected.get(0));
                 }
+                if(descriptor.optBoolean("studyForm")){
+                    JSONObject baseline=new JSONObject(),candidate=new JSONObject();
+                    for(int i=0;parameters!=null&&i<parameters.length();i++){
+                        JSONObject field=parameters.getJSONObject(i);String id=field.getString("id");
+                        if(!inputs.has(id))continue;
+                        if(id.startsWith("study.Baseline."))baseline.put(id.substring("study.Baseline.".length()),inputs.get(id));
+                        else if(id.startsWith("study.Candidate."))candidate.put(id.substring("study.Candidate.".length()),inputs.get(id));
+                    }
+                    if(slots!=null&&slots.length()>0){
+                        baseline.put("nativeInputs",originals);candidate.put("nativeInputs",new JSONObject(originals.toString()));
+                    }
+                    inputs.put("baselineInputs",baseline);inputs.put("candidateInputs",candidate);
+                }
+                // Signed fixed inputs remain exactly as prepared. Filter UI-only
+                // fields against the actual ordinary/task request contract.
+                if(fixedInputs!=null)for(java.util.Iterator<String> names=fixedInputs.keys();names.hasNext();){String name=names.next();
+                    if(inputs.has(name)&&!java.util.Objects.equals(inputs.get(name),fixedInputs.get(name))&&!inputs.get(name).toString().equals(fixedInputs.get(name).toString()))throw new IOException("The form conflicts with a signed input: "+name);
+                    inputs.put(name,fixedInputs.get(name));}
+                if(roles!=null){JSONObject bound=new JSONObject();for(java.util.Iterator<String> names=roles.keys();names.hasNext();){String name=names.next();if(inputs.has(name))bound.put(name,inputs.get(name));}
+                    for(java.util.Iterator<String> names=inputs.keys();names.hasNext();){String name=names.next();if(!roles.has(name)&&fixedInputs!=null&&fixedInputs.has(name))bound.put(name,inputs.get(name));}
+                    // Preserve the local JSONObject captured by the listener.
+                    for(java.util.Iterator<String> names=inputs.keys();names.hasNext();){names.next();names.remove();}
+                    for(java.util.Iterator<String> names=bound.keys();names.hasNext();){String name=names.next();inputs.put(name,bound.get(name));}}
                 JSONObject request=new JSONObject().put("method",single?"derivativeAction":"derivativeTask").put("operation",single?"invoke":"start").put("namespace",descriptor.getString("namespace"))
                     .put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision")).put("object",descriptor.getString("object")).put("action",descriptor.getString("action"))
                     .put("selection",descriptor.opt("selection")).put("inputs",inputs);
                 dialog.dismiss();if(single)runAction(request);else render(request.toString());
             }catch(Exception e){taskError(e);}}));dialog.show();
         }catch(Exception e){taskError(e);}
+    }
+    private void showContextClips(JSONObject descriptor,boolean single,AlertDialog production,JSONArray after){
+        if(closed||!production.isShowing())return;
+        worker.execute(()->{try{
+            JSONObject request=new JSONObject().put("method","nativeContextClips").put("operation","list").put("expected",descriptor.getString("revision")).put("limit",12);
+            if(after!=null)request.put("after",after);
+            JSONObject page=new JSONObject(file.request(request.toString()));
+            if(!"asterion.context-clips/1".equals(page.getString("protocol"))||!descriptor.getString("revision").equals(page.getString("receiverRevision")))throw new IOException("The receiving workspace revision changed.");
+            post(()->{if(closed||!production.isShowing())return;try{
+                android.widget.LinearLayout content=new android.widget.LinearLayout(getContext());content.setOrientation(1);
+                android.widget.ScrollView scroll=new android.widget.ScrollView(getContext());scroll.addView(content);
+                android.widget.TextView intro=new android.widget.TextView(getContext());
+                intro.setText("Select an independently authorized Knowledge or Executable source. Changing context refreshes this production form; unsaved form controls will reset.");content.addView(intro);
+                AlertDialog choices=new AlertDialog.Builder(getContext()).setTitle("Contextual Knowledge").setView(scroll).setNegativeButton("Close",null).create();
+                JSONArray entries=page.getJSONArray("entries");
+                if(inputPicker!=null&&page.optBoolean("attachmentAvailable")&&page.optLong("maximumAttachmentBytes")>0){
+                    android.widget.Button attach=new android.widget.Button(getContext());attach.setAllCaps(false);attach.setText("Attach independent Asterion file");content.addView(attach);
+                    attach.setOnClickListener(v->inputPicker.choose(new String[]{"*/*"},false,originals->{
+                        if(closed||!production.isShowing()||originals.size()!=1)return;
+                        attach.setEnabled(false);worker.execute(()->{try{
+                            JSONObject result=new JSONObject(file.attachGrantedUri(getContext(),originals.get(0),page.getLong("maximumAttachmentBytes"),descriptor.getString("revision")));
+                            if(!result.optBoolean("attached")||!descriptor.getString("revision").equals(result.getJSONObject("recipient").getString("revision")))
+                                throw new IOException("E_INTEGRITY: exact independent context attachment was not admitted");
+                            JSONObject prepared=refreshContextForm(descriptor,single);
+                            post(()->{if(!closed){choices.dismiss();production.dismiss();editTask(prepared);}});
+                        }catch(Exception e){post(()->{if(!closed){attach.setEnabled(true);taskError(e);}});}});
+                    }));
+                }
+                if(entries.length()==0){android.widget.TextView empty=new android.widget.TextView(getContext());
+                    empty.setText("No source grants on this page. The opening host must first supply a pinned source and its signed authority.");content.addView(empty);}
+                for(int i=0;i<entries.length();i++){
+                    final JSONObject entry=entries.getJSONObject(i);
+                    android.widget.TextView info=new android.widget.TextView(getContext());
+                    String title=entry.isNull("title")?entry.getString("namespace"):entry.optString("title");
+                    info.setText(title+" · "+entry.optString("profile","Source")+"\n"+entry.optString("purpose",entry.optString("state"))+
+                        "\n"+(entry.optBoolean("selected")?"In context":"Not in context")+"\n"+entry.optString("revision"));
+                    info.setTextIsSelectable(true);content.addView(info);
+                    final boolean selected=entry.optBoolean("selected");
+                    android.widget.Button choose=new android.widget.Button(getContext());choose.setAllCaps(false);choose.setText(selected?"Detach from task context":"Select for task context");
+                    choose.setEnabled(selected||entry.optBoolean("available"));content.addView(choose);
+                    choose.setOnClickListener(v->{choose.setEnabled(false);worker.execute(()->{try{
+                        JSONObject command=new JSONObject().put("method","nativeContextClips").put("operation",selected?"detach":"select").put("expected",descriptor.getString("revision"))
+                            .put("sourceNamespace",entry.getString("namespace")).put("sourceRevision",entry.getString("revision"));
+                        JSONObject changed=new JSONObject(file.request(command.toString()));
+                        if(selected?!changed.optBoolean("detached"):!changed.optBoolean("attached"))throw new IOException("The selected source context did not change.");
+                        JSONObject form=refreshContextForm(descriptor,single);
+                        post(()->{if(!closed){choices.dismiss();production.dismiss();editTask(form);}});
+                    }catch(Exception e){post(()->{if(!closed){choices.dismiss();production.dismiss();taskError(e);refresh();}});}});});
+                }
+                JSONArray next=page.optJSONArray("after");
+                if(next!=null){android.widget.Button more=new android.widget.Button(getContext());more.setAllCaps(false);more.setText("Next sources");
+                    more.setOnClickListener(v->{choices.dismiss();showContextClips(descriptor,single,production,next);});content.addView(more);}
+                if(after!=null){android.widget.Button first=new android.widget.Button(getContext());first.setAllCaps(false);first.setText("First sources");
+                    first.setOnClickListener(v->{choices.dismiss();showContextClips(descriptor,single,production,null);});content.addView(first);}
+                choices.show();
+            }catch(Exception e){taskError(e);}});
+        }catch(Exception e){post(()->taskError(e));}});
+    }
+    private JSONObject refreshContextForm(JSONObject descriptor,boolean single)throws Exception{
+        JSONObject refresh=new JSONObject().put("method",single?"derivativeAction":"derivativeTask").put("operation","prepare")
+            .put("namespace",descriptor.getString("namespace")).put("revision",descriptor.getString("revision")).put("expected",descriptor.getString("revision"))
+            .put("object",descriptor.getString("object")).put("action",descriptor.getString("action")).put("selection",descriptor.opt("selection"));
+        JSONObject prepared=new JSONObject(file.request(refresh.toString()));
+        JSONObject form=prepared.optJSONObject(single?"actionPrompt":"taskPrompt");
+        if(form==null)throw new IOException("The actual production operation could not be refreshed.");return form;
     }
     private void runAction(JSONObject request){
         if(closed)return;
@@ -300,9 +648,9 @@ public final class PackageView extends View implements AutoCloseable {
             post(()->{progress.dismiss();if(closed)return;
                 if("asterion.native-creator/1".equals(output.optString("protocol"))){showCreator(output,true);return;}
                 if("asterion.native-collection/1".equals(output.optString("protocol"))){collectionPane.show(output,true);return;}
-                JSONArray produced=output.optJSONArray("outputs");
-                if(produced!=null&&produced.length()>0)showTaskOutputs(output);
-                else{Toast.makeText(getContext(),"Native action completed.",Toast.LENGTH_SHORT).show();refresh();}
+                JSONArray produced=output.optJSONArray("outputs"),objects=output.optJSONArray("objects"),artifacts=output.optJSONArray("artifacts");
+                if((produced!=null&&produced.length()>0)||(objects!=null&&objects.length()>0)||(artifacts!=null&&artifacts.length()>0))showTaskOutputs(output);
+                else{Toast.makeText(getContext(),output.optString("state",output.optString("status","No retained native output"))+(output.has("reason")?": "+output.optString("reason"):""),Toast.LENGTH_LONG).show();refresh();}
             });
         }catch(Exception error){post(()->{progress.dismiss();if(!closed){taskError(error);refresh();}});}});
     }
@@ -311,31 +659,52 @@ public final class PackageView extends View implements AutoCloseable {
         if(closed)return;try{new CreatorPanel(value).open(run);}catch(Exception error){taskError(error);}
     }
     private final class CreatorPanel{
-        final String id,sourceRevision;final android.widget.TextView status;final AlertDialog dialog;
+        final String id,sourceRevision;final JSONObject promotion;final android.widget.TextView status;final AlertDialog dialog;
         final android.widget.Button proceed,pause,cancel,inspect;
         volatile boolean continuing=false,active=true,running=false;JSONObject latest;
         CreatorPanel(JSONObject value)throws Exception{
-            id=value.getString("job");sourceRevision=value.getString("producerRevision");latest=value;
+            id=value.getString("job");sourceRevision=value.getString("producerRevision");promotion=value.optJSONObject("promotion");latest=value;
             android.widget.LinearLayout layout=new android.widget.LinearLayout(getContext());layout.setOrientation(1);
             status=conversationText("");layout.addView(status);proceed=control("Continue",layout);pause=control("Pause",layout);
             cancel=control("Cancel construction",layout);inspect=control("Open created file",layout);
             dialog=new AlertDialog.Builder(getContext()).setTitle("File construction").setView(layout).setNegativeButton("Close",null).create();
             dialog.setOnDismissListener(d->{active=false;continuing=false;});
             proceed.setOnClickListener(v->advance());pause.setOnClickListener(v->interrupt(false));cancel.setOnClickListener(v->interrupt(true));
-            inspect.setOnClickListener(v->{JSONObject target=latest.optJSONObject("targetFile");if(target!=null)openCreatedFile(target);});update(value);
+            inspect.setOnClickListener(v->{JSONObject target=latest.optJSONObject("targetFile");if(target!=null&&latest.optBoolean("published"))openCreatedFile(target);
+                else if(latest.optBoolean("previewAvailable"))worker.execute(()->{try{JSONObject candidate=request("preview");post(()->{if(active&&!closed)openCreatedFile(candidate);});}catch(Exception error){post(()->taskError(error));}});});update(value);
         }
         android.widget.Button control(String name,android.widget.LinearLayout layout){android.widget.Button button=new android.widget.Button(getContext());button.setAllCaps(false);button.setText(name);layout.addView(button);return button;}
         boolean terminal(JSONObject value){String phase=value.optString("phase");return phase.equals("complete")||phase.equals("rejected")||phase.equals("cancelled");}
-        JSONObject request(String operation)throws Exception{return new JSONObject(file.request(new JSONObject().put("method","nativeCreator").put("operation",operation)
-            .put("job",id).put("consumerRevision",sourceRevision).toString()));}
+        JSONObject request(String operation)throws Exception{
+            JSONObject q=new JSONObject().put("method","nativeCreator").put("operation",operation).put("job",id).put("consumerRevision",sourceRevision);
+            if(promotion!=null){
+                JSONObject selection=promotion.getJSONObject("selection");
+                q=new JSONObject().put("method","nativeOriginalCharacter").put("operation",operation).put("namespace",selection.getString("namespace"))
+                    .put("revision",selection.getString("revision")).put("expected",selection.getString("revision")).put("selection",selection)
+                    .put("route",promotion.getString("route")).put("identity",promotion.getString("identity"));
+            }
+            JSONObject value=new JSONObject(file.request(q.toString()));
+            if(promotion!=null&&(!value.has("promotion")||!promotion.getJSONObject("selection").toString().equals(value.getJSONObject("promotion").getJSONObject("selection").toString())
+                ||!promotion.getString("route").equals(value.getJSONObject("promotion").getString("route"))
+                ||!promotion.getString("identity").equals(value.getJSONObject("promotion").getString("identity"))))throw new IOException("E_STALE: original Character job changed");
+            if(!"preview".equals(operation)&&!id.equals(value.optString("job")))throw new IOException("E_STALE: exact construction job changed");
+            return value;
+        }
         void open(boolean run){dialog.show();if(run)advance();}
         void update(JSONObject value){
             latest=value;if(closed||!active)return;
             String phase=value.optString("phase","pending"),message=phase.replace('_',' ')+" · "+value.optString("derivative")+" · checkpoint "+value.optLong("sequence");
             if(value.has("pending")&&!value.isNull("pending"))message+="\n"+String.valueOf(value.opt("pending"));
-            if(value.optBoolean("published"))message+="\nThe independently reviewed file has been published.";
+            if(value.optBoolean("published"))message+="\nThe independently reviewed file has been published.";if(promotion!=null)message+="\nOriginal design preserved as source evidence. Canonical registration is separate.";
             status.setText(message);proceed.setEnabled(!running&&!terminal(value));pause.setEnabled(!terminal(value));cancel.setEnabled(!terminal(value));
-            inspect.setEnabled(phase.equals("complete")&&value.optJSONObject("targetFile")!=null);
+            boolean published=value.optBoolean("published")&&value.optJSONObject("targetFile")!=null;
+            inspect.setText(published?"Open created file":"Inspect unpublished candidate");
+            inspect.setEnabled(!running&&(published||value.optBoolean("previewAvailable")));
+            JSONObject verification=value.optJSONObject("verification"),witnesses=verification==null?null:verification.optJSONObject("witnesses");
+            if(witnesses!=null){StringBuilder verdicts=new StringBuilder("\nIndependent review\nVerifier: "+verification.optString("verifierNamespace")+" @ "+verification.optString("verifierRevision")+"\nCandidate: "+verification.optString("candidateRevision")+" · "+verification.optString("candidateSha256")+"\nIndependent: "+verification.optBoolean("independent")+" · Actual execution: "+verification.optBoolean("actualExecution"));java.util.Iterator<String> names=witnesses.keys();
+                while(names.hasNext()){String name=names.next();JSONObject witness=witnesses.optJSONObject(name);if(witness!=null)verdicts.append("\n").append(name.replace('_',' ')).append(": ").append(witness.optString("verdict","unknown"));}
+                status.append(verdicts.toString());}
+            if(value.has("uncertainty")&&!value.isNull("uncertainty"))status.append("\nRetained uncertainty: "+String.valueOf(value.opt("uncertainty")));
         }
         void advance(){
             if(running||closed||!active)return;running=true;continuing=true;proceed.setEnabled(false);
@@ -366,7 +735,7 @@ public final class PackageView extends View implements AutoCloseable {
                 if(closed){independent.close();return;}
                 PackageView viewer=new PackageView(getContext(),independent);viewer.setInputPicker(inputPicker);viewer.setFrameObserver(frameObserver);
                 android.widget.FrameLayout layout=new android.widget.FrameLayout(getContext());layout.addView(viewer,new android.widget.FrameLayout.LayoutParams(-1,-1));
-                AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle("Created "+capability.optString("profile","file")).setView(layout).setNegativeButton("Close",null).create();
+                AlertDialog dialog=new AlertDialog.Builder(getContext()).setTitle((capability.optBoolean("privateCandidate")?"Unpublished candidate · ":"Created ")+capability.optString("profile","file")).setView(layout).setNegativeButton("Close",null).create();
                 dialog.setOnDismissListener(d->{viewer.close();independent.close();});dialog.show();
                 if(dialog.getWindow()!=null)dialog.getWindow().setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT,android.view.ViewGroup.LayoutParams.MATCH_PARENT);
                 viewer.refresh();
@@ -392,12 +761,17 @@ public final class PackageView extends View implements AutoCloseable {
         return new JSONObject(file.request(new JSONObject().put("method","derivativeTask").put("task",id).put("operation",operation).toString()));
     }
     private void showTask(JSONObject reply,boolean run){
-        if(closed)return;try{new TaskPanel(reply).open(run);}catch(Exception e){taskError(e);}
+        showTask(reply,run,null);
+    }
+    private void showTask(JSONObject reply,boolean run,JSONObject comparisonBase){
+        if(closed)return;try{new TaskPanel(reply,comparisonBase).open(run);}catch(Exception e){taskError(e);}
     }
     private final class TaskPanel{
         final String id;final android.widget.TextView text;final AlertDialog dialog;final android.widget.Button proceed,pause,cancel;
         volatile boolean continuing=false,active=true,running=false;String rendered="";
-        TaskPanel(JSONObject initial)throws Exception{
+        final JSONObject comparisonBase;
+        TaskPanel(JSONObject initial,JSONObject comparisonBase)throws Exception{
+            this.comparisonBase=comparisonBase;
             id=initial.getJSONObject("task").getString("id");android.widget.LinearLayout layout=new android.widget.LinearLayout(getContext());layout.setOrientation(1);
             text=conversationText("");layout.addView(text);proceed=taskButton("Continue",layout);pause=taskButton("Pause",layout);cancel=taskButton("Cancel task",layout);
             dialog=new AlertDialog.Builder(getContext()).setTitle("Retained production task").setView(layout).setNegativeButton("Close",null).create();
@@ -410,7 +784,9 @@ public final class PackageView extends View implements AutoCloseable {
             String state=task.optString("status");text.setText(state+" · retained stage "+task.optLong("stage")+(checkpoint==null?"":"\n"+checkpoint.optString("phase")));
             boolean terminal=state.equals("completed")||state.equals("cancelled")||state.equals("invalidated")||state.equals("failed");
             proceed.setEnabled(!running&&!terminal);pause.setEnabled(!terminal);cancel.setEnabled(!terminal);
-            if(state.equals("completed")&&!rendered.equals(task.optString("checkpoint"))){rendered=task.optString("checkpoint");worker.execute(()->{try{JSONObject output=taskRequest(id,"result");post(()->showTaskOutputs(output));}catch(Exception e){post(()->taskError(e));}});}
+            if(state.equals("completed")&&!rendered.equals(task.optString("checkpoint"))){rendered=task.optString("checkpoint");worker.execute(()->{try{JSONObject output=taskRequest(id,"result");
+                JSONObject displayed=comparisonBase==null?output:new JSONObject().put("previousResult",comparisonBase).put("currentResult",output);
+                post(()->showTaskOutputs(displayed));}catch(Exception e){post(()->taskError(e));}});}
         }
         void advance(boolean resume){if(running||closed||!active)return;continuing=true;running=true;proceed.setEnabled(false);
             worker.execute(()->{try{
@@ -426,18 +802,20 @@ public final class PackageView extends View implements AutoCloseable {
         void interrupt(String operation){continuing=false;if(running)file.cancel();worker.execute(()->{try{JSONObject value=taskRequest(id,operation);post(()->update(value));}catch(Exception e){post(()->taskError(e));}});}
     }
     private void showTaskOutputs(JSONObject output){
-        if(closed)return;try{JSONArray options=new JSONArray();collectTaskOutputs(output,options);if(options.length()==0){taskError(new IOException("The completed task has no retained native output to inspect."));return;}
-            showNativeMenu(new JSONObject().put("title","Completed native outputs").put("options",options));refresh();
-        }catch(Exception e){taskError(e);}
-    }
-    private void collectTaskOutputs(JSONObject output,JSONArray options)throws Exception{
-        JSONArray values=output.optJSONArray("outputs");if(values==null||values.length()==0)values=output.optJSONArray("objects");if(values==null)return;
-        for(int i=0;i<values.length();i++){JSONObject value=values.optJSONObject(i);if(value==null)continue;if(value.has("production")){collectTaskOutputs(value.getJSONObject("production"),options);continue;}
-            if(!value.has("object"))continue;JSONObject request=new JSONObject().put("method","viewSelect").put("object",value.getString("object"));
-            for(String key:new String[]{"namespace","revision","outputView","hostView"})if(value.has(key))request.put(key,value.get(key));
-            if(value.has("revision"))request.put("expected",value.getString("revision"));
-            options.put(new JSONObject().put("label",value.optString("title","Inspect output "+(options.length()+1))).put("request",request));
-        }
+        if(closed)return;
+        try{
+            if(resultPane!=null)resultPane.close();
+            removeCallbacks(advance);
+            worker.execute(()->{try{
+                JSONObject state=new JSONObject(file.request("{\"method\":\"viewState\"}"));
+                if(state.optBoolean("playing"))file.request("{\"method\":\"toggle\"}");
+            }catch(Exception e){post(()->taskError(e));}finally{audio.close();}});
+            resultPane=new NativeResultPane(getContext(),file,worker,this::taskError,
+                (mime,name,selection)->{if(outputPicker==null){taskError(new IOException("The opening host has not connected its granted export destination picker."));return;}outputPicker.choose(mime,name,selection);},inputPicker,
+                ()->{resultPane=null;if(!closed)refresh();},textPane::show,
+                (variation,previous)->showTask(variation,true,previous),this::showTaskOutputs,this::editTask,value->showCreator(value,true));
+            resultPane.open(output);
+        }catch(Exception e){if(resultPane!=null)resultPane.close();resultPane=null;taskError(e);}
     }
     private void editForm(JSONObject descriptor){
         if(closed)return;
@@ -784,6 +1162,6 @@ public final class PackageView extends View implements AutoCloseable {
         closed=true;
         if(android.os.Looper.myLooper()==android.os.Looper.getMainLooper())bitmap=null;
         else post(()->bitmap=null);
-        ForeignMemory.collect();frameObserver=null;textPane.close();collectionPane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
+        ForeignMemory.collect();frameObserver=null;if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
     }
 }

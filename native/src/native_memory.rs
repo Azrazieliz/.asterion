@@ -63,6 +63,7 @@ impl Tally{
             if let Some(transaction)=&publication.vector.transaction{self.add(transaction.capacity()as u64)?;}
             if let Some(coherence)=&publication.coherence{self.value(coherence)?;}
         }
+        if let Some(child)=&session.candidate_preview{self.session(child,depth+1)?;}
         self.tree(session.registered_views.len(),256)?;for(key,child)in &session.registered_views{self.add(key.capacity()as u64)?;self.session(child,depth+1)?;}
         self.tree(session.output_views.len(),320)?;for((namespace,revision),child)in &session.output_views{self.add(namespace.capacity()as u64)?;self.add(revision.capacity()as u64)?;self.session(child,depth+1)?;}
         Ok(())
