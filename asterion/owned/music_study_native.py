@@ -6,7 +6,7 @@ Sound independently renders and retains the actual paired audio and stems.
 """
 from ..knowledge_providers import (
     At, Both, C, Call, Filter, G, I, L, Len, List, Map, Merge, Program, Q, R,
-    Range, Require, V, Z, ordinary_contract,
+    Range, Require, T, V, Z, ordinary_contract,
 )
 from .production_native import scoped_request
 
@@ -61,7 +61,23 @@ def _paired_audio():
     matches = Filter(G(result, "/objects"), Q("eq", G(V("item"), "/id"), V("mixID")))
     resource = G(V("mix"), "/payload/resource")
     artifact = Filter(G(result, "/artifacts"), Q("eq", G(V("item"), "/id"), resource))
-    return {"parameters": ["envelope", "score", "revision", "namespace", "renderOperation"], "body": L([
+    lyric_request = V("lyricRequest")
+    vocal_role = V("vocalRole")
+    actual_parts = Filter(G(V("mix"), "/payload/score/sources"),
+        Q("eq", G(V("item"), "/id"), vocal_role))
+    actual_stems = Filter(G(V("mix"), "/payload/stems"), Q("eq", G(V("item"), "/id"), vocal_role))
+    vocal_receipt = T(Q("eq", lyric_request, C(None)), C(None), L([
+        ("parts", Require(Q("eq", Len(actual_parts), C(1)), actual_parts, "actual-selected-Artist-vocal-role")),
+        ("stems", Require(Q("eq", Len(actual_stems), C(1)), actual_stems, "separately-audible-Artist-vocal-role")),
+        ("source", At(V("parts"), C(0))),
+        ("passages", G(V("source"), "/vocal/passages")),
+        ("passage", At(Require(Q("eq", Len(V("passages")), C(1)), V("passages"), "actual-literal-Artist-vocal-passage"), C(0))),
+    ], Require(Both(Q("eq", G(V("passage"), "/id"), G(lyric_request, "/id")),
+        Q("eq", G(V("passage"), "/text"), G(lyric_request, "/text")),
+        Q("eq", G(V("passage"), "/mode"), C("singing"))), R(role=vocal_role,
+        stem=G(At(V("stems"), C(0)), "/object"), scansion=G(V("source"), "/vocal/artistScansion")),
+        "same-literal-lyrics-in-each-actual-playable-Artist-study-take")))
+    return {"parameters": ["envelope", "score", "revision", "namespace", "renderOperation", "lyricRequest", "vocalRole"], "body": L([
         ("result", G(envelope, "/result")),
         ("mixID", At(Require(Q("eq", Len(G(result, "/outputs")), C(1)), G(result, "/outputs"), "one-actual-Sound-study-mix"), C(0))),
         ("mix", At(Require(Q("eq", Len(matches), C(1)), matches, "mix-resolves-to-actual-Sound-object"), C(0))),
@@ -73,7 +89,7 @@ def _paired_audio():
             Q("eq", Len(V("artifacts")), C(1)), Q("eq", G(At(V("artifacts"), C(0)), "/mime"), C("audio/wav"))),
             R(object=V("mixID"), sampleRate=G(V("mix"), "/payload/sampleRate"), samples=G(V("mix"), "/payload/samples"),
                 sha256=G(At(V("artifacts"), C(0)), "/sha256"), retainedStems=G(V("mix"), "/payload/stems"),
-                executionReceipt=G(envelope, "/receipt")),
+                vocalTreatment=vocal_receipt, executionReceipt=G(envelope, "/receipt")),
             "actual-playable-common-origin-Sound-observation"))}
 
 
@@ -82,6 +98,9 @@ def artist_study_program(namespace, profile_id, render_operation, production_def
     seed = I("/seed")
     revision = G(V("owner"), "/revision")
     clock = G(brief, "/tempoBeatsPerMinute")
+    shared_lyrics = G(brief, "/lyrics", C(None))
+    def vocal_role(side):
+        return G(I("/" + side + "Settings"), "/vocalRole", C(None))
     requested_beats = Z("mul", G(brief, "/metre/beatsPerBar"), G(brief, "/bars"))
     durations = {"op": "rational", "value": requested_beats, "scale": R(
         numerator=Z("mul", C(60), G({"op": "rational", "value": clock}, "/denominator")),
@@ -99,9 +118,13 @@ def artist_study_program(namespace, profile_id, render_operation, production_def
             operation=C(ARTIST_DEVELOPMENT_EXPORT), inputs=parameters)}
 
     def render(side):
+        lyric_inputs = T(Q("eq", shared_lyrics, C(None)), C({}), R(
+            voiceProvider=G(shared_lyrics, "/voiceProvider"),
+            voiceLyrics=List(R(role=vocal_role(side), id=G(shared_lyrics, "/id"),
+                text=G(shared_lyrics, "/text"), syllables=G(shared_lyrics, "/syllables")))))
         return {"op": "native.invoke", "request": R(namespace=C(namespace), revision=C("self"), operation=C(render_operation),
-            inputs=Merge(C(production_defaults), R(revision=revision, instruction=C("Matched Artist study"),
-                seed=seed, nativeScore=V(side + "Score"))))}
+            inputs=Merge(Merge(C(production_defaults), R(revision=revision, instruction=C("Matched Artist study"),
+                seed=seed, nativeScore=V(side + "Score"))), lyric_inputs))}
 
     owner_valid = Require(Q("eq", Len(G(V("owner"), "/records")), C(1)), C(True), "exact-Sound-study-owner-profile")
     left, right = V("referenceAudio"), V("candidateAudio")
@@ -130,8 +153,8 @@ def artist_study_program(namespace, profile_id, render_operation, production_def
                 Q("eq", G(V("referenceScore"), "/pitch"), G(V("candidateScore"), "/pitch"))),
                 V("referenceMaterial"), "same-actual-pitches-rhythms-anchors-and-tuning")),
             ("referenceTake", render("reference")), ("candidateTake", render("candidate")),
-            ("referenceAudio", Call("study.mix", V("referenceTake"), V("referenceScore"), revision, C(namespace), C(render_operation))),
-            ("candidateAudio", Call("study.mix", V("candidateTake"), V("candidateScore"), revision, C(namespace), C(render_operation))),
+            ("referenceAudio", Call("study.mix", V("referenceTake"), V("referenceScore"), revision, C(namespace), C(render_operation), shared_lyrics, vocal_role("reference"))),
+            ("candidateAudio", Call("study.mix", V("candidateTake"), V("candidateScore"), revision, C(namespace), C(render_operation), shared_lyrics, vocal_role("candidate"))),
             ("minimumSamples", {"op": "rational", "value": V("expectedDuration"), "scale": G(left, "/sampleRate")})],
             Require(Both(Q("eq", G(left, "/sampleRate"), G(right, "/sampleRate")),
                     Q("ne", G(left, "/object"), G(right, "/object")),
