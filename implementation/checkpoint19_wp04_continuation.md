@@ -1916,6 +1916,14 @@ continuation. No other branch is merged or changed.
   transparency or final pixel visibility. Future source fixtures
   were not executed.
 
+- Native variable action graphs now also support signed aligned or
+  opposing material-face orientation. The actual solver can receive a
+  strict dimensionless cone constraint, and an independent retained
+  trajectory verifier checks the real posed oriented triangles over the
+  complete action window. Correct distance does not excuse a facing
+  violation. No grasp, force or optical claim is inferred. Future
+  source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

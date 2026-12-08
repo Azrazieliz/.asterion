@@ -2,7 +2,7 @@
 //! program can repeat actions or observe different contacts concurrently;
 //! they are verified on the same actual native mechanical trajectory.
 use super::{anchor,boundary,bytes,clock_projection,controls,distance_json,nonlinear,norm2,observe_transformed_segment,prove,relative,
-    shape,threshold,visibility,Gate,Budget,Range,Result,Value,ZERO};
+    shape,threshold,visibility,facing,Gate,Budget,Range,Result,Value,ZERO};
 use serde_json::json;
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 struct Plan<'a>{actions:&'a[Value],precedence:&'a[Value]}
@@ -21,7 +21,7 @@ fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usi
     let required=["id","kind","actor","target","window","distance"];
     let actual=action.as_object().ok_or("E_TYPE: actual typed spatial action window")?;
     if !required.iter().all(|key|actual.contains_key(*key))||actual.keys().any(|key|
-        !required.contains(&key.as_str())&&!matches!(key.as_str(),"solverConstraint"|"visibility"))||action["id"].as_str().is_none_or(str::is_empty)
+        !required.contains(&key.as_str())&&!matches!(key.as_str(),"solverConstraint"|"visibility"|"facing"))||action["id"].as_str().is_none_or(str::is_empty)
         ||!shape(&action["window"],&["start","end"])||!shape(&action["distance"],&["nearMetres","farMetres"]){
         return Err("E_TYPE: actual typed spatial action, bound material anchors and exact window".into());
     }
@@ -48,6 +48,7 @@ fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usi
             }
         }
     }
+    if let Some(scope)=action.get("facing").filter(|v|!v.is_null()){facing::check(scope)?;}
     let start=boundary(times,&action["window"]["start"],b,c)?;
     let end=boundary(times,&action["window"]["end"],b,c)?;
     if start>=end{return Err("E_CLOCK: actual spatial action interval is empty or reversed".into());}
@@ -125,10 +126,13 @@ pub(super) fn observe(value:&Value,geometry:&Value,times:&[Value],states:&[Value
                 let bound=visibility::Scope::read_action(scope,request,&a,&z,geometry,view,viewport,b,c)?;
                 visibility::observe(&bound,geometry,times,states,start,end,cubic,program,depth,min,maximum,b,c)
             }).transpose()?;
-            let proved=endpoints&&covered&&visibility.as_ref().is_none_or(|value|value["complete"]==true);
+            let facing=request.get("facing").filter(|v|!v.is_null()).map(|scope|
+                facing::observe(scope,request,geometry,times,states,start,end,cubic,program,depth,min,maximum,b,c)).transpose()?;
+            let proved=endpoints&&covered&&visibility.as_ref().is_none_or(|value|value["complete"]==true)
+                &&facing.as_ref().is_none_or(|value|value["complete"]==true);
             complete&=proved;
             let proof=json!({"id":request["id"],"kind":kind,"state":if proved{"proved"}else{"unresolved"},
-                "geometricVisibility":visibility,
+                "geometricVisibility":visibility,"materialFacing":facing,
                 "clock":{"start":&times[start],"end":&times[end],"units":"s"},"solverIntervals":end-start,
                 "visitedSubcells":visited,"endpointsProved":endpoints,"fullIntervalPredicateProved":covered,
                 "startDistanceSquaredMetres":distance_json(first),"endDistanceSquaredMetres":distance_json(last)});
@@ -155,7 +159,9 @@ mod fixtures{
             point([-0.5,-0.5,0.]),point([0.5,-0.5,0.]),point([0.,0.5,0.]),
             point([0.75,-0.3,0.]),point([1.25,-0.3,0.]),point([1.,0.2,0.]),
             point([10.,-1.,1.]),point([12.,-1.,1.]),point([11.,1.,1.])];
-        let model=|points:&[Value]|json!({"vertices":points,"triangles":[
+        let model=|points:&[Value]|json!({"vertices":points.iter().enumerate().map(|(i,value)|json!({
+            "position":value["position"],"source":{"component":["subject","target","obstruction"][i/3],"vertex":i%3}})).collect::<Vec<_>>(),
+            "sourceBindings":[],"triangles":[
             {"source":{"component":"subject","triangle":0},"vertices":[0,1,2]},
             {"source":{"component":"target","triangle":0},"vertices":[3,4,5]},
             {"source":{"component":"obstruction","triangle":0},"vertices":[6,7,8]}]});
@@ -172,8 +178,17 @@ mod fixtures{
         let states=[json!({"coordinates":[0.],"velocity":[0.]}),json!({"coordinates":[0.],"velocity":[0.]})];
         let times=[time(0),time(1)];
         let program=json!({"maximumExpressionNodes":64,"maximumExpressionDepth":16});
+        let mut rule=rule;
+        rule["actions"][0]["facing"]=json!({"schema":"asterion.native-spatial-facing/1",
+            "mode":"aligned","minimumCosine":0.95,"solverAuthority":null});
         let proof=observe(&rule,&model(&points),&times,&states,false,12,0.001,32,&program,&view,&extent,&mut b,&c)?;
         assert_eq!(proof["complete"],true);
+        assert_eq!(proof["observed"][0]["materialFacing"]["complete"],true);
+        rule["actions"][0]["facing"]["mode"]=json!("opposed");
+        let wrong=observe(&rule,&model(&points),&times,&states,false,12,0.001,32,&program,&view,&extent,&mut b,&c)?;
+        assert_eq!(wrong["complete"],false);
+        assert_eq!(wrong["observed"][0]["materialFacing"]["violating"],true);
+        rule["actions"][0]["facing"]["mode"]=json!("aligned");
         assert_eq!(proof["observed"][0]["geometricVisibility"]["independentTriangleUniverse"],3);
         points[6]=point([-1.,-1.,1.]);points[7]=point([1.,-1.,1.]);points[8]=point([0.,1.,1.]);
         let denied=observe(&rule,&model(&points),&times,&states,false,12,0.001,32,&program,&view,&extent,&mut b,&c)?;

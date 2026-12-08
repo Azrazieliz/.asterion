@@ -90,13 +90,49 @@ def constraint_functions():
         unit=const("m^2"),residualScale=get(limits,"/residualScale"),continuousTolerance=var("allowance"),friction=const(None),
         expression=branch(upper,expr("sub",var("limit2"),var("distance2")),
             expr("sub",var("distance2"),var("limit2"))))))
+    facing=get(a,"/facing")
+    authority=get(facing,"/solverAuthority")
+    minimum=get(facing,"/minimumCosine")
+    margin=get(authority,"/marginCosine")
+    normal=var("corners")
+    define("normal",["corners"],call("contact.cross",
+        call("contact.diff",at(normal,const(1)),at(normal,const(0))),
+        call("contact.diff",at(normal,const(2)),at(normal,const(0)))))
+    define("facing",["geometry","programId","action"],bind([
+        ("limit",arithmetic("add",minimum,margin)),
+        ("scope",require(and_(compare("eq",get(facing,"/schema"),const("asterion.native-spatial-facing/1")),
+            compare("in",get(facing,"/mode"),const(["aligned","opposed"])),
+            compare("eq",get(authority,"/schema"),const("asterion.native-spatial-facing-solver-authority/1")),
+            compare("gt",minimum,const(0.)),compare("gt",var("limit"),minimum),compare("lt",var("limit"),const(1.)),
+            compare("gt",margin,const(0.)),compare("gt",get(authority,"/residualScale"),const(0.))),
+            const(True),"explicit-spatial-facing-authority-and-positive-dimensionless-margin")),
+        ("actor",call("contact.anchor",var("geometry"),call("spatial.action.anchor",get(a,"/actor")))),
+        ("target",call("contact.anchor",var("geometry"),call("spatial.action.anchor",get(a,"/target")))),
+        ("distinct",require(compare("ne",get(var("actor"),"/selected"),get(var("target"),"/selected")),const(True),
+            "actual-spatial-facing-must-bind-distinct-oriented-faces")),
+        ("normal1",call("spatial.action.normal",get(var("actor"),"/corners"))),
+        ("normal2",call("spatial.action.normal",get(var("target"),"/corners"))),
+        ("norm",expr("sqrt",expr("mul",call("contact.dot",var("normal1"),var("normal1")),
+            call("contact.dot",var("normal2"),var("normal2"))))),
+        ("dot",call("contact.dot",var("normal1"),var("normal2"))),
+        ("signed",branch(compare("eq",get(facing,"/mode"),const("opposed")),expr("neg",var("dot")),var("dot"))),
+    ],record(id=concat(const("spatial-facing/"),{"op":"digest","domain":"native-E04-authored-facing-constraint/v1",
+        "value":record(program=var("programId"),action=get(a,"/id"))}),kind=const("nonnegative"),compliance=const(0.),
+        unit=const("1"),residualScale=get(authority,"/residualScale"),continuousTolerance=arithmetic("mul",const(0.125),margin),
+        friction=const(None),expression=expr("sub",expr("div",var("signed"),var("norm")),scalar(var("limit"))))))
+    define("equations",["geometry","programId","action"],concat(
+        branch(compare("ne",get(a,"/solverConstraint",None),const(None)),
+            array(call("spatial.action.one",var("geometry"),var("programId"),a)),const([])),
+        branch(compare("ne",get(a,"/facing/solverAuthority",None),const(None)),
+            array(call("spatial.action.facing",var("geometry"),var("programId"),a)),const([]))))
     native=var("program")
     action=var("scoped")
-    active=filter_(get(native,"/actions"),"scoped",branch(compare("ne",get(action,"/solverConstraint",None),const(None)),
-        and_(compare("ge",difference(var("left"),get(action,"/window/start")),const(0)),
-             compare("ge",difference(get(action,"/window/end"),var("right")),const(0))),const(False)))
+    active=filter_(get(native,"/actions"),"scoped",and_(
+        compare("ge",difference(var("left"),get(action,"/window/start")),const(0)),
+        compare("ge",difference(get(action,"/window/end"),var("right")),const(0))))
     define("step-constraints",["geometry","programs","left","right"],fold(var("programs"),"program",const([]),
-        concat(var("acc"),map_(active,"scoped",call("spatial.action.one",var("geometry"),get(native,"/id"),action)))))
+        concat(var("acc"),fold(active,"scoped",const([]),
+            concat(var("acc"),call("spatial.action.equations",var("geometry"),get(native,"/id"),action))))))
     define("bind-plan",["motion","requirements"],branch(compare("eq",var("requirements"),const(None)),
         branch(compare("eq",get(var("motion"),"/spatialActionPrograms",None),const(None)),var("motion"),
             merge(var("motion"),record(spatialActionPrograms=const([])))),

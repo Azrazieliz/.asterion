@@ -1,4 +1,5 @@
 """Future native action-equation qualification; strictly not executed code-only."""
+import math
 import unittest
 
 from asterion.knowledge_providers import Call, I, Program, R
@@ -49,6 +50,10 @@ class SpatialActionConstraintSource(unittest.TestCase):
                 return values[0]-values[1]
             if op=="div":
                 return values[0]/values[1]
+            if op=="sqrt":
+                return math.sqrt(values[0])
+            if op=="neg":
+                return -values[0]
             assert op=="mul"
             return values[0]*values[1]
         assert direct(constraint["expression"],0.5)==0.
@@ -67,3 +72,14 @@ class SpatialActionConstraintSource(unittest.TestCase):
             [constraint]=self.invoke(program,args,["result"])["result"]
             for clock,distance,inside in checks:
                 assert (direct(constraint["expression"],distance,clock)>=0.) is inside
+        action["solverConstraint"]=None
+        action["facing"]={"schema":"asterion.native-spatial-facing/1","mode":"aligned",
+                          "minimumCosine":0.9,
+                          "solverAuthority":{"schema":"asterion.native-spatial-facing-solver-authority/1",
+                                             "marginCosine":0.01,"residualScale":1.}}
+        [constraint]=self.invoke(program,args,["result"])["result"]
+        assert constraint["id"].startswith("spatial-facing/") and constraint["unit"]=="1"
+        assert direct(constraint["expression"],0.2)>0.
+        action["facing"]["mode"]="opposed"
+        [constraint]=self.invoke(program,args,["result"])["result"]
+        assert direct(constraint["expression"],0.2)<0.

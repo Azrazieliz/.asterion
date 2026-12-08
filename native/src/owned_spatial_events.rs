@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::sync::atomic::AtomicBool;
 
 const PHASES:[&str;5]=["reach","hold","release","recover","rest"];
+#[path="owned_spatial_facing.rs"]mod facing;
 #[path="owned_spatial_visibility.rs"]mod visibility;
 #[path="owned_spatial_action_program.rs"]mod action_program;
 type Curve = [[Range;3];4];
