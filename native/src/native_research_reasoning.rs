@@ -80,12 +80,20 @@ fn graph_evidence(edge:&Edge<'_>)->Value{
 // A portrait association requires an actual E07 asserted relation with
 // a literal content digest or an exact acquired original locator. A title,
 // search snippet, filename or approximate name match cannot supply it.
-fn portrait_reference<'a>(edge:&Edge<'a>)->Option<&'a str>{
+fn exact_digest(value:&str)->bool{
+    value.len()==64&&value.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))
+}
+// Independently authored region annotations may pin a native mask digest
+// in the same actual original reference. Never infer the region from the
+// order of names, search thumbnails or the candidate's own comparison.
+fn portrait_reference<'a>(edge:&Edge<'a>)->Option<(&'a str,Option<&'a str>)>{
     if edge.role!="portraitAttribution"||edge.contested||edge.claim["lineageEvidence"]["status"]!="pinned"{return None;}
     if !matches!(edge.right["kind"].as_str(),Some("exact-literal"|"pinned-typed-value")){return None;}
-    let v=label(&edge.right["value"])?;
-    if v.len()==64&&v.bytes().all(|c|c.is_ascii_digit()||matches!(c,b'a'..=b'f'))||
-        v.starts_with("https://")||v.starts_with("http://"){Some(v)}else{None}
+    let value=label(&edge.right["value"])?;
+    let (locator,mask)=if let Some((locator,mask))=value.rsplit_once("#asterion-mask="){
+        if !exact_digest(mask){return None;}(locator,Some(mask))
+    }else{(value,None)};
+    if exact_digest(locator)||locator.starts_with("https://")||locator.starts_with("http://"){Some((locator,mask))}else{None}
 }
 fn same_attributed_identity(member:&Edge<'_>,portrait:&Edge<'_>)->bool{
     // Cross-source co-reference is established only by an exact pinned
@@ -305,8 +313,8 @@ pub(super) fn reason(policy:&Value,input:&Value,b:&mut Budget<'_>)->Result<Value
                     // unresolved; never promote an image over a dispute.
                     portrait_conflicts.push(graph_evidence(e));
                 }else if members.iter().any(|m|same_attributed_identity(m,e)){
-                    if let Some(reference)=portrait_reference(e){
-                        let mut row=graph_evidence(e);row["exactReference"]=json!(reference);
+                    if let Some((reference,mask))=portrait_reference(e){
+                        let mut row=graph_evidence(e);row["exactReference"]=json!(reference);row["exactMaskDigest"]=json!(mask);
                         row["identityBinding"]=json!(if identity(e.left).is_some(){"pinned-correspondence"}else{"exact-original-mention"});
                         portrait_attributions.push(row);
                     }
