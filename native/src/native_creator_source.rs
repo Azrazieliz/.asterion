@@ -478,6 +478,7 @@ impl NativeSession{
             if !self.creator_select_original_plan(configuration,state,b,cancel)?{return Ok(());}
             self.creator_attach_specialists(state,b,cancel)?;
             let Some(induction_checkpoints)=self.creator_discover(&profile,operation,state,b,cancel)?else{return Ok(());};
+            self.creator_calibration_enrollment(configuration,&request,state["sourceEvidence"].as_array_mut().ok_or("E_EVIDENCE: actual reconstruction sources")?,b,cancel)?;
             let observed=state["sourceEvidence"].clone();let mut media=state["mediaAssets"].clone();
             let mut original_assets=BTreeSet::new();
             for id in request["evidence"].as_array().into_iter().flatten(){
@@ -552,6 +553,11 @@ impl NativeSession{
         let request=state["request"].clone();let derivative=operative::field(&request,"derivative")?;let profile=self.creator_profile(b)?;
         let enrolled=profile["payload"]["data"]["nativeReconstructionOperations"][derivative].as_array();
         let requested=request["reconstructionOperation"].as_str();
+        let portrait_fit=derivative=="E09"&&state["sourceEvidence"].as_array().into_iter().flatten().any(|row|
+            row["native"]["type"]=="recognition:portrait-reference");
+        // A successor with no portrait evidence must not be forced into
+        // an unrelated calibration fit merely because the capability exists.
+        if derivative=="E09"&&!portrait_fit&&requested.is_none(){state["phase"]=json!("assembly");return Ok(());}
         let operations=enrolled.into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>();
         // Original construction can use already owned general competence.
         // Reconstruction must use any derivative's enrolled operational fit,
@@ -562,7 +568,7 @@ impl NativeSession{
         else if operations.is_empty(){None}
         else{return Err("E_AMBIGUOUS: multiple actual reconstruction mechanisms require an explicit enrolled selection".into());};
         let needs_fit=request["mode"]=="reconstruction"&&matches!(derivative,"K01"|"K04"|"K05"|"K06"|"E06"|"E07"|"E08");
-        if operation.is_none()&&needs_fit{return Err("E_INCOMPLETE: actual derivative-specific native reconstruction mechanism is not enrolled".into());}
+        if operation.is_none()&&(needs_fit||portrait_fit){return Err("E_INCOMPLETE: actual derivative-specific native reconstruction mechanism is not enrolled".into());}
         if request["mode"]=="original"&&request["evidence"].as_array().is_some_and(Vec::is_empty){state["phase"]=json!("assembly");return Ok(());}
         let Some(operation)=operation else{state["phase"]=json!("assembly");return Ok(());};
         // Re-open independently signed calibration evidence on every fit
@@ -634,6 +640,22 @@ impl NativeSession{
             resources.insert(name.to_owned());
         }
         for(name,fit)in fits{
+            // The E09 research consumer must execute the fitted numerical
+            // calibration through its actual reasoning export, not retain
+            // an unused parameter or a differently calibrated policy.
+            if native["derivative"]=="E09"&&fit["kind"]=="recognition-calibration"&&fit["target"]=="portrait"{
+                let operation=operative::field(&native["data"]["researchOperations"],"reason")?;
+                let mechanism_id=operative::field(&native["exports"][operation],"object")?;
+                let mechanism=&native["records"]["mechanisms"][mechanism_id];
+                let program_id=operative::field(&mechanism["payload"],"program")?;
+                let program=&native["records"]["objects"][program_id]["payload"];
+                if !binding["uses"].as_array().is_some_and(|rows|rows.iter().any(|row|row["mechanism"]==mechanism_id&&
+                    row["fits"].as_array().is_some_and(|items|items.iter().any(|item|item==name))))||
+                    native["data"]["researchPolicy"]["portraitCalibration"]!=fit["value"]||
+                    program.pointer("/body/fields/plan/policy/value/portraitCalibration")!=Some(&fit["value"]){
+                    return Err("E_INCOMPLETE: actual E09 research reasoning must consume the exact independently fitted portrait calibration".into());
+                }
+            }
             let samples=fit.get("resources").map(|value|value.as_array().ok_or("E_TYPE: actual fitted playable vocal samples")).transpose()?;
             if fit["kind"]=="vocal-samples"&&samples.is_none_or(Vec::is_empty){return Err("E_INCOMPLETE: sample-only fit has no actual playable source".into());}
             for sample in samples.into_iter().flatten(){
