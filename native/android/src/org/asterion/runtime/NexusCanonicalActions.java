@@ -66,6 +66,11 @@ public final class NexusCanonicalActions {
         JSONObject pending=admission==null?null:admission.optJSONObject("pending");
         JSONObject handoff=pending==null?null:pending.optJSONObject("externalReceipt");
         if(handoff==null)return returned;
+        return reconcileExternalReceipt(report,returned,handoff);
+    }
+    private String reconcileExternalReceipt(JSONObject report,String returned,JSONObject handoff)throws Exception{
+        ResearchSnapshotBinding binding=researchSnapshot;
+        if(binding==null)return returned;
         JSONObject body=handoff.getJSONObject("body"),receipt=body.getJSONObject("receipt");
         String state=receipt.getString("state");
         if(!"committed".equals(state)&&!"unchanged".equals(state))return returned;
@@ -178,10 +183,47 @@ public final class NexusCanonicalActions {
         String accepted=file.requestDirect(accept.toString());
         return reconcileResearchSnapshot(new JSONObject(accepted),accepted);
     }
+    private JSONObject signChallenge(JSONObject challenge)throws Exception{
+        NexusCorpusClient.require(researchIssuer.equals(challenge.getString("issuer")),"E_AUTHORITY: exact association signer differs");
+        String digest=challenge.getString("digest");NexusCorpusClient.digest(digest);
+        Signature signer=Signature.getInstance("Ed25519");signer.initSign(researchSigningKey);
+        signer.update(digest.getBytes(StandardCharsets.US_ASCII));
+        return new JSONObject().put("publicKey",researchPublicKey).put("signature",hex(signer.sign()));
+    }
+    private String completeCollection(NativePackage file,JSONObject request,JSONObject result,String returned)throws Exception{
+        if(!"advance".equals(request.optString("operation"))||!"association".equals(result.optString("phase"))||
+            result.isNull("externalAssociation")||researchSigningKey==null)return returned;
+        JSONObject intent=result.getJSONObject("externalAssociation").getJSONObject("body");
+        NexusCorpusClient.require(request.getString("run").equals(intent.getString("run"))&&
+            result.getString("task").equals(intent.getString("task"))&&nativeNamespace.equals(intent.getString("nativeNamespace"))&&
+            researchIssuer.equals(intent.getString("issuer")),"E_AUTHORITY: exact independent association task required");
+        JSONObject retained=result.optJSONObject("externalReceipt");
+        if(retained!=null&&!"pending".equals(retained.getJSONObject("body").getJSONObject("receipt").getString("state")))
+            return reconcileExternalReceipt(result,returned,retained);
+        JSONObject mutation=approvedMutation(intent.getJSONObject("externalRequest"));
+        JSONArray effects=mutation.getJSONArray("operations");
+        NexusCorpusClient.require(effects.length()==1&&"associate-character-knowledge".equals(effects.getJSONObject(0).getString("operation"))&&
+            intent.getString("identity").equals(effects.getJSONObject(0).getJSONObject("arguments").getString("canonicalId"))&&
+            intent.getString("requestDigest").equals(mutation.getString("ownerContext")),"E_AUTHORITY: collection may only associate its exact independently admitted Character");
+        JSONObject base=new JSONObject().put("method","nativeCollection").put("run",intent.getString("run")).put("task",intent.getString("task"));
+        JSONObject preflight=NexusCorpusClient.copy(base).put("operation","externalAssociationPreflight");
+        JSONObject challenge=new JSONObject(file.requestDirect(preflight.toString()));
+        preflight.put("proof",signChallenge(challenge));
+        JSONObject verified=new JSONObject(file.requestDirect(preflight.toString()));
+        NexusCorpusClient.require(verified.getBoolean("verifiedHostKey")&&verified.getString("digest").equals(challenge.getString("digest")),
+            "E_AUTHORITY: native association preflight did not verify actual host key");
+        JSONObject receipt=store.mutate(client,mutation);
+        JSONObject digestRequest=NexusCorpusClient.copy(base).put("operation","externalAssociationReceiptDigest").put("receipt",receipt);
+        JSONObject digest=new JSONObject(file.requestDirect(digestRequest.toString()));
+        JSONObject handoff=new JSONObject().put("body",digest.getJSONObject("body")).put("proof",signChallenge(digest));
+        String accepted=file.requestDirect(NexusCorpusClient.copy(base).put("operation","externalAssociationHandoff").put("receipt",handoff).toString());
+        return reconcileExternalReceipt(new JSONObject(accepted),accepted,handoff);
+    }
     String complete(NativePackage file,String request,String returned)throws IOException {
         try{JSONObject result=new JSONObject(returned);JSONObject envelope=new JSONObject(request);
             String method=envelope.getString("method");
             if("nativeResearch".equals(method))return completeResearch(file,envelope,result,returned);
+            if("nativeCollection".equals(method))return completeCollection(file,envelope,result,returned);
             if(!"external-canonical-required".equals(result.optString("status")))return returned;
             NexusCorpusClient.require("conversationResolve".equals(method)||"contextCommand".equals(method)||"conversationCommit".equals(method),
                 "E_PERMISSION: external canonical effects require an actual resolved owner conversation");
