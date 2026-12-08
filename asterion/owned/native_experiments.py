@@ -502,6 +502,74 @@ class NativeExperimentSession:
             reader.unchanged_source()
             return result
 
+    def _complete_derivative_task(self, role, step, observations, deadline, owner):
+        """Drive only the previously observed signed action's durable task.
+
+        High-resolution image production/studies can require a data-dependent
+        number of stages. A frozen trial admits a finite number of real stage
+        calls rather than guessing an exact number or substituting a preview.
+        Paused, conflicted, unavailable and incomplete tasks never supply a
+        completed artifact. Recovery and resume remain explicit trial steps.
+        """
+        allowed = {"id", "kind", "file", "task", "maximumStages", "runBinding",
+                   "resultBinding", "runBudget", "resultBudget", "artifacts"}
+        if set(step) - allowed:
+            fail("invalid_experiment", "A completed-action trial cannot alter its captured request or authority")
+        reference = step.get("task")
+        if (not isinstance(reference, dict) or set(reference) != {"observedStep", "pointer"}
+                or reference["pointer"] != "/task/id"):
+            fail("invalid_experiment", "A completion trial must reference an actual preceding task identity")
+        prior = observations.get(reference["observedStep"])
+        if (not isinstance(prior, dict) or prior["observation"].get("operation") != "derivativeTask"
+                or prior["observation"].get("nativeOperation") not in {"start", "state", "resume", "recover"}):
+            fail("invalid_experiment", "Completion requires an actual authenticated derivative task state")
+        task = resolve_observed(reference, observations, self.budget)
+        state = prior["result"]["task"]
+        if not isinstance(task, str) or not task or state.get("id") != task:
+            fail("invalid_experiment", "An actual durable task identity is required")
+        maximum = step.get("maximumStages")
+        if type(maximum) is not int or maximum <= 0 or maximum >= self.grant.maximum_steps:
+            fail("invalid_budget", "A completion trial needs a finite admitted stage bound")
+        bindings = {"run": step.get("runBinding"), "result": step.get("resultBinding")}
+        for operation, identity in bindings.items():
+            cap = self.files[role].operation_capabilities.get(identity)
+            if (not isinstance(cap, ExperimentCapability) or cap.method != "derivativeTask"
+                    or cap.operation != operation):
+                fail("permission_denied", "Completion must use the exact host-owned operation capability", operation=operation)
+        for key in ("runBudget", "resultBudget"):
+            bound = step.get(key)
+            if not isinstance(bound, dict) or set(bound) != set(self.grant.native()) or any(
+                    type(value) is not int or value <= 0 for value in bound.values()):
+                fail("invalid_budget", "Completion requires explicit per-call resource ceilings", field=key)
+        calls = []
+        owner.claim(calls)
+        for _ in range(maximum):
+            if state.get("status") == "completed":
+                break
+            if time.monotonic() >= deadline:
+                fail("resource_exhausted", "Actual derivative completion exceeded its frozen wall grant")
+            request = {"method": "derivativeTask", "operation": "run", "task": task,
+                       "hostBinding": bindings["run"], "budget": step["runBudget"]}
+            result, receipt = self._invoke(role, request, deadline, owner)
+            calls.append({"result": result, "observation": receipt})
+            owner.claim(calls)
+            if (result.get("stageExecuted") is not True or result.get("incomplete") is True
+                    or result.get("canonicalPublication") is not False):
+                fail("unavailable_observation", "Actual task did not complete its admitted stage", task=task)
+            state = result.get("task")
+            if not isinstance(state, dict) or state.get("id") != task or result.get("status") != state.get("status"):
+                fail("invalid_receipt", "Actual stage returned a different durable task state")
+        if state.get("status") != "completed":
+            fail("resource_exhausted", "Actual derivative did not finish inside its frozen stage grant", task=task)
+        result, receipt = self._invoke(role, {"method": "derivativeTask", "operation": "result", "task": task,
+            "hostBinding": bindings["result"], "budget": step["resultBudget"]}, deadline, owner)
+        checkpoint = result.get("taskCheckpoint")
+        if (not isinstance(checkpoint, dict) or checkpoint.get("task") != task
+                or checkpoint.get("recoveredActualBytes") is not True or checkpoint.get("newExecution") is not False):
+            fail("invalid_receipt", "Actual completed task result lacks its authenticated retained checkpoint")
+        return result, {"operation": "completeDerivativeTask", "task": task, "stageCalls": calls,
+                        "resultObservation": receipt, "actualCompletedTask": True}
+
     def run(self, experiment):
         if self._closed or experiment.get("schema") != "asterion.native-experiment/1":
             fail("invalid_experiment", "A live native session and frozen native experiment are required")
@@ -513,6 +581,20 @@ class NativeExperimentSession:
         ids = [step.get("id") for step in steps]
         if any(not isinstance(identity, str) or not identity for identity in ids) or len(set(ids)) != len(ids):
             fail("invalid_experiment", "Each actual experiment operation needs a unique stable identity")
+        # Expansion is bounded before any actual operation is attempted.
+        # Each completion step consumes at most maximumStages runs plus one
+        # retained result request, not merely one nominal outer recipe step.
+        call_bound = 0
+        for step in steps:
+            if step.get("kind") == "completeDerivativeTask":
+                maximum = step.get("maximumStages")
+                if type(maximum) is not int or maximum <= 0:
+                    fail("invalid_budget", "A complete derivative trial needs an explicit positive stage bound")
+                call_bound += maximum + 1
+            else:
+                call_bound += 1
+            if call_bound > self.grant.maximum_steps:
+                fail("resource_exhausted", "Expanded native experiment exceeds the complete frozen operation grant")
         fixed = frozenset(experiment.get("immutableReceivers", ()))
         if not fixed <= self.files.keys():
             fail("invalid_experiment", "Immutable receiver scope is not a host-selected file")
@@ -540,6 +622,8 @@ class NativeExperimentSession:
                             transient.claim(request)
                             result, observation = self._invoke(role, request, deadline, owner)
                             request = None
+                    elif kind == "completeDerivativeTask":
+                        result, observation = self._complete_derivative_task(role, step, results, deadline, owner)
                     elif kind == "reopen":
                         if set(step) - {"id", "kind", "file"}:
                             fail("invalid_experiment", "Reopen cannot replace a captured source or its policy")
