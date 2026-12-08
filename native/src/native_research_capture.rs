@@ -23,6 +23,19 @@ fn web_provider<'a>(c:&'a Value,pin:&Value)->Result<&'a Value>{
         .ok_or("E_PERMISSION: exact approved web endpoint required")?;
     if provider["researchAuthorized"]!=true||label(provider,"researchRightsReference",4096)?.is_empty()||
         !operative::field(provider,"api")?.starts_with("https://"){return Err("E_PERMISSION: actual owner-selected HTTPS research source and rights required".into());}
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis();
+    if positive(provider,"expiresAtEpochMs",u64::MAX)? as u128<=now{return Err("E_REVOKED: current authorized HTTPS provider grant expired".into());}
+    match provider["kind"].as_str(){
+        Some("pinned-https")=>{
+            if pin["sourceKind"]!="HTTPS-PINNED"||!array(provider,"documents",4096)?.iter().any(|document|document==pin){
+                return Err("E_PERMISSION: exact pinned HTTPS document must remain in the current owner grant".into());
+            }
+        }
+        None|Some("mediawiki")=>{
+            if pin["sourceKind"]!="HTTPS-MEDIAWIKI"{return Err("E_PERMISSION: MediaWiki source contract differs".into());}
+        }
+        _=>return Err("E_TYPE: unsupported authorized web provider kind".into())
+    }
     Ok(provider)
 }
 fn capture_grant<'a>(c:&'a Value,pin:&Value)->Result<&'a Value>{
@@ -73,29 +86,31 @@ fn groups(pin:&Value)->Result<BTreeSet<String>>{
 fn check_pin(c:&Value,action:&Value,hit:&Value,pin:&Value)->Result<()>{
     if web_pin(pin){
         let provider=web_provider(c,pin)?;capture_grant(c,pin)?;
-        if pin["sourceKind"]!="HTTPS-MEDIAWIKI"||pin["claimsCanonicalTruth"]!=false||pin["locator"]!=hit["locator"]||pin.get("originalSha256").is_some(){
+        if !matches!(pin["sourceKind"].as_str(),Some("HTTPS-MEDIAWIKI"|"HTTPS-PINNED"))||pin["claimsCanonicalTruth"]!=false||pin["locator"]!=hit["locator"]||pin.get("originalSha256").is_some(){
             return Err("E_AUTHORITY: exact web discovery identity must precede selected-byte capture".into());
         }
-        for field in ["assetId","assetRevision","remoteSha1","locator"]{label(pin,field,8192)?;}
-        let sha=label(pin,"remoteSha1",64)?;
-        if sha.len()!=40||!sha.bytes().all(|v|v.is_ascii_hexdigit()){return Err("E_EVIDENCE: exact remote revision content hash".into());}
+        for field in ["assetId","assetRevision","locator"]{label(pin,field,8192)?;}
+        let direct=pin["sourceKind"]=="HTTPS-PINNED";
+        let sha=if direct{let sha=label(pin,"remoteSha256",64)?;decode_hex::<32>(&sha)?;sha}else{let sha=label(pin,"remoteSha1",40)?;decode_hex::<20>(&sha)?;sha};
         let mut complete=pin.clone();complete["originalSha256"]=json!("0".repeat(64));
         if discovery_pin(&complete)?!=*pin{return Err("E_INTEGRITY: exact immutable web source projection".into());}
         let locator=operative::field(pin,"locator")?;
         if !locator.starts_with("https://"){return Err("E_PERMISSION: only actual HTTPS original locators".into());}
-        if action["media"]=="image"&&!provider["imageOrigins"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str().is_some_and(|origin|locator.strip_prefix(origin).is_some_and(|tail|tail.starts_with('/'))))){
+        if !direct&&action["media"]=="image"&&!provider["imageOrigins"].as_array().is_some_and(|a|a.iter().any(|v|v.as_str().is_some_and(|origin|locator.strip_prefix(origin).is_some_and(|tail|tail.starts_with('/'))))){
             return Err("E_PERMISSION: image is outside owner-approved HTTPS original origins".into());
         }
-        if action["media"]=="text"&&!locator.starts_with(format!("{}?",operative::field(provider,"api")?).as_str()){return Err("E_PERMISSION: text revision locator is outside exact authorized API".into());}
+        if !direct&&action["media"]=="text"&&!locator.starts_with(format!("{}?",operative::field(provider,"api")?).as_str()){return Err("E_PERMISSION: text revision locator is outside exact authorized API".into());}
         positive(pin,"originalBytes",positive(c,"maximumOriginalBytes",1<<34)?)?;
         let group=label(hit,"sourceGroup",512)?;
         let approved=label(provider,"lineageGroup",512)?;
         let lineage=groups(pin)?;
-        if group!=approved||!lineage.contains(&approved)||!lineage.contains(&format!("content-sha1:{sha}")){
+        let content_group=if direct{format!("content-sha256:{sha}")}else{format!("content-sha1:{sha}")};
+        if group!=approved||!lineage.contains(&approved)||!lineage.contains(&content_group){
             return Err("E_EVIDENCE: exact approved web lineage and remote original hash required".into());
         }
         let mime=label(pin,"mime",256)?;
-        if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&mime!="text/plain"){return Err("E_TYPE: actual web research modality".into());}
+        if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&!crate::native_session::input::research_text_mime(&mime)){return Err("E_TYPE: actual web research modality".into());}
+        if !direct&&action["media"]=="text"&&mime!="text/plain"{return Err("E_TYPE: MediaWiki main revision text stream".into());}
         return Ok(());
     }
     let g=grant(c)?;
@@ -113,7 +128,7 @@ fn check_pin(c:&Value,action:&Value,hit:&Value,pin:&Value)->Result<()>{
     let group=label(hit,"sourceGroup",512)?;
     if !groups(pin)?.contains(&group){return Err("E_EVIDENCE: selected hit and original work lineage differ".into());}
     let mime=label(pin,"mime",256)?;
-    if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&mime!="text/plain"){
+    if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&!crate::native_session::input::research_text_mime(&mime)){
         return Err("E_TYPE: actual original does not match the admitted native research modality".into());
     }
     Ok(())
@@ -136,7 +151,7 @@ fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:
     let id=operative::field(handle,"object")?;
     let record=snapshot.record("objects",id,b)?.ok_or("E_INTEGRITY: captured text resource")?;
     let resource=&record["payload"];
-    if record["type"]!="native:resource"||resource["size"]!=bytes||resource["mime"]!="text/plain"{return Err("E_INTEGRITY: exact native plain-text original".into());}
+    if record["type"]!="native:resource"||resource["size"]!=bytes||!resource["mime"].as_str().is_some_and(crate::native_session::input::research_text_mime){return Err("E_INTEGRITY: exact native textual original".into());}
     let block=(1u64<<20).min(b.limits.memory_bytes/32).min(b.limits.output_bytes);
     if block<4096{return Err("E_RESOURCE_EXHAUSTED: native UTF-8 research window".into());}
     let mut offset=0u64;let mut total=0u64;let mut carry=Vec::<u8>::new();
@@ -233,6 +248,7 @@ impl NativeSession{
         if expiry as u128<=now{return Err("E_REVOKED: exact original research grant expired".into());}
         let _=capture_grant(c,&plan["pin"])?;
         if web_pin(receipt){
+            if receipt["sourceKind"]=="HTTPS-PINNED"&&receipt["remoteSha256"]!=receipt["originalSha256"]{return Err("E_INTEGRITY: captured HTTPS original differs from independently enrolled digest".into());}
             let provider=web_provider(c,&plan["pin"])?;
             if receipt["rightsReference"]!=provider["researchRightsReference"]||expiry>positive(provider,"expiresAtEpochMs",u64::MAX)?{
                 return Err("E_PERMISSION: web acquisition cannot extend the actual opening research rights".into());
