@@ -894,6 +894,7 @@ def fit_artist_native_structure(examples, era_id, era, *, budget):
     harmony_grammars = keyed(construction["harmonyGrammars"])
     families = keyed(construction["motifFamilies"])
     phrase_counts, harmony_counts = {}, {}
+    development_counts = defaultdict(dict)
     motif_counts = defaultdict(lambda: {"rhythms": Counter(), "intervals": Counter(), "initialDegrees": Counter(),
         "articulations": Counter(), "velocities": Counter(), "relations": []})
     role_counts = defaultdict(lambda: {"movement": [], "pitches": [], "articulations": Counter(), "velocities": Counter()})
@@ -927,7 +928,7 @@ def fit_artist_native_structure(examples, era_id, era, *, budget):
             continue
         if not example.get("source") or not example.get("audio") or example.get("ticksPerBeat") != result["rhythmTicksPerBeat"] or example.get("metre") != result["metre"]:
             fail("incompatible_artist_evidence", "Native musical acquisition must retain actual source, audio and clock scope", era=era_id)
-        if example.get("partition") in ("validation", "test", "holdout"):
+        if example.get("partition") != "fit":
             fail("evidence_partition_violation", "Held-out musical evidence cannot fit an Artist construction mechanism", source=example["source"])
         weight = _positive_integer(example["posteriorWeight"], "observation.posteriorWeight")
         event_ids = [event["id"] for event in example["events"]]
@@ -935,6 +936,7 @@ def fit_artist_native_structure(examples, era_id, era, *, budget):
             fail("conflicting_artist_alignment", "Observed native note identity is duplicated")
         event_map = dict(zip(event_ids, example["events"]))
         motif_map = keyed(example["motifs"])
+        latest_motif = {}
         for section in example["sections"]:
             form_state = keyed(result["form"]["states"])[section["function"]]
             grammar_id = form_state["phraseGrammar"]
@@ -976,10 +978,25 @@ def fit_artist_native_structure(examples, era_id, era, *, budget):
                     if motif.get("derivedFrom") is not None:
                         source = motif_map[motif["derivedFrom"]]
                         source_events = [event_map[event_id] for event_id in source["events"]]
+                        # The compiled native library keeps one currently
+                        # available phrase per material key. Do not fit a
+                        # relation into a different family or an introduction.
+                        material = phrase_state["material"]
+                        budget.charge(work=len(source_events))
+                        associate = (source["family"] == family_id and source_events and source["id"] == latest_motif.get(material["key"])
+                            and all(event["role"] == family["role"] for event in source_events)
+                            and max(event["startTick"] + event["durationTicks"] for event in source_events) <= events[0]["startTick"])
                         relation = infer_native_motif_relation(source_events, events, budget=budget)
                         if relation is not None:
                             counter["relations"].append({"source": example["source"], "from": source["id"], "to": motif["id"],
                                 "operators": relation, "posteriorWeight": weight, "uncertainty": deepcopy(motif["uncertainty"])})
+                            if associate and material["mode"] != "introduce":
+                                bucket = development_counts[(grammar_id, phrase["function"])]
+                                identity = json.dumps(relation, sort_keys=True, separators=(",", ":"), allow_nan=False)
+                                row = bucket.setdefault(identity, {"operators": relation, "weight": 0, "sourceWorks": set()})
+                                row["weight"] += weight
+                                row["sourceWorks"].add(example["sourceWork"])
+                    latest_motif[phrase_state["material"]["key"]] = motif_id
         for role_id, role in keyed(result["arrangement"]["roles"]).items():
             observations = sorted((event for event in example["events"] if event["role"] == role_id), key=lambda event: (event["startTick"], event["id"]))
             counter = role_counts[role_id]
@@ -1009,6 +1026,25 @@ def fit_artist_native_structure(examples, era_id, era, *, budget):
 
     construction["phraseGrammars"] = fitted_grammars(phrase_grammars, phrase_counts)
     construction["harmonyGrammars"] = fitted_grammars(harmony_grammars, harmony_counts)
+    for (grammar_id, phrase_id), observed in sorted(development_counts.items()):
+        state = construction["phraseGrammars"][grammar_id]["states"][phrase_id]
+        material = state["material"]
+        # Observed transformations add actual native operators, not a replay
+        # table of observed notes or a vocabulary limited to declared choices.
+        # Existing acquired/authorized alternatives remain valid priors.
+        operators = {}
+        for declared in material["transformations"]:
+            key = json.dumps(declared["steps"], sort_keys=True, separators=(",", ":"), allow_nan=False)
+            prior = declared.get("fittedSupport", {}).get("priorWeight", declared["weight"])
+            if prior:
+                row = operators.setdefault(key, {**{k: v for k, v in declared.items() if k != "fittedSupport"}, "weight": 0})
+                row["weight"] += prior
+        for key, fitted in observed.items():
+            row = operators.setdefault(key, {"steps": fitted["operators"], "weight": 0})
+            row["fittedSupport"] = {"posteriorWeight": fitted["weight"], "sourceWorks": sorted(fitted["sourceWorks"]),
+                "priorWeight": row["weight"], "scope": "exact-native-development-alignment", "independentSelection": "pending"}
+            row["weight"] += fitted["weight"]
+        material["transformations"] = [operators[key] for key in sorted(operators)]
     for family_id, counter in motif_counts.items():
         for field in ("rhythms", "intervals", "initialDegrees", "articulations", "velocities"):
             if counter[field]:

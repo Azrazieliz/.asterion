@@ -30,7 +30,7 @@ from asterion.knowledge_motion import period_functions, continuous_driver_functi
 from asterion.knowledge_methodology import compile_role_fitting
 from asterion.knowledge_motion_retarget import retarget_functions, receiver_state_functions, compile_motion_retarget
 from asterion.knowledge_motion_closure import closure_functions, compile_motion_cycle_verification, CATEGORIES as MOTION_CLOSURE_CATEGORIES
-from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate, compile_whole_form_search
+from asterion.knowledge_music import musical_math, compile_form, compile_originality, motif_transform_functions, compile_artist_articulate, compile_whole_form_search, fit_artist_native_structure
 from asterion.knowledge_style import style_math, contour_functions
 from asterion.knowledge_style_acquisition import robust_regression, induce_rule_tree, acquire_style_rules
 
@@ -956,6 +956,45 @@ class PortableKnowledgeTests(unittest.TestCase):
         self.assertEqual(first["eventCorrespondence"][0]["source"], first["relation"]["sourceEvents"][0]["identity"])
         self.assertEqual(second["relation"]["source"], first["identity"])
         self.assertTrue(all(mapping["target"] in {event["identity"] for event in lead} for mapping in first["eventCorrespondence"]))
+
+    def test_artist_induced_motif_operator_constructs_from_unseen_material(self):
+        artist = authored_musical_factors()
+        era = artist["eras"]["authored"]
+        family = era["construction"]["motifFamilies"]["authored"]
+        family["tessitura"] = [60, 64]
+        era["arrangement"]["roles"]["lead"]["maximum"] = 64
+        era["arrangement"]["slots"]["lead"]["maximum"] = 64
+        era["arrangement"]["instruments"]["authored-instrument"]["maximum"] = 64
+        era["arrangement"]["separation"][-1]["maximum"] = 9
+        # An authorized structural alignment in the future source fixture
+        # observes +2 in scale degrees. No transposition exists in the prior.
+        event = lambda i, pitch, degree: {"id": f"note-{i}", "pitch": pitch, "degree": degree,
+            "role": "lead", "startTick": 4 * i, "durationTicks": 4, "articulation": "authored-held", "velocity": 0.5}
+        section = lambda i: {"function": "return", "phrases": [
+            {"function": "phrase", "startTick": 4 * i, "durationTicks": 4,
+             "harmonies": [{"function": "tonic", "startTick": 4 * i, "durationTicks": 4,
+                            "pitchClasses": [0, 4, 7], "requiredPitchClasses": [0, 4, 7]}], "motifs": [f"motif-{i}"]}]}
+        observation = {"source": "fixture-score-pin", "audio": "fixture-alignment-audio-pin", "sourceWork": "fit-work",
+            "partition": "fit", "session": "fit-session", "productionRegime": "fixture", "era": "authored",
+            "ticksPerBeat": 4, "metre": era["metre"], "posteriorWeight": 3, "uncertainty": {},
+            "sections": [section(0), section(1)], "events": [event(0, 60, 0), event(1, 64, 2)],
+            "motifs": {"motif-0": {"id": "motif-0", "family": "authored", "events": ["note-0"]},
+                       "motif-1": {"id": "motif-1", "family": "authored", "events": ["note-1"], "derivedFrom": "motif-0", "uncertainty": {}}}}
+        fit = lambda prior: fit_artist_native_structure([observation], "authored", prior, budget=Budget(1 << 20, 1_000_000, 1 << 20))
+        artist["eras"]["authored"] = fitted = fit(era)
+        transforms = lambda selected: selected["construction"]["phraseGrammars"]["authored"]["states"]["phrase"]["material"]["transformations"]
+        self.assertEqual(transforms(fitted), transforms(fit(fitted)))  # retries don't double-count fit evidence
+        self.assertEqual(next(row["weight"] for row in transforms(fitted) if row["steps"][0]["kind"] == "transpose"), 3)
+        inputs = {"era": "authored", "bars": 1, "tonic": 60, "ticksPerBeat": 4, "seed": 13,
+            "motif": {"key": "authored-motif", "family": "authored", "ticksPerBeat": 4,
+                "events": [{"degree": -2, "startTick": 0, "durationTicks": 4, "anchor": True}]}}
+        result = self.invoke(compile_artist(artist, supplied_motif=True), inputs,
+            ["era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"])
+        rendered = [row for row in result["events"] if row["role"] == "lead"]
+        self.assertEqual([row["pitch"] for row in rendered], [60])  # degree -2 input transformed by observed +2
+        relation = result["arrangement"]["motifs"][0]["relation"]
+        self.assertEqual(relation["transformation"]["steps"], [{"kind": "transpose", "degrees": 2}])
+        self.assertEqual(relation["transformation"]["fittedSupport"]["sourceWorks"], ["fit-work"])
 
     def test_artist_sparse_form_retains_more_than_twenty_actual_obligations(self):
         functions = musical_math()

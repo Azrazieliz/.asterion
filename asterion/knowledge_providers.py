@@ -4199,11 +4199,12 @@ class KnowledgeProvider:
                     "arrangement": existing["arrangement"], "signalChains": existing["signalChains"]}
         if artist.get("structureObservations"):
             from .knowledge_music import fit_artist_native_structure
-            scopes = {observation["era"] for observation in artist["structureObservations"]}
+            observations = [row for row in artist["structureObservations"] if row["partition"] == "fit"]
+            scopes = {observation["era"] for observation in observations}
             for era in scopes:
                 if era not in artist["eras"]:
                     fail("unscoped_artist_era", "Aligned musical construction evidence has no actual era scope", era=era)
-                artist["eras"][era] = fit_artist_native_structure([row for row in artist["structureObservations"] if row["partition"] == "fit"], era, artist["eras"][era], budget=budget)
+                artist["eras"][era] = fit_artist_native_structure(observations, era, artist["eras"][era], budget=budget)
         if artist.get("instrumentObservations"):
             from .knowledge_music import fit_native_articulations
             for era in {observation["era"] for observation in artist["instrumentObservations"]}:
