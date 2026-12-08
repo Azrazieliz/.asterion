@@ -52,8 +52,9 @@ fn eliminate(matrix:&mut[f64],right:&mut[f64],n:usize,tolerance:f64,b:&mut Budge
 }
 
 #[path="owned_mechanics_shooting_journal.rs"]mod newton_journal;
+#[path="owned_mechanics_rotation_seam.rs"]mod rotation_seam;
 
-struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64,clocks:Option<Vec<(f64,f64)>>}
+struct Schedule<'a>{program:&'a Value,steps:&'a[Value],inputs:&'a Value,n:usize,scale:&'a[f64],fixed:Vec<(usize,f64)>,start_time:f64,clocks:Option<Vec<(f64,f64)>>,windings:rotation_seam::Windings<'a>}
 impl Schedule<'_>{
     fn single(&self,sample:usize,current:&[f64],time:f64,retain:bool,b:&mut Budget,c:&AtomicBool)->Result<(Value,f64)>{
         b.charge(1,c)?;
@@ -101,8 +102,9 @@ impl Schedule<'_>{
     fn phase_error(&self,state:&[f64],returned:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
         b.reserve(bytes(state.len(),8)?)?;
         let mut error=Vec::new();error.try_reserve_exact(state.len())?;
-        for((returned,initial),scale)in returned.iter().zip(state).zip(self.scale){
-            b.charge(2,c)?;let value=(returned-initial)/scale;
+        for(i,((returned,initial),scale))in returned.iter().zip(state).zip(self.scale).enumerate(){
+            b.charge(2,c)?;let target=self.windings.get(&i).map_or(0.,|winding|winding.target());
+            let value=(returned-initial-target)/scale;
             if !value.is_finite(){return Err("E_NUMERIC: actual cycle residual overflow".into());}error.push(value);
         }
         for(index,value)in &self.fixed{
@@ -148,7 +150,8 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
             result.push((numeric,duration));previous=Some(end);
         }Some(result)
     }else{None};
-    let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks};
+    let windings=rotation_seam::read(steps,n,program,b,c)?;
+    let schedule=Schedule{program,steps,inputs,n,scale:&scale,fixed:fixed_values,start_time,clocks,windings};
     let trial_steps=super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?;
     if trial_steps==Some(0){return Err("E_TYPE: positive native trial step checkpoint budget".into());}
     b.reserve(bytes(iterations,std::mem::size_of::<(usize,f64)>())?)?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
@@ -263,13 +266,24 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
     };
     let shooting_maximum=error.iter().map(|value|value.abs()).fold(0.,f64::max);
     b.reserve(bytes(variables,8)?)?;
-    let mut closure=Vec::new();closure.try_reserve_exact(variables)?;for((returned,initial),scale)in final_state.iter().zip(&initial).zip(&scale){b.charge(2,c)?;let value=(returned-initial)/scale;if !value.is_finite(){return Err("E_NUMERIC: actual full phase-space seam".into());}closure.push(value);}
-    let maximum=closure.iter().map(|value|value.abs()).fold(0.,f64::max);let converged=steps_converged&&shooting_maximum<=tolerance&&maximum<=tolerance;
+    let mut closure=Vec::new();closure.try_reserve_exact(variables)?;
+    for(i,((returned,initial),scale))in final_state.iter().zip(&initial).zip(&scale).enumerate(){
+        b.charge(2,c)?;
+        let target=schedule.windings.get(&i).map_or(0.,|winding|winding.target());
+        let value=(returned-initial-target)/scale;
+        if !value.is_finite(){return Err("E_NUMERIC: actual full phase-space seam".into());}
+        closure.push(value);
+    }
+    let winding=if schedule.windings.is_empty(){None}else{
+        Some(rotation_seam::witness(&schedule.windings,&initial,&final_state,&scale,tolerance,b,c)?)
+    };
+    let maximum=closure.iter().map(|value|value.abs()).fold(0.,f64::max).max(winding.as_ref().map_or(0.,|(bound,_)|*bound));
+    let converged=steps_converged&&shooting_maximum<=tolerance&&maximum<=tolerance;
     b.reserve(bytes(variables,256)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(16384)).ok_or("E_LIMIT: actual periodic result")?)?;
     let force_complete=history.iter().all(|frame|frame["forceVerification"]["state"]=="converged");
     let continuous_state=if program.get("continuous").is_none(){"not-requested"}else if history.iter().all(|frame|frame["continuousVerification"]["state"]=="proved"){"proved"}
         else if history.iter().any(|frame|frame["continuousVerification"]["state"]=="violating"){"violating"}else{"unresolved"};
-    let output=json!({"initial":{"coordinates":&initial[..n],"velocity":&initial[n..]},"final":{"coordinates":&final_state[..n],"velocity":&final_state[n..]},
+    let mut output=json!({"initial":{"coordinates":&initial[..n],"velocity":&initial[n..]},"final":{"coordinates":&final_state[..n],"velocity":&final_state[n..]},
         "converged":converged,"maximumScaledClosureResidual":maximum,"scaledClosureResidual":closure,
         "maximumScaledShootingResidual":shooting_maximum,"scaledShootingResidual":error,
         "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"maximumScaledShootingResidual":maximum})).collect::<Vec<_>>(),"frames":history,
@@ -277,5 +291,6 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
         "forceVerification":{"state":if force_complete{"converged"}else{"unresolved"},"scope":"every-retained-actual-substep","integrationTruncationErrorBounded":false},
         "continuousVerification":{"schema":"asterion.mechanical-cycle-continuous-verification/1","state":continuous_state,
             "scope":"every-retained-actual-substep","certificateLocation":"frames/*/continuousVerification","empiricalAcceptance":"pending"}});
+    if let Some((_,witness))=winding{output["continuousVerification"]["liftedRotationSeam"]=witness;}
     if staged{Ok(json!({"state":"completed","frontier":null,"solution":output}))}else{Ok(output)}
 }

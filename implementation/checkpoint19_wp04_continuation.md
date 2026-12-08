@@ -1484,6 +1484,15 @@ continuation. No other branch is merged or changed.
   exports still decline unsupported material animation. Future isolated
   renderer/reference comparison fixtures were authored, not executed.
 
+- Periodic E04 fixed-axis motion can now solve a signed nonzero integer
+  winding rather than demanding equal raw accumulated radians. The
+  solver preserves the real unwrapped endpoint, validates compatible
+  file-owned equations under the signed angular shift, and independently
+  bounds the physical angular and velocity residuals with directed 2π
+  bounds after certified replay. This is not a blanket override for
+  geometry, contacts, repeat materials or nonperiodic functions.
+  Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
