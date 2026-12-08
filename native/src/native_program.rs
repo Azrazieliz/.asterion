@@ -18,6 +18,7 @@ use sha2::{Digest,Sha256};
 #[path="native_linguistic_acquisition.rs"]mod linguistic_acquisition;
 #[path="native_mechanism_induction.rs"]pub(crate) mod mechanism_induction;
 #[path="native_research_reasoning.rs"]mod research_reasoning;
+#[path="native_intervention_discovery.rs"]mod intervention_discovery;
 type Scope=BTreeMap<String,Value>;
 /// Only this interpreter's explicit owned assertion can be handled by the
 /// pure attempt form. A string returned by a native provider, cancellation,
@@ -187,7 +188,7 @@ fn pure_expression<'a>(value:&'a Value,program:&'a Value,checked:&mut BTreeSet<&
                     "input"|"var"|"let"|"if"|"array"|"record"|"entries"|"object"|"get"|"at"|"length"|"keys"|
                     "normalize"|"digest"|"identity"|"random"|"integer"|"rational"|"range"|"map"|"filter"|"fold"|
                     "iterate"|"attempt"|"group"|"concat"|"merge"|"sort"|"unique"|"arithmetic"|"linear.solve"|
-                    "linear.assign"|"mechanism.induce"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
+                    "linear.assign"|"mechanism.induce"|"intervention.discover"|"research.reason"|"geometry.ray-query"|"geometry.fit-affine"|"geometry.fit-surface"|"geometry.fit-camera"|"geometry.estimate-camera"|"geometry.prepare-surface"|"geometry.verify-export"|"geometry.fit-skin"|"geometry.verify-skin"|"geometry.isolate-element"|"geometry.reconstruct-solid"|"geometry.depth-features"|"independent.measure"|"numeric.sum"|"numeric.compare-sums"|"text.chars"|"text.slice"|"text.byte-length"|"text.realize-grammar"|"text.acquire-grammar"|"text.acquire-morphology"|"text.apply-morphology"|"statistics.fit-recognition-calibration"|"signal.fit-acoustics"|"signal.gesture-trajectory"|"signal.fit-gesture-targets"|
                     "bytes.concat"|"chunk.digest"|"bytes.length"|"bytes.sha256"|"compare"|"and"|"or"|"not"|"assert"|
                     "call"|"match"|"patch"=>{},
                     _=>return Err("E_UNSUPPORTED: pure subtree contains an unknown generic instruction".into()),
@@ -784,6 +785,17 @@ impl Machine<'_,'_,'_>{
                 self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: research shared live memory")?;
                 let result=self.budget.with_memory_cap(available,|b|research_reasoning::reason(&policy,&input,b))?;
+                self.memory.reserve(value_bytes(&result,available,0)?)?;result
+            }
+            "intervention.discover"=>{
+                let rows=self.eval(&e["rows"],scope,depth+1)?;
+                let concepts=self.eval(&e["concepts"],scope,depth+1)?;
+                let declared=self.eval(&e["declared"],scope,depth+1)?;
+                let policy=self.eval(&e["policy"],scope,depth+1)?;
+                self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: intervention discovery shared live memory")?;
+                let result=self.budget.with_memory_cap(available,|budget|
+                    intervention_discovery::discover(&rows,&concepts,&declared,&policy,budget))?;
                 self.memory.reserve(value_bytes(&result,available,0)?)?;result
             }
             "mechanism.induce"=>{
