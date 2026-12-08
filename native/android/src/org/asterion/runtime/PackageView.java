@@ -249,10 +249,12 @@ public final class PackageView extends View implements AutoCloseable {
             JSONArray cooperation=descriptor.optJSONArray("cooperationSlots");
             java.util.LinkedHashMap<String,java.util.ArrayList<android.widget.CheckBox>> cooperationControls=new java.util.LinkedHashMap<>();
             java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>>> driverControls=new java.util.LinkedHashMap<>();
+            java.util.LinkedHashMap<String,java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>>> periodControls=new java.util.LinkedHashMap<>();
             if(cooperation!=null)for(int i=0;i<cooperation.length();i++){
                 JSONObject slot=cooperation.getJSONObject(i);String id=slot.getString("id");
                 if(fixedInputs!=null&&fixedInputs.has(id)){android.widget.TextView note=new android.widget.TextView(getContext());note.setText(slot.optString("label",id)+": bound by this operation");form.addView(note);continue;}
                 java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.CheckBox>> byOffer=new java.util.ArrayList<>();driverControls.put(id,byOffer);
+                java.util.ArrayList<java.util.LinkedHashMap<String,android.widget.SeekBar>> periodsByOffer=new java.util.ArrayList<>();periodControls.put(id,periodsByOffer);
                 android.widget.TextView heading=new android.widget.TextView(getContext());heading.setText(slot.optString("label",id));form.addView(heading);
                 JSONArray compatible=slot.getJSONArray("offers");java.util.ArrayList<android.widget.CheckBox> choices=new java.util.ArrayList<>();
                 for(int j=0;j<compatible.length();j++){
@@ -261,6 +263,7 @@ public final class PackageView extends View implements AutoCloseable {
                     if(title.isEmpty())title=offer.optString("profile","Knowledge")+" · "+offer.getString("namespace");
                     choice.setText(title);choice.setContentDescription(title);choices.add(choice);form.addView(choice);
                     java.util.LinkedHashMap<String,android.widget.CheckBox> driverChoices=new java.util.LinkedHashMap<>();byOffer.add(driverChoices);
+                    java.util.LinkedHashMap<String,android.widget.SeekBar> periodChoices=new java.util.LinkedHashMap<>();periodsByOffer.add(periodChoices);
                     LinearLayout driverPane=new LinearLayout(getContext());driverPane.setOrientation(LinearLayout.VERTICAL);driverPane.setPadding(24,0,0,0);driverPane.setVisibility(View.GONE);
                     JSONArray drivers=offer.optJSONArray("driverChoices");
                     if(drivers!=null)for(int k=0;k<drivers.length();k++){
@@ -274,6 +277,24 @@ public final class PackageView extends View implements AutoCloseable {
                         if(dependencies!=null&&dependencies.length()>0)detail+="\nRequires: "+dependencies.toString();
                         item.setText(driver.optString("label",key)+detail);item.setContentDescription(driver.optString("label",key)+detail);
                         item.setChecked(true);driverChoices.put(key,item);driverPane.addView(item);
+                        JSONArray periodOptions=driver.optJSONArray("periodOptions");
+                        if(periodOptions!=null&&periodOptions.length()>0){
+                            LinearLayout periodPane=new LinearLayout(getContext());periodPane.setOrientation(LinearLayout.VERTICAL);
+                            android.widget.TextView periodLabel=new android.widget.TextView(getContext());periodLabel.setText("Period: automatic (within native interval)");
+                            android.widget.SeekBar periodSlider=new android.widget.SeekBar(getContext());periodSlider.setMax(periodOptions.length());periodSlider.setProgress(0);
+                            periodSlider.setContentDescription("Exact cycle period for "+driver.optString("label",key));
+                            periodSlider.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+                                public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user){
+                                    if(progress==0){periodLabel.setText("Period: automatic (within native interval)");return;}
+                                    JSONArray pair=periodOptions.optJSONArray(progress-1);
+                                    if(pair!=null)periodLabel.setText(String.format(java.util.Locale.getDefault(),"Period: %.4g s (%d/%d s)",pair.optDouble(0)/pair.optDouble(1),pair.optLong(0),pair.optLong(1)));
+                                }
+                                public void onStartTrackingTouch(android.widget.SeekBar bar){}
+                                public void onStopTrackingTouch(android.widget.SeekBar bar){}
+                            });
+                            periodPane.addView(periodLabel);periodPane.addView(periodSlider);driverPane.addView(periodPane);periodChoices.put(key,periodSlider);
+                            item.setOnCheckedChangeListener((button,checked)->periodPane.setVisibility(checked?View.VISIBLE:View.GONE));
+                        }
                     }
                     form.addView(driverPane);
                     choice.setOnCheckedChangeListener((button,checked)->{
@@ -330,6 +351,15 @@ public final class PackageView extends View implements AutoCloseable {
                                 }
                             }
                             handle.put("drivers",picked);
+                            JSONObject periods=new JSONObject();
+                            java.util.LinkedHashMap<String,android.widget.SeekBar> sliders=periodControls.get(id).get(j);
+                            for(int k=0;k<declared.length();k++){
+                                JSONObject driver=declared.getJSONObject(k);String key=driver.getString("id");
+                                android.widget.SeekBar slider=sliders.get(key);
+                                if(drivers.get(key).isChecked()&&slider!=null&&slider.getProgress()>0)
+                                    periods.put(key,driver.getJSONArray("periodOptions").getJSONArray(slider.getProgress()-1));
+                            }
+                            if(periods.length()>0)handle.put("periods",periods);
                         }
                         selected.put(handle);
                     }

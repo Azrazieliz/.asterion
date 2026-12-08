@@ -158,6 +158,17 @@ def cooperation_functions(namespace,plan):
     ],record(schema=const("asterion.motion-correspondence/1"),source=var("source_pin"),
         receiver=record(kind=const("supplied-native-state"),digest={"op":"digest","domain":"motion-receiver-state/v1","value":var("receiver")}),
         bindings=var("bindings"),provenance=record(receiver=get(var("receiver"),"/provenance"),evidence=get(var("mapping"),"/evidence")))))
+    # Preserve the decoder's actual correspondence and automatic choices,
+    # but bind the owner's exact period overrides before solving or verifying.
+    selected_periods=get(at(var("sources"),get(var("mapping"),"/source")),"/source/periods",None)
+    owner_rows=bind([("requested",selected_periods)],branch(compare("eq",var("requested"),const(None)),
+        var("mapping"),merge(var("mapping"),record(periods=concat(
+            {"op":"filter","value":get(var("mapping"),"/periods",[]),"itemName":"period",
+                "body":{"op":"not","value":compare("in",get(var("period"),"/driver"),{"op":"keys","value":var("requested")})}},
+            map_({"op":"entries","value":var("requested")},"entry",record(driver=at(var("entry"),const(0)),
+                period=record(numerator=at(at(var("entry"),const(1)),const(0)),denominator=at(at(var("entry"),const(1)),const(1))))))))))
+    functions["motion.bind-owner-periods"] = function(["motion","sources"],merge(motion,record(
+        motionCorrespondences=map_(get(motion,"/motionCorrespondences"),"mapping",owner_rows))))
     functions["motion.selected-periods"] = function(["motion","source_index"],bind([
         ("mapping",at(require(compare("eq",length(mappings),const(1)),mappings,"one-actual-period-selection-per-Motion"),const(0))),
         ("periods",get(var("mapping"),"/periods",[])),("ids",map_(var("periods"),"period",get(var("period"),"/driver"))),

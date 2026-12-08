@@ -14,6 +14,58 @@ fn motion_driver_role(role:&str)->bool{
     matches!(role,"asterion:motion/sample-times"|"asterion:motion/start")
 }
 
+fn period_pair(value:&Value)->Result<(u64,u64)>{
+    let pair=value.as_array().filter(|row|row.len()==2).ok_or("E_TYPE: exact positive Motion period pair")?;
+    let numerator=pair[0].as_u64().filter(|n|*n>0).ok_or("E_RANGE: Motion period numerator")?;
+    let denominator=pair[1].as_u64().filter(|n|*n>0).ok_or("E_RANGE: Motion period denominator")?;
+    Ok((numerator,denominator))
+}
+fn period_order(a:(u64,u64),b:(u64,u64))->std::cmp::Ordering{
+    (u128::from(a.0)*u128::from(b.1)).cmp(&(u128::from(b.0)*u128::from(a.1)))
+}
+fn period_bounds(driver:&Value)->Result<Option<((u64,u64),(u64,u64))>>{
+    let original=period_pair(&driver["period"])?;
+    if driver["periodInterval"].is_null(){return Ok(None);}
+    let interval=driver["periodInterval"].as_array().filter(|row|row.len()==2).ok_or("E_TYPE: actual Motion period interval")?;
+    let lower=period_pair(&interval[0])?;let upper=period_pair(&interval[1])?;
+    if period_order(lower,original).is_gt()||period_order(original,upper).is_gt(){
+        return Err("E_INTEGRITY: authored Motion period outside its interval".into());
+    }
+    Ok(Some((lower,upper)))
+}
+// Generate exact rational choices rather than a floating-point approximation
+// to the source-owned interval. The operation itself accepts any valid pair;
+// the finite slider is a convenient view, not a new domain restriction.
+fn motion_period_options(driver:&Value,b:&mut Budget<'_>)->Result<Value>{
+    let Some((lower,upper))=period_bounds(driver)? else{return Ok(json!([]));};
+    fn reduce(mut n:u128,mut d:u128)->Option<(u64,u64)>{
+        if n==0||d==0{return None;}
+        let (mut a,mut c)=(n,d);while c!=0{let r=a%c;a=c;c=r;}
+        n/=a;d/=a;
+        // Exact transport in both Java and browser JSON; no rounded period
+        // is ever offered as though it were the authored rational.
+        if n>9_007_199_254_740_991||d>9_007_199_254_740_991{return None;}
+        Some((n as u64,d as u64))
+    }
+    let mut values=Vec::new();
+    for pair in [lower,period_pair(&driver["period"])?,upper]{
+        if let Some(value)=reduce(pair.0.into(),pair.1.into()){values.push(value);}
+    }
+    let lo=u128::from(lower.0)*u128::from(upper.1);
+    let hi=u128::from(upper.0)*u128::from(lower.1);
+    let common=u128::from(lower.1)*u128::from(upper.1);
+    if let Some(d)=common.checked_mul(100){
+        for i in 1..100u128{
+            b.charge(1,0)?;
+            if let Some(n)=lo.checked_mul(100-i).and_then(|a|hi.checked_mul(i).and_then(|c|a.checked_add(c))){
+                if let Some(value)=reduce(n,d){values.push(value);}
+            }
+        }
+    }
+    values.sort_by(|a,b|period_order(*a,*b));values.dedup();
+    let result=json!(values);b.output(&result)?;Ok(result)
+}
+
 impl NativeSession{
     // A clip's bound operation does not authorize unrelated profile reads.
     // Read the precise K06 root through the already admitted query capability.
@@ -37,7 +89,8 @@ impl NativeSession{
             }
             let choice=json!({"id":id,"label":driver["title"].as_str().or_else(||driver["name"].as_str()).unwrap_or(id),
                 "representation":driver["representation"],"target":driver["target"],"effect":driver["effect"],
-                "period":driver["period"],"periodInterval":driver["periodInterval"],"dependencies":dependencies});
+                "period":driver["period"],"periodInterval":driver["periodInterval"],"dependencies":dependencies,
+                "periodOptions":motion_period_options(driver,b)?});
             b.output(&choice)?;result.push(choice);
         }
         Ok(json!(result))
@@ -63,7 +116,7 @@ impl NativeSession{
                 let mut offer=primary.clone();let mut complete=true;
                 for(name,requirement)in related.into_iter().flatten(){
                     b.charge(1,0)?;
-                    if name.is_empty()||primary.get(name).is_some()||name=="drivers"||name=="driverChoices"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
+                    if name.is_empty()||primary.get(name).is_some()||name=="drivers"||name=="driverChoices"||name=="periods"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
                     let contract:operative::contracts::Contract=serde_json::from_value(requirement["requiredContract"].clone())?;
                     let wanted=contract.fingerprint()?;
                     let matches=available.iter().filter(|candidate|candidate["namespace"]==primary["namespace"]&&candidate["revision"]==primary["revision"]&&
@@ -102,7 +155,7 @@ impl NativeSession{
             for selection in selected{
                 let fields=selection.as_object().ok_or("E_TYPE: native cooperation handle")?;
                 let related=slot["requiredRelatedContracts"].as_object();
-                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers")&&!related.is_some_and(|requirements|requirements.contains_key(key))){
+                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers"|"periods")&&!related.is_some_and(|requirements|requirements.contains_key(key))){
                     return Err("E_PERMISSION: a cooperation choice cannot add producer inputs or host authority".into());
                 }
                 let key=(operative::field(selection,"namespace")?,operative::field(selection,"revision")?,operative::field(selection,"operation")?);
@@ -129,6 +182,26 @@ impl NativeSession{
                         for dependency in driver["dependencies"].as_array().into_iter().flatten(){
                             let id=dependency.as_str().ok_or("E_TYPE: Motion driver dependency identifier")?;
                             if !keys.contains(id){return Err(format!("E_INCOMPLETE: selected Motion driver requires {id}").into());}
+                        }
+                    }
+                }
+                if let Some(periods)=selection.get("periods"){
+                    if !motion_driver_role(operative::field(&slot,"semanticRole")?){
+                        return Err("E_TYPE: exact period selection requires a Motion operation".into());
+                    }
+                    let periods=periods.as_object().ok_or("E_TYPE: selected Motion period map")?;
+                    let actual=found["driverChoices"].as_array().ok_or("E_INCOMPLETE: actual Motion period authority")?;
+                    for(id,value)in periods{
+                        b.charge(1,0)?;
+                        if selection["drivers"].as_array().is_some_and(|rows|!rows.iter().any(|row|row==id)){
+                            return Err("E_REFERENT: period selected for an omitted Motion driver".into());
+                        }
+                        let driver=actual.iter().find(|row|row["id"]==*id).ok_or("E_REFERENT: selected Motion period driver")?;
+                        let period=period_pair(value)?;
+                        let original=period_pair(&driver["period"])?;
+                        let (lower,upper)=period_bounds(driver)?.unwrap_or((original,original));
+                        if period_order(period,lower).is_lt()||period_order(period,upper).is_gt(){
+                            return Err("E_RANGE: period outside the selected source's exact authored interval".into());
                         }
                     }
                 }

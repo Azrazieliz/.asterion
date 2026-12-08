@@ -376,7 +376,7 @@ class ExecutableNativeConstructor:
                         native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb")
                         for name in ("apng","gif","ugoira","mov"):
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,**({"gifPolicy":gif} if name=="gif" else {}))
-                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}
+                        spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[],"sourcePose":spatial["source_pose"],"duration":None,"loopPolicy":"native"}
                         spatial_operation="produce/spatial/"+label
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
                             "contract":contract(spatial_operation,["instruction","seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
@@ -389,7 +389,9 @@ class ExecutableNativeConstructor:
                                 "requiredContract":ordinary_contract("motion","mechanical-fields",["start","end","receiver","correspondence","receiverState","correspondenceState","drivers","periods"],
                                     ["state","clock","fields","retargeting","source","receiverModified","sourceAuthorityUnchanged","empiricalAcceptance"],
                                     nullable=["receiver","correspondence","receiverState","correspondenceState","drivers","periods"]),"requiredRelatedContracts":related_verifier()}],
-                            "parameterControls":controls,"inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
+                            "parameterControls":[*controls,{"id":"loopPolicy","label":"Trajectory continuity","type":"choice","default":"native",
+                                "options":[{"value":"native","label":"Use native motion continuity"},{"value":"periodic","label":"Require closed loop"},{"value":"finite","label":"Finite trajectory"}]}],
+                            "inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
                     elif item.derivative=="E02":
                         from .radiance_native import physical_schema
                         physical=profile["physical"]

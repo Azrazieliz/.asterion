@@ -229,11 +229,31 @@ def spatial_motion_program(namespace,plan,operations):
     # A pure structural predicate may reject a learned proposal without
     # hiding resource/cancellation faults. The subsequent numerical solve is
     # outside that pure attempt and retains its real finite unclosed state.
+    # An owner-selected duration changes the actual integration schedule,
+    # not playback speed alone. Re-solve and verify the resulting trajectory.
+    original_duration={"op":"rational","value":get(var("motion"),"/duration")}
+    requested_duration={"op":"rational","value":var("requested")}
+    scale=record(numerator=integer("mul",get(var("duration"),"/numerator"),get(var("original"),"/denominator")),
+                 denominator=integer("mul",get(var("duration"),"/denominator"),get(var("original"),"/numerator")))
+    retimed=bind([("original",original_duration),("duration",requested_duration),
+        ("positive",require(and_(compare("gt",var("original"),const({"numerator":0,"denominator":1})),
+            compare("gt",var("duration"),const({"numerator":0,"denominator":1}))),const(True),"positive-native-requested-duration")),
+        ("scale",scale)],
+        merge(var("motion"),record(duration=var("duration"),steps=map_(get(var("motion"),"/steps"),"step",
+            merge(var("step"),record(time={"op":"rational","value":get(var("step"),"/time"),"scale":var("scale")}))))))
+    functions["motion.bind-request-clock"]=function(["motion","requested","loopPolicy"],bind([
+        ("motion",branch(compare("eq",var("requested"),const(None)),var("motion"),retimed)),
+        ("policy",require(compare("in",var("loopPolicy"),const(["native","periodic","finite"])),var("loopPolicy"),"actual-native-loop-policy")),
+    ],branch(compare("eq",var("policy"),const("native")),var("motion"),
+        merge(var("motion"),record(periodic=compare("eq",var("policy"),const("periodic")))))))
     assessed=bind([("motion",get(var("admission"),"/value")),
         ("solved",call("motion.solve",var("scene"),var("motion"),var("sources")))],
         record(motion=var("motion"),solved=var("solved"),converged=get(var("solved"),"/converged"),admission=var("admission")))
     functions["motion.assess"] = function(["scene","motion","sources"],bind([
-        ("admission",{"op":"attempt","value":call("motion.validate",var("scene"),var("motion"))}),
+        ("admission",{"op":"attempt","value":call("motion.validate",var("scene"),
+            call("motion.bind-owner-periods",call("motion.bind-request-clock",var("motion"),
+                {"op":"input","path":"/duration","default":const(None)},
+                {"op":"input","path":"/loopPolicy","default":const("native")}),var("sources")))}),
     ],branch(get(var("admission"),"/accepted"),assessed,
         record(motion=var("motion"),solved=const(None),converged=const(False),admission=var("admission")))))
     inputs={"op":"input","path":""}

@@ -961,22 +961,37 @@ function nativeCooperation(card, slot) {
     if (slot.requiresQuery && !(offer.grantedOperations || []).includes("query")) continue;
     unique.set(`${offer.namespace}:${offer.revision}:${offer.operation}`, offer);
   }
-  const offers = [...unique.values()], selected = new Set(), controls = [], driverPanels = [], driverSelections = new Map();
-  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, driverSelections };
+  const offers = [...unique.values()], selected = new Set(), controls = [], driverPanels = [], driverSelections = new Map(), periodSelections = new Map();
+  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, driverSelections, periodSelections };
   for (const [index, offer] of offers.entries()) {
     const row = el("label"), field = el("input"); field.type = "checkbox";
     const driverPanel = el("fieldset",null,"motion-drivers");driverPanel.hidden=true;driverPanels.push(driverPanel);
     if(Array.isArray(offer.driverChoices)){
       driverPanel.append(el("legend","Movements"));
       const chosen=new Set(offer.driverChoices.map(driver=>driver.id));driverSelections.set(index,chosen);
+      const periods=new Map();periodSelections.set(index,periods);
       for(const driver of offer.driverChoices){
         const label=el("label"), pick=el("input");pick.type="checkbox";pick.checked=true;
-        pick.onchange=()=>{if(pick.checked)chosen.add(driver.id);else chosen.delete(driver.id);};
+        const periodPane=el("div",null,"motion-period");
+        pick.onchange=()=>{if(pick.checked)chosen.add(driver.id);else chosen.delete(driver.id);periodPane.hidden=!pick.checked;};
         label.append(pick,el("span",driver.label||driver.id));driverPanel.append(label);
         const info=[driver.effect,driver.target==null?null:typeof driver.target==="string"?driver.target:JSON.stringify(driver.target),
           driver.period==null?null:"Period: "+JSON.stringify(driver.period),driver.periodInterval==null?null:"Allowed: "+JSON.stringify(driver.periodInterval),
           driver.dependencies?.length?"Requires: "+driver.dependencies.join(", "):null].filter(Boolean).join(" · ");
         if(info)driverPanel.append(el("p",info,"caption"));
+        if(Array.isArray(driver.periodOptions)&&driver.periodOptions.length){
+          const label=el("label","Cycle period"), field=el("input"), caption=el("output","Automatic (within native interval)");
+          field.type="range";field.min="0";field.max=String(driver.periodOptions.length);field.step="1";field.value="0";
+          field.setAttribute("aria-label","Exact cycle period for "+(driver.label||driver.id));
+          field.oninput=()=>{
+            const option=Number(field.value);
+            if(!option){periods.delete(driver.id);caption.textContent="Automatic (within native interval)";return;}
+            const pair=driver.periodOptions[option-1];
+            if(!Array.isArray(pair)||pair.length!==2||!pair.every(n=>Number.isSafeInteger(n)&&n>0))throw new Error("Unrepresentable exact Motion period");
+            periods.set(driver.id,pair);caption.textContent=(pair[0]/pair[1]).toPrecision(4)+" s ("+pair.join("/")+" s)";
+          };
+          label.append(field,caption);periodPane.append(label);driverPanel.append(periodPane);
+        }
       }
     }
     field.onchange = () => {
@@ -991,7 +1006,7 @@ function nativeCooperation(card, slot) {
 }
 function cooperationInputs(card) {
   const result = {};
-  for (const { slot, offers, selected, driverSelections } of Object.values(card.taskCooperation || {})) {
+  for (const { slot, offers, selected, driverSelections, periodSelections } of Object.values(card.taskCooperation || {})) {
     if (slot.required && !selected.size) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
     if ((!slot.multiple && selected.size > 1) || (slot.maximumSelections !== undefined && selected.size > slot.maximumSelections)) throw new Error(`Too many files selected for ${slot.label || words(slot.id)}.`);
     const handles = [...selected].sort((a, b) => a - b).map(index => {
@@ -1008,6 +1023,8 @@ function cooperationInputs(card) {
           if(!chosen.has(dependency))throw new Error((driver.label||driver.id)+" requires "+dependency);
         }
         handle.drivers=offer.driverChoices.filter(driver=>chosen.has(driver.id)).map(driver=>driver.id);
+        const periods=Object.fromEntries([...(periodSelections?.get(index)||new Map())].filter(([id])=>chosen.has(id)));
+        if(Object.keys(periods).length)handle.periods=periods;
       }
       return handle;
     });
