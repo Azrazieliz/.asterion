@@ -3,7 +3,8 @@
 //! and Adam7; presentation orientation is applied before window sampling.
 //! Source code values are conditioned to the existing 8-bit RGBA input
 //! semantics, not falsely interpreted as calibrated scene radiance.
-use super::{amount,image_header,span,be32};
+use super::amount;
+use sha2::{Digest,Sha256};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use std::sync::atomic::AtomicBool;
@@ -24,73 +25,172 @@ fn pass_count(size:usize,start:usize,stride:usize)->usize{
 fn row_bytes(width:usize,samples:usize,depth:usize)->Result<usize>{
     Ok(checked_add(checked_product(&[width,samples,depth])?,7)?/8)
 }
-struct Header<'a>{width:usize,height:usize,depth:usize,color:u8,samples:usize,
-    interlaced:bool,orientation:u16,palette:Option<&'a[u8]>,transparency:Option<&'a[u8]>,
-    compressed:u64}
-impl<'a> Header<'a>{
-    fn parse(raw:&'a[u8],maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
-        // Shared strict dimensions, EXIF, every chunk CRC, terminal extent,
-        // and exclusion of hidden animation are verified before inflation.
-        let(w,h,orientation)=image_header(raw,image::ImageFormat::Png,b,c)?;
-        let(width,height)=(usize::try_from(w)?,usize::try_from(h)?);
-        if amount(width,height)?>maximum{return Err("E_BUDGET: actual original PNG pixel extent".into());}
-        let ihdr=span(raw,16,13)?;
-        let depth=usize::from(ihdr[8]);let color=ihdr[9];
-        let samples=match(color,depth){
-            (0,1|2|4|8|16)=>1,(2,8|16)=>3,(3,1|2|4|8)=>1,
-            (4,8|16)=>2,(6,8|16)=>4,
-            _=>return Err("E_TYPE: actual PNG color/depth combination".into()),
-        };
-        if ihdr[10]!=0||ihdr[11]!=0||ihdr[12]>1{return Err("E_TYPE: PNG compression/filter/interlace method".into());}
-        let(mut palette,mut transparency)=(None,None);
-        let(mut idat,mut closed)=(false,false);
+/// A read-only native byte source. Implementations must return exactly the
+/// requested bounded bytes or a typed failure; no host paths are accepted.
+pub(crate) trait ImageByteSource{
+    fn len(&self)->usize;
+    fn read_at(&mut self,offset:usize,out:&mut[u8])->Result<()>;
+}
+struct SliceSource<'a>(&'a[u8]);
+impl ImageByteSource for SliceSource<'_>{
+    fn len(&self)->usize{self.0.len()}
+    fn read_at(&mut self,offset:usize,out:&mut[u8])->Result<()>{
+        let end=checked_add(offset,out.len())?;
+        out.copy_from_slice(self.0.get(offset..end).ok_or("E_TRUNCATED: bounded original range")?);Ok(())
+    }
+}
+fn read_at(source:&mut impl ImageByteSource,offset:usize,out:&mut[u8],b:&mut Budget,c:&AtomicBool)->Result<()>{
+    if checked_add(offset,out.len())?>source.len(){return Err("E_TRUNCATED: bounded PNG range".into());}
+    b.charge(u64::try_from(out.len())?.div_ceil(16)+1,c)?;
+    source.read_at(offset,out)
+}
+fn crc_update(crc:&mut u32,bytes:&[u8]){
+    for &byte in bytes{*crc^=u32::from(byte);for _ in 0..8{*crc=(*crc>>1)^(0xedb88320u32&0u32.wrapping_sub(*crc&1));}}
+}
+
+/// TIFF IFD0 orientation, read by bounded offsets. Large unrelated EXIF
+/// metadata is authenticated and discarded rather than retained.
+fn exif_orientation(source:&mut impl ImageByteSource,start:usize,length:usize,b:&mut Budget,c:&AtomicBool)->Result<u16>{
+    let mut prefix=[0u8;6];
+    if length<8{return Err("E_TRUNCATED: PNG EXIF TIFF header".into());}
+    read_at(source,start,&mut prefix,b,c)?;
+    let skip=if &prefix==b"Exif\0\0"{6}else{0};
+    let base=checked_add(start,skip)?;let extent=length-skip;
+    let mut head=[0u8;8];
+    if extent<8{return Err("E_TRUNCATED: PNG EXIF TIFF header".into());}
+    read_at(source,base,&mut head,b,c)?;
+    let little=match &head[..2]{b"II"=>true,b"MM"=>false,_=>return Err("E_TYPE: actual EXIF byte order".into())};
+    let short=|a:&[u8]|->Result<u16>{let a:[u8;2]=a.try_into()?;Ok(if little{u16::from_le_bytes(a)}else{u16::from_be_bytes(a)})};
+    let long=|a:&[u8]|->Result<u32>{let a:[u8;4]=a.try_into()?;Ok(if little{u32::from_le_bytes(a)}else{u32::from_be_bytes(a)})};
+    if short(&head[2..4])?!=42{return Err("E_TYPE: actual EXIF TIFF identity".into());}
+    let offset=usize::try_from(long(&head[4..8])?)?;
+    if checked_add(offset,2)?>extent{return Err("E_TRUNCATED: EXIF entry count".into());}
+    let mut count=[0u8;2];read_at(source,checked_add(base,offset)?,&mut count,b,c)?;
+    let count=usize::from(short(&count)?);let first=checked_add(offset,2)?;
+    if checked_add(checked_add(first,amount(count,12)?)?,4)?>extent{return Err("E_TRUNCATED: EXIF entries".into());}
+    let mut result=None;
+    for i in 0..count{
+        let mut row=[0u8;12];read_at(source,checked_add(base,checked_add(first,amount(i,12)?)?)?,&mut row,b,c)?;
+        if short(&row[..2])?==0x112{
+            if result.is_some()||short(&row[2..4])?!=3||long(&row[4..8])?!=1{return Err("E_TYPE: unique actual EXIF orientation".into());}
+            let value=short(&row[8..10])?;
+            if !(1..=8).contains(&value){return Err("E_TYPE: actual EXIF orientation domain".into());}
+            result=Some(value);
+        }
+    }
+    Ok(result.unwrap_or(1))
+}
+
+struct Header{width:usize,height:usize,depth:usize,color:u8,samples:usize,
+    interlaced:bool,orientation:u16,palette:Option<Vec<u8>>,transparency:Option<Vec<u8>>,
+    compressed:u64,digest:String}
+impl Header{
+    fn parse(source:&mut impl ImageByteSource,maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let mut signature=[0u8;8];read_at(source,0,&mut signature,b,c)?;
+        if &signature!=b"\x89PNG\r\n\x1a\n"{return Err("E_TYPE: actual PNG signature".into());}
+        let mut hash=Sha256::new();hash.update(signature);
+        let(mut palette,mut transparency):(Option<Vec<u8>>,Option<Vec<u8>>)=(None,None);
+        let(mut idat,mut closed,mut ended)=(false,false,false);
+        let mut exif=None;
         let mut compressed=0u64;let mut pos=8usize;
-        while pos<raw.len(){
-            b.charge(1,c)?;
-            let n=usize::try_from(be32(raw,pos)?)?;
-            let k=span(raw,checked_add(pos,4)?,4)?;
-            let data=span(raw,checked_add(pos,8)?,n)?;
-            pos=checked_add(pos,checked_add(n,12)?)?;
-            if !k.iter().all(u8::is_ascii_alphabetic)||!k[2].is_ascii_uppercase(){
-                return Err("E_TYPE: actual PNG chunk identifier".into());
+        let mut dimensions=None;
+        // The entire compressed source is authenticated, but only one
+        // bounded payload block and small relevant metadata remain live.
+        let mut scratch=filled(65536,0u8)?;
+        while pos<source.len(){
+            let mut chunk=[0u8;8];read_at(source,pos,&mut chunk,b,c)?;
+            hash.update(chunk);
+            let n=usize::try_from(u32::from_be_bytes(chunk[..4].try_into()?))?;
+            let k:[u8;4]=chunk[4..].try_into()?;
+            if n>0x7fff_ffff||!k.iter().all(u8::is_ascii_alphabetic)||!k[2].is_ascii_uppercase(){
+                return Err("E_TYPE: actual PNG chunk identifier/extent".into());
             }
-            if idat&&k!=b"IDAT"{closed=true;}
-            match k{
-                b"IHDR"=>{},
+            let start=checked_add(pos,8)?;let end=checked_add(start,n)?;
+            let next=checked_add(end,4)?;
+            if next>source.len(){return Err("E_TRUNCATED: PNG chunk extent".into());}
+            if dimensions.is_none()&&(&k!=b"IHDR"||pos!=8){return Err("E_TYPE: first PNG header required".into());}
+            if idat&&&k!=b"IDAT"{closed=true;}
+            let keep=match &k{
+                b"IHDR"=>{if n!=13||dimensions.is_some(){return Err("E_TYPE: unique PNG image header".into());}true},
+                b"PLTE"=>{if n==0||n>768||n%3!=0{return Err("E_TYPE: PNG palette extent".into());}true},
+                b"tRNS"=>{if n==0||n>256{return Err("E_TYPE: PNG transparency extent".into());}true},
+                _=>false,
+            };
+            let mut retained=if keep{Vec::with_capacity(n)}else{Vec::new()};
+            let mut crc=!0u32;crc_update(&mut crc,&k);
+            let mut at=start;
+            while at<end{
+                let size=(end-at).min(scratch.len());
+                let bytes=&mut scratch[..size];
+                read_at(source,at,bytes,b,c)?;
+                b.charge(u64::try_from(size)?.checked_mul(9).ok_or("E_LIMIT: PNG checksum/hash work")?,c)?;
+                crc_update(&mut crc,bytes);hash.update(&*bytes);
+                if keep{retained.extend_from_slice(bytes);}
+                at=checked_add(at,size)?;
+            }
+            let mut expected=[0u8;4];read_at(source,end,&mut expected,b,c)?;hash.update(expected);
+            if !crc!=u32::from_be_bytes(expected){return Err("E_INTEGRITY: actual PNG source checksum".into());}
+            match &k{
+                b"IHDR"=>{
+                    let width=usize::try_from(u32::from_be_bytes(retained[..4].try_into()?))?;
+                    let height=usize::try_from(u32::from_be_bytes(retained[4..8].try_into()?))?;
+                    if width==0||height==0||width>0x7fff_ffff||height>0x7fff_ffff||amount(width,height)?>maximum{
+                        return Err("E_BUDGET: actual original PNG pixel extent".into());
+                    }
+                    let depth=usize::from(retained[8]);let color=retained[9];
+                    let samples=match(color,depth){
+                        (0,1|2|4|8|16)=>1,(2,8|16)=>3,(3,1|2|4|8)=>1,
+                        (4,8|16)=>2,(6,8|16)=>4,
+                        _=>return Err("E_TYPE: actual PNG color/depth combination".into()),
+                    };
+                    if retained[10]!=0||retained[11]!=0||retained[12]>1{return Err("E_TYPE: PNG compression/filter/interlace method".into());}
+                    dimensions=Some((width,height,depth,color,samples,retained[12]==1));
+                },
                 b"PLTE"=>{
-                    if idat||palette.is_some()||transparency.is_some()||matches!(color,0|4)
-                        ||n==0||n%3!=0||n>768||(color==3&&n/3>1usize<<depth){
+                    let(_,_,depth,color,_,_)=dimensions.ok_or("E_TYPE: PNG header required")?;
+                    if idat||palette.is_some()||transparency.is_some()||matches!(color,0|4)||(color==3&&n/3>1usize<<depth){
                         return Err("E_TYPE: actual PNG palette extent/order".into());
                     }
-                    palette=Some(data);
+                    palette=Some(retained);
                 },
                 b"tRNS"=>{
+                    let(_,_,depth,color,_,_)=dimensions.ok_or("E_TYPE: PNG header required")?;
                     let valid=match color{
-                        0=>n==2,2=>n==6,3=>palette.is_some_and(|p|n>0&&n<=p.len()/3),_=>false,
+                        0=>n==2,2=>n==6,3=>palette.as_ref().is_some_and(|p|n<=p.len()/3),_=>false,
                     };
                     if idat||transparency.is_some()||!valid{return Err("E_TYPE: actual PNG transparency extent/order".into());}
-                    // Transparent values are in the original sample domain.
                     if color!=3{
                         let max=(1u32<<depth)-1;
-                        if data.chunks_exact(2).any(|p|u32::from(u16::from_be_bytes([p[0],p[1]]))>max){
+                        if retained.chunks_exact(2).any(|p|u32::from(u16::from_be_bytes([p[0],p[1]]))>max){
                             return Err("E_TYPE: PNG transparent sample exceeds source depth".into());
                         }
                     }
-                    transparency=Some(data);
+                    transparency=Some(retained);
+                },
+                b"eXIf"=>{
+                    if exif.is_some(){return Err("E_CONFLICT: actual PNG orientation sources".into());}
+                    exif=Some(exif_orientation(source,start,n,b,c)?);
                 },
                 b"IDAT"=>{
+                    let(_,_,_,color,_,_)=dimensions.ok_or("E_TYPE: PNG header required")?;
                     if closed||(color==3&&palette.is_none()){
                         return Err("E_TYPE: noncontiguous PNG data or missing indexed palette".into());
                     }
                     idat=true;compressed=compressed.checked_add(u64::try_from(n)?).ok_or("E_LIMIT: PNG compressed extent")?;
                 },
-                b"IEND"=>break,
+                b"acTL"|b"fcTL"|b"fdAT"=>return Err("E_CAPABILITY: still PNG cannot hide a separate animation timeline".into()),
+                b"IEND"=>{
+                    if n!=0||next!=source.len(){return Err("E_TYPE: complete PNG terminal extent".into());}
+                    ended=true;break;
+                },
                 _ if k[0].is_ascii_uppercase()=>return Err("E_UNSUPPORTED: unknown critical PNG chunk".into()),
                 _=>{},
             }
+            pos=next;
         }
-        if !idat||compressed==0{return Err("E_TRUNCATED: PNG has no compressed image stream".into());}
-        Ok(Self{width,height,depth,color,samples,interlaced:ihdr[12]==1,orientation,palette,transparency,compressed})
+        if !ended||!idat||compressed==0{return Err("E_TRUNCATED: PNG has no complete compressed image stream".into());}
+        let(width,height,depth,color,samples,interlaced)=dimensions.ok_or("E_TYPE: PNG header required")?;
+        Ok(Self{width,height,depth,color,samples,interlaced,orientation:exif.unwrap_or(1),palette,transparency,compressed,digest:format!("{:x}",hash.finalize())})
     }
     fn display_extent(&self)->(usize,usize){
         if self.orientation>=5{(self.height,self.width)}else{(self.width,self.height)}
@@ -106,14 +206,14 @@ impl<'a> Header<'a>{
         let at=pixel*self.samples;let sample=|i|self.sample(row,at+i);
         let max=(1u32<<self.depth)-1;
         let to_byte=|n:u16|((u32::from(n)*255+max/2)/max)as u8;
-        let transparent=|i:usize|self.transparency.map(|p|u16::from_be_bytes([p[i*2],p[i*2+1]]));
+        let transparent=|i:usize|self.transparency.as_deref().map(|p|u16::from_be_bytes([p[i*2],p[i*2+1]]));
         Ok(match self.color{
             0=>{let n=sample(0);let v=to_byte(n);[v,v,v,if transparent(0)==Some(n){0}else{255}]},
             2=>{let rgb=[sample(0),sample(1),sample(2)];[to_byte(rgb[0]),to_byte(rgb[1]),to_byte(rgb[2]),
                 if (0..3).all(|i|transparent(i)==Some(rgb[i])){0}else{255}]},
-            3=>{let i=usize::from(sample(0));let p=self.palette.ok_or("E_TYPE: missing PNG palette")?;
+            3=>{let i=usize::from(sample(0));let p=self.palette.as_deref().ok_or("E_TYPE: missing PNG palette")?;
                 let rgb=p.get(i*3..i*3+3).ok_or("E_INTEGRITY: PNG palette index outside actual entries")?;
-                [rgb[0],rgb[1],rgb[2],self.transparency.and_then(|t|t.get(i)).copied().unwrap_or(255)]},
+                [rgb[0],rgb[1],rgb[2],self.transparency.as_deref().and_then(|t|t.get(i)).copied().unwrap_or(255)]},
             4=>{let v=to_byte(sample(0));[v,v,v,to_byte(sample(1))]},
             6=>[to_byte(sample(0)),to_byte(sample(1)),to_byte(sample(2)),to_byte(sample(3))],
             _=>return Err("E_TYPE: unsupported PNG sample layout".into()),
@@ -124,33 +224,39 @@ impl<'a> Header<'a>{
 /// A single zlib stream spanning adjacent IDAT chunks. No concatenated
 /// compressed allocation or expanded canvas. StreamEnd and exact compressed
 /// consumption are required, not merely a successful number of output rows.
-struct Inflate<'a>{
-    raw:&'a[u8],next:usize,at:usize,end:usize,ended:bool,z:flate2::Decompress
+struct Inflate<'a,S:ImageByteSource>{
+    source:&'a mut S,next:usize,at:usize,end:usize,buffer:Vec<u8>,used:usize,filled:usize,ended:bool,z:flate2::Decompress
 }
-impl<'a> Inflate<'a>{
-    fn new(raw:&'a[u8])->Self{Self{raw,next:8,at:0,end:0,ended:false,z:flate2::Decompress::new(true)}}
-    fn refill(&mut self)->Result<()>{
-        while self.at==self.end&&self.next<self.raw.len(){
-            let n=usize::try_from(be32(self.raw,self.next)?)?;
-            let kind=span(self.raw,checked_add(self.next,4)?,4)?;
+impl<'a,S:ImageByteSource> Inflate<'a,S>{
+    fn new(source:&'a mut S)->Result<Self>{Ok(Self{source,next:8,at:0,end:0,buffer:filled(65536,0)?,used:0,filled:0,ended:false,z:flate2::Decompress::new(true)})}
+    fn refill(&mut self,b:&mut Budget,c:&AtomicBool)->Result<()>{
+        if self.used<self.filled{return Ok(());}
+        self.used=0;self.filled=0;
+        while self.at==self.end&&self.next<self.source.len(){
+            let mut chunk=[0u8;8];read_at(self.source,self.next,&mut chunk,b,c)?;
+            let n=usize::try_from(u32::from_be_bytes(chunk[..4].try_into()?))?;
             let start=checked_add(self.next,8)?;let end=checked_add(start,n)?;
             self.next=checked_add(end,4)?;
-            if kind==b"IDAT"{self.at=start;self.end=end;}
+            if self.next>self.source.len(){return Err("E_TRUNCATED: PNG second-pass chunk extent".into());}
+            if &chunk[4..]==b"IDAT"{self.at=start;self.end=end;}
+        }
+        let take=(self.end-self.at).min(self.buffer.len());
+        if take!=0{
+            read_at(self.source,self.at,&mut self.buffer[..take],b,c)?;
+            self.at=checked_add(self.at,take)?;self.filled=take;
         }
         Ok(())
     }
     fn read(&mut self,out:&mut[u8],b:&mut Budget,c:&AtomicBool)->Result<usize>{
-        if self.ended{return Ok(0);}
-        if out.is_empty(){return Ok(0);}
+        if self.ended||out.is_empty(){return Ok(0);}
         loop{
-            b.charge(0,c)?;self.refill()?;
-            let take=(self.end-self.at).min(65536);
-            let input=span(self.raw,self.at,take)?;
+            b.charge(0,c)?;self.refill(b,c)?;
+            let input=&self.buffer[self.used..self.filled];
             let a=self.z.total_in();let z=self.z.total_out();
-            let status=self.z.decompress(input,out,if take==0{flate2::FlushDecompress::Finish}else{flate2::FlushDecompress::None})?;
+            let status=self.z.decompress(input,out,if input.is_empty(){flate2::FlushDecompress::Finish}else{flate2::FlushDecompress::None})?;
             let consumed=usize::try_from(self.z.total_in()-a)?;
             let produced=usize::try_from(self.z.total_out()-z)?;
-            self.at=checked_add(self.at,consumed)?;
+            self.used=checked_add(self.used,consumed)?;
             if status==flate2::Status::StreamEnd{self.ended=true;}
             if produced!=0||self.ended{return Ok(produced);}
             if consumed==0{return Err("E_TRUNCATED: PNG deflate did not reach a complete stream".into());}
@@ -234,7 +340,7 @@ impl Axis{
         lanczos((source as f64-self.center(dest))/self.scale)/self.normal[dest]
     }
 }
-fn oriented(header:&Header<'_>,x:usize,y:usize)->(usize,usize){
+fn oriented(header:&Header,x:usize,y:usize)->(usize,usize){
     match header.orientation{
         1=>(x,y),2=>(header.width-1-x,y),3=>(header.width-1-x,header.height-1-y),
         4=>(x,header.height-1-y),5=>(y,x),6=>(header.height-1-y,x),
@@ -242,7 +348,7 @@ fn oriented(header:&Header<'_>,x:usize,y:usize)->(usize,usize){
         _=>unreachable!(),
     }
 }
-fn construct(raw:&[u8],header:&Header<'_>,window:[usize;4],output:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
+fn construct(source:&mut impl ImageByteSource,header:&Header,window:[usize;4],output:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
     let[x,y,w,h]=window;let[ow,oh]=output;
     let ax=Axis::new(x,w,ow,b,c)?;let ay=Axis::new(y,h,oh,b,c)?;
     let count=amount(ow,oh)?;
@@ -251,7 +357,7 @@ fn construct(raw:&[u8],header:&Header<'_>,window:[usize;4],output:[usize;2],b:&m
     let max_row=row_bytes(header.width,header.samples,header.depth)?;
     let mut current=filled(max_row,0u8)?;let mut previous=filled(max_row,0u8)?;
     let bpp=checked_add(amount(header.samples,header.depth)?,7)?/8;
-    let mut stream=Inflate::new(raw);
+    let mut stream=Inflate::new(source)?;
     let plain=[(0usize,0usize,1usize,1usize)];
     let passes=if header.interlaced{ADAM7.as_slice()}else{plain.as_slice()};
     for &(sx,sy,dx,dy) in passes{
@@ -312,28 +418,38 @@ fn construct(raw:&[u8],header:&Header<'_>,window:[usize;4],output:[usize;2],b:&m
 /// Window = [oriented x, oriented y, width, height]. Output extent is [w,h].
 /// Caller owns the returned RGBA8 allocation and releases 4*w*h bytes.
 pub(crate) fn decode_png_conditioning(raw:&[u8],maximum:usize,window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4])>{
-    let header=Header::parse(raw,maximum,b,c)?;
-    let(dw,dh)=header.display_extent();
-    let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
-    let[x,y,w,h]=selected.map(|v|v as usize);
-    let[ow,oh]=output.map(|v|v as usize);
-    if w==0||h==0||ow==0||oh==0||checked_add(x,w)?>dw||checked_add(y,h)?>dh{
-        return Err("E_TYPE: PNG conditioning window or output outside admitted extent".into());
-    }
-    let pixels=amount(ow,oh)?;
-    if pixels>maximum{return Err("E_BUDGET: actual PNG conditioning output extent".into());}
-    let retained=amount(pixels,4)?;
-    let row=amount(row_bytes(header.width,header.samples,header.depth)?,2)?;
-    let scratch=[SCRATCH,row,amount(pixels,32)?,amount(ow.max(oh),32)?,amount(checked_add(ow,oh)?,8)?]
-        .into_iter().try_fold(0usize,checked_add)?;
-    let reservation=u64::try_from(checked_add(retained,scratch)?)?;
-    // The compressed decoder consumes bounded slices and exact scanline
-    // output. Charge input work before handing it to the zlib implementation.
-    b.charge(header.compressed.checked_mul(16).ok_or("E_LIMIT: PNG compressed decoding work")?,c)?;
-    b.reserve(reservation)?;
-    let result=construct(raw,&header,[x,y,w,h],[ow,oh],b,c);
-    b.release(if result.is_ok(){u64::try_from(scratch)?}else{reservation});
-    Ok((result?,(u32::try_from(dw)?,u32::try_from(dh)?),selected))
+    let(image,extent,selected,_)=decode_png_conditioning_source(&mut SliceSource(raw),maximum,window,output,b,c)?;
+    Ok((image,extent,selected))
+}
+
+/// Same native implementation for memory slices and capability-mediated
+/// range reads. The SHA-256 covers the complete original byte sequence.
+pub(crate) fn decode_png_conditioning_source(source:&mut impl ImageByteSource,maximum:usize,window:Option<[u32;4]>,output:[u32;2],b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+    const PARSE_MEMORY:u64=128<<10;
+    b.reserve(PARSE_MEMORY)?;
+    let result=(||->Result<_>{
+        let header=Header::parse(source,maximum,b,c)?;
+        let(dw,dh)=header.display_extent();
+        let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
+        let[x,y,w,h]=selected.map(|v|v as usize);
+        let[ow,oh]=output.map(|v|v as usize);
+        if w==0||h==0||ow==0||oh==0||checked_add(x,w)?>dw||checked_add(y,h)?>dh{
+            return Err("E_TYPE: PNG conditioning window or output outside admitted extent".into());
+        }
+        let pixels=amount(ow,oh)?;
+        if pixels>maximum{return Err("E_BUDGET: actual PNG conditioning output extent".into());}
+        let retained=amount(pixels,4)?;
+        let row=amount(row_bytes(header.width,header.samples,header.depth)?,2)?;
+        let scratch=[SCRATCH,65536,row,amount(pixels,32)?,amount(ow.max(oh),32)?,amount(checked_add(ow,oh)?,8)?]
+            .into_iter().try_fold(0usize,checked_add)?;
+        let reservation=u64::try_from(checked_add(retained,scratch)?)?;
+        b.charge(header.compressed.checked_mul(16).ok_or("E_LIMIT: PNG compressed decoding work")?,c)?;
+        b.reserve(reservation)?;
+        let image=construct(source,&header,[x,y,w,h],[ow,oh],b,c);
+        b.release(if image.is_ok(){u64::try_from(scratch)?}else{reservation});
+        Ok((image?,(u32::try_from(dw)?,u32::try_from(dh)?),selected,header.digest))
+    })();
+    b.release(PARSE_MEMORY);result
 }
 
 #[cfg(test)]
