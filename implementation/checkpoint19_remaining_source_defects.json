@@ -49,11 +49,20 @@
     {
       "id": "ASRC-009",
       "scope": "E05",
-      "defect": "Exact modal/rectangular-room/convolution computation is connected. General diffuse/nonrectangular acoustic fitting and broader explicitly verified stable feedback classes remain.",
+      "defect": "General finite-facet nonrectangular specular/spectral and diffuse propagation, bounded passive multiband feedback, measured decay/energy/specular calibration and independent decoded PCM instruments are now connected. Broader material identification with dispersive phase, frequency-dependent diffuse response and independently identifiable reflection/transmission/diffraction alternatives remain outside the currently verified source mechanism.",
       "paths": [
+        "asterion/owned/acoustics_native.py",
+        "asterion/owned/music_acquisition_native.py",
+        "asterion/owned/room_decay_native.py",
+        "asterion/owned/sound_remix_native.py",
+        "native/src/native_independent_audio.rs",
+        "native/src/native_room_decay_fit.rs",
+        "native/src/native_specular_fit.rs",
         "native/src/owned_acoustics.rs",
-        "native/src/owned_signal.rs",
-        "asterion/owned/acoustics_native.py"
+        "native/src/owned_room_fdn.rs",
+        "native/src/owned_room_mesh.rs",
+        "native/src/owned_room_spectral.rs",
+        "native/src/owned_signal.rs"
       ],
       "state": "open",
       "source_complete": false,
@@ -62,12 +71,25 @@
     {
       "id": "ASRC-012",
       "scope": "K01/K02/E06/E07/E09",
-      "defect": "Complete outstanding mechanism induction, decomposition and general semantic/artistic/linguistic acquisition mechanisms identified in individual requirement and Annex source_audit records. Do not equate existing provider declarations or learned topology with acquired competence. Explicit independently operational K01 body extraction/actual region paint and acquired E03 joint-envelope/cross-component deformation checks are being completed next.",
+      "defect": "Keep open across all assigned derivatives. WP05 connects native musical form/phrase induction, raw-signal observation, calibrated originality comparisons, and E06 vocal/phonological/temporal mechanisms and localized repair. Broader per-derivative acquisition and artistic, perceptual, semantic, linguistic and mechanism-acquisition intelligence remains. Do not equate physical/formal observability with artistic competence.",
       "paths": [
+        "asterion/knowledge_music_evidence.py",
+        "asterion/knowledge_music_form.py",
         "asterion/knowledge_providers.py",
         "asterion/owned/executable_providers.py",
+        "asterion/owned/music_acquisition_native.py",
+        "asterion/owned/pronunciation_acquisition_native.py",
+        "asterion/owned/voice_correction_native.py",
+        "asterion/owned/voice_study_native.py",
         "native/src/native_acquisition.rs",
-        "native/src/native_learning_candidate.rs"
+        "native/src/native_independent_audio.rs",
+        "native/src/native_learning_candidate.rs",
+        "native/src/native_phonology.rs",
+        "native/src/native_phonology_fit.rs",
+        "native/src/native_singing.rs",
+        "native/src/owned_music_observation.rs",
+        "native/src/owned_vocal_correction.rs",
+        "native/src/owned_vocal_pitch.rs"
       ],
       "state": "open",
       "source_complete": false,
@@ -404,5 +426,11 @@
     "runtime_verified": false,
     "finalSourceBoundary": "ASRC-010 and ASRC-011 are closed in source at the documented runtime admission and authority boundary. The owner directed a hard stop before WP03.",
     "deferredQualification": "Run independently authorized exact-head builds and future fault/recovery suites, mixed live handle and callback/FFI pressure, physical filesystem/mixer/driver work-set and crash/reopen observations. Vendor-private heap/cycles and OS block allocation are not counted as exact Asterion allocations."
+  },
+  "wp05": {
+    "state": "source-in-progress",
+    "continuation": "implementation/checkpoint19_wp05_continuation.md",
+    "verification": "Static source only. No builds, tests, production, original acquisition, calibration or device execution.",
+    "deferred_next": "WP06 has not started; WP05 must first source-close. WP07–WP09 and branch integration remain separate."
   }
 }
