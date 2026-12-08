@@ -528,7 +528,7 @@ impl NativeSession {
                 let Some(record)=pinned.record("mechanisms",&export.object.to_string(),&mut budget)?else{continue;};
                 let mut contract:operative::contracts::Contract=serde_json::from_value(record["payload"]["contract"].clone())?;
                 if contract.owner_revision=="self"{contract.owner_revision=revision.clone();}
-                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"))
+                let roles=contract.inputs.iter().filter(|(_,role)|matches!(role.semantic_id.as_str(),"asterion:native/construction"|"asterion:sound/score"|"asterion:sound/source-performance"|"asterion:motion/sample-times"|"asterion:motion/observation"|"asterion:motion/start"|"asterion:style/native"|"asterion:character/feature"|"asterion:character/element"|"asterion:character/mesh"|"asterion:theme/version"))
                     .map(|(name,role)|(name.clone(),role.semantic_id.clone())).collect::<Vec<_>>();
                 if roles.is_empty(){continue;}
                 let binding=router.bind_foreign(&namespace,&revision,operation,&lease,&mut budget);
@@ -1718,7 +1718,20 @@ impl operative::sandbox::NativeCalls for NativeRouter {
                 }else{operative::query(&RuntimeSnapshot{source:&snapshot,transient:self.transients.get(&(namespace.clone(),revision.clone()))},&q,&lease,self.now,&mut b)?}
             }
             1=>{
-                if let Some(lease)=&foreign{self.bind_foreign(&namespace,&revision,operative::field(&q,"operation")?,lease,&mut b)?;}
+                let operation=operative::field(&q,"operation")?;
+                if let Some(lease)=&foreign{self.bind_foreign(&namespace,&revision,operation,lease,&mut b)?;}
+                // Source-owned typed cooperation may additionally require one
+                // exact public contract, rather than merely any callable
+                // mechanism with similarly named fields. The assertion never
+                // grants authority; the existing lease/binding check precedes it.
+                if let Some(expected)=q.get("expectedContract"){
+                    let expected=expected.as_str().filter(|s|!s.is_empty()).ok_or("E_TYPE: expected native contract identity")?;
+                    let export=snapshot.reader.manifest().manifest.exports.get(operation).ok_or("E_PERMISSION: typed cooperation requires a declared export")?;
+                    let mechanism=snapshot.record("mechanisms",&export.object.to_string(),&mut b)?.ok_or("E_INTEGRITY: typed cooperation mechanism")?;
+                    if mechanism["payload"]["contract"]["id"].as_str()!=Some(expected){
+                        return Err("E_INCOMPATIBLE: actual source contract differs from the selected native cooperation contract".into());
+                    }
+                }
                 let work=maximum_work.saturating_sub(b.work);
                 self.invoke_metered_work(&namespace,&revision,operative::field(&q,"operation")?,&q["inputs"],q.get("seed"),
                     self.cancel.clone(),work,available,&mut b)?
