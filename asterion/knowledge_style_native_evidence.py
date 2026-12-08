@@ -161,7 +161,7 @@ def style_source_functions(namespace, plan, operations):
             A("mul",At(V("linear"),V("axis")),At(V("rgba"),C(3)))),"axis"),
           mass=A("add",G(V("sum"),"/mass"),At(V("rgba"),C(3)))))
     metadata=R(sourceBitDepth=G(V("tile"),"/native/sourceBitDepth"),srgbIntent=G(V("tile"),"/native/srgbIntent"),
-        otherColorMetadata=G(V("tile"),"/native/otherColorMetadata"))
+        otherColorMetadata=G(V("tile"),"/native/otherColorMetadata"),iccProfileSha256=G(V("tile"),"/native/iccProfileSha256",C(None)))
     calibration=Both(Q("eq",G(V("wrapper"),"/sourceColorMetadata",None),V("metadata")),
         Q("in",G(V("wrapper"),"/colorCalibrationEvidence",None),Map(I("/evidence"),G(V("item"),"/root"))))
     tile_admission=Both(Q("eq",G(V("tile"),"/sourceSha256"),G(V("resource"),"/sha256")),
