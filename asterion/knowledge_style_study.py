@@ -276,3 +276,75 @@ def compile_study(namespace,operation,encoder,*,experiment=None):
             objects=Concat(Map(V("stages"),G(V("item"),"/object")),List(R(id=V("studyID"),kind=C("Object"),type=C("style:study"),authority=C(namespace),payload=V("study")))),
             outputs=List(V("studyID")),source=V("sourceHandle"),protectedFeatures=protected,scope=C("task-state"),receiverModified=C(False)),"actual-visual-style-study-required"))
     return Program(body,functions)
+
+
+def compile_cross_style_study(namespace, operation, encoder, experiment, profile_id, experiment_name):
+    """Render one retained subject with two independently owned Style files."""
+    from .owned.production_native import scoped_request
+    from .knowledge_providers import pointer_segment
+    # Reuse the same native renderer, source identity and conventional
+    # encoder as within-style rule and boundary studies.
+    functions=compile_study(namespace,operation,encoder)["functions"]
+    source=C(experiment["source"])
+    protected=C(experiment["protectedFeatures"])
+    controls=C(experiment["controlledPaths"])
+    peer=I("/otherStyle")
+    scope=V("scope")
+    subject=V("subject")
+    source_handle=V("sourceHandle")
+    style_inputs=R(native=subject,protectedFeatures=protected,seed=I("/seed"))
+    own={"op":"native.invoke","request":R(namespace=C(namespace),revision=C("self"),
+        operation=C(operation),inputs=style_inputs)}
+    other={"op":"native.invoke","request":scoped_request(peer,operation=G(peer,"/operation"),
+        expectedContract=C("asterion.style.apply/1"),inputs=style_inputs)}
+    reply=V("reply")
+    native=G(reply,"/result/native")
+    control_rows=Map(controls,R(path=V("path"),source=G(subject,V("path")),result=G(native,V("path")),
+        preserved=Q("eq",G(subject,V("path")),G(native,V("path")))),"path")
+    render=L([("native",native),("controls",control_rows),
+        ("admission",Require(Both(Q("eq",G(reply,"/result/receiverModified"),C(False)),
+            Q("eq",G(reply,"/result/protectedFeatures"),protected),
+            Q("eq",Len(Filter(V("controls"),G(V("item"),"/preserved"))),Len(V("controls")))),
+            C(True),"cross-Style-standardized-subject-and-identity-preservation")),
+        ("rendered",Call("study.render",V("native"),V("variant"),C("final"),V("label"),scope,source_handle))],
+        Require(G(V("rendered"),"/drawable"),Merge(V("rendered"),R(controls=V("controls"),
+            source=V("variant"),invocation=Call("study.strip",reply,C(["result"])))),
+            "actual-cross-Style-illustration-required"))
+    functions["study.crossRender"]={"parameters":["reply","variant","label","scope","sourceHandle","subject"],"body":render}
+    query={"op":"native.query","request":R(operation=C("get"),kind=C("objects"),revision=C("self"),id=source,limit=C(1))}
+    own_variant=R(namespace=C(namespace),revision=G(V("page"),"/revision"),operation=C(operation))
+    peer_variant=R(namespace=G(peer,"/namespace"),revision=G(peer,"/revision"),operation=G(peer,"/operation"))
+    identity=lambda value:{"op":"identity","namespace":C(namespace),"seed":value,"stream":"matched-neutral-cross-style-study"}
+    first=V("first")
+    second=V("second")
+    body=L([
+        ("current",owned_profile_domain(profile_id,"style")),
+        ("experiment",Require(Q("eq",G(V("current"),"/studyConstruction/experiments/"+pointer_segment(experiment_name)),C(experiment)),
+            C(experiment),"actual-current-standardized-study-subject-and-controls")),
+        ("peerAdmission",Require(Q("ne",G(peer,"/namespace"),C(namespace)),C(True),"independently-owned-second-Art-Style")),
+        ("page",query),
+        ("record",At(Require(Q("eq",Len(G(V("page"),"/records")),C(1)),G(V("page"),"/records"),"actual-retained-standardized-study-subject"),C(0))),
+        ("subject",G(V("record"),"/payload")),
+        ("sourceHandle",R(namespace=C(namespace),revision=G(V("page"),"/revision"),object=source)),
+        ("scope",{"op":"digest","domain":"actual-neutral-cross-style-study/v1","value":R(subject=subject,source=source_handle,
+            peer=peer,experiment=C(experiment),seed=I("/seed"))}),
+        ("neutral",Call("study.render",subject,C("neutral"),C("source"),C("Matched retained subject"),scope,source_handle)),
+        ("first",Call("study.crossRender",own,own_variant,C("Current Art Style"),scope,source_handle,subject)),
+        ("second",Call("study.crossRender",other,peer_variant,C("Selected independent Art Style"),scope,source_handle,subject)),
+        ("id",identity(scope)),
+        ("study",R(title=C("Matched subject across independently owned Art Styles"),role=C("style.studies"),
+            subject=C(experiment["subject"]),source=source_handle,evidence=C(experiment["evidence"]),
+            comparisons=List(R(label=C("Same subject, independent styles"),reference=G(first,"/id"),generated=G(second,"/id"),
+                controlledPaths=controls,protectedFeatures=protected)),
+            renderPasses=List(R(label=C("Actual retained subject"),reference=G(V("neutral"),"/id")),
+                R(label=C("Current style"),reference=G(first,"/id")),R(label=C("Selected style"),reference=G(second,"/id"))),
+            construction=R(source=source_handle,seed=I("/seed"),styles=List(G(first,"/source"),G(second,"/source")),
+                controls=List(G(first,"/controls"),G(second,"/controls")),
+                invocations=List(G(first,"/invocation"),G(second,"/invocation"))),
+            status=C("constructed-unaccepted"),independentArtisticAcceptance=C("pending")))],
+        Require(G(V("neutral"),"/drawable"),R(artifacts=Concat(G(V("neutral"),"/artifacts"),G(first,"/artifacts"),G(second,"/artifacts")),
+            objects=List(G(V("neutral"),"/object"),G(first,"/object"),G(second,"/object"),
+                R(id=V("id"),kind=C("Object"),type=C("style:study"),authority=C(namespace),payload=V("study"))),
+            outputs=List(V("id")),source=source_handle,scope=C("task-state"),receiverModified=C(False)),
+            "actual-standardized-source-illustration-required"))
+    return Program(body,functions)

@@ -185,7 +185,7 @@ def numerical_references(identity):
 
 
 def compile_worked_fixture(identity, *, selectors, tolerances, export_policy, max_input_bytes,
-                          maximum_elements, maximum_checks):
+                          maximum_elements, maximum_checks, equations=None):
     """Build real owned instruments and separate protected numerical truth.
 
     A selector addresses actual candidate experiment/decoded artifact state.
@@ -195,6 +195,10 @@ def compile_worked_fixture(identity, *, selectors, tolerances, export_policy, ma
     trial; these numerical instruments do not authorize omitting them.
     """
     reference = numerical_references(identity)
+    if equations is not None:
+        if not isinstance(equations, (list, tuple)) or not equations or len(set(equations)) != len(equations) or not set(equations) <= set(reference):
+            fail("A partial worked fixture must name its exact independently allocated equation subset")
+        reference = {name: reference[name] for name in equations}
     if not isinstance(selectors, dict) or set(selectors) != set(reference) or not isinstance(tolerances, dict) or set(tolerances) != set(reference):
         fail("Every worked equation needs its exact actual-state selector and independent error allowance", fixture=identity)
     for bound in (maximum_elements, maximum_checks, max_input_bytes):
@@ -203,11 +207,15 @@ def compile_worked_fixture(identity, *, selectors, tolerances, export_policy, ma
     instruments = []
     for name in sorted(reference):
         selected = selectors[name]
-        pointer(selected)
-        if not selected.startswith(("/native_state/steps/", "/conventional/")):
-            fail("Worked numerical truth must be compared with actual executed native or independently decoded state", observable=name)
-        if selected.startswith("/native_state/steps/") and (len(selected.split("/"))<5 or selected.split("/")[4]!="result"):
-            fail("A worked native selector must read an actual step result", observable=name)
+        components = selected if isinstance(selected, list) else None
+        if components is None:
+            pointer(selected)
+            if not selected.startswith(("/native_state/steps/", "/conventional/", "/independentVisual/")):
+                fail("Worked numerical truth must be compared with actual executed native or independently decoded state", observable=name)
+            if selected.startswith("/native_state/steps/") and (len(selected.split("/"))<5 or selected.split("/")[4]!="result"):
+                fail("A worked native selector must read an actual step result", observable=name)
+        elif not components or name == "all_subset_factor_masks":
+            fail("Numeric component projections require actual mathematical observations", observable=name)
         tolerance = tolerances[name]
         if type(tolerance) not in (int, float) or not math.isfinite(tolerance) or tolerance < 0:
             fail("A worked equation's tolerance must be independently frozen and finite", observable=name)
@@ -216,9 +224,11 @@ def compile_worked_fixture(identity, *, selectors, tolerances, export_policy, ma
         metric = identity + "/" + name
         descriptor = {"operation": "evaluation.measure/" + metric, "export_policy": deepcopy(export_policy), "max_input_bytes": max_input_bytes,
             "specification": {"schema": "asterion.independent-measurement/1", "metric": metric, "measure": "numeric", "kind": "exact",
-                "actual": selected, "truth": "/worked/" + identity + "/" + name, "maximumElements": maximum_elements,
+                "actual": selected if components is None else "", "truth": "/worked/" + identity + "/" + name, "maximumElements": maximum_elements,
                 "maximumChecks": maximum_checks, "maximumLoss": tolerance, "scale": 1, "aggregation": "maximum",
                 "observationScope": "Checkpoint19 " + identity + " actual " + name + "; independent equation only, no empirical quality claim"}}
+        if components is not None:
+            descriptor["specification"]["actualComponents"] = deepcopy(components)
         if name=="all_subset_factor_masks":
             descriptor["specification"].update(measure="canonical-set",maximumLoss=0)
             descriptor["specification"].pop("scale");descriptor["specification"].pop("aggregation")

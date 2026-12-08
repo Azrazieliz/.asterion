@@ -80,7 +80,7 @@ def tiled_physical_task(namespace,plan,entries,functions,prepared,request,*,inve
         sources=Map(G(state,"/prepared/observations"),R(source=G(V("item"),"/source"),sha256=G(V("item"),"/sourceSha256"),partition=G(V("item"),"/partition"),
             camera=G(V("item"),"/camera"),exposure=G(V("item"),"/exposure"))),sourceCalibration=G(state,"/prepared/calibrationDocument")) if inverse else R(
         reference=R(source=G(state,"/prepared/reference/source"),sha256=G(state,"/prepared/reference/sourceSha256")))
-    construction=R(physical=G(state,"/physical"),evidence=evidence,nativeConstruction=G(state,"/prepared/nativeConstruction"),tiles=G(state,"/tiles"),
+    construction=R(physical=G(state,"/physical"),evidence=evidence,nativeConstruction=G(state,"/prepared/nativeConstruction"),knowledgeCooperation=G(state,"/prepared/knowledgeCooperation",C(None)),tiles=G(state,"/tiles"),
         fullExtent=List(G(state,"/width"),G(state,"/height")),tileExtent=C([width,height]),overlap=C(overlap),
         display=R(exposure=G(request,"/exposure"),toneMapping=G(request,"/toneMapping"),encoding=C("sRGB"),conventionalRangeClipping=C(True)),
         nativeRadiometry=C("lossless independently readable float64 mean/variance and exact sample counts per tile"),

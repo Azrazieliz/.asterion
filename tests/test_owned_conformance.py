@@ -17,7 +17,7 @@ from pathlib import Path
 
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.conformance import (Artifact, ActualArtifacts, png_schedule,
-    decode_images, decode_ugoira, protected_pixels, safe_archive, decode_document)
+    decode_images, decode_png16, decode_expanded_rgba16, decode_ugoira, protected_pixels, safe_archive, decode_document)
 from asterion.owned.independent_glb import IndependentGLB
 
 
@@ -123,7 +123,71 @@ class IndependentOutputBytes(unittest.TestCase):
         with decode_images(png((10, 20, 30, 255)), grant, maximum_frames=1, maximum_pixels=1) as before:
             with decode_images(png((10, 20, 31, 255)), grant, maximum_frames=1, maximum_pixels=1) as after:
                 self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "false")
-                self.assertEqual(protected_pixels(before[0], after[0], b"\1", grant)["verdict"], "true")
+                self.assertEqual(protected_pixels(before[0], after[0], b"\1", grant)["verdict"], "unknown")
+        self.assertEqual(grant.reservations, 0)
+
+    def test_independent_png16_preserves_low_bits_and_transparent_rgb(self):
+        def rgba16(pixel, intent=0):
+            return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 16, 6, 0, 0, 0))
+                    + png_chunk(b"sRGB", bytes([intent])) + png_chunk(b"IDAT", zlib.compress(b"\0" + struct.pack(">4H", *pixel)))
+                    + png_chunk(b"IEND", b""))
+        grant = budget()
+        original = (32768, 65534, 42, 0)
+        with decode_png16(rgba16(original), grant, maximum_frames=1, maximum_pixels=1) as before:
+            self.assertEqual(before[0]["rgba"].reshape(-1).tolist(), list(original))
+            self.assertEqual(before[0]["bitDepth"], 16)
+            self.assertEqual(before[0]["colorAuthority"], {"kind": "srgb", "intent": 0})
+            with decode_png16(rgba16((32769, 65534, 42, 0)), grant, maximum_frames=1, maximum_pixels=1) as after:
+                self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "false")
+                self.assertEqual(protected_pixels(before[0], after[0], b"\1", grant)["verdict"], "unknown")
+            with decode_png16(rgba16(original, intent=1), grant, maximum_frames=1, maximum_pixels=1) as after:
+                self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "false")
+        self.assertEqual(grant.reservations, 0)
+        with self.assertRaises(OwnedFault):
+            decode_png16(png((1, 2, 3, 0)), grant, maximum_frames=1, maximum_pixels=1)
+        self.assertEqual(grant.reservations, 0)
+
+    def test_independent_color_authority_conflict_and_uncalibrated_exif(self):
+        def still(extra):
+            return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+                    + extra + png_chunk(b"IDAT", zlib.compress(b"\0\x01\x02\x03\xff")) + png_chunk(b"IEND", b""))
+        # IFD0 links to ExifIFD containing ColorSpace 65535 (uncalibrated).
+        exif = (b"II" + struct.pack("<HIH", 42, 8, 1)
+                + struct.pack("<HHII", 34665, 4, 1, 26) + struct.pack("<I", 0)
+                + struct.pack("<H", 1) + struct.pack("<HHIHHI", 40961, 3, 1, 65535, 0, 0))
+        color = png_chunk(b"gAMA", struct.pack(">I", 50000)) + png_chunk(
+            b"cHRM", struct.pack(">8I", 31270, 32900, 68000, 32000, 26500, 69000, 15000, 6000))
+        grant = budget()
+        with decode_images(still(color + png_chunk(b"eXIf", exif)), grant, maximum_frames=1, maximum_pixels=1) as before:
+            with decode_images(still(color), grant, maximum_frames=1, maximum_pixels=1) as after:
+                self.assertEqual(protected_pixels(before[0], after[0], b"\0", grant)["verdict"], "true")
+        with self.assertRaises(OwnedFault):
+            decode_images(still(png_chunk(b"sRGB", b"\0") + color), grant, maximum_frames=1, maximum_pixels=1)
+        with self.assertRaises(OwnedFault):
+            decode_images(still(png_chunk(b"eXIf", exif)), grant, maximum_frames=1, maximum_pixels=1)
+        self.assertEqual(grant.reservations, 0)
+
+    def test_independent_expanded_domain_checks_mixed_precision_and_orientation(self):
+        def still(depth, width, height, rows, extra=b""):
+            return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, 6, 0, 0, 0))
+                    + extra + png_chunk(b"IDAT", zlib.compress(rows)) + png_chunk(b"IEND", b""))
+        exif = (b"II" + struct.pack("<HIH", 42, 8, 1)
+                + struct.pack("<HHIHHI", 274, 3, 1, 6, 0, 0))
+        color = png_chunk(b"gAMA", struct.pack(">I", 50000)) + png_chunk(
+            b"cHRM", struct.pack(">8I", 31270, 32900, 68000, 32000, 26500, 69000, 15000, 6000))
+        source_codes = (10, 20, 30, 0, 100, 120, 140, 255)
+        source = still(8, 2, 1, b"\0" + bytes(source_codes), color + png_chunk(b"eXIf", exif))
+        wide_codes = [v * 257 for v in source_codes]
+        output = still(16, 1, 2, b"\0" + struct.pack(">4H", *wide_codes[:4])
+                       + b"\0" + struct.pack(">4H", *wide_codes[4:]), color)
+        grant = budget()
+        with decode_expanded_rgba16(source, grant, maximum_frames=1, maximum_pixels=2) as before:
+            self.assertEqual((before[0]["width"], before[0]["height"]), (1, 2))
+            self.assertEqual(before[0]["decodedSourceBitDepth"], 8)
+            self.assertEqual(before[0]["rgba"].reshape(-1).tolist(), wide_codes)
+            with decode_expanded_rgba16(output, grant, maximum_frames=1, maximum_pixels=2) as after:
+                self.assertEqual(after[0]["decodedSourceBitDepth"], 16)
+                self.assertEqual(protected_pixels(before[0], after[0], b"\0\0", grant)["verdict"], "true")
         self.assertEqual(grant.reservations, 0)
 
     def test_repeated_ugoira_frame_identity_is_not_silently_retimed(self):

@@ -597,10 +597,128 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
 
 /// A codec program is immutable owned content: schema, exact format profile,
 /// input port names, tensor layouts, time units and quantization policy.
+/// Fixed-extent native 2D correction. The source is an exact oriented
+/// projection of the original, not the resampled/8-bit inference tensor.
+/// The ordinary operation and retained-tile operation share the conventional
+/// ICC transform; unprotected candidate paint is interpreted in sRGB when a
+/// source profile is present, and encoded back into that original profile.
+fn exact_still_correction(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use crate::owned_video::image_color;
+    let base=&input["sourcePixels"];
+    let sh=shape(base)?;
+    if sh.len()!=4||sh[0]!=1||sh[1]!=4||base["sampleFormat"]!="uint16-expanded-rgba"{
+        return Err("E_TYPE: actual exact oriented original RGBA samples".into());
+    }
+    let(h,w)=(sh[2],sh[3]);let n=byte_extent(&[h,w])?;
+    if n==0||n>integer(program,"maximumPixels")?{return Err("E_RESOURCE_EXHAUSTED: exact fixed-extent correction pixels".into());}
+    let metadata=&input["sourceMetadata"];
+    if metadata["width"].as_u64()!=Some(w as u64)||metadata["height"].as_u64()!=Some(h as u64)||
+        metadata["presentationOrientationApplied"]!=true||metadata["otherColorMetadata"]!=false{
+        return Err("E_CAPABILITY: exact correction requires admitted complete oriented source and color authority".into());
+    }
+    let source_depth=integer(metadata,"sourceBitDepth")?;
+    if !matches!(source_depth,1|2|4|8|16){return Err("E_TYPE: actual source code precision".into());}
+    let depth=if source_depth==16{16usize}else{8usize};
+    let source_count=byte_extent(&[4,n])?;
+    let codes=base["values"].as_array().filter(|v|v.len()==source_count).ok_or("E_TYPE: complete exact original codes")?;
+    let paint=&input["pixels"];let ps=shape(paint)?;
+    if ps.len()!=4||ps[0]!=1||!matches!(ps[1],3|4)||ps[2]!=h||ps[3]!=w{return Err("E_TYPE: actual correction candidate extent".into());}
+    let paint_count=byte_extent(&[ps[1],n])?;
+    let values=paint["values"].as_array().filter(|v|v.len()==paint_count).ok_or("E_TYPE: complete correction candidate")?;
+    let mask=input["editable"].as_array().filter(|v|v.len()==n).ok_or("E_TYPE: exact native binary edit mask")?;
+    let digest=input["sourceSha256"].as_str().filter(|v|v.len()==64&&v.bytes().all(|v|v.is_ascii_hexdigit())).ok_or("E_TYPE: actual source digest")?;
+    let intent=if metadata["srgbIntent"].is_null(){None}else{
+        let v=u8::try_from(integer(metadata,"srgbIntent")?)?;if v>3{return Err("E_TYPE: actual sRGB intent".into());}Some(v)
+    };
+    let before=b.live_bytes;
+    let result=(||->Result<Value>{
+        let profile=if metadata["iccProfile"].is_null(){None}else{
+            if intent.is_some(){return Err("E_CONFLICT: actual source profile and sRGB authority".into());}
+            b.reserve(image_color::PROFILE_WORKSPACE)?;
+            let raw=image_color::descriptor_bytes(&metadata["iccProfile"])?;
+            if metadata["iccProfileSha256"]!=metadata["iccProfile"]["sha256"]{return Err("E_INTEGRITY: exact correction source profile digest".into());}
+            b.charge((raw.len()as u64).checked_mul(64).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: correction ICC initialization")?,c)?;
+            let transform=image_color::ColorTransform::new(&raw)?;
+            Some((raw,transform))
+        };
+        let png_color=if metadata["pngColor"].is_null(){None}else{
+            if profile.is_some()||intent.is_some(){return Err("E_CONFLICT: explicit original PNG color authority".into());}
+            let color=image_color::PngColor::from_descriptor(&metadata["pngColor"])?;
+            if metadata["pngColorSha256"]!=color.digest(){return Err("E_INTEGRITY: original PNG color digest".into());}
+            b.charge(4096,c)?;Some((color,image_color::ColorTransform::new_png(color)?))
+        };
+        let row=byte_extent(&[w,4,depth/8])?;
+        let uncompressed=byte_extent(&[row.checked_add(1).ok_or("E_LIMIT: fixed correction scanline")?,h])?;
+        // Reserve conventional compression, row, encoded bytes, and the
+        // portable result's native byte projection before writing any output.
+        let compressed_cap=uncompressed.checked_add(uncompressed/8).and_then(|v|v.checked_add(65536)).ok_or("E_LIMIT: fixed correction PNG bound")?;
+        let profile_cap=profile.as_ref().map_or(0,|(raw,_)|raw.len()+65536);
+        let output_cap=compressed_cap.checked_add(profile_cap).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: fixed correction PNG extent")?;
+        let grant=u64::try_from(output_cap)?.checked_mul(72).and_then(|v|v.checked_add(row as u64)).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: fixed correction serialization")?;
+        b.reserve(grant)?;
+        let mut compressor=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::new(6));
+        let mut scanline=Vec::new();scanline.try_reserve_exact(row+1)?;
+        let mut preserved=0usize;let mut selected=0usize;
+        for y in 0..h{
+            scanline.clear();scanline.push(0);
+            for x in 0..w{
+                let p=y*w+x;b.charge(32,c)?;
+                let editable=mask[p].as_bool().ok_or("E_TYPE: exact Boolean edit mask")?;
+                let mut out=[0u16;4];
+                if editable{
+                    selected+=1;
+                    let mut rgba=[1.;4];
+                    for k in 0..ps[1]{let v=number(&values[k*n+p])?;if !(-1.0..=1.0).contains(&v){return Err("E_RANGE: signed-unit candidate paint".into());}rgba[k]=(v+1.)*0.5;}
+                    if let Some(transform)=profile.as_ref().map(|(_,t)|t).or_else(||png_color.as_ref().map(|(_,t)|t)){
+                        b.charge(1024,c)?;
+                        let rgb=transform.source([image_color::linear_srgb(rgba[0]),image_color::linear_srgb(rgba[1]),image_color::linear_srgb(rgba[2])])?;
+                        rgba[..3].copy_from_slice(&rgb);
+                    }
+                    out=rgba.map(|v|(v.clamp(0.,1.)*65535.).round()as u16);
+                }else{
+                    preserved+=1;
+                    for k in 0..4{out[k]=u16::try_from(codes[k*n+p].as_u64().ok_or("E_TYPE: exact original unsigned sample")?)?;}
+                }
+                for v in out{
+                    if depth==8{
+                        if !editable&&v%257!=0{return Err("E_PRECISION: source sample is not exactly representable in PNG8".into());}
+                        scanline.push(((u32::from(v)+128)/257)as u8);
+                    }else{scanline.extend_from_slice(&v.to_be_bytes());}
+                }
+            }
+            b.charge(u64::try_from(scanline.len())?.checked_mul(16).ok_or("E_LIMIT: correction compression work")?,c)?;
+            compressor.write_all(&scanline)?;
+        }
+        if selected==0{return Err("E_SCOPE: actual correction has no editable pixels".into());}
+        let compressed=compressor.finish()?;
+        if compressed.len()>compressed_cap{return Err("E_RESOURCE_EXHAUSTED: actual fixed correction compressed extent".into());}
+        let mut bytes=Vec::new();bytes.try_reserve_exact(output_cap)?;
+        bytes.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut header=png_header(w,h)?;header[8]=depth as u8;png_chunk(&mut bytes,b"IHDR",&header)?;
+        if let Some((raw,_))=&profile{
+            b.charge((raw.len()as u64).checked_mul(32).ok_or("E_LIMIT: ICC output work")?,c)?;
+            png_chunk(&mut bytes,b"iCCP",&image_color::png_chunk_data(raw)?)?;
+        }else if let Some((color,_))=&png_color{let(gamma,chrm)=color.chunks();png_chunk(&mut bytes,b"gAMA",&gamma)?;png_chunk(&mut bytes,b"cHRM",&chrm)?;}
+        else if let Some(intent)=intent{png_chunk(&mut bytes,b"sRGB",&[intent])?;}
+        for block in compressed.chunks(65536){b.charge((block.len()as u64)*9+32,c)?;png_chunk(&mut bytes,b"IDAT",block)?;}
+        png_chunk(&mut bytes,b"IEND",&[])?;
+        if bytes.len()>output_cap{return Err("E_RESOURCE_EXHAUSTED: actual fixed correction output extent".into());}
+        let hash=format!("{:x}",Sha256::digest(&bytes));
+        Ok(json!({"bytes":{"nativeBytes":bytes},"mime":"image/png","sha256":hash,"format":"png",
+            "metadata":{"sourceSha256":digest,"extent":[w,h],"bitDepth":depth,"sourceBitDepth":source_depth,
+                "srgbIntent":intent,"iccProfileSha256":metadata["iccProfileSha256"],"pngColorSha256":metadata["pngColorSha256"],"protectedSourceCodesWrittenDirectly":true,
+                "protectedOrUnaffectedPixels":preserved,"selectedPixels":selected,"independentOriginalComparison":"pending"}}))
+    })();
+    // The returned portable output remains admitted by the enclosing kernel.
+    if result.is_err(){b.release(b.live_bytes.checked_sub(before).ok_or("E_INVARIANT: fixed correction budget")?);}
+    result
+}
+
 pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
     let format=program["format"].as_str().ok_or("E_TYPE: codec format")?;let port=program["input"].as_str().ok_or("E_TYPE: codec input port")?;
     let input=inputs.get(port).ok_or("E_TYPE: codec actual input")?;
+    if format=="png"&&program["layout"]=="native-exact-correction"{return exact_still_correction(program,input,b,c);}
     if format=="gif"{
         let(frames,width,height)=pixels(program,input,b,c)?;
         let(bytes,metadata)=crate::owned_gif::encode(&frames,width,height,&inputs["durations"],program,b,c)?;
@@ -647,17 +765,69 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         "image"=>{
             let format=image::guess_format(&bytes)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
             let maximum=usize::try_from(program["maximumPixels"].as_u64().unwrap_or(b.max_bytes/64))?;
-            let image=crate::owned_video::decode_image(&bytes,format,maximum,maximum,None,b,c)?;
-            let(width,height)=image.dimensions();
-            let extent=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: decoded image extent")?;
             let conditioning=if let Some(value)=program.get("conditioningExtent"){
                 let values=value.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: explicit inference image extent")?;
                 let w=u32::try_from(values[0].as_u64().filter(|v|*v>0).ok_or("E_TYPE: inference image width")?)?;
                 let h=u32::try_from(values[1].as_u64().filter(|v|*v>0).ok_or("E_TYPE: inference image height")?)?;Some((w,h))
             }else{None};
-            let(out_width,out_height)=conditioning.unwrap_or((width,height));
             let channels=program["conditioningChannels"].as_u64().unwrap_or(4);
             if !matches!(channels,3|4){return Err("E_TYPE: explicit image-conditioning color channels".into());}
+            // A conditioned original must not allocate a second complete
+            // decoded canvas merely to obtain the requested inference extent.
+            // PNG uses scanline/Adam7 decoding and JPEG uses MCU strips
+            // or bounded coefficient replay. WebP uses bounded VP8L entropy
+            // history or rolling VP8 color/alpha reconstruction.
+            if let Some((w,h))=conditioning{
+                if matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){
+                    let rgba_bytes=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: source conditioning RGBA extent")?;
+                    let output_extent=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: image-conditioning extent")?;
+                    let window=match program.get("conditioningWindowInput"){
+                        None=>None,
+                        Some(name)=>{
+                            let key=name.as_str().ok_or("E_TYPE: declared source window input")?;
+                            let value=inputs.get(key).ok_or("E_TYPE: missing declared source window")?;
+                            if value.is_null(){None}else{
+                                let values=value.as_array().filter(|v|v.len()==4).ok_or("E_TYPE: oriented source window [x,y,width,height]")?;
+                                let mut window=[0u32;4];for(i,v)in values.iter().enumerate(){window[i]=u32::try_from(v.as_u64().ok_or("E_TYPE: integer source window")?)?;}
+                                Some(window)
+                            }
+                        },
+                    };
+                    let retained=output_extent.checked_mul(64).ok_or("E_LIMIT: native image value tree")?;
+                    b.reserve(retained)?;
+                    let result=(||->Result<Value>{
+                        let(codec,mime,implementation)=if format==image::ImageFormat::Png{("png","image/png","bounded-png-scanline-adam7")}
+                            else if format==image::ImageFormat::Jpeg{("jpeg","image/jpeg","bounded-jpeg-mcu-strips")}
+                            else{("webp","image/webp","bounded-webp-rolling-scanlines")};
+                        let(image,(width,height),selected,digest,profile_digest,png_color_digest)=crate::owned_video::image_color::condition_slice(&bytes,codec,maximum,window,[w,h],b,c)?;
+                        let conversion=(||->Result<Vec<f32>>{
+                            b.charge(output_extent,c)?;
+                            let mut values=Vec::new();values.try_reserve_exact(usize::try_from(output_extent)?)?;
+                            for channel in 0..channels as usize{for pixel in image.pixels(){values.push(f32::from(pixel[channel])/127.5-1.0);}}
+                            Ok(values)
+                        })();
+                        drop(image);b.release(rgba_bytes);
+                        let values=conversion?;
+                        Ok(json!({"pixels":{"shape":[1,channels,h,w],"values":values},"sourceSha256":digest,
+                            "native":{"mime":mime,"width":width,"height":height,"originalResourcePreserved":true,"presentationOrientationApplied":true,
+                                "colorSpace":if profile_digest.is_some()||png_color_digest.is_some(){"sRGB from authenticated original complete color authority; linear-light premultiplied filtering"}else{"actual decoded source code values; original color-profile bytes retained"},
+                                "iccProfileSha256":profile_digest,"pngColorSha256":png_color_digest,
+                                "conditioning":{"width":w,"height":h,"channels":channels,"filter":"lanczos3",
+                                    "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
+                                    "implementation":implementation,"fullOriginalDecodedCanvasRetained":false,
+                                    "canonicalRepresentationReplaced":false}}}))
+                    })();
+                    if result.is_err(){b.release(retained);}
+                    b.release(u64::try_from(bytes.len())?);return result;
+                }
+            }
+            if program.get("conditioningWindowInput").is_some(){
+                return Err("E_UNSUPPORTED: bounded source windows are not yet implemented for this compressed image codec".into());
+            }
+            let image=crate::owned_video::decode_image(&bytes,format,maximum,maximum,None,b,c)?;
+            let(width,height)=image.dimensions();
+            let extent=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: decoded image extent")?;
+            let(out_width,out_height)=conditioning.unwrap_or((width,height));
             let output_extent=u64::from(out_width).checked_mul(u64::from(out_height)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: image-conditioning extent")?;
             b.reserve(output_extent.checked_mul(64).ok_or("E_LIMIT: native image value tree")?)?;
             let filtered_bytes=if conditioning.is_some(){u64::from(out_width).checked_mul(u64::from(out_height)).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: image-filter scratch")?}else{0};
@@ -778,5 +948,29 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             Ok(json!({"parts":parts,"nodes":nodes,"skins":skins,"animations":animations,"images":images,"document":document,"nativeBytes":{"nativeBytes":bytes},"sourceSha256":format!("{:x}",Sha256::digest(&bytes))}))
         },
         _=>Err("E_UNSUPPORTED: portable media decoder format".into()),
+    }
+}
+
+#[cfg(test)]
+mod future_exact_still_correction_tests{
+    use super::*;
+    #[test]
+    fn fixed_extent_correction_preserves_sixteen_bit_protected_transparent_codes_and_color()->Result<()>{
+        let color=crate::owned_video::image_color::PngColor{gamma:50000,chromaticities:[31270,32900,68000,32000,26500,69000,15000,6000]};
+        let input=json!({"sourcePixels":{"shape":[1,4,1,2],"sampleFormat":"uint16-expanded-rgba","values":[1001,5000,43210,1200,42,65535,0,32768]},
+            "pixels":{"shape":[1,4,1,2],"values":[-1.,1.,-1.,0.,-1.,-1.,1.,1.]},
+            "sourceMetadata":{"width":2,"height":1,"presentationOrientationApplied":true,"otherColorMetadata":false,
+                "sourceBitDepth":16,"srgbIntent":null,"pngColor":color.descriptor(),"pngColorSha256":color.digest()},
+            "sourceSha256":"a".repeat(64),"editable":[false,true]});
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(64<<20,1<<30);
+        let result=exact_still_correction(&json!({"maximumPixels":2}),&input,&mut b,&cancel)?;
+        let bytes=result["bytes"]["nativeBytes"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()as u8).collect::<Vec<_>>();
+        let output=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
+        assert_eq!(output.dimensions(),(2,1));assert_eq!(output.get_pixel(0,0).0,[1001,43210,42,0]);
+        assert_eq!(output.get_pixel(1,0).0[3],65535);assert_eq!(result["metadata"]["protectedOrUnaffectedPixels"],1);
+        let mut source=crate::owned_video::SliceSource(&bytes);
+        let mut b=Budget::new(64<<20,1<<30);
+        assert_eq!(crate::owned_video::image_color::read_png_color(&mut source,&mut b,&cancel)?,Some(color));
+        Ok(())
     }
 }

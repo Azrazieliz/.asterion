@@ -12,6 +12,7 @@ import torch
 from torch.nn import functional as F
 
 from .contracts import OwnedFault, digest
+from .flow_objective import flow_training_coordinates
 from .bundle import save_candidate, read_record, hashlib_file
 
 
@@ -286,7 +287,7 @@ def loss_for(model, sample, plan, generator):
         noise = torch.randn(target.shape, device=target.device, dtype=target.dtype, generator=generator)
         time = torch.rand(target.shape[0], device=target.device, generator=generator)
         broadcast = time.reshape(-1, *([1] * (target.ndim - 1)))
-        state = (1 - broadcast) * noise + broadcast * target
+        state, target_velocity = flow_training_coordinates(target, noise, broadcast)
         source = flow.codec.encode(sample["source"]).detach() if "source" in sample else None
         if plan.media_root == "surface_texture":
             predicted = flow(state, time, native, source=source, native_mask=native_mask)
@@ -296,7 +297,7 @@ def loss_for(model, sample, plan, generator):
             predicted = model(state, time, native, sample["phones"].long(), sample["identity"], source=source, native_mask=native_mask)
         else:
             predicted = flow(state, time, native, source=source, native_mask=native_mask)
-        loss = F.mse_loss(predicted, target - noise)
+        loss = F.mse_loss(predicted, target_velocity)
         reconstructed = flow.codec.decode(latent, media.shape[2:])
         loss = loss + plan.codec_weight * reconstruction_loss(reconstructed, media, flow.dimensions)
         if plan.audio_prefix_samples:

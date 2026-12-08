@@ -640,3 +640,90 @@ def compile_theme_production(namespace, construct_operation):
         R(construction=V("construction"), outputs=Map(V("rows"), G(V("item"), "/production")),
           objects=Map(V("rows"), G(V("item"), "/object")), constructionReceipt=G(V("constructCall"), "/receipt"),
           scope=C("task-state"), receiverModified=C(False))))
+
+
+def compile_theme_study(namespace, produce_operation):
+    """Compare two actual, controlled Theme constructions and realizations.
+
+    The selected producer is the same pinned native contract on both sides;
+    images and their construction remain that producer's outputs. A Theme
+    study retains actual rule/support/authority observations and exact controls,
+    never a synthetic claim of thematic or artistic acceptance.
+    """
+    from .owned.visual_study_native import retain_visual_study_function
+    from .owned.production_native import uuid_functions
+    functions=uuid_functions()
+    functions["visual.study.retain"]=retain_visual_study_function("K03",namespace)
+    sides=V("sides")
+    left=At(sides,C(0))
+    right=At(sides,C(1))
+    paths=I("/controlledPaths")
+    changes=I("/changedPaths")
+    controlled=lambda path:Q("eq",G(G(left,"/context"),path),G(G(right,"/context"),path))
+    changed=lambda path:Q("ne",G(G(left,"/context"),path),G(G(right,"/context"),path))
+    unique=lambda value:Q("eq",Len({"op":"unique","value":value}),Len(value))
+    side=V("side")
+    inputs=R(version=G(side,"/version"),context=G(side,"/context"),seed=I("/seed"),
+        maximumBranches=I("/maximumBranches"),maximumSolutions=I("/maximumSolutions"),
+        maximumFrontierStates=I("/maximumFrontierStates"),instruction=I("/instruction"),producer=I("/producer"))
+    reply={"op":"native.invoke","request":R(namespace=C(namespace),revision=C("self"),
+        operation=C(produce_operation),inputs=inputs)}
+    realized=L([
+        ("reply",reply),("result",G(V("reply"),"/result")),
+        ("index",G(side,"/solutionIndex")),
+        ("solution",At(Require(Both(Q("ge",V("index"),C(0)),
+            Q("lt",V("index"),Len(G(V("result"),"/construction/solutions")))),
+            G(V("result"),"/construction/solutions"),"actual-Theme-study-solution"),V("index"))),
+        ("originalObject",At(G(V("result"),"/objects"),V("index"))),
+        ("object",Merge(V("originalObject"),R(id=Call("identity",C(namespace),I("/seed"),
+            R(study=V("studyScope"),side=V("sideLabel"),actual=G(V("originalObject"),"/id"))),
+            payload=Merge(G(V("originalObject"),"/payload"),R(originalConstruction=G(V("originalObject"),"/id")))))),
+        ("production",G(At(G(V("result"),"/outputs"),V("index")),"/production")),
+        ("admission",Require(Both(G(V("solution"),"/verification/hardValid"),
+            G(V("solution"),"/support/valid"),G(V("solution"),"/authority/accepted"),
+            Q("gt",Len(G(V("production"),"/result/artifacts",C([]))),C(0)),
+            Q("gt",Len(G(V("production"),"/result/outputs",C([]))),C(0))),
+            C(True),"Theme-study-requires-actual-conforming-construction-and-produced-artwork"))],
+        R(selection=side,object=V("object"),solution=V("solution"),
+          artwork=Call("visual.study.retain",V("production"),I("/producer"),V("sideLabel"),V("studyScope")),
+          production=R(receipt=G(V("production"),"/receipt"),dependencies=G(V("production"),"/dependencies",C([]))),
+          constructionReceipt=G(V("result"),"/constructionReceipt"),
+          invocationReceipt=G(V("reply"),"/receipt"),
+          source=G(V("result"),"/construction/source")))
+    result=V("realizations")
+    baseline=At(result,C(0))
+    variation=At(result,C(1))
+    study_id={"op":"identity","namespace":C(namespace),"seed":R(
+        seed=I("/seed"),sides=sides,producer=I("/producer"),controls=paths,changes=changes),
+        "stream":"Theme-matched-native-study"}
+    return Program(L([
+        ("sides",Require(Q("eq",Len(I("/sides")),C(2)),I("/sides"),"two-complete-Theme-study-selections")),
+        ("controls",Require(Both(Q("gt",Len(paths),C(0)),unique(paths),unique(changes),
+            Q("eq",Len(Filter(paths,controlled(V("item")))),Len(paths)),
+            Q("eq",Len(Filter(changes,Q("in",V("item"),paths))),C(0)),
+            Q("eq",Len(Filter(changes,changed(V("item")))),Len(changes)),
+            Either(Q("gt",Len(changes),C(0)),Q("ne",G(left,"/version"),G(right,"/version")))),
+            Map(paths,R(path=V("item"),value=G(G(left,"/context"),V("item")))),
+            "actual-controlled-Theme-study-with-explicit-context-or-version-intervention")),
+        ("studyScope",{"op":"digest","domain":"actual-Theme-study/v1","value":R(sides=sides,producer=I("/producer"),seed=I("/seed"))}),
+        ("realizations",List(L([("side",left),("sideLabel",C("Baseline"))],realized),L([("side",right),("sideLabel",C("Variation"))],realized))),
+        ("id",study_id),
+        ("study",R(title=I("/title"),role=C("theme.variation"),
+            comparisons=List(R(label=C("Controlled Theme realization"),
+                reference=G(baseline,"/artwork/id"),generated=G(variation,"/artwork/id"),
+                referenceConstruction=G(baseline,"/object/id"),generatedConstruction=G(variation,"/object/id"),
+                producer=I("/producer"),controlledConditions=V("controls"),
+                changedConditions=Map(changes,R(path=V("item"),before=G(G(left,"/context"),V("item")),
+                    after=G(G(right,"/context"),V("item")))),
+                referenceVerification=G(baseline,"/solution/verification"),
+                generatedVerification=G(variation,"/solution/verification"))),
+            realizations=Map(result,R(selection=G(V("item"),"/selection"),construction=G(V("item"),"/object/id"),
+                artwork=G(V("item"),"/artwork/id"),provenance=G(V("item"),"/artwork/provenance"),
+                constructionReceipt=G(V("item"),"/constructionReceipt"))),seed=I("/seed"),sourceIndependentAuthorityRetained=C(True),
+            empiricalAcceptance=C("pending"),status=C("constructed-unaccepted")))],
+        R(artifacts=Map(result,G(V("item"),"/artwork/artifact")),
+          objects=Concat(Map(result,G(V("item"),"/object")),Fold(result,C([]),Concat(V("acc"),G(V("item"),"/artwork/objects"))),
+            List(R(id=V("id"),kind=C("Object"),type=C("theme:constructed-study"),authority=C(namespace),payload=V("study")))),
+            outputs=List(V("id")),realizations=Map(result,R(selection=G(V("item"),"/selection"),
+              construction=G(V("item"),"/object/id"),artwork=G(V("item"),"/artwork/id"),
+              provenance=G(V("item"),"/artwork/provenance"))),scope=C("task-state"),receiverModified=C(False))),functions)

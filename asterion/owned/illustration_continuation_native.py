@@ -11,6 +11,7 @@ from .contracts import OwnedFault
 from ..knowledge_providers import C,V,I,G,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Len,Merge,Concat,Both,Either,Require,Entries,Obj,Program
 from .production_native import uuid_functions,value_functions,native_invocation,native_result,scoped_request
 from .construction_native import native_functions,condition_bindings
+from .visual_knowledge_native import visual_knowledge_functions
 from .illustration_native import drawing_profile,drawing_functions
 from .visual_tiling_native import _request
 
@@ -29,7 +30,7 @@ def drawing_task_program(namespace,plan,operations):
         raise OwnedFault("incomplete_plan","Native drawing continuation requires its actual source decoder and conventional raster encoder")
     call=lambda name,*args:Call("drawing.task."+name,*args)
     request=call("request");captured=I("/request");context=V("taskContext");state=V("state")
-    functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"])}
+    functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"]),**visual_knowledge_functions()}
     # Numerical helpers originally consume the ordinary request. They read
     # this same captured request when called from a durable task activation.
     functions=_request(functions,request)
@@ -45,15 +46,22 @@ def drawing_task_program(namespace,plan,operations):
     # An already retained editable drawing continues through its own exact
     # geometry. The learned proposal decoder is needed only for a new proposal.
     learned=L([("encoded",invoke("context",R(text=G(request,"/instruction")))),
-        *_request(condition_bindings(request),request),
+        ("construction_context",Call("construction.context",G(V("visual_knowledge"),"/native"),G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
+        ("encoded",Merge(V("encoded"),R(context=G(V("construction_context"),"/context"),mask=G(V("construction_context"),"/mask")))),
         ("decoded",invoke("drawing",R(context_tensor=G(V("encoded"),"/context"),context_mask=G(V("encoded"),"/mask"))))],
         Merge(V("decoded"),R(sourceNativeConstruction=G(V("construction_context"),"/retained"))))
-    initial=L([("decoded",T(Q("eq",G(request,"/nativeDrawing",C(None)),C(None)),learned,
-            R(complete=C(True),values=List(R(value=G(request,"/nativeDrawing"),tokens=C([]))),sourceNativeConstruction=G(request,"/nativeConstruction",C(None))))),
+    supplied=G(request,"/nativeDrawing",C(None))
+    initial=L([("visual_knowledge",Call("visual.knowledge",request)),
+        ("drawingSource",Require(Both(Q("eq",G(V("visual_knowledge"),"/physical"),C(None)),
+            Either(Q("eq",G(V("visual_knowledge"),"/drawing"),C(None)),Q("eq",supplied,C(None)))),
+            T(Q("ne",G(V("visual_knowledge"),"/drawing"),C(None)),G(V("visual_knowledge"),"/drawing"),supplied),
+            "one-actual-native-drawing-authority-and-no-incompatible-physical-scene")),
+        ("decoded",T(Q("eq",V("drawingSource"),C(None)),learned,
+            R(complete=C(True),values=List(R(value=V("drawingSource"),tokens=C([]))),sourceNativeConstruction=G(V("visual_knowledge"),"/native")))),
         ("proposals",Require(Both(G(V("decoded"),"/complete"),Q("gt",Len(G(V("decoded"),"/values")),C(0)),Q("le",Len(G(V("decoded"),"/values")),C(p["maximumCandidates"]))),
             G(V("decoded"),"/values"),"complete-bounded-actual-drawing-proposal-domain"))],
         R(schema=C("asterion.analytic-drawing-task-state/1"),phase=C("candidate"),candidate=C(0),proposals=V("proposals"),trials=C([]),
-            sourceNativeConstruction=G(V("decoded"),"/sourceNativeConstruction"),current=C(None),native=C(None),chosen=C(None),styleInvocation=C(None),authority=C([])))
+            sourceNativeConstruction=G(V("decoded"),"/sourceNativeConstruction"),knowledgeCooperation=G(V("visual_knowledge"),"/retained"),current=C(None),native=C(None),chosen=C(None),styleInvocation=C(None),authority=C([])))
     define("initialize",[],initial)
     editable_valid=T(Q("eq",V("editable"),C(None)),C(True),Both(Q("eq",Len({"op":"unique","value":V("editable")}),Len(V("editable"))),
         Q("eq",Len(Filter(V("editable"),Q("in",V("item"),Map(G(V("candidateState"),"/parameters"),G(V("parameter"),"/id"),"parameter")))),Len(V("editable")))))
@@ -121,8 +129,8 @@ def drawing_task_program(namespace,plan,operations):
         Merge(state,R(cursor=Z("add",G(state,"/cursor"),C(1)),strokes=bounded(Concat(G(state,"/strokes"),stroke("one",At(G(state,"/native/paths"),G(state,"/cursor"))))))))
     define("stroke",["state"],strokes)
     styled=L([("source",G(request,"/styleSource",C(None)))],T(Q("eq",V("source"),C(None)),Merge(state,R(phase=C("authority"),styleInvocation=C(None))),L([
-        ("reply",{"op":"native.invoke","request":scoped_request(V("source"),operation=G(V("source"),"/operation"),inputs=R(native=G(state,"/native"),protectedFeatures=protected,seed=G(request,"/seed")))})],
-        Merge(state,R(phase=C("authority"),native=G(V("reply"),"/result/native"),styleInvocation=R(source=V("source"),receipt=remove(V("reply"),["result"]),
+        ("reply",{"op":"native.invoke","request":scoped_request(V("source"),operation=G(V("source"),"/operation"),expectedContract=C("asterion.style.apply/1"),inputs=R(native=G(state,"/native"),protectedFeatures=protected,seed=G(request,"/seed")))})],
+        Merge(state,R(phase=C("authority"),native=Require(Both(Q("eq",G(V("reply"),"/result/receiverModified"),C(False)),Q("eq",G(V("reply"),"/result/protectedFeatures"),protected)),G(V("reply"),"/result/native"),"actual-native-Art-Style-protected-feature-cooperation"),styleInvocation=R(source=V("source"),receipt=remove(V("reply"),["result"]),
             result=remove(G(V("reply"),"/result"),["native"]),nativeDigest={"op":"digest","domain":"actual-styled-drawing/v1","value":G(V("reply"),"/result/native")}))))))
     define("style",["state"],styled)
     authority=L([("sourceSolution",Call("drawing.solve/finish-bound",G(state,"/chosen/state"),solver_context,G(state,"/chosen/iterate"))),
@@ -137,7 +145,7 @@ def drawing_task_program(namespace,plan,operations):
         dispatch=T(Q("eq",G(state,"/phase"),C(phase)),call(phase,state),dispatch)
     define("advance",["state"],Require(Q("in",G(state,"/phase"),C(["candidate","solve","trial","select","project-prepare","project","paint","contour-prepare","contour","curve","curve-select","stroke","style","authority","export","unresolved"])),dispatch,"actual-drawing-continuation-phase"))
     construction=R(native=G(state,"/native"),trials=G(state,"/trials"),selected=G(state,"/chosen"),styleInvocation=G(state,"/styleInvocation"),authorityInvocations=G(state,"/authority"),
-        sourceNativeConstruction=G(state,"/sourceNativeConstruction"),protectedFeatures=protected,independentAnatomyAppearanceAcceptance=C("pending"),continuationScope=V("scope"))
+        sourceNativeConstruction=G(state,"/sourceNativeConstruction"),knowledgeCooperation=G(state,"/knowledgeCooperation"),protectedFeatures=protected,independentAnatomyAppearanceAcceptance=C("pending"),continuationScope=V("scope"))
     final=native_result("E01",namespace,plan,payload=Merge(G(state,"/native"),R(native2D=C(True),analyticConstruction=C(True),independentOutputVerification=C("pending"))),
         construction=construction,encoded=V("png"),format_="png",medium="media:image")
     unresolved=native_result("E01",namespace,plan,payload=R(state=C("unresolved-analytic-drawing"),globalInfeasibilityProved=C(False),reason=C("No proposed construction satisfied its actual anatomical and declared hard constraints.")),construction=construction)

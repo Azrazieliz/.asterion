@@ -300,8 +300,9 @@ def drawing_functions(profile,extent):
 def drawing_program(namespace,plan,operations):
     from .production_native import uuid_functions,value_functions,native_invocation,native_result,scoped_request
     from .construction_native import native_functions,condition_bindings
+    from .visual_knowledge_native import visual_knowledge_functions
     p=drawing_profile(plan["drawing_profile"]);entries={key:operations[name] for key,name in plan["entries"].items()}
-    functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"])}
+    functions={**uuid_functions(),**value_functions(),**native_functions(namespace,plan,entries),**drawing_functions(p,plan["extent"]),**visual_knowledge_functions()}
     inputs=I("")
     # Foreign construction remains native computation. The source verifier is
     # invoked on this actual image state and the retained structural state,
@@ -322,9 +323,14 @@ def drawing_program(namespace,plan,operations):
         ("visibility",T(Q("eq",G(V("solution"),"/state"),C("native-hard-obligations-satisfied")),
             Call("drawing.paint.visibility",G(V("solution"),"/native"),G(inputs,"/visibilityChecks",C([]))),R(accepted=C(False),rows=C([]))))],
         R(proposal=V("proposal"),solution=V("solution"),geometricVisibility=V("visibility")))
-    source=G(inputs,"/nativeDrawing",C(None))
+    supplied=G(inputs,"/nativeDrawing",C(None))
+    source=V("drawingSource")
     values=[("encoded",G(native_invocation(namespace,entries["context"],R(text=G(inputs,"/instruction"))),"/result")),
-        *condition_bindings(inputs),
+        *condition_bindings(inputs,visual=True),
+        ("drawingSource",Require(Both(Q("eq",G(V("visual_knowledge"),"/physical"),C(None)),
+            Either(Q("eq",G(V("visual_knowledge"),"/drawing"),C(None)),Q("eq",supplied,C(None)))),
+            T(Q("ne",G(V("visual_knowledge"),"/drawing"),C(None)),G(V("visual_knowledge"),"/drawing"),supplied),
+            "one-actual-native-drawing-authority-and-no-incompatible-physical-scene")),
         ("decoded",T(Q("eq",source,C(None)),G(native_invocation(namespace,entries["drawing"],R(context_tensor=G(V("encoded"),"/context"),context_mask=G(V("encoded"),"/mask"))),"/result"),
             R(complete=C(True),values=List(R(value=source,tokens=C([])))))),
         ("proposals",Require(Both(G(V("decoded"),"/complete"),Q("gt",Len(G(V("decoded"),"/values")),C(0)),
@@ -338,9 +344,11 @@ def drawing_program(namespace,plan,operations):
     selected=L([("chosen",G(Call("choose",R(complete=C(True),values=Map(V("feasible"),R(value=V("item")))),G(inputs,"/seed"),G(inputs,"/deterministic",C(False))),"/value")),
         ("native",Call("drawing.paint.finish",G(V("chosen"),"/solution/native"))),
         ("style",G(inputs,"/styleSource",C(None))),
-        ("styled",T(Q("eq",V("style"),C(None)),C(None),{"op":"native.invoke","request":scoped_request(V("style"),operation=G(V("style"),"/operation"),
+        ("styled",T(Q("eq",V("style"),C(None)),C(None),{"op":"native.invoke","request":scoped_request(V("style"),operation=G(V("style"),"/operation"),expectedContract=C("asterion.style.apply/1"),
             inputs=R(native=V("native"),protectedFeatures=protected,seed=G(inputs,"/seed")))})),
-        ("native",T(Q("eq",V("styled"),C(None)),V("native"),G(V("styled"),"/result/native"))),
+        ("native",T(Q("eq",V("styled"),C(None)),V("native"),Require(Both(
+            Q("eq",G(V("styled"),"/result/receiverModified"),C(False)),Q("eq",G(V("styled"),"/result/protectedFeatures"),protected)),
+            G(V("styled"),"/result/native"),"actual-native-Art-Style-protected-feature-cooperation"))),
         ("authority",Map(G(inputs,"/authorityChecks",C([])),L([("reply",{"op":"native.invoke","request":scoped_request(G(V("check"),"/source"),
             operation=G(V("check"),"/source/operation"),inputs=R(native=V("native"),construction=G(V("chosen"),"/solution"),protectedFeatures=protected))})],
             R(source=G(V("check"),"/source"),reply=V("reply"),accepted=Q("eq",At(G(V("reply"),"/result"),G(V("check"),"/acceptedRole")),C(True)))),"check")),
@@ -348,9 +356,9 @@ def drawing_program(namespace,plan,operations):
         ("encoded_output",G(native_invocation(namespace,entries["drawing_export"],R(media=V("native"))),"/result"))],
         native_result("E01",namespace,plan,payload=Merge(V("native"),R(native2D=C(True),analyticConstruction=C(True),independentOutputVerification=C("pending"))),
             construction=R(native=V("native"),trials=V("trials"),selected=V("chosen"),styleInvocation=V("styled"),authorityInvocations=V("authority"),
-                sourceNativeConstruction=G(V("construction_context"),"/retained"),protectedFeatures=protected,independentAnatomyAppearanceAcceptance=C("pending")),
+                sourceNativeConstruction=G(V("construction_context"),"/retained"),knowledgeCooperation=G(V("visual_knowledge"),"/retained"),protectedFeatures=protected,independentAnatomyAppearanceAcceptance=C("pending")),
             encoded=V("encoded_output"),format_="png",medium="media:image"))
     unresolved=native_result("E01",namespace,plan,payload=R(state=C("unresolved-analytic-drawing"),globalInfeasibilityProved=C(False),
-        reason=C("No proposed construction satisfied its actual anatomical and declared hard constraints.")),construction=R(trials=V("trials"),sourceNativeConstruction=G(V("construction_context"),"/retained")))
+        reason=C("No proposed construction satisfied its actual anatomical and declared hard constraints.")),construction=R(trials=V("trials"),sourceNativeConstruction=G(V("construction_context"),"/retained"),knowledgeCooperation=G(V("visual_knowledge"),"/retained")))
     body=L(values,T(Q("gt",Len(V("feasible")),C(0)),selected,Merge(unresolved,R(state=C("unresolved-analytic-drawing")))))
     return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,"body":body}

@@ -1,0 +1,249 @@
+//! Generic media projection over an already authorized immutable resource.
+//! The caller supplies the existing native resource reader and grant. This
+//! module cannot resolve a package, source, selector, lease, or host path.
+use crate::{owned_inference,owned_video::{ImageByteSource,ProjectionGrid,decode_png_managed_projection,decode_png_exact_tile,decode_jpeg_managed_projection,decode_jpeg_exact_tile,decode_webp_managed_projection,decode_webp_exact_tile,image_color},operative::Budget,Result};
+use serde_json::{json,Value};
+
+const MAX_BLOCK:usize=1<<20;
+struct CachedResource<'a,'b,F>{
+    length:usize,block:usize,cache_start:usize,cache:Vec<u8>,
+    read_cap:u64,budget:&'a mut Budget<'b>,read:F,
+}
+impl<'a,'b,F> ImageByteSource for CachedResource<'a,'b,F>
+where F:FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>{
+    fn len(&self)->usize{self.length}
+    fn read_at(&mut self,mut offset:usize,mut out:&mut[u8])->Result<()>{
+        if offset.checked_add(out.len()).is_none_or(|end|end>self.length){
+            return Err("E_RANGE: bounded original resource range".into());
+        }
+        while !out.is_empty(){
+            self.budget.check()?;
+            if self.cache.is_empty()||offset<self.cache_start||offset-self.cache_start>=self.cache.len(){
+                // Discard the old block before admitting a new native read.
+                // The resource reader itself charges its authenticated
+                // physical chunk, not merely the selected logical slice.
+                self.cache=Vec::new();
+                let start=offset/self.block*self.block;
+                let end=start.saturating_add(self.block).min(self.length);
+                let read=&mut self.read;
+                let bytes=self.budget.with_memory_cap(self.read_cap,|budget|
+                    read(u64::try_from(start)?,u64::try_from(end)?,budget))?;
+                if bytes.len()!=end-start{return Err("E_INTEGRITY: exact native source range".into());}
+                self.cache_start=start;self.cache=bytes;
+            }
+            let start=offset-self.cache_start;
+            let take=(self.cache.len()-start).min(out.len());
+            self.budget.charge(u64::try_from(take)?.div_ceil(16)+1,0)?;
+            out[..take].copy_from_slice(&self.cache[start..start+take]);
+            offset+=take;out=&mut out[take..];
+        }
+        Ok(())
+    }
+}
+fn positive(v:&Value,key:&str)->Result<u64>{
+    v[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_TYPE: explicit bounded source {key}").into())
+}
+fn extent<const N:usize>(v:&Value,name:&str)->Result<[u32;N]>{
+    let array=v.as_array().filter(|a|a.len()==N).ok_or_else(||format!("E_TYPE: {name}"))?;
+    let mut result=[0u32;N];
+    for(i,x)in array.iter().enumerate(){result[i]=u32::try_from(x.as_u64().ok_or("E_TYPE: integer image coordinate")?)?;}
+    Ok(result)
+}
+pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
+    read:impl FnMut(u64,u64,&mut Budget<'b>)->Result<Vec<u8>>)->Result<Value>{
+    b.check()?;
+    let(codec,mime,implementation)=match(q["codec"].as_str(),info["mime"].as_str()){
+        (Some("png"),Some("image/png"))=>("png","image/png","authenticated-range-png-scanline-adam7"),
+        (Some("jpeg"),Some("image/jpeg"))=>("jpeg","image/jpeg","authenticated-range-jpeg-mcu-strips"),
+        (Some("webp"),Some("image/webp"))=>("webp","image/webp","authenticated-range-webp-rolling-scanlines"),
+        _=>return Err("E_UNSUPPORTED: bounded authenticated resource codec".into())
+    };
+    let size=positive(info,"size")?;
+    if size>positive(q,"maximumSourceBytes")?{
+        return Err("E_RESOURCE_EXHAUSTED: exact original compressed extent".into());
+    }
+    let expected=info["sha256"].as_str().filter(|s|s.len()==64&&s.bytes().all(|v|v.is_ascii_hexdigit()))
+        .ok_or("E_INTEGRITY: immutable original SHA-256 required")?;
+    let maximum=usize::try_from(positive(q,"maximumPixels")?)?;
+    let output=extent::<2>(&q["conditioningExtent"],"conditioned image [width,height]")?;
+    if output.contains(&0){return Err("E_TYPE: positive conditioned image extent".into());}
+    let window=if q["window"].is_null(){None}else{Some(extent::<4>(&q["window"],"oriented source window [x,y,width,height]")?)};
+    let mode=match q.get("mode"){None=>"conditioning",Some(v)=>v.as_str().ok_or("E_TYPE: actual image source projection mode")?};
+    let exact=mode=="exact-source-tile";
+    let source_window=mode=="native-source-window";
+    let native_tile=exact||source_window;
+    let linear_source=q.get("linearSourcePixels").map(|v|v.as_bool().ok_or("E_TYPE: linear source pixel request")).transpose()?.unwrap_or(false);
+    if linear_source&&!exact{return Err("E_TYPE: linear source samples require an exact source tile".into());}
+    let grid=if mode=="scaled-source-tile"{
+        let canvas=extent::<2>(&q["outputCanvas"],"global reference output canvas [width,height]")?;
+        let origin=extent::<2>(&q["origin"],"global reference tile origin [x,y]")?;
+        let area=u64::from(canvas[0]).checked_mul(u64::from(canvas[1])).ok_or("E_LIMIT: global reference canvas")?;
+        if canvas.contains(&0)||area>u64::try_from(maximum)?||origin[0]>=canvas[0]||origin[1]>=canvas[1]||window.is_some(){
+            return Err("E_SCOPE: actual global reference output tile and canvas".into());}
+        Some(ProjectionGrid{canvas,origin})
+    }else if native_tile||mode=="conditioning"{None}else{return Err("E_TYPE: actual image source projection mode".into());};
+    let origin=if native_tile{Some(extent::<2>(&q["origin"],"oriented native source tile origin")?)}else{None};
+    if native_tile&&window.is_some(){return Err("E_TYPE: native source tiles do not resample a window".into());}
+    let channels=positive(q,"conditioningChannels")?;
+    if !matches!(channels,3|4){return Err("E_TYPE: native image conditioning channels".into());}
+    let pixels=u64::from(output[0]).checked_mul(u64::from(output[1])).ok_or("E_LIMIT: source conditioning pixel extent")?;
+    if pixels>u64::try_from(maximum)?{return Err("E_RESOURCE_EXHAUSTED: source conditioning output pixel grant".into());}
+    let elements=pixels.checked_mul(channels).ok_or("E_LIMIT: source conditioning tensor extent")?;
+    let result_elements=if exact{pixels.checked_mul(channels+4+if linear_source{3}else{0}).ok_or("E_LIMIT: exact source tile result extent")?}else{elements};
+    let retained=result_elements.checked_mul(64).ok_or("E_LIMIT: source conditioning result memory")?;
+    // Disjoint ceilings for the actual source reader (including its cache)
+    // and the live decoder/result. The caller has already accounted the
+    // enclosing resource descriptor and query envelope.
+    let available=b.limits.memory_bytes;
+    let read_cap=available/3;
+    let numeric_cap=available.checked_sub(read_cap).ok_or("E_RESOURCE_EXHAUSTED: image source memory partition")?;
+    let block=usize::try_from((MAX_BLOCK as u64).min(read_cap/8).min(b.limits.output_bytes))?;
+    if block==0||read_cap<131072{return Err("E_RESOURCE_EXHAUSTED: bounded original range cache".into());}
+    let work_limit=b.limits.work;
+    let remaining=work_limit.checked_sub(b.work).ok_or("E_INVARIANT: remaining source work")?;
+    // Keep source-read accounting and numerical work disjoint. Both are
+    // reconciled even when an unsupported, corrupt or revoked input fails.
+    let read_work=remaining/2;
+    let mut numeric=owned_inference::Budget::new(numeric_cap,remaining-read_work);
+    let cancel=b.cancellation();
+    numeric.reserve(retained)?;
+    b.limits.work=b.work.checked_add(read_work).ok_or("E_LIMIT: source read work ceiling")?;
+    let outcome=(||->Result<Value>{
+        let mut source=CachedResource{length:usize::try_from(size)?,block,cache_start:0,cache:Vec::new(),
+            read_cap,budget:b,read};
+        let profile=image_color::read_profile(&mut source,codec,&mut numeric,cancel)?;
+        let png_color=if codec=="png"&&profile.is_none(){image_color::read_png_color(&mut source,&mut numeric,cancel)?}else{None};
+        let transform=if let Some(raw)=&profile{
+            numeric.reserve(image_color::PROFILE_WORKSPACE)?;
+            numeric.charge(u64::try_from(raw.len())?.checked_mul(64).and_then(|v|v.checked_add(1<<20)).ok_or("E_LIMIT: actual ICC initialization work")?,cancel)?;
+            Some(image_color::ColorTransform::new(raw)?)
+        }else if let Some(color)=png_color{numeric.charge(4096,cancel)?;Some(image_color::ColorTransform::new_png(color)?)}else{None};
+        let profile_digest=profile.as_ref().map(|raw|{
+            use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))
+        });
+        if let Some(origin)=origin{
+            let tile=if codec=="png"{decode_png_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
+                else if codec=="jpeg"{decode_jpeg_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?}
+                else{decode_webp_exact_tile(&mut source,maximum,origin,output,&mut numeric,cancel)?};
+            let retained_bytes=pixels.checked_mul(8).ok_or("E_LIMIT: exact source tile allocation")?;
+            let result=(||->Result<Value>{
+                if !tile.digest.eq_ignore_ascii_case(expected){return Err("E_INTEGRITY: exact source tile digest mismatch".into());}
+                if tile.icc_present!=profile.is_some()||tile.png_color!=png_color||transform.is_some()&&(tile.other_color_metadata||tile.srgb_intent.is_some()){
+                    return Err("E_CONFLICT: actual source ICC and competing color metadata".into());
+                }
+                if (source_window||linear_source)&&tile.other_color_metadata{
+                    return Err("E_CAPABILITY: interpreted source samples require admitted original color authority".into());
+                }
+                numeric.charge(result_elements,cancel)?;
+                let n=usize::try_from(pixels)?;let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
+                values.resize(usize::try_from(elements)?,0f32);
+                let mut codes=Vec::new();
+                if exact{codes.try_reserve_exact(usize::try_from(pixels.checked_mul(4).ok_or("E_LIMIT: exact code extent")?)?)?;}
+                let mut linear_values=Vec::<f64>::new();
+                if linear_source&&transform.is_some(){let count=usize::try_from(pixels.checked_mul(3).ok_or("E_LIMIT: exact linear RGB extent")?)?;linear_values.try_reserve_exact(count)?;linear_values.resize(count,0.);}
+                if exact{for channel in 0..4{for pixel in &tile.pixels{codes.push(pixel[channel]);}}}
+                let valid=[output[0].min(tile.extent[0].checked_sub(origin[0]).ok_or("E_SCOPE: native window x")?),
+                    output[1].min(tile.extent[1].checked_sub(origin[1]).ok_or("E_SCOPE: native window y")?)];
+                let ow=usize::try_from(output[0])?;
+                for (i,pixel) in tile.pixels.iter().enumerate(){
+                    if source_window&&(i%ow>=valid[0]as usize||i/ow>=valid[1]as usize){continue;}
+                    let mut converted=pixel.map(|v|f64::from(((u32::from(v)+128)/257)as u8)/255.);
+                    if let Some(transform)=&transform{
+                        numeric.charge(1024,cancel)?;
+                        let rgb=transform.linear([f64::from(pixel[0])/65535.,f64::from(pixel[1])/65535.,f64::from(pixel[2])/65535.])?;
+                        for k in 0..3{converted[k]=image_color::srgb(rgb[k]);if linear_source{linear_values[k*n+i]=rgb[k];}}
+                    }
+                    for channel in 0..channels as usize{values[channel*n+i]=(converted[channel]*2.-1.)as f32;}
+                }
+                if let Some(raw)=profile.as_ref().filter(|_|exact){
+                    // Account the full portable metadata tree separately
+                    // from pixels and transform workspace.
+                    numeric.reserve(u64::try_from(raw.len())?.checked_mul(64).ok_or("E_LIMIT: original ICC metadata projection")?)?;
+                }
+                Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
+                    "sourcePixels":if exact{json!({"shape":[1,4,output[1],output[0]],"values":codes,"sampleFormat":"uint16-expanded-rgba"})}else{Value::Null},
+                    "linearSourcePixels":if linear_source&&transform.is_some(){json!({"shape":[1,3,output[1],output[0]],"values":linear_values,"sampleFormat":"extended-linear-srgb"})}else{Value::Null},
+                    "sourceSha256":tile.digest,"native":{"mime":mime,"width":tile.extent[0],"height":tile.extent[1],
+                        "sourceBitDepth":tile.depth,"srgbIntent":tile.srgb_intent,"otherColorMetadata":tile.other_color_metadata,
+                        "iccProfile":profile.as_ref().filter(|_|exact).map(|raw|image_color::descriptor(raw)),"iccProfileSha256":profile_digest,
+                        "pngColor":png_color.filter(|_|exact).map(|v|v.descriptor()),"pngColorSha256":png_color.map(|v|v.digest()),
+                        "conditioningColorSpace":if profile.is_some(){"sRGB-from-authenticated-original-ICC"}else if png_color.is_some(){"sRGB-from-authenticated-original-PNG-color"}else{"native-source-code-values"},
+                        "originalResourcePreserved":true,"presentationOrientationApplied":true,
+                        "conditioning":{"origin":origin,"extent":output,"validExtent":valid,
+                            "padding":if source_window{"zero-conditioning-outside-canvas"}else{"replicated-edge-outside-canvas"},
+                            "implementation":match codec{"png"=>"authenticated-range-png-exact-tile","jpeg"=>"authenticated-range-jpeg-native-decoded-tile",_=>"authenticated-range-webp-native-decoded-tile"},"fullOriginalDecodedCanvasRetained":false,
+                            "fullOriginalCompressedProjectionRetained":false}}}))
+            })();
+            drop(tile);numeric.release(retained_bytes);return result;
+        }
+        let(image,(width,height),selected,digest)=if codec=="png"{
+            decode_png_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?
+        }else if codec=="jpeg"{decode_jpeg_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?}
+        else{decode_webp_managed_projection(&mut source,maximum,window,output,grid,transform.as_ref(),true,&mut numeric,cancel)?};
+        let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
+        if !digest.eq_ignore_ascii_case(expected){
+            drop(image);numeric.release(rgba_bytes);
+            return Err("E_INTEGRITY: authenticated original SHA-256 mismatch".into());
+        }
+        let converted=(||->Result<Vec<f32>>{
+            numeric.charge(elements,cancel)?;
+            let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
+            for channel in 0..channels as usize{for pixel in image.pixels(){
+                values.push(f32::from(pixel[channel])/127.5-1.0);
+            }}
+            Ok(values)
+        })();
+        drop(image);numeric.release(rgba_bytes);
+        let values=converted?;
+        Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
+            "sourceSha256":digest,"native":{"mime":mime,"width":width,"height":height,
+                "originalResourcePreserved":true,"presentationOrientationApplied":true,
+                "colorSpace":if transform.is_some(){"sRGB from authenticated original complete color authority; linear-light premultiplied filtering"}else{"actual decoded source code values; original color-profile bytes retained"},
+                "iccProfileSha256":profile_digest,"pngColorSha256":png_color.map(|v|v.digest()),
+                "conditioning":{"width":output[0],"height":output[1],"channels":channels,"filter":"lanczos3",
+                    "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
+                    "globalOutputGrid":grid.map(|g|json!({"canvas":g.canvas,"origin":g.origin,"padding":"replicated-edge-outside-canvas"})),
+                    "implementation":implementation,"fullOriginalDecodedCanvasRetained":false,
+                    "fullOriginalCompressedProjectionRetained":false,"canonicalRepresentationReplaced":false}}}))
+    })();
+    b.limits.work=work_limit;
+    b.record_observed(numeric.work,0,true)?;
+    let value=outcome?;
+    b.check()?;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod future_tests{
+    use super::*;
+    use crate::operative::Limits;
+    use sha2::{Digest,Sha256};
+    use std::{cell::Cell,sync::atomic::AtomicBool};
+    #[test]
+    fn exact_range_only_and_forged_source_digest()->Result<()>{
+        use image::ImageEncoder;
+        let mut bytes=Vec::new();
+        let pixels=vec![71u8;32*16*4];
+        image::codecs::png::PngEncoder::new(&mut bytes).write_image(&pixels,32,16,image::ExtendedColorType::Rgba8)?;
+        let digest=format!("{:x}",Sha256::digest(&bytes));
+        let info=json!({"size":bytes.len(),"mime":"image/png","sha256":digest});
+        let q=json!({"codec":"png","maximumSourceBytes":65536,"maximumPixels":512,"conditioningExtent":[7,5],"conditioningChannels":4,"window":null});
+        let cancel=AtomicBool::new(false);
+        let reads=Cell::new(0);
+        let mut budget=Budget::new(Limits{work:100_000_000,read_bytes:1<<20,output_bytes:1<<20,memory_bytes:8<<20,depth:32,branches:1000},&cancel);
+        let result=condition(&q,&info,&mut budget,|a,z,b|{
+            assert!(z-a<=MAX_BLOCK as u64);reads.set(reads.get()+1);
+            b.charge(z-a,z-a)?;Ok(bytes[a as usize..z as usize].to_vec())
+        })?;
+        assert_eq!(result["sourceSha256"],info["sha256"]);
+        assert_eq!(result["pixels"]["shape"],json!([1,4,5,7]));
+        assert!(reads.get()>0&&budget.read_bytes>0&&budget.work>0);
+        let mut bad=info;bad["sha256"]=json!("0".repeat(64));
+        let previous=budget.work;
+        assert!(condition(&q,&bad,&mut budget,|a,z,b|{
+            b.charge(z-a,z-a)?;Ok(bytes[a as usize..z as usize].to_vec())
+        }).is_err());
+        assert!(budget.work>previous);
+        Ok(())
+    }
+}

@@ -131,9 +131,14 @@ def native_functions(namespace, plan, entries):
     return functions
 
 
-def condition_bindings(inputs):
+def condition_bindings(inputs, *, visual=False):
+    if visual:
+        from .visual_knowledge_native import visual_knowledge_bindings
+        source = [*visual_knowledge_bindings(inputs), ("native_construction", get(var("visual_knowledge"), "/native"))]
+    else:
+        source = [("native_construction", get(inputs, "/nativeConstruction", None))]
     return [
-        ("native_construction", get(inputs, "/nativeConstruction", None)),
+        *source,
         ("construction_context", call("construction.context", var("native_construction"), get(var("encoded"), "/context"), get(var("encoded"), "/mask"))),
         ("encoded", merge(var("encoded"), record(context=get(var("construction_context"), "/context"), mask=get(var("construction_context"), "/mask")))),
     ]

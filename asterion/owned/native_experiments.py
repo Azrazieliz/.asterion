@@ -25,6 +25,7 @@ from .ownership import MemoryOwner, inventory
 from .package_observation import native_deadline, observe_three_readers, ReaderGrant
 from .experiment_authority import ExperimentCapability, HOST_METHODS, SENSITIVE_FIELDS, operation_capability
 from .native_backend import _native_grant
+from .retained_trial import RetainedTrialStore, RetainedTrial, CombinedSources
 
 
 def fail(code, message, **details):
@@ -67,6 +68,58 @@ def exact_pointer(value, pointer):
         else:
             fail("missing_observation", "Frozen experiment refers to an absent actual result", pointer=pointer)
     return current
+
+
+def artifact_set_contains(policy, identity):
+    prefix = policy["prefix"] + "-"
+    if not identity.startswith(prefix):
+        return False
+    suffix = identity[len(prefix):]
+    return suffix.isascii() and suffix.isdecimal() and (suffix == "0" or not suffix.startswith("0"))
+
+
+def artifact_selections(step, result, budget):
+    """Select all actual conventional members of a bounded retained result.
+
+    Native high-resolution studies include internal tile resources. PNG
+    membership is selected from the actual returned resource handles, not
+    assumed from a fixed artifact index or a candidate filename.
+    """
+    for export in step.get("artifacts", ()):
+        budget.charge(work=1)
+        if not isinstance(export, dict) or set(export) != {"id", "pointer"}:
+            fail("invalid_artifact", "An individual artifact requires an exact observed handle selector")
+        yield export["id"], exact_pointer(result, export["pointer"]), None
+    for policy in step.get("artifactSets", ()):
+        if (not isinstance(policy, dict) or set(policy) != {"prefix", "pointer", "mediaType", "minimumCount", "maximumCount"}
+                or not isinstance(policy["prefix"], str) or not policy["prefix"]
+                or not isinstance(policy["mediaType"], str) or not policy["mediaType"]
+                or type(policy["minimumCount"]) is not int or type(policy["maximumCount"]) is not int
+                or not 1 <= policy["minimumCount"] <= policy["maximumCount"] <= 4096):
+            fail("invalid_artifact", "A retained collection needs its independently frozen media and extent")
+        rows = exact_pointer(result, policy["pointer"])
+        if not isinstance(rows, list):
+            fail("invalid_artifact", "Actual retained resource collection is not a list")
+        count = 0
+        resources = set()
+        with MemoryOwner(budget) as owner:
+            for handle in rows:
+                budget.charge(work=1)
+                if not isinstance(handle, dict) or not isinstance(handle.get("mime"), str):
+                    fail("invalid_artifact", "Actual retained collection contains an invalid resource descriptor")
+                if handle["mime"] != policy["mediaType"]:
+                    continue
+                resource = handle.get("resource")
+                if not isinstance(resource, str) or resource in resources:
+                    fail("invalid_artifact", "Actual conventional collection repeats or lacks a resource identity")
+                resources.add(resource)
+                owner.claim(resources)
+                if count >= policy["maximumCount"]:
+                    fail("incompatible_output", "Actual retained collection exceeds its frozen membership limit")
+                yield policy["prefix"] + "-" + str(count), handle, policy["mediaType"]
+                count += 1
+            if count < policy["minimumCount"]:
+                fail("incompatible_output", "Actual retained collection omits required conventional outputs")
 
 
 def resolve_observed(value, observations, budget, depth=0):
@@ -126,6 +179,9 @@ class ExperimentFile:
     writable_root: Path | None = None
     allowed_effects: frozenset[str] = frozenset()
     operation_capabilities: dict[str, ExperimentCapability] = field(default_factory=dict)
+    # Independently prepared, read-only physical package variants. Neither
+    # their paths nor their authority may be supplied by a trial request.
+    closure_variants: dict[str, Path] = field(default_factory=dict)
 
     def validate(self):
         path = self.path.resolve(strict=True)
@@ -147,6 +203,12 @@ class ExperimentFile:
             if capability.method in {"nativeExperience", "nativeLearningCycle"} and capability.mutates:
                 if self.options.get("edit") is not True or not path.is_relative_to(self.writable_root.resolve(strict=True)):
                     fail("permission_denied", "Owned memory and promotion trials require a disposable writable owner file")
+        for name, variant in self.closure_variants.items():
+            if not isinstance(name, str) or not name or not isinstance(variant, Path):
+                fail("invalid_experiment", "Independent closure variants require host-selected file bindings")
+            target = variant.resolve(strict=True)
+            if not target.is_file() or target.samefile(path):
+                fail("invalid_experiment", "A closure omission requires a separate actual package copy")
         return path
 
 
@@ -223,6 +285,33 @@ class MeteredExperimentResources:
             start = stop
 
 
+class TrialArtifactSources:
+    """Each actual resource handle retains the particular granting session."""
+    def __init__(self, path_reader, readers):
+        self.path_reader, self.readers = path_reader, readers
+
+    def _reader(self, artifact):
+        if artifact.resource is not None:
+            if artifact.identity not in self.readers:
+                fail("unavailable_source", "Actual artifact has no exact session grant")
+            return self.readers[artifact.identity]
+        return self.path_reader
+
+    def blocks(self, artifact, budget):
+        yield from self._reader(artifact).blocks(artifact, budget)
+
+    def read(self, artifact, budget):
+        return self._reader(artifact).read(artifact, budget)
+
+
+def recovery_submission(experiment, plan, task, side):
+    """Independent host derives a separate key per frozen plan/trial/side."""
+    if side not in {"baseline", "candidate"} or not all(isinstance(v, str) and v for v in (plan, task)):
+        fail("invalid_experiment", "Exact frozen recovery allocation is required")
+    return {"key": digest({"scope": "asterion.independent-visual-submission/1", "plan": plan, "task": task, "side": side}),
+            "recipeDigest": digest(experiment)}
+
+
 class NativeExperimentSession:
     """Execute real query/invoke/edit/view/export sequences on exact files.
 
@@ -240,7 +329,7 @@ class NativeExperimentSession:
             fail("invalid_experiment", "Trial files must be separate host-granted exact bindings")
         self.library = library
         self.files = MappingProxyType({role: replace(file, options=deepcopy(file.options),
-            operation_capabilities={name: replace(capability, bindings=deepcopy(capability.bindings))
+            closure_variants=dict(file.closure_variants), operation_capabilities={name: replace(capability, bindings=deepcopy(capability.bindings))
                 for name, capability in file.operation_capabilities.items()}) for role, file in files.items()})
         self.primary, self.grant, self.budget = primary, grant, budget
         self.phase_grants = frozenset(phase_grants)
@@ -324,7 +413,7 @@ class NativeExperimentSession:
     def __exit__(self, *_):
         self.close()
 
-    def _invoke(self, role, request, deadline, owner):
+    def _invoke(self, role, request, deadline, owner, *, submission_prefix=None):
         if role in self._reopen_required:
             fail("stale_receipt", "An actual publication requires the explicit native reopen step before further use", file=role)
         method = request.get("method")
@@ -339,6 +428,13 @@ class NativeExperimentSession:
             fail("permission_denied", "This native owner effect is not granted on the disposable trial file", method=method)
         call, binding = operation_capability(request, self.files[role].operation_capabilities,
             self._capability_uses[role], self.files[role].writable_root)
+        if submission_prefix is not None:
+            if (method != "derivativeTask" or request.get("operation") != "start"
+                    or binding is None or not isinstance(call.get("submission"), dict)
+                    or not isinstance(submission_prefix, str) or len(submission_prefix) != 64
+                    or any(char not in "0123456789abcdef" for char in submission_prefix)):
+                fail("permission_denied", "A prefix can be injected only by its actual frozen submission host")
+            call["submissionPrefixDigest"] = submission_prefix
         remaining_work = min(self.grant.work, self.budget.max_work - self.budget.work)
         available = self.budget.max_bytes - self.budget.reservations
         request_size = sum(inventory(call).values())
@@ -502,7 +598,399 @@ class NativeExperimentSession:
             reader.unchanged_source()
             return result
 
-    def run(self, experiment):
+    def closure_variant_observation(self, role, name, omitted, *, execution_role=None):
+        """Read a separately allocated physical variant of the exact signed file.
+
+        The independent owner prepares the deletion copy in the later test
+        phase. This observer never writes, repairs, substitutes, or opens an
+        invalid copy for native execution. It proves actual locator absence,
+        not loss of an unrelated cache or a requested failure flag.
+        """
+        file = self.files[role]
+        if (not isinstance(name, str) or name not in file.closure_variants
+                or not isinstance(omitted, str) or len(omitted) != 64
+                or any(c not in "0123456789abcdef" for c in omitted)):
+            fail("invalid_experiment", "Closure omission must select its frozen host copy and exact chunk digest")
+        limits = ReaderLimits(read_bytes=self.grant.read_bytes, closure_bytes=self.grant.read_bytes)
+        authority = {"trusted_keys": file.options["trustedKeys"], "revoked_keys": file.options.get("revokedKeys", ()),
+                     "minimum_epoch": file.options.get("minimumEpochs", {}), "revision": self.revisions[role]}
+        target = bytes.fromhex(omitted)
+        original_path = self.paths[role]
+        variant_path = file.closure_variants[name].resolve(strict=True)
+        if variant_path.samefile(original_path):
+            fail("invalid_experiment", "Closure omission copy aliases the live file")
+        if execution_role is not None and (execution_role not in self.files or execution_role == role
+                or not variant_path.samefile(self.paths[execution_role])
+                or self.revisions[execution_role] != self.revisions[role]
+                or self.files[execution_role].namespace != file.namespace
+                or self.files[execution_role].profile != file.profile):
+            fail("stale_receipt", "Actual execution must use the exact independently observed omission copy")
+        with original_path.open("rb") as source, variant_path.open("rb") as variant, \
+                IndependentPackageReader(source, self.budget, limits=limits, **authority) as baseline, \
+                IndependentPackageReader(variant, self.budget, limits=limits, **authority) as changed:
+            before, after = baseline.report(), changed.report()
+            for field in ("namespace", "revision", "profile", "signedManifestChunk", "authority"):
+                if before[field] != after[field]:
+                    fail("stale_receipt", "Closure omission changed the actual signed authority")
+            if before["authority"] != "authorized-for-observation":
+                fail("untrusted_experiment", "Closure omission requires actual owner authority")
+            prior, current = baseline.selected.directory, changed.selected.directory
+            self.budget.charge(work=len(prior) + len(current))
+            if (target not in prior or target in current or len(prior) != len(current) + 1
+                    or any(key != target and key not in current for key in prior)):
+                fail("invalid_closure_variant", "Actual locator difference must be exactly the independently selected omission")
+            with baseline.chunk(target) as payload:
+                kind, size = payload.kind, len(payload.data)
+            original = baseline.closure()
+            try:
+                remaining = changed.closure()
+            except OwnedFault as error:
+                if error.code != "missing_closure" or error.details.get("digest") != omitted:
+                    raise
+                remaining = None
+                missing_required = True
+            else:
+                missing_required = False
+                if remaining["closureDigest"] != original["closureDigest"]:
+                    fail("invalid_closure_variant", "A non-required omission changed the actual required closure")
+            baseline.unchanged_source()
+            changed.unchanged_source()
+            return {"namespace": before["namespace"], "revision": before["revision"],
+                    "signedManifestChunk": before["signedManifestChunk"], "omittedDigest": omitted,
+                    "omittedKind": kind, "omittedRawBytes": size, "actualLocatorAbsent": True,
+                    "requiredClosureRejected": missing_required,
+                    "requiredClosureUnchanged": not missing_required,
+                    "baselineClosureDigest": original["closureDigest"],
+                    "variantClosureDigest": None if remaining is None else remaining["closureDigest"],
+                    "executionFileRole": execution_role, "nativeExecutionObserved": False}
+
+    def _recovery_plan(self, experiment, steps, store, binding):
+        recovery = experiment.get("recovery")
+        if recovery is None:
+            if experiment.get("publicationRecovery") is not None:
+                return None
+            if store is not None or binding is not None:
+                fail("invalid_experiment", "Unallocated native trial recovery")
+            return None
+        fields = {"schema", "lookupBinding", "recoverBinding", "resumeBinding",
+                  "eventsBinding", "maximumEventPages", "eventPageSize",
+                  "maximumAttempts", "recoveryBudget"}
+        if (not isinstance(recovery, dict) or set(recovery) not in (fields, fields | {"startStep", "completeStep"})
+                or recovery["schema"] != "asterion.visual-task-recovery/1"
+                or not isinstance(store, RetainedTrialStore)
+                or not isinstance(binding, dict) or binding.get("recipeDigest") != digest(experiment)):
+            fail("invalid_experiment", "Recoverable visual work requires its actual frozen host store and binding")
+        if len(steps) < 2:
+            fail("invalid_experiment", "Recoverable visual work must end with one signed submission and completion")
+        if "startStep" in recovery:
+            indices = [i for i, step in enumerate(steps) if step["id"] == recovery["startStep"]]
+            if len(indices) != 1 or indices[0] + 1 >= len(steps) or steps[indices[0] + 1]["id"] != recovery["completeStep"]:
+                fail("invalid_experiment", "Frozen recovery needs adjacent start and completion steps")
+            position = indices[0]
+        else:
+            position = len(steps) - 2
+        start, complete = steps[position:position + 2]
+        for step in steps[position + 2:]:
+            if step.get("kind", "request") != "request" or step.get("request", {}).get("method") not in INSPECTION:
+                fail("invalid_experiment", "Only actual nonproducing inspection may follow recoverable completion")
+        request = start.get("request")
+        role = start.get("file", self.primary)
+        if (not isinstance(request, dict) or request.get("method") != "derivativeTask"
+                or request.get("operation") != "start" or start.get("kind", "request") != "request"
+                or complete.get("kind") != "completeDerivativeTask" or complete.get("file", self.primary) != role
+                or complete.get("task") != {"observedStep": start["id"], "pointer": "/task/id"}
+                or start.get("artifacts") or start.get("artifactSets") or start.get("expectedError") is not None
+                or complete.get("expectedError") is not None or role not in self.files):
+            fail("invalid_experiment", "Recoverable visual trial must complete its exact final signed task")
+        # No canonical mutation or unrelated creative action can be skipped
+        # on recovery. The task itself captures transient selected originals
+        # and clip policies; its independently observed preparation prefix
+        # is retained before the native journal admits that task.
+        for step in steps[:position]:
+            if step.get("kind", "request") in {"closure", "closureVariant", "flowTrainingCoordinate"}:
+                continue
+            method = step.get("request", {}).get("method")
+            if step.get("kind", "request") != "request" or method not in INSPECTION | {"nativeImport", "clipAttach", "clipDetach"}:
+                fail("invalid_experiment", "Recovery prefix may only contain actual inspection or transient input/clip preparation")
+        caps = self.files[role].operation_capabilities
+        selections = {"start": request.get("hostBinding"), "lookupSubmission": recovery["lookupBinding"],
+                      "recover": recovery["recoverBinding"], "resume": recovery["resumeBinding"], "events": recovery["eventsBinding"]}
+        for operation, name in selections.items():
+            cap = caps.get(name) if isinstance(name, str) else None
+            if not isinstance(cap, ExperimentCapability) or cap.method != "derivativeTask" or cap.operation != operation:
+                fail("permission_denied", "Missing exact recoverable task host capability", operation=operation)
+            if operation in {"start", "lookupSubmission"} and cap.bindings.get("/submission") != binding:
+                fail("stale_receipt", "Host recovery allocation differs from the frozen trial side")
+        for key in ("maximumEventPages", "eventPageSize", "maximumAttempts"):
+            if type(recovery[key]) is not int or recovery[key] <= 0:
+                fail("invalid_budget", "Recoverable native work needs an explicit bounded history and attempt allocation")
+        if recovery["eventPageSize"] > 128 or recovery["maximumAttempts"] < complete.get("maximumStages", 0):
+            fail("invalid_budget", "Recovery history or attempt grant cannot cover the complete task")
+        bound = recovery["recoveryBudget"]
+        if not isinstance(bound, dict) or set(bound) != set(self.grant.native()) or any(type(v) is not int or v <= 0 for v in bound.values()):
+            fail("invalid_budget", "Recovery requires its exact bounded native call resources")
+        return {**recovery, "role": role, "start": start["id"], "complete": complete["id"], "prefixOrder": [step["id"] for step in steps[:position]]}
+
+    def _task_history(self, role, task, recovery, deadline, owner):
+        after, events = None, []
+        owner.claim(events)
+        for _ in range(recovery["maximumEventPages"]):
+            if time.monotonic() >= deadline:
+                fail("resource_exhausted", "Actual task history exceeded its frozen wall grant")
+            request = {"method": "derivativeTask", "operation": "events", "task": task,
+                       "limit": recovery["eventPageSize"], "hostBinding": recovery["eventsBinding"],
+                       "budget": recovery["recoveryBudget"]}
+            if after is not None:
+                request["after"] = after
+            result, _ = self._invoke(role, request, deadline, owner)
+            rows = result.get("events")
+            if result.get("task") != task or not isinstance(rows, list) or len(rows) > recovery["eventPageSize"]:
+                fail("invalid_receipt", "Actual task history changed identity or page extent")
+            for row in rows:
+                sequence = row.get("sequence")
+                if (type(sequence) is not int or (after is not None and sequence <= after)
+                        or row.get("event", {}).get("task") != task or not isinstance(row.get("digest"), str)):
+                    fail("invalid_receipt", "Actual durable event order or task scope differs")
+                after = sequence
+                events.append(row)
+            if result.get("after") != after:
+                fail("invalid_receipt", "Actual task history cursor differs from its last retained event")
+            owner.claim(events)
+            if len(rows) < recovery["eventPageSize"]:
+                return events
+        fail("resource_exhausted", "Actual task history exceeds its complete frozen page allocation")
+
+    def _complete_derivative_task(self, role, step, observations, deadline, owner, *, recovery=None):
+        """Drive only the previously observed signed action's durable task.
+
+        High-resolution image production/studies can require a data-dependent
+        number of stages. A frozen trial admits a finite number of real stage
+        calls rather than guessing an exact number or substituting a preview.
+        Paused, conflicted, unavailable and incomplete tasks never supply a
+        completed artifact. Recovery and resume remain explicit trial steps.
+        """
+        allowed = {"id", "kind", "file", "task", "maximumStages", "runBinding",
+                   "resultBinding", "runBudget", "resultBudget", "artifacts", "artifactSets"}
+        if set(step) - allowed:
+            fail("invalid_experiment", "A completed-action trial cannot alter its captured request or authority")
+        reference = step.get("task")
+        if (not isinstance(reference, dict) or set(reference) != {"observedStep", "pointer"}
+                or reference["pointer"] != "/task/id"):
+            fail("invalid_experiment", "A completion trial must reference an actual preceding task identity")
+        prior = observations.get(reference["observedStep"])
+        if (not isinstance(prior, dict) or prior["observation"].get("operation") != "derivativeTask"
+                or prior["observation"].get("nativeOperation") not in {"start", "state", "resume", "recover", "lookupSubmission"}):
+            fail("invalid_experiment", "Completion requires an actual authenticated derivative task state")
+        task = resolve_observed(reference, observations, self.budget)
+        state = prior["result"]["task"]
+        if not isinstance(task, str) or not task or state.get("id") != task:
+            fail("invalid_experiment", "An actual durable task identity is required")
+        maximum = step.get("maximumStages")
+        if type(maximum) is not int or maximum <= 0 or maximum >= self.grant.maximum_steps:
+            fail("invalid_budget", "A completion trial needs a finite admitted stage bound")
+        bindings = {"run": step.get("runBinding"), "result": step.get("resultBinding")}
+        for operation, identity in bindings.items():
+            cap = self.files[role].operation_capabilities.get(identity)
+            if (not isinstance(cap, ExperimentCapability) or cap.method != "derivativeTask"
+                    or cap.operation != operation):
+                fail("permission_denied", "Completion must use the exact host-owned operation capability", operation=operation)
+        for key in ("runBudget", "resultBudget"):
+            bound = step.get(key)
+            if not isinstance(bound, dict) or set(bound) != set(self.grant.native()) or any(
+                    type(value) is not int or value <= 0 for value in bound.values()):
+                fail("invalid_budget", "Completion requires explicit per-call resource ceilings", field=key)
+        calls, historical = [], []
+        owner.claim(calls)
+        attempts = 0
+        if recovery is not None:
+            historical = self._task_history(role, task, recovery, deadline, owner)
+            attempts = sum(row["event"].get("kind") == "claimed" for row in historical)
+            if type(state.get("stage")) is not int or not 0 <= state["stage"] <= maximum:
+                fail("invalid_receipt", "Recovered task exceeds the original frozen stage allocation")
+            # Recover only a dead durable worker under the exact host grant.
+            # A live worker is never displaced. Resume of a paused task is
+            # admitted by a separate frozen native operation capability.
+            for operation, statuses, field in (
+                    ("recover", {"running", "pause_requested", "cancel_requested", "invalidate_requested"}, "recoverBinding"),
+                    ("resume", {"paused"}, "resumeBinding")):
+                if state.get("status") in statuses:
+                    result, receipt = self._invoke(role, {"method": "derivativeTask", "operation": operation,
+                        "task": task, "hostBinding": recovery[field], "budget": recovery["recoveryBudget"]}, deadline, owner)
+                    calls.append({"result": result, "observation": receipt})
+                    owner.claim(calls)
+                    state = result.get("task")
+                    if not isinstance(state, dict) or state.get("id") != task:
+                        fail("invalid_receipt", "Recovery returned another durable task")
+                    if state.get("status") in statuses:
+                        fail("resumable_pause", "The actual task still has an unresolved or live execution", task=task)
+        limit = maximum if recovery is None else recovery["maximumAttempts"]
+        while state.get("status") != "completed" and attempts < limit:
+            if state.get("status") != "queued":
+                fail("unavailable_observation", "Actual task is not an admitted queued continuation", task=task)
+            if recovery is not None and state["stage"] >= maximum:
+                fail("trial_allocation_exhausted", "Actual task exceeded the original frozen stage bound")
+            if time.monotonic() >= deadline:
+                fail("resource_exhausted", "Actual derivative completion exceeded its frozen wall grant")
+            request = {"method": "derivativeTask", "operation": "run", "task": task,
+                       "hostBinding": bindings["run"], "budget": step["runBudget"]}
+            prior_stage, prior_spec = state.get("stage"), state.get("spec")
+            result, receipt = self._invoke(role, request, deadline, owner)
+            attempts += 1
+            calls.append({"result": result, "observation": receipt})
+            owner.claim(calls)
+            if result.get("stageExecuted") is not True or result.get("incomplete") is True:
+                reason = result.get("reason", {})
+                message = reason.get("error", "") if isinstance(reason, dict) else ""
+                if (recovery is not None and (result.get("status") == "pending" or
+                        (result.get("status") == "paused" and any(code in message for code in ("E_RESOURCE_EXHAUSTED", "E_CANCELLED", "E_PENDING"))))):
+                    fail("resumable_pause", "Actual task has not completed its durable stage", task=task)
+                fail("unavailable_observation", "Actual task did not complete its admitted stage", task=task)
+            if result.get("canonicalPublication") is not False:
+                fail("invalid_receipt", "Noncanonical visual task cannot publish canonical content")
+            state = result.get("task")
+            if (not isinstance(state, dict) or state.get("id") != task or result.get("status") != state.get("status")
+                    or recovery is not None and (state.get("stage") != prior_stage + 1 or state.get("spec") != prior_spec)):
+                fail("invalid_receipt", "Actual stage returned a different durable task state")
+        if state.get("status") != "completed":
+            fail("trial_allocation_exhausted", "Actual derivative did not finish inside its frozen attempt grant", task=task)
+        result, receipt = self._invoke(role, {"method": "derivativeTask", "operation": "result", "task": task,
+            "hostBinding": bindings["result"], "budget": step["resultBudget"]}, deadline, owner)
+        checkpoint = result.get("taskCheckpoint")
+        if (not isinstance(checkpoint, dict) or checkpoint.get("task") != task
+                or checkpoint.get("recoveredActualBytes") is not True or checkpoint.get("newExecution") is not False):
+            fail("invalid_receipt", "Actual completed task result lacks its authenticated retained checkpoint")
+        witness = {"operation": "completeDerivativeTask", "task": task, "stageCalls": calls,
+                   "resultObservation": receipt, "actualCompletedTask": True}
+        if recovery is not None:
+            if checkpoint.get("stage") != state.get("stage") or checkpoint.get("checkpoint") != state.get("checkpoint"):
+                fail("stale_receipt", "Restored result differs from the exact completed task checkpoint")
+            history = self._task_history(role, task, recovery, deadline, owner)
+            completed = [row["event"] for row in history if "actual" in row["event"] and "stage" in row["event"]]
+            if ([event["stage"] for event in completed] != list(range(1, state["stage"] + 1))
+                    or any(event.get("spec") != state["spec"] for event in completed)
+                    or sum(row["event"].get("kind") == "claimed" for row in history) > limit):
+                fail("invalid_receipt", "Actual retained stage history does not cover the complete frozen task")
+            witness["durableEvents"] = history
+            witness["priorStageHistoryRetained"] = True
+        return result, witness
+
+    def _artifact_sources(self, artifacts, steps, deadline, retained=None):
+        readers = {}
+        for artifact in artifacts.values():
+            if artifact.resource is None or retained is not None and artifact.identity in retained.artifacts:
+                continue
+            matching = [step.get("file", self.primary) for step in steps
+                        for export in step.get("artifacts", ()) if export["id"] == artifact.identity]
+            matching.extend(step.get("file", self.primary) for step in steps
+                            for group in step.get("artifactSets", ()) if artifact_set_contains(group, artifact.identity))
+            if len(matching) != 1:
+                fail("invalid_artifact", "Observed producer-resource source is ambiguous")
+            readers[artifact.identity] = ActualArtifacts(sessions={
+                (artifact.namespace, artifact.revision): MeteredExperimentResources(self, matching[0], deadline)})
+        live = TrialArtifactSources(ActualArtifacts(roots=self.artifact_roots), readers)
+        return CombinedSources(retained, live)
+
+    def _publication_plan(self, experiment, steps, store, binding):
+        policy = experiment.get("publicationRecovery")
+        if policy is None:
+            return None
+        if (experiment.get("recovery") is not None or not isinstance(policy, dict)
+                or set(policy) != {"schema", "role"}
+                or policy["schema"] != "asterion.theme-publication-recovery/1"
+                or not isinstance(store, RetainedTrialStore) or not isinstance(binding, dict)
+                or binding.get("recipeDigest") != digest(experiment)):
+            fail("invalid_experiment", "Publication recovery requires its own frozen standalone trial")
+        role = policy["role"]
+        if role not in self.files or self.files[role].profile != "K03" or self.options[role].get("publication") is not None:
+            fail("invalid_experiment", "Theme publication trial must use an independently allocated standalone writable fixture")
+        if not {"nativeStagePatch", "nativeCommitPatch"} <= self.files[role].allowed_effects:
+            fail("permission_denied", "Theme trial lacks its actual stage/publication grants")
+        for index, step in enumerate(steps):
+            method = step.get("request", {}).get("method")
+            selected = step.get("file", self.primary)
+            if step.get("kind", "request") not in {"request", "reopen", "closure"}:
+                fail("invalid_experiment", "Theme publication recovery cannot replay an unrelated effectful trial")
+            if method == "nativeCommitPatch":
+                if (selected != role or index == 0 or index + 1 >= len(steps)
+                        or steps[index - 1].get("request", {}).get("method") != "nativeStagePatch"
+                        or steps[index - 1].get("file", self.primary) != role
+                        or step["request"].get("patchId") != {"observedStep": steps[index - 1]["id"], "pointer": "/patchId"}
+                        or steps[index + 1].get("kind") != "reopen"
+                        or steps[index + 1].get("file", self.primary) != role):
+                    fail("invalid_experiment", "Each actual Theme publication must follow its staged witness and precede a reopen")
+            elif method in {"nativeInvoke", "derivativeInvoke"}:
+                if selected not in {role, "theme-failure", "historical"} or step["request"].get("operation") not in {"theme.resolve", "theme.construct", "theme.study"}:
+                    fail("invalid_experiment", "Theme publication recovery only admits the allocated Theme resolution/construction/study operations")
+            elif method is not None and method not in INSPECTION | {"nativeStagePatch"}:
+                fail("invalid_experiment", "Theme trial cannot resume another effectful native operation")
+        return policy
+
+    def _actual_publication_head(self, role):
+        """Independent signed physical head, not the session's pinned revision."""
+        file = self.files[role]
+        limits = ReaderLimits(read_bytes=self.grant.read_bytes, closure_bytes=self.grant.read_bytes)
+        with self.paths[role].open("rb") as source, IndependentPackageReader(source, self.budget, limits=limits,
+                trusted_keys=file.options["trustedKeys"], revoked_keys=file.options.get("revokedKeys", ()),
+                minimum_epoch=file.options.get("minimumEpochs", {})) as reader:
+            report = reader.report()
+            if report["namespace"] != file.namespace or report["profile"] != file.profile or report["authority"] != "authorized-for-observation":
+                fail("stale_receipt", "Actual Theme fixture head has another owner/profile")
+            report["parents"] = [value.hex() for value in reader.selected.info["parents"]]
+            reader.unchanged_source()
+            return report
+
+    def _staged_publication(self, staged, role):
+        if not isinstance(staged, dict) or staged.get("status") != "staged" or staged.get("published") is not False:
+            fail("invalid_publication", "Theme trial has no actual retained unpublished staged candidate")
+        admission = staged.get("snapshot", {}).get("stagedBehaviorAdmission", {})
+        parent, candidate = admission.get("baseline"), admission.get("candidate")
+        if (admission.get("protocol") != "asterion.staged-coherence/1" or admission.get("localCoherence") is not True
+                or parent != self.revisions[role] or staged.get("patch", {}).get("expected_revision") != parent
+                or not isinstance(candidate, str) or len(candidate) != 64 or any(c not in "0123456789abcdef" for c in candidate)
+                or candidate == parent or not isinstance(staged.get("patchId"), str)):
+            fail("invalid_publication", "Actual staged Theme admission has no exact candidate/parent binding")
+        return parent, candidate
+
+    def _resume_publication(self, role, request, staged, stage_step, deadline, owner):
+        parent, candidate = self._staged_publication(staged, role)
+        if request.get("patchId") != staged["patchId"]:
+            fail("invalid_publication", "Publication request differs from the exact retained stage")
+        head = self._actual_publication_head(role)
+        if head["revision"] == candidate:
+            # A completed standalone commit may have lost its C-ABI response.
+            # The exact staged signed revision and its logical parent are
+            # independently observed, never a manufactured native receipt.
+            if head["parents"] != [parent]:
+                fail("stale_receipt", "Recovered Theme candidate does not descend from its exact staged parent")
+            self.revisions[role] = candidate
+            self.options[role]["revision"] = candidate
+            self._reopen_required.add(role)
+            result = {"status": "committed", "namespace": head["namespace"], "revision": candidate,
+                      "published": True, "patchId": staged["patchId"], "recoveredPublication": True,
+                      "independentHead": head}
+            observation = {"operation": "independent_publication_recovery", "previousRevision": parent,
+                "publishedRevision": candidate, "requestDigest": digest(request),
+                "resultDigest": digest(result), "nativeReceiptRecovered": False, "newExecution": False}
+            owner.claim([result, observation])
+            return result, observation
+        if head["revision"] != parent:
+            fail("stale_receipt", "Actual Theme head matches neither the retained stage parent nor its exact candidate")
+        # A previous stage is session-local. Re-stage only the original
+        # exact proposal, checking the same signed candidate before writing.
+        repeated, witness = self._invoke(role, stage_step, deadline, owner)
+        if self._staged_publication(repeated, role) != (parent, candidate) or repeated.get("patchId") != staged["patchId"]:
+            fail("stale_receipt", "Repeated private staging changed the exact admitted Theme candidate")
+        result, observation = self._invoke(role, request, deadline, owner)
+        if result.get("revision") != candidate or result.get("published") is not True:
+            fail("invalid_publication", "Actual committed Theme revision differs from its pre-admitted candidate")
+        observation["restagingWitness"] = witness
+        return result, observation
+
+    def _file_pins(self):
+        return {role: {"namespace": file.namespace, "revision": self.revisions[role], "profile": file.profile}
+                for role, file in self.files.items()}
+
+    def run(self, experiment, *, retained_store=None, submission_binding=None):
         if self._closed or experiment.get("schema") != "asterion.native-experiment/1":
             fail("invalid_experiment", "A live native session and frozen native experiment are required")
         steps = experiment.get("steps")
@@ -513,6 +1001,24 @@ class NativeExperimentSession:
         ids = [step.get("id") for step in steps]
         if any(not isinstance(identity, str) or not identity for identity in ids) or len(set(ids)) != len(ids):
             fail("invalid_experiment", "Each actual experiment operation needs a unique stable identity")
+        # Expansion is bounded before any actual operation is attempted.
+        # Each completion step consumes at most maximumStages runs plus one
+        # retained result request, not merely one nominal outer recipe step.
+        recovery = self._recovery_plan(experiment, steps, retained_store, submission_binding)
+        publication = self._publication_plan(experiment, steps, retained_store, submission_binding)
+        call_bound = 0 if recovery is None else 3 + 2 * recovery["maximumEventPages"]
+        if publication is not None:
+            call_bound += sum(s.get("request", {}).get("method") == "nativeCommitPatch" for s in steps)
+        for step in steps:
+            if step.get("kind") == "completeDerivativeTask":
+                maximum = step.get("maximumStages")
+                if type(maximum) is not int or maximum <= 0:
+                    fail("invalid_budget", "A complete derivative trial needs an explicit positive stage bound")
+                call_bound += (maximum if recovery is None else recovery["maximumAttempts"]) + 1
+            else:
+                call_bound += 1
+            if call_bound > self.grant.maximum_steps:
+                fail("resource_exhausted", "Expanded native experiment exceeds the complete frozen operation grant")
         fixed = frozenset(experiment.get("immutableReceivers", ()))
         if not fixed <= self.files.keys():
             fail("invalid_experiment", "Immutable receiver scope is not a host-selected file")
@@ -523,7 +1029,88 @@ class NativeExperimentSession:
         try:
             before = {role: self.closure_observation(role) for role in sorted(fixed)}
             owner.claim(before)
-            for step in steps:
+            retained_prefix = None
+            initial_pins = self._file_pins()
+            checkpoint = None
+            skip = set()
+            if publication is not None:
+                checkpoint, prefix = retained_store.publication_checkpoint(submission_binding, experiment, len(steps), self.budget, owner)
+                role = publication["role"]
+                head = self._actual_publication_head(role)
+                if prefix is not None:
+                    order = ids[:checkpoint["index"]]
+                    state = prefix.native_state
+                    if (state.get("initialFiles") != initial_pins or state.get("receiversBefore") != before
+                            or state.get("stepOrder") != order or set(state.get("steps", {})) != set(order)
+                            or prefix.profile != self.files[self.primary].profile
+                            or set(state.get("files", {})) != set(initial_pins)):
+                        fail("stale_receipt", "Recovered Theme observations differ from the frozen initial source allocation")
+                    pins = state["files"]
+                    for selected, pin in pins.items():
+                        original = initial_pins[selected]
+                        if (not isinstance(pin, dict) or pin.get("namespace") != original["namespace"]
+                                or pin.get("profile") != original["profile"] or selected != role and pin != original):
+                            fail("stale_receipt", "Recovered Theme observation changed a nonpublication file")
+                    expected = pins[role]["revision"]
+                    if head["revision"] != expected:
+                        next_index = checkpoint["index"]
+                        if (next_index >= len(steps) or steps[next_index].get("request", {}).get("method") != "nativeCommitPatch"
+                                or next_index == 0):
+                            fail("stale_receipt", "Theme head changed beyond its retained observation frontier")
+                        staged = state["steps"][steps[next_index - 1]["id"]]["result"]
+                        admission = staged.get("snapshot", {}).get("stagedBehaviorAdmission", {})
+                        if admission.get("baseline") != expected or admission.get("candidate") != head["revision"]:
+                            fail("stale_receipt", "Unrecorded Theme head is not the next exact staged candidate")
+                    if expected != self.revisions[role]:
+                        self._close_file(role)
+                        self.revisions[role] = expected
+                        self.options[role]["revision"] = expected
+                        self._open(role)
+                    results.update(state["steps"])
+                    receipts.extend(prefix.receipts)
+                    artifacts.update(prefix.outputs)
+                    retained_prefix = prefix.sources
+                    skip.update(order)
+                    owner.claim([results, receipts, artifacts])
+                elif head["revision"] != initial_pins[role]["revision"]:
+                    fail("stale_receipt", "Theme fixture already changed before any retained trial observation")
+            if recovery is not None:
+                lookup, observation = self._invoke(recovery["role"], {"method": "derivativeTask",
+                    "operation": "lookupSubmission", "hostBinding": recovery["lookupBinding"],
+                    "budget": recovery["recoveryBudget"]}, deadline, owner)
+                if lookup.get("submission") != submission_binding or type(lookup.get("found")) is not bool:
+                    fail("invalid_receipt", "Actual native submission lookup changed its frozen scope")
+                if lookup["found"]:
+                    prefix = retained_store.restore_prefix(lookup.get("prefixDigest"), experiment, self.budget, owner)
+                    if (prefix.native_state.get("stepOrder") != recovery["prefixOrder"]
+                            or set(prefix.native_state.get("steps", {})) != set(recovery["prefixOrder"])
+                            or prefix.native_state.get("receiversBefore") != before
+                            or prefix.native_state.get("files") != self._file_pins()
+                            or prefix.profile != self.files[self.primary].profile):
+                        fail("stale_receipt", "Recovered prefix differs from the actual frozen source allocation")
+                    # Optional byte absence is not encoded by the required
+                    # closure digest. Reobserve an actual omitted package before
+                    # resuming its signed task; never substitute a restored cache.
+                    for preparation in steps:
+                        if preparation["id"] not in recovery["prefixOrder"] or preparation.get("kind") != "closureVariant":
+                            continue
+                        actual = self.closure_variant_observation(preparation["file"], preparation["variant"],
+                            preparation["omittedDigest"], execution_role=preparation.get("executionFileRole"))
+                        if actual != prefix.native_state["steps"][preparation["id"]]["result"]:
+                            fail("stale_receipt", "Actual closure omission changed since the durable submission")
+                    results.update(prefix.native_state["steps"])
+                    receipts.extend(prefix.receipts)
+                    artifacts.update(prefix.outputs)
+                    retained_prefix = prefix.sources
+                    results[recovery["start"]] = {"result": lookup, "observation": observation}
+                    receipts.append({"step": recovery["start"], **observation})
+                    skip.update(recovery["prefixOrder"] + [recovery["start"]])
+                    owner.claim(results)
+                    owner.claim(receipts)
+                    owner.claim(artifacts)
+            for index, step in enumerate(steps):
+                if step["id"] in skip:
+                    continue
                 self.budget.charge(work=1)
                 if time.monotonic() >= deadline:
                     fail("resource_exhausted", "Full native experiment exceeded its frozen wall grant")
@@ -538,8 +1125,27 @@ class NativeExperimentSession:
                         with MemoryOwner(self.budget) as transient:
                             request = resolve_observed(step["request"], results, self.budget)
                             transient.claim(request)
-                            result, observation = self._invoke(role, request, deadline, owner)
+                            if recovery is not None and step["id"] == recovery["start"]:
+                                prefix = RetainedTrial(self.files[self.primary].profile,
+                                    {"experiment": digest(experiment), "files": self._file_pins(),
+                                     "steps": results, "stepOrder": recovery["prefixOrder"], "receiversBefore": before},
+                                    artifacts, receipts, self._artifact_sources(artifacts, steps, deadline))
+                                prefix_digest = retained_store.capture_prefix(prefix, experiment, self.budget)
+                                result, observation = self._invoke(role, request, deadline, owner, submission_prefix=prefix_digest)
+                                if (result.get("submission") != submission_binding or result.get("found") is not True
+                                        or result.get("prefixDigest") != prefix_digest):
+                                    fail("invalid_receipt", "Actual native submission did not bind the exact retained prefix")
+                            elif publication is not None and request.get("method") == "nativeCommitPatch":
+                                previous_step = steps[index - 1]
+                                stage_request = resolve_observed(previous_step["request"], results, self.budget)
+                                transient.claim([request, stage_request])
+                                result, observation = self._resume_publication(role, request, results[previous_step["id"]]["result"],
+                                    stage_request, deadline, owner)
+                            else:
+                                result, observation = self._invoke(role, request, deadline, owner)
                             request = None
+                    elif kind == "completeDerivativeTask":
+                        result, observation = self._complete_derivative_task(role, step, results, deadline, owner, recovery=recovery)
                     elif kind == "reopen":
                         if set(step) - {"id", "kind", "file"}:
                             fail("invalid_experiment", "Reopen cannot replace a captured source or its policy")
@@ -549,6 +1155,28 @@ class NativeExperimentSession:
                     elif kind == "closure":
                         result = self.closure_observation(role, include_replay=step.get("includeReplay", False))
                         observation = {"operation": "independent_closure_read", "implementation": "asterion.independent-python-reader/1"}
+                    elif kind == "flowTrainingCoordinate":
+                        # D26 observes the actual shared training objective
+                        # arithmetic, not a second implementation or training.
+                        from .flow_objective import flow_training_coordinates
+                        if set(step) != {"id", "kind", "file", "target", "noise", "time"} or self.files[role].profile not in {"E01", "E02"}:
+                            fail("invalid_experiment", "Flow coordinate observation requires the allocated visual closure and scalar operands")
+                        operands = [step["target"], step["noise"], step["time"]]
+                        if any(type(value) not in (int, float) or not math.isfinite(value) for value in operands) or not 0 <= operands[2] <= 1:
+                            fail("invalid_experiment", "Flow objective scalar operands must be finite and time bounded")
+                        self.budget.charge(work=16)
+                        state, velocity = flow_training_coordinates(*operands)
+                        if not math.isfinite(state) or not math.isfinite(velocity):
+                            fail("invalid_observation", "Actual objective arithmetic is nonfinite")
+                        result = {"values": [state, velocity], "operands": operands, "trainingExecuted": False}
+                        observation = {"operation": "actual_shared_flow_training_coordinate", "trainingExecuted": False}
+                    elif kind == "closureVariant":
+                        fields = {"id", "kind", "file", "variant", "omittedDigest"}
+                        if set(step) not in (fields, fields | {"executionFileRole"}):
+                            fail("invalid_experiment", "A closure variant may not replace its host allocation")
+                        result = self.closure_variant_observation(role, step["variant"], step["omittedDigest"],
+                                                                  execution_role=step.get("executionFileRole"))
+                        observation = {"operation": "independent_physical_closure_omission", "executionEffectsObserved": False}
                     elif kind == "threeReaders":
                         if self.reader_configuration is None:
                             fail("unavailable_independent_reader", "The host did not grant the three actual reader implementations")
@@ -615,36 +1243,38 @@ class NativeExperimentSession:
                 owner.claim(receipts)
                 # Conventional outputs are selected explicitly from actual
                 # returned handles. A candidate filename never grants a path.
-                for export in step.get("artifacts", ()):
-                    handle = exact_pointer(result, export["pointer"])
-                    identity = export["id"]
-                    if identity in artifacts or not isinstance(handle, dict) or not isinstance(handle.get("resource"), str):
+                for identity, handle, expected_mime in artifact_selections(step, result, self.budget):
+                    if (not isinstance(identity, str) or not identity or identity in artifacts
+                            or not isinstance(handle, dict) or not isinstance(handle.get("resource"), str)):
                         fail("invalid_artifact", "Trial export must select a unique actual native resource handle")
                     namespace = handle.get("namespace", handle.get("package", self.files[role].namespace))
                     revision = handle.get("revision", self.revisions[role])
                     info = MeteredExperimentResources(self, role, deadline).resource_info(handle["resource"], revision, handle=handle)
+                    if expected_mime is not None and info["mime"] != expected_mime:
+                        fail("stale_receipt", "Actual conventional collection member has a different authenticated media type")
                     artifact = Artifact(identity, info["mime"], info["sha256"], info["size"], namespace, revision,
                         resource=handle["resource"], grant={key: handle[key] for key in ("lease", "lease_epoch", "generation", "hostView", "outputView") if key in handle})
                     artifacts[identity] = artifact
                     owner.claim(artifacts)
+                if publication is not None:
+                    # Preserve every actual observation and resource before
+                    # the next step can close a session or change its head.
+                    prefix = RetainedTrial(self.files[self.primary].profile,
+                        {"experiment": digest(experiment), "initialFiles": initial_pins, "files": self._file_pins(),
+                         "steps": results, "stepOrder": ids[:index + 1], "receiversBefore": before},
+                        artifacts, receipts, self._artifact_sources(artifacts, steps, deadline, retained=retained_prefix))
+                    checkpoint = retained_store.save_publication_checkpoint(submission_binding, index + 1,
+                        None if checkpoint is None else checkpoint["prefix"], prefix, experiment, self.budget)
+                    from .retained_trial import RetainedSources
+                    retained_prefix = RetainedSources(retained_store.root(), dict(artifacts))
             after = {role: self.closure_observation(role) for role in sorted(fixed)}
             if before != after:
                 fail("receiver_adaptation", "Native experiment changed an actual immutable receiver closure")
-            observed = {"experiment": digest(experiment), "files": {role: {"namespace": file.namespace, "revision": self.revisions[role], "profile": file.profile} for role, file in self.files.items()},
+            observed = {"experiment": digest(experiment), "files": self._file_pins(),
                 "steps": results, "receiversBefore": before, "receiversAfter": after, "receiverUnchanged": before == after,
                 "networkConfinementObserved": False, "processPeakMemoryObserved": False}
             owner.claim(observed)
-            sources = ActualArtifacts(roots=self.artifact_roots,
-                sessions={(self.files[role].namespace, self.revisions[role]): MeteredExperimentResources(self, role, deadline) for role in self.sessions})
-            # Output views may belong to another actual producer. The same
-            # host session mediates that handle's independent read authority.
-            for artifact in artifacts.values():
-                if artifact.resource is None:
-                    continue
-                matching = [MeteredExperimentResources(self, step.get("file", self.primary), deadline) for step in steps for export in step.get("artifacts", ()) if export["id"] == artifact.identity]
-                if len(matching) != 1:
-                    fail("invalid_artifact", "Observed producer-resource source is ambiguous")
-                sources.sessions[(artifact.namespace, artifact.revision)] = matching[0]
+            sources = self._artifact_sources(artifacts, steps, deadline, retained=retained_prefix)
             return NativeExperimentOutcome(profile=self.files[self.primary].profile, native_state=observed,
                 outputs=artifacts, receipts=receipts, _owner=owner, _sources=sources)
         except BaseException:

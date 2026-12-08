@@ -14,7 +14,7 @@ from .contracts import OwnedFault
 from .resolver import object_schema
 from .radiance_native import physical_schema
 from ..knowledge_providers import C,V,I,G,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require
-from .production_native import native_invocation,native_result,uuid_functions,value_functions,resource_functions,scoped_request
+from .production_native import native_invocation,native_result,uuid_functions,value_functions,resource_functions,scoped_request,bounded_image_projection
 from .construction_native import native_functions,range_ as Range
 
 
@@ -58,6 +58,78 @@ def radiometric_calibration(value,transport,evidence):
     return deepcopy(value)
 
 
+def acquired_radiometric_calibration(assets,transport,evidence,item,budget):
+    """Use the exact measured candidate artifact during an authorized revision.
+
+    The evidence resolver has already checked source bytes and the host grant.
+    This adapter never publishes a calibration: the ordinary private candidate
+    materializer, independent verifier and expected-head publication remain
+    the only promotion path. An internal fitted residual is not a witness.
+    """
+    root=assets.get("radiometric_calibration_candidate_root")
+    if root is None:
+        return radiometric_calibration(assets["radiometric_calibration"],transport,evidence),None
+    if not isinstance(root,str) or root not in evidence or root not in item.evidence_roots:
+        raise OwnedFault("unavailable_calibration","Select the actual authorized retained calibration-candidate artifact")
+    if not item.expected_revision or "radiometric_calibration" not in item.obligations:
+        raise OwnedFault("unaccepted_calibration","Calibration revision requires the actual expected head and an independent radiometric_calibration witness")
+    row=evidence[root]
+    if row.get("mime") not in ("application/json","application/asterion-native+json"):
+        raise OwnedFault("invalid_calibration","Measured candidate requires actual bounded native JSON evidence")
+    try:
+        if row.get("mime")=="application/json":
+            import json
+            candidate=json.loads(row["text"])
+        else:
+            candidate=row["native"]
+    except (ValueError,TypeError,KeyError) as error:
+        raise OwnedFault("invalid_calibration","Actual measured calibration-candidate bytes are unavailable") from error
+    if not isinstance(candidate,dict) or candidate.get("schema")!="asterion.sensor-calibration-candidate/1" or candidate.get("canonicalWrite") is not False or candidate.get("conditionalResidualChecksPassed") is not True:
+        raise OwnedFault("unaccepted_calibration","Only an actual conditionally admissible measured candidate may enter revision construction")
+    asset=radiometric_calibration(candidate.get("calibration"),transport,evidence)
+    declared=assets.get("radiometric_calibration")
+    if declared is not None and declared!=asset:
+        raise OwnedFault("conflicting_calibration","A caller-supplied calibration cannot replace the exact measured candidate")
+    metrics=candidate.get("metrics")
+    policy=candidate.get("fitPolicy")
+    limits={"fitResponseRms":"maximumFitResponseRms","heldResponseRms":"maximumHeldResponseRms",
+        "fitNoiseRms":"maximumFitNoiseRms","heldNoiseRms":"maximumHeldNoiseRms"}
+    if not isinstance(metrics,list) or len(metrics)!=3 or not isinstance(policy,dict):
+        raise OwnedFault("invalid_calibration","Complete measured three-channel fit and held-out statistics are mandatory")
+    for result in metrics:
+        budget.charge(work=1)
+        if not isinstance(result,dict):
+            raise OwnedFault("invalid_calibration","Actual measured channel residual record")
+        for field,limit in limits.items():
+            value,maximum=result.get(field),policy.get(limit)
+            if type(value) not in (int,float) or type(maximum) not in (int,float) or not math.isfinite(value) or not math.isfinite(maximum) or not 0<=value<=maximum or maximum<=0:
+                raise OwnedFault("unaccepted_calibration","Measured candidate residual violates its declared admission policy",metric=field)
+    observations=candidate.get("observations")
+    if not isinstance(observations,list) or len(observations)<8:
+        raise OwnedFault("unavailable_calibration","Actual registered and disjoint source-work measurements are required")
+    fit,held,digests=set(),set(),set()
+    available_hashes={record["sha256"] for key,record in evidence.items() if key in asset["evidence"] and isinstance(record.get("sha256"),str)}
+    for observation in observations:
+        budget.charge(work=1)
+        if not isinstance(observation,dict) or observation.get("partition") not in ("fit","held-out") or not isinstance(observation.get("sourceWork"),str) or not observation["sourceWork"]:
+            raise OwnedFault("invalid_calibration","Actual source-work observation and partition identity required")
+        sources=observation.get("sourceDigests")
+        if not isinstance(sources,list) or len(sources)!=2 or any(not isinstance(value,str) or value not in available_hashes for value in sources) or sources[0]==sources[1] or set(sources)&digests:
+            raise OwnedFault("conflicting_calibration","Candidate repeat captures must bind unique actual authorized source bytes")
+        digests.update(sources)
+        (fit if observation["partition"]=="fit" else held).add(observation["sourceWork"])
+        if any(observation.get(key) not in asset["evidence"] for key in ("referenceEvidence","conditionEvidence")):
+            raise OwnedFault("unavailable_calibration","Measured reference and capture conditions must remain in the acquired evidence")
+    if len(fit)<4 or len(held)<4 or fit&held:
+        raise OwnedFault("conflicting_calibration","Measured fit and held-out source works must be disjoint")
+    document=candidate.get("document")
+    if not isinstance(document,dict) or document.get("sha256") not in available_hashes:
+        raise OwnedFault("unavailable_calibration","The measured spectral reference document is not retained in the authorized evidence")
+    return asset,{"candidateRoot":root,"candidateSha256":row["sha256"],"calibrationId":asset["id"],
+        "previousRevision":item.expected_revision,"fitSourceWorks":sorted(fit),"heldOutSourceWorks":sorted(held),
+        "requiredIndependentObligation":"radiometric_calibration","conditionalResidualChecksPassed":True,
+        "independentAcceptance":"pending","canonicalWrite":False}
+
 def inverse_schema(profile,physical_limits,spectral_count):
     p=inverse_profile(profile);physical=physical_schema(physical_limits,spectral_count)["properties"]
     scalar={"type":"number","maxDigits":24};positive={**scalar,"exclusiveMinimum":0}
@@ -83,6 +155,7 @@ def _replace_inputs(value,replacement):
 
 
 def inverse_program(namespace,plan,operations):
+    from .visual_knowledge_native import visual_knowledge_functions
     p=inverse_profile(plan["inverse_profile"]);entries={key:operations[name] for key,name in plan["entries"].items()}
     required={"context","construction_labels","construction_fields","physical_source","inverse_context_decode","inverse_original_decode",
         "inverse_calibration_decode","inverse_scene","inverse_fit","transport","physical_export"}
@@ -90,7 +163,7 @@ def inverse_program(namespace,plan,operations):
     task=plan.get("continuation_protocol")=="asterion.continuation/1"
     if not plan.get("checkpoint_input") or task and not plan.get("mechanism_identity"):
         raise OwnedFault("incomplete_plan","Inverse construction requires the actual retained forward-transport checkpoint role")
-    functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries)}
+    functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),**visual_knowledge_functions()}
     functions["inverse.request"]={"parameters":[],"body":I("/request") if task else I("")}
     if task:
         original=I("/request")
@@ -106,26 +179,88 @@ def inverse_program(namespace,plan,operations):
         R(value=G(V("decoded"),"/value"),source=R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"))))) }
     source_count=plan["physical_context_count"];native_count=plan["context_shape"][1]+plan["construction_profile"]["nodes"]
     no_context=C({"shape":[1,source_count,plan["context_width"]],"values":[0.]*(source_count*plan["context_width"])})
+    # Resolve the original immutable resource and its presentation extent.
+    # Held-out images supply no acquired proposal features; the tiny probe is
+    # only an authenticated source/extent read, not an optimization operand.
+    width,height=plan["extent"][1],plan["extent"][0]
+    min_=lambda a,b:T(Q("lt",a,b),a,b)
+    ceildiv=lambda n,d:Z("div",Z("add",n,C(d-1)),C(d))
+    full=V("fullExtent")
+    row=V("row")
+    origin=G(row,"/origin")
+    extent=G(row,"/extent")
+    valid_window=Both(Q("eq",Len(origin),C(2)),Q("eq",Len(extent),C(2)),
+        Q("ge",At(origin,C(0)),C(0)),Q("ge",At(origin,C(1)),C(0)),
+        Q("gt",At(extent,C(0)),C(0)),Q("gt",At(extent,C(1)),C(0)),
+        Q("le",At(extent,C(0)),C(width)),Q("le",At(extent,C(1)),C(height)),
+        Q("le",Z("add",At(origin,C(0)),At(extent,C(0))),At(full,C(0))),
+        Q("le",Z("add",At(origin,C(1)),At(extent,C(1))),At(full,C(1))))
+    # No automatic downsampling or concealed measurement selection. When all
+    # original pixels fit the admitted measurement budget, form a complete
+    # disjoint exact tile partition. Otherwise require declared original windows.
+    all_windows=Map(Range(Z("mul",ceildiv(At(full,C(0)),width),ceildiv(At(full,C(1)),height))),L([
+        ("x",Z("mul",Z("rem",V("item"),ceildiv(At(full,C(0)),width)),C(width))),
+        ("y",Z("mul",Z("div",V("item"),ceildiv(At(full,C(0)),width)),C(height)))],
+        R(origin=List(V("x"),V("y")),extent=List(min_(C(width),Z("sub",At(full,C(0)),V("x"))),
+            min_(C(height),Z("sub",At(full,C(1)),V("y")))),mask=C(None))))
+    local_width=At(extent,C(0));local_height=At(extent,C(1))
+    window_body=L([
+        ("decoded",bounded_image_projection(V("handle"),plan,extent=extent,channels=4,
+            maximum_pixels=plan["maximum_source_pixels"],exact_origin=origin)),
+        ("source",Require(Both(Q("eq",G(V("decoded"),"/sourceSha256"),G(V("view"),"/sourceSha256")),
+            Q("eq",G(V("decoded"),"/native/width"),At(full,C(0))),Q("eq",G(V("decoded"),"/native/height"),At(full,C(1))),
+            Q("eq",G(V("decoded"),"/sourcePixels/sampleFormat"),C("uint16-expanded-rgba")),
+            Q("eq",G(V("decoded"),"/sourcePixels/shape"),List(C(1),C(4),local_height,local_width))),
+            G(V("decoded"),"/sourcePixels/values"),"exact-unresampled-original-sensor-codes")),
+        ("pixels",Z("mul",local_width,local_height)),
+        ("metadata",R(sourceBitDepth=G(V("decoded"),"/native/sourceBitDepth"),srgbIntent=G(V("decoded"),"/native/srgbIntent"),
+            otherColorMetadata=G(V("decoded"),"/native/otherColorMetadata"),iccProfileSha256=G(V("decoded"),"/native/iccProfileSha256",C(None)),pngColorSha256=G(V("decoded"),"/native/pngColorSha256",C(None)))),
+        ("colorAdmission",Require(Either(Both(Q("eq",G(V("metadata"),"/otherColorMetadata"),C(False)),Q("eq",G(V("metadata"),"/iccProfileSha256"),C(None)),Q("eq",G(V("metadata"),"/pngColorSha256"),C(None))),Both(
+            Q("eq",G(V("view"),"/sourceColorMetadata",C(None)),V("metadata")),
+            Q("in",G(V("view"),"/colorCalibrationEvidence",C(None)),C(plan["radiometric_calibration"]["evidence"])))),
+            C(True),"nontrivial-original-color-metadata-needs-explicit-acquired-calibration-binding")),
+        ("mask",G(row,"/mask",C(None))),
+        ("mask",T(Q("eq",V("mask"),C(None)),Map(Range(V("pixels")),C(True)),
+            Require(Q("eq",Len(V("mask")),V("pixels")),V("mask"),"exact-local-original-observation-mask"))),
+        ("globalMask",G(V("view"),"/mask",C(None))),
+        ("globalMask",T(Q("eq",V("globalMask"),C(None)),C(None),
+            Require(Q("eq",Len(V("globalMask")),Z("mul",At(full,C(0)),At(full,C(1)))),V("globalMask"),"complete-original-view-mask")))],
+        R(origin=origin,sourceSha256=G(V("decoded"),"/sourceSha256"),sourceColorMetadata=V("metadata"),
+          pixels=R(shape=List(C(1),C(3),local_height,local_width),sampleFormat=C("uint16-expanded-rgb"),
+            values=Map(Range(Z("mul",V("pixels"),C(3))),At(V("source"),V("item")))),
+          mask=Map(Range(V("pixels")),Both(At(V("mask"),V("item")),
+            T(Q("eq",V("globalMask"),C(None)),C(True),At(V("globalMask"),Z("add",
+                Z("mul",Z("add",At(origin,C(1)),Z("div",V("item"),local_width)),At(full,C(0))),
+                Z("add",At(origin,C(0)),Z("rem",V("item"),local_width))))),
+            Q("eq",At(V("source"),Z("add",Z("mul",C(3),V("pixels")),V("item"))),C(65535))))))
+    functions["inverse.window"]={"parameters":["handle","view","fullExtent","row"],"body":window_body}
+    info={"op":"native.query","request":scoped_request(V("handle"),operation=C("resourceInfo"),id=G(V("handle"),"/object"))}
     observe=L([
-        ("raw",Call("read_resource",V("handle"))),
-        ("image",G(native_invocation(namespace,entries["inverse_original_decode"],R(bytes=G(V("raw"),"/bytes"))),"/result")),
-        ("matches",Filter(G(V("calibration"),"/views"),Q("eq",G(V("item"),"/sourceSha256"),G(V("image"),"/sourceSha256")))),
+        ("info",G(info,"/info")),
+        ("matches",Filter(G(V("calibration"),"/views"),Q("eq",G(V("item"),"/sourceSha256"),G(V("info"),"/sha256")))),
         ("view",Require(Q("eq",Len(V("matches")),C(1)),At(V("matches"),C(0)),"exact-original-digest-calibration-correspondence")),
-        ("shape",G(V("image"),"/pixels/shape")),
-        ("pixels",Z("mul",At(V("shape"),C(2)),At(V("shape"),C(3)))),
-        ("mask",G(V("view"),"/mask",C(None))),
-        ("mask",T(Q("eq",V("mask"),C(None)),Map(Range(V("pixels")),C(True)),Require(Q("eq",Len(V("mask")),V("pixels")),V("mask"),"actual-source-mask-extent"))),
         ("held_out",Q("eq",G(V("view"),"/partition"),C("held-out"))),
         ("measured",Require(Either({"op":"not","value":V("held_out")},Both(Q("ne",G(V("view"),"/camera",C(None)),C(None)),Q("ne",G(V("view"),"/exposure",C(None)),C(None)))),C(True),
             "held-out-originals-need-independent-camera-and-exposure-calibration")),
-        ("context",T(V("held_out"),no_context,L([
-            ("conditioned",G(native_invocation(namespace,entries["inverse_context_decode"],R(bytes=G(V("raw"),"/bytes"))),"/result")),
-            ("fields",G(native_invocation(namespace,entries["physical_source"],R(media=G(V("conditioned"),"/pixels"))),"/result/outputs/context"))],V("fields"))))],
-        R(observation=R(pixels=R(shape=List(C(1),C(3),At(V("shape"),C(2)),At(V("shape"),C(3))),
-                values=Map(Range(Z("mul",V("pixels"),C(3))),At(G(V("image"),"/pixels/values"),V("item")))),
-            mask=Map(Range(V("pixels")),Both(At(V("mask"),V("item")),Q("eq",At(G(V("image"),"/pixels/values"),Z("add",Z("mul",C(3),V("pixels")),V("item"))),C(1.)))),
-            sourceSha256=G(V("image"),"/sourceSha256"),source=V("handle"),partition=G(V("view"),"/partition"),calibrationId=G(V("calibration"),"/calibrationId"),
-            sourceBound=C(True),resampled=C(False),sourceMetadata=G(V("image"),"/native"),camera=G(V("view"),"/camera",C(None)),exposure=G(V("view"),"/exposure",C(None))),
+        ("probe",T(V("held_out"),bounded_image_projection(V("handle"),plan,extent=[1,1]),bounded_image_projection(V("handle"),plan))),
+        ("fullExtent",Require(Q("eq",G(V("probe"),"/sourceSha256"),G(V("view"),"/sourceSha256")),
+            List(G(V("probe"),"/native/width"),G(V("probe"),"/native/height")),"authenticated-original-oriented-sensor-extent")),
+        ("extentAdmission",Require(Either(Q("eq",G(V("view"),"/sourceExtent",C(None)),C(None)),Q("eq",G(V("view"),"/sourceExtent"),full)),
+            C(True),"calibration-original-sensor-extent-mismatch")),
+        ("windows",G(V("view"),"/windows",C(None))),
+        ("windows",T(Q("eq",V("windows"),C(None)),Require(Q("le",Z("mul",At(full,C(0)),At(full,C(1))),C(p["maximumObservationPixels"])),
+            all_windows,"large-original-needs-declared-independent-exact-sensor-windows"),V("windows"))),
+        ("windows",Require(Both(Q("gt",Len(V("windows")),C(0)),
+            Q("eq",Len(Filter(V("windows"),valid_window,"row")),Len(V("windows"))),
+            Q("le",Fold(V("windows"),C(0),Z("add",V("acc"),Z("mul",At(G(V("item"),"/extent"),C(0)),At(G(V("item"),"/extent"),C(1))))),C(p["maximumObservationPixels"]))),
+            V("windows"),"bounded-complete-actual-original-sensor-window-selection")),
+        ("samples",Map(V("windows"),Call("inverse.window",V("handle"),V("view"),full,V("item")))),
+        ("context",T(V("held_out"),no_context,G(native_invocation(namespace,entries["physical_source"],
+            R(media=G(V("probe"),"/pixels"))),"/result/outputs/context")))],
+        R(observation=R(windows=V("samples"),fullExtent=full,sourceSha256=G(V("probe"),"/sourceSha256"),
+            source=V("handle"),partition=G(V("view"),"/partition"),calibrationId=G(V("calibration"),"/calibrationId"),
+            sourceBound=C(True),resampled=C(False),sourceMetadata=G(V("probe"),"/native"),
+            camera=G(V("view"),"/camera",C(None)),exposure=G(V("view"),"/exposure",C(None))),
           context=V("context"),mask=Map(Range(C(source_count)),T(V("held_out"),C(0.),C(1.)))))
     functions["inverse.observe"]={"parameters":["handle","calibration"],"body":observe}
     functions["inverse.bind-hypothesis"]={"parameters":["hypothesis","observations"],"body":L([
@@ -147,7 +282,10 @@ def inverse_program(namespace,plan,operations):
         ("sources",Map(V("handles"),Call("inverse.observe",V("item"),V("document")))),
         ("observations",Map(V("sources"),G(V("item"),"/observation"))),
         ("encoded",G(native_invocation(namespace,entries["context"],R(text=G(request,"/instruction"))),"/result")),
-        ("construction_context",Call("construction.context",R(source=G(request,"/nativeConstruction",C(None)),calibration=R(calibrationId=G(V("document"),"/calibrationId"),views=Map(V("observations"),
+        ("visual_knowledge",Call("visual.knowledge",request)),
+        ("knowledgeAdmission",Require(Both(Q("eq",G(V("visual_knowledge"),"/drawing"),C(None)),Q("eq",G(V("visual_knowledge"),"/physical"),C(None))),
+            C(True),"inverse-fit-requires-actual-hypotheses-not-an-unbound-direct-scene")),
+        ("construction_context",Call("construction.context",R(source=G(V("visual_knowledge"),"/native"),calibration=R(calibrationId=G(V("document"),"/calibrationId"),views=Map(V("observations"),
             R(sourceSha256=T(Q("eq",G(V("item"),"/partition"),C("fit")),G(V("item"),"/sourceSha256"),C(None)),
                 partition=G(V("item"),"/partition"),camera=G(V("item"),"/camera"),exposure=G(V("item"),"/exposure"))))),
             G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
@@ -166,7 +304,7 @@ def inverse_program(namespace,plan,operations):
             T(Q("eq",G(At(V("observations"),V("item")),"/exposure"),C(None)),C([]),List(At(C(["/exposures/"+str(i) for i in range(p["maximumViews"])]),V("item")))))))),
         ("seed",{"op":"digest","domain":"owned-E02-inverse-transport","bytes":True,"value":R(seed=G(request,"/seed"),revision=G(request,"/revision"))})],
         R(hypotheses=V("hypotheses"),observations=V("observations"),protectedPaths=Concat(G(request,"/protectedPaths",C([])),V("fixed")),
-            calibrationDocument=V("calibration"),nativeConstruction=G(V("construction_context"),"/retained"),seed=V("seed")))
+            calibrationDocument=V("calibration"),nativeConstruction=G(V("construction_context"),"/retained"),knowledgeCooperation=G(V("visual_knowledge"),"/retained"),seed=V("seed")))
     functions["inverse.prepare"]={"parameters":[],"body":prepared}
     functions["inverse.fit"]={"parameters":["prepared","state"],"body":G(native_invocation(namespace,entries["inverse_fit"],R(
         hypotheses=G(V("prepared"),"/hypotheses"),observations=G(V("prepared"),"/observations"),protectedPaths=G(V("prepared"),"/protectedPaths"),
@@ -192,7 +330,7 @@ def inverse_program(namespace,plan,operations):
         return tiled_physical_task(namespace,plan,entries,functions,Call("inverse.prepare"),request,inverse=True)
     construction=R(inverse=G(V("fit"),"/result"),calibration=C(plan["radiometric_calibration"]),sourceCalibration=G(V("prepared"),"/calibrationDocument"),
         observations=Map(G(V("prepared"),"/observations"),R(source=G(V("item"),"/source"),sha256=G(V("item"),"/sourceSha256"),partition=G(V("item"),"/partition"),
-            mask=G(V("item"),"/mask"),sourceMetadata=G(V("item"),"/sourceMetadata"))),nativeConstruction=G(V("prepared"),"/nativeConstruction"),
+            fullExtent=G(V("item"),"/fullExtent"),windows=Map(G(V("item"),"/windows"),R(origin=G(V("item"),"/origin"),mask=G(V("item"),"/mask"),shape=G(V("item"),"/pixels/shape"))),sourceMetadata=G(V("item"),"/sourceMetadata"))),nativeConstruction=G(V("prepared"),"/nativeConstruction"),knowledgeCooperation=G(V("prepared"),"/knowledgeCooperation"),
         forward=V("rendered"),display=R(exposure=G(request,"/exposure"),toneMapping=G(request,"/toneMapping"),encoding=C("sRGB")),
         ownedOperations=C(entries),acquisition=C(plan["inverse_acquisition"]),independentOutputVerification=C("pending"))
     finished=L([

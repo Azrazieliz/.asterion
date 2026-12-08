@@ -1,0 +1,244 @@
+"""Future WP03 source regressions; not executed acceptance evidence."""
+from copy import deepcopy
+from fractions import Fraction
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import Mock
+
+from asterion.owned.contracts import Budget, OwnedFault, digest
+from asterion.owned.native_experiments import NativeExperimentSession, artifact_selections
+from asterion.owned.ownership import MemoryOwner
+from asterion.owned.radiometric_observation import covered_area, tensor_values
+from asterion.owned.retained_trial import RetainedTrialStore, RetainedTrial
+from asterion.owned.visual_observation import selection_rows
+from asterion.owned.wp03_visual_trials import (
+    d03_theme_trial, d24_ribbon_edit, d26_learned_visual_trial, d27_theme_edits,
+    factorial_visual_cells, matched_visual_study, visual_source_scope,
+)
+
+
+def budget():
+    return Budget(32 << 20, 10_000_000, 16 << 20)
+
+
+LIMITS = {"maximumStages": 4, "maximumAttempts": 8, "maximumEventPages": 8,
+          "eventPageSize": 64, "runBudget": {"work": 1000}, "resultBudget": {"work": 1000},
+          "recoveryBudget": {"work": 1000}}
+
+
+class ActualVisualMembership(unittest.TestCase):
+    def setUp(self):
+        self.policy = {"prefix": "image", "pointer": "/artifacts", "mediaType": "image/png",
+                       "minimumCount": 2, "maximumCount": 2}
+        self.tile = {"resource": "tile", "mime": "application/x-asterion-tile"}
+        self.a = {"resource": "image-a", "mime": "image/png"}
+        self.b = {"resource": "image-b", "mime": "image/png"}
+
+    def test_collection_selects_actual_pngs_not_internal_tiles(self):
+        rows = list(artifact_selections({"artifactSets": [self.policy]},
+                                       {"artifacts": [self.tile, self.b, self.a]}, budget()))
+        self.assertEqual(rows, [("image-0", self.b, "image/png"), ("image-1", self.a, "image/png")])
+
+    def test_collection_rejects_duplicate_partial_and_extra_members(self):
+        for handles in ([self.a, self.a], [self.tile, self.a],
+                        [self.a, self.b, {"resource": "extra", "mime": "image/png"}]):
+            with self.subTest(handles=handles), self.assertRaises(OwnedFault):
+                list(artifact_selections({"artifactSets": [self.policy]}, {"artifacts": handles}, budget()))
+
+    def test_sensor_coverage_is_union_not_sum(self):
+        self.assertEqual(covered_area([(0, 0, 4, 4), (2, 0, 4, 4)], [5, 3], budget()), 15)
+        self.assertEqual(covered_area([(0, 0, 2, 3), (3, 0, 2, 3)], [5, 3], budget()), 12)
+        with self.assertRaises(OwnedFault):
+            covered_area([(5, 0, 1, 1)], [5, 3], budget())
+
+    def test_tensor_extent_must_be_materialized(self):
+        self.assertEqual(tensor_values({"shape": [1, 2], "values": [0.2, 0.3]}, [1, 2]), [0.2, 0.3])
+        for bad in ({"shape": [2, 1], "values": [0.2, 0.3]}, {"shape": [1, 2], "values": [0.2]}):
+            with self.assertRaises(OwnedFault):
+                tensor_values(bad, [1, 2])
+
+    def test_exact_selection_requires_a_protected_complement(self):
+        self.assertEqual(selection_rows(4, 2, [[0, 1, 2], [1, 0, 1]]), 3)
+        for runs in ([[0, 0, 4], [1, 0, 4]], [[0, 0, 3], [0, 2, 2]], [[1, 0, 1], [0, 0, 1]]):
+            with self.assertRaises(OwnedFault):
+                selection_rows(4, 2, runs)
+
+
+class FrozenVisualRecipes(unittest.TestCase):
+    def test_matched_controls_are_complete(self):
+        before = {"seed": 12, "width": 40, "height": 30, "styleSelection": {"id": "a"}}
+        after = {**before, "styleSelection": {"id": "b"}}
+        kwargs = dict(instruction="study", seed=12, baseline=before, candidate=after,
+                      changed_roles=["styleSelection"], extent=[40, 30], grid=[4, 3],
+                      minimum_distance=0.01, limits=LIMITS, maximum_bytes=65536)
+        trial = matched_visual_study("actual-action", **kwargs)
+        steps = trial["request"]["experiments"]["candidate"]["steps"]
+        self.assertEqual(steps[0]["request"]["action"], "compare")
+        self.assertEqual(steps[1]["artifactSets"][0]["minimumCount"], 2)
+        with self.assertRaises(OwnedFault):
+            matched_visual_study("actual-action", **{**kwargs, "candidate": {**after, "width": 39}})
+
+    def test_factorial_cells_have_all_independent_combinations(self):
+        base = {"seed": 7, "width": 8, "height": 8, "character": 0, "theme": 0, "style": 0}
+        levels = {key: [{"/" + key: 0}, {"/" + key: 1}] for key in ("character", "theme", "style")}
+        rows = factorial_visual_cells(base, levels, maximum_cells=8)
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len({(r["inputs"]["character"], r["inputs"]["theme"], r["inputs"]["style"]) for r in rows}), 8)
+        self.assertTrue(all(r["inputs"]["seed"] == 7 for r in rows))
+        with self.assertRaises(OwnedFault):
+            factorial_visual_cells(base, levels, maximum_cells=7)
+        overlapping = {**levels, "style": [{"/theme": 0}, {"/theme": 1}]}
+        with self.assertRaises(OwnedFault):
+            factorial_visual_cells(base, overlapping, maximum_cells=8)
+
+    def test_d24_rejects_overwriting_exact_protected_point(self):
+        with self.assertRaises(OwnedFault):
+            d24_ribbon_edit("action", instruction="ribbon", seed=1,
+                original={"filename": "plate.png", "size": 20, "sha256": "a" * 64},
+                editable_runs=[[600, 399, 3]], mark_region={"runs": [[1, 1, 1]]},
+                limits=LIMITS, maximum_bytes=100)
+
+    def test_native_authority_records_are_canonical_and_entry_is_e01(self):
+        rows = [{"namespace": "visual", "revision": "a" * 64, "profile": "E01"},
+                {"namespace": "character", "revision": "b" * 64, "profile": "K01"},
+                {"namespace": "style", "revision": "c" * 64, "profile": "K04"},
+                {"namespace": "theme", "revision": "d" * 64, "profile": "K03"}]
+        entry = {"namespace": "visual", "revision": "a" * 64, "operation": "produce"}
+        result = visual_source_scope({"sourceProfiles": rows, "entry": entry}, require_knowledge=True)
+        self.assertEqual([r["namespace"] for r in result["sourceProfiles"]],
+                         ["character", "style", "theme", "visual"])
+        with self.assertRaises(OwnedFault):
+            visual_source_scope({"sourceProfiles": rows, "entry": {**entry, "namespace": "theme",
+                "revision": "d" * 64}}, require_knowledge=True)
+        with self.assertRaises(OwnedFault):
+            visual_source_scope({"sourceProfiles": rows + [rows[0]], "entry": entry}, require_knowledge=True)
+
+    def test_d03_observes_both_actual_resolved_versions(self):
+        trial = d03_theme_trial(version="a", contexts={key: {} for key in
+            ("frontal", "occluded", "blocked-light", "repaired")},
+            sides=[{"version": "a"}, {"version": "b"}], controlled_paths=["/same"],
+            changed_paths=["/varied"], seed=4,
+            search={"maximumBranches": 2, "maximumSolutions": 2, "maximumFrontierStates": 4},
+            producer={}, extent=[4, 4], regions={"version-a": {}, "version-b": {}}, maximum_bytes=4096)
+        steps = trial["request"]["experiments"]["candidate"]["steps"]
+        resolves = [s for s in steps if s["id"] in {"resolve-a", "resolve-b"}]
+        self.assertEqual([s["request"]["inputs"]["version"] for s in resolves], ["a", "b"])
+        self.assertEqual(trial["truth"]["D03Versions"], {"a": "a", "b": "b"})
+
+    def test_d27_initial_local_shared_and_historical_studies_are_all_frozen(self):
+        patch = {"namespace": "theme", "expected_revision": "a" * 64, "targets": ["rule"],
+                 "preconditions": [], "protected": [], "reconciliation": {}, "effects": [],
+                 "retention": {}, "interpreted_intent": "edit"}
+        phases = ("initial", "local", "shared", "historical")
+        trial = d27_theme_edits(namespace="theme", initial_revision="a" * 64, version_a="a", version_b="b",
+            local_patch=patch, shared_patch=patch, failing_patch=patch, failure_code="invalid_theme",
+            initial_a_context={}, initial_b_context={}, local_b_context={}, seed=1,
+            search={"maximumBranches": 2, "maximumSolutions": 2, "maximumFrontierStates": 4},
+            render_producer={}, render_extent=[4, 4], render_maximum_bytes=4096,
+            render_regions={p: {"a": {"mark": {}}, "b": {"mark": {}}} for p in phases},
+            controlled_paths=["/same"], changed_paths=["/varied"],
+            solution_indices={p: [0, 0] for p in phases}, system_objects={"a": "sys-a", "b": "sys-b"})
+        steps = trial["request"]["experiments"]["candidate"]["steps"]
+        self.assertEqual([s["id"] for s in steps if s["id"].startswith("study-")],
+                         ["study-" + p for p in phases])
+        self.assertEqual(len(trial["request"]["visualImageObservations"]["candidate"]), 8)
+        self.assertEqual(trial["truth"]["D27FailureCode"], "invalid_theme")
+
+    def test_d26_cache_omission_is_the_actual_producing_file(self):
+        trial = d26_learned_visual_trial("action", knowledge={"characterSources": ["character"],
+                "characterSelections": [{"id": "feature"}], "styleKnowledgeSource": {"id": "style"},
+                "styleSelection": {"id": "learned"}},
+            instruction="unfamiliar", seed=1, extent=[4, 4], regions={}, limits=LIMITS, maximum_bytes=4096,
+            model_weight="a" * 64, style_body="b" * 64, optional_cache="c" * 64,
+            source_pins={"character": {"namespace": "character", "revision": "d" * 64},
+                         "style": {"namespace": "style", "revision": "e" * 64}})
+        exp = trial["request"]["experiments"]["candidate"]
+        steps = {s["id"]: s for s in exp["steps"]}
+        self.assertEqual(steps["missing-cache"]["file"], "visual-original")
+        self.assertEqual(steps["missing-cache"]["executionFileRole"], "visual")
+        self.assertEqual(steps["start"]["file"], "visual")
+        self.assertIn("visual-original", exp["immutableReceivers"])
+        self.assertEqual(steps["flow-coordinate"]["kind"], "flowTrainingCoordinate")
+        self.assertEqual(steps["missing-style-body"]["omittedDigest"], "b" * 64)
+
+
+class PublicationRecovery(unittest.TestCase):
+    def fixture(self):
+        session = object.__new__(NativeExperimentSession)
+        parent, candidate = "a" * 64, "b" * 64
+        session.revisions = {"theme": parent}
+        session.options = {"theme": {"revision": parent}}
+        session._reopen_required = set()
+        session._invoke = Mock()
+        session._actual_publication_head = Mock()
+        staged = {"status": "staged", "published": False, "patchId": "patch",
+                  "patch": {"expected_revision": parent}, "snapshot": {"stagedBehaviorAdmission": {
+                    "protocol": "asterion.staged-coherence/1", "baseline": parent,
+                    "candidate": candidate, "localCoherence": True}}}
+        return session, staged, parent, candidate
+
+    def test_lost_receipt_recovers_signed_head_without_second_commit(self):
+        session, staged, parent, candidate = self.fixture()
+        session._actual_publication_head.return_value = {"revision": candidate, "parents": [parent], "namespace": "theme"}
+        with MemoryOwner(budget()) as owner:
+            result, witness = session._resume_publication("theme", {"patchId": "patch"}, staged, {}, 10, owner)
+        self.assertEqual(result["revision"], candidate)
+        self.assertFalse(witness["nativeReceiptRecovered"])
+        self.assertFalse(witness["newExecution"])
+        self.assertIn("theme", session._reopen_required)
+        session._invoke.assert_not_called()
+
+    def test_unrelated_head_or_wrong_parent_cannot_publish(self):
+        for actual, parents in (("c" * 64, ["a" * 64]), ("b" * 64, ["c" * 64])):
+            session, staged, _, _ = self.fixture()
+            session._actual_publication_head.return_value = {"revision": actual, "parents": parents, "namespace": "theme"}
+            with MemoryOwner(budget()) as owner, self.assertRaises(OwnedFault):
+                session._resume_publication("theme", {"patchId": "patch"}, staged, {}, 10, owner)
+            session._invoke.assert_not_called()
+
+    def test_unchanged_head_restages_exact_candidate_before_committing(self):
+        session, staged, parent, candidate = self.fixture()
+        session._actual_publication_head.return_value = {"revision": parent, "parents": [], "namespace": "theme"}
+        session._invoke.side_effect = [(deepcopy(staged), {"operation": "nativeStagePatch"}),
+            ({"revision": candidate, "published": True}, {"operation": "nativeCommitPatch"})]
+        with MemoryOwner(budget()) as owner:
+            result, witness = session._resume_publication("theme", {"patchId": "patch"}, staged, {"patch": {}}, 10, owner)
+        self.assertEqual(result["revision"], candidate)
+        self.assertEqual(witness["restagingWitness"]["operation"], "nativeStagePatch")
+        self.assertEqual(session._invoke.call_count, 2)
+
+    def test_publication_frontier_rejects_a_gap(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = RetainedTrialStore(Path(root) / "evidence.json")
+            binding = {"key": "a" * 64, "recipeDigest": "b" * 64}
+            row = {"schema": "asterion.publication-trial-checkpoint/1", "submission": binding,
+                   "index": 2, "prefix": "c" * 64, "previous": None}
+            store._read_checkpoint_pointer = Mock(side_effect=[None, row])
+            with MemoryOwner(budget()) as owner, self.assertRaises(OwnedFault):
+                store.publication_checkpoint(binding, {}, 2, budget(), owner)
+
+    def test_retained_prefix_cannot_be_substituted(self):
+        with tempfile.TemporaryDirectory() as root:
+            store = RetainedTrialStore(Path(root) / "evidence.json")
+            experiment = {"schema": "asterion.native-experiment/1", "steps": []}
+            allocation = budget()
+            original = RetainedTrial("K03", {"experiment": digest(experiment), "steps": {}}, {}, [], None)
+            prefix = store.capture_prefix(original, experiment, allocation)
+            with MemoryOwner(allocation) as owner:
+                actual = store.restore_prefix(prefix, experiment, allocation, owner)
+                self.assertEqual(actual.native_state, original.native_state)
+                with self.assertRaises(OwnedFault):
+                    store.restore_prefix(prefix, {"other": True}, allocation, owner)
+
+
+class ActualTrainingCoordinate(unittest.TestCase):
+    def test_d26_actual_training_helper_matches_independent_rational_reference(self):
+        from asterion.owned.flow_objective import flow_training_coordinates
+        state, velocity = flow_training_coordinates(Fraction(4, 5), Fraction(-1, 5), Fraction(1, 4))
+        self.assertEqual(state, Fraction(1, 20))
+        self.assertEqual(velocity, Fraction(1, 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

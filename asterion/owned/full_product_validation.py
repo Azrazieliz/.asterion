@@ -9,7 +9,7 @@ codec read or coverage declaration can produce release acceptance here.
 from __future__ import annotations
 
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import os
 import stat
@@ -17,9 +17,12 @@ import stat
 from .contracts import OwnedFault, digest
 from .conformance import CompleteProductPlan, NativeIndependentInstrument, strict_json, reserved
 from .conventional_observation import observe_outputs
+from .visual_observation import observe_visual_edits, observe_visual_images, observe_visual_sets
+from .radiometric_observation import observe_radiometry
 from .native_evaluation import observed_fingerprint, save_evaluation_record
-from .native_experiments import NativeExperimentSession
+from .native_experiments import NativeExperimentSession, recovery_submission
 from .ownership import MemoryOwner
+from .retained_trial import RetainedTrialStore
 
 
 def fail(code, message, **details):
@@ -33,9 +36,10 @@ class ObservedProduct:
     outputs: dict
     receipts: list
     conventional: dict
+    independentVisual: dict = field(default_factory=dict)
 
 
-def replay_content(result, decoded):
+def replay_content(result, decoded, visual=None):
     """The actual semantic/export state, excluding measured execution timing.
 
     Only transport-level receipts/counters are removed, at the exact native
@@ -56,7 +60,7 @@ def replay_content(result, decoded):
         "receiversBefore": state["receiversBefore"], "receiversAfter": state["receiversAfter"],
         "outputs": {identity: {"mediaType": artifact.media_type, "namespace": artifact.namespace, "revision": artifact.revision,
             "sha256": artifact.sha256, "size": artifact.size} for identity, artifact in result.outputs.items()},
-        "conventional": decoded.records}
+        "conventional": decoded.records, "independentVisual": visual or {}}
 
 
 class FullProductValidation:
@@ -75,6 +79,9 @@ class FullProductValidation:
         self.instruments, self.journal = dict(instruments), Path(journal)
         self.output_authorities = dict(output_authorities or {})
         self.scratch_root = scratch_root
+        # The independent journal's host-owned sibling is its durable
+        # conventional evidence store, never a path supplied by a candidate.
+        self.trial_store = RetainedTrialStore(self.journal)
         expected = {}
         for task in plan.plan["tasks"]:
             for binding in task["instruments"].values():
@@ -157,27 +164,51 @@ class FullProductValidation:
                         for side in ("baseline", "candidate"):
                             if side not in experiments:
                                 continue
-                            session = self.session_factory(identity, side, budget, frozenset(grants))
-                            if not isinstance(session, NativeExperimentSession) or session.budget is not budget:
-                                if hasattr(session, "close"):
-                                    session.close()
-                                fail("incompatible_host", "Full-product trial requires the actual native host under its aggregate resource grant")
-                            lifetime.enter_context(session)
-                            result = lifetime.enter_context(session.run(experiments[side]))
+                            experiment = experiments[side]
+                            evidence = row["executionEvidence"].get(side)
+                            if evidence is not None:
+                                # Never rerun a completed creative or mutating
+                                # side merely to reconstruct its observations.
+                                # Its original source/task IDs, receipts and
+                                # conventional bytes remain exact.
+                                result = self.trial_store.restore(evidence, experiment, budget, retained)
+                            else:
+                                with ExitStack() as actual_execution:
+                                    session = self.session_factory(identity, side, budget, frozenset(grants))
+                                    if not isinstance(session, NativeExperimentSession) or session.budget is not budget:
+                                        if hasattr(session, "close"):
+                                            session.close()
+                                        fail("incompatible_host", "Full-product trial requires the actual native host under its aggregate resource grant")
+                                    actual_execution.enter_context(session)
+                                    if experiment.get("recovery") is None and experiment.get("publicationRecovery") is None:
+                                        observed = actual_execution.enter_context(session.run(experiment))
+                                    else:
+                                        submission = recovery_submission(experiment, self.plan.identity, identity, side)
+                                        observed = actual_execution.enter_context(session.run(experiment, retained_store=self.trial_store, submission_binding=submission))
+                                    if side == "candidate" and observed.profile != frozen["profile"]:
+                                        fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
+                                    evidence = self.trial_store.capture(observed, experiment, budget)
+                                    row["executionEvidence"][side] = evidence
+                                    retained.claim(state)
+                                    # All actual bytes are fsynced before
+                                    # the side is admitted into the journal.
+                                    save_evaluation_record(self.journal, state, budget)
+                                result = self.trial_store.restore(evidence, experiment, budget, retained)
                             if side == "candidate" and result.profile != frozen["profile"]:
                                 fail("incompatible_validation", "Actual candidate file is not the allocated derivative")
                             decoded = lifetime.enter_context(observe_outputs(result, request.get("outputObservations", {}).get(side, {}), budget,
                                 authorities=self.output_authorities, scratch_root=self.scratch_root))
-                            fingerprint = observed_fingerprint(replay_content(result, decoded), budget)
+                            visual = {"edits": observe_visual_edits(result, request.get("visualObservations", {}).get(side, {}), task["truth"], budget),
+                                      "images": observe_visual_images(result, request.get("visualImageObservations", {}).get(side, {}), task["truth"], budget),
+                                      "sets": observe_visual_sets(result, request.get("visualSetObservations", {}).get(side, {}), task["truth"], budget),
+                                      "radiometry": observe_radiometry(result, request.get("radiometricObservations", {}).get(side, {}), task["truth"], budget)}
+                            retained.claim(visual)
+                            fingerprint = observed_fingerprint(replay_content(result, decoded, visual), budget)
                             previous = row["actualOutputs"].get(side)
                             if previous is not None and previous != fingerprint:
-                                fail("replay_changed", "Resumed trial changed actual operations, outputs or independent decoded content")
+                                fail("replay_changed", "Independent decoding of retained trial evidence changed")
                             row["actualOutputs"][side] = fingerprint
-                            if side not in row["executionEvidence"]:
-                                row["executionEvidence"][side] = {"native": result.native_state, "receipts": result.receipts}
-                            first = row["executionEvidence"][side]
-                            actual = ObservedProduct(result.profile, first["native"], result.outputs, first["receipts"], decoded.records)
-                            outputs[side] = actual
+                            outputs[side] = ObservedProduct(result.profile, result.native_state, result.outputs, result.receipts, decoded.records, visual)
                             retained.claim(state)
                             save_evaluation_record(self.journal, state, budget)
                         for observable, binding in frozen["instruments"].items():
