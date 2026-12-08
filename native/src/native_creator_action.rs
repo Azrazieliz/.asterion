@@ -148,18 +148,21 @@ impl NativeSession{
             let mut envelope=json!({"operation":operation,"job":job});if operation=="start"{envelope["request"]=request;}
             let mut result=child.creator(&envelope,&mut local,cancel.clone())?;
             let preview=operation=="preview";
-            let retained_view=if preview{child.candidate_preview.take()}else if result["published"]==true{
+            let retained_view=if preview{child.candidate_preview.take()}else if result["published"]==true&&result["targetFile"].is_object(){
                 let namespace=operative::field(&result["targetFile"],"namespace")?;
                 child.registered_views.remove(namespace)
             }else{None};
+            drop(child);
             // Reopen only through the attenuated target inspection path. Do
             // not retain the Creator's privileged session in the K02 viewer.
             let view=if let Some(view)=retained_view{
                 let mut inspect=trust_options(&view.trust);inspect["compute"]=json!(false);inspect["edit"]=json!(false);
                 inspect["revision"]=json!(view.source.revision());inspect["caller"]=json!("original-character-inspection");
                 inspect["budget"]=serde_json::to_value(&view.host_limits.intersection(&local.limits))?;
-                let target=NativeSession::open_metered(&view.path,&inspect,&mut local)?;
-                if target.source.namespace()!=view.source.namespace()||target.source.revision()!=view.source.revision()||target.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(1)){
+                let path=view.path.clone();let namespace=view.source.namespace().to_owned();let revision=view.source.revision().to_owned();
+                drop(view);
+                let target=NativeSession::open_metered(&path,&inspect,&mut local)?;
+                if target.source.namespace()!=namespace||target.source.revision()!=revision||target.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(1)){
                     return Err("E_STALE: original Character inspection escaped the admitted independent target".into());
                 }
                 Some(Box::new(target))
@@ -171,8 +174,9 @@ impl NativeSession{
         settle(&local,b)?;
         let(result,view,preview)=executed?;
         if let Some(view)=view{
-            let extent=view.resident_bytes()?;if extent>self.available_memory()?.saturating_add(limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: original Character inspection view".into());}
+            let extent=view.resident_bytes()?;
             drop(_child_memory);
+            if extent>self.available_memory()?{return Err("E_RESOURCE_EXHAUSTED: original Character inspection view".into());}
             if preview{self.candidate_preview=Some(view);}else{
                 let namespace=view.source.namespace().to_owned();self.registered_views.insert(namespace,view);
             }
