@@ -509,6 +509,8 @@ impl NativeSession{
             }
             super::action_forms::validate_contextual_parameter_choices(&object["payload"],&supplied,b)?;
             self.validate_action_cooperation(&object["payload"],&supplied,&contract,b,&cancel)?;
+            self.materialize_style_subject(&object["payload"],&mut supplied,b,&cancel)?;
+            if let Some(fixed)=action["inputs"].as_object(){for(name,value)in fixed{if supplied.get(name)!=Some(value){return Err("E_PERMISSION: contextual Style selection changed signed input".into());}}}
             let mut context=json!({"schema":"asterion.action-task-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},
                 "object":q["object"],"action":q["action"],"selection":q.get("selection").unwrap_or(&self.view_state["selected"]),"task":q["taskContext"]});
             let creative=action["mode"]=="creative"||payload["mode"]=="creative";
