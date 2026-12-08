@@ -2,7 +2,7 @@
 //! strips, the shared destination projection and bounded entropy metadata
 //! are retained. The immutable compressed original is never replaced.
 //! Arithmetic and lossless coding processes are not advertised as supported.
-use super::{amount,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation,ExactPngTile}};
+use super::{amount,image_color::ColorTransform,png_conditioning::{ImageByteSource,SliceSource,ScanlineProjection,ProjectionGrid,exif_presentation,ExactPngTile}};
 use crate::{owned_inference::Budget,Result};
 use image::RgbaImage;
 use sha2::{Digest,Sha256};
@@ -103,7 +103,7 @@ struct Scan{component:usize,dc:usize,ac:usize}
 struct Frame{
     width:usize,height:usize,orientation:u16,components:Vec<Component>,
     quant:[Option<[u16;64]>;4],dc:[Option<Huff>;4],ac:[Option<Huff>;4],
-    scan:Vec<Scan>,restart:usize,rgb:bool,progressive:bool,spectral:[u8;4],srgb_intent:Option<u8>,other_color_metadata:bool,
+    scan:Vec<Scan>,restart:usize,rgb:bool,progressive:bool,spectral:[u8;4],srgb_intent:Option<u8>,icc_present:bool,other_color_metadata:bool,
 }
 fn parse_huffman(data:&[u8],dc:&mut[Option<Huff>;4],ac:&mut[Option<Huff>;4])->Result<()>{
     let mut at=0;
@@ -161,7 +161,7 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
     let mut quant:[Option<[u16;64]>;4]=[None;4];
     let mut dc:[Option<Huff>;4]=std::array::from_fn(|_|None);
     let mut ac:[Option<Huff>;4]=std::array::from_fn(|_|None);
-    let mut exif=None;let mut adobe=None;let mut jfif=false;let mut restart=0usize;let mut progressive=false;let mut srgb_intent=None;let mut other_color_metadata=false;
+    let mut exif=None;let mut adobe=None;let mut jfif=false;let mut restart=0usize;let mut progressive=false;let mut srgb_intent=None;let mut other_color_metadata=false;let mut icc_present=false;
     loop{
         b.charge(1,c)?;let marker=reader.marker(b,c)?;
         if marker==1{continue;}
@@ -200,7 +200,7 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
                 let(orientation,intent,unsupported)=exif_presentation(&mut SliceSource(&data),0,data.len(),b,c)?;
                 exif=Some(orientation);srgb_intent=intent;other_color_metadata|=unsupported;
             }
-            0xe2 if data.starts_with(b"ICC_PROFILE\0")=>{other_color_metadata=true;}
+            0xe2 if data.starts_with(b"ICC_PROFILE\0")=>{icc_present=true;}
             0xee if data.starts_with(b"Adobe")=>{
                 if data.len()<12||adobe.is_some(){return Err("E_TYPE: unique JPEG Adobe transform".into());}
                 adobe=Some(data[11]);
@@ -216,7 +216,7 @@ fn parse<S:ImageByteSource>(reader:&mut Reader<'_,S>,maximum:usize,b:&mut Budget
                     None if rgb_ids&&!jfif=>true,None if jfif||ycc_ids=>false,
                     None=>return Err("E_CAPABILITY: ambiguous JPEG component color interpretation".into())
                 }};
-                return Ok(Frame{width,height,orientation:exif.unwrap_or(1),components,quant,dc,ac,scan,restart,rgb,progressive,spectral,srgb_intent,other_color_metadata})
+                return Ok(Frame{width,height,orientation:exif.unwrap_or(1),components,quant,dc,ac,scan,restart,rgb,progressive,spectral,srgb_intent,icc_present,other_color_metadata})
             }
             0xc0..=0xcf|0xdc|0xde|0xdf=>return Err("E_CAPABILITY: unsupported bounded JPEG coding process".into()),
             _=>{}
@@ -314,7 +314,7 @@ fn sample(frame:&Frame,component:usize,columns:usize,mh:usize,mv:usize,row:usize
     (1.-dy)*((1.-dx)*get(x0,y0)+dx*get(x1,y0))+dy*((1.-dx)*get(x0,y1)+dx*get(x1,y1))
 }
 fn project_strip(frame:&Frame,columns:usize,mh:usize,mv:usize,row:usize,
-    previous:&Strip,current:&Strip,next:&Strip,projection:&mut ScanlineProjection,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    previous:&Strip,current:&Strip,next:&Strip,projection:&mut ScanlineProjection<'_>,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let start=row*mv*8;let end=(start+mv*8).min(frame.height);
     for y in start..end{
         b.charge((frame.width as u64).checked_mul(96).ok_or("E_LIMIT: JPEG component resampling work")?,c)?;
@@ -347,10 +347,15 @@ pub(crate) fn decode_jpeg_conditioning_source(source:&mut impl ImageByteSource,m
 }
 pub(crate) fn decode_jpeg_projection(source:&mut impl ImageByteSource,maximum:usize,
     window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
+    decode_jpeg_managed_projection(source,maximum,window,output,grid,None,b,c)
+}
+pub(crate) fn decode_jpeg_managed_projection(source:&mut impl ImageByteSource,maximum:usize,
+    window:Option<[u32;4]>,output:[u32;2],grid:Option<ProjectionGrid>,color:Option<&ColorTransform>,b:&mut Budget,c:&AtomicBool)->Result<(RgbaImage,(u32,u32),[u32;4],String)>{
     b.reserve(SCRATCH)?;
     let result=(||->Result<_>{
         let hash=digest(source,b,c)?;
         let mut reader=Reader::new(source);let frame=parse(&mut reader,maximum,b,c)?;
+        if color.is_some()&&(!frame.icc_present||frame.other_color_metadata||frame.srgb_intent.is_some()||frame.components.len()!=3){return Err("E_CONFLICT: actual JPEG RGB ICC color management authority".into());}
         let(dw,dh)=if frame.orientation>=5{(frame.height,frame.width)}else{(frame.width,frame.height)};
         let selected=window.unwrap_or([0,0,u32::try_from(dw)?,u32::try_from(dh)?]);
         let out=output.map(|v|v as usize);let pixels=amount(out[0],out[1])?;
@@ -361,14 +366,14 @@ pub(crate) fn decode_jpeg_projection(source:&mut impl ImageByteSource,maximum:us
         let strip_bytes=frame.components.iter().try_fold(0usize,|acc,comp|add(acc,amount(amount(columns,comp.h*8)?,comp.v*8)?))?;
         if frame.progressive||frame.scan.len()!=frame.components.len(){
             drop(reader);
-            let image=replay_conditioning(source,&frame,columns,rows,mh,mv,strip_bytes,selected,out,grid,b,c)?;
+            let image=replay_conditioning(source,&frame,columns,rows,mh,mv,strip_bytes,selected,out,grid,color,b,c)?;
             return Ok((image,(u32::try_from(dw)?,u32::try_from(dh)?),selected,hash));
         }
         let reservation=u64::try_from(add(amount(strip_bytes,3)?,ScanlineProjection::allocation(out)?)?)?;
         let retained=u64::try_from(amount(pixels,4)?)?;
         b.reserve(reservation)?;
         let decoded=(||->Result<RgbaImage>{
-            let mut projection=ScanlineProjection::new([frame.width,frame.height],frame.orientation,selected.map(|v|v as usize),out,grid,b,c)?;
+            let mut projection=ScanlineProjection::new([frame.width,frame.height],frame.orientation,selected.map(|v|v as usize),out,grid,color,b,c)?;
             let(mut previous,mut current,mut next)=(make_strip(&frame,columns)?,make_strip(&frame,columns)?,make_strip(&frame,columns)?);
             let mut predictors=vec![0;frame.components.len()];
             let mut bits=Bits{reader:&mut reader,value:0,left:0};let basis=basis();
@@ -417,7 +422,7 @@ pub(crate) fn decode_jpeg_exact_tile(source:&mut impl ImageByteSource,maximum:us
             tile.push(rgba.map(|v|u16::from(v)*257));
         }}
         Ok(ExactPngTile{pixels:tile,extent:[extent.0,extent.1],depth:8,
-            digest:hash,srgb_intent:frame.srgb_intent,other_color_metadata:frame.other_color_metadata})
+            digest:hash,srgb_intent:frame.srgb_intent,icc_present:frame.icc_present,other_color_metadata:frame.other_color_metadata})
     })();
     let retained=if result.is_ok(){u64::from(output[0]).checked_mul(u64::from(output[1])).and_then(|v|v.checked_mul(8)).ok_or("E_LIMIT: JPEG exact tile bytes")?}else{0};
     b.release(b.live_bytes.checked_sub(before).and_then(|v|v.checked_sub(retained)).ok_or("E_INVARIANT: JPEG exact tile accounting")?);
