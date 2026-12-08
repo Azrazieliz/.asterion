@@ -851,6 +851,140 @@ impl NativeSession{
         let mut result=self.action_form(&request,b,cancel)?;
         result["correction"]=provenance;b.output(&result)?;Ok(result)
     }
+    fn audio_revision_candidate(&self,id:&str,role:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        b.charge(1,0)?;
+        let record=self.generated.get(id).ok_or("E_REFERENT: actual retained audio take")?;
+        if record["type"]!="media:audio"{return Err("E_TYPE: actual retained audio take".into());}
+        let native=&record["payload"];
+        let construction=operative::field(native,"construction")?;
+        let source=self.generated.get(construction).ok_or("E_REFERENT: retained audio native construction")?;
+        if role=="mixSource"&&(source["type"]!="owned:E05-construction"||source["payload"]["schema"]!="asterion.retained-e05-stems/1"||!native["sourceRole"].is_string())||
+            role=="voiceSource"&&(source["type"]!="owned:E06-construction"||!native["performance"].is_object()){
+            return Err("E_TYPE: retained audio take has no compatible operative construction".into());
+        }
+        self.retained_output_right(id,native,"local")?;self.check_output_retention(&native["consumption"],"local",cancel)?;
+        let samples=native["performance"]["sampleCount"].as_u64().or_else(||native["samples"].as_u64())
+            .filter(|n|*n>0).ok_or("E_TYPE: actual retained audio sample extent")?;
+        let rate=native["sampleRate"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual retained audio sample rate")?;
+        let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});
+        let value=json!({"handle":handle,"construction":construction,"sourceRole":native["sourceRole"],"samples":samples,"rate":rate,
+            "identity":native["identity"],"title":native["title"],"resource":native["resource"],"mime":native["mime"]});
+        b.output(&value)?;Ok(value)
+    }
+
+    fn audio_revision_alternatives(&self,base:&Value,role:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Vec<Value>>{
+        let mut choices=Vec::new();
+        for (id,record) in self.generated.iter(){
+            b.charge(1,0)?;
+            if record["type"]!="media:audio"||record["payload"]["construction"]==base["construction"]||
+                record["payload"]["sourceRole"]!=base["sourceRole"]||record["payload"]["sampleRate"]!=base["rate"]{continue;}
+            let alternate=match self.audio_revision_candidate(id,role,b,cancel){Ok(row)=>row,Err(error)=>{
+                if error.to_string().contains("E_RESOURCE")||error.to_string().contains("E_CANCELLED"){return Err(error);}
+                continue;
+            }};
+            if alternate["samples"]!=base["samples"]||alternate["identity"]!=base["identity"]{continue;}
+            if choices.len()>=64{return Err("E_RESOURCE_EXHAUSTED: exact retained audio candidate choices".into());}
+            let label=alternate["title"].as_str().filter(|title|!title.is_empty()).unwrap_or("Retained alternate take");
+            let short=id.chars().rev().take(8).collect::<Vec<_>>().into_iter().rev().collect::<String>();
+            let option=json!({"value":alternate["handle"],"label":format!("{label} · {short}"),"resource":alternate["resource"],"mime":alternate["mime"]});
+            b.output(&option)?;choices.push(option);
+        }
+        Ok(choices)
+    }
+
+    fn prepare_audio_revision(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        let id=operative::field(q,"object")?;
+        let profile=self.source.reader.manifest().manifest.profile;
+        let (role,flag)=match profile{
+            Some(Profile::Executable(5))=>("mixSource","selectedRetainedSoundRegion"),
+            Some(Profile::Executable(6))=>("voiceSource","selectedRetainedVocalRevision"),
+            _=>return Ok(json!({"choices":[]}))
+        };
+        let base=match self.audio_revision_candidate(id,role,b,&cancel){Ok(row)=>row,Err(_)=>return Ok(json!({"choices":[],"reason":"no exact retained base take"}))};
+        let candidates=self.audio_revision_alternatives(&base,role,b,&cancel)?;
+        if candidates.is_empty(){return Ok(json!({"choices":[],"reason":"Retain a distinct compatible alternate take first."}));}
+        let samples=base["samples"].as_u64().ok_or("E_TYPE: retained audio sample extent")?;
+        let mut selection=base["handle"].clone();
+        let mut fixed=serde_json::Map::new();fixed.insert(role.into(),base["handle"].clone());
+        if let Some(unit)=q["unit"].as_u64(){
+            if role!="voiceSource"{return Err("E_SCOPE: phoneme selection requires Voice".into());}
+            let record=self.generated.get(id).ok_or("E_REFERENT: retained Voice take")?;
+            let actual=record["payload"]["performance"]["units"].as_array().and_then(|rows|usize::try_from(unit).ok().and_then(|index|rows.get(index))).ok_or("E_REFERENT: actual selected phoneme")?;
+            let start=actual["startSample"].as_u64().ok_or("E_TYPE: selected phoneme start")?;
+            let end=actual["endSample"].as_u64().filter(|end|*end>start&&*end<=samples).ok_or("E_RANGE: selected phoneme end")?;
+            selection["nativePath"]=json!(format!("/performance/units/{unit}"));
+            selection["vocalSampleWindow"]=json!({"start":start,"end":end});
+            fixed.insert("startSample".into(),json!(start));fixed.insert("endSample".into(),json!(end));
+        }else if q["startSample"].is_number()||q["endSample"].is_number(){
+            let start=q["startSample"].as_u64().ok_or("E_TYPE: actual selection start sample")?;
+            let end=q["endSample"].as_u64().filter(|end|*end>start&&*end<=samples).ok_or("E_RANGE: actual selection end sample")?;
+            selection["audioSampleWindow"]=json!({"start":start,"end":end});
+            fixed.insert("startSample".into(),json!(start));fixed.insert("endSample".into(),json!(end));
+        }
+        let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual audio producer profile")?;
+        let root=self.source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual audio producer profile")?;
+        let mut enrolled=Vec::new();
+        for object in root["payload"]["content"]["executable.production"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;let object=object.as_str().ok_or("E_TYPE: actual retained audio correction declaration")?;
+            let declaration=self.source.record("objects",object,b)?.ok_or("E_REFERENT: actual retained audio correction")?;
+            for(action,entry)in declaration["payload"]["actions"].as_object().into_iter().flatten(){
+                b.branch()?;if entry[flag]!=true{continue;}
+                let binding=json!({"operation":"prepare","namespace":self.source.namespace(),"revision":self.source.revision(),"object":object,"action":action,"selection":selection});
+                let(_,_,signed,mechanism,_)=self.ordinary_action_binding(&binding,b,&cancel)?;
+                let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+                if !contract.effects.is_empty()||![role,"revisionCandidate","startSample","endSample"].iter().all(|role|contract.inputs.contains_key(*role))||
+                    fixed.keys().any(|key|signed["inputs"].get(key).is_some_and(|value|value!=&fixed[key])){continue;}
+                if enrolled.len()>=32{return Err("E_RESOURCE_EXHAUSTED: actual audio correction choices".into());}
+                enrolled.push(binding);
+            }
+        }
+        let mut choices=Vec::new();
+        for binding in enrolled{
+            let previous=std::mem::replace(&mut self.view_state["selected"],selection.clone());
+            let prepared=self.action_form(&binding,b,cancel.clone());self.view_state["selected"]=previous;
+            let mut prompt=prepared?["actionPrompt"].clone();
+            let mut pinned=prompt["fixedInputs"].as_object().cloned().unwrap_or_default();
+            for(key,value)in &fixed{pinned.insert(key.clone(),value.clone());prompt["inputDefaults"][key]=value.clone();}
+            prompt["fixedInputs"]=Value::Object(pinned);prompt["selection"]=selection.clone();prompt["hideInstruction"]=json!(true);
+            let mut controls=prompt["parameterControls"].as_array().cloned().unwrap_or_default();
+            controls.retain(|control|!matches!(control["id"].as_str(),Some("revisionCandidate"|"startSample"|"endSample")));
+            if !fixed.contains_key("startSample"){
+                controls.push(json!({"id":"startSample","label":"Selection start sample","type":"integer","minimum":0,"maximum":samples-1,"default":0}));
+                controls.push(json!({"id":"endSample","label":"Selection end sample (exclusive)","type":"integer","minimum":1,"maximum":samples,"default":samples}));
+                prompt["inputDefaults"]["startSample"]=json!(0);prompt["inputDefaults"]["endSample"]=json!(samples);
+            }
+            controls.insert(0,json!({"id":"revisionCandidate","label":"Actual alternate retained take","type":"choice",
+                "options":candidates,"default":candidates[0]["value"]}));
+            prompt["inputDefaults"]["revisionCandidate"]=candidates[0]["value"].clone();
+            prompt["parameterControls"]=json!(controls);prompt["audioRevision"]=json!({"base":base,"scope":"selected samples only","alternates":candidates});
+            choices.push(prompt);
+        }
+        let result=json!({"choices":choices,"selection":selection,"scope":"actual-enrolled-two-take-audio-correction","canonicalPublication":false});
+        b.output(&result)?;Ok(result)
+    }
+
+    fn bind_audio_revision(&self,action:&Value,source:&PackageSnapshot,q:&Value,supplied:&mut serde_json::Map<String,Value>,
+        b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
+        let role=if action["selectedRetainedSoundRegion"]==true{"mixSource"}
+            else if action["selectedRetainedVocalRevision"]==true{"voiceSource"}else{return Ok(());};
+        if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision(){return Err("E_SCOPE: exact local audio correction".into());}
+        let selected=q.get("selection").unwrap_or(&self.view_state["selected"]);
+        if self.foreign_request(selected)||selected["hostView"]==true||selected["outputView"]==true{return Err("E_PERMISSION: local retained audio correction".into());}
+        let id=operative::field(selected,"object")?;
+        let base=self.audio_revision_candidate(id,role,b,cancel)?;
+        if supplied.get(role).is_some_and(|value|!value.is_null()&&value!=&base["handle"]){return Err("E_CONFLICT: explicit original take differs from actual selection".into());}
+        let candidate=supplied.get("revisionCandidate").ok_or("E_INCOMPLETE: choose an actual alternate take")?;
+        let alternates=self.audio_revision_alternatives(&base,role,b,cancel)?;
+        if !alternates.iter().any(|row|&row["value"]==candidate){return Err("E_PERMISSION: alternate take is not an actual compatible retained candidate".into());}
+        let samples=base["samples"].as_u64().ok_or("E_TYPE: actual sample extent")?;
+        let start=supplied.get("startSample").and_then(Value::as_u64).ok_or("E_TYPE: actual correction start sample")?;
+        let end=supplied.get("endSample").and_then(Value::as_u64).filter(|end|*end>start&&*end<=samples).ok_or("E_RANGE: actual correction sample extent")?;
+        let record=self.generated.get(id).ok_or("E_REFERENT: actual retained audio source")?;
+        if let Some((a,z,_))=vocal_selection(record,selected)?{if start!=a||end!=z{return Err("E_CONFLICT: correction differs from actual retained vocal interval".into());}}
+        if let Some(window)=selected.get("audioSampleWindow"){if window["start"]!=start||window["end"]!=end{return Err("E_CONFLICT: correction differs from actual retained sample window".into());}}
+        supplied.insert(role.into(),base["handle"].clone());Ok(())
+    }
+
     // Contextual admission of the producer's actual enrolled Sound/Voice
     // correction. This is a form-selection boundary, not a DSP mechanism.
     pub(super) fn retained_audio_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
@@ -858,6 +992,7 @@ impl NativeSession{
             q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision()||!self.compute{
             return Ok(json!({"choices":[],"reason":"local-retained-audio-compute-authority-required"}));
         }
+        if q["revisionMode"]==true{return self.prepare_audio_revision(q,b,cancel);}
         let profile=self.source.reader.manifest().manifest.profile;
         let id=operative::field(q,"object")?;
         let Some(record)=self.generated.get(id)else{return Ok(json!({"choices":[]}))};
@@ -1042,6 +1177,7 @@ impl NativeSession{
             }
             supplied.insert("voiceSource".into(),handle);
         }
+        self.bind_audio_revision(&action,&source,q,&mut supplied,b,&cancel)?;
         validate_contextual_parameter_choices(payload,&supplied,b)?;
         self.validate_action_cooperation(payload,&supplied,&contract,b,&cancel)?;
         let creative=action["mode"]=="creative"||mechanism["payload"]["mode"]=="creative";
