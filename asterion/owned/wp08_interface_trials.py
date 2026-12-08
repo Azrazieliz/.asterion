@@ -8,6 +8,7 @@ a screenshot, role declaration, or self-reported success as human UX proof.
 from __future__ import annotations
 
 from copy import deepcopy
+from uuid import UUID
 from .contracts import OwnedFault
 from .checkpoint19_worked_fixtures import SPECIFICATION_SHA256
 from .independent_metrics import compile_instrument
@@ -40,7 +41,13 @@ def pointer(value, label):
 def pin(value):
     if not isinstance(value, dict) or set(value) != {"namespace", "revision"}:
         fail("The independent allocation must pin the exact actual file")
-    identity(value["namespace"], "namespace")
+    namespace = identity(value["namespace"], "namespace")
+    try:
+        canonical = str(UUID(namespace))
+    except (ValueError, AttributeError):
+        fail("The interface trial needs an actual native owner UUID")
+    if canonical != namespace:
+        fail("The interface trial needs a canonical native owner UUID")
     if len(identity(value["revision"], "revision")) != 64 or any(c not in "0123456789abcdef" for c in value["revision"]):
         fail("The interface trial needs an immutable revision digest")
     return deepcopy(value)
@@ -210,6 +217,8 @@ def freeze_character_theme_trial(*, files, equipment, plates, voice, version_sys
     # The complete D29 arithmetic is allocated separately by the host; these
     # exact contextual observations cannot satisfy the remaining device,
     # conversational edit, round-trip and independent review requirements.
+    if type(maximum_checks) is not int or maximum_checks < len(checks):
+        fail("The complete contextual witness exceeds its independent check budget")
     metric = "D29/contextual-identity-and-version-selection"
     return {"experiment": {"schema": "asterion.native-experiment/1", "steps": steps,
                            "immutableReceivers": ["K01", "K03"]},

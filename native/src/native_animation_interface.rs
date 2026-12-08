@@ -165,7 +165,7 @@ impl NativeSession{
             for x in 0..width{
                 let selected=x>=rect[0]&&x<rect[2]&&y>=rect[1]&&y<rect[3];
                 let allowed=if let Some(row)=earlier{row[y*width+x].as_bool().ok_or("E_TYPE: retained editable pixel")?}else{true};
-                if selected&&allowed{writable+=1;}mask.push(Value::Bool(selected));
+                if selected&&allowed{writable+=1;}mask.push(Value::Bool(selected&&allowed));
             }
         }
         if writable==0{return Err("E_RANGE: region contains no previously editable sample".into());}
@@ -175,9 +175,11 @@ impl NativeSession{
         let original=scope.record.pointer("/nativeConstruction/nativeConstruction").unwrap_or(&Value::Null);
         let original_bytes=crate::native_program::value_bytes(original,b.limits.memory_bytes,0)?.checked_mul(3).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: retained animation context")?;
         let _context=self.reserve_external(original_bytes)?;
+        let playback=operative::field(&scope.record["playback"],"requested")?;
+        if !matches!(playback,"auto"|"once"|"repeat"){return Err("E_INTEGRITY: retained native playback policy".into());}
         let request=json!({"operation":"invoke","namespace":self.source.namespace(),"revision":self.source.revision(),"object":choice["object"],"action":choice["action"],
             "selection":{"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id,"firstFrame":first,"lastFrameExclusive":end,"rect":rect},
-            "inputs":{"instruction":instruction,"duration":scope.duration,"outputFormat":scope.format,"playback":"auto",
+            "inputs":{"instruction":instruction,"duration":scope.duration,"outputFormat":scope.format,"playback":playback,
                 "nativeInputs":{},"nativeProtection":null,"nativeConstruction":original,"motionSources":[],"nativeAnimationCorrection":edit}});
         let provenance=json!({"source":id,"construction":scope.construction,"resource":scope.resource,"firstFrame":first,"lastFrameExclusive":end,"rect":rect,
             "preservation":"owned-exact-native-input-samples-outside-frame-window-and-region","motionBound":false,"canonicalPublication":false});

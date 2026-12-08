@@ -15,15 +15,18 @@ fn region_options(asset:&Value,b:&mut Budget<'_>)->Result<Value>{
         let triangles=part["triangles"].as_array().ok_or("E_TYPE: actual surface triangles")?;
         let labels=part["faceLabels"].as_array().filter(|rows|rows.len()==triangles.len()).ok_or("E_INTEGRITY: actual face label incidence")?;
         if part["topologyVertices"].as_array().is_none_or(|rows|rows.len()!=vertices.len()){return Err("E_INTEGRITY: actual native topology correspondence".into());}
+        projected=projected.checked_add((id.len() as u64).checked_add(8192).ok_or("E_LIMIT: component metadata")?).ok_or("E_LIMIT: native surface region projection")?;
+        if projected>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: complete native component/face selection metadata".into());}
         let mut counts=BTreeMap::<&str,u64>::new();
         for row in labels{
             let label=row.as_str().filter(|s|!s.is_empty()).ok_or("E_TYPE: actual face label")?;
             b.charge(label.len()as u64+1,0)?;
+            if !counts.contains_key(label){
+                projected=projected.checked_add((label.len() as u64).checked_add(512).ok_or("E_LIMIT: face label metadata")?).ok_or("E_LIMIT: native surface region projection")?;
+                if projected>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: complete native component/face selection metadata".into());}
+            }
             let count=counts.entry(label).or_insert(0);*count=count.checked_add(1).ok_or("E_LIMIT: face label count")?;
         }
-        let bytes=counts.keys().try_fold(id.len()as u64+8192,|sum,key|sum.checked_add(key.len()as u64+512).ok_or("E_LIMIT: native surface region projection"))?;
-        projected=projected.checked_add(bytes).ok_or("E_LIMIT: native surface region projection")?;
-        if projected>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: complete native component/face selection metadata".into());}
         result.push(json!({"component":id,"label":part["name"].as_str().unwrap_or(id),"triangleCount":triangles.len(),"vertexCount":vertices.len(),
             "faceLabels":counts.into_iter().map(|(label,count)|json!({"label":label,"triangleCount":count})).collect::<Vec<_>>()}));
     }

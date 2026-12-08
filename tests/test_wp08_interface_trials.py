@@ -5,7 +5,7 @@ from asterion.owned.wp08_interface_trials import PROFILES, freeze_layout_trials,
 
 class NativeInterfaceAllocation(unittest.TestCase):
     def files(self):
-        return {p: {"namespace": f"actual-owner-{p}", "revision": f"{i+1:064x}"} for i,p in enumerate(PROFILES)}
+        return {p: {"namespace": f"00000000-0000-4000-8000-{i+1:012x}", "revision": f"{i+1:064x}"} for i,p in enumerate(PROFILES)}
 
     def allocate(self, files):
         return freeze_layout_trials(files=files, viewport=(1080, 1920), export_policy={},
