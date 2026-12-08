@@ -1501,6 +1501,14 @@ continuation. No other branch is merged or changed.
   be isolated through its existing identity without inventing a label
   or a hidden bare body. Future source fixtures were not executed.
 
+- Short E04 artwork-native physical corrections now optionally run
+  bounded nonlinear inverse trials against the actual signed predecessor
+  and selected Motion. Each candidate is rerun through real native
+  mechanics and observed before accepting a strict residual decrease.
+  Protected loads, signed exterior/cut state and all retained/new
+  tolerance conditions remain binding. Future qualification source was
+  authored, not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -214,6 +214,80 @@ def test_frozen_signed_long_planar_correction_readback():
         assert sum(1 for _ in ImageSequence.Iterator(decoded)) == frontier
 
 
+def _read_short_inverse_trials(case, before, after, prior, revised, old, new):
+    motion = _value(after, revised, "/payload/motionConstruction")
+    previous_motion = _value(before, prior, "/payload/motionConstruction")
+    solve = motion["solved"]
+    inverse = new["physicalCorrection"]["inverseSearch"]
+    assert solve["physicalCorrection"] == new["physicalCorrection"]
+    assert solve["converged"] is True and solve["nativeMechanicalCycle"]["converged"] is True
+    dynamics = motion["artwork"]["dynamics"]
+    assert dynamics["elasticEdges"]  # this fixture must exercise the actual coupled length constraints
+    enrolled = {(row["region"], row["point"]): row for row in dynamics["correctionActuators"]}
+    focus_keys = {(target["region"], target["point"], target["frame"]) for target in new["correction"]["kinematicTargets"]}
+    focused = [target for target in new["kinematicControls"] if (target["region"], target["point"], target["frame"]) in focus_keys]
+    assert focus_keys and len(focused) == len(focus_keys)
+
+    def normalized_error(poses, targets):
+        error = 0.0
+        for target in targets:
+            scope = enrolled[target["region"], target["point"]]
+            row = poses[target["frame"]]
+            point = target["globalPoint"]
+            error = max(error, math.dist(row["points"][point], target["position"]) / scope["positionTolerance"],
+                        math.dist(row["velocity"][2*point:2*point+2], target["velocity"]) / scope["velocityTolerance"])
+        return error
+
+    previous = normalized_error(previous_motion["solved"]["frames"], focused)
+    final = normalized_error(solve["frames"], focused)
+    all_targets = normalized_error(solve["frames"], new["kinematicControls"])
+    assert final < previous and all_targets <= 1
+    assert inverse["exactSignedExteriorObserved"] is True
+    assert inverse["nonlinearConvergenceGuaranteed"] is False
+    assert math.isclose(inverse["initialMeasuredScore"], previous, rel_tol=1e-10, abs_tol=1e-10)
+    trials = inverse["completedTrials"]
+    assert 2 <= len(trials) <= 12
+    assert sum(row["measuredScore"] is not None and row["replayedLoadDigest"] is not None for row in trials) >= 2
+    assert trials[-1]["state"] == "accepted-after-complete-actual-replay"
+    assert math.isclose(trials[-1]["measuredScore"], final, rel_tol=1e-10, abs_tol=1e-10)
+    assert math.isclose(trials[-1]["allTargetScore"], all_targets, rel_tol=1e-10, abs_tol=1e-10)
+    best = previous
+    for row in trials:
+        if row["state"] in ("improved-but-unresolved", "accepted-after-complete-actual-replay"):
+            assert row["exactSignedExteriorObserved"] is True and row["measuredScore"] < best
+            best = row["measuredScore"]
+    assert inverse["signedPriorLoadDigest"] and trials[-1]["replayedLoadDigest"]
+
+    previous_loads = (old.get("physicalCorrection") or {}).get("loads")
+    actual_loads = new["physicalCorrection"]["loads"]
+    controlled = {target["globalPoint"] for target in focused}
+    masks = {target["globalPoint"]: enrolled[target["region"], target["point"]] for target in new["kinematicControls"]}
+    extent = 2*len(new["motionBoundary"]["pointRegions"])
+    first, stop = new["correction"]["firstFrame"], new["correction"]["lastFrameExclusive"]
+
+    def commands(loads, step):
+        if loads is None or not loads["firstStep"] <= step <= loads["lastStep"]:
+            return [0.0]*extent
+        row = loads["values"][step-loads["firstStep"]]
+        assert len(row) == extent
+        return row
+
+    changed_load = False
+    for step in range(1, len(new["motionBoundary"]["frames"])):
+        base_force, new_force = commands(previous_loads, step), commands(actual_loads, step)
+        for point in range(extent//2):
+            older, now = base_force[2*point:2*point+2], new_force[2*point:2*point+2]
+            if point not in controlled or not first < step <= stop:
+                assert struct.pack("<dd", *older) == struct.pack("<dd", *now)
+            else:
+                changed_load |= older != now
+            if point in masks:
+                assert math.hypot(*now) <= masks[point]["maximumForce"]
+            else:
+                assert now == [0.0, 0.0]
+    assert changed_load
+
+
 def test_frozen_signed_short_physical_planar_correction_readback():
     path = os.environ.get("ASTERION_SHORT_PHYSICAL_PLANAR_CORRECTION_QUALIFICATION_CASE")
     if not path:
@@ -261,6 +335,8 @@ def test_frozen_signed_short_physical_planar_correction_readback():
         assert checked["continuousLoadTransferProved"] is False
         assert len(checked["targetChecks"]) == len(new["kinematicControls"])
         assert all(row["passed"] is True for row in checked["targetChecks"])
+        if case.get("requireNonlinearInverseReplay") is True:
+            _read_short_inverse_trials(case, before, after, prior, revised, old, new)
         assert old["media"]["shape"] == new["media"]["shape"]
         _, _, frames, height, width = new["media"]["shape"]
         region = case["region"]

@@ -66,13 +66,14 @@ def animation_correction_functions(namespace, plan):
     authority = R(artwork=G(motion,"/artwork"),sourceSha256=V("digest"),
         motionPins=Map(G(motion,"/sources"),G(V("item"),"/pin")),
         times=G(motion,"/sampled/times"),fields=G(motion,"/sampled/fields"))
-    motion_boundary = R(
+    motion_boundary_header = R(
         authority={"op":"digest","domain":"owned-planar-correction-motion-authority/v1","value":authority},
         pointRegions=Fold(Map(G(motion,"/artwork/regions"),
-            Map(G(V("region"),"/points"),G(V("region"),"/id")),"region"),C([]),Concat(V("acc"),V("item"))),
-        frames=Map(G(motion,"/solved/frames"),R(points=G(V("pose"),"/points"),velocity=G(V("pose"),"/velocity"),
+            Map(G(V("region"),"/points"),G(V("region"),"/id")),"region"),C([]),Concat(V("acc"),V("item"))))
+    motion_boundary = Merge(Call("animation.motion-boundary-header",motion,V("digest")),
+        R(frames=Map(G(motion,"/solved/frames"),R(points=G(V("pose"),"/points"),velocity=G(V("pose"),"/velocity"),
             constraintDigest={"op":"digest","domain":"owned-planar-correction-motion-constraints/v1",
-                "value":G(V("pose"),"/constraints",C([]))}),"pose"))
+                "value":G(V("pose"),"/constraints",C([]))}),"pose")))
     parsed = bind([
         ("handle",get(edit,"/source")),
         ("extent", require(and_(
@@ -105,6 +106,7 @@ def animation_correction_functions(namespace, plan):
         "animation.source-motion": function(["edit"],read_at("/payload/motionConstruction","complete-pinned-animation-motion")),
         "animation.source-artwork": function(["edit"],read_at("/payload/motionConstruction/artwork","complete-pinned-short-animation-artwork")),
         "animation.source-latent": function(["edit"],read_at("/payload/latent","complete-pinned-short-animation-latent")),
+        "animation.motion-boundary-header": function(["motion","digest"],motion_boundary_header),
         "animation.motion-boundary": function(["motion","digest"],motion_boundary),
         "animation.kinematic-scope": function(["boundary","old","edit"],boundary_check),
         "animation.check-kinematic": function(["boundary","old","edit"],

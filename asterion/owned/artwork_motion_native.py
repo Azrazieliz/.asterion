@@ -203,6 +203,8 @@ def artwork_functions(namespace, plan, entries):
     _raster_functions(functions, define, call, plan, numerical)
     from .artwork_motion_dynamics import functions as dynamic_functions
     functions.update(dynamic_functions(namespace, entries["artwork_cycle"], numerical))
+    from .artwork_motion_inverse_native import short_inverse_functions
+    functions.update(short_inverse_functions(namespace, entries["artwork_cycle"]))
     define("finish-setup",["prepared","solved","nativeConstruction","encoded"],L([
         ("construction",Call("construction.context",R(nativeConstruction=V("nativeConstruction"),
             artwork=G(V("prepared"),"/artwork"),sampledMotionFields=G(V("prepared"),"/sampled/fields"),
@@ -225,12 +227,9 @@ def artwork_functions(namespace, plan, entries):
             Q("eq",has_previous,Q("ne",signed_loads,C(None)))),C(True),"complete-signed-short-physical-parent-and-load-authority")),
         ("artwork",G(prepared,"/artwork")),("sampled",G(prepared,"/sampled")),
         ("targets",call("correction-targets",V("artwork"),V("sampled"),active_controls,G(prepared,"/edit"),earlier_controls)),
-        ("loads",T(has_new,Call("artwork.prepare-physical-correction-loads",V("artwork"),V("sampled"),V("targets"),
-            G(prepared,"/edit"),G(prior_state,"/motionBoundary"),signed_loads),signed_loads)),
-        ("plan",call("dynamic-plan-with-loads",V("artwork"),V("sampled"),G(prepared,"/receiver"),V("loads"))),
-        ("native",G(native_invocation(namespace,entries["artwork_cycle"],G(V("plan"),"/cycleInput")),"/result")),
-        ("actual",call("dynamic-realize",V("artwork"),V("sampled"),G(V("plan"),"/constraints"),V("native"))),
-    ],call("verify-physical-correction",V("artwork"),V("targets"),V("actual"),V("loads"))))
+    ],T(has_new,call("solve-short-physical-inverse",prepared,G(prior_state,"/motionBoundary"),signed_loads,V("targets")),
+        call("verify-physical-correction",V("artwork"),V("targets"),
+            call("replay-physical-loads",prepared,signed_loads),signed_loads))))
     define("solve-prepared",["prepared"],T(G(prepared,"/physical"),
         T(Either(has_new,has_previous),call("solve-short-physical-correction",prepared),
             call("dynamic-solve",G(prepared,"/artwork"),G(prepared,"/sampled"),G(prepared,"/receiver"))),
@@ -281,6 +280,7 @@ def artwork_plan(namespace, plan, entries, inputs, prior_controls=None, prior_an
             Q("gt", Len(Filter(G(V("sampled"), "/fields"), Either(Q("in", G(V("item"), "/effect"), C(["force", "soft-trajectory"])),
                 Q("ne", G(V("item"), "/nativeDriver/stateLaw", C(None)), C(None))))), C(0)))),
     ],R(artwork=V("artwork"),receiver=V("receiver"),sources=V("sources"),sampled=V("sampled"),physical=V("physical"),
+        sourceSha256=G(V("source_state"),"/sourceSha256"),
         controls=V("controls"),edit=V("edit"),priorControls=prior_controls,priorAnimation=prior_animation))
 
 
