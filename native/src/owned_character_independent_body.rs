@@ -6,6 +6,7 @@ use super::super::{tuple,Interval,Point};
 use crate::{native_geometry::{orientation_2d,Bvh},owned_codec,owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+#[path="owned_character_exact_body_seam.rs"]mod exact_seam;
 
 struct Settings{parts:usize,vertices:usize,faces:usize,outputs:usize,pairs:usize,conflicts:usize}
 impl Settings {
@@ -305,6 +306,9 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
         let s=Settings::read(policy)?;
         let frame=&request["frame"];
         let pieces=pieces(regions,bare,frame,&s,b,c)?;
+        let stitched=if policy["exactSeamJoining"].is_null(){Value::Null}else{
+            exact_seam::assemble(&pieces,frame,membership,&policy["exactSeamJoining"],s.outputs,b,c)?
+        };
         let dispute=conflicts(&pieces,&s,b,c)?;
         let mut invalid=BTreeSet::new();let mut pairs=Vec::new();
         for indices in dispute.pairs.iter().take(s.conflicts){
@@ -316,7 +320,7 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
         }
         if dispute.pairs.len()>s.conflicts{
             return Ok(json!({"state":"unresolved-incomplete-cross-domain-body-conflict-enumeration","nativeBody":null,"glb":null,
-                "knownConflicts":pairs,"rawIndependentInputsRetained":true,"canonicalMutation":false}));
+                "knownConflicts":pairs,"exactSeamJoinedBody":stitched,"rawIndependentInputsRetained":true,"canonicalMutation":false}));
         }
         let parts=extract(&pieces,&invalid,&s,b,c)?;
         let mut components=Vec::new();let mut receipts=Vec::new();
@@ -347,7 +351,7 @@ pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Valu
             "isIndependentOfEquipmentGeometry":true,"sourceAlternativesRetained":true,"newSeamsWelded":false,"newBoundaryCaps":false,
             "rigOrMaterialsInferred":false,"wholeBodyCoverageCertified":false,"canonicalMutation":false,
             "actualCrossDomainTrianglePairsChecked":dispute.tested,"facesExcludedForExactCrossDomainFindings":invalid.len(),
-            "partSourceEvidence":receipts,"conflicts":pairs,"glbVerification":glb_status});
+            "partSourceEvidence":receipts,"conflicts":pairs,"glbVerification":glb_status,"exactSeamJoinedBody":stitched});
         output["nativeBody"]=native.take();output["glb"]=glb;Ok(output)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -390,6 +394,25 @@ mod tests{
         assert_eq!(source[0],old);
         assert_eq!(counterpart["patches"][0]["geometry"]["vertices"],json!(coincident));
         assert_eq!(result["glbVerification"]["state"],"geometry-only-body-glb-independently-reopened");
+    }
+    #[test]
+    fn enrolled_exact_seam_is_a_reusable_native_alternative_without_mutating_the_original_body_paths(){
+        let a=[0.,0.,1.];let z=[1.,0.,1.];
+        let visible=json!([visible(3,[a,z,[0.,1.,1.]])]);
+        let bare=bare(6,[z,a,[1.,-1.,1.25]]);
+        let mut enrolled=policy();
+        enrolled["exactSeamJoining"]=json!({"maximumSeamEdges":16,"maximumVerificationPairs":64});
+        let result=compose(&visible,&bare,&json!({"frame":"world"}),
+            &json!({"characterForm":"fixture","registeredPoseSha256":"a".repeat(64),"bareConfigurationSha256":"b".repeat(64)}),
+            &enrolled,&mut Budget::new(1<<28,1<<28),&AtomicBool::new(false)).unwrap();
+        assert_eq!(result["facesExcludedForExactCrossDomainFindings"],2);
+        assert!(result["nativeBody"].is_null());
+        let joined=&result["exactSeamJoinedBody"];
+        assert_eq!(joined["nativeBody"]["schema"],"asterion.character-independent-observed-body-mesh/1");
+        assert_eq!(joined["nativeBody"]["components"][0]["triangles"],json!([[0,1,2],[1,0,3]]));
+        assert_eq!(joined["nativeBody"]["characterForm"],"fixture");
+        assert_eq!(visible[0]["sourceFaceIndices"],json!([3]));
+        assert_eq!(bare["patches"][0]["actualFaceEvidence"][0]["sourceCandidateFace"],6);
     }
     #[test]
     fn conventional_binary32_loss_never_mutates_or_invalidates_the_exact_editable_source_body(){

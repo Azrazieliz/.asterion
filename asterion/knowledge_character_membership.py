@@ -169,6 +169,17 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
             if type(value) is not int or not 1<=value<=hi:
                 fail("invalid_character_membership", "Native independent body composition needs complete source and geometric conflict limits", field=name)
             composed[name]=value
+        seam=body.get("exactSeamJoining")
+        if seam is not None:
+            if not isinstance(seam,dict):
+                fail("invalid_character_membership", "Require an explicit grant for exact measured body seam assembly")
+            limits={}
+            for name,hi in (("maximumSeamEdges",262_144),("maximumVerificationPairs",16_777_216)):
+                value=seam.get(name)
+                if type(value) is not int or not 1<=value<=hi:
+                    fail("invalid_character_membership","Bound actual measured seam incidence and independent exact verification",field=name)
+                limits[name]=value
+            composed["exactSeamJoining"]=limits
         if body.get("glb") is not None:
             glb=body["glb"]
             if not isinstance(glb,dict):

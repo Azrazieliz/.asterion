@@ -1842,6 +1842,15 @@ continuation. No other branch is merged or changed.
   or certify closure under arbitrary unobserved poses. Future
   fixtures were not executed.
 
+- Native K01 body assembly now has an opt-in exact join between
+  separately measured visible and bare patches. Only unique reversed
+  full edges at the same actual coordinates are adopted. Joined
+  vertices retain both histories, and the complete joined topology
+  is checked for oriented manifold links and exact intersections.
+  Near-matching/overlapping evidence and branching seams are not
+  fabricated. The unstitched body, rig and texture paths remain
+  usable. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
