@@ -336,6 +336,9 @@ impl NativeSession{
         let seed=json!(fresh);
         if seed==spec.request["seed"]{return Err("E_ENTROPY: fresh creative seed repeated".into());}
         spec.request["seed"]=seed.clone();
+        if name.starts_with("study/visual/"){
+            for side in ["baselineInputs","candidateInputs"]{if spec.request[side].is_object()&&spec.request[side].get("seed").is_some(){spec.request[side]["seed"]=seed.clone();}}
+        }
         operative::contracts::require_all(&contract.preconditions,&spec.request,b)?;
         // Keep the exact task request and original evidence; no previous
         // generated state or continuation is submitted as the new initial state.
@@ -451,10 +454,12 @@ impl NativeSession{
             }
             let(offers,cooperation)=self.action_cooperation(payload,b,&cancel)?;
             let request_contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"].get("requestContract").or_else(||action.get("requestContract")).ok_or("E_INCOMPLETE: owned task request contract")?.clone())?;
-            let parameter_controls=super::action_forms::contextual_parameter_controls(payload,&request_contract,&defaults,&action["inputs"],b)?;
+            let study=self.visual_study_form(&source,payload,&name,b)?;
+            let parameter_controls=if study.is_null(){super::action_forms::contextual_parameter_controls(payload,&request_contract,&defaults,&action["inputs"],b)?}else{study["pairedControls"].clone()};
+            let input_slots=if study.is_null(){payload["inputSlots"].clone()}else{study["inputSlots"].clone()};
             let value=json!({"taskPrompt":{"namespace":source.namespace(),"revision":source.revision(),"object":q["object"],"action":q["action"],
                 "title":payload["title"],"instructionPlaceholder":payload["instructionPlaceholder"],"inputDefaults":defaults,
-                "parameterControls":parameter_controls,"inputSlots":payload["inputSlots"],"producerRole":payload["producerRole"],"producers":offers,
+                "parameterControls":parameter_controls,"inputSlots":input_slots,"studyForm":!study.is_null(),"producerRole":payload["producerRole"],"producers":offers,
                 "cooperationSlots":cooperation,"methodologySelection":method_form,
                 "fixedInputs":action["inputs"],"contract":mechanism["payload"].get("requestContract").or_else(||action.get("requestContract")).ok_or("E_INCOMPLETE: owned task request contract")?,
                 "selection":q.get("selection").unwrap_or(&self.view_state["selected"])}});
@@ -512,6 +517,9 @@ impl NativeSession{
             let seed=if let Some(seed)=supplied.get("seed").filter(|v|!v.is_null()){seed.clone()}else if creative{
                 let mut seed=[0u8;32];getrandom::fill(&mut seed).map_err(|e|format!("E_ENTROPY: {e}"))?;json!(seed)
             }else{json!(operative::digest("native-action-task-seed",&json!({"request":supplied,"context":context}))?)};
+            let study=self.visual_study_form(&source,&object["payload"],&name,b)?;
+            self.bind_visual_study(&study,&mut supplied,source.namespace(),source.revision(),&seed,b)?;
+            if let Some(fixed)=action["inputs"].as_object(){for(name,value)in fixed{if supplied.get(name)!=Some(value){return Err("E_PERMISSION: matched study changed signed action input".into());}}}
             supplied.insert("seed".into(),seed.clone());supplied.insert("namespace".into(),json!(source.namespace()));supplied.insert("revision".into(),json!(source.revision()));
             if contract.inputs.contains_key("selection"){supplied.insert("selection".into(),context["selection"].clone());}
             let request=Value::Object(contract.inputs.keys().map(|name|(name.clone(),supplied.remove(name).unwrap_or(Value::Null))).collect());
