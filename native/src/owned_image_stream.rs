@@ -354,11 +354,20 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     }}if !buffer.is_empty(){compress(&mut compressor,&buffer,false,&mut writer,b)?;}compress(&mut compressor,&[],true,&mut writer,b)?;
     let rms=if compared>0{(error/compared as f64).sqrt()}else{0.};if !rms.is_finite()||rms>tolerance||max_error>maximum{return Err("E_UNACCEPTED: actual independently generated tile overlap exceeds the acquired image fidelity contract".into());}
     if edit.is_some()&&corrected==0{return Err("E_SCOPE: correction selection contains no unprotected pixels".into());}
-    chunk(b"IEND",&[],&mut writer,b)?;let extent=source.extent;let reserved=source.reserved.checked_add(edit.as_ref().map_or(0,|e|e.reserved)).ok_or("E_LIMIT: image stream memory settlement")?;drop(source);drop(buffer);drop(compressor);b.limits.memory_bytes+=reserved;let reference=writer.finish(b)?;
+    chunk(b"IEND",&[],&mut writer,b)?;let extent=source.extent;
+    let reserved=source.reserved.checked_add(edit.as_ref().map_or(0,|e|e.reserved)).ok_or("E_LIMIT: image stream memory settlement")?;
+    let blend=if edit.as_ref().is_some_and(|e|e.profile.is_some()){"ICC-managed-extended-linear-srgb-premultiplied-alpha-partition-of-unity"}else if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){"untagged-source-code-value-premultiplied-alpha-partition-of-unity"}else{"linear-srgb-premultiplied-alpha-partition-of-unity"};
+    let edit_metadata=edit.as_ref().map(|e|json!({"sourceBitDepth":e.source_depth,"srgbIntent":e.srgb_intent,
+        "iccProfileSha256":e.profile.as_ref().map(|(raw,_)|{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))}),
+        "localization":if e.feature{"acquired-feature"}else{"explicit"},"overlapFeatureClassificationChecked":e.feature,
+        "protectedOrUnaffectedPixels":preserved,"selectedPixels":corrected,"protectedSourceCodesWrittenDirectly":true,
+        "overlappingSourceCodesCheckedExactly":true,"independentOriginalComparison":"pending"}));
+    drop(source);drop(edit);drop(buffer);drop(compressor);
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_add(reserved).ok_or("E_LIMIT: restored image stream memory grant")?;
+    let reference=writer.finish(b)?;
     Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"image/png","format":"png","metadata":{"extent":extent,"bitDepth":bitdepth,
-        "overlapRms":rms,"maximumOverlapDifference":max_error,"comparedChannels":compared,"blend":if edit.as_ref().is_some_and(|e|e.profile.is_some()){"ICC-managed-extended-linear-srgb-premultiplied-alpha-partition-of-unity"}else if edit.as_ref().is_some_and(|e|e.srgb_intent.is_none()){"untagged-source-code-value-premultiplied-alpha-partition-of-unity"}else{"linear-srgb-premultiplied-alpha-partition-of-unity"},"completePixelCoverage":true,
-        "exactCorrection":edit.as_ref().map(|e|json!({"sourceBitDepth":e.source_depth,"srgbIntent":e.srgb_intent,"iccProfileSha256":e.profile.as_ref().map(|(raw,_)|{use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(raw))}),"localization":if e.feature{"acquired-feature"}else{"explicit"},"overlapFeatureClassificationChecked":e.feature,"protectedOrUnaffectedPixels":preserved,"selectedPixels":corrected,
-            "protectedSourceCodesWrittenDirectly":true,"overlappingSourceCodesCheckedExactly":true,"independentOriginalComparison":"pending"})),"independentIdentityAndArtisticAcceptance":"pending"}}))
+        "overlapRms":rms,"maximumOverlapDifference":max_error,"comparedChannels":compared,"blend":blend,"completePixelCoverage":true,
+        "exactCorrection":edit_metadata,"independentIdentityAndArtisticAcceptance":"pending"}}))
 }
 
 #[cfg(test)]
