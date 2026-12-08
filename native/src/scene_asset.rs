@@ -315,7 +315,9 @@ impl Asset{
         let pointer_candidate=portable_material::might_have_pointers(&raw[20..json_end]);
         let marker=b"KHR_lights_punctual";
         let light_candidate=raw[20..json_end].windows(marker.len()).any(|name|name==marker);
-        let light_scratch=if light_candidate{json_owned.checked_add(32768).ok_or("E_LIMIT: decoded GLB direct light working state")?}else{0};
+        let marker=crate::owned_codec::view_camera_glb::NAME.as_bytes();
+        let camera_candidate=raw[20..json_end].windows(marker.len()).any(|name|name==marker);
+        let view_scratch=if light_candidate||camera_candidate{json_owned.checked_add(32768).ok_or("E_LIMIT: decoded GLB portable view working state")?}else{0};
         let pointer_scratch=if pointer_candidate{
             json_owned.checked_mul(5).and_then(|v|v.checked_add((json_length as u64).checked_mul(4)?))
                 .ok_or("E_LIMIT: actual GLB pointer and core parser coexistence")?
@@ -323,10 +325,11 @@ impl Asset{
         let retained=json_owned.checked_mul(3).and_then(|n|n.checked_add((raw.len()-json_end)as u64))
             .and_then(|n|n.checked_add((json_length as u64).checked_mul(2)?)).and_then(|n|n.checked_add(binding_bytes.checked_mul(2)?))
             .and_then(|n|n.checked_add(65536)).and_then(|n|n.checked_add(pointer_scratch))
-            .and_then(|n|n.checked_add(light_scratch)).ok_or("E_LIMIT: GLB document retention")?;
+            .and_then(|n|n.checked_add(view_scratch)).ok_or("E_LIMIT: GLB document retention")?;
         let inspection_work=inspection.work.checked_mul(if pointer_candidate{8}else{4})
             .and_then(|v|v.checked_add(u64::try_from(json_length).ok()?))
-            .and_then(|v|v.checked_add(if light_candidate{inspection.work}else{0})).ok_or("E_LIMIT: GLB syntax, typed parsing and validation work")?;
+            .and_then(|v|v.checked_add(if camera_candidate{inspection.work}else{0}))
+            .and_then(|v|v.checked_add(if light_candidate||camera_candidate{inspection.work}else{0})).ok_or("E_LIMIT: GLB syntax, typed parsing and validation work")?;
         let mut admitted=budget.clone();admitted.decoded_bytes=usize::try_from((budget.decoded_bytes as u64).checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: GLB document, binary and description memory")?)?;
         admitted.fragment_work=admitted.fragment_work.checked_sub(inspection_work).ok_or("E_RESOURCE_EXHAUSTED: GLB document inspection work")?;
         let budget=&admitted;
@@ -378,13 +381,15 @@ impl Asset{
                 bindings.push(resolved);
             }
         }
-        let portable_lighting=if punctual{
+        let (portable_lighting,portable_camera)=if punctual||camera_candidate{
             check(c)?;
             let raw_document:Value=serde_json::from_slice(&raw[20..json_end])?;
-            crate::owned_codec::direct_light_glb::read_scene_lights(&raw_document,scene.index(),c)?
-        }else{None};
+            let lights=if punctual{crate::owned_codec::direct_light_glb::read_scene_lights(&raw_document,scene.index(),c)?}else{None};
+            let camera=if camera_candidate{crate::owned_codec::view_camera_glb::read_scene_camera(&raw_document,scene.index(),c)?}else{None};
+            (lights,camera)
+        }else{(None,None)};
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],
-            "portableDirectionalLighting":portable_lighting,"binary":origin["binary"],"scene":{"index":scene.index(),"name":scene.name()},
+            "portableDirectionalLighting":portable_lighting,"portableProductionCamera":portable_camera,"binary":origin["binary"],"scene":{"index":scene.index(),"name":scene.name()},
             "scenes":doc.scenes().map(|s|json!({"index":s.index(),"name":s.name()})).collect::<Vec<_>>(),
             "nodes":doc.nodes().map(|n|json!({"index":n.index(),"name":n.name(),"mesh":n.mesh().map(|m|m.index()),
                 "children":n.children().map(|c|c.index()).collect::<Vec<_>>(),"transform":n.transform().matrix()})).collect::<Vec<_>>(),
@@ -769,6 +774,12 @@ impl Camera{
         }Ok(triangles)
     }
 }
+pub(crate) fn production_camera_basis(value:&Value)->Result<[[f32;3];3]>{
+    let camera=NativeCamera::from_value(value)?;
+    let view=NativeView{camera:Some(camera),..NativeView::default()};
+    let c=Camera::configured([[0.;3];2],1,1,&view)?;
+    Ok([c.right,c.up,c.forward])
+}
 /// Reopen the precise static perspective projection also used by the
 /// native viewport. An auto-framed, isolated, orthographic or alternate
 /// inspection view has a different line-of-sight contract.
@@ -1092,13 +1103,25 @@ impl NativeAsset{
     }
     fn render_observed(&self,width:u32,height:u32,view:&NativeView,budget:&RenderBudget,c:&AtomicBool,fragment_cost:u64,work:&mut u64)->Result<NativeRendered>{
         let light_source=&self.asset.description["portableDirectionalLighting"];
+        let camera_source=&self.asset.description["portableProductionCamera"];
+        let use_lighting=!view.lighting_explicit&&!light_source.is_null();
+        // Preserve the actual recorded frustum. A differently shaped
+        // inspection viewport rather than the production aspect keeps
+        // its own controls; no silent stretching or crop is certified.
+        let use_camera=view.camera.is_none()&&!view.legacy&&height!=0&&
+            camera_source["aspectRatio"].as_f64().is_some_and(|aspect|
+                (f64::from(width)/f64::from(height)-aspect).abs()<=aspect*2e-6);
         let portable;
-        let (view,fragment_cost)=if !view.lighting_explicit&&!light_source.is_null(){
+        let (view,fragment_cost)=if use_lighting||use_camera{
             let mut effective=view.clone();
-            effective.lighting=NativeLighting::from_value(light_source)?;
-            let lights=u64::try_from(effective.lighting.directional.len())?;
-            let cost=fragment_cost.checked_add(lights.checked_mul(128).ok_or("E_LIMIT: portable direct-light raster work")?)
-                .ok_or("E_LIMIT: combined actual lighting and view work")?;
+            if use_camera{effective.camera=Some(NativeCamera::from_value(&camera_source["camera"])?);}
+            let mut cost=fragment_cost;
+            if use_lighting{
+                effective.lighting=NativeLighting::from_value(light_source)?;
+                let lights=u64::try_from(effective.lighting.directional.len())?;
+                cost=cost.checked_add(lights.checked_mul(128).ok_or("E_LIMIT: portable direct-light raster work")?)
+                    .ok_or("E_LIMIT: combined actual lighting and view work")?;
+            }
             portable=effective;(&portable,cost)
         }else{(view,fragment_cost)};
         for (node,primitive) in &view.isolation{

@@ -8,6 +8,7 @@ use std::{io::{Cursor,Write},sync::atomic::AtomicBool};
 #[path="owned_document_codec.rs"]mod document;
 #[path="owned_codec_mechanical_glb.rs"]mod mechanical_glb;
 #[path="owned_codec_material_glb.rs"]mod material_glb;
+#[path="owned_codec_view_camera_glb.rs"]pub(crate) mod view_camera_glb;
 
 fn integer(v:&Value,key:&str)->Result<usize>{Ok(usize::try_from(v[key].as_u64().ok_or_else(||format!("E_TYPE: codec {key}"))?)?)}
 fn number(v:&Value)->Result<f64>{v.as_f64().filter(|n|n.is_finite()).ok_or_else(||"E_TYPE: finite media sample".into())}
@@ -995,6 +996,14 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
         drop(out);b.release(held);
         let (bytes,lighting)=result?;out=bytes;
         observation["directLightFieldObservation"]=lighting;
+    }
+    if !original["explicitNativeViewCamera"]["camera"].is_null(){
+        if !mechanical{return Err("E_UNSUPPORTED: portable view-camera preservation requires the separately verified mechanical timeline".into());}
+        let held=u64::try_from(out.capacity())?;b.reserve(held)?;
+        let result=view_camera_glb::extend(&original["explicitNativeViewCamera"],&out,b,c);
+        drop(out);b.release(held);
+        let (bytes,camera)=result?;out=bytes;
+        observation["productionCameraObservation"]=camera;
     }
     Ok((out,observation))
 }

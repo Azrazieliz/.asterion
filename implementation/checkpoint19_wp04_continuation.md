@@ -2188,6 +2188,17 @@ continuation. No other branch is merged or changed.
   separate observation when the right-endpoint barrier changes.
   Texture-cutout and rendered-pixel visibility remain separate evidence.
 
+- E04 conventional spatial alternates now carry an explicit production camera
+  as a standard finite glTF perspective or orthographic camera with its own
+  active scene root. Both direct and journaled encoding use the original fixed
+  render dimensions and authored frustum. The final bytes independently reopen
+  actual eye, axes (including native binary32 replay), aspect and clipping
+  planes and prove the prior scene document and entire binary chunk unchanged.
+  Native same-aspect playback and picking use the reopened camera if no
+  explicit camera overrides it. This does not claim animated-camera, aspect
+  conversion, generic viewer camera selection, or rendered-pixel equivalence.
+  See [glTF camera view and projection](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#cameras).
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

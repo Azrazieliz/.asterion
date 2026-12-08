@@ -49,7 +49,7 @@ fn read_plan(source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<Light>>{
     }
     Ok(result)
 }
-fn section(bytes:&[u8])->Result<(&[u8],&[u8])>{
+pub(super) fn section(bytes:&[u8])->Result<(&[u8],&[u8])>{
     if bytes.get(..4)!=Some(b"glTF".as_slice())||bytes.get(16..20)!=Some(b"JSON".as_slice()){
         return Err("E_EXPORT: original conventional GLB JSON section".into());
     }
@@ -58,7 +58,7 @@ fn section(bytes:&[u8])->Result<(&[u8],&[u8])>{
     Ok((bytes.get(20..end).ok_or("E_EXPORT: actual GLB JSON document is truncated")?,
         bytes.get(end..).ok_or("E_EXPORT: actual GLB binary section extent")?))
 }
-fn document(bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn document(bytes:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let (json,_)=section(bytes)?;
     let len=u64::try_from(json.len())?;
     b.reserve(len.checked_mul(96).ok_or("E_LIMIT: actual decoded light document storage")?)?;
