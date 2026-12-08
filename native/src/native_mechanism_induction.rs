@@ -1234,6 +1234,7 @@ fn measured_packages<'a>(evidence:&'a [Value],id:&str,derivative:&str,contract:&
             return Err("E_EVIDENCE: exact pinned mechanism observation and contract required".into());
         }
         let mut groups=source_groups(source)?;
+        let declared_groups=groups.clone();
         let references=measurement_roots(declared)?;
         if declared["schema"]=="asterion.mechanism-observation/1"{
             packages.push(MeasuredPackage{root,groups,package:Cow::Borrowed(declared),references,bindings:Vec::new()});
@@ -1248,7 +1249,7 @@ fn measured_packages<'a>(evidence:&'a [Value],id:&str,derivative:&str,contract:&
             let work=operative::field(row,"sourceWork")?;
             let observation=operative::field(row,"id")?;
             let partition=operative::field(row,"partition")?;
-            if !groups.contains(work)||observation.is_empty()||!matches!(partition,"fit"|"selection"){
+            if !declared_groups.contains(work)||observation.is_empty()||!matches!(partition,"fit"|"selection"){
                 return Err("E_EVIDENCE: signed source work and measurement partition".into());
             }
             let mut context=MeasurementContext{sources:&sources,allowed:&references,plan_root:root,work,observation,
