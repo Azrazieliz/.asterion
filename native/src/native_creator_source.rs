@@ -476,7 +476,7 @@ impl NativeSession{
                 state["sourceEvidence"]=observed;state["mediaAssets"]=media;return Ok(());
             }
             if !self.creator_select_original_plan(configuration,state,b,cancel)?{return Ok(());}
-            self.creator_attach_specialists(state,b,cancel)?;
+            self.creator_attach_specialists(work,state,b,cancel)?;
             let Some(induction_checkpoints)=self.creator_discover(&profile,operation,state,b,cancel)?else{return Ok(());};
             self.creator_calibration_enrollment(configuration,&request,state["sourceEvidence"].as_array_mut().ok_or("E_EVIDENCE: actual reconstruction sources")?,b,cancel)?;
             let observed=state["sourceEvidence"].clone();
@@ -506,7 +506,7 @@ impl NativeSession{
                 }
             }
             self.copy_corpus_assets(work,&mut native,&media,b,cancel)?;
-            self.creator_install_specialist_resources(state,&mut native,b,cancel)?;
+            self.creator_install_specialist_resources(work,state,&mut native,b,cancel)?;
             for row in observed.as_array().into_iter().flatten().filter(|row|row["epistemic"]=="retained-original-native-construction"){
                 retain_original_methodology_root(&mut native,work,row,b)?;
             }
