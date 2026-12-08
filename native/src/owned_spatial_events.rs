@@ -345,7 +345,8 @@ pub(super) fn observe(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)-
         }
         if request["schema"]=="asterion.spatial-anchor-action-program/1"{
             results.push(action_program::observe_with_mask(request,geometry,times,states,cubic,depth,minimum,nodes,program,
-                &inputs["view"],&inputs["viewport"],masks.as_ref(),b,c)?);
+                &inputs["view"],&inputs["viewport"],masks.as_ref(),
+                inputs["certified"].as_array().map(Vec::as_slice).ok_or("E_BINDING: actual certified mechanical action frames")?,b,c)?);
             continue;
         }
         let event_keys=["schema","id","actor","target","recoveryAnchor","targetDistance","recoveryDistance","windows"];

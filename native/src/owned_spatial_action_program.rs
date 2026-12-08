@@ -21,7 +21,7 @@ fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usi
     let required=["id","kind","actor","target","window","distance"];
     let actual=action.as_object().ok_or("E_TYPE: actual typed spatial action window")?;
     if !required.iter().all(|key|actual.contains_key(*key))||actual.keys().any(|key|
-        !required.contains(&key.as_str())&&!matches!(key.as_str(),"solverConstraint"|"visibility"|"facing"))||action["id"].as_str().is_none_or(str::is_empty)
+        !required.contains(&key.as_str())&&!matches!(key.as_str(),"solverConstraint"|"visibility"|"facing"|"mechanicalSupport"))||action["id"].as_str().is_none_or(str::is_empty)
         ||!shape(&action["window"],&["start","end"])||!shape(&action["distance"],&["nearMetres","farMetres"]){
         return Err("E_TYPE: actual typed spatial action, bound material anchors and exact window".into());
     }
@@ -49,6 +49,13 @@ fn window(action:&Value,times:&[Value],b:&mut Budget,c:&AtomicBool)->Result<(usi
         }
     }
     if let Some(scope)=action.get("facing").filter(|v|!v.is_null()){facing::check(scope)?;}
+    if let Some(scope)=action.get("mechanicalSupport").filter(|v|!v.is_null()){
+        if action["kind"]!="hold"||!shape(scope,&["schema","constraint","minimumNewtons"])||
+            scope["schema"]!="asterion.native-load-bearing-hold/1"||scope["constraint"].as_str().is_none_or(str::is_empty)||
+            super::real(&scope["minimumNewtons"])?<=0.{
+            return Err("E_SCOPE: mechanically load-bearing hold requires a unique real existing signed support constraint".into());
+        }
+    }
     let start=boundary(times,&action["window"]["start"],b,c)?;
     let end=boundary(times,&action["window"]["end"],b,c)?;
     if start>=end{return Err("E_CLOCK: actual spatial action interval is empty or reversed".into());}
@@ -61,13 +68,72 @@ pub(super) fn extent(value:&Value,times:&[Value],maximum:usize,b:&mut Budget,c:&
     }
     Ok((start,end))
 }
+fn support(scope:&Value,action:&Value,geometry:&Value,certified:&[Value],start:usize,end:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let law=&scope["constraint"];let minimum=super::real(&scope["minimumNewtons"])?;
+    let triangles=geometry["triangles"].as_array().ok_or("E_BINDING: signed load-bearing triangle universe")?;
+    let mut pair=[usize::MAX;2];
+    for (i,triangle) in triangles.iter().enumerate(){
+        b.charge(32,c)?;
+        for (axis,anchor) in [&action["actor"],&action["target"]].into_iter().enumerate(){
+            if triangle["source"]["component"]==anchor["component"]&&triangle["source"]["triangle"]==anchor["triangle"]{
+                if pair[axis]!=usize::MAX{return Err("E_BINDING: ambiguous actual load-bearing oriented face".into());}
+                pair[axis]=i;
+            }
+        }
+    }
+    if pair.contains(&usize::MAX)||pair[0]==pair[1]{return Err("E_BINDING: complete distinct load-bearing material faces".into());}
+    pair.sort_unstable();
+    let mut load=f64::INFINITY;let mut complete=true;let mut checked=0usize;
+    for frame in certified.get(start..end).ok_or("E_BINDING: actual mechanical hold proof interval extent")?{
+        b.charge(64,c)?;
+        let proof=&frame["continuousVerification"];
+        let mut adjacent=None;
+        if let Some(rows)=proof["geometry"]["pairs"].as_array(){for row in rows{
+            b.charge(8,c)?;
+            if row["triangles"]==json!(pair){adjacent=Some(row);break;}
+        }}
+        let geometric=adjacent.is_some_and(|row|row["state"]=="proved"&&row["coverageComplete"]==true);
+        let allowed_paths=["/coplanarContactWitness/admittedConstraint","/parallelThicknessEnvelope/admittedConstraint",
+            "/exactRotatingAnchorEnvelope/admittedConstraint","/exactFiniteEnvelope/admittedConstraint",
+            "/exactMovingAnchorEnvelope/admittedConstraint","/exactNormalizedAnchorEnvelope/admittedConstraint",
+            "/movingAnchoredEdgeContact/admittedConstraint"];
+        let mut bound_pair=geometric;
+        if let Some(rows)=adjacent.and_then(|row|row["intervals"].as_array()).filter(|v|!v.is_empty()){
+            for row in rows{
+                b.charge(36,c)?;
+                bound_pair&=allowed_paths.iter().any(|path|row.pointer(path)==Some(law));
+            }
+        }else{bound_pair=false;}
+        let continuous=&proof["continuousManifoldForceBalance"];
+        let index=continuous["constraintIds"].as_array().and_then(|v|v.iter().position(|id|id==law));
+        if !bound_pair||continuous["state"]!="proved"||continuous["coverageComplete"]!=true||continuous["solverMultipliersUsed"]!=false{
+            complete=false;continue;
+        }
+        let Some(index)=index else{complete=false;continue};
+        if let Some(rows)=continuous["intervals"].as_array().filter(|v|!v.is_empty()){
+            for row in rows{
+                b.charge(48,c)?;
+                let lower=row["dualCoefficientsNewtons"].as_array().and_then(|v|v.get(index))
+                    .and_then(|v|v[0].as_f64());
+                if row["state"]!="proved"||lower.is_none_or(|v|!v.is_finite()||v<minimum){
+                    complete=false;
+                }else if let Some(value)=lower{load=load.min(value);checked+=1;}
+            }
+        }else{complete=false;}
+    }
+    Ok(json!({"complete":complete&&checked>0,"signedConstraint":law,"actualFacePair":pair,
+        "minimumRequestedNormalSupportNewtons":minimum,"minimumIndependentlyRecoveredSupportNewtons":load.is_finite().then_some(load),
+        "checkedContinuousForceCells":checked,"solverMultipliersUsed":false,
+        "scope":"normal load on independently bound actual material face pair; no grasp, torque or transfer inferred"}))
+}
+
 #[cfg(test)]
 fn observe(value:&Value,geometry:&Value,times:&[Value],states:&[Value],cubic:bool,depth:u32,min:f64,maximum:usize,
     program:&Value,view:&Value,viewport:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    observe_with_mask(value,geometry,times,states,cubic,depth,min,maximum,program,view,viewport,None,b,c)
+    observe_with_mask(value,geometry,times,states,cubic,depth,min,maximum,program,view,viewport,None,&[],b,c)
 }
 pub(super) fn observe_with_mask(value:&Value,geometry:&Value,times:&[Value],states:&[Value],cubic:bool,depth:u32,min:f64,maximum:usize,
-    program:&Value,view:&Value,viewport:&Value,masks:Option<&visibility::MaskTimeline<'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    program:&Value,view:&Value,viewport:&Value,masks:Option<&visibility::MaskTimeline<'_>>,certified:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         let Plan{actions,precedence}=plan(value,maximum)?;
@@ -133,11 +199,14 @@ pub(super) fn observe_with_mask(value:&Value,geometry:&Value,times:&[Value],stat
             }).transpose()?;
             let facing=request.get("facing").filter(|v|!v.is_null()).map(|scope|
                 facing::observe(scope,request,geometry,times,states,start,end,cubic,program,depth,min,maximum,b,c)).transpose()?;
+            let physical=request.get("mechanicalSupport").filter(|v|!v.is_null()).map(|scope|
+                support(scope,request,geometry,certified,start,end,b,c)).transpose()?;
             let proved=endpoints&&covered&&visibility.as_ref().is_none_or(|value|value["complete"]==true)
-                &&facing.as_ref().is_none_or(|value|value["complete"]==true);
+                &&facing.as_ref().is_none_or(|value|value["complete"]==true)
+                &&physical.as_ref().is_none_or(|value|value["complete"]==true);
             complete&=proved;
             let proof=json!({"id":request["id"],"kind":kind,"state":if proved{"proved"}else{"unresolved"},
-                "geometricVisibility":visibility,"materialFacing":facing,
+                "geometricVisibility":visibility,"materialFacing":facing,"mechanicalSupport":physical,
                 "clock":{"start":&times[start],"end":&times[end],"units":"s"},"solverIntervals":end-start,
                 "visitedSubcells":visited,"endpointsProved":endpoints,"fullIntervalPredicateProved":covered,
                 "startDistanceSquaredMetres":distance_json(first),"endDistanceSquaredMetres":distance_json(last)});
@@ -146,7 +215,8 @@ pub(super) fn observe_with_mask(value:&Value,geometry:&Value,times:&[Value],stat
             observed.push(proof);
         }
         Ok(json!({"id":value["id"],"complete":complete,"observed":observed,"observedPrecedence":certified_links,
-            "model":"variable-native-spatial-action-graph","contactLoadOrGraspProved":false}))
+            "model":"variable-native-spatial-action-graph","independentHoldNormalLoadObserved":observed.iter().any(|v|v["mechanicalSupport"]["complete"]==true),
+            "graspProved":false}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{let retained=super::super::held(value,b,c)?;b.reserve(retained)?;}
@@ -298,4 +368,20 @@ mod future_schedule_fixtures{
         request[0]["precedence"].as_array_mut().unwrap().push(json!({"before":"retreat","after":"approach"}));
         assert!(schedule(&request,&times,16,&mut b,&c).is_err());
     }
+    #[test]
+    fn geometric_hold_needs_the_same_signed_pair_and_actual_continuous_newtons(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<20,1<<21);
+        let actor=json!({"component":"resting-object","triangle":0});let target=json!({"component":"support-surface","triangle":0});
+        let geometry=json!({"triangles":[{"source":actor},{"source":target}]});
+        let action=json!({"actor":actor,"target":target});
+        let scope=json!({"constraint":"signed","minimumNewtons":1.});
+        let mut frames=[json!({"continuousVerification":{"geometry":{"pairs":[{"triangles":[0,1],"state":"proved",
+            "coverageComplete":true,"intervals":[{"parallelThicknessEnvelope":{"admittedConstraint":"signed"}}]}]},
+            "continuousManifoldForceBalance":{"constraintIds":["signed"],"state":"proved","coverageComplete":true,
+                "solverMultipliersUsed":false,"intervals":[{"state":"proved","dualCoefficientsNewtons":[[2.,3.]]}]}}})];
+        assert_eq!(support(&scope,&action,&geometry,&frames,0,1,&mut b,&c).unwrap()["complete"],true);
+        frames[0]["continuousVerification"]["geometry"]["pairs"][0]["intervals"][0]["parallelThicknessEnvelope"]["admittedConstraint"]=json!("other");
+        assert_eq!(support(&scope,&action,&geometry,&frames,0,1,&mut b,&c).unwrap()["complete"],false);
+    }
+
 }

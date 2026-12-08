@@ -2484,7 +2484,11 @@ continuation. No other branch is merged or changed.
   infeasible timing. Both finite and staged production feed these resolved
   windows into their normal authored mechanical constraints and separate
   distance, facing and visibility verification. This is bounded authored
-  task scheduling, not unrestricted automatic grasp generation.
+  task scheduling, not unrestricted automatic grasp generation. A scoped
+  load-bearing hold now additionally requires the same conservative
+  signed face-pair contact and an independently recovered positive normal
+  reaction over every solver cell. It does not infer grasp stability or
+  torque from proximity.
 
 ## Open entry points
 
