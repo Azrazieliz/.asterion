@@ -19,9 +19,9 @@ pub(super) fn live(db:&Connection,spec:&TaskSpec)->Result<()>{
         return Err("E_CANCELLED: the exact collection continuation authority is not active".into());
     }
     let identity=super::super::field(&spec.context["collection"],"identity")?;
-    let bound:Option<(Option<String>,String)>=db.query_row("SELECT task,source FROM collection_entries WHERE run=?1 AND identity=?2",
-        params![run,identity],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-    if bound.is_none_or(|(task,source)|task.as_deref()!=Some(spec.id.as_str())||spec.context["collection"]["sourceDigest"]!=source){
+    let bound:Option<(Option<String>,String,String)>=db.query_row("SELECT task,source,status FROM collection_entries WHERE run=?1 AND identity=?2",
+        params![run,identity],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    if bound.is_none_or(|(task,source,status)|task.as_deref()!=Some(spec.id.as_str())||spec.context["collection"]["sourceDigest"]!=source||status!="active"){
         return Err("E_PENDING: collection task has no current exact entry binding".into());
     }
     Ok(())
@@ -209,6 +209,54 @@ impl Journal{
                 db.execute("UPDATE tasks SET status='queued',worker=NULL,claim=NULL,reason=NULL,work=0,memory=0,read_bytes=0,output_bytes=0,wall=0,cpu=0 WHERE id=?1",[next])?;
             }
             db.execute("UPDATE collection_entries SET task=?3,status='active',attempt=attempt+1,result=NULL,audit=NULL,swept_revision=NULL WHERE run=?1 AND identity=?2",params![id,identity,next])?;
+            db.execute("UPDATE collection_runs SET sweep_revision=NULL,sweep_after=NULL,sweep_verified=0 WHERE id=?1",[id])?;
+            entry(db,id,identity,p,b)
+        })
+    }
+    /// A signed independently published candidate remains associated with
+    /// its existing task and reservation. A conflict is a stopped association
+    /// phase, not a failed constructor or an invitation to automatic retry.
+    pub(crate) fn collection_hold_association(&mut self,id:&str,identity:&str,task:&str,expected:&str,reason:&Value,b:&mut Budget<'_>)->Result<Value>{
+        self.write(b,|db,p,_,b|{
+            let item=entry(db,id,identity,p,b)?;let current=required_state(db,task)?;
+            if item["task"]!=task||current.checkpoint!=expected{return Err("E_STALE: association checkpoint changed".into());}
+            let prior=checkpoint(db,&current,p,b)?;
+            if prior.phase!="association"||prior.native_state["associationRebaseRequired"]!=true{return Err("E_STATE: actual conflict checkpoint required".into());}
+            if current.status!="paused"||item["status"]=="conflict"{return Ok(item);}
+            if item["status"]!="active"{return Err("E_STATE: current collection entry cannot be stopped for association".into());}
+            counts(db,id,Some("active"),"conflict",1,p,b)?;
+            let record=put_record(db,reason,p,b)?;
+            db.execute("UPDATE collection_entries SET status='conflict',result=?3 WHERE run=?1 AND identity=?2",params![id,identity,record])?;
+            entry(db,id,identity,p,b)
+        })
+    }
+    /// Activate the exact same immutable task only after the owner has
+    /// durably signed the new association attempt. This transaction does not
+    /// advance the computation, modify canonical data or reset task history.
+    pub(crate) fn collection_resume_association(&mut self,id:&str,identity:&str,task:&str,expected:&str,successor:&Value,
+        maximum_attempts:u64,b:&mut Budget<'_>)->Result<Value>{
+        self.write(b,|db,p,_,b|{
+            let item=entry(db,id,identity,p,b)?;let current=required_state(db,task)?;
+            if run(db,id,p,b)?["status"]!="active"||item["task"]!=task||current.checkpoint!=expected{
+                return Err("E_STALE: exact active collection and stopped association required".into());
+            }
+            let prior=checkpoint(db,&current,p,b)?;
+            if prior.phase!="association"||prior.native_state["associationRebaseRequired"]!=true||
+                successor["body"]["task"]!=task||successor["body"]["identity"]!=identity||successor["body"]["run"]!=id||
+                successor["body"]["rebaseCheckpoint"]!=expected{
+                return Err("E_INTEGRITY: successor is not bound to the exact stopped association".into());
+            }
+            if current.status=="queued"&&item["status"]=="active"{return Ok(item);}
+            if !matches!(current.status.as_str(),"queued"|"paused")||!matches!(item["status"].as_str(),Some("active"|"conflict"))||
+                item["attempt"].as_u64().unwrap_or(u64::MAX)>=maximum_attempts||item["workspace"].as_u64().unwrap_or(0)==0{
+                return Err("E_STATE: stopped association has no remaining authorized attempt or workspace".into());
+            }
+            if dependency_health(db,task,p,b)?.is_some(){return Err("E_REBASE_REQUIRED: invalidated independent publication dependencies".into());}
+            let record=put_record(db,successor,p,b)?;
+            event(db,task,"collection_association_rebased",json!({"checkpoint":expected,"successor":record,"independentPublicationRetained":true}),p,b)?;
+            counts(db,id,item["status"].as_str(),"active",1,p,b)?;
+            db.execute("UPDATE tasks SET status='queued',worker=NULL,claim=NULL,reason=NULL,work=0,memory=0,read_bytes=0,output_bytes=0,wall=0,cpu=0 WHERE id=?1",[task])?;
+            db.execute("UPDATE collection_entries SET status='active',attempt=attempt+1,result=NULL,audit=NULL,swept_revision=NULL WHERE run=?1 AND identity=?2",params![id,identity])?;
             db.execute("UPDATE collection_runs SET sweep_revision=NULL,sweep_after=NULL,sweep_verified=0 WHERE id=?1",[id])?;
             entry(db,id,identity,p,b)
         })
