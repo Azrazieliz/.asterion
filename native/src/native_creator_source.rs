@@ -55,6 +55,52 @@ fn import_acquired_spans(native:&mut Value,work:&Work,b:&mut Budget<'_>)->Result
 }
 
 impl NativeSession{
+    /// Original Character construction may be supplied by the actual durable
+    /// K02 result, rather than perceived again from its raster export. The
+    /// opening host grants the exact source task and its existing journal;
+    /// the semantic request can only select that evidence by its granted key.
+    fn creator_methodology_evidence(&self,configuration:&Value,request:&Value,source:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+        if request["derivative"]!="K01"||request["mode"]!="original"||configuration["retainedMethodologyGrant"]!=true||
+            source["methodologyKind"]!="Character Creation"{
+            return Err("E_PERMISSION: original Character construction requires a separately granted Character Creation source".into());
+        }
+        let handle=&source["resource"];let selection=&source["selection"];
+        if selection["namespace"]!=handle["namespace"]||selection["revision"]!=handle["revision"]||
+            selection["task"].as_str().is_none_or(str::is_empty)||selection["checkpoint"].as_str().is_none_or(str::is_empty)||
+            selection["stage"].as_u64().is_none()||selection["index"].as_u64().is_none(){
+            return Err("E_SCOPE: the source grant must name an exact retained candidate checkpoint".into());
+        }
+        let runtime=&source["taskRuntime"];
+        let mut task_runtime=json!({"journal":operative::field(runtime,"journal")?,"worker":operative::field(runtime,"worker")?,
+            "resources":runtime["resources"],"taskGrant":false,"executionAuthorized":false});
+        if let Some(policy)=runtime.get("schedulerPolicy"){task_runtime["schedulerPolicy"]=policy.clone();}
+        let options=json!({"compute":false,"edit":false,"caller":operative::field(source,"taskCaller")?,
+            "taskRuntime":task_runtime,"dependencies":source["dependencies"]});
+        let (mut child,reservation)=self.creator_child(Path::new(operative::field(source,"sourceFile")?),
+            operative::field(handle,"revision")?,configuration,b,Some(&options))?;
+        let manifest=child.source.reader.manifest();
+        if child.source.namespace()!=operative::field(handle,"namespace")?||manifest.manifest.profile!=Some(Profile::Knowledge(2))||
+            manifest.manifest.exports.get("asterion.profile").map(|export|export.object.to_string()).as_deref()!=handle["object"].as_str(){
+            return Err("E_AUTHORITY: retained Character Creation source is not the exact granted independent K02 profile".into());
+        }
+        let mut evidence=child.retained_methodology_source(selection,b,cancel.clone())?;
+        if evidence["root"]!=source["digest"]||evidence["native"]["selection"]["index"]!=selection["index"]||
+            evidence["native"]["selection"]["checkpoint"]!=selection["checkpoint"]{
+            return Err("E_STALE: retained native candidate differs from the authorized construction source digest".into());
+        }
+        // This is an owned original design, not externally established
+        // canonical fact. The producer's independent construction and review
+        // must still decide how the available source maps to all K01 roles.
+        evidence["source"]=handle.clone();evidence["provenance"]=source["provenance"].clone();
+        evidence["rightsReceipt"]=source["rightsReceipt"].clone();evidence["groups"]=source["groups"].clone();
+        evidence["epistemic"]=json!("retained-original-native-construction");
+        evidence["uncertainty"]=json!([{"scope":"K01 operational completeness and independent identity evaluation","status":"pending"},
+            {"scope":"unrepresented Character properties and independent source representations","status":"requires-actual-construction-or-explicit-missing-state"}]);
+        evidence["native"]["artifactAccess"]=json!({"state":"authenticated-source-checkpoint","sourceBytesRetained":true,
+            "transferredToCandidate":false,"requiresSeparateNativeResourceTransfer":true});
+        drop(child);drop(reservation);
+        Ok(evidence)
+    }
     pub(super) fn creator_evidence(&self,configuration:&Value,request:&Value,profile:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
         let names=request["evidence"].as_array().filter(|rows|rows.len()<=256).ok_or("E_RESOURCE: actual bounded construction evidence frontier")?;
         if request["mode"]=="reconstruction"&&names.is_empty(){return Err("E_EVIDENCE: reconstruction requires actual granted source evidence".into());}
@@ -68,7 +114,9 @@ impl NativeSession{
                 return Err("E_EVIDENCE: native construction cannot consume protected truth or ungrouped sources".into());
             }
             let mut query=handle.clone();query["id"]=handle["object"].clone();
-            let observation=if source["kind"]=="native-record"{
+            let observation=if source["kind"]=="retained-methodology-candidate"{
+                self.creator_methodology_evidence(configuration,request,source,b,cancel)?
+            }else if source["kind"]=="native-record"{
                 query["operation"]=json!("get");let actual=self.query_metered(&query,b,cancel.clone())?;
                 let record=actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual signed native evidence record")?[0].clone();
                 let digest=operative::digest("native-creator-evidence-record",&record)?;
