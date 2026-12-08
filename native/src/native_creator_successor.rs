@@ -152,7 +152,7 @@ fn executable_sources_absent(child:&NativeSession,producer:&str,forbidden:&BTree
 // A named export and a deserializable descriptor are not enough. Bind
 // the signed export's actual native contract chunk to its owned mechanism
 // and to the caller ports used by the existing Creator path.
-fn successor_contract(child:&NativeSession,operation:&str,inputs:&[&str],outputs:&[&str],b:&mut Budget<'_>)->Result<Value>{
+fn successor_contract(child:&NativeSession,operation:&str,inputs:&[&str],outputs:&[&str],effects:&[&str],b:&mut Budget<'_>)->Result<Value>{
     let reader=&child.source.reader;
     let export=reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual successor owned export")?;
     if reader.authority()!=AuthorityState::Authorized||export.object.namespace.to_string()!=child.source.namespace(){
@@ -162,17 +162,23 @@ fn successor_contract(child:&NativeSession,operation:&str,inputs:&[&str],outputs
     let reference=reader.reference(export.contract)?;
     b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;
     let actual=reader.get_bounded(reference.digest,b.limits.memory_bytes/8,b.cancellation())?;
-    if actual.kind!=ChunkKind::NATIVE||decode_projection(&actual.bytes,b.limits.memory_bytes/4)?!=mechanism["payload"]["contract"]{
+    if actual.kind!=ChunkKind::NATIVE{return Err("E_INTEGRITY: actual successor contract chunk kind".into());}
+    // Contract sets are canonically serialized by the package writer; the
+    // producer's native JSON may list the same checks in a different order.
+    let signed:operative::contracts::Contract=serde_json::from_value(decode_projection(&actual.bytes,b.limits.memory_bytes/4)?)?;
+    let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+    let fingerprint=contract.fingerprint()?;
+    if signed.fingerprint()?!=fingerprint{
         return Err("E_INTEGRITY: successor signed export contract differs from actual owned mechanism".into());
     }
-    let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
-    if !contract.effects.is_empty()||inputs.iter().any(|key|!contract.inputs.contains_key(*key))||
+    if contract.effects!=effects.iter().map(|value|(*value).to_owned()).collect::<BTreeSet<_>>()||
+        inputs.iter().any(|key|!contract.inputs.contains_key(*key))||
         outputs.iter().any(|key|!contract.outputs.contains_key(*key))||
         (contract.owner_revision!="self"&&contract.owner_revision!=child.source.revision()){
         return Err("E_INCOMPATIBLE: actual successor contract cannot serve its required independently owned call path".into());
     }
     Ok(json!({"operation":operation,"object":export.object.to_string(),"closure":export.closure.to_string(),
-        "contractChunk":export.contract.to_string(),"contractFingerprint":contract.fingerprint()?}))
+        "contractChunk":export.contract.to_string(),"contractFingerprint":fingerprint}))
 }
 impl NativeSession{
     fn successor_catalog(&self,child:&NativeSession,b:&mut Budget<'_>)->Result<Value>{
@@ -188,9 +194,9 @@ impl NativeSession{
                     b.charge(1,0)?;let operation=operation.as_str().ok_or("E_TYPE: actual successor operation name")?;
                     let mut contract=if catalog=="portableProviderOperations"{
                         successor_contract(child,operation,&["evidence","objective","seed","revision","deterministic","mediaAssets","acquiredAssets","acquiredGraphs","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"],
-                            &["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],b)?
+                            &["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],&[],b)?
                     }else{successor_contract(child,operation,&["evidence","objective","seed","revision","deterministic"],
-                        &["architectureProposal","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed","requiredVerification"],b)?};
+                        &["architectureProposal","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed","requiredVerification"],&[],b)?};
                     contract["catalog"]=json!(catalog);rows.push(contract);
                 }
             }entries.insert(derivative,Value::Array(rows));
@@ -202,7 +208,7 @@ impl NativeSession{
             for operation in operations{
                 b.charge(1,0)?;let name=operation.as_str().ok_or("E_TYPE: actual raw-source observer name")?;
                 rows.push(successor_contract(child,name,&["resource","objective","evidence","seed","revision","deterministic","track","schedule","embeddedImage"],
-                    &["observations","source","state","sourceRevision","sourceBytesPreserved","completeSourceCoverage","canonicalWrite","receiverAdaptation"],b)?);
+                    &["observations","source","state","sourceRevision","sourceBytesPreserved","completeSourceCoverage","canonicalWrite","receiverAdaptation"],&[],b)?);
             }
             observers.insert(modality.to_owned(),Value::Array(rows));
         }
@@ -213,17 +219,59 @@ impl NativeSession{
             for operation in operations{
                 let operation=operation.as_str().ok_or("E_TYPE: actual native reconstruction operation")?;
                 rows.push(successor_contract(child,operation,&["evidence","objective","seed","revision"],
-                    &["derivative","sourceRevision","state","evidence","canonicalWrite","acquisitionPerformed"],b)?);
+                    &["derivative","sourceRevision","state","evidence","canonicalWrite","acquisitionPerformed"],&[],b)?);
             }
             fitters.insert(derivative.to_owned(),Value::Array(rows));
         }
         entries.insert("observationContracts".into(),Value::Object(observers));
         entries.insert("reconstructionContracts".into(),Value::Object(fitters));
         let discovery=operative::field(data,"mechanismDiscoveryOperation")?;
-        entries.insert("discoveryContract".into(),successor_contract(child,discovery,&["request"],&["discovery"],b)?);
-        if data["nativeAcquisitionOperations"].as_object().is_none_or(|entries|!entries.values().any(|entry|entry["source"]=="owned-architecture-corpus")){
-            return Err("E_INCOMPLETE: successor has no actual native new-topology acquisition enrollment".into());
+        entries.insert("discoveryContract".into(),successor_contract(child,discovery,&["request"],&["discovery"],&[],b)?);
+        let acquisition=data["nativeAcquisitionOperations"].as_object().ok_or("E_INCOMPLETE: actual successor acquisition catalog")?;
+        let mut enrolled=serde_json::Map::new();
+        let declared=data["architectureProviderOperations"].as_object().ok_or("E_TYPE: successor architecture provider catalog")?;
+        let required=declared.keys().cloned().collect::<BTreeSet<_>>();
+        let mut covered=BTreeSet::new();
+        for (operation,entry) in acquisition.iter().filter(|(_,entry)|entry["source"]=="owned-architecture-corpus"){
+            b.branch()?;
+            let mut receipt=successor_contract(child,operation,&["recipe","samples","revision","checkpoint"],
+                &["checkpoint"],&["candidate:parameters"],b)?;
+            let export=child.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: successor acquisition export")?;
+            let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: successor acquisition mechanism")?;
+            let program_id=operative::field(&mechanism["payload"],"program")?;
+            if entry["mechanism"]!=export.object.to_string()||entry["program"]!=program_id||
+                entry["canonicalWrite"]!=false||entry["independentReleaseRequired"]!=true||
+                mechanism["payload"]["acquisitionGrantRequired"]!=true||mechanism["payload"]["origin"]!="asterion-developed"{
+                return Err("E_AUTHORITY: successor topology acquisition must bind the actual independently owned and separately granted mechanism".into());
+            }
+            let program_record=child.source.record("objects",program_id,b)?.ok_or("E_INCOMPLETE: successor actual acquisition program")?;
+            let program=&program_record["payload"];
+            let providers=program["architectureProviders"].as_object().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: successor actual architecture acquisition providers")?;
+            let keys=providers.keys().cloned().collect::<BTreeSet<_>>();
+            let names=|value:&Value|->Result<BTreeSet<String>>{
+                let rows=value.as_array().filter(|rows|!rows.is_empty()).ok_or("E_TYPE: actual nonempty acquisition name list")?;
+                let names=rows.iter().map(|row|row.as_str().map(str::to_owned).ok_or("E_TYPE: actual acquisition name")).collect::<std::result::Result<BTreeSet<_>,_>>()?;
+                if names.len()!=rows.len(){return Err("E_CONFLICT: repeated actual acquisition name".into());}Ok(names)
+            };
+            if program["schema"]!="asterion.native-acquisition/1"||program["source"]!="owned-architecture-corpus"||
+                program["origin"]!="asterion-developed"||program["canonicalWrite"]!=false||program["releaseAuthority"]!="independent-product-admission"||
+                names(&program["derivatives"])?!=keys||names(&entry["derivatives"])?!=keys||!keys.is_subset(&required)||
+                program["architectureLimits"].as_object().is_none_or(|m|m.is_empty()||m.values().any(|v|v.as_u64().unwrap_or(0)==0))||
+                program["policy"]["maximumStepsPerCall"].as_u64().unwrap_or(0)==0||program["policy"]["maximumInputBytes"].as_u64().unwrap_or(0)==0{
+                return Err("E_INCOMPLETE: actual bounded successor acquisition program, release authority and derivative enrollment must agree".into());
+            }
+            for (derivative,operations) in providers{
+                if names(operations)?!=names(&declared[derivative])?{
+                    return Err("E_INCOMPATIBLE: actual successor acquisition program does not bind its signed architecture construction providers".into());
+                }
+            }
+            covered.extend(keys);
+            receipt["program"]=json!(program_id);
+            receipt["programDigest"]=json!(operative::digest("successor-owned-architecture-acquisition/1",program)?);
+            enrolled.insert(operation.clone(),receipt);
         }
+        if covered!=required{return Err("E_INCOMPLETE: successor actual topology acquisition lacks declared derivative coverage".into());}
+        entries.insert("acquisitionContracts".into(),Value::Object(enrolled));
         Ok(Value::Object(entries))
     }
 
