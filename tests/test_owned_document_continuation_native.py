@@ -14,7 +14,7 @@ from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import Budget
 from asterion.owned.creator import WorkItem
 from asterion.owned.document_continuation_native import document_functions
-from asterion.owned.resolver_native import call, const, record
+from asterion.owned.resolver_native import call, const, get, record
 from asterion.knowledge_providers import Assembly, Program, ordinary_contract
 
 
@@ -117,6 +117,34 @@ class NativeDocumentContinuationTests(unittest.TestCase):
         with self.assertRaises(Exception):
             self.invoke(call("document.validate-outline", const(bad), const(self.memory())))
 
+    def test_exact_focalizer_clock_is_not_story_access_for_everyone(self):
+        from asterion.owned.narrative_perspective_native import perspective_functions
+        functions=perspective_functions({"maximum_claims":16})
+        fact={"viewpoints":[{"observer":"mira","learnedAt":12,"until":None},{"observer":"sol","learnedAt":28,"until":None}]}
+        def visible(observer,time):
+            return call("perspective.visible",const(fact),const({"mode":"limited","observer":observer,"asOf":time}),const(12))
+        observed=self.invoke(record(mira=visible("mira",24),sol=visible("sol",24),later=visible("sol",28),
+            unspecified=call("perspective.visible",const(fact),const(None),const(28))),extra_functions=functions)
+        self.assertEqual(observed,{"mira":True,"sol":False,"later":True,"unspecified":False})
+
+    def test_attributed_belief_keeps_its_observed_source_without_establishing_world_truth(self):
+        from asterion.owned.narrative_native import narrative_functions
+        from asterion.owned.resolver_native import bind,var
+        memory=self.memory()
+        memory["events"]["arrival"]["time"]=12
+        memory["beliefs"]={"bridge-belief":{"observer":"mira","entity":"sol","property":"location","value":"bridge",
+            "polarity":"positive","start":12,"end":None,"sourceEvent":"arrival"}}
+        functions=narrative_functions({"maximum_claims":16,"maximum_events":8,"maximum_entities":8,"maximum_text_bytes":128})
+        scope={"mode":"limited","observer":"mira","asOf":24}
+        claim={"observer":"mira","entity":"sol","property":"location","value":"bridge","polarity":"positive","time":24}
+        result=self.invoke(bind([
+            ("roots",call("document.perspective-roots",const(memory),const(scope))),
+            ("cut",call("document.cut",const(memory),var("roots"),const([]))),
+        ],call("perspective.belief-check",get(var("cut"),"/memory"),const(claim))),extra_functions=functions)
+        self.assertEqual(result["status"],"supported-attributed-belief")
+        self.assertEqual(result["beliefIds"],["bridge-belief"])
+        self.assertFalse(result["worldFactEstablished"])
+        self.assertEqual(result["support"],[])
 
 class NativeDocumentStructuralTests(NativeDocumentContinuationTests):
     """Independent literal/correspondence checks; not literary acceptance."""

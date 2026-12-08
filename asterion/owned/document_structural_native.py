@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from .resolver_native import const,var,record,array,get,at,bind,call,compare,branch,map_,concat,merge,require,function
 from .production_native import length,integer,native_invocation,scoped_request
-from .identification_native import filter_,all_
+from .identification_native import filter_,all_,keys
 from .narrative_native import both,any_,negate
 from .document_revision_native import text_slice
 
@@ -71,9 +71,13 @@ def structural_functions(namespace,plan,entries):
                 semantics=const("retain-existing-unit-identities; change-unit-instruction-for-local-revision; new-id-inserts; omitted-id-removes")))),"/result"))],
             get(call("choose",var("decoded"),get(request,"/seed"),get(request,"/deterministic",False)),"/value")),get(request,"/documentPlan"))),
         ("outline",call("document.validate-outline",var("outline"),var("memory"))),
+        ("scope_ids",require(all_(keys(get(request,"/narrativePerspectives",{})),"id",
+            compare("in",var("id"),map_(get(var("outline"),"/units"),"unit",get(unit,"/id")))),const(True),
+            "authored-revised-perspectives-bind-actual-document-units")),
         ("requested",require(all_(get(request,"/documentRevisionUnits",[]),"id",compare("in",var("id"),map_(get(var("outline"),"/units"),"unit",get(unit,"/id")))),
             get(request,"/documentRevisionUnits",[]),"selected-revision-units-belong-to-target-document")),
         ("dirty",map_(filter_(get(var("outline"),"/units"),"unit",any_(compare("in",get(unit,"/id"),var("requested")),
+            compare("in",get(unit,"/id"),keys(get(request,"/narrativePerspectives",{}))),
             negate(compare("in",unit,get(source,"/documentPlan/units"))))),"unit",get(unit,"/id"))),
         ("progress",require(any_(compare("gt",length(var("dirty")),const(0)),compare("ne",var("outline"),get(source,"/documentPlan"))),const(True),
             "owned-structural-revision-proposal-makes-no-requested-change")),
@@ -98,14 +102,18 @@ def structural_functions(namespace,plan,entries):
         ("unit",at(get(state,"/outline/units"),var("position"))),
         ("old",selected(get(state,"/passages"),var("identity"))),
         ("old",branch(compare("eq",length(var("old")),const(0)),const(None),one(var("old"),"actual-revision-unit-identity"))),
+        ("perspective",call("document.perspective",request,var("identity"),
+            branch(compare("eq",var("old"),const(None)),get(request,"/narrativePerspective",None),get(var("old"),"/narrativePerspective",None)))),
         ("previous",previous),
         ("context_size",{"op":"fold","value":var("previous"),"itemName":"passage","initial":const(0),"body":integer("add",var("acc"),_bytes(get(passage,"/text")))}),
         ("context_bound",require(both(compare("le",length(var("previous")),const(limits["maximum_context_passages"])),compare("le",var("context_size"),const(limits["maximum_context_bytes"]))),const(True),"complete-literal-revision-context-without-truncation")),
         ("roots",_unique(concat(get(unit,"/references"),get(unit,"/requiredEvidence"),get(var("old"),"/references",[]),
+            call("document.perspective-roots",get(state,"/memory"),var("perspective")),
             rows(var("previous"),"passage",concat(get(passage,"/references"),get(passage,"/created",[]))),_refs("assertions",get(request,"/protectedAssertions",[]))))),
         ("cut",call("document.cut",get(state,"/memory"),var("roots"),get(state,"/temporal"))),
         ("seed",_hash("owned-document-structural-revision/v1",record(seed=get(request,"/seed"),unit=var("identity"),round=get(state,"/round"),source=get(state,"/sourceMemory")))),
         ("local_request",merge(request,record(nativeMemory=get(var("cut"),"/memory"),memoryHandle=const(None),originalText=get(var("old"),"/text",None),
+            narrativePerspective=var("perspective"),
             nativeInputs=const({}),documentSource=const(None),documentPlan=const(None),seed=var("seed"),instruction=get(unit,"/instruction"),
             protectedSpans=get(var("old"),"/sourceGuards",[]),semanticProtectedSpans=const([]),permittedAmbiguities=get(var("old"),"/permissions",[]),
             realizationMode=branch(compare("eq",var("old"),const(None)),get(request,"/realizationMode"),const("learned")),
@@ -119,6 +127,7 @@ def structural_functions(namespace,plan,entries):
         ("global",call("narrative.apply",get(state,"/memory"),merge(get(var("generated"),"/plan"),record(temporal=var("temporal"))),get(request,"/protectedAssertions",[]))),
         ("created",filter_(call("document.references",get(var("global"),"/memory")),"reference",negate(compare("in",var("reference"),call("document.references",get(state,"/memory")))))),
         ("replacement",record(id=var("identity"),parent=get(unit,"/parent"),kind=get(unit,"/kind"),title=get(unit,"/title"),index=var("position"),
+            narrativePerspective=var("perspective"),
             text=get(var("generated"),"/text"),semantic=get(var("generated"),"/duplexSemantics/semantic"),permissions=get(var("generated"),"/duplexSemantics/permissions"),
             references=get(var("cut"),"/references"),created=_unique(concat(get(var("old"),"/created",[]),var("created"))),plan=get(var("generated"),"/plan"),
             causalTrace=var("global"),contextDigest=get(var("cut"),"/digest"),seed=var("seed"),originSpan=get(var("old"),"/originSpan",None),
@@ -134,7 +143,8 @@ def structural_functions(namespace,plan,entries):
         ("dirty",_unique(concat(filter_(get(state,"/dirty"),"id",compare("ne",var("id"),var("identity"))),var("invalid"),var("dependent")))),
         ("dirty",map_(filter_(get(state,"/outline/units"),"unit",compare("in",get(unit,"/id"),var("dirty"))),"unit",get(unit,"/id"))),
         ("passages",map_(var("checks"),"check",get(var("check"),"/passage"))),
-        ("identity",_hash("owned-structural-revision-state/v1",record(memory=get(var("global"),"/memory"),passages=map_(var("passages"),"passage",record(id=get(passage,"/id"),text=get(passage,"/text"))),dirty=var("dirty")))),
+        ("identity",_hash("owned-structural-revision-state/v1",record(memory=get(var("global"),"/memory"),passages=map_(var("passages"),"passage",record(
+            id=get(passage,"/id"),text=get(passage,"/text"),narrativePerspective=get(passage,"/narrativePerspective",None))),dirty=var("dirty")))),
         ("progress",require(negate(compare("in",var("identity"),get(state,"/history"))),const(True),"structural-revision-repeated-unresolved-state")),
     ],merge(state,record(memory=get(var("global"),"/memory"),temporal=var("temporal"),passages=var("passages"),dirty=var("dirty"),
         history=concat(get(state,"/history"),array(var("identity"))),round=integer("add",get(state,"/round"),const(1))))))

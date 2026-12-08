@@ -41,7 +41,8 @@ def rational(value, *, scale=None, offset=None):
 
 
 def narrative_functions(bounds):
-    f = {}
+    from .narrative_perspective_native import perspective_functions
+    f = perspective_functions(bounds)
     f["narrative.local"] = function(["table", "value"], both(
         compare("eq", get(var("value"), "/authority", None), const(LOCAL_AUTHORITY)),
         branch(compare("eq", var("table"), const("assertions")), compare("eq", get(var("value"), "/status", None), const("inferred")), const(True))))
@@ -86,7 +87,9 @@ def narrative_functions(bounds):
             negate(compare("in", var("id"), var("protected"))),
             negate(both(compare("eq", var("table"), const("assertions")), compare("in", get(var("before"), "/source", None), keys(get(var("old"), "/events")))))), const(True), "source-guarded-original-narrative-authority")),
         ("after", branch(compare("eq", var("after"), const(None)), const(None), require(branch(compare("eq", var("table"), const("assertions")), const(True), compare("eq", get(var("after"), "/id"), var("id"))),
-            merge(var("after"), record(authority=const(LOCAL_AUTHORITY)), branch(compare("eq", var("table"), const("assertions")), record(status=const("inferred")), const({}))), "stable-native-narrative-identity"))),
+            merge(var("after"), record(authority=const(LOCAL_AUTHORITY)), branch(compare("eq", var("table"), const("assertions")), record(status=const("inferred")), const({})),
+                branch(compare("in",const("viewpoints"),keys(var("before"))),record(viewpoints=get(var("before"),"/viewpoints")),const({}))),
+            "stable-native-narrative-identity"))),
         ("changed", branch(compare("eq", var("after"), const(None)), without(at(var("memory"), var("table")), array(var("id"))), set_(at(var("memory"), var("table")), var("id"), var("after")))),
     ], record(memory=set_(var("memory"), var("table"), var("changed")), touched=concat(get(var("state"), "/touched"), array(var("pair"))),
         changes=concat(get(var("state"), "/changes"), array(record(table=var("table"), id=var("id"), before=var("before"), after=var("after")))),
@@ -122,7 +125,8 @@ def narrative_functions(bounds):
         ], branch(var("changes"), require(both(negate(compare("in", at(var("row"), const(0)), var("protected"))), call("narrative.local", const("assertions"), var("old")),
                 negate(both(compare("eq", rational(get(var("old"), "/start", 0)), rational(get(var("event"), "/time"))), compare("in", get(var("old"), "/source", None), var("complete"))))),
             merge(var("old"), record(priorEnd=get(var("old"), "/end", None), end=get(var("event"), "/time"), endSource=get(var("event"), "/id"))), "independent-canon-protected-and-simultaneous-effects"), var("old"))))),
-    ], set_(var("revised"), var("id"), merge(var("effect"), record(status=const("inferred"), source=get(var("event"), "/id"), start=get(var("event"), "/time"), end=const(None), authority=const(LOCAL_AUTHORITY))))))
+    ], set_(var("revised"), var("id"), merge(var("effect"), record(status=const("inferred"), source=get(var("event"), "/id"), start=get(var("event"), "/time"), end=const(None), authority=const(LOCAL_AUTHORITY)),
+        branch(compare("in",const("viewpoints"),keys(var("event"))),record(viewpoints=get(var("event"),"/viewpoints")),const({}))))))
     f["narrative.event"] = function(["state", "id", "memory", "protected"], bind([
         ("event", at(get(var("memory"), "/events"), var("id"))),
         ("valid", require(both(compare("ge", rational(get(var("event"), "/time")), const(0)), compare("ge", rational(get(var("event"), "/duration")), const(0)),
@@ -155,13 +159,15 @@ def narrative_functions(bounds):
     affected_facts = filter_(rows(get(var("memory"), "/assertions")), "row", compare("in", get(at(var("row"), const(1)), "/source", None), var("impact")))
     f["narrative.impact-step"] = function(["memory", "trace", "impact"], {"op": "unique", "value": concat(var("impact"), affected_events, map_(affected_facts, "row", at(var("row"), const(0))))})
     f["narrative.apply"] = function(["old", "plan", "protected"], bind([
-        ("old", record(entities=get(var("old"), "/entities"), assertions=get(var("old"), "/assertions"), events=get(var("old"), "/events"))),
+        ("old", merge(record(entities=get(var("old"), "/entities"), assertions=get(var("old"), "/assertions"), events=get(var("old"), "/events")),
+            branch(compare("in",const("beliefs"),keys(var("old"))),record(beliefs=get(var("old"),"/beliefs")),const({})))),
         ("protected_valid", require(all_(var("protected"), "id", compare("in", var("id"), keys(get(var("old"), "/assertions")))), const(True), "actual-protected-narrative-scope")),
         ("state", {"op": "fold", "value": get(var("plan"), "/changes", []), "itemName": "change", "initial": record(memory=var("old"), touched=const([]), changes=const([]), impact=const([])),
             "body": call("narrative.mutate", var("acc"), var("change"), var("protected"), var("old"))}),
         ("state", {"op": "fold", "value": const(["entities", "events"]), "itemName": "table", "initial": var("state"),
             "body": {"op": "fold", "value": at(var("plan"), var("table")), "itemName": "item", "initial": var("acc"), "body": call("narrative.add", var("acc"), var("table"), var("item"))}}),
         ("memory", get(var("state"), "/memory")), ("events", get(var("memory"), "/events")),
+        ("belief_evidence",call("perspective.belief-sources",var("memory"))),
         ("pending", filter_(keys(var("events")), "id", call("narrative.local", const("events"), at(var("events"), var("id"))))),
         ("effects", {"op": "fold", "value": var("pending"), "itemName": "id", "initial": const([]), "body": concat(var("acc"), map_(get(at(var("events"), var("id")), "/effects"), "effect", record(id=get(var("effect"), "/id"), event=var("id"))))}),
         ("effects_valid", require(both(compare("eq", length(var("effects")), length({"op": "unique", "value": map_(var("effects"), "effect", get(var("effect"), "/id"))})),

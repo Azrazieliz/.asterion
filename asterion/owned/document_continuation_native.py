@@ -128,6 +128,21 @@ def document_functions(bounds):
         ("bound", require(compare("le", length(var("references")), const(limits["maximum_references"])), const(True), "complete-document-dependency-slice-resource-profile")),
     ], record(references=var("references"), frontier=concat(map_({"op": "range", "start": const(1), "end": length(get(var("state"), "/frontier"))},
         "frontier_index", at(get(var("state"), "/frontier"), var("frontier_index"))), var("new")))))
+    pov=var("perspective")
+    owner=get(pov,"/observer",None)
+    belief=at(var("row"),const(1))
+    f["document.perspective"] = function(["request","id","fallback"],bind([
+        ("scopes",get(var("request"),"/narrativePerspectives",{})),
+    ],branch(compare("in",var("id"),keys(var("scopes"))),at(var("scopes"),var("id")),var("fallback"))))
+    f["document.perspective-roots"] = function(["memory","perspective"],branch(compare("eq",pov,const(None)),const([]),bind([
+        ("perspective",call("perspective.scope",var("memory"),pov)),
+        ("beliefs",filter_(rows(get(var("memory"),"/beliefs",{})),"row",any_(
+            compare("eq",get(pov,"/mode"),const("omniscient")),compare("eq",get(belief,"/observer"),owner)))),
+        ("boundary",require(compare("le",length(var("beliefs")),const(limits["maximum_references"])),const(True),
+            "bounded-complete-actual-perspective-evidence")),
+    ],_unique(concat(branch(compare("eq",owner,const(None)),const([]),array(_reference("entities",owner))),
+        {"op":"fold","value":var("beliefs"),"itemName":"row","initial":const([]),"body":concat(var("acc"),
+            _refs("entities",array(get(belief,"/observer"),get(belief,"/entity"))),array(_reference("events",get(belief,"/sourceEvent"))))})))))
     f["document.cut"] = function(["memory", "roots", "temporal"], bind([
         ("roots", _unique(var("roots"))),
         ("valid", require(call("document.valid-references", var("memory"), var("roots")), const(True), "actual-document-context-roots")),
@@ -137,8 +152,15 @@ def document_functions(bounds):
             "body": call("document.expand", var("memory"), var("slice_state"), var("temporal"))}),
         ("complete", require(get(var("expanded"), "/complete"), const(True), "complete-exact-document-dependency-cut")),
         ("references", get(var("expanded"), "/state/references")),
+        ("source_memory",var("memory")),
         ("memory", record(**{table: object_(filter_(var("references"), "reference", compare("eq", get(ref, "/table"), const(table))),
             "reference", get(ref, "/id"), at(get(var("memory"), "/" + table), get(ref, "/id"))) for table in TABLES})),
+        ("memory",branch(compare("in",const("beliefs"),keys(var("source_memory"))),merge(var("memory"),record(
+            beliefs=object_(filter_(rows(get(var("source_memory"),"/beliefs")),"row",both(
+                compare("in",get(belief,"/observer"),keys(get(var("memory"),"/entities"))),
+                compare("in",get(belief,"/entity"),keys(get(var("memory"),"/entities"))),
+                compare("in",get(belief,"/sourceEvent"),keys(get(var("memory"),"/events"))))),
+                "row",at(var("row"),const(0)),belief))),var("memory"))),
         ("temporal", filter_(var("temporal"), "constraint", both(
             compare("in", get(var("constraint"), "/left/event"), keys(get(var("memory"), "/events"))),
             compare("in", get(var("constraint"), "/right/event"), keys(get(var("memory"), "/events")))))),
@@ -198,8 +220,10 @@ def document_functions(bounds):
                     branch(compare("eq", get(ref, "/table"), const("assertions")), compare("eq", get(witness, "/claim/kind"), const("state")),
                         compare("in", get(witness, "/claim/kind"), const(["event", "causal"])))))) ,const(0)))))))
     f["document.recheck"] = function(["passage", "memory"], bind([
+        ("perspective",call("perspective.scope",var("memory"),get(var("passage"),"/narrativePerspective",None))),
+        ("semantic_memory",merge(var("memory"),record(narrativePerspective=var("perspective")))),
         ("readings", map_(get(var("passage"), "/semantic/readings"), "reading", bind([
-            ("checked", call("semantic.check", get(var("passage"), "/text"), get(var("reading"), "/reading"), var("memory"), get(var("passage"), "/permissions", []))),
+            ("checked", call("semantic.check", get(var("passage"), "/text"), get(var("reading"), "/reading"), var("semantic_memory"), get(var("passage"), "/permissions", []))),
         ], require(get(var("checked"), "/compatible"), merge(var("reading"), record(check=var("checked"))),
             "cross-passage-causal-change-contradicts-retained-literal-text")))),
     ], merge(var("passage"), record(semantic=merge(get(var("passage"), "/semantic"), record(readings=var("readings")))))))
@@ -256,6 +280,9 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
                 nativeCatalog=call("document.catalog", var("memory")), protected=get(var("request"), "/protectedAssertions", [])))), "/result")),
         ], get(call("choose", var("decoded"), get(var("request"), "/seed"), get(var("request"), "/deterministic", False)), "/value")), get(var("request"), "/documentPlan"))),
         ("outline", call("document.validate-outline", var("outline"), var("memory"))),
+        ("scope_ids",require(all_(keys(get(var("request"),"/narrativePerspectives",{})),"id",
+            compare("in",var("id"),map_(get(var("outline"),"/units"),"unit",get(var("unit"),"/id")))),const(True),
+            "authored-perspective-scopes-bind-actual-document-units")),
         ("temporal", get(var("memory"), "/temporal", [])),
         ("temporal_valid", call("narrative.temporal", get(var("memory"), "/events"), var("temporal"))),
     ], record(schema=const("asterion.document-state/1"), outline=var("outline"), sourceMemory=var("source"), memory=var("memory"),
@@ -265,6 +292,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
     unit = var("unit")
     functions["document.step"] = function(["document_state", "request"], bind([
         ("unit", at(get(state, "/outline/units"), get(state, "/cursor"))),
+        ("perspective",call("document.perspective",var("request"),get(unit,"/id"),get(var("request"),"/narrativePerspective",None))),
         ("pending", concat(get(state, "/pending"), filter_(get(state, "/outline/obligations"), "obligation", compare("eq", get(var("obligation"), "/openedAt"), get(unit, "/id"))))),
         ("previous", call("document.context-passages", get(state, "/passages"), unit)),
         ("related", {"op": "fold", "value": var("previous"), "itemName": "passage", "initial": const([]),
@@ -272,10 +300,12 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         ("obligation_refs", {"op": "fold", "value": var("pending"), "itemName": "obligation", "initial": const([]),
             "body": concat(var("acc"), get(var("obligation"), "/requiredEvidence"))}),
         ("roots", _unique(concat(get(unit, "/references"), get(unit, "/requiredEvidence"), var("related"), var("obligation_refs"),
+            call("document.perspective-roots",get(state,"/memory"),var("perspective")),
             _refs("assertions", get(var("request"), "/protectedAssertions", []))))),
         ("cut", call("document.cut", get(state, "/memory"), var("roots"), get(state, "/temporal"))),
         ("passage_seed", _hash("owned-long-document-passage-seed/v1", record(seed=get(var("request"), "/seed"), unit=get(unit, "/id"), source=get(state, "/sourceMemory")))),
         ("passage_request", merge(var("request"), record(nativeMemory=get(var("cut"), "/memory"), memoryHandle=const(None), originalText=const(None),
+            narrativePerspective=var("perspective"),
             nativeInputs=const({}), documentPlan=const(None), seed=var("passage_seed"), instruction=get(unit, "/instruction"),
             documentContext=record(instruction=get(var("request"), "/instruction"), unit=unit, pending=var("pending"),
                 navigation=map_(get(state, "/outline/units"), "outline_unit", record(id=get(var("outline_unit"), "/id"), parent=get(var("outline_unit"), "/parent"),
@@ -292,6 +322,7 @@ def document_task_program(namespace, plan, entries, functions, passage_body):
         ("separator", branch(compare("eq", get(state, "/cursor"), const(0)), const(""), const("\n\n"))),
         ("start", integer("add", length(get(state, "/text")), length(var("separator")))),
         ("passage", record(id=get(unit, "/id"), parent=get(unit, "/parent"), kind=get(unit, "/kind"), title=get(unit, "/title"), index=get(state, "/cursor"),
+            narrativePerspective=var("perspective"),
             start=var("start"), end=integer("add", var("start"), length(var("passage_text"))), text=var("passage_text"),
             semantic=get(var("generated"), "/duplexSemantics/semantic"), permissions=get(var("generated"), "/duplexSemantics/permissions"),
             plan=get(var("generated"), "/plan"), causalTrace=record(trace=get(var("global"), "/trace"), changes=get(var("global"), "/changes"),
