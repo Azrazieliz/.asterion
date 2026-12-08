@@ -193,6 +193,34 @@ pub extern "system" fn Java_org_asterion_runtime_NativePackage_frame0(
     })
 }
 #[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_NativePackage_objectFrame0(
+    env: JNIEnv, _: JClass, id:jlong, request:JString, w:jint, h:jint,
+) -> jintArray {
+    boundary(env, |e| {
+        let (memory,_)=string_extent(e,&request,4<<20)?;
+        let request=bounded_string(e,&request,4<<20)?;
+        host::object_frame_transfer(id as u64,request.as_bytes(),w.try_into()?,h.try_into()?,memory,|bytes,cancel|{
+            let length=i32::try_from(bytes.len()/4)?;
+            let out=e.new_int_array(length)?;
+            // A fixed stack block replaces the previous second full frame
+            // allocation. The raw pixels and Java array coexist under one
+            // admitted transfer reservation, including all partial copies.
+            let mut pixels=[0i32;4096];let mut offset=0i32;
+            for block in bytes.chunks(pixels.len()*4){
+                if cancel.load(std::sync::atomic::Ordering::Acquire){return Err("E_CANCELLED: JNI viewport copy".into());}
+                let count=block.len()/4;
+                for (pixel,p) in pixels.iter_mut().zip(block.chunks_exact(4)){
+                    *pixel=i32::from_be_bytes([p[3],p[0],p[1],p[2]]);
+                }
+                e.set_int_array_region(&out,offset,&pixels[..count])?;
+                offset=offset.checked_add(i32::try_from(count)?).ok_or("E_LIMIT: JNI viewport copy offset")?;
+            }
+            if cancel.load(std::sync::atomic::Ordering::Acquire){return Err("E_CANCELLED: JNI viewport copy".into());}
+            Ok(out.into_raw())
+        })
+    })
+}
+#[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_NativePackage_close0(
     _: JNIEnv,
     _: JClass,

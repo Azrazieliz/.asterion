@@ -135,6 +135,16 @@ public final class NativePackage implements Closeable {
      * immutable evidence file. Durable tasks retain that exact native source
      * through the existing journal before the host session can be closed. */
     public String importGrantedUri(android.content.Context context, android.net.Uri uri, long maximumBytes) throws IOException {
+        return captureGrantedUri(context,uri,maximumBytes,null);
+    }
+    /** The selected content URI grants bytes only. The native runtime
+     * admits the exact existing signed context lease and retains the actual
+     * independent file without replacing the open production workspace. */
+    public String attachGrantedUri(android.content.Context context,android.net.Uri uri,long maximumBytes,String receiverRevision)throws IOException{
+        if(receiverRevision==null||receiverRevision.isEmpty())throw new IOException("E_STALE: receiving context revision is required");
+        return captureGrantedUri(context,uri,maximumBytes,receiverRevision);
+    }
+    private String captureGrantedUri(android.content.Context context,android.net.Uri uri,long maximumBytes,String receiverRevision)throws IOException{
         if(uri==null||!"content".equals(uri.getScheme())||maximumBytes<=0)throw new IOException("E_PERMISSION: a bounded granted content URI is required");
         String mime=context.getContentResolver().getType(uri);if(mime==null)mime="application/octet-stream";
         String filename="Selected original";
@@ -147,12 +157,20 @@ public final class NativePackage implements Closeable {
             temporary=HostStaging.copy(context,input,maximumBytes,".input",null);
         }
         try{
-            try{return request(new org.json.JSONObject().put("method","nativeImport").put("path",temporary.getCanonicalPath())
-                .put("filename",filename).put("mime",mime).put("maximumBytes",maximumBytes).toString());}
+            try{
+                org.json.JSONObject envelope=new org.json.JSONObject().put("path",temporary.getCanonicalPath()).put("maximumBytes",maximumBytes);
+                if(receiverRevision==null)envelope.put("method","nativeImport").put("filename",filename).put("mime",mime);
+                else envelope.put("method","nativeContextAttach").put("expected",receiverRevision);
+                return request(envelope.toString());
+            }
             catch(org.json.JSONException error){throw new IOException("E_TYPE: original media input descriptor",error);}
         }finally{if(!temporary.delete())temporary.deleteOnExit();}
     }
     public int[] frame(int width, int height) throws IOException { return frame0(handle.get(), width, height); }
+    /** Scoped view of an actual native object, including retained output views. */
+    public int[] objectFrame(String request,int width,int height)throws IOException {
+        return objectFrame0(handle.get(),request,width,height);
+    }
     public byte[] range(String resource, long start, long end) throws IOException {
         return range0(handle.get(), resource, start, end);
     }
@@ -172,6 +190,7 @@ public final class NativePackage implements Closeable {
     private static native void bindEmbeddedLibrary0(long handle, NexusLibraryPort library) throws IOException;
     private static native String request0(long handle, String request) throws IOException;
     private static native int[] frame0(long handle, int width, int height) throws IOException;
+    private static native int[] objectFrame0(long handle,String request,int width,int height) throws IOException;
     private static native byte[] range0(long handle, String name, long start, long end) throws IOException;
     private static native void cancel0(long handle);
     private static native void close0(long handle);

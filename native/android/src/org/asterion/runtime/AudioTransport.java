@@ -11,6 +11,7 @@ import org.json.JSONObject;
 /** Streams verified PCM windows. The device playback head supplies the synchronized visual clock. */
 final class AudioTransport implements AutoCloseable {
     private final NativePackage file;
+    private final JSONObject pinned;
     private AudioTrack output;
     private ForeignMemory.Lease outputMemory,pendingMemory,loopMemory;
     private int rate, channels;
@@ -22,9 +23,18 @@ final class AudioTransport implements AutoCloseable {
     private int pendingOffset;
     private boolean checked;
     private boolean finished;
-    AudioTransport(NativePackage file) { this.file=file; }
-    private String window(long start,int frames) throws IOException {
-        return file.request("{\"method\":\"audio\",\"start\":"+start+",\"frames\":"+frames+"}");
+    AudioTransport(NativePackage file) { this(file,null); }
+    AudioTransport(NativePackage file,JSONObject pinned) { this.file=file;this.pinned=pinned; }
+    private String window(long start,int frames) throws Exception {
+        if(pinned==null)return file.request("{\"method\":\"audio\",\"start\":"+start+",\"frames\":"+frames+"}");
+        JSONObject request=new JSONObject().put("method","audio").put("object",pinned.getString("object"))
+            .put("namespace",pinned.getString("namespace")).put("revision",pinned.getString("revision"))
+            .put("expected",pinned.getString("revision")).put("start",start).put("frames",frames);
+        for(String k:new String[]{"outputView","hostView"})if(pinned.has(k))request.put(k,pinned.get(k));
+        String raw=file.request(request.toString());JSONObject packet=new JSONObject(raw);
+        if(!pinned.getString("object").equals(packet.getString("object"))||!pinned.getString("revision").equals(packet.getString("revision")))
+            throw new IOException("E_INTEGRITY: retained audio source identity changed");
+        return raw;
     }
     private short[] decode(JSONObject packet,long start,int frames)throws Exception{
         if(packet.getInt("sampleRate")!=rate||packet.getInt("channels")!=channels||packet.getLong("lengthFrames")!=length||

@@ -31,8 +31,9 @@ public class DocumentWorkspaceActivity extends Activity {
     private NativePackage file;
     private File workingFile;
     private Uri sourceUri;
-    private static final int OPEN=1, EXPORT=2, PRODUCTION_INPUT=3;
+    private static final int OPEN=1, EXPORT=2, PRODUCTION_INPUT=3, PRODUCTION_OUTPUT=4;
     private PackageView.InputSelection productionSelection;
+    private PackageView.OutputSelection productionOutput;
 
     /** Embedding hosts can return their existing, same-APK Library client.
      * The Activity never derives access from an incoming Intent or URI and
@@ -352,6 +353,13 @@ public class DocumentWorkspaceActivity extends Activity {
     private void render(Runnable run){runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())run.run();});}
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if(request==PRODUCTION_OUTPUT){
+            PackageView.OutputSelection selection=productionOutput;productionOutput=null;
+            if(selection!=null&&result==RESULT_OK&&data!=null&&data.getData()!=null&&"content".equals(data.getData().getScheme())){
+                if(sourceUri!=null&&sourceUri.equals(data.getData())){Toast.makeText(this,"Choose a new document rather than overwrite its source.",Toast.LENGTH_LONG).show();return;}
+                selection.selected(data.getData());
+            }return;
+        }
         if(request==PRODUCTION_INPUT){
             PackageView.InputSelection selection=productionSelection;productionSelection=null;
             if(selection==null||result!=RESULT_OK||data==null)return;
@@ -476,6 +484,12 @@ public class DocumentWorkspaceActivity extends Activity {
                 .addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple);
             if(types.length>1)picker.putExtra(Intent.EXTRA_MIME_TYPES,types);
             startActivityForResult(picker,PRODUCTION_INPUT);
+        });
+        view.setOutputPicker((mime,name,selection)->{
+            productionOutput=selection;
+            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType(mime)
+                .addCategory(Intent.CATEGORY_OPENABLE).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                .putExtra(Intent.EXTRA_TITLE,name),PRODUCTION_OUTPUT);
         });
         layout.addView(view,new LinearLayout.LayoutParams(-1,0,1));showSurface(layout);
     }
