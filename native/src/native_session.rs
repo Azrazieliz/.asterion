@@ -45,6 +45,7 @@ use resource_buffer::{NativeBuffer,RestoredProduction,RestoredBuffers};
 #[path="native_creator.rs"]mod creator;
 #[path="native_collection.rs"]mod collection;
 #[path="native_research.rs"]mod research;
+#[path="native_portrait_reference.rs"]mod portrait_reference;
 
 pub(crate) fn protect_operational_memory(previous:Option<&Value>,next:&Value)->Result<()>{
     experience::protect_generic_change(previous,next)
@@ -903,7 +904,7 @@ impl NativeSession {
         // not an already clipped foreign invocation. Their own typed target
         // CAS, authority and transaction guards remain in the native handler.
         let receiver_operation=matches!(method.as_str(),"clipIssue"|"clipAttach"|"clipDetach"|"clipRevoke"|"nativeRegisterConstructed"|"nativeImport"|"nativeReleaseInput"|
-            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance"|"nativeAcquisition"|"nativeCreator"|"nativeCollection"|"nativeResearch"|"nativeConstructedView"|"nativeReview"|"nativeCanonicalSync"|"nativeCanonicalObserved"|"nativeCanonicalMigrate");
+            "nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"|"nativeTask"|"nativeConformance"|"nativeAcquisition"|"nativeCreator"|"nativeCollection"|"nativeResearch"|"nativeCalibrationReference"|"nativeConstructedView"|"nativeReview"|"nativeCanonicalSync"|"nativeCanonicalObserved"|"nativeCanonicalMigrate");
         let selected_revision=if !receiver_operation&&self.foreign_request(&q){
             q["revision"].as_str().ok_or("E_STALE: foreign request needs an exact revision")?
         }else{self.source.revision()};
@@ -923,6 +924,7 @@ impl NativeSession {
             "nativeOriginalCharacter"=>self.original_character(&q,&mut b,cancel.clone()),
             "nativeCollection"=>self.collection(&q,&mut b,cancel.clone()),
             "nativeResearch"=>self.research(&q,&mut b,cancel.clone()),
+            "nativeCalibrationReference"=>self.calibration_reference(&q,&mut b,cancel.clone()),
             "nativeConstructedView"=>self.constructed_view(&q,&mut b),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
