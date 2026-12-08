@@ -47,6 +47,10 @@ public class DocumentWorkspaceActivity extends Activity {
         return new JSONObject().put("edit",localFile!=null).put("wasm",componentAllowed);
     }
 
+    /** Only the embedding owner may supply the exact local file, provider,
+     * trust and separately granted research/canonical capabilities. */
+    protected NexusResearch.WorkspaceGrant externalResearchWorkspace(File localFile)throws Exception{return null;}
+
     protected long embeddedWorkspaceStagingBytes(){return 64L*1024*1024;}
 
     static JSONObject checkedWorkspaceOpening(JSONObject options,boolean local,boolean componentAllowed)throws Exception{
@@ -60,6 +64,11 @@ public class DocumentWorkspaceActivity extends Activity {
 
     private NativePackage openWorkspaceLocal(File local,boolean componentAllowed,JSONObject create)throws Exception{
         NexusCorpusClient library=embeddedWorkspaceLibrary();
+        NexusResearch.WorkspaceGrant research=create==null&&local.isFile()?externalResearchWorkspace(local):null;
+        if(research!=null){
+            if(library!=null)throw new IOException("E_AUTHORITY: external research and embedded Library must not share an opening grant");
+            return research.open(local,componentAllowed);
+        }
         if(library==null){
             if(create!=null)return NativePackage.create(local,create.getString("id"),create.getString("profile"));
             return new NativePackage(local,new JSONObject().put("edit",true).put("wasm",componentAllowed).toString());
@@ -467,6 +476,7 @@ public class DocumentWorkspaceActivity extends Activity {
             more.setOnClickListener(v->{
                 PopupMenu menu=new PopupMenu(this,more);
                 menu.getMenu().add(wasm?"Disable component execution":"Component execution…").setOnMenuItemClickListener(item->{componentPermission(!wasm);return true;});
+                if(file.hasResearchWorkspace())menu.getMenu().add("Series and Character research").setOnMenuItemClickListener(item->{if(view!=null)view.openResearch();return true;});
                 menu.getMenu().add("Working documents").setOnMenuItemClickListener(item->{releaseViews();showSurface(scroll);workingDocuments();return true;});
                 menu.show();
             });
