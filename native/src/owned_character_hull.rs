@@ -321,7 +321,8 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
         ||request["bindIndependentBodyRig"]==true&&(!separate||request["composeIndependentBody"]!=true||pair_policy["independentBody"]["rigBinding"].is_null())
         ||request["bindIndependentBodyRig"]!=true&&!request["bodyRigBinding"].is_null()
         ||request["transferIndependentBodyAppearance"]==true&&(!separate||request["composeIndependentBody"]!=true
-            ||pair_policy["independentBody"]["retainedAppearance"].is_null())
+            ||pair_policy["independentBody"]["retainedAppearance"].is_null()
+            ||(!pair_policy["independentBody"]["retainedAppearance"]["produceFieldEvidenceRoot"].is_null()&&request["inferTexture"]!=true))
         ||request["transferIndependentBodyAppearance"]!=true&&(!request["bodyAppearanceBinding"].is_null()
             ||!request["independentBodyTexturePreviewSubdivisions"].is_null()){
         return Err("E_SCOPE: require exact enrolled independently controlled pairs for this actual equipped Character hull".into());
@@ -482,11 +483,6 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
         return Ok(unresolved("heldout-native-depth-does-not-support-the-actual-emitted-shell",
             json!({"silhouetteHeldout":checks,"actualShellDepthVerification":depth_shell})));
     }
-    let membership=if separate{
-        if qualified_mesh{
-            appearance::separate_body_equipment(request,pair_policy,raw,&vertices,&triangles,near,b,c)?
-        }else{json!({"state":"unresolved-no-independently-qualified-equipped-shell","faceAssignments":null,"regions":null,"canonicalMutation":false})}
-    }else{Value::Null};
     let infer_color=request["inferAppearance"]==true;
     let semantic_layer=&request["semanticLayer"];
     let infer_texture=request["inferTexture"]==true;
@@ -503,6 +499,11 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     }else{Value::Null};
     let semantics=first_hit.get_mut("semanticRegions").map(Value::take).unwrap_or(Value::Null);
     let texture=first_hit.get_mut("texture").map(Value::take).unwrap_or(Value::Null);
+    let membership=if separate{
+        if qualified_mesh{
+            appearance::separate_body_equipment(request,pair_policy,raw,&vertices,&triangles,&texture,near,b,c)?
+        }else{json!({"state":"unresolved-no-independently-qualified-equipped-shell","faceAssignments":null,"regions":null,"canonicalMutation":false})}
+    }else{Value::Null};
     let reflectance=first_hit.get_mut("reflectance").map(Value::take).unwrap_or(Value::Null);
     let reflectance_result=if request["regionalReflectanceView"].is_null(){Value::Null}else{
         let view=&policy["appearance"]["reflectance"]["view"];

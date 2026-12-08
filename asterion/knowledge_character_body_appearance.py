@@ -55,7 +55,6 @@ def prepare_body_appearance(raw,membership,authorized,already_used):
     policy={"schema":_SCHEMA,"captureSchema":_CAPTURE,"characterForm":membership["characterForm"],
         "registeredStateSha256":membership["registeredPoseSha256"],"bareConfigurationSha256":membership["bareConfigurationSha256"],
         "component":membership["component"],"calibrationSha256":digest(raw.get("calibrationSha256")),
-        "bodyGeometryDigest":digest(raw.get("bodyGeometryDigest")),"retainedFieldDigest":digest(raw.get("retainedFieldDigest")),
         "maximumSourceVertices":number(raw,"maximumSourceVertices",3,1_048_576),
         "maximumSourceFaces":number(raw,"maximumSourceFaces",1,1_048_576),
         "maximumDegree":number(raw,"maximumDegree",1,12),
@@ -76,10 +75,22 @@ def prepare_body_appearance(raw,membership,authorized,already_used):
     if policy["maximumCalibratedChannelUncertainty"]>=policy["maximumHeldoutChannelError"]:
         fail("invalid_character_body_appearance","The independent channel residual tolerance cannot be less than the measurement uncertainty")
     source=raw.get("retainedField")
-    if not isinstance(source,dict):
-        fail("unscoped_character_body_appearance","A retained body appearance field cannot be substituted by a caller claim")
-    field={"evidenceRoot":fresh(source.get("evidenceRoot"),True),"handle":handle(source.get("witness"))}
-    policy["retainedFieldRoot"]=field["evidenceRoot"]
+    output_root=raw.get("produceFieldEvidenceRoot")
+    if output_root is not None:
+        if source is not None or raw.get("retainedFieldDigest") is not None:
+            fail("unscoped_character_body_appearance","Select either enrolled retained-field reopening or bounded first production")
+        field=None
+        policy["produceFieldEvidenceRoot"]=fresh(output_root,True)
+        policy["retainedFieldRoot"]=policy["produceFieldEvidenceRoot"]
+        if raw.get("bodyGeometryDigest") is not None:
+            policy["bodyGeometryDigest"]=digest(raw["bodyGeometryDigest"])
+    else:
+        if not isinstance(source,dict):
+            fail("unscoped_character_body_appearance","A retained body appearance field cannot be substituted by a caller claim")
+        field={"evidenceRoot":fresh(source.get("evidenceRoot"),True),"handle":handle(source.get("witness"))}
+        policy["retainedFieldRoot"]=field["evidenceRoot"]
+        policy["retainedFieldDigest"]=digest(raw.get("retainedFieldDigest"))
+        policy["bodyGeometryDigest"]=digest(raw.get("bodyGeometryDigest"))
     captures=raw.get("captures")
     if not isinstance(captures,list) or not policy["minimumIndependentChecks"]<=len(captures)<=12:
         fail("unscoped_character_body_appearance","Require independently measured alternate heldout RGB-D originals")
@@ -120,6 +131,10 @@ def prepare_body_appearance(raw,membership,authorized,already_used):
 def body_appearance_functions(policy,sources):
     functions=hidden_texture_functions(policy,sources["captures"],capture_schema=_CAPTURE)
     req=V("bodyAppearanceRequest")
+    if sources["retainedField"] is None:
+        functions["hull.body-appearance.all"]={"parameters":["bodyAppearanceRequest"],
+            "body":R(retainedField=C(None),captures=Call("completion.texture.all",req))}
+        return functions
     mounted=C(sources["retainedField"]["handle"])
     lookup={"op":"native.query","request":scoped_request(mounted,operation=const("get"),kind=const("objects"),
         id=get(mounted,"/object"),pointer=const("/payload"))}

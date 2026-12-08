@@ -13,9 +13,9 @@ use semantic_regions::{Collector,Locator,Observation,PixelVotes};
 #[path="owned_character_hidden_texture.rs"]mod hidden_texture;
 #[path="owned_character_equipment_membership.rs"]mod equipment_membership;
 
-pub(super) fn separate_body_equipment(request:&Value,policy:&Value,raw:&[Value],vertices:&[Point],triangles:&[[usize;3]],near:f64,
+pub(super) fn separate_body_equipment(request:&Value,policy:&Value,raw:&[Value],vertices:&[Point],triangles:&[[usize;3]],texture:&Value,near:f64,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    equipment_membership::separate(request,policy,raw,vertices,triangles,near,b,c)
+    equipment_membership::separate(request,policy,raw,vertices,triangles,texture,near,b,c)
 }
 
 pub(super) fn transfer_hidden_texture(request:&Value,policy:&Value,occlusion:&Value,occlusion_policy:&Value,

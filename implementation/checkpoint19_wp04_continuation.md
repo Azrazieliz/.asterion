@@ -1784,9 +1784,9 @@ continuation. No other branch is merged or changed.
   when needed. Fresh actual RGB16 and first-hit depth are observed
   across admitted chart cells in bounded rows. Unsupported surfaces
   retain no fabricated material. The consumer requires a signed
-  pre-existing field; producer integration and broad layered or
-  directional materials remain separate. Future source fixtures
-  were not executed.
+  pre-existing field, or uses the opt-in producer described below.
+  Layered or directional materials remain separate. Future source
+  fixtures were not executed.
 
 - E03 now performs a signed solid difference for a strictly
   contained, separately retained rigid cutter. It preserves the
@@ -1798,6 +1798,23 @@ continuation. No other branch is merged or changed.
   This does not yet construct intersecting nonconvex boundaries or
   authorize removing a protected cutter. Future real-GLB fixtures
   were not executed.
+
+- The K01 producer now derives the same retained field from actual
+  fitted native hull charts and exact visible assembled-body lineage.
+  It independently checks fresh bare-body RGB-D before emitting a
+  typed candidate for authorized signing, never publishing implicitly.
+  Reopening rejects reuse of those checks as fresh evidence. Striped
+  decode/observation now releases its temporary allocations even on
+  cancellation or failure. Future verified-field roundtrip and
+  contradiction fixtures were authored, not executed.
+
+- A separate continuous E04 observer now also binds the actual summed
+  generalized-force tree to pinned harmonic source laws, exact clock
+  shifts and authorized C1 fades over the full planned intervals. It
+  checks between-step force/derivative bounds rather than only sampling
+  the solver endpoint. General clipped contact/hidden-state dynamics,
+  unresolved cyclic-cubic joins and integration truncation error
+  remain separate. Future source fixtures were not executed.
 
 ## Open entry points
 

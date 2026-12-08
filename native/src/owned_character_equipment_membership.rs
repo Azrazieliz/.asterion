@@ -370,7 +370,7 @@ fn extract_regions(labels:&[Option<usize>],vertices:&[Point],triangles:&[[usize;
 }
 
 pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Value],vertices:&[Point],triangles:&[[usize;3]],
-    near:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    texture:&Value,near:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     if policy["schema"]!="asterion.character-controlled-body-equipment-policy/1"||request["component"]!=policy["component"]
         ||digest_pin(&policy["bareConfigurationSha256"])?==digest_pin(&policy["equippedConfigurationSha256"])?{
@@ -444,8 +444,13 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             independent_body::compose(&regions,&bare,request,policy,&policy["independentBody"],b,c)?
         }else{Value::Null};
         let appearance=if request["transferIndependentBodyAppearance"]==true{
-            independent_body_appearance::transfer(&body["nativeBody"],request,&policy["independentBody"]["retainedAppearance"],policy,
-                &seen,near,b,c)?
+            let appearance_policy=&policy["independentBody"]["retainedAppearance"];
+            if appearance_policy["produceFieldEvidenceRoot"].is_null(){
+                independent_body_appearance::transfer(&body["nativeBody"],request,appearance_policy,policy,&seen,near,b,c)?
+            }else{
+                independent_body_appearance::produce(&body,request,appearance_policy,policy,&seen,
+                    vertices,triangles,texture,near,b,c)?
+            }
         }else{Value::Null};
         let body_binding=if request["bindIndependentBodyRig"]==true{
             body_rig::bind(&body["nativeBody"],request,&policy["independentBody"]["rigBinding"],policy,&seen,b,c)?
@@ -536,7 +541,7 @@ mod tests{
     fn classify_fixture(request:&Value,policy:&Value,shell:&[Value])->Result<Value>{
         let vertices=[[0.,0.,1.],[0.,1.,1.],[1.,0.,1.],[1.2,0.,1.],[1.2,1.,1.],[2.2,0.,1.],
             [2.4,0.,1.],[2.4,1.,1.],[3.4,0.,1.]];
-        separate(request,policy,shell,&vertices,&[[0,1,2],[3,4,5],[6,7,8]],0.001,&mut Budget::new(1<<27,1<<28),&AtomicBool::new(false))
+        separate(request,policy,shell,&vertices,&[[0,1,2],[3,4,5],[6,7,8]],&Value::Null,0.001,&mut Budget::new(1<<27,1<<28),&AtomicBool::new(false))
     }
     #[test]
     fn actual_independent_controlled_originals_separate_body_and_equipment_open_facets_and_keep_no_returns_unknown(){

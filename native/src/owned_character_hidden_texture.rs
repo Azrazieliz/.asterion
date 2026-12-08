@@ -190,6 +190,11 @@ fn projected_patch_box(projected:&[Projected],triangles:&[[usize;3]],eligible:&[
 pub(super) fn visit_registered(view:&View<'_>,policy:&Value,vertices:&[Point],triangles:&[[usize;3]],eligible:&[bool],
     near:f64,encoded_remaining:&mut usize,b:&mut Budget,c:&AtomicBool,
     mut visit:impl FnMut(usize,[usize;2],texture::Sample,&mut Budget,&AtomicBool)->Result<()>)->Result<Value>{
+    // Every return after source decoding releases view-local residency.
+    // Callback-owned accumulators live outside that reservation.
+    let base=b.live_bytes;
+    let mut observation_residency=0;
+    let result=(||->Result<Value>{
     let color=decode_color(view,encoded_remaining,b,c)?;
     let depth_bytes=size(&view.capture["nativeDepth"]["encodedBytes"])?;
     if depth_bytes>64<<20{return Err("E_LIMIT: actual encoded registered appearance depth exceeds admission".into());}
@@ -205,6 +210,7 @@ pub(super) fn visit_registered(view:&View<'_>,policy:&Value,vertices:&[Point],tr
         };
         projected.push(point);
     }
+    observation_residency=b.live_bytes.checked_sub(base).ok_or("E_INTEGRITY: calibrated view residency")?;
     let Some([x0,y0,x1,y1])=projected_patch_box(&projected,triangles,eligible,view,b,c)?else{
         return Ok(json!({"root":view.root,"state":"unresolved-target-certified-faces-outside-alternate-camera"}));
     };
@@ -218,6 +224,7 @@ pub(super) fn visit_registered(view:&View<'_>,policy:&Value,vertices:&[Point],tr
             .and_then(|v|v.checked_add(u64::try_from(end-start).ok()?.checked_mul(256)?))
             .ok_or("E_LIMIT: actual registered RGB-D bounded ray band")?;
         b.reserve(temporary)?;
+        let band=(||->Result<()>{
         let mut rows=BTreeMap::new();
         for y in start..end{
             let raster=&depth.intervals[y*view.width+x0..y*view.width+x1];
@@ -246,7 +253,10 @@ pub(super) fn visit_registered(view:&View<'_>,policy:&Value,vertices:&[Point],tr
             visit(hit.face,[pixel.x,y],sample,b,c)?;
             accepted+=1;
         }}
-        drop(rows);b.release(temporary);
+        Ok(())
+        })();
+        b.release(temporary);
+        band?;
     }
     b.reserve(4096)?;
     Ok(json!({"root":view.root,"work":view.work,"partition":view.capture["partition"],
@@ -256,6 +266,12 @@ pub(super) fn visit_registered(view:&View<'_>,policy:&Value,vertices:&[Point],tr
         "actualOriginalColorSha256":view.capture["nativeColor"]["sha256"],"actualOriginalDepth":depth.receipt,
         "actualCandidateFootprintCrop":[x0,y0,x1,y1],"pixelLocalizationError":view.radius,
         "colorChannelUncertainty":view.uncertainty}))
+    })();
+    // Before the visitor is reached, errors/early exits own only scratch.
+    // After that point, release exactly the view’s admitted bytes, not
+    // callbacks’ live allocations or the newly produced receipt.
+    if observation_residency==0{b.live_bytes=base;}else{b.release(observation_residency);}
+    result
 }
 fn collect<'a>(view:&View<'a>,policy:&Value,vertices:&[Point],triangles:&[[usize;3]],eligible:&[bool],
     near:f64,encoded_remaining:&mut usize,collector:&mut texture::Collector<'a>,b:&mut Budget,c:&AtomicBool)->Result<(u64,Value)>{

@@ -101,7 +101,9 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, stu
         ("signedViews",Map(V("sources"),Call("hull.bind",V("item"),V("request")))),
         ("bodyAppearanceScope",Require(Both(
             T(bind_appearance,Both(infer_membership,Q("eq",G(V("request"),"/composeIndependentBody",C(False)),C(True)),
-                C(membership_appearance is not None)),C(True)),
+                C(membership_appearance is not None),
+                T(C("produceFieldEvidenceRoot" in enrollment.get("independentBody",{}).get("retainedAppearance",{})),
+                    Q("eq",G(V("request"),"/inferTexture",C(False)),C(True)),C(True))),C(True)),
             T(Q("eq",G(V("request"),"/independentBodyTexturePreviewSubdivisions",C(None)),C(None)),C(True),
                 Both(bind_appearance,C("preview" in enrollment.get("independentBody",{}).get("retainedAppearance",{}))))),C(True),
             "actual-enrolled-body-field-and-independent-registered-originals")),
