@@ -199,7 +199,9 @@ pub(super) fn discover(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],b:&
 fn match_row(a:&Value,z:&Value,path:&str,ports:&[RowPort<'_>],scale:f64,b:&mut Budget<'_>,depth:u32)->Result<bool>{
     b.charge(1,0)?;if depth>b.limits.depth.min(48){return Err("E_LIMIT: measured row comparison depth".into());}
     if let Some(p)=ports.iter().find(|p|p.path==path&&p.kind=="number"){
-        let residual=(numeric(a)?-numeric(z)?).abs();
+        let expected=numeric(a)?;
+        let Ok(actual)=numeric(z)else{return Ok(false);};
+        let residual=(expected-actual).abs();
         return Ok(residual.is_finite()&&residual<=p.tolerance.unwrap_or(0.0)*scale);
     }
     if !ports.iter().any(|p|p.kind=="number"&&p.path.strip_prefix(path).is_some_and(|s|s.starts_with('/'))){return Ok(a==z);}
@@ -219,4 +221,52 @@ pub(super) fn matches(out:&Field<'_>,a:&Value,z:&Value,scale:f64,b:&mut Budget<'
     if a.len()!=z.len(){return Ok(false);}
     for (v,w) in a.iter().zip(z){if !match_row(v,w,"",&out.row_ports,scale,b,0)?{return Ok(false);}}
     Ok(true)
+}
+
+#[cfg(test)]
+mod future_keyed_row_law_fixtures{
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    #[test]
+    fn separate_visual_and_motion_rows_fit_jointly_and_replay_unseen_keys_and_cardinalities()->Result<()>{
+        let input_scope=json!([
+            {"path":"/image","kind":"array","semanticType":"visual-observations","unit":"1","rowPorts":[
+                {"path":"/region","kind":"string","semanticType":"semantic-region-id","unit":"1"},
+                {"path":"/extent","kind":"number","semanticType":"observed-extent","unit":"1"}]},
+            {"path":"/motion","kind":"array","semanticType":"motion-observations","unit":"1","rowPorts":[
+                {"path":"/subject","kind":"string","semanticType":"semantic-region-id","unit":"1"},
+                {"path":"/amplitude","kind":"number","semanticType":"observed-motion","unit":"1"}]}
+        ]);
+        let output_scope=json!([{"path":"/coupled","kind":"array","semanticType":"coupled-observations","unit":"1",
+            "rowPorts":[{"path":"/id","kind":"string","semanticType":"semantic-region-id","unit":"1"},
+                {"path":"/value","kind":"number","semanticType":"coupled-response","unit":"1","tolerance":1e-8}],
+            "rowLawSearch":{"maximumAlignments":16,"maximumAlignedRows":128,"maximumTerms":96,"maximumCandidates":16}}]);
+        let ins=fields(&input_scope,false)?;let outs=fields(&output_scope,true)?;
+        let pairs=[
+            json!({"image":[{"region":"a","extent":1.0},{"region":"b","extent":2.0}],"motion":[{"subject":"b","amplitude":4.0},{"subject":"a","amplitude":3.0}]}),
+            json!({"image":[{"region":"c","extent":5.0}],"motion":[{"subject":"c","amplitude":1.0}]}),
+            json!({"image":[{"region":"d","extent":3.0},{"region":"e","extent":6.0}],"motion":[{"subject":"e","amplitude":8.0},{"subject":"d","amplitude":1.0}]}),
+            json!({"image":[{"region":"f","extent":10.0},{"region":"g","extent":2.0},{"region":"h","extent":4.0}],"motion":[{"subject":"h","amplitude":7.0},{"subject":"f","amplitude":9.0},{"subject":"g","amplitude":6.0},{"subject":"extra","amplitude":3.0}]}),
+            json!({"image":[{"region":"new","extent":7.0}],"motion":[{"subject":"new","amplitude":5.0}]})
+        ];
+        let values=[
+            json!({"coupled":[{"id":"a","value":7.0},{"id":"b","value":10.0}]}),
+            json!({"coupled":[{"id":"c","value":7.0}]}),
+            json!({"coupled":[{"id":"d","value":5.0},{"id":"e","value":22.0}]}),
+            json!({"coupled":[{"id":"f","value":28.0},{"id":"g","value":14.0},{"id":"h","value":18.0}]}),
+            json!({"coupled":[{"id":"new","value":17.0}]})
+        ];
+        let names=["fit-a","fit-b","fit-c","selection-a","selection-b"];
+        let samples=(0..5).map(|i|Sample{input:&pairs[i],output:&values[i],selection:i>=3,id:names[i],root:names[i]}).collect::<Vec<_>>();
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(operative::Limits{work:80_000_000,memory_bytes:96<<20,..Default::default()},&cancel);
+        let (body,witness,variable)=structural_law(&outs[0],&ins,&samples,&mut budget)?;
+        assert!(variable);assert!(witness["keyedRowLawSearch"]["crossRepresentationAlignments"].as_u64().unwrap_or(0)>0);
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body});
+        let actual=super::super::super::execute(&program,&pairs[3],&mut budget,&mut |_,_,_,_|Err("unexpected host call".into()))?;
+        assert!(matches(&outs[0],&values[3]["coupled"],&actual,1.0,&mut budget)?);
+        let mut corrupted=actual.clone();corrupted[0]["id"]=json!("not-the-measured-region");
+        assert!(!matches(&outs[0],&values[3]["coupled"],&corrupted,1.0,&mut budget)?);
+        Ok(())
+    }
 }
