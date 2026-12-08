@@ -861,6 +861,18 @@ impl NativeSession{
         plan["originalPreservation"]["unavailable"]=json!({});
         assert_eq!(original_source_coverage(&source,&plan,&mut b).unwrap()["complete"],true);
     }
+    #[test]fn original_inventory_retains_realized_drawing_voice_and_motion_material(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);let mut source=source();
+        source["realization"]["result"]["objects"]=json!([
+            {"type":"owned:E01-construction","payload":{"native":{"paths":[[0,1],[2,3]]}}},
+            {"type":"owned:E04-construction","payload":{"motionConstruction":{"materials":{"skin":0.4},"clock":[0,1]}}},
+            {"type":"owned:E06-construction","payload":{"identity":{"vocal":"retained"}}}}
+        ]);
+        let inventory=original_inventory(&source,&mut b).unwrap();let rows=inventory["rows"].as_array().unwrap();
+        assert!(rows.iter().any(|r|r["role"]=="representations"&&r["sourcePointer"]=="/realization/result/objects/0/payload/native"));
+        assert!(rows.iter().any(|r|r["role"]=="materials"&&r["sourcePointer"]=="/realization/result/objects/1/payload/motionConstruction/materials"));
+        assert!(rows.iter().any(|r|r["role"]=="voice"&&r["sourcePointer"]=="/realization/result/objects/2/payload/identity"));
+    }
     #[test]fn original_inventory_retains_actual_realized_editable_asset(){
         let cancel=AtomicBool::new(false);let mut b=Budget::new(Limits::default(),&cancel);let mut source=source();
         source["realization"]["result"]["objects"]=json!([{"type":"owned:E03-construction","payload":{"asset":{"meshes":[{"vertices":[[0,0,0]]}]}}}]);
