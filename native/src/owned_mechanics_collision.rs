@@ -317,6 +317,47 @@ fn all_defined(points:&[Point])->bool{points.iter().flatten().all(|coordinate|co
 fn midpoint(points:[Point;3])->Option<[[f64;3];3]>{
     if points.iter().flatten().any(|v|!v.defined){return None;}Some(std::array::from_fn(|vertex|std::array::from_fn(|axis|points[vertex][axis].low*0.5+points[vertex][axis].high*0.5)))
 }
+/// Metric enclosure independent of any particular minimizing feature. For
+/// every barycentric point, the matched point on the reference triangle
+/// moves by at most its largest corner displacement, in both directions.
+#[derive(Clone,Copy)]
+struct SweptMetric{distance:Range,reference_squared:[f64;2],travel:[f64;2]}
+impl SweptMetric{
+    fn compare(self,threshold:Range,include_upper_boundary:bool)->Option<Ordering>{
+        if !threshold.defined{return None;}
+        if self.distance.low>threshold.high{Some(Ordering::Greater)}
+        else if self.distance.high<threshold.low||include_upper_boundary&&self.distance.high==threshold.low{Some(Ordering::Less)}
+        else{None}
+    }
+}
+fn swept_metric(a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<SweptMetric>>{
+    b.charge(128,c)?;
+    let (Some(ar),Some(zr))=(midpoint(a),midpoint(z))else{return Ok(None);};
+    let mut travel=[0.;2];
+    for (side,(actual,reference)) in [(a,ar),(z,zr)].into_iter().enumerate(){
+        let r=reference.map(|vertex|vertex.map(Range::exact));
+        let normal=cross(subtract(r[1],r[0]),subtract(r[2],r[0]));
+        // The reference need not be a realizable pose. Never call the
+        // nondegenerate fixed-triangle predicates on a collapsed reference.
+        if !normal.iter().any(|v|v.defined&&(v.low>0.||v.high<0.)){return Ok(None);}
+        let mut maximum=0.0f64;
+        for vertex in 0..3{
+            let mut squared=Range::exact(0.);
+            for axis in 0..3{squared=squared.add(actual[vertex][axis].sub(r[vertex][axis]).square());}
+            if !squared.defined{return Ok(None);}
+            maximum=maximum.max(squared.high);
+        }
+        let bound=interval::sqrt_range(Range::exact(maximum),b,c)?;
+        if !bound.defined{return Ok(None);}
+        travel[side]=bound.high;
+    }
+    let reference_squared=crate::native_geometry::exact_triangle_envelopes(ar,zr,[0.;2],None,None,b,c)?.square_metres;
+    let reference=interval::sqrt_range(Range::interval(reference_squared[0].max(0.),reference_squared[1]),b,c)?;
+    let deviation=Range::exact(travel[0]).add(Range::exact(travel[1]));
+    let lower=reference.sub(deviation);let upper=reference.add(deviation);
+    if !lower.defined||!upper.defined{return Ok(None);}
+    Ok(Some(SweptMetric{distance:Range::interval(lower.low.max(0.),upper.high),reference_squared,travel}))
+}
 fn shared_separation(first:&Triangle,second:&Triangle,a:[Point;3],z:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<Option<&'static str>>{
     let mut shared=[0usize;3];let mut shared_count=0;for id in first.vertices{if second.vertices.contains(&id){shared[shared_count]=id;shared_count+=1;}}let shared=&shared[..shared_count];
     let result=(||->Result<_>{
@@ -960,7 +1001,7 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
         common_affine([a0,a1,a2,z0,z1,z2],sources,b,c)?
     }else{None};
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:window[0],high:window[1],depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;let mut affine_plane=None;let mut frame_plane=None;let mut parallel_basis=None;let mut edge_axes=[[None;3];3];let mut exact_vertex_face=None;let mut exact_edge_anchors=None;let mut exact_thickness_support=None;let mut exact_harmonic_support=None;let mut exact_normalized_support=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut moving=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;let mut exact_affine_plane=false;let mut admitted_patch=false;let mut common_frame=None;let mut common_metric_frame=false;let mut thick=None;let mut exact_envelope=None;let mut anchor_envelope=None;let mut harmonic_envelope=None;let mut normalized_envelope=None;let mut strict_moving_overlap=None;let mut moving_feature_envelope=None;let mut swept_envelope=None;let mut swept_order=None;let mut attempted_feature_support=false;let mut admitted_thick=false;let mut moving_thick=false;let mut moving_edge=None;let mut anchored_edge=None;let mut isolated_point=None;let mut interior_contact=None;let mut collar_proof=None;let mut separating_impact_boundary=None;let mut approaching_impact_boundary=None;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
             let (world_a,world_z)=(a,z);
             let (a,z)=if all_defined(&a)&&all_defined(&z){
@@ -1271,19 +1312,44 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                     near=if common_frame.is_some(){proximity(world_a,world_z,gap,b,c)?}else{proximity(a,z,gap,b,c)?};
                 }
             }
+            let need_relation=axis.is_none()&&moving.is_none()&&topological.is_none()
+                &&crossing.is_none()&&planar_contact.is_none()&&fixed_contact.is_none()
+                &&collar_proof.is_none()&&interior_contact.is_none()&&isolated_point.is_none()
+                &&moving_edge.is_none()&&anchored_edge.is_none()&&!admitted_thick
+                &&separating_impact_boundary.is_none()&&approaching_impact_boundary.is_none()
+                &&exact_envelope.is_none()&&thick.is_none()&&anchor_envelope.is_none()
+                &&harmonic_envelope.is_none()&&normalized_envelope.is_none()&&strict_moving_overlap.is_none()
+                &&moving_feature_envelope.and_then(|proof|proof.thickness).is_none();
+            if need_relation||contact.is_some()&&near.is_none(){
+                // Work in world coordinates: nonrigid common frames do
+                // not preserve distance. A synthetic reference establishes
+                // an enclosure only, never contact, anchors or load.
+                if let Some(proof)=swept_metric(world_a,world_z,b,c)?{
+                    let radii=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius));
+                    if need_relation{swept_order=proof.compare(radii,false);}
+                    if let Some(gap)=contact.filter(|_|near.is_none()){
+                        if let Some(relation)=proof.compare(Range::exact(gap),true){
+                            near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
+                                "cause":"independent-barycentric-displacement-envelope","metricThresholdMetres":gap,
+                                "distanceMetresEnclosure":[proof.distance.low,proof.distance.high]}));
+                        }
+                    }
+                    swept_envelope=Some(proof);
+                }
+            }
         }
         let thick_separated=thick.as_ref().is_some_and(|p|p.thickness==Ordering::Greater)
             ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Greater)
             ||anchor_envelope.is_some_and(|p|p.relation==Ordering::Greater)
             ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Greater)
             ||normalized_envelope.is_some_and(|(_,_,strict)|strict)
-            ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Greater));
+            ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Greater))||swept_order==Some(Ordering::Greater);
         let thick_overlap=thick.as_ref().is_some_and(|p|p.thickness==Ordering::Less&&p.projected_open_area)
             ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Less)
             ||anchor_envelope.is_some_and(|p|p.relation==Ordering::Less)
             ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Less)
             ||normalized_envelope.is_some_and(|(p,_,_)|p.relation==Ordering::Less)
-            ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Less))||strict_moving_overlap.is_some();
+            ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Less))||strict_moving_overlap.is_some()||swept_order==Some(Ordering::Less);
         let band_settled=thick_separated||admitted_thick||separating_impact_boundary.is_some()||approaching_impact_boundary.is_some()||thick_overlap||exact_envelope.is_some()||anchor_envelope.is_some()||harmonic_envelope.is_some()||normalized_envelope.is_some()
             ||thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area);
         let admitted_edge=moving_edge.is_some()&&admitted_constraint.is_some();
@@ -1427,6 +1493,13 @@ fn pair_window(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],p
                 "minimumSquaredSquareMetresEnclosure":[p.squared.low,p.squared.high],
                 "gapVersusExactThicknessSum":p.thickness.map(|order|if order==Ordering::Less{"less"}else{"greater"}),
                 "scope":"independently solved finite projection or line-pair minima; no boundary or load authority"
+            })),
+            "featureIndependentSweptMetric":swept_envelope.map(|p|json!({
+                "distanceMetresEnclosure":[p.distance.low,p.distance.high],
+                "referenceMinimumSquaredSquareMetresEnclosure":p.reference_squared,
+                "maximumCornerDisplacementsMetres":p.travel,
+                "gapVersusExactThicknessSum":swept_order.map(|order|if order==Ordering::Less{"less"}else{"greater"}),
+                "referenceKind":"synthetic-corner-box-midpoints-not-a-pose-or-contact-witness"
             })),
             "strictMovingEnvelopeOverlap":strict_moving_overlap,
             "parallelThicknessEnvelope":thick.map(|p|json!({
@@ -1688,6 +1761,25 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn swept_distance_does_not_require_one_nearest_feature_and_cannot_authorize_equality(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<28);
+        let fixed=|tri:[[f64;3];3]|tri.map(|p|p.map(Range::exact));
+        let a=[[0.,0.,0.],[2.,0.,0.],[0.,2.,0.]];
+        let left=[[-0.25,0.5,1.],[-0.25,0.5,2.],[-0.25,0.75,1.]];
+        let right=left.map(|mut p|{p[0]+=0.5;p});
+        let l=crate::native_geometry::exact_triangle_envelopes(a,left,[0.;2],None,None,&mut b,&c).unwrap();
+        let r=crate::native_geometry::exact_triangle_envelopes(a,right,[0.;2],None,None,&mut b,&c).unwrap();
+        assert_ne!(l.feature,r.feature);
+        let mut moving=fixed(left);
+        for p in &mut moving{p[0]=Range::interval(-0.25,0.25);}
+        let proof=swept_metric(fixed(a),moving,&mut b,&c).unwrap().unwrap();
+        assert_eq!(proof.compare(Range::exact(0.5),false),Some(Ordering::Greater));
+        assert_eq!(proof.compare(Range::exact(1.5),false),Some(Ordering::Less));
+        assert_eq!(proof.compare(Range::exact(1.),false),None);
+        assert!(swept_metric(fixed(a),fixed([[0.;3];3]),&mut b,&c).unwrap().is_none());
+    }
+
     #[test]
     fn exact_absolute_contact_windows_clip_to_the_current_native_step_only(){
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);

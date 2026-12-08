@@ -2552,3 +2552,18 @@ continuation. No other branch is merged or changed.
 - Empirical qualification remains deferred. No compile, test, product
   execution, acquisition, training, media materialization, migration, or
   device operation.
+
+### Feature-independent continuously swept distance
+
+In `native/src/owned_mechanics_collision.rs`, unresolved continuous
+triangle pairs can now use an independent bound on the *entire* moving
+triangle domains. Exact distance between finite reference triangles is
+expanded by each side's directed maximum corner travel. Matching equal
+barycentric weights proves both directions of the domain bound, so neither
+triangle needs a persistent nearest feature. The fallback detects strict
+separation or thick overlap, and separately resolves admitted proximity
+queries, in the actual world frame. It never grants boundary contact, an
+impact clock or load transfer; collapsed references and insufficient
+margins remain unresolved. Authored future source cases change the true
+closest feature and check strict far/overlap, ambiguous equality and
+degeneracy. Not compiled or executed.
