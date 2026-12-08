@@ -2734,3 +2734,12 @@ unmeasured surface. The bounded policy still abstains on nonplanar,
 nondyadic, over-grant or conflicting charts. Future fixtures cover
 crossing triangulations with unique extensions, tampered provenance
 and nonplanar rejection. No compilation or tests were performed.
+
+The same coalescer now groups actual shared supporting planes within
+folded measured charts. Exact cut corners are propagated along every
+independently collinear shared seam before triangulation, including into
+an untouched neighboring plane. It still rebinds each original facet and
+verifies the entire manifold and intersection-free shell; it does not
+align inconsistent planes or average a fold. Future source checks a
+diagonal overlay whose newly measured edge coordinate subdivides the
+actual neighboring hinge. No tests were executed.

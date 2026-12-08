@@ -24,6 +24,10 @@ fn intern(v:RationalVertex,vertices:&mut Vec<RationalVertex>,known:&mut BTreeMap
     b.reserve(v.resident_bytes()?.checked_mul(2).and_then(|n|n.checked_add(192)).ok_or("E_LIMIT: exact measured overlay vertices")?)?;
     let at=vertices.len();vertices.push(v.clone());known.insert(v,at);Ok(Some(at))
 }
+struct PlaneBank{
+    axis:usize,orientation:Ordering,side_mask:u8,source:Vec<([usize;3],Witness)>,
+}
+struct Region{axis:usize,orientation:Ordering,corners:Vec<usize>,witness:Witness}
 fn canonical(triangle:[usize;3])->[usize;3]{
     let at=if triangle[0]<=triangle[1]&&triangle[0]<=triangle[2]{0}
         else if triangle[1]<=triangle[2]{1}else{2};
@@ -95,6 +99,41 @@ fn side_cells(source:[usize;3],planes:&BTreeSet<RationalPlane>,vertices:&mut Vec
     Ok(Some(polygons))
 }
 
+/// Conform cuts at the boundary between two supporting planes, without
+/// moving either plane or extending them as a replacement surface. Every
+/// inserted corner was already produced from an original exact domain.
+fn conform(polygon:&[usize],points:&[[f64;3]],grant:&mut Grant,b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<usize>>>{
+    let mut output=Vec::new();
+    for i in 0..polygon.len(){
+        let a=polygon[i];let z=polygon[(i+1)%polygon.len()];
+        let axis=(0..3).max_by(|&k,&j|(points[a][k]-points[z][k]).abs().total_cmp(&(points[a][j]-points[z][j]).abs()))
+            .ok_or("E_INVARIANT: actual planar seam coordinate")?;
+        if points[a][axis]==points[z][axis]{return Ok(None);}
+        if !grant.take(points.len(),b,c)?{return Ok(None);}
+        let mut interior=Vec::new();
+        for (candidate,&q) in points.iter().enumerate(){
+            if candidate==a||candidate==z{continue;}
+            let (x,y)=(points[a][axis],points[z][axis]);
+            if q[axis]<=x.min(y)||q[axis]>=x.max(y)||(0..3).any(|k|q[k]<points[a][k].min(points[z][k])||q[k]>points[a][k].max(points[z][k])){
+                continue;
+            }
+            for offset in 1..=2{
+                if !grant.take(1,b,c)?{return Ok(None);}
+                let k=(axis+offset)%3;
+                let project=|p:[f64;3]|[p[axis],p[k]];
+                if crate::native_geometry::orientation_2d([points[a],points[z],q].map(project),b,c)?!=Ordering::Equal{
+                    break;
+                }
+                if offset==2{b.reserve(64)?;interior.push(candidate);}
+            }
+        }
+        interior.sort_unstable_by(|&i,&j|{let order=points[i][axis].total_cmp(&points[j][axis]);
+            if points[a][axis]<points[z][axis]{order}else{order.reverse()}});
+        b.reserve(64)?;output.push(a);output.extend(interior);
+    }
+    Ok(Some(output))
+}
+
 pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Value,
     maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
     if first.root==second.root||first.media==second.media||first.frame!=second.frame||first.region!=second.region
@@ -102,55 +141,64 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
         ||first.oriented.len().saturating_add(second.oriented.len())>MAX_SOURCE_FACES||maximum==0{return Ok(None);}
     let result=b.with_live_scope(|b|->Result<Option<Value>>{
         let mut grant=Grant{initial:maximum,remaining:maximum};
-        let plane=RationalPlane::from_triangle(first.oriented[0].map(exact_point),b,c)?;
-        let (axis,_)=plane.dominant();
-        let project=|p:[f64;3]|[p[(axis+1)%3],p[(axis+2)%3]];
-        let normal=crate::native_geometry::orientation_2d(first.oriented[0].map(exact_point).map(project),b,c)?;
-        if normal==Ordering::Equal{return Ok(None);}
-        let mut planes=BTreeSet::new();
+        let mut groups=BTreeMap::<RationalPlane,PlaneBank>::new();
         let mut vertices=Vec::new();let mut known=BTreeMap::new();
         let mut input=BTreeMap::<MetricPosition,usize>::new();
-        for &tri in first.oriented.iter().chain(&second.oriented){
-            if !grant.take(4,b,c)?{return Ok(None);}
-            let actual=tri.map(exact_point);
-            if RationalPlane::from_triangle(actual,b,c)?!=plane||
-                crate::native_geometry::orientation_2d(actual.map(project),b,c)?!=normal{return Ok(None);}
-            for k in 0..3{
-                if !input.contains_key(&tri[k]){
-                    let value=RationalVertex::from_binary64(actual[k],b,c)?;
-                    let Some(at)=intern(value,&mut vertices,&mut known,b)?else{return Ok(None);};
-                    b.reserve(128)?;input.insert(tri[k],at);
+        for (side,chart) in [first,second].into_iter().enumerate(){
+            for (face,&tri) in chart.oriented.iter().enumerate(){
+                if !grant.take(4,b,c)?{return Ok(None);}
+                let actual=tri.map(exact_point);
+                let plane=RationalPlane::from_triangle(actual,b,c)?;
+                let (axis,_)=plane.dominant();
+                let project=|p:[f64;3]|[p[(axis+1)%3],p[(axis+2)%3]];
+                let orientation=crate::native_geometry::orientation_2d(actual.map(project),b,c)?;
+                if orientation==Ordering::Equal{return Ok(None);}
+                let mut ids=[0usize;3];
+                for k in 0..3{
+                    if !input.contains_key(&tri[k]){
+                        let value=RationalVertex::from_binary64(actual[k],b,c)?;
+                        let Some(at)=intern(value,&mut vertices,&mut known,b)?else{return Ok(None);};
+                        b.reserve(128)?;input.insert(tri[k],at);
+                    }
+                    ids[k]=input[&tri[k]];
                 }
-                let partition=plane.edge_partition([actual[k],actual[(k+1)%3]],b,c)?;
-                if !planes.contains(&partition){
-                    if planes.len()==MAX_LINES{return Ok(None);}
-                    b.reserve(partition.resident_bytes()?.checked_add(192).ok_or("E_LIMIT: retained measured overlay partition lines")?)?;
-                    planes.insert(partition);
+                if !groups.contains_key(&plane){
+                    b.reserve(plane.resident_bytes()?.checked_add(256).ok_or("E_LIMIT: retained original plane authority")?)?;
                 }
+                let group=groups.entry(plane).or_insert_with(||PlaneBank{axis,orientation,side_mask:0,source:Vec::new()});
+                if group.orientation!=orientation{return Ok(None);}
+                group.side_mask|=1<<side;
+                b.reserve(128)?;group.source.push((ids,Witness{side,face}));
             }
         }
-        let mut output=BTreeMap::<[usize;3],Vec<Witness>>::new();
-        let mut assignments=BTreeMap::<(usize,usize),Vec<[usize;3]>>::new();
-        for (side,chart) in [first,second].into_iter().enumerate(){
-            for (face,tri) in chart.oriented.iter().enumerate(){
-                let ids=tri.map(|p|input[&p]);
-                let Some(cells)=side_cells(ids,&planes,&mut vertices,&mut known,&mut grant,b,c)?else{return Ok(None);};
-                for polygon in cells{
-                    let Some(children)=triangulate(polygon,&vertices,axis,normal,&mut grant,b,c)?else{return Ok(None);};
-                    for child in children{
+        let shared_planes=groups.values().filter(|group|group.side_mask==0b11).count();
+        if shared_planes==0{return Ok(None);}
+        let mut regions=Vec::new();
+        for (plane,bank) in &groups{
+            let mut lines=BTreeSet::new();
+            if bank.side_mask==0b11{
+                for &(_,witness) in &bank.source{
+                    let tri=[first,second][witness.side].oriented[witness.face].map(exact_point);
+                    for k in 0..3{
                         if !grant.take(1,b,c)?{return Ok(None);}
-                        b.reserve(256)?;
-                        let sources=output.entry(child).or_default();
-                        if sources.iter().any(|r|r.side==side){return Ok(None);}
-                        sources.push(Witness{side,face});
-                        assignments.entry((side,face)).or_default().push(child);
+                        let partition=plane.edge_partition([tri[k],tri[(k+1)%3]],b,c)?;
+                        if !lines.contains(&partition){
+                            if lines.len()==MAX_LINES{return Ok(None);}
+                            b.reserve(partition.resident_bytes()?.checked_add(192).ok_or("E_LIMIT: retained measured overlay partition lines")?)?;
+                            lines.insert(partition);
+                        }
                     }
                 }
             }
+            for &(source,witness) in &bank.source{
+                let Some(cells)=side_cells(source,&lines,&mut vertices,&mut known,&mut grant,b,c)?else{return Ok(None);};
+                for corners in cells{
+                    b.reserve(256)?;
+                    regions.push(Region{axis:bank.axis,orientation:bank.orientation,corners,witness});
+                    if regions.len()>MAX_POLYGONS{return Ok(None);}
+                }
+            }
         }
-        let shared=output.values().filter(|r|r.len()==2).count();
-        let extension=output.len()-shared;
-        if shared==0||extension==0{return Ok(None);}
         let mut positions=Vec::new();positions.try_reserve_exact(vertices.len())?;
         for v in &vertices{
             if !grant.take(1,b,c)?{return Ok(None);}
@@ -160,6 +208,23 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
             if bounds.iter().any(|p|p[0]!=p[1]){return Ok(None);}
             positions.push(point);
         }
+        let mut output=BTreeMap::<[usize;3],Vec<Witness>>::new();
+        let mut assignments=BTreeMap::<(usize,usize),Vec<[usize;3]>>::new();
+        for region in regions{
+            let Some(conformed)=conform(&region.corners,&positions,&mut grant,b,c)?else{return Ok(None);};
+            let Some(children)=triangulate(conformed,&vertices,region.axis,region.orientation,&mut grant,b,c)?else{return Ok(None);};
+            for child in children{
+                if !grant.take(1,b,c)?{return Ok(None);}
+                b.reserve(256)?;
+                let sources=output.entry(child).or_default();
+                if sources.iter().any(|r|r.side==region.witness.side){return Ok(None);}
+                sources.push(region.witness);
+                assignments.entry((region.witness.side,region.witness.face)).or_default().push(child);
+            }
+        }
+        let shared=output.values().filter(|r|r.len()==2).count();
+        let extension=output.len()-shared;
+        if shared==0||extension==0{return Ok(None);}
         for ((side,face),children) in &assignments{
             if !grant.take(children.len().saturating_add(1),b,c)?{return Ok(None);}
             let source=[first,second][*side].oriented[*face].map(exact_point);
@@ -201,7 +266,8 @@ pub(super) fn stitch(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Va
         Ok(Some(json!({"state":"exact-partially-overlapping-measured-surface","commonRefinement":"exact-dyadic-planar-common-refinement",
             "geometry":{"vertices":geometry,"triangles":faces,"frame":first.frame,"units":"m","closed":false},
             "originalRegionSeed":first.region,"actualIndependentFaceSources":provenance,"exactSharedOrientedFaces":shared,
-            "actualUniqueExtensionFaces":extension,"actualSurfacePairsInspected":pairs,"boundaryEdges":boundary,
+            "actualUniqueExtensionFaces":extension,"actualSupportingPlanes":groups.len(),"actualCommonSupportingPlanes":shared_planes,
+            "actualSurfacePairsInspected":pairs,"boundaryEdges":boundary,
             "actualCombinedProofPairWork":grant.initial-grant.remaining,"averagedCount":0,"inventedFaces":0,
             "addsExactlySupportedPlanarIncidence":true,"retainsBothOriginalCharts":true})))
     })?;

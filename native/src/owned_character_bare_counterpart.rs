@@ -936,8 +936,19 @@ mod tests{
         let mut forged=observed;
         forged["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["actualIndependentFaceSources"][0][0]["actualFaceEvidence"]["sourceCandidateFace"]=json!(99);
         assert!(bind(&forged,&mut b).is_err());
+        let first=square(0.,false,"primary",'a');let mut folded=square(1.,true,"alternate",'b');
+        folded["geometry"]["vertices"].as_array_mut().unwrap().push(json!([3.,0.,2.]));
+        folded["geometry"]["triangles"].as_array_mut().unwrap().push(json!([1,0,4]));
+        folded["actualSourceVertexRays"].as_array_mut().unwrap().push(json!({"worldCoordinateL1UncertaintyMetres":0.001}));
+        folded["actualFaceEvidence"].as_array_mut().unwrap().push(json!({"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":9}));
+        let x=exact_patch(&first,&mut b,&c).unwrap().unwrap();let z=exact_patch(&folded,&mut b,&c).unwrap().unwrap();
+        let folded_proof=partial_support::stitch_overlay(&x,&z,&first,&folded,8192,&mut b,&c).unwrap().unwrap();
+        assert_eq!(folded_proof["actualSupportingPlanes"],2);
+        let observed_fold_children=folded_proof["actualIndependentFaceSources"].as_array().unwrap().iter().filter(|row|
+            row.as_array().unwrap().iter().any(|origin|origin["inputChart"]==1&&origin["actualPatchFace"]==2)).count();
+        assert_eq!(observed_fold_children,2);
         let first=square(0.,false,"primary",'a');let mut moved=square(1.,true,"alternate",'b');
-        moved["geometry"]["vertices"][0][2]=json!(1.125);
+        for v in moved["geometry"]["vertices"].as_array_mut().unwrap(){v[2]=json!(1.125);}
         let x=exact_patch(&first,&mut b,&c).unwrap().unwrap();let z=exact_patch(&moved,&mut b,&c).unwrap().unwrap();
         assert!(partial_support::stitch_overlay(&x,&z,&first,&moved,1024,&mut b,&c).unwrap().is_none());
     }
