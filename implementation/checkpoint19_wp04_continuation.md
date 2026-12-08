@@ -991,6 +991,14 @@ continuation. No other branch is merged or changed.
   Relative rotating/non-collinear contacts and load transfer remain open.
   Future source fixture authored; not run.
 
+- E04's independent solid observer now checks unresolved containment in
+  a relation-local exact affine frame when only the relevant source
+  representative and closed target share a proved nonsingular transform.
+  Unrelated independently moving objects no longer prevent this proof.
+  Exact target ray parity or oriented winding is used only after full
+  source binding, and boundary verification is still separate. Fixture
+  source adds an unrelated component and was not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -104,6 +104,74 @@ fn affine_probe(domains:&BTreeMap<&str,Domain<'_>>,triangles:&[Triangle],vertice
     result
 }
 
+fn subset_affine_probe(domains:&BTreeMap<&str,Domain<'_>>,triangles:&[Triangle],vertices:&[Value],world:&[Point],directions:&[[f64;3]],
+    unresolved_world:&[Value],path:&Path<'_>,time:f64,u:Range,program:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<(bool,bool,Vec<Value>)>{
+    use crate::native_geometry::{Bvh,ShellLocation};
+    let baseline=b.live_bytes;
+    let result=(||->Result<(bool,bool,Vec<Value>)>{
+        let required=unresolved_world.iter().filter(|v|v["state"]=="unresolved").count();
+        let mut records=Vec::new();let mut outside=0usize;let mut inside=false;
+        for target in domains.values().filter(|v|v.solid){
+            b.charge(u64::try_from(unresolved_world.len())?,c)?;
+            let wanted=||unresolved_world.iter().filter(|v|v["state"]=="unresolved"&&v["target"]==target.name);
+            if wanted().next().is_none(){continue;}
+            let local_bytes=b.live_bytes;
+            let resolved=(||->Result<()>{
+                let Some(&first)=target.vertices.first()else{return Ok(());};
+                let Some((frame,initial))=super::affine_vertex(&vertices[first],None,b,c)?else{return Ok(());};
+                let Some(det)=super::nonsingular(&frame.matrix,path,time,u,program,b,c)?else{return Ok(());};
+                b.reserve(bytes(target.vertices.len(),160)?)?;
+                let mut local=BTreeMap::new();local.insert(first,initial.map(|v|v.low));
+                for &id in &target.vertices{
+                    b.charge(1,c)?;
+                    if world[id].iter().any(|v|!v.defined){return Ok(());}
+                    if id==first{continue;}
+                    let Some((_,reference))=super::affine_vertex(&vertices[id],Some(&frame),b,c)?else{return Ok(());};
+                    local.insert(id,reference.map(|v|v.low));
+                }
+                let tree=Bvh::build(target.faces.len(),size(&policy["leafTriangles"])?,|i|{
+                    let tri=triangles[target.faces[i]].vertices;
+                    Ok([*local.get(&tri[0]).ok_or("E_INVARIANT: local solid first vertex")?,
+                        *local.get(&tri[1]).ok_or("E_INVARIANT: local solid second vertex")?,
+                        *local.get(&tri[2]).ok_or("E_INVARIANT: local solid third vertex")?])
+                },b,c)?;
+                for row in wanted(){
+                    b.charge(1,c)?;
+                    let sample=size(&row["sampleVertex"])?;
+                    if sample>=world.len()||world[sample].iter().any(|v|!v.defined){continue;}
+                    let Some((_,point))=super::affine_vertex(&vertices[sample],Some(&frame),b,c)?else{continue;};
+                    let (location,attempts)=tree.strict_oriented_shell_location(point.map(|v|v.low),directions,target.nonzero,b,c)?;
+                    outside+=usize::from(location==ShellLocation::Outside);
+                    inside|=location==ShellLocation::Inside;
+                    b.reserve(4096)?;
+                    records.push(json!({"source":row["source"],"sourceShell":row["sourceShell"],"target":target.name,"sampleVertex":sample,
+                        "state":match location{ShellLocation::Outside=>"outside",ShellLocation::Inside=>"inside",ShellLocation::Unresolved=>"unresolved"},
+                        "temporalProbe":"full-cell-local-affine-reference","parameterEnclosure":[u.low,u.high],
+                        "referenceDeterminantEnclosure":[det.low,det.high],"raysTried":attempts,
+                        "rule":if target.nonzero{"nonzero"}else{"even-odd"},
+                        "rayFrame":"exact-shared-source-representative-and-target-shell-affine-reference"}));
+                }
+                Ok(())
+            })();
+            // Count actual retained result separately from the now-dead
+            // local vertex/triangle hierarchy, including error paths.
+            b.live_bytes=local_bytes;
+            resolved?;
+            let produced=records.iter().rev().take_while(|r|r["target"]==target.name);
+            for item in produced{
+                let extent=super::super::held(item,b,c)?;b.reserve(extent.checked_add(64).ok_or("E_LIMIT: local affine observation")?)?;
+            }
+        }
+        Ok((outside==required,inside,records))
+    })();
+    b.live_bytes=baseline;
+    if let Ok((_,_,records))=&result{
+        b.reserve(bytes(records.capacity(),std::mem::size_of::<Value>())?)?;
+        for result in records{let extent=super::super::held(result,b,c)?;b.reserve(extent)?;}
+    }
+    result
+}
+
 pub(super) fn verify(source:&Value,triangles:&[Triangle],hierarchy:&Hierarchy,vertices:&[Value],path:&Path<'_>,time:f64,program:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;
     let Some(physical)=source["surfacePhysics"].as_object()else{b.reserve(4096)?;return Ok(json!({"schema":"asterion.mechanical-solid-verification/1","state":"unresolved","reason":"actual-surface-or-solid-domain-declarations-absent"}));};
@@ -155,7 +223,7 @@ pub(super) fn verify(source:&Value,triangles:&[Triangle],hierarchy:&Hierarchy,ve
         let count=domains.values().try_fold(0usize,|sum,domain|sum.checked_add(domain.shells.len()).ok_or("E_LIMIT: actual connected source shells"))?
             .checked_mul(domains.values().filter(|domain|domain.solid).count()).ok_or("E_LIMIT: actual solid containment pair bound")?;
         if count>maximum{return Err("E_BUDGET: actual connected-domain containment exceeds its declared per-probe proof admission".into());}
-        let records=count.checked_mul(4).ok_or("E_LIMIT: actual endpoint, swept and affine containment receipts")?;
+        let records=count.checked_mul(5).ok_or("E_LIMIT: actual endpoint, swept and affine containment receipts")?;
         b.reserve(bytes(records,std::mem::size_of::<Value>())?)?;classifications.try_reserve_exact(records)?;
         // First try to prove containment throughout the enclosing path cell.
         // On an unresolved necessary relation, observe both actual endpoints.
@@ -165,13 +233,23 @@ pub(super) fn verify(source:&Value,triangles:&[Triangle],hierarchy:&Hierarchy,ve
             if label!="full-cell"&&(cell_outside||overlap){break;}
             evaluated.clear();
             for vertex in vertices{evaluated.push(point(vertex,path,time,u,program,b,c)?);}
+            let world_start=classifications.len();
             let (outside,inside)=probe(&domains,triangles,&evaluated,hierarchy,&retained_directions,u,label,None,&mut classifications,b,c)?;
+            let world_end=classifications.len();
             overlap|=inside;
             if label=="full-cell"{
                 cell_outside=outside;
                 if !cell_outside&&!overlap{
                     if let Some((outside,inside,reference))=affine_probe(&domains,triangles,vertices,&evaluated,&retained_directions,
                         path,time,u,program,policy,b,c)?{
+                        cell_outside=outside;overlap|=inside;
+                        let capacity=bytes(reference.capacity(),std::mem::size_of::<Value>())?;
+                        classifications.extend(reference);
+                        b.release(capacity);
+                    }
+                    if !cell_outside&&!overlap{
+                        let (outside,inside,reference)=subset_affine_probe(&domains,triangles,vertices,&evaluated,&retained_directions,
+                            &classifications[world_start..world_end],path,time,u,program,policy,b,c)?;
                         cell_outside=outside;overlap|=inside;
                         let capacity=bytes(reference.capacity(),std::mem::size_of::<Value>())?;
                         classifications.extend(reference);
@@ -186,7 +264,7 @@ pub(super) fn verify(source:&Value,triangles:&[Triangle],hierarchy:&Hierarchy,ve
     b.reserve(bytes(retained_directions.len(),256)?.checked_add(8192).ok_or("E_LIMIT: actual solid certificate header")?)?;
     let mut result=json!({"schema":"asterion.mechanical-solid-verification/1","state":if !all_topology{"invalid-topology"}else if overlap{"interpenetrating"}else if cell_outside{"proved-outside-throughout-cell"}else if all_outside{"proved-endpoints-outside"}else{"unresolved"},
         "scope":"every-connected-bound-surface-shell-against-every-other-declared-solid",
-        "temporalPolicy":"full-cell world rays first; then exact shared invertible affine reference when available; entry and exit on unresolved; continuous boundary verification remains independent",
+        "temporalPolicy":"full-cell world rays first; then exact shared scene or relation-local invertible affine reference when available; entry and exit on unresolved; continuous boundary verification remains independent",
         "directions":retained_directions,
         "requiresContinuousBoundarySeparation":true,"compositeWelds":"independent-component-identities-are-not-implicitly-welded","empiricalAcceptance":"pending"});
     let output=result.as_object_mut().ok_or("E_INVARIANT: actual solid verification")?;output.insert("topology".into(),Value::Array(topology));output.insert("containment".into(),Value::Array(classifications));Ok(result)
@@ -224,6 +302,23 @@ mod endpoint_tests{
         assert!(observed["containment"].as_array().unwrap().iter().any(|row|
             row["temporalProbe"]=="full-cell-common-affine-reference"&&row["state"]=="outside"));
         assert_eq!(observed["requiresContinuousBoundarySeparation"],true);
+
+        let mut unrelated=source;
+        unrelated["surfacePhysics"]["unrelated"]=json!({"domain":"surface"});
+        unrelated["triangles"].as_array_mut().unwrap().push(json!({"source":{"component":"unrelated"}}));
+        let mut points=vertices;let mut geometry=triangles;
+        let outside=[[1024.,0.,0.],[1025.,0.,0.],[1024.,1.,0.]];
+        let mut bounds=super::super::Bounds::empty();
+        for p in outside{
+            points.push(json!({"source":{"component":"unrelated"},"position":p}));
+            bounds.include(p.map(Range::exact),0.);
+        }
+        geometry.push(Triangle{vertices:[7,8,9],radius:0.,bounds});
+        let hierarchy=Hierarchy::build(&geometry,2,&mut b,&c).unwrap();
+        let observed=verify(&unrelated,&geometry,&hierarchy,&points,&path,0.,&program,&policy,&mut b,&c).unwrap();
+        assert_eq!(observed["state"],"proved-outside-throughout-cell");
+        assert!(observed["containment"].as_array().unwrap().iter().any(|row|
+            row["source"]=="moving"&&row["temporalProbe"]=="full-cell-local-affine-reference"&&row["state"]=="outside"));
     }
 
     #[test]

@@ -149,7 +149,7 @@ fn exact_hit(index:usize,points:Triangle,ray:Ray,interval:Interval,a:&mut Arithm
 }
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub(crate) enum ShellLocation{Inside,Outside,Unresolved}
-enum ParityCrossing{Miss,Hit,Ambiguous}
+enum ParityCrossing{Miss,Hit(i64),Ambiguous}
 fn strict_parity_crossing(points:Triangle,ray:Ray,a:&mut Arithmetic<'_>)->Result<ParityCrossing>{
     let e=exponent(points.into_iter().flatten().chain(ray.origin).chain(ray.direction));
     let p0=a.vector(points[0],e)?;let p1=a.vector(points[1],e)?;let p2=a.vector(points[2],e)?;
@@ -162,14 +162,15 @@ fn strict_parity_crossing(points:Triangle,ray:Ray,a:&mut Arithmetic<'_>)->Result
         return Ok(if a.dot(&normal,&s)?.sign()==Sign::NoSign{ParityCrossing::Ambiguous}else{ParityCrossing::Miss});
     }
     let mut u=a.dot(&s,&p)?;let q=a.cross(&s,&e1)?;let mut v=a.dot(&direction,&q)?;let mut t=a.dot(&e2,&q)?;
-    if d.sign()==Sign::Minus{d=-d;u=-u;v=-v;t=-t;}
+    let winding=if d.sign()==Sign::Minus{-1}else{1};
+    if winding<0{d=-d;u=-u;v=-v;t=-t;}
     if u.sign()==Sign::Minus||v.sign()==Sign::Minus||t.sign()==Sign::Minus{return Ok(ParityCrossing::Miss);}
     let uv=a.add(&u,&v)?;let edge=a.compare(&uv,&d)?;
     if edge==Ordering::Greater{return Ok(ParityCrossing::Miss);}
     if edge==Ordering::Equal||[&u,&v,&t].into_iter().any(|value|value.sign()==Sign::NoSign){
         return Ok(ParityCrossing::Ambiguous);
     }
-    Ok(ParityCrossing::Hit)
+    Ok(ParityCrossing::Hit(winding))
 }
 fn display_hit(hit:&ExactHit,points:Triangle,a:&mut Arithmetic<'_>)->Result<Hit>{
     let t=a.display(&hit.n,&hit.d)?;let uv=a.add(&hit.u,&hit.v)?;let w=a.sub(&hit.d,&uv)?;let weights=[w,hit.u.clone(),hit.v.clone()];
@@ -259,6 +260,9 @@ impl Bvh{
     /// self-intersection-free shell. A successful ray has no edge, vertex,
     /// on-surface or coplanar ambiguity anywhere in the target shell.
     pub(crate) fn strict_shell_location(&self,origin:Point,directions:&[Point],budget:&mut Budget,cancel:&AtomicBool)->Result<(ShellLocation,usize)>{
+        self.strict_oriented_shell_location(origin,directions,false,budget,cancel)
+    }
+    pub(crate) fn strict_oriented_shell_location(&self,origin:Point,directions:&[Point],nonzero:bool,budget:&mut Budget,cancel:&AtomicBool)->Result<(ShellLocation,usize)>{
         if origin.iter().any(|v|!v.is_finite())||directions.is_empty(){return Err("E_TYPE: actual shell query origin and directions".into());}
         let Some(root)=self.root else{return Ok((ShellLocation::Unresolved,0));};
         let interval=Interval{minimum:0.,maximum:f64::INFINITY,include_minimum:true,include_maximum:false};
@@ -269,7 +273,7 @@ impl Bvh{
                 if direction.iter().any(|v|!v.is_finite())||direction==[0.;3]{return Err("E_TYPE: nonzero finite shell-ray direction".into());}
                 let ray=Ray{origin,direction};
                 let mut stack=[0usize;128];stack[0]=root;let mut length=1;
-                let mut odd=false;
+                let mut odd=false;let mut winding=0i64;
                 let mut arithmetic=Arithmetic{budget,cancel};
                 while length!=0{
                     length-=1;let node=&self.nodes[stack[length]];arithmetic.work(32)?;
@@ -282,12 +286,13 @@ impl Bvh{
                         let index=self.order[position];arithmetic.work(16)?;
                         match strict_parity_crossing(self.triangles[index].points,ray,&mut arithmetic)?{
                             ParityCrossing::Miss=>{},
-                            ParityCrossing::Hit=>{odd=!odd;},
+                            ParityCrossing::Hit(sign)=>{odd=!odd;winding=winding.checked_add(sign).ok_or("E_LIMIT: exact oriented shell crossing count")?;},
                             ParityCrossing::Ambiguous=>continue 'directions,
                         }
                     }
                 }
-                return Ok((if odd{ShellLocation::Inside}else{ShellLocation::Outside},attempt+1));
+                let inside=if nonzero{winding!=0}else{odd};
+                return Ok((if inside{ShellLocation::Inside}else{ShellLocation::Outside},attempt+1));
             }
             Ok((ShellLocation::Unresolved,directions.len()))
         })();
