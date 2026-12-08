@@ -756,6 +756,7 @@ impl NativeSession{
             return Err("E_INTEGRITY: retained output execution origin differs from the authenticated task checkpoint".into());
         }
         verify_retained_document_correction(spec,&checkpoint.native_state,b)?;
+    super::structural_correction::verify_drawing_result(spec,&checkpoint.native_state,b)?;
         let mut artifacts=BTreeMap::new();
         for id in &checkpoint.artifacts{let actual=journal.artifact_info(&spec.id,Some(checkpoint.stage),id,b)?;
             if artifacts.insert(actual.name.clone(),(id.clone(),actual)).is_some(){return Err("E_IDENTITY: duplicate retained task artifact name".into());}}
