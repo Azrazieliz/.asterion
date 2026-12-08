@@ -168,10 +168,28 @@ fn induction_requirements(native:&Value,state:&Value,b:&mut Budget<'_>)->Result<
         }
         let exports=native["exports"].as_object().ok_or("E_INCOMPLETE: actual native exports")?;
         let tasks=super::verify::effective_plan(state)["tasks"].as_array().ok_or("E_EVALUATION: actual frozen independent tasks")?;
-        let exercise=tasks.iter().find(|task|task["operation"].as_str().and_then(|op|exports.get(op)).is_some_and(|export|export["object"]==mechanism))
-            .ok_or("E_PENDING: independently frozen task must exercise the actual induced native operation")?;
-        requirements.push(json!({"mechanism":mechanism,"program":program,"observationIdentity":identity,
-            "operation":exercise["operation"],"task":exercise["id"],"sourceRoots":roots,"measurementSourceRoots":references}));
+        let exercises=tasks.iter().filter(|task|task["independentMeasurement"].is_object()&&
+            task["operation"].as_str().and_then(|op|exports.get(op)).is_some_and(|export|export["object"]==mechanism))
+            .collect::<Vec<_>>();
+        if exercises.is_empty(){return Err("E_PENDING: independently frozen measured exercise of the actual induced operation is required".into());}
+        let scope=&witness["measurementScope"];
+        if !scope["inputs"].is_array()||!scope["outputs"].is_array()||
+            witness["constructionReplays"].as_array().is_none_or(|rows|rows.iter().any(|row|row["actualInputDigest"].as_str().is_none())){
+            return Err("E_PENDING: re-induce historical law with the exact native measurement declaration and input commitments".into());
+        }
+        let construction_inputs=witness["constructionReplays"].as_array().unwrap().iter().map(|row|
+            row["actualInputDigest"].clone()).collect::<Vec<_>>();
+        let mut construction_groups=BTreeSet::<String>::new();
+        if let Some(groups)=witness["sourceWorkPartitions"].as_object(){construction_groups.extend(groups.keys().cloned());}
+        for source in state["sourceEvidence"].as_array().into_iter().flatten(){
+            if let Some(groups)=source["groups"].as_array(){for group in groups{construction_groups.insert(group.as_str().ok_or("E_EVIDENCE: original lineage")?.to_owned());}}
+        }
+        for exercise in exercises{
+            requirements.push(json!({"mechanism":mechanism,"program":program,"observationIdentity":identity,
+                "operation":exercise["operation"],"task":exercise["id"],"sourceRoots":roots,"measurementSourceRoots":references,
+                "constructionGroups":construction_groups,"constructionInputDigests":construction_inputs,
+                "measurementScope":scope,"independentMeasurement":exercise["independentMeasurement"]}));
+        }
     }
     Ok(json!(requirements))
 }
