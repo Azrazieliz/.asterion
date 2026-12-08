@@ -5,6 +5,7 @@ use super::*;
 use super::learning_cycle::Work;
 use ed25519_dalek::Signer;
 #[path="native_research_admission.rs"]mod admission;
+#[path="native_research_portraits.rs"]mod portraits;
 
 fn hex(bytes:&[u8])->String{bytes.iter().map(|x|format!("{x:02x}")).collect()}
 pub(super) fn sign(key:&ed25519_dalek::SigningKey,domain:&str,body:&Value,b:&mut Budget<'_>)->Result<Value>{
@@ -104,9 +105,13 @@ impl NativeSession{
             b.branch()?;
             let key=label(candidate,"key",64)?;
             let matches=array(&candidate["canonicalMatches"],"entries",4096)?;
-            // New provisional identities do not possess an independent
-            // canonical comparison file yet. An image hit is not a match.
-            if matches.is_empty(){continue;}
+            // New identities exercise independently attributed original
+            // references, never a Character file reconstructed from the
+            // same image. All evidence remains noncanonical.
+            if matches.is_empty(){
+                if self.research_provisional_portrait(c,s,plan,candidate,b,cancel)?{return Ok(true);}
+                continue;
+            }
             let Some(portrait)=candidate["portraits"].as_array().and_then(|rows|rows.iter().find(|r|r["identityVerified"]!=true&&r["nativeIdentityWitness"].is_null()))else{continue;};
             let source=&portrait["source"];let hash=pin(source,"sha256")?;
             if source["expires"].as_u64().is_none_or(|n|n<=self.now)||source["notBefore"].as_u64().is_none_or(|n|n>self.now){continue;}
@@ -144,7 +149,7 @@ impl NativeSession{
                         characters.iter().any(|h|h["namespace"]==entry["character"]["namespace"]&&h["revision"]==entry["character"]["revision"]&&h["object"]==entry["character"]["object"]));
                 }
             }
-            let witness=json!({"schema":"asterion.research-portrait-witness/1","originalSha256":hash,"source":handle,"provider":provider,
+            let witness=json!({"schema":"asterion.research-portrait-witness/1","verificationKind":"independent-canonical-Character","originalSha256":hash,"source":handle,"provider":provider,
                 "taxonomy":c["portraitTaxonomy"],"resultDigest":operative::digest("native-research-portrait-result",result)?,
                 "receipt":actual["receipt"],"interpretationState":data["interpretationState"],"subjectCount":subjects.len(),
                 "identity":identity,"identityVerified":verified,"decision":if individual{decisions[0].clone()}else{Value::Null},
