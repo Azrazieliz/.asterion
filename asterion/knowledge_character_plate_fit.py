@@ -29,6 +29,7 @@ def plate_policy(source, allowed):
 
 def compile_plate_fit(policy):
     functions = {}
+    P = lambda key: G(V("policy"),"/"+key)
     define = lambda name, args, body: functions.update({"plate."+name: {"parameters": args, "body": body}})
     call = lambda name, *args: Call("plate."+name, *args)
     sq = lambda value: A("mul", value, value)
@@ -39,7 +40,7 @@ def compile_plate_fit(policy):
     basis = List(A("mul",one,one,one), A("mul",C(3.),one,one,t),
                  A("mul",C(3.),one,t,t), A("mul",t,t,t))
     define("basis", ["s"], basis)
-    sample_valid = Both(Q("in",G(s,"/evidence"),C(policy["evidence"])),
+    sample_valid = Both(Q("in",G(s,"/evidence"),P("evidence")),
         Q("in",G(s,"/partition"),C(["fit","check"])), Q("ge",t,C(0.)), Q("le",t,C(1.)),
         Q("gt",G(s,"/sigma"),C(0.)), Q("eq",Len(G(s,"/point")),C(2)),
         Q("eq",G(s,"/frame"),V("frame")))
@@ -68,25 +69,25 @@ def compile_plate_fit(policy):
         ("control1",Map(V("axes"),At(V("item"),C(0)))),
         ("control2",Map(V("axes"),At(V("item"),C(1)))),
         ("errors",Map(V("check"),error,"s")),
-        ("verified",Q("eq",Len(Filter(V("errors"),Q("le",G(V("item"),"/error"),C(policy["maximumHoldoutError"])))),Len(V("check")))),
+        ("verified",Q("eq",Len(Filter(V("errors"),Q("le",G(V("item"),"/error"),P("maximumHoldoutError")))),Len(V("check")))),
     ],R(valid=V("verified"),state=T(V("verified"),C("fitted-independent-contour"),C("heldout-disagreement")),
         command=T(V("verified"),R(op=C("cubic"),control1=V("control1"),control2=V("control2"),point=G(V("segment"),"/end")),C(None)),
         verification=V("errors"),unobservedSamples=V("unobserved")))
     solve = L([("fitRows",Map(V("fit"),call("row",V("item"),V("segment")))),("matrix",matrix),
         ("determinant",A("sub",A("mul",At(At(V("matrix"),C(0)),C(0)),At(At(V("matrix"),C(1)),C(1))),sq(At(At(V("matrix"),C(0)),C(1)))))],
-        T(Q("ge",V("determinant"),C(policy["minimumNormalDeterminant"])), solved,
+        T(Q("ge",V("determinant"),P("minimumNormalDeterminant")), solved,
             R(valid=C(False),state=C("unidentified-contour"),unobservedSamples=V("unobserved"))))
     reused = Filter(V("check"),Q("in",G(V("item"),"/evidence"),V("fitEvidence")))
-    define("segment",["segment","frame"], L([("samples",G(V("segment"),"/samples")),("observed",observed),
+    define("segment",["segment","frame","policy"], L([("samples",G(V("segment"),"/samples")),("observed",observed),
         ("fit",Filter(V("observed"),Q("eq",G(V("item"),"/partition"),C("fit")))),
         ("check",Filter(V("observed"),Q("eq",G(V("item"),"/partition"),C("check")))),
         ("unobserved",Filter(V("samples"),Q("ne",G(V("item"),"/visibility"),C("visible")))),
         ("fitEvidence",Map(V("fit"),G(V("item"),"/evidence"))),
-    ],Require(Both(Q("le",Len(V("samples")),C(policy["maximumSamples"])),
+    ],Require(Both(Q("le",Len(V("samples")),P("maximumSamples")),
         Q("eq",Len(Filter(V("observed"),sample_valid,"s")),Len(V("observed"))),
         Q("eq",Len(G(V("segment"),"/start")),C(2)),Q("eq",Len(G(V("segment"),"/end")),C(2)),
-        Q("in",G(V("segment"),"/startEvidence"),C(policy["evidence"])),
-        Q("in",G(V("segment"),"/endEvidence"),C(policy["evidence"])),
+        Q("in",G(V("segment"),"/startEvidence"),P("evidence")),
+        Q("in",G(V("segment"),"/endEvidence"),P("evidence")),
         Q("eq",Len(reused),C(0))),
         T(Both(Q("ge",Len(V("fit")),C(2)),Q("gt",Len(V("check")),C(0))),solve,
             R(valid=C(False),state=C("missing-independent-contour-evidence"),unobservedSamples=V("unobserved"))),
@@ -94,11 +95,11 @@ def compile_plate_fit(policy):
     connected = Map(Range(C(1),Len(V("segments"))),Q("eq",G(At(V("segments"),V("item")),"/start"),
         G(At(V("segments"),Z("sub",V("item"),C(1))),"/end")))
     region = V("region")
-    define("region",["region","frame"],L([("segments",G(region,"/segments"))],
-        Require(Both(Q("gt",Len(V("segments")),C(0)),Q("le",Len(V("segments")),C(policy["maximumSegments"]))),
+    define("region",["region","frame","policy"],L([("segments",G(region,"/segments"))],
+        Require(Both(Q("gt",Len(V("segments")),C(0)),Q("le",Len(V("segments")),P("maximumSegments"))),
         L([("connected",connected),
            ("closed",Q("eq",G(At(V("segments"),C(0)),"/start"),G(At(V("segments"),Z("sub",Len(V("segments")),C(1))),"/end"))),
-           ("fitted",Map(V("segments"),call("segment",V("item"),V("frame")))),
+           ("fitted",Map(V("segments"),call("segment",V("item"),V("frame"),V("policy")))),
            ("valid",Both(Q("eq",Len(Filter(V("fitted"),G(V("item"),"/valid"))),Len(V("segments"))),
                Q("eq",Len(Filter(V("connected"),Q("eq",V("item"),C(True)))),Len(V("connected"))),
                Q("eq",G(region,"/closed"),V("closed"))))],
@@ -107,14 +108,18 @@ def compile_plate_fit(policy):
                 commands=Concat(List(R(op=C("move"),point=G(At(V("segments"),C(0)),"/start"))),
                     Map(V("fitted"),G(V("item"),"/command")),T(V("closed"),List(R(op=C("close"))),C([])))),C(None)))),
         "bounded-independent-character-contour")))
-    request=I("/request")
-    output=L([("source",request),("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
-        ("fitted",Require(Both(Q("gt",Len(V("regions")),C(0)),Q("le",Len(V("regions")),C(policy["maximumRegions"])),
+    request=V("request")
+    policy_guard = Both(Q("gt",P("maximumRegions"),C(0)),Q("gt",P("maximumSegments"),C(0)),
+        Q("gt",P("maximumSamples"),C(0)),Q("gt",P("minimumNormalDeterminant"),C(0.)),
+        Q("gt",P("maximumHoldoutError"),C(0.)),Q("gt",Len(P("evidence")),C(0)))
+    output=L([("admission",Require(policy_guard,C(True),"actual-native-plate-construction-policy")),
+        ("source",request),("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
+        ("fitted",Require(Both(Q("gt",Len(V("regions")),C(0)),Q("le",Len(V("regions")),P("maximumRegions")),
              Q("gt",Len(V("frame")),C(0)),Q("gt",Len(G(V("source"),"/units")),C(0)),
              Q("gt",G(V("source"),"/width"),C(0)),Q("gt",G(V("source"),"/height"),C(0)),
              Q("gt",Len(G(V("source"),"/palette")),C(0)),Q("gt",Len(G(V("source"),"/legend")),C(0)),
              Q("eq",Len({"op":"unique","value":Map(V("regions"),G(V("item"),"/id"))}),Len(V("regions")))),
-             Map(V("regions"),call("region",V("item"),V("frame"))),"bounded-independent-character-plate")),
+             Map(V("regions"),call("region",V("item"),V("frame"),V("policy"))),"bounded-independent-character-plate")),
         ("usable",Filter(V("fitted"),G(V("item"),"/valid"))),
     ],R(representation=T(Q("eq",Len(V("usable")),Len(V("regions"))),
         R(kind=C("native-illustration"),frame=V("frame"),units=G(V("source"),"/units"),
@@ -122,7 +127,8 @@ def compile_plate_fit(policy):
           paths=Map(V("usable"),G(V("item"),"/contour")),palette=G(V("source"),"/palette"),
           legend=G(V("source"),"/legend"),authority=C("independently-fit-candidate")),C(None)),
         diagnostics=V("fitted"),canonicalMutation=C(False)))
-    return Program(output,functions)
+    define("fit",["request","policy"],output)
+    return Program(call("fit",I("/request"),C(policy)),functions)
 
 
 def install_plate_fit(assembly, character, evidence):
@@ -131,3 +137,49 @@ def install_plate_fit(assembly, character, evidence):
         policy=plate_policy(source,evidence)
         assembly.program("character.plate.construct",compile_plate_fit(policy),
             ordinary_contract("character","plate-construct",["request"],["representation","diagnostics","canonicalMutation"]))
+
+
+def plate_assembly_functions():
+    """Lower acquired K01 plate requests into newly prepared neutral objects.
+
+    The E09 caller supplies exact task-granted evidence roots. Existing plates
+    are untouched; repair/promotion from a different authority is a separate
+    transaction, not a way to replace authorized native media.
+    """
+    functions = compile_plate_fit(None)["functions"]
+    define = lambda name, args, body: functions.update({"plate."+name: {"parameters": args, "body": body}})
+    belongs = Filter(V("work"),Q("eq",G(V("item"),"/object"),G(V("object"),"/id")))
+    role_ids = Concat(G(V("content"),"/character.canonical",C([])),
+        G(V("content"),"/character.clinical",C([])),G(V("content"),"/character.details",C([])))
+    patch = L([
+        ("payload",G(V("object"),"/payload")),
+        ("blank",Require(Both(Q("in",G(V("object"),"/id"),V("plateIds")),
+            Q("eq",G(V("payload"),"/resource",C(None)),C(None)),
+            Q("eq",G(V("payload"),"/pixels",C(None)),C(None)),
+            Q("eq",G(V("payload"),"/retainedObject",C(None)),C(None)),
+            Q("eq",G(V("payload"),"/nativeBytes",C(None)),C(None)),
+            Q("eq",Len(G(V("payload"),"/paths",C([]))),C(0)),
+            Q("eq",Len(G(V("payload"),"/layers",C([]))),C(0))),C(True),"initial-plate-fit-cannot-overwrite-independent-content")),
+        ("request",G(At(V("matches"),C(0)),"/request")),
+        ("fit",Call("plate.fit",V("request"),V("policy"))),
+        ("actual",Require(Q("ne",G(V("fit"),"/representation"),C(None)),
+            G(V("fit"),"/representation"),"unresolved-native-plate-construction")),
+    ],Merge(V("object"),R(payload=Merge(V("payload"),V("actual"),R(independentPlateFit=R(
+        diagnostics=G(V("fit"),"/diagnostics"),scope=C("independent-planar-evidence"),canonicalWrite=C(False)))))))
+    define("materialize-object",["object","work","plateIds","policy"],L([("matches",belongs)],
+        Require(Q("le",Len(V("matches")),C(1)),T(Q("eq",Len(V("matches")),C(1)),patch,V("object")),
+            "native-plate-construction-object-scope")))
+    all_objects = Map(V("objects"),G(V("item"),"/id"))
+    invalid_work = Filter(V("work"),{"op":"not","value":Both(Q("in",G(V("item"),"/object"),V("plateIds")),
+        Q("in",G(V("item"),"/object"),V("objectIds")))})
+    define("materialize",["objects","content","data","roots"],L([
+        ("work",G(V("data"),"/character/nativePlateRequests",C([]))),
+        ("acquisition",G(V("data"),"/character/nativePlateAcquisition",C({}))),
+    ],T(Q("eq",Len(V("work")),C(0)),V("objects"),L([
+        ("plateIds",role_ids),("objectIds",all_objects),
+        ("validated",Require(Both(Q("eq",Len(invalid_work),C(0)),
+            Q("le",Len(V("work")),Len(V("plateIds"))),
+            Q("eq",Len(Filter(G(V("acquisition"),"/evidence"),Q("in",V("item"),V("roots")))),
+                  Len(G(V("acquisition"),"/evidence")))),C(True),"native-plate-acquisition-evidence-and-targets")),
+    ],Map(V("objects"),Call("plate.materialize-object",V("item"),V("work"),V("plateIds"),V("acquisition")))))))
+    return functions

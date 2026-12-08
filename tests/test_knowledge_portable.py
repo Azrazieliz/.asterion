@@ -236,6 +236,20 @@ class PortableKnowledgeTests(unittest.TestCase):
         for field,needed in [("control1",[1.,1.]),("control2",[2.,1.])]:
             for actual,desired in zip(curve[field],needed):
                 self.assertAlmostEqual(actual,desired,places=7)
+        from asterion.knowledge_character_plate_fit import plate_assembly_functions
+        draft=[{"id":"plate-1","payload":{}},{"id":"unrelated","payload":{"kept":True}}]
+        build={"objects":draft,"content":{"character.details":["plate-1"]},"roots":["fit","check"],
+               "data":{"character":{"nativePlateRequests":[{"object":"plate-1","request":request}],
+                                    "nativePlateAcquisition":policy}}}
+        work=Program(R(objects=Call("plate.materialize",I("/objects"),I("/content"),I("/data"),I("/roots"))),
+                     plate_assembly_functions())
+        fitted=self.invoke(work,build,["objects"])["objects"]
+        self.assertEqual(fitted[0]["id"],"plate-1")
+        self.assertEqual(fitted[0]["payload"]["paths"],result["representation"]["paths"])
+        self.assertEqual(fitted[1],draft[1])
+        draft[0]["payload"]["resource"]="existing-plate"
+        with self.assertRaisesRegex(Exception,"initial-plate-fit-cannot-overwrite-independent-content"):
+            self.invoke(work,build,["objects"])
         segment["samples"][-1]["point"][1]+=.2
         bad=invoke()
         self.assertIsNone(bad["representation"])

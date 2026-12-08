@@ -239,6 +239,8 @@ def full_file_program(namespace, plan, operations):
     if derivative == "K01":
         from .character_reconstruction_profile import character_profile_functions
         functions.update(character_profile_functions())
+        from ..knowledge_character_plate_fit import plate_assembly_functions
+        functions.update(plate_assembly_functions())
     inputs = {"op": "input", "path": ""}
     proposal = var("proposal")
     groups = ("objects", "assertions", "relations", "mechanisms")
@@ -320,6 +322,9 @@ def full_file_program(namespace, plan, operations):
         ("operations", call("closure.bind-value", get(proposal, "/operations"), var("ids"))),
         ("content", call("closure.bind-value", get(proposal, "/content"), var("ids"))),
         ("data", call("closure.bind-value", get(proposal, "/data"), var("ids"))),
+        *([("objects",call("plate.materialize",var("objects"),var("content"),var("data"),
+            flat(map_(get(inputs,"/evidence"),"source",concat(array(get(var("source"),"/root")),
+                get(var("source"),"/provenance/sources",[]))))))] if derivative=="K01" else []),
         ("fit_uncertainty",get(var("reconstruction"),"/uncertainty",[])),
         ("data",merge(var("data"),branch(compare("gt",length(var("reconstruction")),const(0)),record(knowledgeReconstruction=record(
             state=get(var("reconstruction"),"/state"),sourceRevision=get(inputs,"/revision"),evidence=get(var("reconstruction"),"/evidence"),

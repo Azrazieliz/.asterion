@@ -159,6 +159,13 @@ continuation. No other branch is merged or changed.
   key displacement; the native schedule remains exact. A collapsed key is
   still a typed unavailable alternate, not an altered timeline.
 
+- The K01-only neutral File Creator path can now materialize fitted planar
+  plates during initial assembly: exact authorized evidence roots and
+  Character plate-role targets are required, neutral IDs are preserved, and
+  existing independent drawings/media cannot be overwritten by this route.
+  Automatic discovery/acquisition of general contour and paint observations
+  remains to be connected; no other E09 derivative is changed.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
