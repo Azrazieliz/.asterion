@@ -49,14 +49,18 @@ struct Candidate{expr:Value,values:Vec<f64>,fit:f64,complexity:usize}
 fn error(values:&[f64],target:&[f64],samples:&[Sample<'_>],selection:bool)->f64{
     // Max error preserves individual counterexamples instead of letting an
     // average conceal failure. No normalization using selection observations.
-    values.iter().zip(target).zip(samples).filter(|(_,s)|s.selection==selection)
-        .map(|((v,t),_)|(v-t).abs()).fold(0.0,f64::max)
+    let mut maximum=0.0f64;
+    for ((v,t),s) in values.iter().zip(target).zip(samples){
+        if s.selection!=selection{continue;}
+        let residual=(v-t).abs();if !residual.is_finite(){return f64::INFINITY;}maximum=maximum.max(residual);
+    }maximum
 }
 fn order(a:&Candidate,b:&Candidate)->std::cmp::Ordering{
     a.fit.total_cmp(&b.fit).then(a.complexity.cmp(&b.complexity))
 }
 fn offer(beam:&mut Vec<Candidate>,expr:Value,values:Vec<f64>,complexity:usize,target:&[f64],samples:&[Sample<'_>]){
-    if !values.iter().all(|v|v.is_finite()){return;}
+    // Do not filter the training frontier on unseen selection predictions.
+    if values.iter().zip(samples).any(|(v,s)|!s.selection&&!v.is_finite()){return;}
     let fit=error(&values,target,samples,false);
     if !fit.is_finite()||beam.iter().any(|c|c.expr==expr){return;}
     let c=Candidate{expr,values,fit,complexity};
@@ -130,16 +134,24 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
         candidates.push((c,selection));
     }
     candidates.sort_by(|(a,ae),(b,be)|ae.total_cmp(be).then(order(a,b)));
-    let (best,selection)=candidates.first().ok_or("E_EVIDENCE: no bounded induction hypothesis")?;
+    let (best,selection)=candidates.iter().find(|(c,e)|c.fit<=out.tolerance&&*e<=out.tolerance)
+        .ok_or("E_UNIDENTIFIED: continuous fragment has no supported law within the observed tolerance")?;
     if best.fit>out.tolerance||*selection>out.tolerance{
         return Err("E_UNIDENTIFIED: continuous fragment has no supported law within the observed tolerance".into());
     }
     let alternatives=candidates.iter().filter(|(c,e)|c.fit<=out.tolerance&&*e<=out.tolerance)
         .map(|(c,e)|json!({"body":c.expr,"fitMaximumError":c.fit,"selectionMaximumError":e})).collect::<Vec<_>>();
+    let rejected=candidates.iter().filter(|(c,e)|c.fit>out.tolerance||*e>out.tolerance).map(|(c,e)|{
+        let counterexamples=samples.iter().zip(c.values.iter().zip(&target)).filter(|(_, (v,t))|!(*v-*t).is_finite()||(*v-*t).abs()>out.tolerance)
+            .map(|(s,(v,t))|json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},
+                "residual":if (v-t).is_finite(){json!(v-t)}else{Value::Null}})).collect::<Vec<_>>();
+        json!({"body":c.expr,"fitMaximumError":if c.fit.is_finite(){json!(c.fit)}else{Value::Null},
+            "selectionMaximumError":if e.is_finite(){json!(e)}else{Value::Null},"counterexamples":counterexamples})
+    }).collect::<Vec<_>>();
     let residuals=samples.iter().zip(best.values.iter().zip(&target)).map(|(s,(v,t))|
         json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},"residual":v-t})).collect::<Vec<_>>();
     Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"fitMaximumError":best.fit,
-        "selectionMaximumError":selection,"tolerance":out.tolerance,"alternatives":alternatives,"residuals":residuals,
+        "selectionMaximumError":selection,"tolerance":out.tolerance,"alternatives":alternatives,"rejected":rejected,"residuals":residuals,
         "uncertainty":if !variable{"unidentified-variable-response"}else{"bounded-observational-law-not-causal-proof"}}),variable))
 }
 
@@ -252,6 +264,23 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
     }
     let (input_fields,output_fields)=declaration.ok_or("E_EVIDENCE: no pinned mechanism measurements")?;
     let ins=fields(input_fields,false)?;let outs=fields(output_fields,true)?;
+    // Detect observational aliasing before fitting: identical measured input
+    // fields but incompatible outcomes require an additional explanatory
+    // variable rather than a fictitious deterministic mechanism.
+    let mut projected=BTreeMap::new();
+    for s in &samples{
+        let x=ins.iter().map(|f|typed(s.input,f)).collect::<Result<Vec<_>>>()?;
+        let key=operative::digest("mechanism-measured-features",&json!(x))?;
+        if let Some(old)=projected.insert(key,s.output){
+            for f in &outs{
+                let a=typed(old,f)?;let b=typed(s.output,f)?;
+                if if f.kind=="number"{(numeric(a)?-numeric(b)?).abs()>2.0*f.tolerance}else{a!=b}{
+                    return Err("E_UNIDENTIFIED: measured input equivalence has conflicting outcomes; additional explanatory variables required".into());
+                }
+            }
+        }
+        budget.charge(ins.len()as u64+outs.len()as u64,0)?;
+    }
     let expected_inputs=contract["inputs"].as_object().ok_or("E_TYPE: mechanism contract inputs")?;
     let expected_outputs=contract["outputs"].as_object().ok_or("E_TYPE: mechanism contract outputs")?;
     for s in &samples{
@@ -273,8 +302,9 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
     }}
     let mut used=BTreeSet::new();let body=assemble(first,"",&laws,&mut used,budget,0)?;
     if used.len()!=laws.len(){return Err("E_EVIDENCE: overlapping or unused measured output fields".into());}
-    Ok(json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body,
+    let result=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body,
         "induction":{"schema":"asterion.induced-mechanism/1","mechanism":id,"derivative":derivative,
             "sourceRoots":roots,"sourceWorkPartitions":group_split,"measurements":witnesses,
-            "independentlyAccepted":false,"canonicalWrite":false,"unresolved":["causal identifiability","unobserved-domain extrapolation","independent operative review"]}}))
+            "independentlyAccepted":false,"canonicalWrite":false,"unresolved":["causal identifiability","unobserved-domain extrapolation","independent operative review"]}});
+    value_bytes(&result,budget.limits.memory_bytes,0)?;Ok(result)
 }
