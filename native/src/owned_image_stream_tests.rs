@@ -28,7 +28,10 @@ fn authored_tile(origin:usize,altered:bool)->Vec<u8>{
         for value in [2.*red-1.,y as f64-1.,.5,1.]{bytes.extend_from_slice(&value.to_le_bytes());}}}bytes
 }
 fn retained_fixture(directory:&std::path::Path,originals:&std::path::Path,id:&str,altered:bool,b:&mut Budget<'_>)->Result<(Journal,RunLease,TaskReadBinding,Value,String,String)>{
-    let mut sources=Vec::new();for i in 0..2{let bytes=authored_tile(i*2,altered&&i==1);let path=originals.join(format!("tile-{i}"));std::fs::write(&path,&bytes)?;
+    retained_fixture_with(directory,originals,id,b,|i|authored_tile(i*2,altered&&i==1))
+}
+fn retained_fixture_with(directory:&std::path::Path,originals:&std::path::Path,id:&str,b:&mut Budget<'_>,make:impl Fn(usize)->Vec<u8>)->Result<(Journal,RunLease,TaskReadBinding,Value,String,String)>{
+    let mut sources=Vec::new();for i in 0..2{let bytes=make(i);let path=originals.join(format!("tile-{i}"));std::fs::write(&path,&bytes)?;
         sources.push(SourceFile{name:format!("tile-{i}"),role:"authored-image-tile".into(),media_type:"application/vnd.asterion.image-tile".into(),path,bytes:bytes.len()as u64,receipt:json!({"fixture":"actual authored numeric values"})});}
     let mut journal=Journal::open(directory,Policy::default(),true,b)?;journal.submit_with_inputs(spec(id),&sources,&Boundary,b)?;
     let lease=journal.claim_task("unit",id,&Boundary,b)?.lease.ok_or("actual image task claim")?;
@@ -77,4 +80,42 @@ fn exact_float64_display_samples_are_retained_without_forced_float32_conversion(
     assert!(retain(&json!({"maximumTilePixels":4,"sampleFormat":"float32"}),&input,&binding,&lease.call.spec.entry.namespace,&lease.call.spec.entry.revision,&mut b).is_err());
     let bytes=persist(&mut journal,&lease,&binding,&result,&mut b)?;
     assert_eq!(&bytes[..8],b"ASTILE02");assert_eq!(f64::from_le_bytes(bytes[64..72].try_into()?).to_bits(),value.to_bits());Ok(())
+}
+
+fn original_code(x:usize,y:usize)->[u16;4]{
+    [1001+x as u16*1234,43210-y as u16*271,42+x as u16,if x==0{0}else{32001+y as u16*11}]
+}
+fn authored_edit_tile(origin:usize,altered:bool)->Vec<u8>{
+    let mut bytes=b"ASTILE03".to_vec();for value in [3u64,3,origin as u64,0,8,3*3*8*2,0]{bytes.extend_from_slice(&value.to_le_bytes());}
+    for y in 0..3{for x in 0..3{
+        let mut base=original_code(origin+x,y);if altered&&x==0{base[0]+=1;}
+        for value in base.into_iter().chain([65535u16,0,12345,65535]){bytes.extend_from_slice(&value.to_le_bytes());}
+    }}bytes
+}
+fn explicit_edit()->Value{json!({"schema":"asterion.image-region-correction/1","regions":[[1,0,3,2]],
+    "protected":[[2,1,1,1]],"featherPixels":0,"sourceBitDepth":16,"srgbIntent":null,"otherColorMetadata":false})}
+#[test]
+fn exact_unaffected_and_protected_source_codes_survive_independent_png16_decode()->Result<()>{
+    let directory=tempfile::tempdir()?;let originals=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+    let(mut journal,lease,binding,mut input,namespace,revision)=retained_fixture_with(directory.path(),originals.path(),"exact-selected-correction",&mut b,|i|authored_edit_tile(i*2,false))?;
+    input["media"]["edit"]=explicit_edit();
+    let result=encode(&profile(),&input,&binding,&namespace,&revision,&mut b)?;
+    assert_eq!(result["metadata"]["exactCorrection"]["protectedOrUnaffectedPixels"],10);
+    assert_eq!(result["metadata"]["exactCorrection"]["selectedPixels"],5);
+    let bytes=persist(&mut journal,&lease,&binding,&result,&mut b)?;
+    let decoded=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png)?.to_rgba16();
+    for y in 0..3{for x in 0..5{
+        let expected=if (1..4).contains(&x)&&y<2&&(x,y)!=(2,1){[65535,0,12345,65535]}else{original_code(x,y)};
+        assert_eq!(decoded.get_pixel(x as u32,y as u32).0,expected);
+    }}
+    Ok(())
+}
+#[test]
+fn original_tile_disagreement_or_reduced_source_precision_never_publishes()->Result<()>{
+    let directory=tempfile::tempdir()?;let originals=tempfile::tempdir()?;let cancel=AtomicBool::new(false);let mut b=Budget::new(limits(),&cancel);
+    let(_journal,_lease,binding,mut input,namespace,revision)=retained_fixture_with(directory.path(),originals.path(),"correction-source-rejection",&mut b,|i|authored_edit_tile(i*2,i==1))?;
+    input["media"]["edit"]=explicit_edit();
+    assert!(encode(&profile(),&input,&binding,&namespace,&revision,&mut b).is_err());
+    let mut reduced=profile();reduced["bitDepth"]=json!(8);let mut b=Budget::new(limits(),&cancel);
+    assert!(encode(&reduced,&input,&binding,&namespace,&revision,&mut b).is_err());Ok(())
 }
