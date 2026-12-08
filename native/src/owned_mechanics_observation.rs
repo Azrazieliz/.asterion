@@ -79,6 +79,87 @@ fn integral_affine(expr:&Value,path:&Path<'_>,start:f64,depth:usize,limits:[usiz
         _=>Ok(None),
     }
 }
+const POLYNOMIAL_DEGREE:usize=12;
+const ZERO:Range=Range{low:0.,high:0.,defined:true};
+#[derive(Clone,Copy)]
+struct Polynomial{terms:[Range;POLYNOMIAL_DEGREE+1],degree:usize}
+impl Polynomial{
+    fn with(values:&[Range])->Self{
+        let mut terms=[ZERO;POLYNOMIAL_DEGREE+1];terms[..values.len()].copy_from_slice(values);
+        Self{terms,degree:values.len()-1}
+    }
+    fn add(mut self,other:Self,negative:bool)->Self{
+        self.degree=self.degree.max(other.degree);
+        for k in 0..=other.degree{
+            self.terms[k]=self.terms[k].add(if negative{other.terms[k].neg()}else{other.terms[k]});
+        }
+        self
+    }
+    fn multiply(self,other:Self,b:&mut Budget,c:&AtomicBool)->Result<Option<Self>>{
+        let degree=self.degree+other.degree;
+        if degree>POLYNOMIAL_DEGREE{return Ok(None);}
+        let mut terms=[ZERO;POLYNOMIAL_DEGREE+1];
+        for i in 0..=self.degree{for j in 0..=other.degree{
+            b.charge(6,c)?;terms[i+j]=terms[i+j].add(self.terms[i].mul(other.terms[j]));
+        }}
+        Ok(Some(Self{terms,degree}))
+    }
+    fn integral(self,dt:f64,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+        let mut sum=ZERO;
+        for (i,coefficient) in self.terms[..=self.degree].iter().enumerate(){
+            b.charge(8,c)?;sum=sum.add(coefficient.div(Range::exact((i+1)as f64)));
+        }
+        Ok(sum.mul(Range::exact(dt)))
+    }
+}
+// Directed coefficient construction for actual source-polynomial flux,
+// such as velocity-times-position or quadratic energy rates. Unsupported
+// operations keep independent partitioned bounds; nothing is approximated
+// into the polynomial input to force a result.
+fn flux_polynomial(expr:&Value,path:&Path<'_>,time:f64,depth:usize,limits:[usize;2],visited:&mut usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Polynomial>>{
+    b.charge(8,c)?;
+    *visited=visited.checked_add(1).ok_or("E_LIMIT: actual flux polynomial source size")?;
+    if depth>limits[0]||*visited>limits[1]{return Ok(None);}
+    if expr.is_number(){return Ok(Some(Polynomial::with(&[Range::exact(real(expr)?)])));}
+    let dt=Range::exact(path.dt);
+    match expr["op"].as_str(){
+        Some("constant")=>Ok(Some(Polynomial::with(&[Range::exact(real(&expr["value"])?)]))),
+        Some("time")=>Ok(Some(Polynomial::with(&[Range::exact(time),dt]))),
+        Some("coordinate"|"velocity")=>{
+            b.charge(144,c)?;
+            let index=size(&expr["index"])?;
+            let q0=path.value(index,Range::exact(0.),false)?;
+            let q1=path.value(index,Range::exact(1.),false)?;
+            let delta=if q0.defined&&q1.defined&&q0.low==q1.low{ZERO}else{q1.sub(q0)};
+            let velocity=expr["op"]=="velocity";
+            if !path.cubic{
+                return Ok(Some(if velocity{Polynomial::with(&[delta.div(dt)])}else{Polynomial::with(&[q0,delta])}));
+            }
+            let v0=path.value(index,Range::exact(0.),true)?;
+            let v1=path.value(index,Range::exact(1.),true)?;
+            let first=dt.mul(v0);
+            let second=delta.mul(Range::exact(3.)).sub(dt.mul(v0.mul(Range::exact(2.)).add(v1)));
+            let third=delta.mul(Range::exact(-2.)).add(dt.mul(v0.add(v1)));
+            Ok(Some(if velocity{Polynomial::with(&[v0,second.mul(Range::exact(2.)).div(dt),third.mul(Range::exact(3.)).div(dt)])}
+                else{Polynomial::with(&[q0,first,second,third])}))
+        }
+        Some("add"|"sub"|"neg"|"mul")=>{
+            let op=expr["op"].as_str().unwrap_or_default();
+            let Some(args)=expr["args"].as_array()else{return Ok(None);};
+            if args.is_empty()||op=="sub"&&args.len()!=2||op=="neg"&&args.len()!=1{return Ok(None);}
+            let mut value=Polynomial::with(&[if op=="mul"{Range::exact(1.)}else{ZERO}]);
+            for(i,arg) in args.iter().enumerate(){
+                let Some(term)=flux_polynomial(arg,path,time,depth+1,limits,visited,b,c)?else{return Ok(None);};
+                if op=="mul"{
+                    let Some(product)=value.multiply(term,b,c)?else{return Ok(None);};value=product;
+                }else{value=value.add(term,op=="neg"||op=="sub"&&i==1);}
+            }
+            Ok(Some(value))
+        }
+        _=>Ok(None),
+    }
+}
 fn integrate(expr:&Value,path:&Path<'_>,start:f64,tolerance:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Bound>{
     let policy=&program["continuous"];let maximum=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
     if maximum==0||depth==0||depth>53||width<=0.||width>1.||tolerance<0.{return Err("E_TYPE: bounded real native flux enclosure policy".into());}
@@ -87,6 +168,22 @@ fn integrate(expr:&Value,path:&Path<'_>,start:f64,tolerance:f64,program:&Value,b
     if let Some(range)=integral_affine(expr,path,start,0,limits,&mut visited,b,c)?{
         if center(range).is_some_and(|middle|radius(range,middle)<=tolerance){
             return Ok(Bound{range,partitions:1,complete:true,method:"analytic-outward-affine-on-exact-native-coordinate-path"});
+        }
+    }
+    let supported_depth=limits[0].min(64);
+    let held_poly=bytes(supported_depth+1,2048)?;
+    if held_poly<=b.max_bytes.saturating_sub(b.live_bytes){
+        b.reserve(held_poly)?;
+        let polynomial=(||->Result<Option<Range>>{
+            let mut count=0usize;
+            flux_polynomial(expr,path,start,0,[supported_depth,limits[1]],&mut count,b,c)?
+                .map(|form|form.integral(path.dt,b,c)).transpose()
+        })();
+        b.release(held_poly);
+        if let Some(range)=polynomial?{
+            if center(range).is_some_and(|middle|radius(range,middle)<=tolerance){
+                return Ok(Bound{range,partitions:1,complete:true,method:"analytic-outward-actual-native-polynomial"});
+            }
         }
     }
     let held=bytes(depth+2,std::mem::size_of::<Slice>())?;b.reserve(held)?;let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Slice{low:0.,high:1.,depth:0});
@@ -275,7 +372,8 @@ pub(super) fn step(program:&Value,inputs:&Value,previous:&[f64],previous_velocit
         assert_eq!(actual.method,"analytic-outward-affine-on-exact-native-coordinate-path");
         let nonlinear=json!({"op":"mul","args":[{"op":"coordinate","index":0},{"op":"coordinate","index":0}]});
         let actual=integrate(&nonlinear,&path,0.,1e-10,&p,&mut b,&c).unwrap();
-        assert!(!actual.complete);
+        assert!(actual.complete&&actual.range.low<=286./15.&&actual.range.high>=286./15.);
+        assert_eq!(actual.method,"analytic-outward-actual-native-polynomial");
     }
     #[test]fn a_strict_actual_event_crossing_has_one_certified_time_but_sampled_or_nonmonotone_evidence_does_not(){
         let q0=[0.];let q1=[3.];let v=[3.];let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1_000_000);

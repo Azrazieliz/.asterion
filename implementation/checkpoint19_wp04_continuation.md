@@ -1280,6 +1280,13 @@ continuation. No other branch is merged or changed.
   acquired competence and learned continuous output qualification
   remain separate. Future fixtures were authored, not run.
 
+- K06/E04 now independently integrate supported polynomial rates,
+  including nonlinear products of actual native coordinate/velocity
+  curves, with directed coefficients and no frame sampling. The
+  operation retains the existing fallback for unsupported expressions
+  or unavailable workspace; storage and flux stay separately observed.
+  Future nonlinear flux fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
