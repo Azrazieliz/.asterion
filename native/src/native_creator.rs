@@ -314,7 +314,7 @@ impl NativeSession{
             "retained"=>{self.creator_prepare_retained(configuration,state,b,cancel)?;},
             "construction"=>{self.creator_source(work,configuration,state,b,cancel)?;
                 if state["phase"]!="rejected"{state["phase"]=json!(if state["native"].is_object(){"materialization"}else{"fitting"});}},
-            "fitting"=>{self.creator_fit(configuration,state,b,cancel)?;},
+            "fitting"=>{self.creator_fit(work,configuration,state,b,cancel)?;},
             "assembly"=>{self.creator_source(work,configuration,state,b,cancel)?;
                 if state["native"].is_object()&&state["phase"]!="rejected"{state["phase"]=json!("materialization");}},
             "materialization"=>{self.creator_materialize(work,configuration,state,b,cancel)?;state["phase"]=json!("inspection");},
