@@ -835,6 +835,26 @@ class ExecutableNativeConstructor:
                                 {"id":"targetHz","label":"Target pitch (Hz)","type":"number",
                                     "minimum":edit["minimumFrequencyHz"],"maximum":edit["maximumFrequencyHz"]}],
                             "inputDefaults":{**edit_defaults,"instruction":"Local vocal pitch correction"}},role="executable.production")
+                    if "voice_scoped_correction" in profile:
+                        from .voice_correction_native import scoped_edit_policy
+                        edit=scoped_edit_policy(profile["voice_scoped_correction"],extent[0])
+                        edit_kernel=prefix+"splice-vocal-correction"
+                        codecs.append({"operation":edit_kernel,"program":{**edit,"schema":"asterion.signal/1","numericPolicy":"strict-reference-v1",
+                            "operation":"splice-vocal-correction"},"kernel":"signal.program","max_input_bytes":maximum_input,
+                            "contract":contract(edit_kernel,["signal","candidateSignal","sampleRate","base","candidate","correctionKind","startSample","endSample"],
+                                ["signal","sampleRate","performance","pronunciation","score","measurement"])})
+                        edit_operation="correct/voice-selection/"+label
+                        edit_defaults={"voiceSource":None,"revisionCandidate":None,"startSample":0,"endSample":None,"correctionKind":"pronunciation"}
+                        edit_contract=contract(edit_operation,["instruction","revision","seed",*edit_defaults],
+                            ["artifacts","objects","outputs","construction","state"],nullable=("voiceSource","revisionCandidate"))
+                        for role in ("voiceSource","revisionCandidate"):
+                            edit_contract["inputs"][role].update(semantic_id="asterion:voice/retained-take",native_type="asterion:native-object-handle")
+                        plans.append({**plan,"operation":edit_operation,"kind":"native-voice-correction","mode":"deterministic",
+                            "entries":{"splice_correct":edit_kernel,"export":native_entries["export"],"export_flac":native_entries["export_flac"]},
+                            "input_defaults":edit_defaults,"contract":edit_contract})
+                        # The signed native action has two independent retained
+                        # take roles. Do not expose a one-selection button that
+                        # cannot populate the second role; WP08 binds both.
                     if "pronunciation_observer" in profile:
                         from .voice_alignment_observer import observer_policy
                         observation=observer_policy(profile["pronunciation_observer"],actual)
