@@ -2240,6 +2240,17 @@ continuation. No other branch is merged or changed.
   charts remain available. Arbitrary differing tessellations, near
   partial overlaps, and ambiguous multiway assemblies remain open.
 
+- E04 native spatial rendering now samples fixed-basis camera translation
+  on the actual retained scene clock (linear or exact STEP). The direct
+  and long-resumable alternate use standard glTF TRS animation on a
+  translated root above a fixed optical child. An independently decoded
+  actual key/buffer/root/channel proof compares the selected interpolation,
+  all exactly representable source times and eye keys, the frustum, and
+  the unchanged prior scene. Matching-aspect native animation and picking
+  consume that conventional camera path. Nonportable ticks stay native and
+  the optional alternate abstains; changing orientation/lens and moving
+  camera line-of-sight remain distinct obligations.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

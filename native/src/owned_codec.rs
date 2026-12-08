@@ -1000,7 +1000,7 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     if !original["explicitNativeViewCamera"]["camera"].is_null(){
         if !mechanical{return Err("E_UNSUPPORTED: portable view-camera preservation requires the separately verified mechanical timeline".into());}
         let held=u64::try_from(out.capacity())?;b.reserve(held)?;
-        let result=view_camera_glb::extend(&original["explicitNativeViewCamera"],&out,b,c);
+        let result=view_camera_glb::extend(&original["explicitNativeViewCamera"],&original["timeline"],&out,b,c);
         drop(out);b.release(held);
         let (bytes,camera)=result?;out=bytes;
         observation["productionCameraObservation"]=camera;

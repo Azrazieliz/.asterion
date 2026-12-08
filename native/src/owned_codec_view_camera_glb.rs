@@ -4,6 +4,8 @@ use super::{direct_light_glb::{document,section},number,padded,Budget,Result,Val
 use serde_json::json;
 use std::sync::atomic::{AtomicBool,Ordering};
 
+#[path="owned_codec_view_camera_path.rs"]mod path;
+
 pub(crate) const NAME:&str="Asterion authored production camera";
 type Vec3=[f64;3];
 fn tuple<const N:usize>(v:&Value)->Result<[f64;N]>{
@@ -29,7 +31,8 @@ impl View{
         let eye=tuple::<3>(&camera["position"])?.map(float);
         let target=tuple::<3>(&camera["target"])?.map(float);
         let up=tuple::<3>(&camera["up"])?.map(float);
-        let backward=unit(sub(eye,target))?;
+        let backward=if camera["fixedLookDirection"].is_null(){unit(sub(eye,target))?}
+            else{unit(tuple::<3>(&camera["fixedLookDirection"])?.map(float).map(|v|-v))?};
         let right=unit(cross(up,backward))?;
         let up=cross(backward,right);
         let w=index(&v["width"])?;let h=index(&v["height"])?;
@@ -75,14 +78,8 @@ impl View{
         Ok(Self{eye,axes,near,far,extent,aspect,ortho})
     }
     fn native(&self)->Result<Value>{
-        // Recreate a representable target without cancellation when the
-        // origin is large. The resulting f32 viewing ray is checked below.
-        let delta=self.eye.iter().map(|x|x.abs()).fold(1.,f64::max)*8.;
-        let target:Vec3=std::array::from_fn(|i|float(self.eye[i]-self.axes[2][i]*delta));
-        if target.iter().any(|v|!v.is_finite())||length(sub(unit(sub(self.eye,target))?,self.axes[2]))>2e-6{
-            return Err("E_EXPORT: conventional camera cannot reopen in the native coordinate range".into());
-        }
-        Ok(json!({"position":self.eye,"target":target,"up":self.axes[1],"near":self.near,"far":self.far,
+        Ok(json!({"position":self.eye,"target":self.eye,"up":self.axes[1],"near":self.near,"far":self.far,
+            "fixedLookDirection":self.axes[2].map(|v|-v),
             "projection":if self.ortho{"orthographic"}else{"perspective"},
             "height":if self.ortho{Some(self.extent)}else{None},
             "verticalFovDegrees":if self.ortho{None}else{Some(self.extent.to_degrees())}}))
@@ -121,7 +118,8 @@ fn read(doc:&Value,scene:usize,c:&AtomicBool)->Result<Option<(usize,usize,View)>
     }
     Ok(camera)
 }
-pub(crate) fn read_scene_camera(doc:&Value,scene:usize,c:&AtomicBool)->Result<Option<Value>>{
+pub(crate) fn read_scene_camera(doc:&Value,raw:&[u8],scene:usize,c:&AtomicBool)->Result<Option<Value>>{
+    if let Some(camera)=path::read_scene(doc,raw,scene,c)?{return Ok(Some(camera));}
     read(doc,scene,c)?.map(|(_,_,view)|Ok(json!({"camera":view.native()?,"aspectRatio":view.aspect}))).transpose()
 }
 fn verify(source:&Value,expected:&View,original:&Value,raw:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
@@ -151,7 +149,9 @@ fn verify(source:&Value,expected:&View,original:&Value,raw:&[u8],b:&mut Budget,c
         "maximumNativeViewingAxisError":native_basis,"maximumRelativeFrustumError":extent,"sourceAspectRatio":expected.aspect,"exactDecodedEyeAndClipPlanes":true,
         "pixelEquivalence":false,"viewerAutomaticallySelectsCamera":false}))
 }
-pub(super) fn extend(source:&Value,base:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+pub(super) fn extend(source:&Value,timeline:&Value,base:&[u8],b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
+    if !source["dolly"].is_null(){return path::extend(source,timeline,base,b,c);}
+
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         b.charge(4096,c)?;b.reserve(8192)?;
@@ -214,10 +214,10 @@ mod fixtures{
                 "position":[1.25,4.2,2.0],"target":[0.0,0.1,0.2],"up":[0.0,1.0,0.0],
                 "near":0.1,"far":1000.0,"verticalFovDegrees":52.0,"height":3.0}});
             let mut b=Budget::new(4_000_000,1_000_000);
-            let (raw,proof)=extend(&source,&bytes(&base),&mut b,&c).unwrap();
+            let (raw,proof)=extend(&source,&Value::Null,&bytes(&base),&mut b,&c).unwrap();
             assert_eq!(proof["state"],"independently-reopened-static-production-camera");
             let mut actual:Value=serde_json::from_slice(section(&raw).unwrap().0).unwrap();
-            let portable=read_scene_camera(&actual,0,&c).unwrap().unwrap();
+            let portable=read_scene_camera(&actual,&raw,0,&c).unwrap().unwrap();
             assert_eq!(portable["camera"]["projection"],projection);
             assert!((portable["aspectRatio"].as_f64().unwrap()-16./9.).abs()<1e-6);
             let mut different=actual.clone();
@@ -225,10 +225,10 @@ mod fixtures{
             let plan=View::from_source(&source).unwrap();
             assert!(verify(&source,&plan,&base,&bytes(&different),&mut b,&c).is_err());
             actual["animations"]=json!([{"channels":[{"target":{"node":1,"path":"translation"}}]}]);
-            assert!(read_scene_camera(&actual,0,&c).is_err());
+            assert!(read_scene_camera(&actual,&raw,0,&c).is_err());
             actual["animations"]=Value::Null;
             actual["scenes"][0]["nodes"]=json!([0]);
-            assert!(read_scene_camera(&actual,0,&c).unwrap().is_none());
+            assert!(read_scene_camera(&actual,&raw,0,&c).unwrap().is_none());
         }
     }
 }

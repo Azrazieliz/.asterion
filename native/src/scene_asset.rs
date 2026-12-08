@@ -317,7 +317,12 @@ impl Asset{
         let light_candidate=raw[20..json_end].windows(marker.len()).any(|name|name==marker);
         let marker=crate::owned_codec::view_camera_glb::NAME.as_bytes();
         let camera_candidate=raw[20..json_end].windows(marker.len()).any(|name|name==marker);
-        let view_scratch=if light_candidate||camera_candidate{json_owned.checked_add(32768).ok_or("E_LIMIT: decoded GLB portable view working state")?}else{0};
+        let marker=b"Asterion authored production camera dolly root";
+        let camera_track_candidate=raw[20..json_end].windows(marker.len()).any(|name|name==marker);
+        let camera_memory=if camera_track_candidate{u64::try_from(crate::scene_camera_dolly::MAX_KEYS)?.checked_mul(1024)
+            .ok_or("E_LIMIT: retained portable camera track proof state")?}else{0};
+        let view_scratch=if light_candidate||camera_candidate{json_owned.checked_add(32768)
+            .and_then(|v|v.checked_add(camera_memory)).ok_or("E_LIMIT: decoded GLB portable view working state")?}else{0};
         let pointer_scratch=if pointer_candidate{
             json_owned.checked_mul(5).and_then(|v|v.checked_add((json_length as u64).checked_mul(4)?))
                 .ok_or("E_LIMIT: actual GLB pointer and core parser coexistence")?
@@ -329,6 +334,7 @@ impl Asset{
         let inspection_work=inspection.work.checked_mul(if pointer_candidate{8}else{4})
             .and_then(|v|v.checked_add(u64::try_from(json_length).ok()?))
             .and_then(|v|v.checked_add(if camera_candidate{inspection.work}else{0}))
+            .and_then(|v|v.checked_add(if camera_track_candidate{(crate::scene_camera_dolly::MAX_KEYS as u64)*192}else{0}))
             .and_then(|v|v.checked_add(if light_candidate||camera_candidate{inspection.work}else{0})).ok_or("E_LIMIT: GLB syntax, typed parsing and validation work")?;
         let mut admitted=budget.clone();admitted.decoded_bytes=usize::try_from((budget.decoded_bytes as u64).checked_sub(retained).ok_or("E_RESOURCE_EXHAUSTED: GLB document, binary and description memory")?)?;
         admitted.fragment_work=admitted.fragment_work.checked_sub(inspection_work).ok_or("E_RESOURCE_EXHAUSTED: GLB document inspection work")?;
@@ -385,7 +391,7 @@ impl Asset{
             check(c)?;
             let raw_document:Value=serde_json::from_slice(&raw[20..json_end])?;
             let lights=if punctual{crate::owned_codec::direct_light_glb::read_scene_lights(&raw_document,scene.index(),c)?}else{None};
-            let camera=if camera_candidate{crate::owned_codec::view_camera_glb::read_scene_camera(&raw_document,scene.index(),c)?}else{None};
+            let camera=if camera_candidate{crate::owned_codec::view_camera_glb::read_scene_camera(&raw_document,raw,scene.index(),c)?}else{None};
             (lights,camera)
         }else{(None,None)};
         let mut description=json!({"address":origin["address"],"revision":origin["revision"],"objectHash":origin["objectHash"],
@@ -627,7 +633,7 @@ fn shaded(asset:&Asset,triangle:&Triangle,weights:[f32;3],lambda:[f32;3],eye:V3,
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum NativeMode{Surface,Topology,Uv,CrossSection}
 #[derive(Clone,Debug)]
-pub struct NativeCamera{pub position:[f32;3],pub target:[f32;3],pub up:[f32;3],pub vertical_fov_degrees:f32,pub near:f32,pub far:f32,pub orthographic_height:Option<f32>}
+pub struct NativeCamera{pub position:[f32;3],pub target:[f32;3],pub up:[f32;3],pub vertical_fov_degrees:f32,pub near:f32,pub far:f32,pub orthographic_height:Option<f32>,fixed_look_direction:Option<[f32;3]>}
 fn vector3(value:&Value)->Result<V3>{let array=value.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: camera/light vector extent")?;
     let mut out=[0.;3];for(k,v)in array.iter().enumerate(){out[k]=v.as_f64().filter(|n|n.is_finite()&&n.abs()<=f32::MAX as f64).ok_or("E_TYPE: finite camera/light vector")?as f32;}Ok(out)}
 impl NativeCamera{
@@ -635,13 +641,23 @@ impl NativeCamera{
         let projection=v["projection"].as_str().ok_or("E_TYPE: explicit camera projection")?;
         let orthographic_height=match projection{"perspective"=>None,"orthographic"=>Some(scalar("height")?),_=>return Err("E_CAPABILITY: camera projection".into())};
         let out=Self{position:vector3(&v["position"])?,target:vector3(&v["target"])?,up:vector3(&v["up"])?,
-            vertical_fov_degrees:if orthographic_height.is_none(){scalar("verticalFovDegrees")?}else{45.},near:scalar("near")?,far:scalar("far")?,orthographic_height};
+            vertical_fov_degrees:if orthographic_height.is_none(){scalar("verticalFovDegrees")?}else{45.},near:scalar("near")?,far:scalar("far")?,orthographic_height,
+            fixed_look_direction:v.get("fixedLookDirection").filter(|v|!v.is_null()).map(vector3).transpose()?};
         if out.near<=0.||out.far<=out.near||out.orthographic_height.is_some_and(|h|h<=0.)||!(0.01..179.).contains(&out.vertical_fov_degrees){return Err("E_RANGE: explicit camera frustum".into());}
-        let direction=sub(out.target,out.position);let basis=cross(direction,out.up);
+        let direction=out.fixed_look_direction.unwrap_or_else(||sub(out.target,out.position));let basis=cross(direction,out.up);
         if direction.iter().chain(basis.iter()).any(|n|!n.is_finite())||dot(direction,direction)<=1e-20||dot(basis,basis)<=1e-20{return Err("E_RANGE: degenerate camera direction/up".into());}Ok(out)
     }
-    fn value(&self)->Value{json!({"position":self.position,"target":self.target,"up":self.up,"near":self.near,"far":self.far,
-        "projection":if self.orthographic_height.is_some(){"orthographic"}else{"perspective"},"height":self.orthographic_height,"verticalFovDegrees":self.vertical_fov_degrees})}
+    fn value(&self)->Value{
+        let mut out=json!({"position":self.position,"target":self.target,"up":self.up,"near":self.near,"far":self.far,
+            "projection":if self.orthographic_height.is_some(){"orthographic"}else{"perspective"},"height":self.orthographic_height,
+            "verticalFovDegrees":self.vertical_fov_degrees});
+        if let Some(direction)=self.fixed_look_direction{out["fixedLookDirection"]=json!(direction);}
+        out
+    }
+    fn with_dolly_eye(&mut self,eye:[f32;3]){
+        self.fixed_look_direction=Some(self.fixed_look_direction.unwrap_or_else(||sub(self.target,self.position)));
+        self.position=eye;
+    }
 }
 #[derive(Clone,Debug)]
 pub struct NativeLighting{pub ambient:[f32;3],pub hemisphere:[f32;3],pub directional:Vec<([f32;3],[f32;3])>,pub exposure:f32,pub aces:bool}
@@ -735,7 +751,7 @@ impl Camera{
     }
     fn configured(bounds:[V3;2],width:u32,height:u32,view:&NativeView)->Result<Self>{
         if let Some(camera)=&view.camera{
-            let forward=norm(sub(camera.target,camera.position));let right=norm(cross(forward,camera.up));let up=cross(right,forward);
+            let forward=norm(camera.fixed_look_direction.unwrap_or_else(||sub(camera.target,camera.position)));let right=norm(cross(forward,camera.up));let up=cross(right,forward);
             let scale=if let Some(height_world)=camera.orthographic_height{height as f32/height_world}else{height as f32*0.5/((camera.vertical_fov_degrees*0.5).to_radians().tan())};
             if !scale.is_finite()||scale<=0.{return Err("E_NUMERIC: camera projection scale".into());}
             return Ok(Self{eye:camera.position,right,up,forward,scale,width,height,near:camera.near,far:camera.far,orthographic:camera.orthographic_height.is_some()});
@@ -788,6 +804,9 @@ pub(crate) struct EventPerspective{
     pub scale:f64,pub near:f64,pub far:f64,pub width:f64,pub height:f64,
 }
 pub(crate) fn event_perspective(view:&Value,extent:&Value)->Result<EventPerspective>{
+    if !view["cameraDolly"].is_null(){
+        return Err("E_CAPABILITY: moving-camera visibility requires a separately verified continuous native camera interval".into());
+    }
     let view=NativeView::from_value(view)?;
     let explicit=view.camera.as_ref().filter(|v|v.orthographic_height.is_none())
         .ok_or("E_SCOPE: continuous spatial visibility requires the actual explicit perspective camera")?;
@@ -1112,9 +1131,27 @@ impl NativeAsset{
             camera_source["aspectRatio"].as_f64().is_some_and(|aspect|
                 (f64::from(width)/f64::from(height)-aspect).abs()<=aspect*2e-6);
         let portable;
+        let mut camera_work=0u64;
+        let mut view_budget=budget.clone();
         let (view,fragment_cost)=if use_lighting||use_camera{
             let mut effective=view.clone();
-            if use_camera{effective.camera=Some(NativeCamera::from_value(&camera_source["camera"])?);}
+            if use_camera{
+                let mut camera=NativeCamera::from_value(&camera_source["camera"])?;
+                if !camera_source["cameraDolly"].is_null()&&view.animation==Some(0){
+                    let count=crate::scene_camera_dolly::Dolly::count(&camera_source["cameraDolly"])?;
+                    camera_work=u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: native portable camera curve work")?;
+                    let bytes=count.checked_mul(192).ok_or("E_LIMIT: portable camera sample allocation")?;
+                    let mut retained=RetainedScene(0);retained.asset(&self.asset)?;
+                    if usize::try_from(retained.0)?.checked_add(bytes).is_none_or(|n|n>budget.decoded_bytes){
+                        return Err("E_RESOURCE_EXHAUSTED: simultaneous portable camera and retained scene memory".into());
+                    }
+                    view_budget.fragment_work=budget.fragment_work.checked_sub(camera_work).ok_or("E_RESOURCE_EXHAUSTED: native portable camera curve work")?;
+                    *work=camera_work;
+                    let track=crate::scene_camera_dolly::Dolly::read(&camera_source["cameraDolly"],c)?;
+                    camera.with_dolly_eye(track.sample(view.time)?);
+                }
+                effective.camera=Some(camera);
+            }
             let mut cost=fragment_cost;
             if use_lighting{
                 effective.lighting=NativeLighting::from_value(light_source)?;
@@ -1130,8 +1167,8 @@ impl NativeAsset{
             }
         }
         let pose_work=Cell::new(0);
-        let evaluated=if self.asset.rig.is_some(){dynamic::evaluate(&self.asset,view,budget,c,&pose_work).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
-        *work=pose_work.get();let evaluated=evaluated?;
+        let evaluated=if self.asset.rig.is_some(){dynamic::evaluate(&self.asset,view,&view_budget,c,&pose_work).map(Arc::new)}else{Ok(Arc::clone(&self.asset))};
+        *work=pose_work.get().checked_add(camera_work).ok_or("E_LIMIT: camera and posed scene work")?;let evaluated=evaluated?;
         let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(*work)
             .ok_or("E_RESOURCE_EXHAUSTED: posed and raster work")?/fragment_cost;
         if self.asset.rig.as_ref().is_some_and(|rig|rig.samples_material(view)){
@@ -1278,11 +1315,34 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     resolve:&dyn Fn(&str,usize,&AtomicBool)->Result<Vec<u8>>,cancel:&AtomicBool,observed:&mut u64,collision:Option<(&Value,&Value)>)->Result<SceneRaster>{
     check(cancel)?;
     if !settings["camera"].is_object()||!settings["lighting"].is_object()||!settings["background"].is_array(){return Err("E_TYPE: independent scene projection requires explicit camera, lighting and RGBA background".into());}
-    let view=NativeView::from_value(settings)?;
+    let mut view=NativeView::from_value(settings)?;
+    let mut camera_work=0u64;
+    let mut camera_observation=Value::Null;
+    if !settings["cameraDolly"].is_null(){
+        let authored=&settings["cameraDolly"];
+        let count=crate::scene_camera_dolly::Dolly::count(authored)?;
+        let scratch=count.checked_mul(192).ok_or("E_LIMIT: actual native moving camera workspace")?;
+        camera_work=u64::try_from(count)?.checked_mul(96).ok_or("E_LIMIT: actual native moving camera work")?;
+        if camera_work>budget.fragment_work||scratch>budget.decoded_bytes{
+            return Err("E_RESOURCE_EXHAUSTED: bounded native camera curve parsing".into());
+        }
+        check(cancel)?;
+        *observed=camera_work;
+        let dolly=crate::scene_camera_dolly::Dolly::read(authored,cancel)?;
+        let times=native["timeline"]["times"].as_array().filter(|v|v.len()>=2)
+            .ok_or("E_BINDING: moving camera requires an actual retained native scene clock")?;
+        dolly.validate_extent(&times[0],&times[times.len()-1])?;
+        let camera=view.camera.as_mut().ok_or("E_BINDING: native camera path has no original clip-space basis")?;
+        if camera.position!=dolly.keys[0].eye{return Err("E_BINDING: source camera path starts from a different eye".into());}
+        let eye=dolly.sample(view.time)?;camera.with_dolly_eye(eye);
+        camera_observation=json!({"state":"exact-authored-clock-fixed-basis-camera-sampled","actualEye":eye,"keyCount":count,
+            "interpolation":authored["interpolation"],"sourceClockBound":true});
+    }
     if collision.is_some()&&(view.animation!=Some(0)||view.loop_animation||!native["timeline"]["coordinatePath"].is_object()){
         return Err("E_BINDING: a collision-bound render must sample the retained native mechanics timeline".into());
     }
-    let fixed=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(8)).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: independent scene work extent")?;
+    let fixed=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(8)).and_then(|n|n.checked_add(32768))
+        .and_then(|n|n.checked_add(camera_work)).ok_or("E_LIMIT: independent scene work extent")?;
     let per_fragment=512u64.checked_add((view.lighting.directional.len()as u64).checked_mul(128).ok_or("E_LIMIT: scene light work")?).ok_or("E_LIMIT: scene fragment work")?;
     let mut bounded=budget.clone();bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decoding and geometry work")?;
     // Keep observer scratch outside the renderer's admitted decoded memory:
@@ -1292,12 +1352,13 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     bounded.decoded_bytes-=observer_memory;
     let preparation=Cell::new(0);
     let asset=NativeAsset::from_mesh_resources_observed(native,json!({"source":"owned native scene state"}),&bounded,resolve,cancel,&preparation);
-    *observed=preparation.get();let asset=asset?;
+    *observed=preparation.get().checked_add(camera_work).ok_or("E_LIMIT: admitted production camera and scene parse work")?;
+    let asset=asset?;
     let binding_work=if collision.is_some(){asset.asset.instances.iter().try_fold(0u64,|sum,instance|{
         sum.checked_add(256)?.checked_add((instance.geometry.positions.len()as u64).checked_mul(96)?)?
             .checked_add((instance.geometry.triangles.len()as u64).checked_mul(192)?)
     }).ok_or("E_LIMIT: rendered topology binding work")?}else{0};
-    let fixed=fixed.checked_add(*observed).and_then(|n|n.checked_add(binding_work)).ok_or("E_LIMIT: scene preparation work")?;
+    let fixed=fixed.checked_add(preparation.get()).and_then(|n|n.checked_add(binding_work)).ok_or("E_LIMIT: scene preparation work")?;
     bounded.fragment_work=budget.fragment_work.checked_sub(fixed).ok_or("E_RESOURCE_EXHAUSTED: scene decode and raster work")?;
     check(cancel)?;*observed=fixed;
     let mut projection=0;
@@ -1332,7 +1393,7 @@ pub(crate) fn rasterize_native_scene_bound(native:&Value,settings:&Value,width:u
     let work=*observed;
     let faces=frame.rendered.faces.iter().map(|(first,index)|{let instance=&frame.evaluated.instances[*index];json!({"first":first,"count":instance.geometry.triangles.len(),
         "node":instance.node,"component":instance.node_name,"mesh":instance.mesh,"primitive":instance.primitive,"material":instance.material})}).collect::<Vec<_>>();
-    let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height,"view":view.value(),"faces":faces,
+    let metadata=json!({"schema":"asterion.native-raster/1","source":asset.source,"width":width,"height":height, "view":view.value(),"cameraDollyObservation":camera_observation,"faces":faces,
         "semanticBindings":frame.evaluated.bindings,"collisionTopologyBinding":collision.map(|_|"all-posed-indexed-primitives-including-invisible"),"collisionPositionBinding":position_agreement,"sampledPosedShadingObservation":sampled_shading,"sampledMaterialObservation":sampled_material,"depth":{"units":"source world units","axis":"camera forward","uncovered":"positive infinity"},
         "faceIdUncovered":u32::MAX,"renderer":"direct GGX and explicit ambient; no shadows or global illumination","work":work,
         "workPolicy":"bounded native geometry plus conservative arithmetic per visited fragment","sourceProjectionOnly":true});

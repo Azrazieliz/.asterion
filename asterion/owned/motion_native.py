@@ -67,6 +67,10 @@ def mechanical_schema(limits):
         "lighting":object_schema({"ambient":vector(3),"directional":arr(object_schema({"direction":vector(3),"radiance":vector(3)}),limits["lights"]),
             "exposure":positive,"toneMap":{"enum":["linear","aces"]}}),
         "background":arr({"type":"integer","minimum":0,"maximum":255,"maxDigits":3},4,4)})
+    view["properties"]["cameraDolly"]=object_schema({
+        "schema":{"const":"asterion.native-fixed-basis-camera-dolly/1"},
+        "times":arr(time,4096,2),"positions":arr(vector(3),4096,2),
+        "interpolation":{"enum":["linear","step"]}})
     step=object_schema({"time":time,"forces":arr(number,limits["coordinates"],1),"forceRoots":{"oneOf":[{"type":"null"},arr(node,limits["coordinates"],1)]},"damping":nonnegative})
     return object_schema({"bindings":arr(binding,limits["coordinates"],1),"initialCoordinates":arr(number,limits["coordinates"],1),
         "initialVelocity":arr(number,limits["coordinates"],1),"inverseMass":{"oneOf":[{"type":"null"},arr(nonnegative,limits["coordinates"],1),
@@ -440,7 +444,8 @@ def spatial_motion_program(namespace,plan,operations):
         ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True,periodic=get(var("loop"),"/repeat"))),
         ("spatial_alternate",get(native_invocation(namespace,entries["spatial_glb"],record(media=merge(var("animated"),
             record(explicitNativeViewLighting=get(var("view"),"/lighting",None),
-                explicitNativeViewCamera=record(camera=get(var("view"),"/camera",None),width=const(width),height=const(height)))))),"/result")),
+                explicitNativeViewCamera=record(camera=get(var("view"),"/camera",None),width=const(width),height=const(height),
+                    dolly=get(var("view"),"/cameraDolly",None)))))),"/result")),
     ]
     construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),view=var("view"),
         samples=var("times"),durations=var("durations"),renderMetadata=map_(var("rendered"),"frame",get(var("frame"),"/metadata")),

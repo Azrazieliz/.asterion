@@ -58,6 +58,7 @@ mod knowledge;
 mod receipt_codec;
 mod external_model;
 pub mod scene_asset;
+mod scene_camera_dolly;
 mod compute;
 mod search;
 pub mod executor;
