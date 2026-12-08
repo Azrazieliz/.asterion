@@ -16,6 +16,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_music_fingerprint.rs"]mod music_fingerprint;
 #[path="owned_vocal_correction.rs"]mod vocal_correction;
 #[path="owned_music_observation.rs"]mod music_observation;
+#[path="owned_music_decompose.rs"]mod music_decompose;
 
 fn size(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: positive signal extent")?)?)}
 fn number(value:&Value)->Result<f64>{value.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite signal value".into())}
@@ -667,6 +668,7 @@ pub fn execute(program:&Value,inputs:&Value,budget:&mut Budget,cancel:&AtomicBoo
     let operation=program["operation"].as_str().ok_or("E_TYPE: actual signal operator")?;
     if operation=="measure-vocal-pitch"{return vocal_pitch::measure(program,inputs,budget,cancel);}
     if operation=="correct-vocal-pitch"{return vocal_correction::pitch(program,inputs,budget,cancel);}
+    if operation=="decompose-original-sound"{return music_decompose::separate(program,inputs,budget,cancel);}
     if operation=="graph-block"{return causal_graph::execute(program,inputs,budget,cancel);}
     if operation=="master-blocks"{return blocks::master(program,inputs,budget,cancel);}
     if operation=="music-fingerprint-observe"{return music_fingerprint::observe(program,inputs,budget,cancel);}

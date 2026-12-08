@@ -482,6 +482,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-original-music-observation":
         from .music_acquisition_native import observation_program
         return observation_program(namespace, plan, operations)
+    if plan.get("kind") == "native-original-sound-decomposition":
+        from .music_decompose_native import decompose_program
+        return decompose_program(namespace,plan,operations)
     if plan.get("kind") == "native-discourse-document":
         from .discourse_native import discourse_program
         return discourse_program(namespace, plan, operations)

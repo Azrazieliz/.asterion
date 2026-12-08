@@ -628,6 +628,28 @@ class ExecutableNativeConstructor:
                         "input_defaults":{"track":None,"selectPulseHypothesis":None,"selectAdaptivePulse":None},
                         "contract":music_observation_contract(music_observation)})
                     audio_observation_operations[label]=music_observation
+                    if "source_decomposition" in profile:
+                        from .music_decompose_native import policy as decomposition_policy
+                        split=decomposition_policy(profile["source_decomposition"],profile["source_audio"])
+                        math_operation=prefix+"decompose-original-sound"
+                        codecs.append({"operation":math_operation,"kernel":"signal.program","max_input_bytes":maximum_input,
+                            "program":{"schema":"asterion.signal/1","operation":"decompose-original-sound","numericPolicy":"strict-reference-v1",**split},
+                            "contract":contract(math_operation,["signal","sampleRate","rank"],["components","residual","sampleRate","measurement"])})
+                        split_operation="decompose/original-sound/"+label
+                        split_defaults={"resource":None,"nativeInputs":{},"originalSha256":None,"track":None,"rank":min(2,split["maximumRank"])}
+                        plans.append({**plan,"operation":split_operation,"kind":"native-original-sound-decomposition","mode":"deterministic",
+                            "entries":{"separate":math_operation,"decode":native_entries["impulse_decode"],
+                                "gain":native_entries["gain"],"wav":native_entries["export"]},
+                            "maximum_source_bytes":profile["maximum_source_bytes"],"input_defaults":split_defaults,
+                            "contract":contract(split_operation,["seed","revision",*split_defaults],
+                                ["artifacts","objects","outputs","source","measurement","state"],nullable=split_defaults)})
+                        assembly.object("production/sound-components/"+label,"owned:production-interface",{
+                            "title":"Explore original sound components","description":"Separate the selected original into aligned playable components without assigning unverified instruments or speakers.",
+                            "actions":{"produce":{"operation":split_operation,"mode":"deterministic"}},"actionLabels":{"produce":"Separate sound components"},
+                            "inputSlots":[{"id":"source","label":"Original sound","acceptedMimeTypes":["audio/wav","audio/flac","audio/mpeg"],
+                                "extensions":[],"required":True,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]}],
+                            "parameterControls":[{"id":"rank","label":"Components","type":"integer","minimum":1,"maximum":split["maximumRank"],
+                                "default":split_defaults["rank"]}],"inputDefaults":split_defaults,"nativeStateRetained":True},role="executable.production")
                     native_entries["export_flac"]=codec(prefix+"flac","flac",layout="NCT",sampleDomain="signed-unit",sampleRate=spec.sample_rate,
                         bitDepth=24,blockSize=profile["flac_block_size"],predictorOrder=profile["flac_predictor_order"])
                     if profile.get("long_form") is not None:
