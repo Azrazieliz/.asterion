@@ -1043,6 +1043,20 @@ class ExecutableNativeConstructor:
                 contract("research-reconcile", ["provider","request"], ["reconciliation","receipt"]))
             assembly.data["researchOperations"] = {"reason":reasoning,"reconcile":reconciliation}
             assembly.data["researchPolicy"] = investigation
+            # A separately owned E09 can be the independent original-design
+            # reviewer. Only its actual retained, independently authored
+            # correspondence policy is compiled; no synthetic reviewer or
+            # approval is created inside a producer's candidate.
+            original_review=assets.get("original_character_review")
+            if original_review is not None:
+                from .original_review_native import review_policy, selector_program
+                original_review=review_policy(original_review)
+                if not set(original_review["evidence"])<=set(item.evidence_roots):
+                    raise OwnedFault("permission_denied","Original preservation correspondences are outside the reviewer's actual evidence")
+                selector="creator.review.original-character.select"
+                assembly.program(selector,selector_program(original_review),contract("original-character-review-selector",["request"],["selection"]))
+                assembly.data["originalCharacterReviewSelector"]={"operation":selector,"evidence":original_review["evidence"],
+                    "requestRole":"request","resultRole":"selection","independentApproval":False}
             # This owned pure export advances one measured output role.
             # The native Creator work journal retains its actual receipts;
             # closure construction subsequently replays the complete frontier.
