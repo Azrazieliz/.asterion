@@ -218,7 +218,7 @@ fn selected_summary(reading:&Value,scope:&Scope<'_>)->Result<Value>{
     })
 }
 impl NativeSession{
-    fn recognition_scope<'a>(&'a self,id:&str,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<&'a Value>{
+    fn recognition_scope<'a>(&'a self,id:&str,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<&'a Value>{
         let row=self.generated.get(id).ok_or("E_REFERENT: actual retained Identification output")?;
         let native=&row["payload"];
         if native["role"]!="executable.results"||native["canonical_write"]!=false||!native["interpretations"].is_array()||
@@ -238,14 +238,43 @@ impl NativeSession{
         }
         Ok(native)
     }
+    pub(super) fn recognition_reinspection_scope(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
+        let fields=q.as_object().ok_or("E_TYPE: selected recognition scope")?;
+        if fields.keys().any(|key|!matches!(key.as_str(),"object"|"reading"|"subject"|"kind"|"family"|"sourceTask")){
+            return Err("E_TYPE: explicit retained recognition selection".into());
+        }
+        let object=operative::field(q,"object")?;
+        let native=self.recognition_scope(object,b,cancel)?;
+        let index=usize::try_from(q["reading"].as_u64().ok_or("E_TYPE: selected actual reading")?)?;
+        let selected=reading(native,index)?;
+        let kind=operative::field(q,"kind")?;
+        if !matches!(kind,"attribute"|"hypothesis"|"region"){return Err("E_TYPE: selected recognition scope kind".into());}
+        let family=if kind=="attribute"{Some(operative::field(q,"family")?)}else{
+            if !q["family"].is_null(){return Err("E_SCOPE: observation family belongs to an attribute selection".into());}None
+        };
+        let scope=Scope{kind,subject:operative::field(q,"subject")?,family};
+        selected_summary(selected,&scope)?;
+        let witness=&q["sourceTask"];
+        if witness.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"task"|"checkpoint"|"stage"|"recoveredActualBytes"|"newExecution")))||
+            !witness["checkpoint"].is_string()||!witness["stage"].is_u64()||!witness["task"].is_string()||
+            witness["recoveredActualBytes"]!=true||witness["newExecution"]!=false{
+            return Err("E_INTEGRITY: exact completed Identification checkpoint required".into());
+        }
+        let result=json!({"object":object,"reading":index,"subject":scope.subject,"kind":kind,"family":family,
+            "sourceTask":witness,"source":native["source"],"construction":native["construction"]});
+        b.output(&result)?;Ok(result)
+    }
     pub(super) fn recognition_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        self.recognition_compare(q,b,&cancel)
+    }
+    pub(super) fn recognition_compare(&self,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         if self.output_only||self.foreign_request(q)||q["hostView"]==true||q["outputView"]==true||
             self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(8))||
             q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){
             return Err("E_PERMISSION: open exact local Identification producer".into());
         }
         let id=operative::field(q,"object")?;let index=usize::try_from(q["reading"].as_u64().unwrap_or(0))?;
-        let source=self.recognition_scope(id,b,&cancel)?;
+        let source=self.recognition_scope(id,b,cancel)?;
         let current=reading(source,index)?;
         if q["operation"]=="prepare"{
             let rows=current["subjects"].as_array().ok_or("E_INTEGRITY: actual observed subjects")?;
@@ -270,7 +299,7 @@ impl NativeSession{
         let other_id=operative::field(q,"alternativeObject")?;
         let other_index=usize::try_from(q["alternativeReading"].as_u64().ok_or("E_TYPE: exact alternative reading")?)?;
         if id==other_id&&index==other_index{return Err("E_SCOPE: choose a different actual retained alternative".into());}
-        let alternate=self.recognition_scope(other_id,b,&cancel)?;
+        let alternate=self.recognition_scope(other_id,b,cancel)?;
         let selected=reading(alternate,other_index)?;
         for key in ["source","pixels","masks","measurements","observations","taxonomy","ownedDefault","calibrations","ownedOperations","consumption"]{
             if !eq(&source[key],&alternate[key],b)?{return Err("E_SCOPE: original evidence, acquisition, calibration or producer authority changed".into());}
@@ -291,17 +320,18 @@ impl NativeSession{
         let left=normalize_pages(current,&left_pages,b,0)?;let right=normalize_pages(selected,&right_pages,b,0)?;
         let mut proof=compare_reading(&left,&right,&scope,b)?;
         drop(left);drop(right);drop(_memory);
+        let by_logical:BTreeMap<_,_>=right_pages.values().map(|page|(page.logical.as_str(),page)).collect();
         let mut checked_pages=0u64;
         for page in left_pages.values(){
-            b.check()?;
-            let counterpart=right_pages.values().find(|row|row.logical==page.logical).ok_or("E_INTEGRITY: actual corresponding evidence page")?;
+            b.charge(1,0)?;b.check()?;
+            let counterpart=by_logical.get(page.logical.as_str()).ok_or("E_INTEGRITY: actual corresponding evidence page")?;
             for descriptor in [page.descriptor,counterpart.descriptor]{
                 let resource=operative::field(descriptor,"resource")?;
                 let info=self.resource_info_bounded(resource,b)?;
                 if !self.artifacts.contains_key(resource)||info["sha256"]!=descriptor["sha256"]||info["mime"]!=descriptor["mime"]{
                     return Err("E_INTEGRITY: actual retained recognition page artifact".into());
                 }
-                self.retained_output_right(resource,&info,"local")?;self.check_output_retention(&info["consumption"],"local",&cancel)?;
+                self.retained_output_right(resource,&info,"local")?;self.check_output_retention(&info["consumption"],"local",cancel)?;
             }
             crate::neutral_view::compare_recognition_pages(self,source,&page.path,alternate,&counterpart.path,b,|a,z,b|{
                 let a=normalize_pages(&a["content"],&left_pages,b,0)?;

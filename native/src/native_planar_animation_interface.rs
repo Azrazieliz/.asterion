@@ -112,7 +112,7 @@ impl NativeSession{
             .filter(|n|*n<=b.limits.memory_bytes).ok_or("E_RESOURCE_EXHAUSTED: exact retained frame presentation")?;
         let _memory=self.reserve_external(reserve)?;
         let raw=self.resource_bounded(id,0,size,b)?;
-        b.charge(pixels.checked_mul(256).and_then(|n|n.checked_add(size*4)).ok_or("E_LIMIT: actual PNG decode work")?,0)?;
+        b.charge(pixels.checked_mul(256).and_then(|n|size.checked_mul(4).and_then(|bytes|n.checked_add(bytes))).ok_or("E_LIMIT: actual PNG decode work")?,0)?;
         b.check()?;
         let mut reader=image::ImageReader::with_format(std::io::Cursor::new(raw),image::ImageFormat::Png);
         let mut limits=image::Limits::default();limits.max_image_width=Some(u32::try_from(scope.width)?);

@@ -23,6 +23,7 @@ pub(crate) fn compare_recognition_pages<T>(s:&NativeSession,left:&Value,left_pat
         let _a=grant.hold(value_memory(&[&a])?)?;
         let z=recognition_pages::load(right,right_path,&grant,cancel)?;
         let _z=grant.hold(value_memory(&[&z])?)?;
+        let _normalized=grant.hold(value_memory(&[&a,&z])?.checked_mul(2).ok_or("E_LIMIT: normalized evidence comparison")?)?;
         grant.with_budget(|b|compare(&a,&z,b))
     })();
     grant.finish(caller)?;result

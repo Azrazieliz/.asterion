@@ -333,7 +333,7 @@ impl NativeSession{
     // A variation is a new creative operation with its own immutable task
     // identity and seed stream. It is not a resume, mutation or promotion of
     // the previous result, and does not inherit withdrawn source authority.
-    fn submit_action_variation(&self,journal:&mut Journal,mut spec:TaskSpec,host:&Value,reinspect:Option<&str>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn submit_action_variation(&self,journal:&mut Journal,mut spec:TaskSpec,host:&Value,reinspect:Option<&str>,recognition_scope:Option<Value>,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         self.action_task_scope(&spec)?;
         if journal.state(&spec.id,b)?["task"]["status"]!="completed"{return Err("E_STATE: variation requires completed source work".into());}
         if spec.entry.namespace!=self.source.namespace()||spec.entry.revision!=self.source.revision()||spec.rebase.is_some(){
@@ -424,6 +424,11 @@ impl NativeSession{
             "scope":if reinspect.is_some(){"same-native-evidence-reinspection"}else{"same-native-request-fresh-seed"},
             "protectedInputsUnchanged":reinspect.is_none(),"originalEvidenceAndKnowledgePinsUnchanged":true,
             "instructionChanged":reinspect.is_some(),"protectedOutputCorrectionEstablished":false});
+        // The selected scope is authenticated by the original completed
+        // checkpoint and becomes part of the new durable task spec. It is
+        // never inherited by an unrelated variation or unscoped reinspection.
+        if let Some(fields)=spec.context.as_object_mut(){fields.remove("recognitionCorrectionScope");}
+        if let Some(scope)=recognition_scope{spec.context["recognitionCorrectionScope"]=scope;}
         spec.context["variationAllowed"]=json!(true);
         // Keep outcome-related evidence in its prior preassigned partition.
         // A new task may not silently change the original learning assignment.
@@ -652,13 +657,34 @@ impl NativeSession{
             if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"task"|"namespace"|"revision"|"expected"|"budget"))){
                 return Err("E_PERMISSION: variation accepts only the completed task identity, not replacement inputs".into());
             }
-            return self.submit_action_variation(&mut journal,spec,&host,None,b,&cancel);
+            return self.submit_action_variation(&mut journal,spec,&host,None,None,b,&cancel);
         }
         if operation=="reinspect"{
-            if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"task"|"namespace"|"revision"|"expected"|"instruction"|"budget"))){
-                return Err("E_PERMISSION: reinspection accepts only the completed task identity and a new instruction".into());
+            if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"task"|"namespace"|"revision"|"expected"|"instruction"|"scope"|"budget"))){
+                return Err("E_PERMISSION: reinspection accepts only the completed task identity, selected actual scope and a new instruction".into());
             }
-            return self.submit_action_variation(&mut journal,spec,&host,Some(operative::field(q,"instruction")?),b,&cancel);
+            let selected=if q["scope"].is_null(){None}else{
+                if self.source.reader.manifest().manifest.profile!=Some(Profile::Executable(8))||!spec.entry.operation.starts_with("identify/task/"){
+                    return Err("E_CAPABILITY: actual Identification producer required".into());
+                }
+                let selected=self.recognition_reinspection_scope(&q["scope"],b,&cancel)?;
+                let witness=&selected["sourceTask"];let stage=witness["stage"].as_u64().ok_or("E_TYPE: source stage")?;
+                let(pin,checkpoint)=journal.historical_checkpoint(id,Some(stage),b)?;
+                if witness["task"]!=id||witness["checkpoint"]!=pin||checkpoint.execution_status!="completed"||
+                    checkpoint.native_state["construction"]!=selected["construction"]||
+                    checkpoint.native_state["outputs"].as_array().is_none_or(|rows|!rows.iter().any(|row|row==&selected["object"]||row["object"]==selected["object"])){
+                    return Err("E_SCOPE: selected recognition is not an output of the authenticated completed task".into());
+                }
+                let saved=checkpoint.native_state["objects"].as_array().and_then(|rows|rows.iter().find(|row|row["id"]==selected["construction"]&&row["type"]=="owned:E08-construction"))
+                    .ok_or("E_INTEGRITY: actual completed recognition construction")?;
+                let visible=self.generated.get(operative::field(&selected,"construction")?).ok_or("E_UNAVAILABLE: reopen the original recognition")?;
+                for key in ["source","pixels","masks","measurements","interpretations","calibrations","taxonomy"]{
+                    let original=&saved["payload"][key];b.charge(crate::native_program::value_bytes(original,b.limits.memory_bytes,0)?.div_ceil(16)+1,0)?;
+                    if original!=&visible["payload"][key]{return Err("E_INTEGRITY: original recognition differs from the completed checkpoint".into());}
+                }
+                Some(selected)
+            };
+            return self.submit_action_variation(&mut journal,spec,&host,Some(operative::field(q,"instruction")?),selected,b,&cancel);
         }
         if operation=="state"{return progress(&journal,id,b);}
         if matches!(operation,"pause"|"cancel"){
@@ -859,6 +885,52 @@ impl NativeSession{
             result["correction"]=spec.context["selection"]["retainedPlanarCorrection"].clone();
         }
         if !candidates.is_empty(){result["methodologyCandidates"]=json!(candidates);}
+        if let Some(scope)=spec.context.get("recognitionCorrectionScope"){
+            // Reopen the exact completed original on recovery if needed.
+            // Neither the selected scope nor the proof is UI-supplied.
+            let witness=&scope["sourceTask"];let original_task=operative::field(witness,"task")?;
+            let original=journal.specification(original_task,b)?;self.action_task_scope(&original)?;
+            let stage=witness["stage"].as_u64().ok_or("E_TYPE: original recognition stage")?;
+            let(pin,checkpoint)=journal.historical_checkpoint(original_task,Some(stage),b)?;
+            if witness["checkpoint"]!=pin||checkpoint.execution_status!="completed"||checkpoint.native_state["construction"]!=scope["construction"]{
+                return Err("E_INTEGRITY: protected recognition baseline checkpoint changed".into());
+            }
+            drop(checkpoint);
+            let original_id=operative::field(scope,"object")?;
+            if !self.generated.contains_key(original_id){
+                let restored_original=self.restore_task_invocation(journal,&original,&json!({"stage":stage}),b,cancel)?;
+                self.accept_restored_production_metered(&restored_original,b,cancel)?;
+            }
+            let mut proofs=Vec::new();let mut rejected=Vec::new();
+            for output in result["outputs"].as_array().into_iter().flatten(){
+                let Some(id)=output.as_str().or_else(||output["object"].as_str())else{continue;};
+                let readings=self.generated.get(id).and_then(|row|row["payload"]["interpretations"].as_array()).map(Vec::len).unwrap_or(0);
+                for index in 0..readings{
+                    b.charge(1,0)?;b.check()?;
+                    let comparison=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":scope["object"],
+                        "reading":scope["reading"],"subject":scope["subject"],"kind":scope["kind"],"family":scope["family"],
+                        "operation":"compare","alternativeObject":id,"alternativeReading":index});
+                    match self.recognition_compare(&comparison,b,cancel){
+                        Ok(mut proof)=>{
+                            proof["verification"]["newInference"]=true;
+                            proof["verification"]["actualReinspectionCheckpoint"]=result["taskCheckpoint"].clone();
+                            b.output(&proof)?;proofs.push(proof);
+                        }
+                        Err(error)=>{
+                            let reason=error.to_string();
+                            if !reason.starts_with("E_SCOPE:")&&!reason.starts_with("E_REFERENT:"){return Err(error);}
+                            let rejected_reading=json!({"object":id,"reading":index,"reason":reason});
+                            b.output(&rejected_reading)?;rejected.push(rejected_reading);
+                        }
+                    }
+                }
+            }
+            result["recognitionCorrection"]=json!({"schema":"asterion.scoped-recognition-reinspection/1","scope":scope,
+                "originalTask":witness,"candidateTask":result["taskCheckpoint"],
+                "status":if proofs.is_empty(){"no-protected-candidate"}else{"verified-protected-candidates"},
+                "verified":proofs,"rejected":rejected,"originalRetained":true,"canonicalPublication":false});
+            b.output(&result["recognitionCorrection"])?;
+        }
         if self.source.reader.manifest().manifest.profile==Some(Profile::Executable(8))&&spec.entry.operation.starts_with("identify/task/")&&spec.context["variationAllowed"]==true{
             result["reinspection"]=json!({"task":spec.id,"namespace":self.source.namespace(),"revision":self.source.revision(),
                 "scope":"same-native-evidence-reinspection","preservesOriginalResult":true,"protectedOutputCorrectionEstablished":false});
