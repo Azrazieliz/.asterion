@@ -104,7 +104,9 @@ public final class NexusCanonicalActions {
             if(pin==null){
                 pin=client.begin(binding.query,binding.purposes);
                 if(!revision.equals(pin.getString("taxonomyRevision"))){
-                    client.release(pin);
+                    // begin() may return a capability shared with another retained
+                    // source or snapshot. A mismatched revision does not authorize
+                    // revoking that capability; its provider lifetime remains intact.
                     throw new IOException("E_REBASE_REQUIRED: provider did not grant the exact committed canonical revision");
                 }
                 store.retain(pin);
@@ -159,7 +161,8 @@ public final class NexusCanonicalActions {
                 }
                 pin=store.canonicalSnapshot(queryDigest,binding.purposes,authority,epoch,revision);
                 if(pin==null||pin.getString("id").equals(observed.getString("id"))){store.retain(observed);pin=observed;}
-                else client.release(observed);
+                // The provider may have reused an existing grant. Do not
+                // revoke it merely because this mirror already retained a pin.
             }
             NexusCorpusClient.require(queryDigest.equals(pin.getString("queryDigest"))&&authority.equals(pin.getString("canonicalAuthority"))&&
                 epoch.equals(pin.getString("authorityEpoch"))&&NexusCorpusClient.canonical(binding.purposes).equals(NexusCorpusClient.canonical(pin.getJSONArray("purposes"))),
