@@ -59,7 +59,7 @@ impl NativeSession{
     /// K02 result, rather than perceived again from its raster export. The
     /// opening host grants the exact source task and its existing journal;
     /// the semantic request can only select that evidence by its granted key.
-    fn creator_methodology_evidence(&self,configuration:&Value,request:&Value,source:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
+    fn creator_methodology_evidence(&self,configuration:&Value,request:&Value,source:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,RestoredBuffers)>{
         if request["derivative"]!="K01"||request["mode"]!="original"||configuration["retainedMethodologyGrant"]!=true||
             source["methodologyKind"]!="Character Creation"{
             return Err("E_PERMISSION: original Character construction requires a separately granted Character Creation source".into());
@@ -83,7 +83,7 @@ impl NativeSession{
             manifest.manifest.exports.get("asterion.profile").map(|export|export.object.to_string()).as_deref()!=handle["object"].as_str(){
             return Err("E_AUTHORITY: retained Character Creation source is not the exact granted independent K02 profile".into());
         }
-        let mut evidence=child.retained_methodology_source(selection,b,cancel.clone())?;
+        let (mut evidence,buffers)=child.retained_methodology_source(selection,b,cancel.clone())?;
         if evidence["root"]!=source["digest"]||evidence["native"]["selection"]["index"]!=selection["index"]||
             evidence["native"]["selection"]["checkpoint"]!=selection["checkpoint"]{
             return Err("E_STALE: retained native candidate differs from the authorized construction source digest".into());
@@ -96,10 +96,12 @@ impl NativeSession{
         evidence["epistemic"]=json!("retained-original-native-construction");
         evidence["uncertainty"]=json!([{"scope":"K01 operational completeness and independent identity evaluation","status":"pending"},
             {"scope":"unrepresented Character properties and independent source representations","status":"requires-actual-construction-or-explicit-missing-state"}]);
-        evidence["native"]["artifactAccess"]=json!({"state":"authenticated-source-checkpoint","sourceBytesRetained":true,
-            "transferredToCandidate":false,"requiresSeparateNativeResourceTransfer":true});
+        // Keep the hashed native envelope immutable. The private resource
+        // access state and asset names are transport metadata, not content.
+        evidence["artifactAccess"]=json!({"state":"authenticated-source-checkpoint","sourceBytesRetained":true,
+            "transferredToCandidate":false,"assetNamePrefix":format!("retained-methodology:{}/",operative::field(&evidence,"root")?)});
         drop(child);drop(reservation);
-        Ok(evidence)
+        Ok((evidence,buffers))
     }
     pub(super) fn creator_evidence(&self,configuration:&Value,request:&Value,profile:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(Value,Value)>{
         let names=request["evidence"].as_array().filter(|rows|rows.len()<=256).ok_or("E_RESOURCE: actual bounded construction evidence frontier")?;
@@ -115,7 +117,7 @@ impl NativeSession{
             }
             let mut query=handle.clone();query["id"]=handle["object"].clone();
             let observation=if source["kind"]=="retained-methodology-candidate"{
-                self.creator_methodology_evidence(configuration,request,source,b,cancel)?
+                self.creator_methodology_evidence(configuration,request,source,b,cancel)?.0
             }else if source["kind"]=="native-record"{
                 query["operation"]=json!("get");let actual=self.query_metered(&query,b,cancel.clone())?;
                 let record=actual["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_EVIDENCE: actual signed native evidence record")?[0].clone();
@@ -198,7 +200,28 @@ impl NativeSession{
                 let(observed,media)=self.creator_evidence(configuration,&request,&profile,b,cancel)?;
                 state["sourceEvidence"]=observed;state["mediaAssets"]=media;return Ok(());
             }
-            let observed=state["sourceEvidence"].clone();let media=state["mediaAssets"].clone();
+            let observed=state["sourceEvidence"].clone();let mut media=state["mediaAssets"].clone();
+            let mut original_assets=BTreeSet::new();
+            for id in request["evidence"].as_array().into_iter().flatten(){
+                let source=actual_source(configuration,id.as_str().ok_or("E_TYPE: actual evidence key")?,self.now)?;
+                if source["kind"]!="retained-methodology-candidate"{continue;}
+                let (current,buffers)=self.creator_methodology_evidence(configuration,&request,source,b,cancel)?;
+                if observed.as_array().is_none_or(|rows|!rows.iter().any(|row|row["root"]==current["root"]&&row["native"]==current["native"])){
+                    return Err("E_STALE: selected original native construction changed after the evidence phase".into());
+                }
+                let held=buffers.values().try_fold(0u64,|sum,buffer|->Result<u64>{
+                    sum.checked_add(buffer.resident_bytes()?).ok_or_else(||"E_LIMIT: retained original buffer descriptors".into())
+                })?;
+                let _buffers=self.reserve_external(held)?;
+                let assets=self.retained_methodology_media(work,&current,&buffers,source,operative::field(state,"requestDigest")?,
+                    configuration["maximumEvidenceBytes"].as_u64().ok_or("E_RESOURCE: actual original representation extent")?,b,cancel)?;
+                for(name,asset)in assets.as_object().ok_or("E_TYPE: retained original media catalog")?{
+                    if media.as_object_mut().ok_or("E_TYPE: actual original evidence media catalog")?.insert(name.clone(),asset.clone()).is_some(){
+                        return Err("E_CONFLICT: original retained artifact identity collides with another source".into());
+                    }
+                    original_assets.insert(name.clone());
+                }
+            }
             let inputs=json!({"evidence":observed,"objective":request["objective"],"seed":request["seed"],"revision":self.source.revision(),"deterministic":true,"mediaAssets":media,
                 "acquiredAssets":{},"acquiredGraphs":{},"fittedKnowledge":state["fitting"].get("fittedKnowledge").cloned().unwrap_or(json!({})),
                 "reconstruction":state.get("fitting").filter(|value|value.is_object()).cloned().unwrap_or(json!({})),
@@ -211,6 +234,17 @@ impl NativeSession{
             }
             let mut native=output["result"]["nativeCandidate"].clone();
             self.creator_reconstruction_consumed(&native,state.get("fitting"),&observed,b)?;
+            // Retaining only a preview or a description is not promotion of
+            // this original. Require actual compiler-selected resource
+            // transfers for every available original representation.
+            if observed.as_array().is_some_and(|rows|rows.iter().any(|row|row["epistemic"]=="retained-original-native-construction")){
+                if native["evidence"]!=observed{return Err("E_INTEGRITY: independent Character constructor omitted its exact original native construction".into());}
+                let emitted=native["assetTransfers"].as_array().ok_or("E_TYPE: actual original resource transfer coverage")?
+                    .iter().filter_map(|asset|asset["name"].as_str()).collect::<BTreeSet<_>>();
+                if original_assets.iter().any(|name|!emitted.contains(name.as_str())){
+                    return Err("E_PENDING: actual K01 compiler must retain every selected original representation through its native resource bindings".into());
+                }
+            }
             self.copy_corpus_assets(work,&mut native,&media,b,cancel)?;
             state["sourceEvidence"]=observed;state["productionReceipt"]=output["receipt"].clone();state["productionOperation"]=json!(operation);native
         };
