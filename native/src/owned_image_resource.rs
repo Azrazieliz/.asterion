@@ -70,6 +70,8 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let window=if q["window"].is_null(){None}else{Some(extent::<4>(&q["window"],"oriented source window [x,y,width,height]")?)};
     let mode=match q.get("mode"){None=>"conditioning",Some(v)=>v.as_str().ok_or("E_TYPE: actual image source projection mode")?};
     let exact=mode=="exact-source-tile";
+    let linear_source=q.get("linearSourcePixels").map(|v|v.as_bool().ok_or("E_TYPE: linear source pixel request")).transpose()?.unwrap_or(false);
+    if linear_source&&!exact{return Err("E_TYPE: linear source samples require an exact source tile".into());}
     let grid=if mode=="scaled-source-tile"{
         let canvas=extent::<2>(&q["outputCanvas"],"global reference output canvas [width,height]")?;
         let origin=extent::<2>(&q["origin"],"global reference tile origin [x,y]")?;
@@ -85,7 +87,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let pixels=u64::from(output[0]).checked_mul(u64::from(output[1])).ok_or("E_LIMIT: source conditioning pixel extent")?;
     if pixels>u64::try_from(maximum)?{return Err("E_RESOURCE_EXHAUSTED: source conditioning output pixel grant".into());}
     let elements=pixels.checked_mul(channels).ok_or("E_LIMIT: source conditioning tensor extent")?;
-    let result_elements=if exact{pixels.checked_mul(channels+4).ok_or("E_LIMIT: exact source tile result extent")?}else{elements};
+    let result_elements=if exact{pixels.checked_mul(channels+4+if linear_source{3}else{0}).ok_or("E_LIMIT: exact source tile result extent")?}else{elements};
     let retained=result_elements.checked_mul(64).ok_or("E_LIMIT: source conditioning result memory")?;
     // Disjoint ceilings for the actual source reader (including its cache)
     // and the live decoder/result. The caller has already accounted the
@@ -129,14 +131,16 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 numeric.charge(result_elements,cancel)?;
                 let n=usize::try_from(pixels)?;let mut values=Vec::new();values.try_reserve_exact(usize::try_from(elements)?)?;
                 values.resize(usize::try_from(elements)?,0f32);
-                let mut codes=Vec::new();codes.try_reserve_exact(usize::try_from(result_elements-elements)?)?;
+                let mut codes=Vec::new();codes.try_reserve_exact(usize::try_from(pixels.checked_mul(4).ok_or("E_LIMIT: exact code extent")?)?)?;
+                let mut linear_values=Vec::<f64>::new();
+                if linear_source&&transform.is_some(){let count=usize::try_from(pixels.checked_mul(3).ok_or("E_LIMIT: exact linear RGB extent")?)?;linear_values.try_reserve_exact(count)?;linear_values.resize(count,0.);}
                 for channel in 0..4{for pixel in &tile.pixels{codes.push(pixel[channel]);}}
                 for (i,pixel) in tile.pixels.iter().enumerate(){
                     let mut converted=pixel.map(|v|f64::from(((u32::from(v)+128)/257)as u8)/255.);
                     if let Some(transform)=&transform{
                         numeric.charge(1024,cancel)?;
                         let rgb=transform.linear([f64::from(pixel[0])/65535.,f64::from(pixel[1])/65535.,f64::from(pixel[2])/65535.])?;
-                        for k in 0..3{converted[k]=image_color::srgb(rgb[k]);}
+                        for k in 0..3{converted[k]=image_color::srgb(rgb[k]);if linear_source{linear_values[k*n+i]=rgb[k];}}
                     }
                     for channel in 0..channels as usize{values[channel*n+i]=(converted[channel]*2.-1.)as f32;}
                 }
@@ -147,6 +151,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
                 }
                 Ok(json!({"pixels":{"shape":[1,channels,output[1],output[0]],"values":values},
                     "sourcePixels":{"shape":[1,4,output[1],output[0]],"values":codes,"sampleFormat":"uint16-expanded-rgba"},
+                    "linearSourcePixels":if linear_source&&transform.is_some(){json!({"shape":[1,3,output[1],output[0]],"values":linear_values,"sampleFormat":"extended-linear-srgb"})}else{Value::Null},
                     "sourceSha256":tile.digest,"native":{"mime":mime,"width":tile.extent[0],"height":tile.extent[1],
                         "sourceBitDepth":tile.depth,"srgbIntent":tile.srgb_intent,"otherColorMetadata":tile.other_color_metadata,
                         "iccProfile":profile.as_ref().map(|raw|image_color::descriptor(raw)),"iccProfileSha256":profile_digest,
