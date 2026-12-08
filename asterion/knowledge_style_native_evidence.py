@@ -168,7 +168,7 @@ def style_source_functions(namespace, plan, operations):
         Q("eq",G(V("tile"),"/sourcePixels/sampleFormat"),C("uint16-expanded-rgba")),
         Q("eq",G(V("tile"),"/sourcePixels/shape"),C([1,4,tile_side,tile_side])),
         Either(Q("eq",G(V("metadata"),"/srgbIntent"),C(None)),Q("eq",V("encoding"),C("srgb"))),
-        Either(Q("eq",G(V("metadata"),"/otherColorMetadata"),C(False)),calibration))
+        Q("eq",G(V("metadata"),"/otherColorMetadata"),C(False)))
     define("tileColor",["resource","origin","coordinates","wrapper","encoding","sum"],L([
         ("tile",bounded_image_projection(G(V("resource"),"/handle"),tile_plan,extent=[tile_side,tile_side],channels=4,
             exact_origin=V("origin"))),
