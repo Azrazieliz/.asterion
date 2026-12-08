@@ -465,6 +465,9 @@ def visual_program(profile, namespace, plan, operations):
 
 
 def _compile_production(profile, namespace, plan, operations):
+    if plan.get("kind") == "native-visual-study":
+        from .visual_study_native import visual_study_program
+        return visual_study_program(profile,namespace,plan,operations)
     if plan.get("kind") == "native-sensor-calibration":
         from .sensor_calibration_native import calibration_program
         return calibration_program(namespace,plan,operations)
