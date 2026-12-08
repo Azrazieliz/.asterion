@@ -984,7 +984,16 @@ async function durableCreator(initial, box, owner, expanded, automaticallyRun = 
   let latest = initial, live = true, running = false, stopping = false, opened = "";
   const scope = owner?.viewScope; retain(() => { live = false; stopping = true; }, expanded, scope);
   const terminal = phase => ["complete", "rejected", "cancelled"].includes(phase);
-  const request = operation => rpc("nativeCreator", { operation, job: id, consumerRevision: initial.producerRevision });
+  const promotion=initial.promotion;
+  const request = async operation => {
+    const value=promotion?await rpc("nativeOriginalCharacter",{operation,namespace:promotion.selection.namespace,revision:promotion.selection.revision,
+      expected:promotion.selection.revision,selection:promotion.selection,route:promotion.route,identity:promotion.identity}):
+      await rpc("nativeCreator", { operation, job: id, consumerRevision: initial.producerRevision });
+    if(operation!=="preview"&&value.job!==id)throw new Error("The returned construction job changed.");
+    if(promotion&&(value.promotion?.route!==promotion.route||value.promotion?.identity!==promotion.identity||
+      Object.keys(promotion.selection).some(key=>value.promotion?.selection?.[key]!==promotion.selection[key])))throw new Error("The selected original Character job changed.");
+    return value;
+  };
   const draw = async value => {
     latest = value; if (!live) return;
     status.textContent = `${words(value.phase || "pending")} · ${words(value.derivative || "file")} · checkpoint ${value.sequence ?? 0}`;
@@ -1244,8 +1253,41 @@ function retainedTasks(card, output, expanded) {
   };
   history.append(load, list, more); return history;
 }
-function retainedMethodologyInspection(handle, owner){
-  const box=el("details",null,"native-details"),content=el("div",null,"detail-section");box.append(el("summary","Inspect native construction and provenance"),content);
+function retainedMethodologyInspection(handle, owner, expanded){
+  const box=el("details",null,"native-details"),content=el("div",null,"detail-section"),promotion=el("div",null,"actions"),work=el("div");
+  box.append(el("summary","Inspect native construction and provenance"),promotion,content,work);
+  const selection=Object.fromEntries(["namespace","revision","task","checkpoint","stage","index"].map(key=>[key,handle[key]]));
+  const promotionRequest=(operation,extra={})=>rpc("nativeOriginalCharacter",{operation,namespace:selection.namespace,revision:selection.revision,
+    expected:selection.revision,selection,...extra});
+  async function preparePromotion(){
+    promotion.replaceChildren();
+    const offer=await promotionRequest("prepare");
+    if(!offer.available||owner.viewScope?.disposed)return;
+    if(offer.protocol!=="asterion.original-character/1"||Object.keys(selection).some(key=>offer.selection?.[key]!==selection[key])||!offer.routes?.length)
+      throw new Error("The original Character offer does not bind this retained candidate.");
+    promotion.append(button("Create independent Character Knowledge",()=>{
+      const dialog=el("dialog",null,"native-creator-form"),form=el("div",null,"card-body"),route=el("select"),name=el("input");
+      name.type="text";name.maxLength=256;name.placeholder="Character name";name.setAttribute("aria-label","Character name");
+      route.setAttribute("aria-label","Authorized File Creator destination");
+      for(const row of offer.routes){const option=el("option",row.title);option.value=row.route;route.append(option);}
+      const setIdentity=()=>{const chosen=offer.routes.find(row=>row.route===route.value);name.value=chosen?.identity??"";name.disabled=chosen?.identityFixed===true;};
+      route.addEventListener("change",setIdentity);setIdentity();
+      const controls=el("div",null,"actions");
+      controls.append(button("Create or reopen job",async node=>{
+        if(!name.value.trim())throw new Error("Enter the Character name.");node.disabled=true;
+        try{
+          const initial=await promotionRequest("start",{route:route.value,identity:name.value.trim()});
+          if(initial.protocol!=="asterion.native-creator/1"||initial.promotion?.route!==route.value||
+            Object.keys(selection).some(key=>initial.promotion?.selection?.[key]!==selection[key]))throw new Error("No exact original Character construction job was admitted.");
+          dialog.close();dialog.remove();if(owner.viewScope?.disposed)return;
+          work.replaceChildren();await durableCreator(initial,work,owner,expanded,true);
+        }catch(problem){node.disabled=false;error(problem);}
+      },"primary"),button("Close",()=>{dialog.close();dialog.remove();}));
+      dialog.addEventListener("cancel",()=>dialog.remove());form.append(el("h2","Create independent Character Knowledge"),
+        el("p","Preserve the selected native construction and its representations. Independent review precedes publication; canonical registration is separate.","copy"),
+        route,name,controls);dialog.append(form);document.body.append(dialog);dialog.showModal();
+    },"primary"));
+  }
   let digest=null,ticket=0,loaded=false;
   async function page(pointer="",after=0){
     const current=++ticket;
@@ -1264,7 +1306,7 @@ function retainedMethodologyInspection(handle, owner){
     if(after>0)navigation.append(button("First page",()=>page(pointer)));
     if(reply.after!=null){if(reply.after<=after)throw new Error("Invalid candidate pagination cursor.");navigation.append(button("More",()=>page(pointer,reply.after)));}
   }
-  box.addEventListener("toggle",()=>{if(box.open&&!loaded){loaded=true;page().catch(problem=>{loaded=false;error(problem);});}});return box;
+  box.addEventListener("toggle",()=>{if(box.open&&!loaded){loaded=true;page().catch(problem=>{loaded=false;error(problem);});preparePromotion().catch(problem=>{promotion.replaceChildren(el("p",String(problem.message||problem),"caption"));});}});return box;
 }
 async function operationOutputs(result, box, owner, expanded) {
   if (result.protocol === "asterion.native-collection/1") { await durableCollection(result, box, owner, expanded); return 1; }
@@ -1274,7 +1316,7 @@ async function operationOutputs(result, box, owner, expanded) {
   for (const value of result.outputs || []) {
     if (value.production) { const section = el("section", null, "native-population-result"); section.append(el("h3", `Candidate ${Number(value.index) + 1}`));
       const retained=(result.methodologyCandidates||[]).find(handle=>handle.index===value.index);
-      if(retained)section.append(retainedMethodologyInspection(retained,owner));
+      if(retained)section.append(retainedMethodologyInspection(retained,owner,expanded));
       count += await operationOutputs(value.production, section, owner, expanded); box.append(section);
     } else { box.append(await renderNative(await resolveCard(value, owner), expanded)); count++; }
   }
