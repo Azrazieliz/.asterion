@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from .contracts import OwnedFault
 from ..knowledge_providers import C,V,I,G,A,Z,Q,R,L,T,At,List,Call,Map,Filter,Fold,Len,Merge,Concat,Both,Either,Require,Range,Program
-from .production_native import uuid_functions,resource_functions,native_invocation,native_result
+from .production_native import uuid_functions,resource_functions,native_invocation,native_result,scoped_request
 from .construction_native import native_functions
 
 
@@ -44,6 +44,19 @@ def tiled_program(profile,namespace,plan,operations):
     invoke=lambda name,inputs:G(native_invocation(namespace,entries[name],inputs),"/result")
     height,width=plan["extent"];factor=plan["codec_factor"];overlap=p["overlapPixels"];sx,sy=width-overlap,height-overlap
     latent=plan["latent_shape"];channels,lh,lw=latent[1:];context=V("taskContext");captured=I("/request")
+    # A compatible clipped or imported source is read through the existing
+    # immutable resource grant. PNG conditioning transfers only the bounded
+    # tensor and original digest, not a JSON tree of the compressed original.
+    source_handle=V("handle")
+    def resource(operation,**fields):
+        return {"op":"native.query","request":scoped_request(source_handle,operation=C(operation),id=G(source_handle,"/object"),**fields)}
+    def condition(window):
+        return resource("conditionImage",codec=C("png"),maximumSourceBytes=C(plan["maximum_source_bytes"]),
+            maximumPixels=C(p["maximumPixels"]),conditioningExtent=C([width,height]),
+            conditioningChannels=C(plan["source_conditioning_channels"]),window=window)
+    legacy=L([("original",Call("read_resource",source_handle))],
+        invoke("hires_source_decode",R(bytes=G(V("original"),"/bytes"))))
+
     defaults={name:T(Q("eq",G(captured,"/"+name,C(None)),C(None)),C(value),G(captured,"/"+name)) for name,value in plan["request_defaults"].items()}
     define("request",[],Merge(captured,R(**defaults)));request=call("request")
     state=V("state");prior=G(context,"/continuation",C(None));first=Q("eq",prior,C(None))
@@ -65,10 +78,11 @@ def tiled_program(profile,namespace,plan,operations):
         ("sources",G(V("request"),"/nativeInputs/source",C([]))),
         ("source",T(Q("eq",Len(V("sources")),C(0)),C(None),L([
             ("handle",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),"one-exact-native-reference-per-high-resolution-construction"),C(0))),
-            ("original",Call("read_resource",V("handle"))),
-            ("decoded",invoke("hires_source_decode",R(bytes=G(V("original"),"/bytes")))),
+            ("info",G(resource("resourceInfo"),"/info")),
+            ("sourceSize",Require(Q("le",G(V("info"),"/size"),C(plan["maximum_source_bytes"])),G(V("info"),"/size"),"exact-high-resolution-original-source-grant")),
+            ("decoded",T(Q("eq",G(V("info"),"/mime"),C("image/png")),condition(C(None)),legacy)),
             ("sourceLatent",G(invoke("source_codec",R(media=G(V("decoded"),"/pixels"))),"/outputs/latent"))],
-            R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),latent=V("sourceLatent"))))),
+            R(handle=V("handle"),sha256=G(V("decoded"),"/sourceSha256"),native=G(V("decoded"),"/native"),latent=V("sourceLatent"))))),
         ("flowInputs",R(state=V("noise"),native=G(V("condition"),"/context"),native_mask=G(V("condition"),"/mask"),time=C({"shape":[1],"values":[0.]}))),
         ("overview",G(T(Q("eq",V("source"),C(None)),invoke("flow",V("flowInputs")),
             invoke("flow_source",Merge(V("flowInputs"),R(source=G(V("source"),"/latent"))))),"/outputs/state"))],
