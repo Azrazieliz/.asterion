@@ -77,7 +77,21 @@ fn shared_separation(first:&Triangle,second:&Triangle,a:[Point;3],z:[Point;3],b:
         let halfspaces=dot(cross(edge,x),cross(edge,y));if halfspaces.defined&&halfspaces.high<0.{return Ok(Some("shared-edge-opposite-halfplanes"));}Ok(None)
     })();result
 }
-fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f64;3];3],radius:f64,shared:Option<(usize,usize)>,b:&mut Budget,c:&AtomicBool)->Result<Option<[f64;3]>>{
+// A triangle intersects the separating plane only at the shared vertex if
+// BOTH remaining vertices are strict on its side. One strict vertex on each
+// side is insufficient: each triangle can still have an overlapping edge on
+// the plane, including edges with different native vertex identities.
+fn shared_vertex_only(first:[Range;2],second:[Range;2])->bool{
+    let side=|values:[Range;2],sign:f64,strict:bool|values.iter().all(|value|{
+        let lower=if sign>0.{value.low}else{-value.high};
+        value.defined && if strict{lower>0.}else{lower>=0.}
+    });
+    [1.,-1.].into_iter().any(|sign|
+        (side(first,sign,true)&&side(second,-sign,false))||
+        (side(first,sign,false)&&side(second,-sign,true)))
+}
+
+fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f64;3];3],radius:f64,shared:Option<(usize,usize)>,b:&mut Budget,c:&AtomicBool)->Result<Option<([f64;3],bool)>>{
     let ae=std::array::from_fn::<_,3,_>(|i|plain_sub(first_mid[(i+1)%3],first_mid[i]));let ze=std::array::from_fn::<_,3,_>(|i|plain_sub(second_mid[(i+1)%3],second_mid[i]));
     let an=plain_cross(ae[0],ae[1]);let zn=plain_cross(ze[0],ze[1]);let mut axes=[[0.;3];17];axes[0]=an;axes[1]=zn;let mut next=2;
     for x in ae{for y in ze{axes[next]=plain_cross(x,y);next+=1;}}
@@ -91,16 +105,15 @@ fn separating_axis(a:[Point;3],z:[Point;3],first_mid:[[f64;3];3],second_mid:[[f6
         let mut length=Range::exact(0.);for value in axis{length=length.add(Range::exact(value.abs()));}
         if !length_square.defined||length_square.high==0.||!length.defined{continue;}let padding=Range::exact(radius).mul(length).high;
         if let Some((ai,zi))=shared{
-            let origin=a[ai];let mut first_positive=true;let mut first_negative=true;let mut second_positive=true;let mut second_negative=true;
-            let(mut ap,mut an,mut zp,mut zn)=(false,false,false,false);
-            for(index,point)in a.iter().enumerate(){if index==ai{continue;}let value=dot(subtract(*point,origin),exact);first_positive&=value.defined&&value.low>=0.;first_negative&=value.defined&&value.high<=0.;ap|=value.defined&&value.low>0.;an|=value.defined&&value.high<0.;}
-            for(index,point)in z.iter().enumerate(){if index==zi{continue;}let value=dot(subtract(*point,origin),exact);second_positive&=value.defined&&value.low>=0.;second_negative&=value.defined&&value.high<=0.;zp|=value.defined&&value.low>0.;zn|=value.defined&&value.high<0.;}
-            if first_positive&&ap&&second_negative&&zn||first_negative&&an&&second_positive&&zp{return Ok(Some(axis));}
+            let origin=a[ai];
+            let av=std::array::from_fn(|i|dot(subtract(a[(ai+i+1)%3],origin),exact));
+            let zv=std::array::from_fn(|i|dot(subtract(z[(zi+i+1)%3],origin),exact));
+            if shared_vertex_only(av,zv){return Ok(Some((axis,true)));}
         }
         let mut af=f64::INFINITY;let mut al=f64::NEG_INFINITY;let mut zf=f64::INFINITY;let mut zl=f64::NEG_INFINITY;let mut valid=true;
         for point in a{let value=dot(point,exact);valid&=value.defined;af=af.min(value.low);al=al.max(value.high);}for point in z{let value=dot(point,exact);valid&=value.defined;zf=zf.min(value.low);zl=zl.max(value.high);}
         if valid{let first=Range::exact(zf).sub(Range::exact(al));let second=Range::exact(af).sub(Range::exact(zl));let gap=first.low.max(second.low);
-            if gap>padding||radius>0.&&gap>=padding{return Ok(Some(axis));}}
+            if gap>padding||radius>0.&&gap>=padding{return Ok(Some((axis,false)));}}
     }Ok(None)
 }
 #[derive(Clone,Copy)]struct Segment{low:f64,high:f64,depth:usize}
@@ -132,7 +145,10 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
                 let zm=midpoint(vertices(&triangles[second],sources,path,time,Range::exact(middle),program,b,c)?);
                 if let(Some(am),Some(zm))=(am,zm){let padding=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius)).high;if !padding.is_finite(){return Err("E_NUMERIC: actual collision thickness sum".into());}
                     let mut shared=None;let mut count=0;for ai in 0..3{for zi in 0..3{if triangles[first].vertices[ai]==triangles[second].vertices[zi]{shared=Some((ai,zi));count+=1;}}}if count!=1{shared=None;}
-                    axis=separating_axis(a,z,am,zm,padding,shared,b,c)?;if axis.is_some()&&shared.is_some(){topological=Some("shared-vertex-separating-halfspaces");}}
+                    if let Some((direction,vertex_only))=separating_axis(a,z,am,zm,padding,shared,b,c)?{
+                        axis=Some(direction);
+                        if vertex_only{topological=Some("shared-vertex-separating-halfspaces");}
+                    }}
             }
         }
         if axis.is_none()&&topological.is_none()&&count<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
@@ -174,27 +190,52 @@ pub(super) fn verify(program:&Value,inputs:&Value,path:&Path<'_>,time:f64,b:&mut
     let mut pending=Vec::new();pending.try_reserve_exact(hierarchy.nodes.len().checked_mul(4).ok_or("E_LIMIT: actual pair traversal capacity")?)?;if !hierarchy.nodes.is_empty(){pending.push((0usize,0usize));}
     let possible_pairs=triangles.len().checked_mul(triangles.len().saturating_sub(1)).ok_or("E_LIMIT: actual unordered primitive pair extent")?/2;
     let admitted_pairs=pairs.min(possible_pairs);b.reserve(bytes(admitted_pairs,std::mem::size_of::<Value>())?)?;
-    let mut cells=Vec::new();cells.try_reserve_exact(maximum_cells)?;let mut pair_results=Vec::new();pair_results.try_reserve_exact(admitted_pairs)?;let mut tested=0usize;let mut complete=primitives_complete&&solid["state"]=="proved-initially-outside";
+    let mut cells=Vec::new();cells.try_reserve_exact(maximum_cells)?;let mut pair_results=Vec::new();pair_results.try_reserve_exact(admitted_pairs)?;let mut tested=0usize;let mut pruned=0usize;let mut complete=primitives_complete&&solid["state"]=="proved-initially-outside";
     while let Some((first,second))=pending.pop(){b.charge(1,c)?;let a=&hierarchy.nodes[first];let z=&hierarchy.nodes[second];
-        if first!=second{if let Some(axis)=a.bounds.separated(z.bounds){if cells.len()>=maximum_cells{return Err("E_BUDGET: complete swept collision coverage record extent".into());}cells.push(json!({"nodes":[first,second],"classification":"proved-separated-swept-box","axis":axis}));continue;}}
+        if first!=second{if let Some(axis)=a.bounds.separated(z.bounds){if cells.len()>=maximum_cells{return Err("E_BUDGET: complete swept collision coverage record extent".into());}let represented=(a.end-a.start).checked_mul(z.end-z.start).ok_or("E_LIMIT: separated pair cell extent")?;
+            pruned=pruned.checked_add(represented).ok_or("E_LIMIT: separated pair coverage")?;
+            cells.push(json!({"nodes":[first,second],"classification":"proved-separated-swept-box","axis":axis,"primitivePairCount":represented}));continue;}}
         match(a.children,z.children){
             (Some([al,ar]),Some(_)) if first==second=>{pending.push((ar,ar));pending.push((al,ar));pending.push((al,al));},
             (Some([al,ar]),_)=>{pending.push((ar,second));pending.push((al,second));},
             (None,Some([zl,zr]))=>{pending.push((first,zr));pending.push((first,zl));},
-            (None,None)=>{for ia in a.start..a.end{for iz in z.start..z.end{let left=hierarchy.order[ia];let right=hierarchy.order[iz];if first==second&&left>=right{continue;}tested=tested.checked_add(1).ok_or("E_LIMIT: actual collision pair counter")?;
+            (None,None)=>{let before=tested;for ia in a.start..a.end{for iz in z.start..z.end{let left=hierarchy.order[ia];let right=hierarchy.order[iz];if first==second&&left>=right{continue;}tested=tested.checked_add(1).ok_or("E_LIMIT: actual collision pair counter")?;
                 if tested>pairs{return Err("E_BUDGET: full collision pair coverage exceeds declared work; no complete certificate emitted".into());}
                 let baseline=b.live_bytes;let result=pair(left.min(right),left.max(right),&triangles,vertices_source,path,time,program,policy,b,c)?;
                 complete&=result["state"]=="proved";b.live_bytes=baseline;let retained=super::held(&result,b,c)?;b.reserve(retained)?;pair_results.push(result);
-            }}if cells.len()>=maximum_cells{return Err("E_BUDGET: collision coverage terminal extent".into());}cells.push(json!({"nodes":[first,second],"classification":"explicit-primitive-pairs"}));},
+            }}if cells.len()>=maximum_cells{return Err("E_BUDGET: collision coverage terminal extent".into());}cells.push(json!({"nodes":[first,second],"classification":"explicit-primitive-pairs","primitivePairCount":tested-before}));},
         }
+    }
+    if tested.checked_add(pruned)!=Some(possible_pairs){
+        return Err("E_INVARIANT: swept traversal does not account for the entire unordered pair universe".into());
     }
     b.reserve(bytes(hierarchy.nodes.len(),2048)?.checked_add(bytes(hierarchy.order.len(),128)?).and_then(|v|v.checked_add(32768)).ok_or("E_LIMIT: actual swept hierarchy certificate")?)?;
     let original=copy(source,b,c)?;
     let mut result=json!({"schema":"asterion.mechanical-collision-verification/1","state":if complete{"proved"}else{"unresolved"},"coverageComplete":true,
         "scope":"every-unordered-pair-of-the-bound-native-triangle-set-and-declared-solid-domains","sourceBinding":"requires-independent-complete-native-surface-enumeration-check",
         "hierarchy":{"order":hierarchy.order,"nodes":hierarchy.nodes.iter().map(|node|json!({"bounds":node.bounds.value(),"range":[node.start,node.end],"children":node.children})).collect::<Vec<_>>()},
-        "testedPrimitivePairs":tested,"excludedPairs":[],
+        "testedPrimitivePairs":tested,"sweptBoxSeparatedPrimitivePairs":pruned,"totalUnorderedPrimitivePairs":possible_pairs,"excludedPairs":[],
         "sharedTopology":"proved-shared-edge-distinct-planes-or-opposite-halfplanes; proved-shared-vertex-separating-halfspaces","empiricalAcceptance":"pending"});
     let output=result.as_object_mut().ok_or("E_INVARIANT: actual collision certificate")?;output.insert("geometry".into(),original);output.insert("solids".into(),solid);
     output.insert("coverage".into(),Value::Array(cells));output.insert("pairs".into(),Value::Array(pair_results));output.insert("primitiveValidity".into(),Value::Array(primitive_validity));Ok(Some(result))
+}
+
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn coplanar_edges_at_a_shared_vertex_are_not_dismissed(){
+        let a=[Range::exact(0.),Range::exact(1.)];
+        let z=[Range::exact(0.),Range::exact(-1.)];
+        assert!(!shared_vertex_only(a,z));
+    }
+    #[test]
+    fn strict_side_on_one_triangle_is_sufficient_and_uncertainty_is_not(){
+        let a=[Range::exact(1.),Range::interval(0.5,2.)];
+        let z=[Range::exact(0.),Range::interval(-2.,-1.)];
+        assert!(shared_vertex_only(a,z));
+        assert!(shared_vertex_only(z,a));
+        assert!(!shared_vertex_only([Range::interval(-0.1,1.),a[1]],z));
+    }
 }

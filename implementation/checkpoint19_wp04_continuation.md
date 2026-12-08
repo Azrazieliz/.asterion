@@ -1,0 +1,32 @@
+# WP04 — Character, spatial geometry, Motion and Animation
+
+Base: shared Checkpoint 19 commit `b8b7ff2f50d851f56fc0aaafa3aaecdc05037504`.
+Dedicated branch: `implementation/wp04-geometry-motion`. This is a source-only
+continuation. No other branch is merged or changed.
+
+## Preserved source and current correction
+
+- Reused the existing bounded swept BVH, directed expression enclosures, and
+  solid topology/ray classifier. Shared-vertex halfspace proof now requires a
+  strict side for both non-shared vertices of at least one incident triangle.
+  An edge from each triangle on the separator is not accepted as a vertex-only
+  contact. Terminal traversal accounts for every unordered primitive pair,
+  explicitly tested or pruned by a certified swept box. See
+  `native/src/owned_mechanics_collision.rs` and its authored regression source.
+
+## Open entry points
+
+- ASRC-008 remains open: bind the collision input and all proof cells to an
+  independently enumerated renderer/export surface universe and continuous
+  receiver trajectory; derive required contact and joint observations rather
+  than trusting a producer's declared predicate. Start at
+  `native/src/scene_asset.rs`, `native/src/scene_dynamic.rs`,
+  `native/src/owned_surface_export.rs` and `asterion/owned/motion_native.py`.
+- K01 reconstruction and independent isolated appearance, E03 editable surface
+  correction, K06 acquisition/composition, and E04 independent 2D and 3D
+  temporal production, localized correction, recoverable exports and fixtures
+  still require connected-source reconciliation after this initial correction.
+- WP03 and WP07/WP08 remain separately owned. Reuse shared resource and hardware
+  mechanisms; do not merge parallel work during WP04.
+- Empirical qualification remains deferred. No compile, test, product execution,
+  acquisition, training, media materialization, migration, or device operation.
