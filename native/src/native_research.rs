@@ -24,7 +24,7 @@ fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
         "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
         "decisions":s["decisions"],"decisionBindings":s["decisionBindings"],"staleSelections":s["staleSelections"],"withdrawnSelections":s["withdrawnSelections"],"identityChoices":s["identityChoices"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
         "researchComplete":false,"boundedFrontierExhausted":s["frontierExhausted"],"boundedStop":s["boundedStop"],"canonicalAuthority":"K07",
-        "canonicalWrite":s["admission"]["canonicalWrite"].as_bool().unwrap_or(false),"knowledgeOperationallyAdmitted":false});
+        "canonicalWrite":s["admission"]["canonicalWrite"].as_bool().unwrap_or(false),"externalCanonicalWrite":s["admission"]["externalCanonicalWrite"].as_bool().unwrap_or(false),"knowledgeOperationallyAdmitted":false});
     b.output(&out)?;out["budget"]=b.receipt();Ok(out)
 }
 pub(super) fn scope(session:&NativeSession,config:&Value)->Result<String>{
@@ -368,7 +368,9 @@ impl NativeSession{
         if op!="start"&&q["expectedSequence"]!=s["sequence"]{return Err("E_CONFLICT: research checkpoint changed; inspect current sequence".into());}
         let live=crate::native_program::value_bytes(&s,b.limits.memory_bytes,0)?;
         let _memory=self.reserve_external(live.saturating_mul(2).saturating_add(65536))?;
+        if op=="canonicalReceiptDigest"{return self.research_canonical_digest(&c,&s,&q["receipt"],b);}
         match op.as_str(){
+            "canonicalHandoff"=>self.research_canonical_handoff(&c,&mut s,&q["receipt"],b)?,
             "start"=>{if q["mode"]!=s["objective"]["mode"]||q["locale"]!=s["objective"]["locale"]||(q["mode"]=="add-series"&&q["reference"]!=s["objective"]["reference"])||(q["mode"]=="update-characters"&&q["series"]!=s["objective"]["seriesScope"]){return Err("E_CONFLICT: research run already belongs to another request".into());}},
             "advance"=>{if s["phase"]=="submitted"{self.research_learn(&c,&s,b,&cancel)?;s["phase"]=json!("approved");}else{self.research_advance(&c,&mut s,b,&cancel)?;}},
             "handoff"=>self.research_handoff(&c,&mut s,&q["receipt"],b,&cancel)?,
