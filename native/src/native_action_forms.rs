@@ -274,8 +274,19 @@ impl NativeSession{
             };
             // Preserve any earlier source protection and add the complement of
             // the owner's exact selected interval using existing typed guards.
-            if let Some(rows)=body["protected"].as_array(){
-                for row in rows{b.charge(1,0)?;if !guards.contains(row){guards.push(row.clone());}}
+            for historical in [&body["protected"],&body["structuralRevision"]["protected"]]{
+                if let Some(rows)=historical.as_array(){for row in rows{
+                    b.charge(1,0)?;
+                    let a=row["start"].as_u64().ok_or("E_INTEGRITY: previous protected scalar start")?;
+                    let z=row["end"].as_u64().ok_or("E_INTEGRITY: previous protected scalar end")?;
+                    if a>z||z>extent{return Err("E_INTEGRITY: previous protection exceeds the current source".into());}
+                    // Historical piece identifiers and original offsets belong
+                    // to the preceding revision. Retain its exact current
+                    // protection and literal witness, not its obsolete IDs.
+                    let mut guard=json!({"start":a,"end":z});
+                    if let Some(source)=row.get("source"){guard["source"]=source.clone();}
+                    if !guards.contains(&guard){guards.push(guard);}
+                }}
             }
             for(a,z)in [(0,start),(end,extent)]{
                 if a<z&&!guards.iter().any(|guard|guard["start"].as_u64()==Some(a)&&guard["end"].as_u64()==Some(z)){
