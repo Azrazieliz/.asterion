@@ -38,7 +38,8 @@ def tiled_program(profile,namespace,plan,operations):
     entries={key:operations[name] for key,name in plan["entries"].items()}
     if not {"context","construction_labels","construction_fields","flow","flow_source","codec","tile_retain","edit_tile_retain","tiles_export","hires_source_decode","source_codec","edit_localization"}<=entries.keys():
         raise OwnedFault("incomplete_plan","Native multiscale construction needs its actual owned field, codec and streamed artifact path")
-    functions={**uuid_functions(),**resource_functions(),**native_functions(namespace,plan,entries)}
+    from .visual_knowledge_native import visual_knowledge_functions
+    functions={**uuid_functions(),**resource_functions(),**native_functions(namespace,plan,entries),**visual_knowledge_functions()}
     define=lambda name,args,body:functions.update({"hires."+name:{"parameters":args,"body":body}})
     call=lambda name,*args:Call("hires."+name,*args)
     invoke=lambda name,inputs:G(native_invocation(namespace,entries[name],inputs),"/result")
@@ -117,8 +118,11 @@ def tiled_program(profile,namespace,plan,operations):
         ("columns",ceildiv(maximum(C(1),Z("sub",V("width"),C(overlap))),C(sx))),
         ("rows",ceildiv(maximum(C(1),Z("sub",V("height"),C(overlap))),C(sy))),
         ("tiles",Require(Q("le",Z("mul",V("columns"),V("rows")),C(p["maximumTiles"])),Z("mul",V("columns"),V("rows")),"actual-complete-image-tile-grant")),
+        ("knowledge",Call("visual.knowledge",V("request"))),
+        ("directAdmission",Require(Both(Q("eq",G(V("knowledge"),"/drawing"),C(None)),Q("eq",G(V("knowledge"),"/physical"),C(None))),
+            C(True),"direct-native-drawing-or-physical-realization-requires-its-own-operation")),
         ("encoded",invoke("context",R(text=G(V("request"),"/instruction")))),
-        ("condition",Call("construction.context",R(nativeConstruction=G(V("request"),"/nativeConstruction",C(None)),
+        ("condition",Call("construction.context",R(nativeConstruction=G(V("knowledge"),"/native"),
             imageConstruction=R(scope=C("complete-global-overview"),extent=List(V("width"),V("height")),
                 editSelection=selection_summary(V("edit")))),G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
         ("noise",{"op":"random","seed":G(V("request"),"/seed"),"stream":"owned-high-resolution-overview","shape":C(latent),"distribution":"normal"}),
@@ -138,7 +142,7 @@ def tiled_program(profile,namespace,plan,operations):
         ("overview",G(T(Q("eq",V("source"),C(None)),invoke("flow",V("flowInputs")),
             invoke("flow_source",Merge(V("flowInputs"),R(source=G(V("source"),"/latent"))))),"/outputs/state"))],
         R(schema=C("asterion.high-resolution-state/1"),width=V("width"),height=V("height"),columns=V("columns"),rows=V("rows"),count=V("tiles"),index=C(0),
-            encoded=V("encoded"),condition=V("condition"),overview=V("overview"),source=V("source"),referenceMode=V("referenceMode"),edit=V("edit"),editSource=C(None),tiles=C([]),artifacts=C([])))
+            encoded=V("encoded"),condition=V("condition"),knowledge=V("knowledge"),overview=V("overview"),source=V("source"),referenceMode=V("referenceMode"),edit=V("edit"),editSource=C(None),tiles=C([]),artifacts=C([])))
     define("initialize",["request"],initialize)
     # Sample the original global latent field at physical tile locations. The
     # field remains independently retained; detail does not rewrite it.
@@ -198,7 +202,7 @@ def tiled_program(profile,namespace,plan,operations):
                 V("metadata"),"identical-original-color-metadata-across-source-tiles")))),
         ("active",T(Q("eq",edit,C(None)),C(True),edit_incidence)),
         ("localReference",T(V("active"),detail_condition,C(None))),
-        ("condition",T(V("active"),Call("construction.context",R(nativeConstruction=G(request,"/nativeConstruction",C(None)),
+        ("condition",T(V("active"),Call("construction.context",R(nativeConstruction=G(state,"/knowledge/native"),
             imageConstruction=R(scope=C("native-detail-of-retained-global-composition"),extent=List(G(state,"/width"),G(state,"/height")),
                 origin=List(V("x"),V("y")),tileExtent=C([width,height]),referenceMode=G(state,"/referenceMode"),editSelection=selection_summary(edit),overviewDigest={"op":"digest","domain":"owned-global-image-latent/v1","value":G(state,"/overview")})),
             G(state,"/encoded/context"),G(state,"/encoded/mask")),C(None))),
@@ -231,7 +235,7 @@ def tiled_program(profile,namespace,plan,operations):
         R(retained=At(Require(Q("eq",Len(V("matches")),C(1)),V("matches"),"journal-authenticated-exact-generated-image-tile"),C(0)))),"tile")
     final=native_result(profile,namespace,plan,payload=R(width=G(state,"/width"),height=G(state,"/height"),native2D=C(True),nativeTiles=G(state,"/tiles")),
         construction=R(scope=V("scope"),overview=G(state,"/overview"),source=G(state,"/source"),tiles=G(state,"/tiles"),tileExtent=C([width,height]),
-            overlap=C(overlap),referenceMode=G(state,"/referenceMode"),editSelection=G(state,"/edit",C(None)),editSourceMetadata=G(state,"/editSource",C(None)),globalNativeConditioning=G(state,"/condition/retained"),exportVerification=G(V("png"),"/metadata"),
+            overlap=C(overlap),referenceMode=G(state,"/referenceMode"),editSelection=G(state,"/edit",C(None)),editSourceMetadata=G(state,"/editSource",C(None)),globalNativeConditioning=G(state,"/condition/retained"),knowledgeCooperation=G(state,"/knowledge/retained"),exportVerification=G(V("png"),"/metadata"),
             acquisition=C(plan["acquisition"]),monolithicInferenceEquivalenceAsserted=C(False),independentHighResolutionIdentityAndArtisticAcceptance=C("pending")),
         encoded=V("png"),format_="png",medium="media:image")
     finish=L([("blocks",blocks),("png",invoke("tiles_export",R(media=R(schema=C("asterion.image-tiles/1"),extent=List(G(state,"/width"),G(state,"/height")),
