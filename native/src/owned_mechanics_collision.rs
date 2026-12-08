@@ -1041,9 +1041,9 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                                 let velocity=|index|path.value(index,u,true);
                                 let state=interval::State{coordinate:&position,velocity:&velocity,time:Some(Range::exact(time).add(u.mul(Range::exact(path.dt))))};
                                 let evaluate=|term:&Value,b:&mut Budget|interval::evaluate(term,&state,program,b,c);
-                                if let Some(direction)=thickness_support::normalized_support(proof,world_a,world_z,evaluate,b,c)?{
-                                    admitted_thick=proof.relation==Ordering::Equal&&exact_sum(radii[0],radii[1]).is_some();
-                                    normalized_envelope=Some((proof,direction));
+                                if let Some((direction,strict))=thickness_support::normalized_support(proof,world_a,world_z,evaluate,b,c)?{
+                                    admitted_thick=!strict&&proof.relation==Ordering::Equal&&exact_sum(radii[0],radii[1]).is_some();
+                                    normalized_envelope=Some((proof,direction,strict));
                                 }
                             }
                         }
@@ -1100,7 +1100,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 }else if let Some(relation)=harmonic_envelope.and_then(|(proof,_)|proof.metric_threshold){
                     near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
                         "cause":"exact-rotating-signed-material-anchor-distance","metricThresholdMetres":gap}));
-                }else if let Some(relation)=normalized_envelope.and_then(|(proof,_)|proof.metric_threshold){
+                }else if let Some(relation)=normalized_envelope.and_then(|(proof,_,_)|proof.metric_threshold){
                     near=Some(json!({"state":if relation==Ordering::Greater{"far"}else{"within-distance"},
                         "cause":"exact-normalized-source-vector-material-anchor-distance","metricThresholdMetres":gap}));
                 }else if let Some(proof)=moving_feature_envelope.filter(|proof|proof.metric_threshold.is_some()){
@@ -1124,13 +1124,13 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
             ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Greater)
             ||anchor_envelope.is_some_and(|p|p.relation==Ordering::Greater)
             ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Greater)
-            ||normalized_envelope.is_some_and(|(p,_)|p.relation==Ordering::Greater)
+            ||normalized_envelope.is_some_and(|(_,_,strict)|strict)
             ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Greater));
         let thick_overlap=thick.as_ref().is_some_and(|p|p.thickness==Ordering::Less&&p.projected_open_area)
             ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Less)
             ||anchor_envelope.is_some_and(|p|p.relation==Ordering::Less)
             ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Less)
-            ||normalized_envelope.is_some_and(|(p,_)|p.relation==Ordering::Less)
+            ||normalized_envelope.is_some_and(|(p,_,_)|p.relation==Ordering::Less)
             ||moving_feature_envelope.is_some_and(|p|p.thickness==Some(Ordering::Less))||strict_moving_overlap.is_some();
         let band_settled=thick_separated||admitted_thick||thick_overlap||exact_envelope.is_some()||anchor_envelope.is_some()||harmonic_envelope.is_some()||normalized_envelope.is_some()
             ||thick.as_ref().is_some_and(|p|p.thickness==Ordering::Equal&&p.projected_open_area);
@@ -1160,7 +1160,9 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
             "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}
                 else if collar_proof.is_some(){"proved-only-authorized-joined-thickness-collar"}
                 else if admitted_patch{"proved-admitted-opposed-zero-thickness-contact"}
-                else if admitted_thick{"proved-admitted-thickness-boundary-contact"}
+                else if admitted_thick&&normalized_envelope.is_some_and(|(p,_,_)|p.margin.is_some()){
+                    "proved-admitted-source-gap-nonpenetration-contact-possible"
+                }else if admitted_thick{"proved-admitted-thickness-boundary-contact"}
                 else if anchored_edge.is_some(){"proved-admitted-unique-moving-edge-crossing-contact"}
                 else if admitted_edge{"proved-admitted-moving-edge-contact"}
                 else if moving_edge.is_some(){"proved-unadmitted-moving-edge-contact"}
@@ -1172,7 +1174,7 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                     ||exact_envelope.as_ref().is_some_and(|p|p.thickness==Ordering::Equal)
                     ||anchor_envelope.is_some_and(|p|p.relation==Ordering::Equal)
                     ||harmonic_envelope.is_some_and(|(p,_)|p.relation==Ordering::Equal)
-                    ||normalized_envelope.is_some_and(|(p,_)|p.relation==Ordering::Equal){"proved-unadmitted-thickness-boundary-contact"}
+                    ||normalized_envelope.is_some_and(|(p,_,_)|p.relation==Ordering::Equal){"proved-unadmitted-thickness-boundary-contact"}
                 else if contact_patch.is_some(){"proved-coplanar-area-contact"}else if fixed_contact.is_some(){
                     if common_frame.is_some(){"proved-common-affine-boundary-contact"}
                     else if common_translation{"proved-co-translated-contact"}else{"proved-fixed-pose-contact"}
@@ -1225,12 +1227,14 @@ fn pair_with_join(first:usize,second:usize,triangles:&[Triangle],sources:&[Value
                 "exactMaterialAnchorOffsetMetres":p.direction,"exactCoplanarVertices":p.exact_outward_plane_vertices,
                 "admittedConstraint":if admitted_thick{admitted_constraint}else{None},
                 "scope":"exact constant offset; independently directed outward support despite relative tangential deformation; no load claim"})),
-            "exactNormalizedAnchorEnvelope":normalized_envelope.map(|(p,v)|json!({
+            "exactNormalizedAnchorEnvelope":normalized_envelope.map(|(p,v,strict)|json!({
                 "signedCornerIncidence":if p.weights.iter().all(|r|r.contains(&1.)){Some(p.anchors)}else{None},
                 "signedMaterialBarycentric":p.weights,"exactOutwardPlaneVertices":p.exact_outward_plane_vertices,
-                "absoluteSourceGapMetres":p.gain.abs(),
+                "absoluteSourceGapMetres":if p.margin.is_none(){Some(p.gain.abs())}else{None},
+                "nonnegativeSquaredMarginLaw":p.margin.is_some(),
                 "actualDirectionEnclosure":v.map(|d|[d.low,d.high]),
-                "gapVersusExactThicknessSum":match p.relation{Ordering::Less=>"less",Ordering::Equal=>"equal",Ordering::Greater=>"greater"},
+                "gapVersusExactThicknessSum":if strict{"greater"}else if p.margin.is_some(){"at-least"}
+                    else{match p.relation{Ordering::Less=>"less",Ordering::Equal=>"equal",Ordering::Greater=>"greater"}},
                 "admittedConstraint":if admitted_thick{admitted_constraint}else{None},
                 "scope":"original nonlinear direction with exact self-normalizing length and independent finite outward support"
             })),
@@ -1762,6 +1766,20 @@ mod translated_contact_tests{
             assert_eq!(row["exactNormalizedAnchorEnvelope"]["absoluteSourceGapMetres"],0.25);
             assert_eq!(row["surfaceProximity"]["state"],"far");
         }
+        let mut grazes=sources.clone();
+        let phase=json!({"op":"coordinate","index":0});
+        for axis in 0..3{
+            grazes[3]["position"][axis]["args"][0]=json!({"op":"add","args":[0.25,{"op":"mul","args":[phase,phase]}]});
+        }
+        let admitted=pair(0,1,&triangles,&grazes,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert_eq!(admitted["state"],"proved");
+        let records=admitted["intervals"].as_array().unwrap();
+        assert_eq!(records[0]["classification"],"proved-admitted-source-gap-nonpenetration-contact-possible");
+        assert_eq!(records[0]["exactNormalizedAnchorEnvelope"]["gapVersusExactThicknessSum"],"at-least");
+        assert!(records[0]["exactNormalizedAnchorEnvelope"]["absoluteSourceGapMetres"].is_null());
+        for axis in 0..3{grazes[3]["position"][axis]["args"][0]["args"][0]=json!(0.125);}
+        let penetration=pair(0,1,&triangles,&grazes,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
+        assert_ne!(penetration["state"],"proved");
         sources[3]["position"][1]["args"][1]["args"][1]=json!(1.);
         let invalid=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,Some(law),&mut b,&c).unwrap();
         assert!(invalid["intervals"].as_array().unwrap().iter().all(|row|row["exactNormalizedAnchorEnvelope"].is_null()));

@@ -438,6 +438,7 @@ pub(super) fn harmonic_support(proof:HarmonicAnchor,a:[Point;3],z:[Point;3],b:&m
 pub(super) struct NormalizedAnchor<'a>{
     pub anchors:[usize;2],pub weights:[[f64;3];2],pub operands:[Option<&'a Value>;3],pub gain:f64,
     pub relation:Ordering,pub metric_threshold:Option<Ordering>,pub exact_outward_plane_vertices:[[bool;3];2],
+    pub margin:Option<(f64,&'a Value)>,
 }
 /// For an enrolled edge or face the gap direction must be exactly
 /// perpendicular to every supporting point's relative displacement.
@@ -509,6 +510,7 @@ pub(super) fn normalized<'a>(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources
         }
         if anchor_difference(base,weights,b,c)?!=Some([0.;3]){return Ok(None);}
         let mut gain=None;let mut norm=None;let mut operands=[None;3];
+        let mut common_margin:Option<(f64,&Value)>=None;let mut variable=None;
         let same=|one:&Value,two:&Value,b:&mut Budget|->Result<bool>{
             let left=crate::native_program::value_bytes(one,b.max_bytes,0)?;
             let right=crate::native_program::value_bytes(two,b.max_bytes,0)?;
@@ -519,8 +521,28 @@ pub(super) fn normalized<'a>(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources
             b.charge(extent,c)?;
             let Some(vector)=anchor_difference(coefficients,weights,b,c)?else{return Ok(None);};
             if vector==[0.;3]{continue;}
-            if expr["op"]!="div"{return Ok(None);}
-            let Some(inputs)=expr["args"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
+            let mut fraction=expr;
+            let mut observed_margin=None;
+            if expr["op"]=="mul"{
+                let Some([one,two])=expr["args"].as_array().map(Vec::as_slice)else{return Ok(None);};
+                let radial=if one["op"]=="div"{fraction=one;two}else if two["op"]=="div"{fraction=two;one}else{return Ok(None);};
+                if radial["op"]!="add"{return Ok(None);}
+                let Some([base,square])=radial["args"].as_array().map(Vec::as_slice)else{return Ok(None);};
+                let Some(radius)=super::literal(base)?else{return Ok(None);};
+                if radius<=0.||square["op"]!="mul"{return Ok(None);}
+                let Some([one,two])=square["args"].as_array().map(Vec::as_slice)else{return Ok(None);};
+                if !same(one,two,b)?{return Ok(None);}
+                observed_margin=Some((radius,one));
+            }
+            if variable.is_some_and(|v|v!=observed_margin.is_some()){return Ok(None);}
+            variable=Some(observed_margin.is_some());
+            if let Some((r,expr))=observed_margin{
+                if let Some((first_radius,first))=common_margin{
+                    if first_radius!=r||!same(first,expr,b)?{return Ok(None);}
+                }else{common_margin=Some((r,expr));}
+            }
+            if fraction["op"]!="div"{return Ok(None);}
+            let Some(inputs)=fraction["args"].as_array().filter(|v|v.len()==2)else{return Ok(None);};
             let Some(axis)=vector.iter().position(|v|*v!=0.)else{return Ok(None);};
             if vector.iter().enumerate().any(|(i,v)|i!=axis&&*v!=0.)||operands[axis].is_some()
                 ||gain.is_some_and(|g|g!=vector[axis]){
@@ -546,15 +568,25 @@ pub(super) fn normalized<'a>(a:&Triangle,z:&Triangle,weights:[[f64;3];2],sources
             same_plane[i][j]=normalized_plane(operands,norm,&base,&basis,3*i+anchors[i],3*i+j,b,c)?;
             if weights[i][j]>0.&&!same_plane[i][j]{return Ok(None);}
         }}
-        let length=[gain.abs(),0.,0.];
+        let length=if let Some((radius,_))=common_margin{
+            let [lo,hi]=exact_affine_enclosure(&[gain.abs()],&[radius],0.,b,c)?;
+            if lo!=hi{return Ok(None);}lo
+        }else{gain.abs()};
+        let length=[length,0.,0.];
         let relation=exact_radius_distance_order(length,[a.radius,z.radius],b,c)?;
-        let metric_threshold=threshold.map(|v|exact_radius_distance_order(length,[v,0.],b,c)).transpose()?;
-        Ok(Some(NormalizedAnchor{anchors,weights,operands,gain,relation,metric_threshold,exact_outward_plane_vertices:same_plane}))
+        // A variable margin is admitted only above the exact signed
+        // physical thickness. Do not infer permanent contact, overlap,
+        // or a pair exemption from an inconclusive metric threshold.
+        if common_margin.is_some()&&relation!=Ordering::Equal{return Ok(None);}
+        let metric_threshold=threshold.map(|v|exact_radius_distance_order(length,[v,0.],b,c)).transpose()?
+            .filter(|order|common_margin.is_none()||*order==Ordering::Greater);
+        Ok(Some(NormalizedAnchor{anchors,weights,operands,gain,relation,metric_threshold,
+            exact_outward_plane_vertices:same_plane,margin:common_margin}))
     })();
     b.live_bytes=baseline;result
 }
 pub(super) fn normalized_support(model:NormalizedAnchor<'_>,a:[Point;3],z:[Point;3],
-    mut evaluate:impl FnMut(&Value,&mut Budget)->Result<Range>,b:&mut Budget,c:&AtomicBool)->Result<Option<Point>>{
+    mut evaluate:impl FnMut(&Value,&mut Budget)->Result<Range>,b:&mut Budget,c:&AtomicBool)->Result<Option<(Point,bool)>>{
     b.charge(264,c)?;
     if !all_defined(&a)||!all_defined(&z){return Ok(None);}
     let mut reference=[Range::exact(0.);3];
@@ -563,11 +595,16 @@ pub(super) fn normalized_support(model:NormalizedAnchor<'_>,a:[Point;3],z:[Point
     }
     let norm=super::super::interval::sqrt_range(squared_norm(reference),b,c)?;
     if !norm.defined||norm.low<=0.{return Ok(None);}
-    let direction=reference.map(|v|v.mul(Range::exact(model.gain)).div(norm));
+    let (gain,strict)=if let Some((base,source))=model.margin{
+        let term=evaluate(source,b)?;
+        if !term.defined{return Ok(None);}
+        (Range::exact(base).add(term.square()).mul(Range::exact(model.gain)),term.low>0.||term.high<0.)
+    }else{(Range::exact(model.gain),model.relation==Ordering::Greater)};
+    let direction=reference.map(|v|v.mul(gain).div(norm));
     let [i,j]=model.anchors;
     if !supports(direction,a[i],a.into_iter().enumerate().filter(|(k,_)|!model.exact_outward_plane_vertices[0][*k]).map(|(_,x)|x),true)
         ||!supports(direction,z[j],z.into_iter().enumerate().filter(|(k,_)|!model.exact_outward_plane_vertices[1][*k]).map(|(_,x)|x),false){
         return Ok(None);
     }
-    Ok(Some(direction))
+    Ok(Some((direction,strict)))
 }

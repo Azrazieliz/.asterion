@@ -2157,6 +2157,13 @@ continuation. No other branch is merged or changed.
   balance throughout the cell. Genuine reversals and ambiguous
   two-axis slip near zero remain unresolved.
 
+- Enrolled normalized source gaps can now vary by a mathematically
+  exact nonnegative squared margin above the signed thickness. Even
+  when a retained interval includes a zero margin, independently
+  opposed finite supports can certify nonpenetration without claiming
+  persistent contact or inventing a grazing time. Negative baseline,
+  unbound directions, and actual penetration do not inherit this proof.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
