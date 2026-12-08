@@ -1096,21 +1096,22 @@ function nativeCooperation(card, slot) {
     if (slot.requiresQuery && !(offer.grantedOperations || []).includes("query")) continue;
     unique.set(`${offer.namespace}:${offer.revision}:${offer.operation}`, offer);
   }
-  const offers = [...unique.values()], selected = new Set(), controls = [], driverPanels = [], driverSelections = new Map(), periodSelections = new Map();
-  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, driverSelections, periodSelections };
+  const offers = [...unique.values()], selected = new Set(), controls = [], driverPanels = [], driverSelections = new Map(), periodSelections = new Map(), intensitySelections = new Map();
+  card.taskCooperation ||= {}; card.taskCooperation[slot.id] = { slot, offers, selected, driverSelections, periodSelections, intensitySelections };
   for (const [index, offer] of offers.entries()) {
     const row = el("label"), field = el("input"); field.type = "checkbox";
     const driverPanel = el("fieldset",null,"motion-drivers");driverPanel.hidden=true;driverPanels.push(driverPanel);
     if(Array.isArray(offer.driverChoices)){
-      driverPanel.append(el("legend","Movements"));
+      driverPanel.append(el("legend","Movements and affected source regions"));
       const chosen=new Set(offer.driverChoices.map(driver=>driver.id));driverSelections.set(index,chosen);
       const periods=new Map();periodSelections.set(index,periods);
+      const intensities=new Map();intensitySelections.set(index,intensities);
       for(const driver of offer.driverChoices){
         const label=el("label"), pick=el("input");pick.type="checkbox";pick.checked=true;
-        const periodPane=el("div",null,"motion-period");
-        pick.onchange=()=>{if(pick.checked)chosen.add(driver.id);else chosen.delete(driver.id);periodPane.hidden=!pick.checked;};
+        const periodPane=el("div",null,"motion-period"), intensityPane=el("div",null,"motion-intensity");
+        pick.onchange=()=>{if(pick.checked)chosen.add(driver.id);else chosen.delete(driver.id);periodPane.hidden=!pick.checked;intensityPane.hidden=!pick.checked;};
         label.append(pick,el("span",driver.label||driver.id));driverPanel.append(label);
-        const info=[driver.effect,driver.target==null?null:typeof driver.target==="string"?driver.target:JSON.stringify(driver.target),
+        const info=[driver.effect,driver.target==null?null:"Affected source region: "+(typeof driver.target==="string"?driver.target:JSON.stringify(driver.target)),
           driver.period==null?null:"Period: "+JSON.stringify(driver.period),driver.periodInterval==null?null:"Allowed: "+JSON.stringify(driver.periodInterval),
           driver.dependencies?.length?"Requires: "+driver.dependencies.join(", "):null].filter(Boolean).join(" · ");
         if(info)driverPanel.append(el("p",info,"caption"));
@@ -1127,6 +1128,22 @@ function nativeCooperation(card, slot) {
           };
           label.append(field,caption);periodPane.append(label);driverPanel.append(periodPane);
         }
+        const intensity=driver.intensityControl;
+        if(intensity&&Number.isFinite(intensity.minimum)&&Number.isFinite(intensity.maximum)&&intensity.maximum>intensity.minimum){
+          const label=el("label","Movement intensity"), slider=el("input"), exact=el("input"), note=el("output","Original amplitude (1×)");
+          slider.type="range";slider.min="0";slider.max="1000";slider.step="1";
+          exact.type="number";exact.min=String(intensity.minimum);exact.max=String(intensity.maximum);exact.step="any";exact.value="1";
+          slider.setAttribute("aria-label","Movement intensity for "+(driver.label||driver.id));exact.setAttribute("aria-label","Exact intensity multiplier for "+(driver.label||driver.id));
+          const synchronize=()=>{
+            const n=exact.value.trim()===""?NaN:Number(exact.value);
+            if(!Number.isFinite(n)||n<intensity.minimum||n>intensity.maximum){intensities.set(driver.id,NaN);note.textContent="Outside authored intensity interval";return;}
+            slider.value=String(Math.round((n-intensity.minimum)/(intensity.maximum-intensity.minimum)*1000));
+            if(n===1)intensities.delete(driver.id);else intensities.set(driver.id,n);
+            note.textContent=n===1?"Original amplitude (1×)":n+"× authored harmonic amplitude";
+          };
+          exact.oninput=synchronize;slider.oninput=()=>{exact.value=String(intensity.minimum+(intensity.maximum-intensity.minimum)*Number(slider.value)/1000);synchronize();};
+          synchronize();label.append(slider,exact,note);intensityPane.append(label);driverPanel.append(intensityPane);
+        }
       }
     }
     field.onchange = () => {
@@ -1141,7 +1158,7 @@ function nativeCooperation(card, slot) {
 }
 function cooperationInputs(card) {
   const result = {};
-  for (const { slot, offers, selected, driverSelections, periodSelections } of Object.values(card.taskCooperation || {})) {
+  for (const { slot, offers, selected, driverSelections, periodSelections, intensitySelections } of Object.values(card.taskCooperation || {})) {
     if (slot.required && !selected.size) throw new Error(`Choose ${slot.label || words(slot.id)} before continuing.`);
     if ((!slot.multiple && selected.size > 1) || (slot.maximumSelections !== undefined && selected.size > slot.maximumSelections)) throw new Error(`Too many files selected for ${slot.label || words(slot.id)}.`);
     const handles = [...selected].sort((a, b) => a - b).map(index => {
@@ -1160,6 +1177,9 @@ function cooperationInputs(card) {
         handle.drivers=offer.driverChoices.filter(driver=>chosen.has(driver.id)).map(driver=>driver.id);
         const periods=Object.fromEntries([...(periodSelections?.get(index)||new Map())].filter(([id])=>chosen.has(id)));
         if(Object.keys(periods).length)handle.periods=periods;
+        const intensities=Object.fromEntries([...(intensitySelections?.get(index)||new Map())].filter(([id])=>chosen.has(id)));
+        if(Object.values(intensities).some(value=>!Number.isFinite(value)))throw new Error("Enter an intensity within the actual Motion interval.");
+        if(Object.keys(intensities).length)handle.intensities=intensities;
       }
       return handle;
     });
