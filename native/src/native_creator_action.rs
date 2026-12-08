@@ -85,14 +85,17 @@ impl NativeSession{
         // Resolve the actual retained candidate before offering a route. A
         // template is not an evidence grant for arbitrary copied JSON, and
         // the same completed checkpoint is re-opened on every job action.
+        let mut original_inventory=Value::Null;
         let retained_digest=if available.is_empty(){None}else{
             let (retained,_)=self.retained_methodology_source(selection,b,cancel.clone())?;
             let digest=operative::field(&retained,"root")?.to_owned();Digest::from_str(&digest)?;
             available.retain(|row|row["template"]==true||routes[operative::field(row,"route").unwrap_or("")]["digest"]==digest);
+            if operation=="prepare"&&!available.is_empty(){original_inventory=super::verify::original_inventory(&retained["native"],b)?;}
             Some(digest)
         };
         if operation=="prepare"{
             let result=json!({"protocol":"asterion.original-character/1","available":!available.is_empty(),"selection":selection,"routes":available,
+                "sourceRoot":retained_digest,"originalInventory":original_inventory,
                 "canonicalAllocation":false,"requiresIndependentPreservation":true});
             b.output(&result)?;return Ok(result);
         }
