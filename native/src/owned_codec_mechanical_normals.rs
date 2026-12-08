@@ -30,6 +30,50 @@ fn controls(start:&serde_json::Value,end:&serde_json::Value,axes:[usize;3],dt:f6
     Ok([first,std::array::from_fn(|k|first[k].add(left[k].mul(dt))),
         std::array::from_fn(|k|last[k].sub(right[k].mul(dt))),last])
 }
+type Alignment=[Range;N];
+type Difference=[V;N];
+
+fn split_dot(mut curve:Alignment,degree:usize)->(Alignment,Alignment){
+    let mut left=[ZERO;N];let mut right=[ZERO;N];left[0]=curve[0];right[degree]=curve[degree];
+    for tier in 1..=degree{
+        for i in 0..=degree-tier{curve[i]=curve[i].mul(Range::exact(0.5)).add(curve[i+1].mul(Range::exact(0.5)));}
+        left[tier]=curve[0];right[degree-tier]=curve[degree-tier];
+    }
+    (left,right)
+}
+fn split_cross(mut curve:Difference,degree:usize)->(Difference,Difference){
+    let mut left=[[ZERO;3];N];let mut right=[[ZERO;3];N];left[0]=curve[0];right[degree]=curve[degree];
+    for tier in 1..=degree{
+        for i in 0..=degree-tier{
+            for axis in 0..3{curve[i][axis]=curve[i][axis].mul(Range::exact(0.5)).add(curve[i+1][axis].mul(Range::exact(0.5)));}
+        }
+        left[tier]=curve[0];right[degree-tier]=curve[degree-tier];
+    }
+    (left,right)
+}
+fn enclose(positive:Alignment,perpendicular:Difference,degree:usize,depth:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
+    b.charge(u64::try_from(degree+1)?.checked_mul(16).ok_or("E_LIMIT: decoded normal curve proof work")?,c)?;
+    let mut lower=f64::INFINITY;let mut best=f64::NEG_INFINITY;let mut upper=0f64;
+    for (alignment,cross) in positive[..=degree].iter().zip(&perpendicular[..=degree]){
+        if !alignment.defined||cross.iter().any(|a|!a.defined){return Ok(None);}
+        lower=lower.min(alignment.low);best=best.max(alignment.high);
+        let one_norm=cross.iter().fold(ZERO,|sum,x|sum.add(Range::exact(x.low.abs().max(x.high.abs()))));
+        if !one_norm.defined{return Ok(None);}
+        upper=upper.max(one_norm.high);
+    }
+    if lower>0.{
+        let ratio=Range::exact(upper).div(Range::exact(lower));
+        return Ok(ratio.defined.then_some(ratio.high));
+    }
+    // A definite nonpositive endpoint already falsifies the full interval.
+    // Otherwise an ambiguous control hull may merely be too conservative.
+    if depth==0||best<=0.||positive[0].high<=0.||positive[degree].high<=0.{return Ok(None);}
+    b.charge(u64::try_from(degree*degree*12)?,c)?;
+    let(left,right)=split_dot(positive,degree);let(a,z)=split_cross(perpendicular,degree);
+    let Some(left)=enclose(left,a,degree,depth-1,b,c)?else{return Ok(None);};
+    let Some(right)=enclose(right,z,degree,depth-1,b,c)?else{return Ok(None);};
+    Ok(Some(left.max(right)))
+}
 fn tangent(area:&[V],encoded:&[V],b:&mut Budget,c:&AtomicBool)->Result<Option<f64>>{
     let mut positive=[ZERO;N];let mut perpendicular=[[ZERO;3];N];
     let d=area.len()-1;let e=encoded.len()-1;
@@ -39,17 +83,7 @@ fn tangent(area:&[V],encoded:&[V],b:&mut Budget,c:&AtomicBool)->Result<Option<f6
         let difference=cross(area,normal);
         for axis in 0..3{perpendicular[k][axis]=perpendicular[k][axis].add(difference[axis].mul(weight));}
     }}
-    let mut lower=f64::INFINITY;let mut upper=0f64;
-    for (alignment,cross) in positive[..=d+e].iter().zip(&perpendicular[..=d+e]){
-        if !alignment.defined||cross.iter().any(|a|!a.defined){return Ok(None);}
-        lower=lower.min(alignment.low);
-        let one_norm=cross.iter().fold(ZERO,|sum,x|sum.add(Range::exact(x.low.abs().max(x.high.abs()))));
-        if !one_norm.defined{return Ok(None);}
-        upper=upper.max(one_norm.high);
-    }
-    if lower<=0.{return Ok(None);}
-    let ratio=Range::exact(upper).div(Range::exact(lower));
-    Ok(ratio.defined.then_some(ratio.high))
+    enclose(positive,perpendicular,d+e,5,b,c)
 }
 pub(super) fn observe(part:&serde_json::Value,indices:&[[usize;3]],start:&serde_json::Value,end:&serde_json::Value,
     first:&[V],last:&[V],source_duration:f64,cubic:bool,b:&mut Budget,c:&AtomicBool)->Result<(Option<f64>,usize)>{
@@ -98,5 +132,7 @@ mod tests{
         assert!(tangent(&flat,&shading,&mut b,&c).unwrap().unwrap()<1e-10);
         let actual=[point([0.,0.,1.]),point([0.,0.,-2.]),point([0.,0.,1.])];
         assert!(tangent(&actual,&shading,&mut b,&c).unwrap().is_none());
+        let positive_with_loose_controls=[point([0.,0.,1.]),point([0.,0.,-0.1]),point([0.,0.,1.])];
+        assert!(tangent(&positive_with_loose_controls,&shading,&mut b,&c).unwrap().unwrap()<1e-10);
     }
 }

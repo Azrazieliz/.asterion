@@ -523,7 +523,7 @@ continuation. No other branch is merged or changed.
   position polynomials and oriented face incidence, and compares them
   against decoded GLB morph-normal polynomials using outward Bernstein
   dot/cross bounds. Nonvanishing orientation and a tangent error bound are
-  reported only for intervals that can be enclosed. Unresolved intervals,
+  reported only for intervals that can be enclosed, using bounded exact-basis subdivision when a whole-interval control hull is inconclusive. Unresolved intervals,
   material/lighting behavior and empirical receiver shading remain separate.
 
 - K01 `character.surface.infer-silhouette-components` now builds distinct
