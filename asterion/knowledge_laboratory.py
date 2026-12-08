@@ -114,7 +114,8 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
                 previous=T(G(V("reproduction"), "/available"), G(V("reproduction"), "/native"), G(V("prior"), "/native", C(None))),
                 reproduction=V("reproduction"),
                 counterexamples=T(Q("eq", V("prior"), C(None)), C([]), R(population=G(V("search"), "/population"),
-                    failures=G(V("search"), "/validation/failures"), archiveReproduction=V("reproduction"))),
+                    failures=G(V("search"), "/validation/failures"), archiveReproduction=V("reproduction"),
+                    observedVariableFrontier=G(V("prior"), "/integrationEvidence/variableDiscovery", C(None)))),
                 mask=C(0), subsetCount=Z("shl", C(1), Len(V("bindings"))), counterfactuals=C([]),
                 pendingRow=C(None), fitRequest=C(None), fitting=C(None), proposalReceipt=C(None), fitReceipts=C([]), conceptMaterialization=C(None)),
             journal=journal(event("candidate-bindings-retained", index=V("candidateIndex"), bindings=V("bindings"), reproduction=V("reproduction")))),
@@ -205,7 +206,42 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
             validation=G(V("full"), "/subsetValidation", R(valid=C(False), state=C("native-construction-unavailable"), performed=C(False))),
             integrationEvidence=G(V("integration"), "/result"), receipts=List(G(V("full"), "/receipt"), G(V("integration"), "/receipt")),
             interventionReceipts=Map(G(V("current"), "/counterfactuals"), R(mask=G(V("item"), "/mask"),
-                construction=G(V("item"), "/receipt"), validation=G(V("item"), "/verificationReceipts", C([])))))),
+                construction=G(V("item"), "/receipt"), validation=G(V("item"), "/verificationReceipts", C([]))))))],
+        changed(current=Merge(V("current"), R(pendingCandidate=V("candidate"), integrationReceipt=G(V("integration"), "/receipt"))),
+            phase=T(Both(Q("eq", G(V("full"), "/state"), C("constructed")),
+                Q("ne", G(V("candidate"), "/integrationEvidence/variableDiscovery/complete", C(False)), C(True))),
+                C("discover-variables"), C("finalize-candidate"))))
+
+    # Each page is an independently retained invocation over the exact same
+    # native lattice. The native primitive validates the cursor's full digest.
+    # No discovered field is silently dropped when the page bound is reached.
+    discover_variables = L([
+        ("candidate", G(V("current"), "/pendingCandidate")),
+        ("previous", G(V("candidate"), "/integrationEvidence/variableDiscovery", C(None))),
+        ("page", invoke("methodology.discover-variables", R(
+            counterfactuals=G(V("current"), "/counterfactuals"),
+            requiredConcepts=Map(G(V("current"), "/bindings"), G(V("item"), "/identity")),
+            cursor=T(Q("eq", V("previous"), C(None)), C(None), R(
+                after=G(V("previous"), "/nextAfter"), latticeDigest=G(V("previous"), "/latticeDigest")))))),
+        ("result", G(V("page"), "/result")),
+        ("checked", Require(Both(Q("eq", G(V("result"), "/schema"), C("asterion.native-intervention-discovery/1")),
+            Q("eq", G(V("result"), "/independentAcceptance"), C(False)), Q("eq", G(V("result"), "/canonicalMutation"), C(False)),
+            Either(Q("eq", V("previous"), C(None)), Q("eq", G(V("result"), "/latticeDigest"), G(V("previous"), "/latticeDigest", C(None)))),
+            Either(Q("eq", G(V("result"), "/complete"), C(True)), Q("ne", G(V("result"), "/nextAfter"), G(V("previous"), "/nextAfter", C(None))))),
+            V("result"), "same-native-variable-discovery-frontier")),
+        ("frontier", Merge(V("checked"), R(
+            variables=Concat(G(V("previous"), "/variables", C([])), G(V("checked"), "/variables")),
+            unmeasuredCandidates=Concat(G(V("previous"), "/unmeasuredCandidates", C([])), G(V("checked"), "/unmeasuredCandidates")),
+            examinedPaths=Z("add", G(V("previous"), "/examinedPaths", C(0)), G(V("checked"), "/examinedPaths")),
+            pageReceipts=Concat(G(V("previous"), "/pageReceipts", C([])), List(G(V("page"), "/receipt")))))),
+        ("candidate", Merge(V("candidate"), R(integrationEvidence=Merge(G(V("candidate"), "/integrationEvidence"), R(variableDiscovery=V("frontier"))))))],
+        changed(current=Merge(V("current"), R(pendingCandidate=V("candidate"))),
+            phase=T(G(V("frontier"), "/complete"), C("finalize-candidate"), C("discover-variables")),
+            journal=journal(event("native-variable-discovery-page", index=G(V("candidate"), "/index"),
+                latticeDigest=G(V("frontier"), "/latticeDigest"), receipt=G(V("page"), "/receipt"),
+                nextAfter=G(V("frontier"), "/nextAfter"), complete=G(V("frontier"), "/complete")))))
+
+    finalize_candidate = L([("candidate", G(V("current"), "/pendingCandidate")),
         ("population", T(Q("eq", G(V("current"), "/index"), Len(G(V("search"), "/population"))),
             Concat(G(V("search"), "/population"), List(V("candidate"))),
             Map(G(V("search"), "/population"), T(Q("eq", V("index"), G(V("current"), "/index")), V("candidate"), V("item"))))),
@@ -215,7 +251,7 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
             phase=T(Q("eq", V("cursor"), Len(G(V("search"), "/targetIndices"))), C("prepare-population-selection"), C("begin-candidate")),
             journal=journal(event("candidate-constructed-and-examined", index=G(V("candidate"), "/index"),
                 nativeDigest={"op": "digest", "domain": "Methodology-native-candidate/v1", "value": V("candidate")},
-                integrationReceipt=G(V("integration"), "/receipt")))))
+                integrationReceipt=G(V("current"), "/integrationReceipt")))))
 
     # A pair collision repairs the later candidate first. An unmet whole-set
     # coverage obligation can require every candidate; the old native population
@@ -260,7 +296,8 @@ def compile_laboratory(methodology, operation_ids, profile_id, task_operation, n
 
     dispatch = Require(C(False), C(None), "recognized-authenticated-Methodology-experiment-phase")
     stages = {"select": selection, "begin-candidate": begin, "construct-subset": construct, "fit-subset": fit_step,
-        "test-subset": test_subset, "finish-candidate": finish_candidate, "prepare-population-selection": prepare_selection,
+        "test-subset": test_subset, "finish-candidate": finish_candidate, "discover-variables": discover_variables,
+        "finalize-candidate": finalize_candidate, "prepare-population-selection": prepare_selection,
         "select-population": selection_step, "compare-population": population, "realize": realize,
         "finished": V("search"), "blocked": V("search")}
     for phase, body in reversed(list(stages.items())):
