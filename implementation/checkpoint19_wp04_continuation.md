@@ -1644,6 +1644,14 @@ continuation. No other branch is merged or changed.
   transparency and lighting are not inferred. Future source fixtures
   were not executed.
 
+- E04 now proves exact finite thickness contact on certain independently
+  deforming surface pairs, not only common rigid motion. The authored
+  material points retain an exact finite relative offset, and the
+  actual independently checked outward support planes exclude any
+  nearer surface regions over the cell. Unsupported changing gap
+  directions and continuous loads remain separate. Future source
+  fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

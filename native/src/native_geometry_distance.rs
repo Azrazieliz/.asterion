@@ -85,6 +85,22 @@ fn anchor_square(first:&ExactTriangle,second:&ExactTriangle,weights:[[f64;3];2],
     Ok(Some((distance,a.mul(&one,&one)?)))
 }
 
+pub(crate) fn exact_radius_distance_order(distance:Point,radii:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<Ordering>{
+    if distance.into_iter().any(|v|!v.is_finite())||radii.into_iter().any(|v|!v.is_finite()||v<0.){
+        return Err("E_TYPE: actual finite material difference and isotropic radii".into());
+    }
+    b.reserve(EXACT_SCRATCH)?;
+    let result=(||->Result<Ordering>{
+        let mut a=Arithmetic{budget:b,cancel:c};
+        let e=exponent(distance.into_iter().chain(radii));
+        let p=a.vector(distance,e)?;let squared=a.dot(&p,&p)?;
+        let r=a.scaled(radii[0],e)?;let z=a.scaled(radii[1],e)?;
+        let sum=a.add(&r,&z)?;let threshold=a.mul(&sum,&sum)?;
+        a.compare(&squared,&threshold)
+    })();
+    b.release(EXACT_SCRATCH);result
+}
+
 pub(crate) struct EnvelopeMetric{
     pub thickness:Ordering,pub observation:Option<Ordering>,pub square_metres:[f64;2],
     pub feature:&'static str,pub indices:[usize;3],pub author_anchors_at_minimum:bool,
