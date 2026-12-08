@@ -1071,6 +1071,220 @@ async function durableCreator(initial, box, owner, expanded, automaticallyRun = 
   controls.append(proceed, pause, cancel, preview, button("Refresh", async () => draw(await request("inspect")))); await draw(initial);
   if (automaticallyRun && live && !terminal(latest.phase)) run().catch(error);
 }
+
+/** E09 owner review is a contextual Laboratory workspace, not a taxonomy
+ * destination. All durable state and identity decisions remain in WP07. */
+function researchScope(file, capability) {
+  const pin = nativePin(file);
+  if (file.profile !== "E09" || capability?.protocol !== "asterion.research-view/1" || capability.available !== true ||
+      capability.namespace !== pin.namespace || capability.revision !== pin.revision || pin.outputView || pin.hostView)
+    return null;
+  return { namespace: pin.namespace, revision: pin.revision, ownerSubmission: capability.ownerSubmission === true,
+    canonicalAdmission: capability.canonicalAdmission === true };
+}
+function researchRequest(scope, run, operation, fields = {}) {
+  const allowed = new Set(["start","inspect","advance","review","continueResearch","select","placement","submit","admit","cancel"]);
+  if (!allowed.has(operation) || !run || typeof run !== "string") throw new Error("Unbound native research operation.");
+  // A browser never submits host receipts, paths, discovery contents, keys
+  // or K07 mutation payloads. Those belong to the authorized opening host.
+  return rpc("nativeResearch", { ...fields, operation, run, namespace: scope.namespace, consumerRevision: scope.revision }).then(value => {
+    if (value.protocol !== "asterion.native-research/1" || value.run !== run || !Number.isSafeInteger(value.sequence) || value.sequence < 0)
+      throw new Error("Actual retained research checkpoint does not match this run.");
+    return value;
+  });
+}
+function researchChoice(parent, label, options) {
+  const row=el("label",label,"parameter"), select=el("select");
+  for (const option of options) {const node=el("option",option.label);node.value=String(select.options.length);select.append(node);}
+  row.append(select);parent.append(row);
+  return {node:select,value:()=>options[Number(select.value)]?.value};
+}
+function researchCheck(parent,label) {
+  const row=el("label",null,"parameter"), input=el("input");input.type="checkbox";
+  row.append(input,document.createTextNode(label));parent.append(row);return input;
+}
+function researchModal(title, build) {
+  const dialog=el("dialog",null,"native-creator-form"), pane=el("div",null,"card-body");
+  pane.append(el("h2",title));dialog.append(pane);document.body.append(dialog);
+  const close=()=>{if(dialog.open)dialog.close();dialog.remove();};
+  dialog.addEventListener("cancel",e=>{e.preventDefault();close();});
+  try { build(pane,close,dialog);dialog.showModal(); } catch(problem) {close();throw problem;}
+  return close;
+}
+async function researchPortrait(item, mount, alive) {
+  const source=item?.source,handle=source?.resource;
+  if (!handle?.object || !handle.namespace || !handle.revision || !source.mime?.startsWith("image/") ||
+      !/^[0-9a-f]{64}$/.test(source.sha256) || !Number.isSafeInteger(source.bytes) || source.bytes <= 0)
+    throw new Error("No exact original portrait resource is retained.");
+  const pin=nativePin(handle,handle);
+  const actual=await rpc("nativeQuery",{...pin,operation:"resourceInfo",id:handle.object});
+  if(actual.info?.sha256!==source.sha256||actual.info?.size!==source.bytes||actual.info?.mime!==source.mime)
+    throw new Error("Retained original portrait descriptor changed.");
+  if(!alive())return;
+  const image=el("img",null,"research-portrait");image.alt="Actual retained original portrait";image.loading="lazy";
+  image.src=mediaURL({...handle,resource:handle.object,mime:source.mime},{handle});
+  image.onerror=()=>{if(alive())mount.replaceChildren(el("p","Original image cannot be read with the current source grant.","unavailable"));};
+  mount.replaceChildren(image,el("p",item.identityVerified===true?"Native identity observation recorded; owner review remains separate.":"Unverified original portrait.","caption"));
+}
+function showResearchPortrait(item) {
+  researchModal("Retained original portrait",(pane,close,dialog)=>{
+    const preview=el("div",null,"research-original");pane.append(preview,button("Close",close));
+    preview.textContent="Reading actual original…";researchPortrait(item,preview,()=>dialog.isConnected).catch(problem=>{if(dialog.isConnected)unavailable(preview,problem.message);});
+  });
+}
+function launchResearch(scope, mount) {
+  const pin={...scope};
+  researchModal("Series and character research",(pane,close,dialog)=>{
+    const mode=researchChoice(pane,"Research objective",[{label:"Investigate a new series",value:"add-series"},{label:"Update characters in an existing SE",value:"update-characters"}]);
+    const input=el("input"), locale=el("input"), previous=el("input");input.type=locale.type=previous.type="text";
+    input.placeholder="Series title or exact existing SE identifier";locale.value=navigator.language||"en";
+    previous.placeholder="Existing durable run (optional)";
+    for(const [label,control] of [["Series reference",input],["Evidence language",locale],["Resume run",previous]]){
+      const row=el("label",label,"parameter");row.append(control);pane.append(row);
+    }
+    const message=el("p","Suggestions are not owner decisions. Canonical admission is a separately authorized operation.","caption");pane.append(message);
+    pane.append(button("Open research",async node=>{
+      node.disabled=true;
+      try{
+        const resume=previous.value.trim(),reference=input.value.trim(),language=locale.value.trim();
+        if(!resume&&(!reference||!language))throw new Error("Enter the actual series reference and evidence language.");
+        const run=resume||"research-"+crypto.randomUUID(), selected=mode.value();
+        const fields=resume?{}:{mode:selected,reference,locale:language,...(selected==="update-characters"?{series:reference}:{})};
+        const actual=await researchRequest(pin,run,resume?"inspect":"start",fields);
+        if(!dialog.isConnected||state.file?.namespace!==pin.namespace||state.file?.revision!==pin.revision||state.section!=="laboratory")return;
+        close();mount.replaceChildren();durableResearch(actual,pin,mount);
+      }catch(problem){if(dialog.isConnected){message.textContent=problem.message;node.disabled=false;}}
+    },"primary"),button("Close",close));
+  });
+}
+function durableResearch(initial,scope,mount) {
+  const run=initial.run, section=el("section",null,"native-task research-workspace"), heading=el("h3","Series and character research"),
+    status=el("p",null,"copy"), detail=el("p",null,"caption"), controls=el("div",null,"actions"), series=el("div"), roster=el("div");
+  section.append(heading,status,detail,controls,series,roster);mount.append(section);
+  let latest=initial, live=true, busy=false, offset=0, generation=0;const PAGE=8;
+  retain(()=>{live=false;generation++;},false);
+  const active=()=>live&&state.file?.namespace===scope.namespace&&state.file?.revision===scope.revision;
+  async function change(operation, fields={}) {
+    if(busy||!active())return;busy=true;
+    const captured=latest;section.setAttribute("aria-busy","true");for(const b of section.querySelectorAll("button"))b.disabled=true;
+    try{
+      const payload={...fields,...(operation==="inspect"?{}:{expectedSequence:captured.sequence}),
+        ...(["select","placement","submit"].includes(operation)?{proposalDigest:captured.proposalDigest}:{})};
+      const next=await researchRequest(scope,run,operation,payload);if(!active())return;latest=next;busy=false;draw();
+    }catch(problem){if(active()){busy=false;draw();detail.textContent=problem.message;}}
+    finally{section.removeAttribute("aria-busy");}
+  }
+  const decide=(row,decision,choice)=>change("select",{keys:[row.key],decision,...(choice?{identityChoices:{[row.key]:choice}}:{})});
+  function inspect(row) {
+    researchModal("Candidate evidence",(pane,close)=>{
+      pane.append(el("h3",row.name),valueView({aliases:row.aliases,affiliations:row.affiliations,classificationAlternatives:row.classificationAlternatives,
+        continuity:row.continuity,transformations:row.transformations,identityAlternatives:row.identityAlternatives,canonicalMatches:row.canonicalMatches,
+        evidence:row.evidence,unresolved:row.unresolved,portraitAttributions:row.portraitAttributions,portraitAttributionConflicts:row.portraitAttributionConflicts}));
+      for(const [i,item] of (row.portraits||[]).entries())pane.append(button("Inspect original "+(i+1)+" · "+(item.identityVerified?"native observation":"unverified"),()=>showResearchPortrait(item)));
+      pane.append(button("Close",close));
+    });
+  }
+  function include(row) {
+    const captured=latest.sequence,digest=latest.proposalDigest;
+    researchModal("Include "+row.name,(pane,close)=>{
+      const matches=row.canonicalMatches?.entries||[], identities=[{label:"Distinct new identity",value:null},
+        ...matches.filter(x=>x.lifecycle!=="retired").map(x=>({label:x.canonicalId+" · "+x.canonicalName,value:x.canonicalId}))];
+      const identity=researchChoice(pane,"Investigated identity",identities);
+      const distinct=researchCheck(pane,"Confirm distinct identity despite existing matches");
+      const portraits=row.portraits||[], portrait=researchChoice(pane,"Original portrait for reviewed identity",[
+        {label:"Let the native witness choose a compatible verified original",value:null},
+        ...portraits.map((x,i)=>({label:"Original "+(i+1)+" · "+(x.identityVerified?"native observation":"unverified"),value:x}))]);
+      const preview=el("div",null,"research-original");pane.append(preview);
+      let selection=0;portrait.node.onchange=()=>{const token=++selection,item=portrait.value();preview.replaceChildren();
+        if(item)researchPortrait(item,preview,()=>preview.isConnected&&token===selection).catch(problem=>{if(preview.isConnected&&token===selection)unavailable(preview,problem.message);});};
+      pane.append(button("Inspect selected original",()=>{const item=portrait.value();if(item)showResearchPortrait(item);}));
+      const ack=researchCheck(pane,"I explicitly acknowledge unavailable or unresolved visual evidence if no compatible verified portrait exists");
+      pane.append(button("Record inclusion",async()=>{
+        if(!active()||captured!==latest.sequence||digest!==latest.proposalDigest)throw new Error("Research evidence has changed. Reopen this candidate.");
+        const canonicalId=identity.value(), item=portrait.value();
+        if(!canonicalId&&matches.length&&!distinct.checked)throw new Error("Explicitly resolve the existing identity alternatives.");
+        const choice={mode:canonicalId?"existing":"new",...(canonicalId?{canonicalId}:{distinctFromMatches:distinct.checked}),
+          ...(item?{portraitSha256:item.source.sha256}:{}),acknowledgeUnverifiedPortrait:ack.checked};
+        close();await decide(row,"include",choice);
+      },"primary"),button("Back",close));
+    });
+  }
+  function choosePlacement(placement) {
+    const captured=latest.sequence,digest=latest.proposalDigest, names=placement.names||[], matches=placement.canonicalMatches?.entries||[],
+      related=placement.relatedCanonicalMatches?.entries||[], relations=placement.relations||[];
+    researchModal("Choose series placement",(pane,close)=>{
+      const choices=matches.filter(x=>x.lifecycle!=="retired").map(x=>({label:"Existing "+x.canonicalId+" · "+x.canonicalName,value:{mode:"existing",canonicalId:x.canonicalId}}));
+      if(latest.objective?.mode==="add-series")for(const name of names){
+        choices.push({label:"New independent series · "+name,value:{mode:"new-root",name}});
+        for(const entry of related){const parentId=entry.franchise||entry.canonicalId;if(!parentId||entry.lifecycle==="retired")continue;
+          for(const [relation,link] of relations.entries())if(!link.contested&&choices.length<256)choices.push({label:"New child "+name+" · "+parentId+" · "+link.role,value:{mode:"new-child",name,parentId,relation}});
+        }
+      }
+      if(!choices.length){unavailable(pane,"No currently investigated series placement is available.");pane.append(button("Close",close));return;}
+      const choice=researchChoice(pane,"Actual investigated series choices",choices), distinct=researchCheck(pane,"Confirm a distinct series despite existing alternatives"),
+        aliases=names.map(name=>({name,control:researchCheck(pane,"Admit investigated alias: "+name)}));
+      pane.append(valueView({relations,canonicalAlternatives:matches,relatedCanonicalMatches:related}));
+      pane.append(button("Record placement",async()=>{
+        if(!active()||captured!==latest.sequence||digest!==latest.proposalDigest)throw new Error("Research evidence has changed. Reopen placement.");
+        const value={...choice.value()};if(value.mode!=="existing"){value.aliases=aliases.filter(x=>x.control.checked).map(x=>x.name);value.distinctFromMatches=distinct.checked;}
+        close();await change("placement",{placement:value});
+      },"primary"),button("Back",close));
+    });
+  }
+  function draw(){
+    if(!active())return;const page=++generation,phase=latest.phase,proposal=latest.proposal,admission=latest.admission,objective=latest.objective||{};
+    status.textContent=(objective.reference||"Research")+" · "+words(phase)+" · checkpoint "+latest.sequence+" · Run: "+run;
+    detail.textContent=(latest.knowledgeOperationallyAdmitted?"Native report records operational Knowledge admission.":"Research and owner decisions do not themselves establish operational Knowledge.")+
+      (latest.boundedFrontierExhausted?" The bounded frontier is exhausted, not a proof of complete research.":"")+
+      (latest.boundedStop?" "+display(latest.boundedStop):"")+
+      (phase==="awaiting-host"?" Waiting for the opening host's authenticated discovery/acquisition receipt.":"")+
+      (admission?.blocked?" "+display(admission.blocked):"");
+    controls.replaceChildren(button("Refresh retained checkpoint",()=>change("inspect")));series.replaceChildren();roster.replaceChildren();
+    if(phase==="investigating"){controls.append(button("Investigate next native step",()=>change("advance"),"primary"));if(proposal)controls.append(button("Review current evidence",()=>change("review")));}
+    if(phase==="review"){
+      controls.append(button("Continue investigating",()=>change("continueResearch")));
+      if(scope.ownerSubmission){const submit=button("Authorize reviewed series and roster",()=>researchModal("Submit owner decisions",(pane,close)=>{
+        pane.append(el("p","Authorize only the retained inclusion and exclusion decisions and selected series placement. Unreviewed candidates remain undecided. Canonical admission is separate.","copy"),
+          button("Authorize",async()=>{close();await change("submit");},"primary"),button("Back",close));
+      }),"primary");submit.disabled=!latest.placementDecision||(latest.staleSelections||[]).length>0;controls.append(submit);}
+    }
+    if(phase==="submitted")controls.append(button("Record authorized selection and learn preferences",()=>change("advance"),"primary"));
+    if(["approved","admitting"].includes(phase)&&scope.canonicalAdmission)controls.append(button("Continue authorized canonical admission",()=>change("admit"),"primary"));
+    if(["investigating","review","awaiting-host"].includes(phase))controls.append(button("Cancel investigation",()=>researchModal("Cancel investigation?",(pane,close)=>{
+      pane.append(el("p","Retained evidence and previous decisions are not silently replaced."),button("Cancel investigation",async()=>{close();await change("cancel");}),button("Back",close));
+    })));
+    if(admission){series.append(el("h4","Canonical outcome"));if(admission.series)series.append(el("p",display(admission.series)));
+      series.append(el("p",Object.keys(admission.characters||{}).length+" actual Character admission records; operational construction remains separate.","caption"));}
+    if(!proposal)return;
+    const placement=proposal.placement||{};series.append(el("h4","Series placement"));
+    if(latest.placementDecision)series.append(valueView(latest.placementDecision));
+    if(phase==="review"&&scope.ownerSubmission)series.append(button("Choose investigated series placement",()=>choosePlacement(placement)));
+    const candidates=proposal.candidates||[], stale=latest.staleSelections||[];
+    roster.append(el("h4",candidates.length+" investigated candidates"),el("p",stale.length+" selections require renewed review.","caption"));
+    if(phase==="review"&&scope.ownerSubmission)for(const key of stale.filter(k=>!candidates.some(c=>c.key===k)).slice(0,PAGE))
+      roster.append(button("Withdraw disappeared selection "+key,()=>decide({key},"undecided")));
+    offset=Math.min(offset,Math.max(0,Math.floor((candidates.length-1)/PAGE)*PAGE));
+    const grid=el("div",null,"research-roster");
+    for(const row of candidates.slice(offset,offset+PAGE)){
+      const card=el("article",null,"card-body research-candidate"),original=el("div",null,"research-original"),portraits=row.portraits||[];
+      const first=portraits.find(x=>x.identityVerified===true)||portraits[0];
+      if(first){original.append(el("p","Reading actual retained portrait…","caption"));researchPortrait(first,original,()=>active()&&page===generation&&original.isConnected).catch(problem=>{if(active()&&page===generation)unavailable(original,problem.message);});}
+      else unavailable(original,"No retained original portrait.");
+      card.append(original,el("h3",row.name),el("p",[row.classification||"Unresolved",row.identityConfidence,row.visualConfidence].filter(Boolean).map(words).join(" · "),"caption"),
+        el("p","Affiliation: "+display(row.affiliations)+" · Continuity: "+display(row.continuity),"copy"),
+        el("p","Owner decision: "+words(latest.decisions?.[row.key]||"undecided")+" · Suggestion: "+words(row.recommendation?.suggestion||"undecided"),"copy"),
+        button("Inspect candidate evidence and portrait alternatives",()=>inspect(row)));
+      if(phase==="review"&&scope.ownerSubmission)card.append(button("Include with identity and portrait review",()=>include(row),"primary"),button("Exclude",()=>decide(row,"exclude")),button("Leave undecided",()=>decide(row,"undecided")));
+      grid.append(card);
+    }
+    roster.append(grid);const nav=el("div",null,"actions");
+    if(offset>0)nav.append(button("Previous candidates",()=>{offset=Math.max(0,offset-PAGE);draw();}));
+    if(offset+PAGE<candidates.length)nav.append(button("Next candidates",()=>{offset+=PAGE;draw();}));
+    roster.append(nav);
+  }
+  draw();
+}
+
 async function durableCollection(initial, box, owner, expanded, automaticallyRun = true) {
   const id = initial.run; if (!id) throw new Error("The actual native collection has no durable identity.");
   const section = el("section", null, "native-task"), status = el("p", null, "copy"), detail = el("div", null, "caption"), controls = el("div", null, "actions"), entries = el("div"), output = el("div");
@@ -1883,7 +2097,9 @@ async function showSection(id) {
   if (generation !== state.generation) return; state.file = selected;
   const content = await renderSections(state.file, id); if (generation !== state.generation) return; by("content").replaceChildren();
   if (state.file.missing?.length) by("content").append(el("p", "Required native content or operations for this section are unavailable in this revision.", "incomplete-note"));
-  if (state.file.selectedVersion) by("content").append(el("p", `Version: ${state.file.selectedVersion}`, "copy")); by("content").append(content);
+  if (state.file.selectedVersion) by("content").append(el("p", `Version: ${state.file.selectedVersion}`, "copy"));
+  if(id==="laboratory"){const scope=researchScope(state.file,state.capabilities?.research);if(scope){const panel=el("section",null,"card-body"),output=el("div");panel.append(button("Research series and review characters",()=>launchResearch(scope,output),"primary"),output);by("content").append(panel);}}
+  by("content").append(content);
 }
 async function expand(card) { dispose(true); const scope = viewScope(true); card = { ...card, viewScope: scope, viewPath: [] }; state.card = card; state.selection = card.handle; selectionCaption(); by("expanded-title").textContent = card.title; by("expanded-role").textContent = words(card.role || card.medium); const content = await renderNative(card, true); if (scope.disposed) return; by("expanded-content").replaceChildren(content); if (!by("expanded").open) by("expanded").showModal(); await selectNative(card.handle); }
 function selectionCaption() { const selected = state.selection, parts = [state.card?.title || state.file?.title || "This file"]; if (selected?.feature) parts.push(selected.feature); if (selected?.time !== undefined) parts.push(timeLabel(selected.time)); const quote = selected?.textRange?.text || selected?.text; if (quote) parts.push(`“${quote.slice(0, 100)}”`); by("selection-caption").textContent = parts.join(" · "); }

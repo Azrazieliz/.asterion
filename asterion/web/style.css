@@ -11,3 +11,10 @@
 .native-document-text { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; max-height: 65vh; overflow: auto; padding: 1rem; user-select: text; }
 .native-document .document-nav { display: flex; flex-wrap: wrap; gap: .5rem; max-height: 12rem; overflow: auto; }
 .native-document .view-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+
+/* Native E09 research, retaining the existing Laboratory card hierarchy. */
+.research-roster{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1rem}
+.research-candidate{min-width:0;display:flex;flex-direction:column;gap:.45rem;overflow-wrap:anywhere}
+.research-original{display:grid;justify-items:center;gap:.4rem;min-height:4rem}
+.research-portrait{display:block;width:100%;height:auto;max-height:21rem;object-fit:contain;object-position:center}
+.research-workspace{min-width:0;overflow-wrap:anywhere}
