@@ -651,7 +651,7 @@ impl NativeSession{
     }
     /// Called only with an opening-host-authorized source session by E09.
     /// Never accepts a copied candidate object or a path from a production UI.
-    pub(super) fn retained_methodology_source(&mut self,selection:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+    pub(super) fn retained_methodology_source(&mut self,selection:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<(Value,RestoredBuffers)>{
         if self.output_only||self.source.reader.authority()!=AuthorityState::Authorized||self.source.reader.manifest().manifest.profile!=Some(Profile::Knowledge(2)){
             return Err("E_AUTHORITY: retained original methodology requires the exact trusted K02 source".into());
         }
@@ -662,7 +662,21 @@ impl NativeSession{
         self.action_task_owner_scope(&spec)?;
         self.restore_task_sources(&journal,&spec,b,&cancel)?;self.action_task_scope(&spec)?;
         let restored=self.restore_task_invocation(&journal,&spec,selection,b,&cancel)?;
-        self.methodology_candidate_evidence(&spec,&restored,selection,b,&cancel,true)
+        let evidence=self.methodology_candidate_evidence(&spec,&restored,selection,b,&cancel,true)?;
+        let realization=&evidence["native"]["realization"];
+        let owner=operative::field(realization,"namespace")?;let revision=operative::field(realization,"revision")?;
+        let mut selected=BTreeMap::new();
+        // An artifact of a different population member must never be
+        // admitted through this selected construction's source capability.
+        for artifact in realization["result"]["artifacts"].as_array().into_iter().flatten(){
+            b.branch()?;let id=operative::field(artifact,"id")?;
+            let key=(owner.to_owned(),revision.to_owned(),id.to_owned());
+            let buffer=restored.buffers.get(&key).ok_or("E_INTEGRITY: selected original artifact has no authenticated checkpoint bytes")?;
+            if artifact["bytes"]!=buffer.descriptor()||buffer.len()==0||selected.insert(key,buffer.clone()).is_some(){
+                return Err("E_INTEGRITY: selected original artifact descriptor or identity changed".into());
+            }
+        }
+        Ok((evidence,selected))
     }
     fn inspect_methodology_candidate(&self,journal:&Journal,spec:&TaskSpec,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         if q.as_object().is_none_or(|fields|fields.keys().any(|key|!matches!(key.as_str(),"method"|"operation"|"namespace"|"revision"|"expected"|"task"|"checkpoint"|"stage"|"index"|"pointer"|"after"|"limit"|"budget"))){
