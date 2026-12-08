@@ -47,9 +47,30 @@ def gesture_model(value,evidence,*,require_acquired=True):
         if not finite(channel["minimum"])<finite(channel["maximum"]) or not channel["minimum"]<=finite(channel["baseline"])<=channel["maximum"] or finite(channel["baselineWeight"])<=0 or finite(channel["smoothingSeconds"])<0:
             fail("invalid_gesture_law","Gesture baseline, domain and smoothing law are incompatible")
     ids=set()
+    def phone_selector(selector):
+        if not isinstance(selector,dict) or not isinstance(selector.get("features"),dict):
+            fail("invalid_gesture_law","Gesture selectors require explicit phonetic conditions")
+        locale=selector.get("language")
+        if locale is not None and (not isinstance(locale,str) or not locale):
+            fail("invalid_gesture_law","A language-conditioned articulation needs an actual locale")
+        if not 0 <= finite(selector.get("minimumStress",0)) <= finite(selector.get("maximumStress",1)) <= 1:
+            fail("invalid_gesture_law","Gesture stress selectors require an ordered normalized domain")
     for rule in result["rules"]:
-        if not rule.get("id") or rule["id"] in ids or not isinstance(rule.get("selector",{}).get("features"),dict) or not rule.get("targets") or not set(rule["targets"])<=names:
+        if not rule.get("id") or rule["id"] in ids or not rule.get("targets") or not set(rule["targets"])<=names:
             fail("invalid_gesture_law","Each actual gesture rule must target declared channels with explicit phonetic conditions")
+        selector=rule.get("selector")
+        phone_selector(selector)
+        for side in ("previous","next"):
+            if side not in selector:
+                continue
+            context=selector[side]
+            if isinstance(context,dict) and context.get("kind")=="adjacent-phone":
+                phone_selector(context.get("phone"))
+                if finite(context.get("maximumGapSeconds")) >= 0:
+                    continue
+            elif context=={"kind":"utterance-edge"}:
+                continue
+            fail("invalid_gesture_law","Adjacent gesture contexts need an explicit phone and gap or an utterance edge",side=side)
         ids.add(rule["id"])
         if finite(rule["priority"])<=0 or finite(rule["anticipationSeconds"])<0 or finite(rule["releaseSeconds"])<0:
             fail("invalid_gesture_law","Concurrent gesture priorities and overlap times must be admissible")

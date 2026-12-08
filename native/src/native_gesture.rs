@@ -17,6 +17,31 @@ struct Channel<'a>{id:&'a str,semantic:&'a str,min:f64,max:f64,baseline:f64,weig
 struct Rule<'a>{id:&'a str,selector:&'a Value,targets:&'a serde_json::Map<String,Value>,priority:f64,before:f64,after:f64}
 struct Model<'a>{channels:Vec<Channel<'a>>,rules:Vec<Rule<'a>>}
 struct Performance<'a>{rate:usize,samples:usize,units:&'a Vec<Value>}
+fn checked_phone_selector(selector:&Value)->Result<()> {
+    object(selector)?;
+    object(&selector["features"])?;
+    if !selector["language"].is_null(){string(&selector["language"])?;}
+    let minimum=selector.get("minimumStress").map(number).transpose()?.unwrap_or(0.);
+    let maximum=selector.get("maximumStress").map(number).transpose()?.unwrap_or(1.);
+    if !(0. ..=1.).contains(&minimum)||!(minimum..=1.).contains(&maximum){
+        return Err("E_RANGE: ordered normalized stress selector".into());
+    }
+    Ok(())
+}
+fn checked_neighbour(neighbour:&Value)->Result<()> {
+    object(neighbour)?;
+    match neighbour["kind"].as_str(){
+        Some("utterance-edge") if neighbour.as_object().is_some_and(|o|o.len()==1)=>Ok(()),
+        Some("adjacent-phone") => {
+            checked_phone_selector(&neighbour["phone"])?;
+            if number(&neighbour["maximumGapSeconds"])?<0.{
+                return Err("E_RANGE: nonnegative actual interphone gap".into());
+            }
+            Ok(())
+        }
+        _=>Err("E_TYPE: actual adjacent-phone or utterance-edge gesture selector".into()),
+    }
+}
 fn model(value:&Value)->Result<Model<'_>>{
     if value["schema"]!="asterion.gesture-law/1"{return Err("E_TYPE: owned articulatory gesture law".into());}
     let mut ids=BTreeSet::new();let mut semantics=BTreeSet::new();let mut channels=Vec::new();
@@ -31,8 +56,8 @@ fn model(value:&Value)->Result<Model<'_>>{
     if channels.is_empty(){return Err("E_SCOPE: no actual gesture channels".into());}
     let mut rule_ids=BTreeSet::new();let mut rules=Vec::new();
     for row in array(&value["rules"])?{
-        let id=string(&row["id"])?;let selector=&row["selector"];object(selector)?;object(&selector["features"])?;
-        if !selector["language"].is_null(){string(&selector["language"])?;}
+        let id=string(&row["id"])?;let selector=&row["selector"];checked_phone_selector(selector)?;
+        for side in ["previous","next"]{if let Some(neighbour)=selector.get(side){checked_neighbour(neighbour)?;}}
         let targets=object(&row["targets"])?;let priority=number(&row["priority"])?;let before=number(&row["anticipationSeconds"])?;let after=number(&row["releaseSeconds"])?;
         if !rule_ids.insert(id)||targets.is_empty()||priority<=0.||before<0.||after<0.{return Err("E_RANGE: actual gesture rule and overlap support".into());}
         for(k,v)in targets{let c=channels.iter().find(|c|c.id==k).ok_or("E_SCOPE: gesture rule channel")?;let n=number(v)?;
@@ -51,22 +76,41 @@ fn performance(value:&Value)->Result<Performance<'_>>{
         let stress=number(&unit["stress"])?;if !(0. ..=1.).contains(&stress){return Err("E_RANGE: actual phone stress".into());}}
     Ok(Performance{rate,samples,units})
 }
-fn matches(selector:&Value,unit:&Value)->Result<bool>{
+fn phone_matches(selector:&Value,unit:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<bool>{
+    budget.charge(6,cancel)?;
     if !selector["language"].is_null()&&selector["language"]!=unit["language"]{return Ok(false);}
     for(k,v)in object(&selector["features"])?{
-        if let Some(features)=unit["features"].as_array(){let presence=features.iter().any(|f|f.as_str()==Some(k));
+        if let Some(features)=unit["features"].as_array(){budget.charge(features.len() as u64+1,cancel)?;
+            let presence=features.iter().any(|f|f.as_str()==Some(k));
             if v.as_bool()!=Some(presence){return Ok(false);}}
-        else if unit["features"].get(k)!=Some(v){return Ok(false);}}
+        else{budget.charge(1,cancel)?;if unit["features"].get(k)!=Some(v){return Ok(false);}}}
     if let Some(minimum)=selector.get("minimumStress"){if number(&unit["stress"])?<number(minimum)?{return Ok(false);}}
     if let Some(maximum)=selector.get("maximumStress"){if number(&unit["stress"] )?>number(maximum)?{return Ok(false);}}
     Ok(true)
 }
+fn matches(selector:&Value,p:&Performance<'_>,i:usize,budget:&mut Budget,cancel:&AtomicBool)->Result<bool>{
+    let unit=&p.units[i];
+    if !phone_matches(selector,unit,budget,cancel)?{return Ok(false);}
+    for (side,next) in [("previous",false),("next",true)]{
+        let Some(context)=selector.get(side)else{continue;};
+        let other=if next{p.units.get(i+1)}else{i.checked_sub(1).and_then(|index|p.units.get(index))};
+        match (context["kind"].as_str(),other) {
+            (Some("utterance-edge"),None)=>{},
+            (Some("adjacent-phone"),Some(other))=>{
+                let gap=if next{count(&other["startSample"])?-count(&unit["endSample"])?}
+                    else{count(&unit["startSample"])?-count(&other["endSample"])?};
+                if gap as f64/p.rate as f64>number(&context["maximumGapSeconds"])?||
+                    !phone_matches(&context["phone"],other,budget,cancel)?{return Ok(false);}
+            },
+            _=>return Ok(false),
+        }
+    }
+    Ok(true)
+}
 fn smoothstep(x:f64)->f64{let x=x.clamp(0.,1.);x*x*(3.-2.*x)}
-fn support(rule:&Rule<'_>,unit:&Value,sample:usize,rate:usize)->Result<f64>{
-    if !matches(rule.selector,unit)?{return Ok(0.);}
-    let a=count(&unit["startSample"])? as f64/rate as f64;let b=count(&unit["endSample"])? as f64/rate as f64;let t=sample as f64/rate as f64;
-    Ok(rule.priority*if t<a{if rule.before==0.{0.}else{smoothstep((t-a+rule.before)/rule.before)}}
-        else if t>b{if rule.after==0.{0.}else{smoothstep((b+rule.after-t)/rule.after)}}else{1.})
+fn support(rule:&Rule<'_>,a:f64,b:f64,t:f64)->f64{
+    rule.priority*if t<a{if rule.before==0.{0.}else{smoothstep((t-a+rule.before)/rule.before)}}
+        else if t>b{if rule.after==0.{0.}else{smoothstep((b+rule.after-t)/rule.after)}}else{1.}
 }
 fn times(p:&Performance<'_>,policy:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Vec<usize>>{
     let step=count(&policy["stepSamples"])?;let maximum=count(&policy["maximumFrames"])?;
@@ -94,10 +138,22 @@ fn solve(channel:&Channel<'_>,clock:&[usize],rate:usize,weights:&[f64],right:&[f
     budget.release(bytes(n,40)?);Ok(rhs)
 }
 fn weights(m:&Model<'_>,p:&Performance<'_>,clock:&[usize],channel:&Channel<'_>,budget:&mut Budget,cancel:&AtomicBool)->Result<(Vec<f64>,Vec<Vec<f64>>)>{
-    let n=clock.len();budget.reserve(bytes(n,m.rules.len().checked_add(1).and_then(|n|n.checked_mul(8)).ok_or("E_LIMIT: gesture basis")?)?)?;
+    let n=clock.len();let cell_bytes=m.rules.len().checked_add(1).and_then(|n|n.checked_mul(8)).ok_or("E_LIMIT: gesture basis")?;
+    budget.reserve(bytes(n,cell_bytes)?.checked_add(bytes(m.rules.len(),std::mem::size_of::<Vec<f64>>())?).ok_or("E_LIMIT: gesture basis rows")?)?;
     let mut totals=vec![channel.weight;n];let mut basis=vec![vec![0.;n];m.rules.len()];
+    let seconds=|sample:usize|sample as f64/p.rate as f64;
     for(ri,rule)in m.rules.iter().enumerate(){if !rule.targets.contains_key(channel.id){continue;}
-        for(i,&t)in clock.iter().enumerate(){for unit in p.units{budget.charge(20+object(&rule.selector["features"])?.len()as u64,cancel)?;basis[ri][i]+=support(rule,unit,t,p.rate)?;}totals[i]+=basis[ri][i];}}
+        // Check sparse phonological context once per phone. Only visit knots
+        // in that gesture's actual anticipation/hold/release support.
+        for(ui,unit)in p.units.iter().enumerate(){if !matches(rule.selector,p,ui,budget,cancel)?{continue;}
+            let a=seconds(count(&unit["startSample"])?);let b=seconds(count(&unit["endSample"])?);
+            budget.charge((n.ilog2() as u64+2)*8,cancel)?;
+            let first=clock.partition_point(|sample|seconds(*sample)<a-rule.before);
+            let last=clock.partition_point(|sample|seconds(*sample)<=b+rule.after);
+            for i in first..last{budget.charge(20,cancel)?;basis[ri][i]+=support(rule,a,b,seconds(clock[i]));}
+        }
+        for (total,weight) in totals.iter_mut().zip(&basis[ri]){budget.charge(2,cancel)?;*total+=weight;}
+    }
     Ok((totals,basis))
 }
 pub fn trajectory(value:&Value,performance_value:&Value,policy:&Value,budget:&mut Budget,cancel:&AtomicBool)->Result<Value>{
@@ -241,6 +297,29 @@ mod future_acceptance{
         let before=frames.iter().find(|f|f["sample"]==30).unwrap()["values"]["gesture:opening"].as_f64().unwrap();assert!(before>0.);
         let early=frames.iter().find(|f|f["sample"]==100).unwrap()["values"]["gesture:opening"].as_f64().unwrap();
         let late=frames.iter().find(|f|f["sample"]==250).unwrap()["values"]["gesture:opening"].as_f64().unwrap();assert!(early>late);
+    }
+    #[test]
+    fn phonological_context_changes_target_and_never_crosses_unadmitted_pause(){
+        let mut law=law();law["channels"][0]["smoothingSeconds"]=json!(0.);
+        law["rules"][0]["selector"]["previous"]=json!({"kind":"utterance-edge"});
+        law["rules"][0]["selector"]["next"]=json!({"kind":"adjacent-phone","maximumGapSeconds":0.005,"phone":{"features":{"class":"closed"},"language":"test"}});
+        let mut p=performance_();
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(1_000_000_000,1_000_000_000);
+        let sample=|law:&Value,p:&Value,b:&mut Budget| {
+            let result=trajectory(law,p,&policy(),b,&cancel).unwrap();
+            result["frames"].as_array().unwrap().iter().find(|f|f["sample"]==100).unwrap()["values"]["gesture:opening"].as_f64().unwrap()
+        };
+        assert!((sample(&law,&p,&mut b)-0.8/1.01).abs()<1e-12);
+        p["units"][1]["startSample"]=json!(185);
+        assert!((sample(&law,&p,&mut b)-0.8/1.01).abs()<1e-12); // exact 5 ms
+        p["units"][1]["startSample"]=json!(186);
+        assert_eq!(sample(&law,&p,&mut b),0.);
+        p["units"][1]["startSample"]=json!(180);
+        p["units"][1]["language"]=json!("another-admitted-locale");
+        assert_eq!(sample(&law,&p,&mut b),0.);
+        p["units"][1]["language"]=json!("test");
+        p["units"].as_array_mut().unwrap().insert(0,json!({"startSample":0,"endSample":50,"language":"test","features":{"class":"closed"},"stress":0.}));
+        assert_eq!(sample(&law,&p,&mut b),0.);
     }
     #[test]
     fn exact_observed_target_fit_and_independent_source_rejection(){
