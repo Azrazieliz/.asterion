@@ -636,7 +636,9 @@ final class NativeResultPane {
                     JSONObject result=new JSONObject(file.request(request.toString()));
                     if(result.optJSONObject("correction")==null)throw new IOException("The native operation did not return a correction result.");
                     JSONObject comparison=new JSONObject().put("previousResult",currentOutput).put("currentResult",result);
-                    ui.post(()->{edit.dismiss();if(open){close();openCorrection.accept(comparison);}});
+                    boolean durable="asterion.action-task/1".equals(result.optString("protocol"))&&result.optJSONObject("task")!=null;
+                    if("task".equals(choice.optString("execution"))&&!durable)throw new IOException("No actual durable correction task was admitted.");
+                    ui.post(()->{edit.dismiss();if(open){close();if(durable)startVariation.accept(result,currentOutput);else openCorrection.accept(comparison);}});
                 }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);failure.report(e);}});}});
             }));edit.show();
         }
