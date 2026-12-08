@@ -2,7 +2,7 @@
   "schema": "asterion.remaining-source-defects/1",
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
-  "branch": "implementation/checkpoint19-code-only",
+  "branch": "implementation/checkpoint19-wp09-integration",
   "inventory": {
     "requirements": 102,
     "architecture_decisions": 93,
@@ -16,7 +16,7 @@
   "product_executed": false,
   "tests_executed": false,
   "acquisition_executed": false,
-  "status": "Active remaining source defects are listed in defects; resolved_source_defects preserves exact bounded repairs with no executed acceptance claim. Individual controlling source-audit rows remain binding.",
+  "status": "Completed source handoffs integrated; individual bounded repairs preserved, remaining source gaps explicitly open; no empirical acceptance.",
   "defects": [
     {
       "id": "ASRC-007",
@@ -26,11 +26,16 @@
         "asterion/owned/illustration_native.py",
         "asterion/owned/visual_tiling_native.py",
         "asterion/owned/radiance_tiling_native.py",
-        "native/src/owned_codec.rs"
+        "native/src/owned_codec.rs",
+        "native/src/owned_image_resource.rs",
+        "native/src/owned_image_stream.rs",
+        "native/src/native_kernels.rs",
+        "native/src/native_session.rs"
       ],
       "state": "open",
       "source_complete": false,
-      "runtime_verified": false
+      "runtime_verified": false,
+      "wp09": "Integrated actual authenticated range/tile PNG/JPEG/WebP still acquisition, admitted color paths and visual production. Unsupported compressed formats, additional source profiles and final producer/consumer verification remain explicit; do not treat entire ASRC-007 as closed."
     },
     {
       "id": "ASRC-008",
@@ -44,7 +49,8 @@
       ],
       "state": "open",
       "source_complete": false,
-      "runtime_verified": false
+      "runtime_verified": false,
+      "wp09": "WP04 final handoff outstanding; preserve actual independent swept-geometry/contact and animation source on its owner branch until ready."
     },
     {
       "id": "ASRC-012",
@@ -98,7 +104,8 @@
       ],
       "state": "open",
       "source_complete": false,
-      "runtime_verified": false
+      "runtime_verified": false,
+      "wp09": "WP04 K01 and WP07 K02/E09 handoffs outstanding; completed visual, interface, audio and writing contribution source retained; final multimodal acquisition/calibration/authority and interoperability require review."
     },
     {
       "id": "ASRC-013",
@@ -113,7 +120,8 @@
       ],
       "state": "open",
       "source_complete": false,
-      "runtime_verified": false
+      "runtime_verified": false,
+      "wp09": "Integrated WP03 durable visual observations, WP08 full-product frozen allocation/independent review source, and acceleration future fixtures. Exact all-observable D01–D29/G01–G17 executable recipe and process/offline/device evidence audit remains open; no gate empirically passed."
     }
   ],
   "external_dependencies": [
@@ -122,12 +130,55 @@
       "definition": "native/android/nexus-corpus-contract-v1.json",
       "owner": "separate Nexus specialist",
       "state": "required-partner-implementation-and-interoperability-evidence",
-      "asterion_consumer_source": "connected-unexecuted"
+      "asterion_consumer_source": "connected-unexecuted",
+      "partner_reconciliation": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json"
     },
     {
       "contract": "official Qualcomm QAIRT QNN/HTP and Android NDK/Vulkan SDK linkage",
-      "state": "later-authorized-build-device-qualification",
-      "training_backend": "owned Vulkan/NEON/CPU; QNN source dispatch is inference only"
+      "state": "source-integrated-official-lock-license-build-device-qualification-deferred",
+      "training_backend": "Owned Vulkan/NEON/CPU; source-authored explicit eligible QNN/HTP matrix adjoints integrated, no blanket NPU training claim.",
+      "missingRootDirectDependencies": [
+        {
+          "name": "zstd",
+          "declaredVersion": "0.13"
+        },
+        {
+          "name": "unicode-normalization",
+          "declaredVersion": "0.1"
+        },
+        {
+          "name": "unicode-segmentation",
+          "declaredVersion": "1.12"
+        },
+        {
+          "name": "fs2",
+          "declaredVersion": "0.4"
+        },
+        {
+          "name": "cpu-time",
+          "declaredVersion": "1"
+        },
+        {
+          "name": "zip",
+          "declaredVersion": "2.4"
+        },
+        {
+          "name": "serde",
+          "declaredVersion": "1"
+        },
+        {
+          "name": "num-bigint",
+          "declaredVersion": "0.4"
+        },
+        {
+          "name": "symphonia",
+          "declaredVersion": "=0.5.5"
+        },
+        {
+          "name": "flacenc",
+          "declaredVersion": "=0.5.1"
+        }
+      ]
     }
   ],
   "later_authorized_phases": [
@@ -462,5 +513,69 @@
     "continuation": "implementation/checkpoint19_wp05_continuation.md",
     "verification": "Static source only. No builds, tests, production, original acquisition, calibration or device execution.",
     "deferred_next": "WP06 has not started; WP05 must first source-close. WP07–WP09 and branch integration remain separate."
+  },
+  "wp09": {
+    "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
+    "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
+    "reviewedSourceAnchor": "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
+    "sourceComplete": false,
+    "integratedHandoffs": {
+      "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+      "wp03": "369daf0224bceacf3691ca0736147f456a804e54",
+      "wp08": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
+      "sm8850": "335bc41b99907da518b38d95b6189cdd13837def",
+      "qualification": "0c2310ccbde3dd32f1fc482eed51f6fed6c74b68"
+    },
+    "pendingSpecialistHandoffs": {
+      "wp04": {
+        "branch": "implementation/wp04-geometry-motion",
+        "observedHead": "83f2e77f8699074d0c145784e38c8c398bda0493",
+        "mergeBase": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+        "pathsChanged": 186,
+        "uniquePaths": 173,
+        "overlapPaths": [
+          "asterion/knowledge_motion.py",
+          "asterion/knowledge_providers.py",
+          "asterion/owned/artwork_motion_native.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/executable_providers.py",
+          "asterion/owned/motion_native.py",
+          "asterion/owned/motion_verification_native.py",
+          "asterion/owned/production_native.py",
+          "native/Cargo.toml",
+          "native/src/native_kernels.rs",
+          "native/src/native_program.rs",
+          "native/src/owned_codec.rs",
+          "native/src/owned_video.rs"
+        ],
+        "handoff": false,
+        "source": "implementation/checkpoint19_wp04_continuation.md"
+      },
+      "wp07": {
+        "branch": "implementation/wp08-06-intelligence",
+        "observedHead": "a823bccd4654740877773c66e7d1ee7ca084f0af",
+        "mergeBase": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+        "pathsChanged": 60,
+        "uniquePaths": 46,
+        "overlapPaths": [
+          "asterion/knowledge_providers.py",
+          "asterion/owned/executable_providers.py",
+          "implementation/checkpoint19_wp08_continuation.md",
+          "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
+          "native/android/src/org/asterion/runtime/NativePackage.java",
+          "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
+          "native/android/src/org/asterion/runtime/PackageView.java",
+          "native/src/native_collection.rs",
+          "native/src/native_collection_runner.rs",
+          "native/src/native_construct.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_program.rs",
+          "native/src/native_session.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java"
+        ],
+        "handoff": false,
+        "source": "implementation/checkpoint19_wp07_reconciliation.json"
+      }
+    }
   }
 }

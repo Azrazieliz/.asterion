@@ -2,9 +2,9 @@
   "specification": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
   "sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "base_commit": "256a939d239296bc294e79a74c3d1dd86810c1a9",
-  "branch": "implementation/checkpoint19-code-only",
+  "branch": "implementation/checkpoint19-wp09-integration",
   "phase": "code-only",
-  "overall": "incomplete-source-implementation",
+  "overall": "integrated-completed-handoffs-source-implementation-still-incomplete",
   "product_executed": false,
   "tests_executed": false,
   "trained_assets": "not acquired or trained in this phase",
@@ -9151,7 +9151,7 @@
     "tests/test_owned_identification_evidence.py",
     "tests/test_owner_quality_review.py"
   ],
-  "source_status": "active incomplete source implementation; phone acceleration, bounded Nexus acquisition, derivative production and retained recognition mechanisms are connected in source; exact remaining defects and external dependencies remain open, with no execution or empirical acceptance",
+  "source_status": "Completed WP03, WP08, native acceleration and qualification source histories integrated; WP04 and WP07 final handoffs, residual source closure and full acceptance trace remain open.",
   "current_resumption": {
     "native_shared": [
       "Authenticated tasks and nested owned mechanism work now survive interruption through actual checkpoint receipts. Current source grants remain mandatory on every resume. Complete all multi-authority staged-edit/coordinator/revocation/common-vector rollback and historical recovery cases.",
@@ -20589,11 +20589,10 @@
     "active_connected_source_defects": "implementation/checkpoint19_remaining_source_defects.json"
   },
   "last_remote_preservation": {
-    "commit": "02654709ef3397bdfa49d08447afb79ffce9ecbd",
-    "tree": "290b288cdf5059db687a7ad2ce8467bd3e05572a",
-    "local_checkpoint": "267e8f9b68a689b9027cc6e6182028c5415f5775",
+    "commit": "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
     "phase": "strictly-code-only",
-    "date": "2026-12-07"
+    "date": "2026-12-08",
+    "note": "Last implementation source anchor before this reconciliation record; record commit itself is separately pinned."
   },
   "acceptance_gates": [
     {
@@ -21050,15 +21049,16 @@
     "all_production_and_initial_acquisition": "phone-native",
     "mandatory_external_compute": false,
     "primary_accelerators": [
-      "Qualcomm QNN/HTP inference where supported",
-      "Vulkan compute forward/backward/update/numerical work",
+      "Qualcomm QNN/HTP forward and eligible explicit FP16 matrix adjoint arithmetic where independently qualified",
+      "Vulkan ordinary and cooperative forward/backward/update/numerical work",
       "ARM NEON CPU"
     ],
     "qnn_training_claimed": false,
     "precision": "per-mechanism calibrated mixed precision with independent reference verification",
     "external_benchmark_status": "Owner-provided Geekbench AI results are reference inference workloads, not Asterion throughput or training evidence.",
     "code_only": true,
-    "supersedes": "All prior allowances for mandatory external initial acquisition are superseded."
+    "supersedes": "All prior allowances for mandatory external initial acquisition are superseded.",
+    "qnn_adjoint_source": "Explicit mathematical matrix backward paths authored and integrated; general NPU training, optimizer, actual dependency-connected workload and numerical qualification not claimed."
   },
   "wp01": {
     "state": "asterion-source-complete-owner-input-and-host-adoption-deferred",
@@ -21326,5 +21326,69 @@
       "WP09 frozen end-to-end trials and later independent owner/Samsung acceptance"
     ],
     "last_verified_implementation_parent": "71d800260c13b7a3bae5a41f3d1949cda5d869ba"
+  },
+  "wp09": {
+    "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
+    "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
+    "reviewedSourceAnchor": "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
+    "sourceComplete": false,
+    "integratedHandoffs": {
+      "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+      "wp03": "369daf0224bceacf3691ca0736147f456a804e54",
+      "wp08": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
+      "sm8850": "335bc41b99907da518b38d95b6189cdd13837def",
+      "qualification": "0c2310ccbde3dd32f1fc482eed51f6fed6c74b68"
+    },
+    "pendingSpecialistHandoffs": {
+      "wp04": {
+        "branch": "implementation/wp04-geometry-motion",
+        "observedHead": "83f2e77f8699074d0c145784e38c8c398bda0493",
+        "mergeBase": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+        "pathsChanged": 186,
+        "uniquePaths": 173,
+        "overlapPaths": [
+          "asterion/knowledge_motion.py",
+          "asterion/knowledge_providers.py",
+          "asterion/owned/artwork_motion_native.py",
+          "asterion/owned/closure_native.py",
+          "asterion/owned/executable_providers.py",
+          "asterion/owned/motion_native.py",
+          "asterion/owned/motion_verification_native.py",
+          "asterion/owned/production_native.py",
+          "native/Cargo.toml",
+          "native/src/native_kernels.rs",
+          "native/src/native_program.rs",
+          "native/src/owned_codec.rs",
+          "native/src/owned_video.rs"
+        ],
+        "handoff": false,
+        "source": "implementation/checkpoint19_wp04_continuation.md"
+      },
+      "wp07": {
+        "branch": "implementation/wp08-06-intelligence",
+        "observedHead": "a823bccd4654740877773c66e7d1ee7ca084f0af",
+        "mergeBase": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+        "pathsChanged": 60,
+        "uniquePaths": 46,
+        "overlapPaths": [
+          "asterion/knowledge_providers.py",
+          "asterion/owned/executable_providers.py",
+          "implementation/checkpoint19_wp08_continuation.md",
+          "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
+          "native/android/src/org/asterion/runtime/NativePackage.java",
+          "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
+          "native/android/src/org/asterion/runtime/PackageView.java",
+          "native/src/native_collection.rs",
+          "native/src/native_collection_runner.rs",
+          "native/src/native_construct.rs",
+          "native/src/native_learning_cycle.rs",
+          "native/src/native_program.rs",
+          "native/src/native_session.rs",
+          "native/android/src/org/asterion/runtime/NativeResearchPane.java"
+        ],
+        "handoff": false,
+        "source": "implementation/checkpoint19_wp07_reconciliation.json"
+      }
+    }
   }
 }

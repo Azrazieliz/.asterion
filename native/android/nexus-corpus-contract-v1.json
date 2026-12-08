@@ -643,5 +643,21 @@
     ],
     "recovery": "Immediate exact signed rollback only. Reactivate from its retained signed activation. Later decisions require pause/resume of the same view, not historical destructive replacement. All actual reconciliation inputs require owner approval.",
     "retainedEvidence": "Original ZIP remains untouched; exact JSON raw chunks, member and projection roots, independently enumerated row bindings, exact semantics/counters and signed historical views remain retained. No inferred missing fields. A migration is not qualified merely by staging."
+  },
+  "wp09Integration": {
+    "sourceAnchor": "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
+    "partnerDependencyRecord": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
+    "finalSourceComplete": false,
+    "requiredTrustedHostAcceleration": {
+      "openingGrant": "NativeAcceleration.configureInferenceScratch(Context,JSONObject,long,long)",
+      "nativeOption": "inferenceScratch",
+      "authority": "Trusted compute-enabled opening host only; never supplied by package or operation input.",
+      "backend": "Direct QNN/HTP eligible explicit matrix adjoints, cooperative/ordinary Vulkan and CPU; independent qualification required",
+      "manifest": [
+        "libcdsprpc.so required=false",
+        "libadsprpc.so required=false"
+      ],
+      "phoneNativeBuild": "native/android/build.sh phone profile; use licensed local QAIRT archive and exact signer; no execution authorized"
+    }
   }
 }

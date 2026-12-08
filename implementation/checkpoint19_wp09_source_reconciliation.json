@@ -1,0 +1,217 @@
+{
+  "schema": "asterion.wp09.integration-reconciliation/1",
+  "phase": "strictly-code-only",
+  "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
+  "branch": "implementation/checkpoint19-wp09-integration",
+  "sourceAnchor": "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
+  "finalSourceComplete": false,
+  "productExecuted": false,
+  "testsExecuted": false,
+  "acquisitionExecuted": false,
+  "trainingExecuted": false,
+  "ciDispatched": false,
+  "originalBranchesModified": false,
+  "merged": {
+    "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+    "wp03": "369daf0224bceacf3691ca0736147f456a804e54",
+    "wp08": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
+    "sm8850": "335bc41b99907da518b38d95b6189cdd13837def",
+    "qualification": "0c2310ccbde3dd32f1fc482eed51f6fed6c74b68"
+  },
+  "pending": {
+    "wp04": {
+      "branch": "implementation/wp04-geometry-motion",
+      "observedHead": "83f2e77f8699074d0c145784e38c8c398bda0493",
+      "mergeBase": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+      "pathsChanged": 186,
+      "uniquePaths": 173,
+      "overlapPaths": [
+        "asterion/knowledge_motion.py",
+        "asterion/knowledge_providers.py",
+        "asterion/owned/artwork_motion_native.py",
+        "asterion/owned/closure_native.py",
+        "asterion/owned/executable_providers.py",
+        "asterion/owned/motion_native.py",
+        "asterion/owned/motion_verification_native.py",
+        "asterion/owned/production_native.py",
+        "native/Cargo.toml",
+        "native/src/native_kernels.rs",
+        "native/src/native_program.rs",
+        "native/src/owned_codec.rs",
+        "native/src/owned_video.rs"
+      ],
+      "handoff": false,
+      "source": "implementation/checkpoint19_wp04_continuation.md"
+    },
+    "wp07": {
+      "branch": "implementation/wp08-06-intelligence",
+      "observedHead": "a823bccd4654740877773c66e7d1ee7ca084f0af",
+      "mergeBase": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4",
+      "pathsChanged": 60,
+      "uniquePaths": 46,
+      "overlapPaths": [
+        "asterion/knowledge_providers.py",
+        "asterion/owned/executable_providers.py",
+        "implementation/checkpoint19_wp08_continuation.md",
+        "native/android/src/org/asterion/runtime/DocumentWorkspaceActivity.java",
+        "native/android/src/org/asterion/runtime/NativePackage.java",
+        "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
+        "native/android/src/org/asterion/runtime/PackageView.java",
+        "native/src/native_collection.rs",
+        "native/src/native_collection_runner.rs",
+        "native/src/native_construct.rs",
+        "native/src/native_learning_cycle.rs",
+        "native/src/native_program.rs",
+        "native/src/native_session.rs",
+        "native/android/src/org/asterion/runtime/NativeResearchPane.java"
+      ],
+      "handoff": false,
+      "source": "implementation/checkpoint19_wp07_reconciliation.json"
+    }
+  },
+  "mergeBases": {
+    "wp03": "908f0a907c56f36f59e9bdd60b8324a01cfb03ff",
+    "wp08": "908f0a907c56f36f59e9bdd60b8324a01cfb03ff",
+    "wp07Wp08": "393e2493acad1d68a2c0b1bd7dd3cccf87cb27a4"
+  },
+  "commits": [
+    [
+      "1ab8f1193e8c43491536b68324de68f095ceae5c",
+      "Exact disjoint 34 acceleration and 19 qualification paths; both parent histories retained."
+    ],
+    [
+      "d65d41f70c7d3aec3a4e1849bcf5a18a894affe4",
+      "49 unique WP03 paths; overlap pending at this checkpoint."
+    ],
+    [
+      "25864d7d715a01ac02889332cc9c37a90922e7d3",
+      "WP03 knowledge providers, conventional observation, Cargo and task/independent metrics hunks."
+    ],
+    [
+      "4fa2a131ec82ace683e5be4dd29804ec4ba005ad",
+      "Visual+audio producer dispatch, Writing+protected RGBA independent metrics, native program and role union, operative task changes."
+    ],
+    [
+      "b785fcec2f9c0548e10a235cf33405d36703dac9",
+      "Actual visual study/portfolio and separate E05/E06 producer and calibration paths; WP03 parent."
+    ],
+    [
+      "aec98174f21c65eb2f7df2a418a29946f279fe62",
+      "41 unique WP08 paths; historical WP07 ancestry included; later WP07 not integrated."
+    ],
+    [
+      "3324c8598a91d945d449bbf3701753ecd22d1eb7",
+      "WP08 Knowledge provider and conformance nonoverlap."
+    ],
+    [
+      "75200f598e0d88fd3aab620c39bee7a5f5b64d56",
+      "K01/K07 cooperation, exact contextual raster correction, retained audio correction, independent experiment authority and physical omission/created package grants."
+    ],
+    [
+      "db36d54056aedd41425ca5e9716339742df91db6",
+      "Nonintersecting Android audio, document, package and Rust Android changes."
+    ],
+    [
+      "e0478afee36a226b44b4f03c5b9e2548c58dae15",
+      "PackageView close preserves bitmap/native memory and closes added panes; aggregate host and native accounting."
+    ],
+    [
+      "4c80e466758a6ce0c1c495160d698629072e3b7b",
+      "Exact literal Writing span and plan protection, retained output rights and contextual study forms, signed task variation/reinspection and frozen submission."
+    ],
+    [
+      "6856738febe4ebe5528c36e88fc15277f67bbb58",
+      "Neutral view independent interface paths."
+    ],
+    [
+      "682792e1cf37dac39d6bd3ce95ada4a518473537",
+      "Union native image/room/mechanism induction dispatch, taxonomy/character/voice roles; exact integer vocal timing and both panel identifiers, independent inspection; WP08 parent."
+    ],
+    [
+      "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
+      "Remove duplicate identical vocal-selection helper introduced at different insertion anchors. No change to behavior."
+    ]
+  ],
+  "sourceAudit": {
+    "method": "static tree, ancestry, conservative three-way hunk reconstruction, semantic overlap inspection, duplicate identifier checks, targeted connected-source review; no product execution",
+    "coverageRowsInspectedForPathExistence": 337,
+    "sourceTestAndEntrypointPathReferences": 8090,
+    "missingPaths": 0,
+    "explicitRustModuleRegistrationsChecked": 77,
+    "filesCheckedForModuleRegistrations": 12,
+    "missingModuleFiles": 0,
+    "notProofOf": "Symbol resolution, compilation, actual behavioral conformance, exhaustive requirement trace or empirical completion."
+  },
+  "defectsStillOpen": [
+    "ASRC-007",
+    "ASRC-008",
+    "ASRC-012",
+    "ASRC-013"
+  ],
+  "lock": {
+    "packages": 208,
+    "missingRootDirectDependencies": [
+      {
+        "name": "zstd",
+        "declaredVersion": "0.13"
+      },
+      {
+        "name": "unicode-normalization",
+        "declaredVersion": "0.1"
+      },
+      {
+        "name": "unicode-segmentation",
+        "declaredVersion": "1.12"
+      },
+      {
+        "name": "fs2",
+        "declaredVersion": "0.4"
+      },
+      {
+        "name": "cpu-time",
+        "declaredVersion": "1"
+      },
+      {
+        "name": "zip",
+        "declaredVersion": "2.4"
+      },
+      {
+        "name": "serde",
+        "declaredVersion": "1"
+      },
+      {
+        "name": "num-bigint",
+        "declaredVersion": "0.4"
+      },
+      {
+        "name": "symphonia",
+        "declaredVersion": "=0.5.5"
+      },
+      {
+        "name": "flacenc",
+        "declaredVersion": "=0.5.1"
+      }
+    ],
+    "resolved": false
+  },
+  "partner": "3e5e9a9f74646f722219d9058c336740d51f9540",
+  "initialCompetence": {
+    "strategy": "One comprehensive original Nexus Library pass then targeted owner-provided evidence. No compulsory repeated complete pass.",
+    "sequence": [
+      "Independent neutral primitives and authored witnesses",
+      "Authorized initial domain algorithms, native learned seed acquisition and calibration with source-group-separated held-outs; all computation on Samsung",
+      "Known independent seven Knowledge and E01–E08 seed competence and genuine materializable closures",
+      "E09 construction from directly authored providers and same primitives without mandatory completed E09",
+      "Independent candidate file construction, succession and predecessor-absent offline validation"
+    ],
+    "state": "source-review-open-no-acquisition"
+  },
+  "deferred": [
+    "Official registry dependency resolution and license audit",
+    "Build and packaging on Samsung",
+    "Native numerical, memory, recovery, device and thermal qualification",
+    "Actual source acquisition and competence learning",
+    "All independent D01–D29 and G01–G17 execution, owner review and release acceptance"
+  ],
+  "remaining": "WP04 and WP07 final source handoffs; cross-package connected runtime/specialist argument and authority review; all residual source defects and full controlling requirement reconciliation. Current record is interim, not complete-source checkpoint."
+}
