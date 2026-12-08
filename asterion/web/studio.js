@@ -425,13 +425,25 @@ function scoreView(score, selected) {
   canvas.setPlayhead = value => { playhead = Number.isFinite(value) ? value : null; paint(); };
   paint(); return canvas;
 }
-async function retainedAudioCorrection(card, unit, container, expanded, event=null){
+async function retainedAudioCorrection(card, unit, container, expanded, event=null,revisionMode=false){
   const pin=nativePin(card);if(pin.outputView||pin.hostView||pin.namespace!==state.file.namespace||pin.revision!==state.file.revision)return;
-  const result=await rpc("nativeAudioCorrection",{...pin,object:card.id,operation:"prepare",...(unit==null?{}:{unit}),...(event==null?{}:{event})});
-  container.replaceChildren();if(!result.choices?.length){container.append(el("p","No applicable native correction is enrolled for this exact retained selection.","caption"));return;}
+  const result=await rpc("nativeAudioCorrection",{...pin,object:card.id,operation:"prepare",...(unit==null?{}:{unit}),...(event==null?{}:{event}),...(revisionMode?{revisionMode:true}:{})});
+  container.replaceChildren();if(!result.choices?.length){container.append(el("p",result.reason||"No applicable native correction is enrolled for this exact retained selection.","caption"));return;}
   for(const d of result.choices){
     const panel=el("section",null,"detail-section"),parameters={...(d.inputDefaults||{})},fixed=d.fixedInputs||{};
-    panel.append(el("h4",d.title||"Native audio correction"),taskParameters((d.parameterControls||[]).filter(field=>!Object.hasOwn(fixed,field.id)),parameters));
+    const fields=taskParameters((d.parameterControls||[]).filter(field=>!Object.hasOwn(fixed,field.id)),parameters);
+    panel.append(el("h4",d.title||"Native audio correction"),fields);
+    if(d.audioRevision){
+      const audition=el("div",null,"audio-revision-audition"),listen=el("audio");
+      listen.controls=true;listen.preload="none";
+      const update=()=>{
+        const option=d.audioRevision.alternates.find(row=>JSON.stringify(row.value)===JSON.stringify(parameters.revisionCandidate));
+        listen.pause();listen.removeAttribute("src");
+        if(option?.resource&&option.mime){listen.src=mediaURL({resource:option.resource,mime:option.mime},{handle:option.value});listen.hidden=false;}else listen.hidden=true;
+      };
+      fields.addEventListener("change",update);update();audition.append(el("p","Audition selected actual alternate","caption"),listen);panel.append(audition);
+      retain(()=>{listen.pause();listen.removeAttribute("src");},expanded,card.viewScope);
+    }
     panel.append(button("Apply correction",async node=>{validateTaskFields(panel);node.disabled=true;try{
       const inputs={...parameters,...fixed};
       const bound=Object.fromEntries(Object.keys(d.contract?.inputs||{}).filter(key=>Object.hasOwn(inputs,key)).map(key=>[key,inputs[key]]));
@@ -518,13 +530,13 @@ async function audioView(card, expanded) {
   if(card.native.performance?.units?.length&&state.file.profile==="E06"&&!nativePin(card).outputView&&!nativePin(card).hostView){
     const choose=el("select"),correction=el("div",null,"operation-result");choose.setAttribute("aria-label","Exact retained voice unit");
     for(const [index,unit] of card.native.performance.units.entries()){const option=el("option",(unit.symbol||unit.phone||"Phoneme")+" · "+unit.startSample+"–"+unit.endSample+" samples");option.value=String(index);choose.append(option);}
-    const panel=el("div",null,"view-controls");panel.append(choose,button("Correct selected voiced interval",()=>retainedAudioCorrection(card,Number(choose.value),correction,expanded)));box.append(panel,correction);
+    const panel=el("div",null,"view-controls");panel.append(choose,button("Correct selected voiced interval",()=>retainedAudioCorrection(card,Number(choose.value),correction,expanded)),button("Correct pronunciation using retained alternate",()=>retainedAudioCorrection(card,Number(choose.value),correction,expanded,null,true)));box.append(panel,correction);
   }
   if (card.native.stems?.length) { const stems = el("div", null, "stems"); for (const reference of card.native.stems) {
     const stemCard = reference.object ? await resolveCard(reference, card) : card, item = reference.object ? items(stemCard).find(item => item.mime?.startsWith("audio/")) : reference;
     if (!item) throw new Error("A retained Artist stem has no actual playable native resource.");
     const row = el("div", null, "stem"), label = el("label", reference.label || reference.name || item.label || item.role || stemCard.title || "Stem"), mute = el("input"), node = el("audio"); mute.type = "checkbox"; mute.checked = true; node.controls = true; node.preload = "metadata"; node.src = mediaURL(item, stemCard); mute.onchange = () => node.muted = !mute.checked;
-    media.push(node); stemMedia.push(node); label.prepend(mute); row.append(label, node); if(reference.object&&state.file.profile==="E05"&&!nativePin(stemCard).outputView&&!nativePin(stemCard).hostView){const correction=el("div",null,"operation-result");row.append(button("Adjust selected stem",()=>retainedAudioCorrection(stemCard,null,correction,expanded)),correction);}stems.append(row); retain(() => node.pause(), expanded, card.viewScope); } box.append(stems); }
+    media.push(node); stemMedia.push(node); label.prepend(mute); row.append(label, node); if(reference.object&&state.file.profile==="E05"&&!nativePin(stemCard).outputView&&!nativePin(stemCard).hostView){const correction=el("div",null,"operation-result");row.append(button("Adjust selected stem",()=>retainedAudioCorrection(stemCard,null,correction,expanded)),button("Correct selected sample region",()=>retainedAudioCorrection(stemCard,null,correction,expanded,null,true)),correction);}stems.append(row); retain(() => node.pause(), expanded, card.viewScope); } box.append(stems); }
   const simultaneous = stemMedia.length ? stemMedia : media;
   if (simultaneous.length > 1) { const controls = el("div", null, "view-controls"); controls.append(button(stemMedia.length ? "Play stems" : "Play together", async () => { const time = simultaneous[0].currentTime; for (const node of media) if (!simultaneous.includes(node)) node.pause(); for (const node of simultaneous) node.currentTime = time; await Promise.all(simultaneous.map(node => node.play())); }), button("Pause together", () => simultaneous.forEach(node => node.pause()))); box.append(controls);
     simultaneous[0].addEventListener("timeupdate", () => { for (const node of simultaneous.slice(1)) if (!simultaneous[0].paused && Math.abs(node.currentTime - simultaneous[0].currentTime) > .08) node.currentTime = simultaneous[0].currentTime; }); }
