@@ -331,6 +331,10 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
                 _=>Err("E_UNSUPPORTED: actual E04 phase acquisition operation".into()),
             };
         }
+        if q["kernel"]=="media.encode"&&program["schema"]=="asterion.planar-phase-production-observer-kernel/1"
+            &&program["layout"]=="animation-phase-production-ab"{
+            return crate::owned_animation_phase_adjudication::compare(program,&q["inputs"],&mut numeric,cancelled);
+        }
         if q["kernel"]=="media.encode"&&program["layout"]=="native-illustration"{
             if program["format"]!="png"{return Err("E_UNSUPPORTED: native illustration export format".into());}
             let port=program["input"].as_str().unwrap_or("illustration");let native=&q["inputs"][port];

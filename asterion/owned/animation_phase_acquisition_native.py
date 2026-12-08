@@ -71,7 +71,7 @@ def phase_fit_enrollment(raw, phase, actual, namespace, maximum_input, extent, f
     return raw
 
 
-def acquisition_program(namespace, plan, operations):
+def phase_capture_functions(namespace, plan, operations, *, allowed_partitions=tuple(ROOTS)):
     enrollment=plan["phase_fit"]
     policy=enrollment["policy"]
     entries={key:operations[name] for key,name in plan["entries"].items()}
@@ -126,7 +126,7 @@ def acquisition_program(namespace, plan, operations):
             Q("eq",G(decision,"/actualOriginalLandmarks"),C(True)),
             Q("eq",G(descriptor,"/terminalRole"),C("independently-observed-terminal")),
             Q("eq",G(descriptor,"/alignment/landmarkConvention"),C("aligned-start-and-one-observed-terminal")),
-            name(root),Q("in",partition,C(list(ROOTS))),name(G(descriptor,"/work")),name(G(descriptor,"/captureRoot")),
+            name(root),Q("in",partition,C(list(allowed_partitions))),name(G(descriptor,"/work")),name(G(descriptor,"/captureRoot")),
             name(G(descriptor,"/originalResource")),sha_wellformed,kind(lineage,"array"),Q("gt",Len(lineage),C(0)),
             Q("le",Len(lineage),C(policy["maximumCaptureLineage"])),every(lineage,name(V("item"))),
             Q("eq",Len(lineage),Len(unique(lineage))),
@@ -141,7 +141,7 @@ def acquisition_program(namespace, plan, operations):
     resource_handle=R(namespace=G(access,"/namespace"),revision=G(access,"/revision"),object=original,
         lease=G(access,"/lease",C(None)),lease_epoch=G(access,"/lease_epoch",C(None)),
         generation=G(access,"/generation",C(None)),selector=G(access,"/selector",C(None)),binding=G(access,"/binding",C(None)))
-    define("measure",["capture"],L([
+    define("open-window",["capture"],L([
         ("descriptor",G(capture,"/descriptor")),
         ("original",resource_handle),
         ("resourceInfo",G(query(V("original"),"resourceInfo",id=original),"/info")),
@@ -160,23 +160,42 @@ def acquisition_program(namespace, plan, operations):
                 phaseZeroTime=G(alignment,"/phaseZeroTime"),terminalTime=G(alignment,"/terminalTime"),
                 periodFrames=G(alignment,"/periodFrames"),cadence=G(alignment,"/cadence")))),
         ("observed",Require(Both(Q("eq",G(V("window"),"/observation/sourceSha256"),sha),G(V("window"),"/observation/actualPacketClock"),
-            G(V("window"),"/observation/temporalPixelsVary"),
             T(Q("eq",G(descriptor,"/track",C(None)),C(None)),C(True),
                 Q("eq",G(V("window"),"/observation/track"),G(descriptor,"/track")))),
             G(V("window"),"/observation"),"same-original-packet-source-and-track-observed-for-phase-fit")),
+    ],R(root=root,partition=partition,source=G(capture,"/pin"),sourceDescriptorDigest=G(capture,"/digest"),
+        alignment=G(capture,"/alignmentPin"),alignmentDigest=G(capture,"/alignmentDigest"),
+        original=G(V("resource"),"/resourcePin"),observation=V("observed"),media=G(V("window"),"/media"),
+        pixelWindowDigest=digest("owned-E04-original-decoded-phase-window/v1",G(V("window"),"/media")))))
+    define("measure",["capture"],L([
+        ("window",call("open-window",V("capture"))),
+        ("observed",Require(G(V("window"),"/observation/temporalPixelsVary"),G(V("window"),"/observation"),
+            "actual-changing-source-video-not-encoder-boundary-artifacts")),
         ("features",invoke("phase_input",periodFrames=G(V("observed"),"/periodFrames"),originFrame=G(V("observed"),"/originFrame"),
             strideFrames=C(factor),sampleCount=C(times),harmonics=C(enrollment["harmonics"]))),
         ("latent",G(invoke("phase_encode",media=G(V("window"),"/media")),"/outputs/latent")),
         ("moments",invoke("phase_moments",latent=V("latent"))),
-    ],R(root=root,partition=partition,source=G(capture,"/pin"),sourceDescriptorDigest=G(capture,"/digest"),
-        alignment=G(capture,"/alignmentPin"),alignmentDigest=G(capture,"/alignmentDigest"),
-        original=G(V("resource"),"/resourcePin"),phase=V("features"),statistics=V("moments"),observation=V("observed"),
-        pixelWindowDigest=digest("owned-E04-original-decoded-phase-window/v1",G(V("window"),"/media")),
+    ],R(**{key:G(V("window"),"/"+key) for key in ("root","partition","source","sourceDescriptorDigest","alignment",
+        "alignmentDigest","original","observation","pixelWindowDigest")},phase=V("features"),statistics=V("moments"),
         sourceLatentDigest=digest("owned-E04-exact-source-video-latent/v1",V("latent")))))
 
     define("identity-keys",["history"],L([("descriptor",G(history,"/descriptor"))],
         unique(Concat(List(R(kind=C("work"),value=G(descriptor,"/work")),R(kind=C("lineage"),value=G(descriptor,"/captureRoot")),
             R(kind=C("bytes"),value=sha)),Map(lineage,R(kind=C("lineage"),value=V("item")))))))
+    return functions
+
+
+def acquisition_program(namespace, plan, operations):
+    enrollment=plan["phase_fit"]
+    policy=enrollment["policy"]
+    entries={key:operations[name] for key,name in plan["entries"].items()}
+    _,channels,_,_,_=plan["latent_shape"]
+    functions=phase_capture_functions(namespace,plan,operations)
+    call=lambda name,*args:Call("phaseFit."+name,*args)
+    kind=lambda value,k:G({"op":"match","value":value,"pattern":{"$var":"x","$type":k}},"/matched")
+    unique=lambda items:{"op":"unique","value":items}
+    def invoke(key,**inputs):
+        return G(native_invocation(namespace,entries[key],R(**inputs)),"/result")
     def model(key):
         return call("read-exact",R(namespace=C(namespace),revision=C("self"),object=C(entries[key])),
             C("mechanisms"),C("/payload/nativeModelRevision"))
@@ -202,7 +221,9 @@ def acquisition_program(namespace, plan, operations):
             schema=C("asterion.planar-phase-lift/1"),kind=C("fitted-harmonic-to-learned-source-latent"),
             baseModelRevision=V("baseModel"),harmonics=C(enrollment["harmonics"]),latentChannels=C(channels),
             channelOrder=C("cos-then-sin-for-each-increasing-harmonic"),fitScope=C(phase_fit_scope(plan)),coefficients=G(fit,"/coefficients"),
-            bias=G(fit,"/bias"),fittingEvidence=C(enrollment["fittingEvidence"]),calibrationAuthority=C(enrollment["adjudicator"])),C(None))),
+            bias=G(fit,"/bias"),fittingEvidence=C(enrollment["fittingEvidence"]),calibrationAuthority=C(enrollment["adjudicator"]),
+            fitExposure=R(enrollmentRevision=C(enrollment["revision"]),roots=C([root for k in ROOTS.values() for root in enrollment[k]]),
+                captureIdentityKeys=V("keys"),decodedPixelWindows=Map(V("measurements"),G(V("item"),"/pixelWindowDigest")))),C(None))),
     ],R(schema=C("asterion.planar-phase-fit-candidate/1"),state=G(fit,"/state"),candidateLift=V("candidate"),
         measurements=V("measurements"),fit=fit,enrollment=R(revision=C(enrollment["revision"]),
             alignmentGroup=C(enrollment["alignmentGroup"]),baseModel=V("baseModel"),

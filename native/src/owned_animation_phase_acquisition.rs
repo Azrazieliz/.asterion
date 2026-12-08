@@ -101,14 +101,13 @@ pub(crate) fn project_window(decoded:&Value,alignment:&Value,p:&Value,b:&mut Bud
             }
         }
     }
-    if !varies{return Err("E_BINDING: an actual changing source window is required; encoder boundary artifacts cannot supply motion".into());}
     let origin=i64::try_from(i128::try_from(begin)?-i128::try_from(zero)?)?;
     let mut result=json!({"media":{"shape":[1,channels,expected,h,w],"values":null,"dtype":"f32"},
         "observation":{"sourceSha256":decoded["sourceSha256"],"originFrame":origin,"periodFrames":period,
             "startFrame":begin,"endFrameInclusive":last,"phaseZeroFrame":zero,"terminalFrame":terminal,
             "startTime":source_positions[begin],"endTime":source_positions[last],"cadence":alignment["cadence"],
             "track":decoded["native"]["source"]["track"],"container":container,
-            "actualPacketClock":true,"temporalPixelsVary":true,"frameReuse":false,"pixelDomain":"owned-source-codec-signed-unit-code-values"}});
+            "actualPacketClock":true,"temporalPixelsVary":varies,"frameReuse":false,"pixelDomain":"owned-source-codec-signed-unit-code-values"}});
     result["media"]["values"]=Value::Array(retained);
     Ok(result)
 }
@@ -347,7 +346,7 @@ mod tests{
         let mut bad=source.clone();bad["positions"][5]=clock(6);
         assert!(project_window(&bad,&alignment(),&p,&mut b,&c).is_err());
         let mut still=source.clone();still["frames"]["values"]=json!(vec![0.;32]);
-        assert!(project_window(&still,&alignment(),&p,&mut b,&c).is_err());
+        assert_eq!(project_window(&still,&alignment(),&p,&mut b,&c)?["observation"]["temporalPixelsVary"],false);
         Ok(())
     }
     fn row(root:&str,partition:&str,offset:f64)->Value{

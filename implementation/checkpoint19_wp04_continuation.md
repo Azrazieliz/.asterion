@@ -1337,6 +1337,14 @@ continuation. No other branch is merged or changed.
   coverage prevent a small surviving fragment from assigning identity.
   No hidden labels or canonical changes. Future fixtures not run.
 
+- E04 now has an actual nonpublishing production A/B adjudicator
+  for a provisional phase lift. The two conditions share the same
+  model, seed, context and scale; the independent observer reopens
+  emitted images and compares actual visible pixels and transitions
+  against disjoint signed packet originals. Negative and ambiguous
+  outcomes are retained, and independently signed approval of the
+  exact report is still required. Future fixtures not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

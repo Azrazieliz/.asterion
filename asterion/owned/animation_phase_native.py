@@ -251,6 +251,61 @@ def compile_continuous_seam_observer(raw_policy, *, enrolled=None):
     return Program(body, functions)
 
 
+def phase_execution_functions(namespace, plan, entries, *, harmonics, maximum_source, require_variation=True):
+    """The actual shared source projection, seed, context, learned flow and codec.
+
+    The adjudicator may substitute a phase clock only at the source tensor
+    port. Noise, typed context and the trained field/codec stay identical.
+    """
+    from .construction_native import native_functions
+    from .production_native import native_invocation
+    functions=native_functions(namespace,plan,entries)
+    _,channels,times,height,width=plan["latent_shape"]
+    stride=plan["codec_factor"]
+    shape=C([1,channels,times,height,width])
+    area=height*width
+    idx=V("idx")
+    sample_index=V("sampleIndex")
+    phase=V("phase")
+    lift=V("lift")
+    def put(name,args,body):
+        functions["planarShared."+name]={"parameters":args,"body":body}
+    def invoke(key,**inputs):
+        return G(native_invocation(namespace,entries[key],R(**inputs)),"/result")
+    put("phase",["period","origin"],invoke("phase_input",periodFrames=V("period"),originFrame=Require(
+        Q("eq",Z("rem",V("origin"),C(stride)),C(0)),V("origin"),"exact-native-phase-window-clock-origin"),
+        strideFrames=C(stride),sampleCount=C(times),harmonics=C(harmonics)))
+    scalar=At(G(phase,"/phase/values"),Z("add",Z("mul",idx,C(times)),V("time")))
+    multiplier=At(At(G(lift,"/coefficients"),V("channel")),idx)
+    lifted=Map(Range(C(0),C(channels)),Map(Range(C(0),C(times)),
+        Fold(Range(C(0),C(2*harmonics)),At(G(lift,"/bias"),V("channel")),
+            A("add",V("acc"),A("mul",multiplier,scalar)),"idx"),"time"),"channel")
+    projected=At(At(V("lifted"),Z("div",sample_index,C(times*area))),Z("rem",Z("div",sample_index,C(area)),C(times)))
+    put("source",["lift","phase"],L([
+        ("lifted",lifted),
+        *([("variation",Require(Q("gt",Len(Filter(V("lifted"),Q("gt",Len({"op":"unique","value":V("item")}),C(1)))),C(0)),
+            C(True),"actual-phase-lift-must-vary-over-the-owned-latent-clock"))] if require_variation else []),
+    ],R(shape=shape,values=Map(Range(C(0),C(channels*times*area)),L([("projected",projected)],
+        Require(Q("le",A("abs",V("projected")),C(maximum_source)),V("projected"),
+            "actual-phase-conditioned-source-latent-within-enrolled-extent")),"sampleIndex"))))
+    noise_input=Map(G(phase,"/frameResidues"),{"op":"random",
+        "seed":R(seed=V("seed"),period=G(phase,"/periodFrames"),residue=V("residue")),
+        "stream":"owned-e04-phase-latent-noise/1","distribution":"normal","shape":C([1,channels,1,height,width])},"residue")
+    noise=L([("time",Z("rem",Z("div",sample_index,C(area)),C(times)))],
+        At(G(At(V("noiseSlices"),V("time")),"/values"),
+            Z("add",Z("mul",Z("div",sample_index,C(times*area)),C(area)),Z("rem",sample_index,C(area)))))
+    put("noise",["seed","phase"],L([("noiseSlices",noise_input)],
+        R(shape=shape,values=Map(Range(C(0),C(channels*times*area)),noise,"sampleIndex"))))
+    put("context",["instruction","construction"],L([("text",invoke("context",text=V("instruction")))],
+        Call("construction.context",V("construction"),G(V("text"),"/context"),G(V("text"),"/mask"))))
+    put("render",["noise","source","context"],L([
+        ("latent",G(invoke("flow_source",state=V("noise"),source=V("source"),time=C({"shape":[1],"values":[0.]}),
+            native=G(V("context"),"/context"),native_mask=G(V("context"),"/mask")),"/outputs/state")),
+        ("media",G(invoke("codec",latent=V("latent")),"/outputs/media")),
+    ],R(latent=V("latent"),media=V("media"))))
+    return functions
+
+
 def compile_phase_conditioned_window(namespace, plan, operations):
     """Run the actual existing learned field on a separately acquired phase lift.
 
@@ -259,26 +314,22 @@ def compile_phase_conditioned_window(namespace, plan, operations):
     fitted/checked lift for this exact learned model is admitted, and the
     result stays a window candidate, never a published or repeating clip.
     """
-    from .construction_native import native_functions
-    from .production_native import native_invocation, scoped_request
+    from .production_native import scoped_request
     enrollment = plan["phase_lift"]
     entries = {name: operations[operation] for name, operation in plan["entries"].items()}
     needed={"context","flow_source","codec","phase_input","construction_labels","construction_fields"}
     if not needed<=entries.keys():
         raise OwnedFault("incomplete_plan","Phase conditioning needs the actual enrolled field, codec and native context")
-    functions=native_functions(namespace,plan,entries)
-    _,channels,times,height,width=plan["latent_shape"]
+    _,channels,times,_,_=plan["latent_shape"]
     if times<2:
         raise OwnedFault("invalid_planar_phase_lift","The acquired temporal field needs multiple actual latent time cells")
     harmonics=enrollment["harmonics"]
-    stride=plan["codec_factor"]
     phase_channels=2*harmonics
+    functions=phase_execution_functions(namespace,plan,entries,harmonics=harmonics,maximum_source=enrollment["maximumSourceMagnitude"])
     lift, calibration, phase = map(V,("lift","calibration","phase"))
     lift_pin=C(enrollment["lift"])
     calibration_pin=C(enrollment["calibration"])
     basis_name=C("cos-then-sin-for-each-increasing-harmonic")
-    def invoke(name, values):
-        return G(native_invocation(namespace,entries[name],values),"/result")
     def query(handle,kind,pointer):
         return {"op":"native.query","request":scoped_request(handle,operation=C("get"),kind=kind,
             id=G(handle,"/object"),pointer=pointer,limit=C(1))}
@@ -303,21 +354,31 @@ def compile_phase_conditioned_window(namespace, plan, operations):
     heldout=G(calibration,"/checks")
     evidence_rows=C(enrollment["checkingEvidence"])
     actual_base=V("baseRevision")
-    idx=V("idx")
-    multiplier=At(At(weights,V("channel")),idx)
-    scalar=At(G(phase,"/phase/values"),Z("add",Z("mul",idx,C(times)),V("time")))
-    shapes=C([1,channels,times,height,width])
-    value_index=V("value")
-    area=height*width
-    # Reuse an exact phase-addressed seed per latent time slice. Independently
-    # evaluated overlapping windows therefore see the same inputs for each
-    # shared phase, without claiming their learned outputs must agree.
-    noise_input=Map(G(phase,"/frameResidues"),{"op":"random",
-        "seed":R(seed=I("/seed"),period=I("/periodFrames"),residue=V("residue")),
-        "stream":"owned-e04-phase-latent-noise/1","distribution":"normal","shape":C([1,channels,1,height,width])},"residue")
-    noise=L([("time",Z("rem",Z("div",value_index,C(area)),C(times)))],
-        At(G(At(V("noiseSlices"),V("time")),"/values"),
-            Z("add",Z("mul",Z("div",value_index,C(times*area)),C(area)),Z("rem",value_index,C(area)))))
+    signed_draft=G(calibration,"/rasterProductionReport",C(None))
+    raster_comparison=C("true-vs-fixed-shuffled-phase-conditioned-independently-reopened-rgba8")
+    independently_accepted_raster=Both(
+        Q("eq",G(calibration,"/comparison"),raster_comparison),
+        Q("eq",G(calibration,"/acceptedByIndependentAuthority",C(False)),C(True)),
+        Q("eq",G(calibration,"/reportDigest",C(None)),
+            {"op":"digest","domain":"owned-E04-independent-raster-production-adjudication/v1","value":signed_draft}),
+        Q("eq",G(signed_draft,"/schema",C(None)),C("asterion.planar-phase-production-adjudication-draft/1")),
+        Q("eq",G(signed_draft,"/comparison",C(None)),raster_comparison),
+        Q("eq",G(signed_draft,"/state",C(None)),C("all-paired-production-checks-observed")),
+        Q("eq",G(signed_draft,"/liftPin",C(None)),lift_pin),Q("eq",G(signed_draft,"/liftDigest",C(None)),V("liftDigest")),
+        Q("eq",G(signed_draft,"/baseModelRevision",C(None)),actual_base),
+        Q("eq",G(signed_draft,"/assignment/namespace",C(None)),G(calibration_pin,"/namespace")),
+        Q("eq",G(signed_draft,"/assignment/object",C(None)),G(calibration_pin,"/object")),
+        Q("eq",G(signed_draft,"/fitScope",C(None)),C(phase_fit_scope(plan))),
+        Q("eq",G(signed_draft,"/independentlyAssigned",C(None)),C(True)),
+        Q("eq",G(signed_draft,"/signedProductionAdjudication",C(None)),C(False)),
+        Q("eq",G(signed_draft,"/automaticEnrollment",C(None)),C(False)),
+        Q("eq",G(signed_draft,"/productionRepeatAuthorized",C(None)),C(False)),
+        Q("eq",G(signed_draft,"/checks",C(None)),heldout),
+        _all(heldout,Both(Q("eq",G(V("item"),"/admitted",C(False)),C(True)),
+            Q("eq",G(V("item"),"/observation/passed",C(False)),C(True)),
+            Q("gt",G(V("item"),"/observation/framesIndependentlyReopenedPerArm",C(0)),C(1)),
+            Q("ne",G(V("item"),"/observation/conditionedRasterDigest",C(None)),
+                G(V("item"),"/observation/controlRasterDigest",C(None))))))
     body=L([
         ("lift",call("read-exact",lift_pin,C("objects"),C("/payload/planarPhaseLift"))),
         ("calibration",call("read-exact",calibration_pin,C("objects"),C("/payload/planarPhaseLiftAdjudication"))),
@@ -335,7 +396,8 @@ def compile_phase_conditioned_window(namespace, plan, operations):
             Q("eq",G(calibration,"/schema"),C("asterion.planar-phase-lift-adjudication/1")),
             Q("eq",G(calibration,"/baseModelRevision"),actual_base),Q("eq",G(calibration,"/lift"),lift_pin),
             Q("eq",G(calibration,"/liftDigest"),V("liftDigest")),
-            Q("eq",G(calibration,"/comparison"),C("true-vs-shuffled-phase-conditioned-native-latent")),
+            T(Q("eq",G(calibration,"/comparison"),C("true-vs-shuffled-phase-conditioned-native-latent")),C(True),
+                independently_accepted_raster),
             _array(heldout), Q("eq",Map(heldout,G(V("item"),"/root")),evidence_rows),
             _all(heldout,Both(Q("ge",G(V("item"),"/truePhaseError"),C(0.0)),
                 Q("lt",G(V("item"),"/truePhaseError"),G(V("item"),"/shuffledPhaseError")))),
@@ -344,26 +406,13 @@ def compile_phase_conditioned_window(namespace, plan, operations):
             _all(bias,number(V("item"))),
             Q("gt",Len(Filter(weights,Q("gt",Len(Filter(V("row"),Q("gt",A("abs",V("item")),C(0.0)))),C(0)),"row")),C(0))),
             C(True),"actual-fitted-phase-lift-and-distinct-heldout-effect-for-the-same-owned-field")),
-        ("phase",invoke("phase_input",R(periodFrames=I("/periodFrames"),originFrame=Require(
-            Q("eq",Z("rem",I("/originFrame"),C(stride)),C(0)),I("/originFrame"),"actual-phase-window-origin-on-its-owned-latent-clock"),strideFrames=C(stride),
-            sampleCount=C(times),harmonics=C(harmonics)))),
-        ("lifted",Map(Range(C(0),C(channels)),Map(Range(C(0),C(times)),Fold(Range(C(0),C(phase_channels)),At(bias,V("channel")),
-            A("add",V("acc"),A("mul",multiplier,scalar)),"idx"),"time"),"channel")),
-        ("variation",Require(Q("gt",Len(Filter(V("lifted"),Q("gt",Len({"op":"unique","value":V("item")}),C(1)))),C(0)),
-            C(True),"the-actual-phase-lift-must-vary-over-the-owned-latent-clock")),
-        ("source",R(shape=shapes,values=Map(Range(C(0),C(channels*times*area)),L([
-            ("projected",At(At(V("lifted"),Z("div",value_index,C(times*area))),Z("rem",Z("div",value_index,C(area)),C(times)))),
-        ],Require(Q("le",A("abs",V("projected")),C(enrollment["maximumSourceMagnitude"])),V("projected"),
-            "actual-phase-conditioned-source-latent-within-enrolled-extent")),"value"))),
-        ("noiseSlices",noise_input),
-        ("noise",R(shape=shapes,values=Map(Range(C(0),C(channels*times*area)),noise,"value"))),
-        ("context",invoke("context",R(text=I("/instruction")))),
-        ("native",Call("construction.context",I("/nativeConstruction"),G(V("context"),"/context"),G(V("context"),"/mask"))),
-        ("latent",G(invoke("flow_source",R(state=V("noise"),source=V("source"),time=C({"shape":[1],"values":[0.]}),
-            native=G(V("native"),"/context"),native_mask=G(V("native"),"/mask"))),"/outputs/state")),
-        ("media",G(invoke("codec",R(latent=V("latent"))),"/outputs/media")),
+        ("phase",Call("planarShared.phase",I("/periodFrames"),I("/originFrame"))),
+        ("source",Call("planarShared.source",lift,phase)),
+        ("noise",Call("planarShared.noise",I("/seed"),phase)),
+        ("native",Call("planarShared.context",I("/instruction"),I("/nativeConstruction"))),
+        ("rendered",Call("planarShared.render",V("noise"),V("source"),V("native"))),
     ],R(schema=C("asterion.planar-phase-conditioned-window/1"),state=C("unaccepted-phase-conditioned-candidate"),
-        phase=phase,sourceLatent=V("source"),latent=V("latent"),media=V("media"),liftPin=lift_pin,calibrationPin=calibration_pin,
+        phase=phase,sourceLatent=V("source"),latent=G(V("rendered"),"/latent"),media=G(V("rendered"),"/media"),liftPin=lift_pin,calibrationPin=calibration_pin,
         nativeModelRevision=actual_base,fitScope=G(lift,"/fitScope"),operatorEvidenceAcquired=C(True),
         rasterBindingProved=C(False),productionRepeatAuthorized=C(False)))
     return Program(body,functions)

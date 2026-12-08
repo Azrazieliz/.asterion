@@ -438,6 +438,26 @@ class ExecutableNativeConstructor:
                                             "flow_source":native_entries["flow_source"]},
                                         "phase_fit":phase_fit,"codec_factor":factor,"phase_input_channels":spec.input_channels,
                                         "contract":contract(acquire,["histories"],PHASE_FIT_OUTPUTS,nullable=["candidateLift"])})
+                                    if "animation_phase_production_adjudication" in assets:
+                                        from .animation_phase_adjudication_native import OUTPUTS as ADJUDICATION_OUTPUTS, adjudication_enrollment
+                                        adjudication=adjudication_enrollment(assets["animation_phase_production_adjudication"],phase_fit,actual)
+                                        phase_observer=prefix+"observe-paired-phase-original-pixels"
+                                        codecs.append({"operation":phase_observer,"program":{**adjudication["pixelPolicy"],
+                                            "schema":"asterion.planar-phase-production-observer-kernel/1","layout":"animation-phase-production-ab",
+                                            "sourceShape":[1,spec.input_channels,*extent]},
+                                            "kernel":"media.encode","max_input_bytes":maximum_input,
+                                            "contract":contract(phase_observer,["original","conditioned","control","clock"],
+                                                ["state","passed","truePhaseError","shuffledPhaseError","trueTransitionError","shuffledTransitionError",
+                                                    "reverseReferenceError","originalDirectionWitness","originalTransitionActivity","armPixelDifference",
+                                                    "conditionedRasterDigest","controlRasterDigest","framesIndependentlyReopenedPerArm",
+                                                    "sameExtentAndPixelClock","metricScope","continuousTrajectoryOrCreativeQualityQualified"])})
+                                        adjudicate="observe/planar-phase-production-ab/"+label
+                                        plans.append({**base,"operation":adjudicate,"kind":"native-planar-phase-production-adjudication",
+                                            "entries":{key:native_entries[key] for key in ("context","flow_source","codec","construction_labels","construction_fields")}
+                                                |{"phase_input":phase_input,"phase_decode":phase_decode,"phase_encode":phase_encode,
+                                                     "phase_moments":phase_moments,"phase_pixel_observer":phase_observer},
+                                            "phase_fit":phase_fit,"phase_adjudication":adjudication,"codec_factor":factor,
+                                            "phase_input_channels":spec.input_channels,"contract":contract(adjudicate,["lift","histories"],ADJUDICATION_OUTPUTS)})
                                 if "animation_phase_lift" in assets:
                                     lift=phase_lift_enrollment(assets["animation_phase_lift"],phase,actual)
                                     if profile["latent_shape"][2]>phase["policy"]["maximumWindowSamples"]:
@@ -1680,6 +1700,10 @@ class ExecutableNativeConstructor:
             if "animation_phase_lift_acquisition" in assets and not phase_fit_operations:
                 raise OwnedFault("unacquired_planar_phase_fit", "An actual long animation and phase-feature enrollment must own the phase-lift fitting instrument")
             assembly.data["planarPhaseLiftAcquisitionOperations"]=phase_fit_operations
+            production_checks=[plan["operation"] for plan in plans if plan.get("kind")=="native-planar-phase-production-adjudication"]
+            if "animation_phase_production_adjudication" in assets and not production_checks:
+                raise OwnedFault("unacquired_planar_phase_adjudicator", "An actual source acquisition and owned rendering profile must support this separate phase production check")
+            assembly.data["planarPhaseProductionObservationOperations"]=production_checks
         if item.derivative=="E05":
             assembly.data["roomDecayAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-room-decay-acquisition"]
             assembly.data["artistStudyOperations"]=audio_study_operations

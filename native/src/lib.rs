@@ -32,6 +32,7 @@ mod owned_plate_observation;
 mod owned_animation_stream;
 mod owned_animation_phase_replay;
 mod owned_animation_phase_acquisition;
+mod owned_animation_phase_adjudication;
 mod owned_spatial_edit;
 mod owned_animation_windows;
 mod owned_character_completion;
