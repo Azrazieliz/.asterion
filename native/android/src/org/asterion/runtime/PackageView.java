@@ -41,6 +41,7 @@ public final class PackageView extends View implements AutoCloseable {
     private NativeResultPane resultPane;
     private final NativeTextPane textPane;
     private final NativeCollectionPane collectionPane;
+    private final NativeResearchPane researchPane;
     private Bitmap bitmap;
     private volatile boolean closed;
     private boolean pending;
@@ -67,6 +68,7 @@ public final class PackageView extends View implements AutoCloseable {
         this.file = file;
         this.audio = new AudioTransport(file);
         this.textPane = new NativeTextPane(this,file,worker,this::editCommand,this::editTask);
+        this.researchPane = new NativeResearchPane(this,file,worker,this::taskError);
         this.collectionPane = new NativeCollectionPane(this,file,worker,this::taskError,this::openCreatedFile);
         worker.execute(()->{try{NativeAcceleration.initialize(getContext());}
             catch(IOException error){post(()->{if(!closed)taskError(error);});}});
@@ -75,6 +77,7 @@ public final class PackageView extends View implements AutoCloseable {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
         setContentDescription("Asterion representation");
     }
+    void openResearch(){researchPane.open();}
     public void refresh() { render(null); }
     private void render(String event) {
         if (closed || resultPane!=null || getWidth() <= 0 || getHeight() <= 0) return;
@@ -92,7 +95,7 @@ public final class PackageView extends View implements AutoCloseable {
                     file.request("{\"method\":\"textScale\",\"percent\":"+textScale+"}");
                     appliedScale=textScale;
                 }
-                JSONObject selection=null,prompt=null,editor=null,conversation=null,nativeMenu=null,nativeSearch=null,taskPrompt=null,taskReply=null,creatorReply=null,collectionReply=null,textReply=null;
+                JSONObject selection=null,prompt=null,editor=null,conversation=null,nativeMenu=null,nativeSearch=null,taskPrompt=null,taskReply=null,creatorReply=null,collectionReply=null,researchReply=null,textReply=null;
                 if (event != null) {
                     String response=file.request(event);
                     if(response.startsWith("{")){
@@ -108,6 +111,7 @@ public final class PackageView extends View implements AutoCloseable {
                         if("asterion.action-task/1".equals(reply.optString("protocol")))taskReply=reply;
                         if("asterion.native-creator/1".equals(reply.optString("protocol")))creatorReply=reply;
                         if("asterion.native-collection/1".equals(reply.optString("protocol")))collectionReply=reply;
+                        if("asterion.native-research/1".equals(reply.optString("protocol")))researchReply=reply;
                         if("asterion.native-text/1".equals(reply.optString("protocol"))&&reply.optBoolean("open")&&
                             ("read".equals(reply.optString("operation"))||"compare".equals(reply.optString("operation"))))textReply=reply;
                     }
@@ -116,6 +120,7 @@ public final class PackageView extends View implements AutoCloseable {
                 final JSONObject productionPrompt=taskPrompt,productionTask=taskReply;
                 final JSONObject constructionJob=creatorReply;
                 final JSONObject collectionWork=collectionReply;
+                final JSONObject researchWork=researchReply;
                 final JSONObject authoredText=textReply;
                 if(closed)return;
                 JSONObject state = new JSONObject(file.request("{\"method\":\"viewState\"}"));
@@ -158,6 +163,7 @@ public final class PackageView extends View implements AutoCloseable {
                     if(productionTask!=null)showTask(productionTask,true);
                     if(constructionJob!=null)showCreator(constructionJob,true);
                     if(collectionWork!=null)collectionPane.show(collectionWork,true);
+                    if(researchWork!=null)researchPane.show(researchWork);
                     if(authoredText!=null)textPane.show(authoredText);
                     removeCallbacks(advance);
                     if (resultPane==null&&state.optBoolean("playing")) postDelayed(advance,50);
@@ -628,6 +634,7 @@ public final class PackageView extends View implements AutoCloseable {
             JSONObject output=new JSONObject(file.request(request.toString()));
             post(()->{progress.dismiss();if(closed)return;
                 if("asterion.native-creator/1".equals(output.optString("protocol"))){showCreator(output,true);return;}
+                if("asterion.native-research/1".equals(output.optString("protocol"))){researchPane.show(output);return;}
                 if("asterion.native-collection/1".equals(output.optString("protocol"))){collectionPane.show(output,true);return;}
                 JSONArray produced=output.optJSONArray("outputs"),objects=output.optJSONArray("objects"),artifacts=output.optJSONArray("artifacts");
                 if((produced!=null&&produced.length()>0)||(objects!=null&&objects.length()>0)||(artifacts!=null&&artifacts.length()>0))showTaskOutputs(output);
@@ -898,6 +905,7 @@ public final class PackageView extends View implements AutoCloseable {
             String state=reply.optString("state");
             if("constructing".equals(state)){
                 JSONObject result=reply.getJSONObject("result");
+                if("asterion.native-research/1".equals(result.optString("protocol"))){researchPane.show(result);return;}
                 if("asterion.native-collection/1".equals(result.optString("protocol"))){collectionPane.show(result,true);return;}
                 if(!"asterion.native-creator/1".equals(result.optString("protocol")))throw new IOException("E_CONTEXT: actual construction job response");
                 showCreator(result,true);return;
@@ -1140,6 +1148,6 @@ public final class PackageView extends View implements AutoCloseable {
     }
     @Override public boolean performClick() { super.performClick(); return true; }
     @Override public void close() {
-        closed=true;frameObserver=null;if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
+        closed=true;frameObserver=null;if(resultPane!=null)resultPane.close();textPane.close();collectionPane.close();researchPane.close(); removeCallbacks(advance); file.cancel(); worker.execute(audio::close); worker.shutdown();
     }
 }
