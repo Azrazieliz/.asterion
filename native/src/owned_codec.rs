@@ -647,17 +647,67 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         "image"=>{
             let format=image::guess_format(&bytes)?;if !matches!(format,image::ImageFormat::Png|image::ImageFormat::Jpeg|image::ImageFormat::WebP){return Err("E_UNSUPPORTED: actual admitted image codec".into());}
             let maximum=usize::try_from(program["maximumPixels"].as_u64().unwrap_or(b.max_bytes/64))?;
-            let image=crate::owned_video::decode_image(&bytes,format,maximum,maximum,None,b,c)?;
-            let(width,height)=image.dimensions();
-            let extent=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: decoded image extent")?;
             let conditioning=if let Some(value)=program.get("conditioningExtent"){
                 let values=value.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: explicit inference image extent")?;
                 let w=u32::try_from(values[0].as_u64().filter(|v|*v>0).ok_or("E_TYPE: inference image width")?)?;
                 let h=u32::try_from(values[1].as_u64().filter(|v|*v>0).ok_or("E_TYPE: inference image height")?)?;Some((w,h))
             }else{None};
-            let(out_width,out_height)=conditioning.unwrap_or((width,height));
             let channels=program["conditioningChannels"].as_u64().unwrap_or(4);
             if !matches!(channels,3|4){return Err("E_TYPE: explicit image-conditioning color channels".into());}
+            // A conditioned original must not allocate a second complete
+            // decoded canvas merely to obtain the requested inference extent.
+            // PNG uses a real scanline/Adam7 decoder. Non-PNG inputs retain
+            // the existing bounded generic codec until equivalent routes
+            // are implemented; no streaming capability is claimed for them.
+            if let Some((w,h))=conditioning{
+                if format==image::ImageFormat::Png{
+                    let output_extent=u64::from(w).checked_mul(u64::from(h)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: image-conditioning extent")?;
+                    let window=match program.get("conditioningWindowInput"){
+                        None=>None,
+                        Some(name)=>{
+                            let key=name.as_str().ok_or("E_TYPE: declared source window input")?;
+                            let value=inputs.get(key).ok_or("E_TYPE: missing declared source window")?;
+                            if value.is_null(){None}else{
+                                let values=value.as_array().filter(|v|v.len()==4).ok_or("E_TYPE: oriented source window [x,y,width,height]")?;
+                                let mut window=[0u32;4];for(i,v)in values.iter().enumerate(){window[i]=u32::try_from(v.as_u64().ok_or("E_TYPE: integer source window")?)?;}
+                                Some(window)
+                            }
+                        },
+                    };
+                    let retained=output_extent.checked_mul(64).ok_or("E_LIMIT: native image value tree")?;
+                    b.reserve(retained)?;
+                    let result=(||->Result<Value>{
+                        let(image,(width,height),selected)=crate::owned_video::decode_png_conditioning(&bytes,maximum,window,[w,h],b,c)?;
+                        let rgba_bytes=u64::from(w)*u64::from(h)*4;
+                        let conversion=(||->Result<Vec<f32>>{
+                            b.charge(output_extent,c)?;
+                            let mut values=Vec::new();values.try_reserve_exact(usize::try_from(output_extent)?)?;
+                            for channel in 0..channels as usize{for pixel in image.pixels(){values.push(f32::from(pixel[channel])/127.5-1.0);}}
+                            Ok(values)
+                        })();
+                        drop(image);b.release(rgba_bytes);
+                        let values=conversion?;
+                        let mut hash=Sha256::new();for chunk in bytes.chunks(65536){b.charge(chunk.len()as u64,c)?;hash.update(chunk);}
+                        Ok(json!({"pixels":{"shape":[1,channels,h,w],"values":values},"sourceSha256":format!("{:x}",hash.finalize()),
+                            "native":{"mime":"image/png","width":width,"height":height,"originalResourcePreserved":true,"presentationOrientationApplied":true,
+                                "colorSpace":"actual decoded source code values; original color-profile bytes retained",
+                                "conditioning":{"width":w,"height":h,"channels":channels,"filter":"lanczos3",
+                                    "sourceWindow":selected,"sourceWindowFrame":"EXIF-oriented-pixel-coordinates",
+                                    "implementation":"bounded-png-scanline-adam7","fullOriginalDecodedCanvasRetained":false,
+                                    "canonicalRepresentationReplaced":false}}}))
+                    })();
+                    if result.is_err(){b.release(retained);}
+                    b.release(u64::try_from(bytes.len())?);
+                    return result;
+                }
+            }
+            if program.get("conditioningWindowInput").is_some(){
+                return Err("E_UNSUPPORTED: bounded source windows are not yet implemented for this compressed image codec".into());
+            }
+            let image=crate::owned_video::decode_image(&bytes,format,maximum,maximum,None,b,c)?;
+            let(width,height)=image.dimensions();
+            let extent=u64::from(width).checked_mul(u64::from(height)).and_then(|n|n.checked_mul(4)).ok_or("E_LIMIT: decoded image extent")?;
+            let(out_width,out_height)=conditioning.unwrap_or((width,height));
             let output_extent=u64::from(out_width).checked_mul(u64::from(out_height)).and_then(|n|n.checked_mul(channels)).ok_or("E_LIMIT: image-conditioning extent")?;
             b.reserve(output_extent.checked_mul(64).ok_or("E_LIMIT: native image value tree")?)?;
             let filtered_bytes=if conditioning.is_some(){u64::from(out_width).checked_mul(u64::from(out_height)).and_then(|n|n.checked_mul(32)).ok_or("E_LIMIT: image-filter scratch")?}else{0};
