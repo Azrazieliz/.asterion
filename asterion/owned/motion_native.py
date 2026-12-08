@@ -230,6 +230,8 @@ def spatial_motion_program(namespace,plan,operations):
         **equation_functions(namespace,plan,entries),**realization_functions(namespace,plan,entries),**surface_functions(),**cooperation_functions(namespace,plan),**verification_functions()}
     from .animation_exports import playback_functions
     functions.update(playback_functions())
+    from .spatial_animation_correction_native import spatial_correction_functions
+    functions.update(spatial_correction_functions(namespace,plan["operation"]))
     # A pure structural predicate may reject a learned proposal without
     # hiding resource/cancellation faults. The subsequent numerical solve is
     # outside that pure attempt and retains its real finite unclosed state.
@@ -253,15 +255,26 @@ def spatial_motion_program(namespace,plan,operations):
         scene=var("animated"),extent=const([width,height]),collisionGeometry=get(var("solved"),"/collisionGeometry"),
         view=render_view(var("time")))),"/result"))
     values=[
+        ("spatial_edit",get(inputs,"/nativeSpatialCorrection",None)),
+        ("prior_spatial",branch(compare("eq",var("spatial_edit"),const(None)),const(None),call("spatial.edit.source",var("spatial_edit")))),
         ("encoded",get(native_invocation(namespace,entries["context"],record(text=get(inputs,"/instruction"))),"/result")),
         ("base_encoded",var("encoded")),
         *condition_bindings(inputs),
-        ("imported_geometry",call("geometry.import",get(inputs,"/nativeInputs/geometry",[]),get(inputs,"/sourcePose"))),
-        ("scene",branch(compare("eq",var("imported_geometry"),const(None)),
-            branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene")),
-            require(compare("eq",get(inputs,"/nativeScene",None),const(None)),call("geometry.world-scene",var("imported_geometry")),"one-authoritative-scene-source-per-operation"))),
+        ("imported_geometry",branch(compare("eq",var("prior_spatial"),const(None)),
+            call("geometry.import",get(inputs,"/nativeInputs/geometry",[]),get(inputs,"/sourcePose")),
+            require(compare("eq",length(get(inputs,"/nativeInputs/geometry",[])),const(0)),const(None),
+                "temporal-correction-cannot-import-replacement-geometry"))),
+        ("scene",branch(compare("ne",var("prior_spatial"),const(None)),
+            require(compare("eq",get(inputs,"/nativeScene",None),const(None)),get(var("prior_spatial"),"/spatialRevision/restScene"),
+                "spatial-correction-consumes-its-actual-pinned-rest-scene"),
+            branch(compare("eq",var("imported_geometry"),const(None)),
+                branch(compare("eq",get(inputs,"/nativeScene",None),const(None)),scene,get(inputs,"/nativeScene")),
+                require(compare("eq",get(inputs,"/nativeScene",None),const(None)),call("geometry.world-scene",var("imported_geometry")),"one-authoritative-scene-source-per-operation")))),
         ("observations",call("motion.observe-sources",get(inputs,"/motionSources",[]))),
-        ("scene_context",call("construction.context",record(scene=var("scene"),constraints=get(inputs,"/nativeConstruction",None),motionSources=var("observations")),
+        ("scene_context",call("construction.context",record(scene=var("scene"),constraints=get(inputs,"/nativeConstruction",None),motionSources=var("observations"),
+            temporalCorrection=branch(compare("eq",var("prior_spatial"),const(None)),const(None),record(
+                initialPlan=get(var("prior_spatial"),"/mechanicalPlan"),firstStep=get(var("spatial_edit"),"/firstStep"),
+                lastStepExclusive=get(var("spatial_edit"),"/lastStepExclusive")))),
             get(var("base_encoded"),"/context"),get(var("base_encoded"),"/mask"))),
         ("motion",branch(compare("eq",get(inputs,"/nativeDynamics",None),const(None)),bind([
             ("decoded",get(native_invocation(namespace,entries["spatial_plan"],record(context_tensor=get(var("scene_context"),"/context"),context_mask=get(var("scene_context"),"/mask"))),"/result")),
@@ -285,15 +298,23 @@ def spatial_motion_program(namespace,plan,operations):
         "body":correction}
     values += [("search",search),("candidate",get(var("search"),"/state/current")),
         ("motion",get(var("candidate"),"/motion")),("solved",get(var("candidate"),"/solved"))]
+    edit_view=branch(compare("eq",get(inputs,"/view",None),const(None)),
+        branch(compare("eq",var("prior_spatial"),const(None)),get(var("motion"),"/view"),get(var("prior_spatial"),"/view")),
+        get(inputs,"/view"))
+    verified_edit=branch(compare("eq",var("prior_spatial"),const(None)),const(None),
+        call("spatial.edit.verify",var("spatial_edit"),var("prior_spatial"),var("solved"),var("motion"),var("observations"),var("view")))
     if plan.get("kind")=="native-spatial-render-task":
         from .spatial_animation_continuation_native import spatial_continuation
-        prepare=bind(values,record(scene=var("scene"),motion=var("motion"),solved=var("solved"),
-            observations=var("observations"),converged=get(var("candidate"),"/converged")))
+        prepare=bind(values+[("view",edit_view),
+            ("verified_edit",branch(get(var("candidate"),"/converged"),verified_edit,const(None)))],
+            record(scene=var("scene"),motion=var("motion"),solved=var("solved"),view=var("view"),verifiedEdit=var("verified_edit"),
+                observations=var("observations"),converged=get(var("candidate"),"/converged")))
         return spatial_continuation(namespace,plan,entries,functions,prepare)
     from .animation_exports import selected_export
     render_values=[
+        ("view",edit_view),
+        ("verified_edit",verified_edit),
         ("animated",call("motion.timeline",var("scene"),var("motion"),var("solved"),get(inputs,"/motionSources",[]))),
-        ("view",branch(compare("eq",get(inputs,"/view",None),const(None)),get(var("motion"),"/view"),get(inputs,"/view"))),
         ("times",times),("rendered",rendered),
         ("inspection_end",get(native_invocation(namespace,entries["spatial_render"],record(
             scene=var("animated"),extent=const([width,height]),collisionGeometry=get(var("solved"),"/collisionGeometry"),
@@ -316,6 +337,8 @@ def spatial_motion_program(namespace,plan,operations):
         correction=var("search"),ownedOperations=const(entries),exportFormat=get(var("encoded"),"/format"),
         conventionalEncoding=get(var("encoded"),"/metadata",None),motionVerification=var("motion_verification"),
         playback=var("loop"),inspectionEndpoint=var("inspection_end"),
+        spatialRevision=record(schema=const("asterion.spatial-animation-native-state/1"),producer=const(plan["operation"]),
+            restScene=var("scene"),motionPins=map_(var("observations"),"source",get(var("source"),"/pin")),correction=var("verified_edit")),
         alternateExportStatus=record(glb=record(state=get(var("spatial_alternate"),"/state"),detail=get(var("spatial_alternate"),"/status"))),
         empiricalAcceptance=const("pending"))
     def spatial_result(alternates=()):

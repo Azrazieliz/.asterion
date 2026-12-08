@@ -56,9 +56,9 @@ def spatial_continuation(namespace, plan, entries, functions, prepare):
             Q("le",G(V("delay"),"/numerator"),C(65535)),Q("le",G(V("delay"),"/denominator"),C(65535))),
             V("delay"),"actual-long-APNG-with-exact-frame-clock")),
         ("animated",Call("motion.timeline",G(V("prepared"),"/scene"),V("motion"),V("solved"),G(V("captured"),"/motionSources",C([])))),
-        ("view",T(Q("eq",G(V("captured"),"/view",C(None)),C(None)),G(V("motion"),"/view"),G(V("captured"),"/view"))),
     ],R(schema=C("asterion.spatial-render-state/1"),scene=G(V("prepared"),"/scene"),animated=V("animated"),motion=V("motion"),
-        solved=V("solved"),observations=G(V("prepared"),"/observations"),view=V("view"),frameCount=V("count"),
+        solved=V("solved"),observations=G(V("prepared"),"/observations"),view=G(V("prepared"),"/view"),
+        verifiedEdit=G(V("prepared"),"/verifiedEdit"),frameCount=V("count"),
         delay=V("exactClock"),frames=C([]))))
     define("render",["state","time"],invoke("spatial_render",R(scene=G(state,"/animated"),extent=C([width,height]),
         collisionGeometry=G(state,"/solved/collisionGeometry"),view=Merge(G(state,"/view"),R(animation=C(0),
@@ -85,7 +85,10 @@ def spatial_continuation(namespace, plan, entries, functions, prepare):
     payload=R(width=C(width),height=C(height),frameCount=G(state,"/frameCount"),duration=G(state,"/motion/duration"),native3D=C(True),complete=C(True))
     construction=R(scene=G(state,"/animated"),mechanicalPlan=G(state,"/motion"),mechanicalResult=G(state,"/solved"),
         view=G(state,"/view"),frameJournal=G(state,"/frames"),motionVerification=V("verified"),
-        conventionalEncoding=G(V("encoded"),"/metadata"),playback=V("loop"),empiricalAcceptance=C("pending"))
+        conventionalEncoding=G(V("encoded"),"/metadata"),playback=V("loop"),
+        spatialRevision=R(schema=C("asterion.spatial-animation-native-state/1"),producer=C(operation),restScene=G(state,"/scene"),
+            motionPins=Map(G(state,"/observations"),G(V("item"),"/pin")),correction=G(state,"/verifiedEdit")),
+        empiricalAcceptance=C("pending"))
     final=native_result("E04",namespace,plan,payload=payload,construction=construction,encoded=V("encoded"),format_="apng",medium="media:animation")
     define("finish",["state","captured"],L([
         ("initial",call("render",state,C({"numerator":0,"denominator":1}))),

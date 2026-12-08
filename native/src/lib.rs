@@ -30,6 +30,7 @@ mod owned_gif;
 pub mod owned_video;
 mod owned_plate_observation;
 mod owned_animation_stream;
+mod owned_spatial_edit;
 pub(crate) mod owned_json;
 pub mod owned_signal;
 pub mod owned_mechanics;

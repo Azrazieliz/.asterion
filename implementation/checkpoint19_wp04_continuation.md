@@ -245,6 +245,16 @@ continuation. No other branch is merged or changed.
   Existing authored paint is not overwritten. Texture, nonuniform appearance,
   material reflectance, and broader region discovery remain open.
 
+- Ordinary and staged spatial E04 now resolve a pinned prior construction as
+  the rest scene and can accept a typed temporal correction. The actual solver
+  checks the new proposal; an independent native comparison then requires the
+  same Motion pins, camera, bindings, clock, collision geometry, cut positions,
+  velocities and multipliers, and all unaffected interval states and resolved
+  equations. The old file is not mutated. This confines actual accepted
+  trajectory changes to the chosen intervals, including for Motion-bound
+  spatial work. It does not yet solve only the affected segment or support
+  local appearance/oblique-contact correction.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

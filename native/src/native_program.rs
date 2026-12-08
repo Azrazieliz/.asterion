@@ -768,6 +768,13 @@ impl Machine<'_,'_,'_>{
                 let result=crate::owned_poisson::reconstruct(&asset,&request,&sources,&policy,&mut numerical,self.budget.cancellation());
                 self.finish_numerical(&numerical,result)?
             }
+            "geometry.verify-spatial-edit"=>{
+                let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
+                let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: exact spatial edit observation live memory")?;
+                let mut numerical=crate::owned_inference::Budget::new(available,self.budget.limits.work.saturating_sub(self.budget.work));
+                let result=crate::owned_spatial_edit::verify(&request,&mut numerical,self.budget.cancellation());
+                self.finish_numerical(&numerical,result)?
+            }
             "media.verify-plate-coverage"=>{
                 let request=self.eval(&e["request"],scope,depth+1)?;self.account_memory_work()?;
                 let available=self.memory.limit.checked_sub(self.memory.live).ok_or("E_RESOURCE_EXHAUSTED: registered plate pigment coverage live memory")?;
