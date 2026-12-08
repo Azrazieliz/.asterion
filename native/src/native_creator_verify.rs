@@ -313,23 +313,24 @@ fn independent_measurement_binding(task:&Value)->Result<()>{
     let Some(binding)=task.get("independentMeasurement")else{return Ok(());};
     if binding.as_object().is_none_or(|fields|fields.len()!=2||!fields.contains_key("object")||!fields.contains_key("digest"))||
         task["inputs"].as_object().is_none_or(|m|!m.is_empty())||
-        task["inputBindings"].as_object().is_some_and(|m|!m.is_empty()){
+        (!task["inputBindings"].is_null()&&task["inputBindings"].as_object().is_none_or(|m|!m.is_empty())){
         return Err("E_EVALUATION: measured exercises bind an exact independent observation, not candidate-derived or caller-supplied values".into());
     }
     SemanticId::from_str(operative::field(binding,"object")?)?;
     Digest::from_str(operative::field(binding,"digest")?)?;
     Ok(())
 }
-fn review_groups(value:&Value)->Result<BTreeSet<String>>{
-    let rows=value.as_array().filter(|rows|!rows.is_empty()&&rows.len()<=256).ok_or("E_EVIDENCE: actual independent source groups")?;
+fn review_groups_bounded(value:&Value,maximum:usize)->Result<BTreeSet<String>>{
+    let rows=value.as_array().filter(|rows|!rows.is_empty()&&rows.len()<=maximum).ok_or("E_EVIDENCE: actual independent source groups")?;
     let groups=rows.iter().map(|v|v.as_str().filter(|s|!s.is_empty()).map(str::to_owned)
         .ok_or_else(||"E_EVIDENCE: nonempty independent source lineage".into())).collect::<Result<BTreeSet<_>>>()?;
     if groups.len()!=rows.len(){return Err("E_EVIDENCE: duplicated independent source groups".into());}
     Ok(groups)
 }
+fn review_groups(value:&Value)->Result<BTreeSet<String>>{review_groups_bounded(value,256)}
 fn independent_lineage(record:&Value,requirement:&Value,protected:&Value)->Result<()>{
     let groups=review_groups(&record["groups"])?;
-    let forbidden=review_groups(&requirement["constructionGroups"])?;
+    let forbidden=review_groups_bounded(&requirement["constructionGroups"],65536)?;
     if !groups.is_disjoint(&forbidden)||protected.as_array().is_none_or(|rows|groups.iter().any(|g|!rows.iter().any(|r|r==g))){
         return Err("E_EVIDENCE: independent mechanism observation overlaps construction or is outside frozen protected source groups".into());
     }
@@ -380,7 +381,7 @@ impl NativeSession{
         }
         independent_lineage(measured,requirement,&state["plan"]["protectedGroups"])?;
         let input_digest=operative::digest("independent-mechanism-input",&measured["input"])?;
-        if requirement["constructionInputDigests"].as_array().is_none_or(|rows|rows.iter().any(|v|v==&input_digest)){
+        if requirement["constructionInputDigests"].as_array().is_none_or(|rows|rows.iter().any(|v|v.as_str()==Some(input_digest.as_str()))){
             return Err("E_EVIDENCE: independent exercise repeats an induction input".into());
         }
         // Retain expected values only in this bounded local comparison. The
@@ -647,7 +648,7 @@ impl NativeSession{
         if completed==tasks.len(){state["phase"]=json!(if state["request"]["derivative"]=="E09"{"succession"}else{"review"});return Ok(());}
         let task=tasks.get(completed).ok_or("E_INTEGRITY: actual native test cursor")?;let candidate=&state["candidate"];
         let independent=self.creator_independent_measurement(configuration,state,task,b)?;
-        let measured_extent=crate::native_program::value_bytes(&independent,b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: held-out comparison workspace")?;
+        let measured_extent=crate::native_program::value_bytes(independent.as_ref().unwrap_or(&Value::Null),b.limits.memory_bytes,0)?.checked_mul(2).ok_or("E_LIMIT: held-out comparison workspace")?;
         let _measured_memory=self.reserve_external(measured_extent)?;
         let preservation_task=effective_plan(state)["originalPreservation"]["bindings"].as_array().is_some_and(|rows|rows.iter().any(|row|row["task"]==task["id"]));
         let(child,_memory)=self.creator_child(Path::new(operative::field(candidate,"candidateFile")?),operative::field(candidate,"revision")?,configuration,b,None)?;
