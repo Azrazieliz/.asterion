@@ -25,6 +25,12 @@ def spatial_continuation(namespace, plan, entries, functions, prepare):
     first = Q("eq",prior,C(None))
     defaults = plan["request_defaults"]
     request = Merge(C(defaults),captured)
+    # Existing shared motion/geometry functions read fields such as the
+    # producer revision from the invocation root. Within an authenticated
+    # continuation they must read the captured request, including internal
+    # functions called by the solver, not the outer stage envelope.
+    for name, signature in tuple(functions.items()):
+        functions[name] = {**signature, "body": _request(signature["body"],request)}
     _,height,width = plan["extent"]
     policy = plan["spatial_long_render"]
     operation = plan["operation"]

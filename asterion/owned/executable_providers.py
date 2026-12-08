@@ -403,6 +403,14 @@ class ExecutableNativeConstructor:
                         spatial_operation="produce/spatial/"+label
                         plans.append({**plan,"operation":spatial_operation,"kind":"native-spatial-motion","input_defaults":spatial_defaults,"spatial_profile":spatial,
                             "contract":contract(spatial_operation,["instruction","seed","revision",*spatial_defaults],["artifacts","objects","outputs","construction","state"],nullable=spatial_defaults)})
+                        spatial_slots=[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
+                            "extensions":[],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}]
+                        spatial_cooperation=[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,
+                            "multiple":True,"required":False,"requiredContract":ordinary_contract("motion","mechanical-fields",
+                            ["start","end","receiver","correspondence","receiverState","correspondenceState","drivers","periods"],
+                            ["state","clock","fields","retargeting","source","receiverModified","sourceAuthorityUnchanged","empiricalAcceptance"],
+                            nullable=["receiver","correspondence","receiverState","correspondenceState","drivers","periods"]),
+                            "requiredRelatedContracts":related_verifier()}]
                         if "long_render" in spatial:
                             from .spatial_animation_continuation_native import spatial_render_policy
                             long_render=spatial_render_policy(spatial["long_render"],extent)
@@ -423,18 +431,14 @@ class ExecutableNativeConstructor:
                             assembly.object("production/spatial-long/"+label,"owned:production-interface",{
                                 "title":"Recoverable spatial animation","description":"Resume at the next retained frame of a verified native trajectory.",
                                 "actions":{"produce":spatial_action},"actionLabels":{"produce":"Render recoverable spatial animation"},
+                                "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,
                                 "parameterControls":[{"id":"frameCount","label":"Frames","type":"integer","minimum":1,
                                     "maximum":long_render["maximumFrames"],"default":extent[0]},playback_control()],
                                 "inputDefaults":long_defaults,"nativeStateRetained":True},role="executable.production")
                         assembly.object("production/spatial/"+label,"owned:production-interface",{
                             "title":"Spatial animation","description":"Actual scene-specific construction, native motion equations and retained physical trajectory",
                             "actions":{"produce":{"operation":spatial_operation,"mode":"creative"}},"actionLabels":{"produce":"Construct spatial animation"},
-                            "inputSlots":[{"id":"geometry","label":"Source geometry and authored rig","acceptedMimeTypes":["model/gltf-binary"],
-                                "extensions":[".glb"],"required":False,"multiple":False,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["geometry"]}],
-                            "cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/start","requiresQuery":True,"multiple":True,"required":False,
-                                "requiredContract":ordinary_contract("motion","mechanical-fields",["start","end","receiver","correspondence","receiverState","correspondenceState","drivers","periods"],
-                                    ["state","clock","fields","retargeting","source","receiverModified","sourceAuthorityUnchanged","empiricalAcceptance"],
-                                    nullable=["receiver","correspondence","receiverState","correspondenceState","drivers","periods"]),"requiredRelatedContracts":related_verifier()}],
+                            "inputSlots":spatial_slots,"cooperationSlots":spatial_cooperation,
                             "parameterControls":controls,"inputDefaults":spatial_defaults,"nativeStateRetained":True},role="executable.production")
                     elif item.derivative=="E02":
                         from .radiance_native import physical_schema

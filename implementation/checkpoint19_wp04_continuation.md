@@ -212,8 +212,11 @@ continuation. No other branch is merged or changed.
   complete compressed raster equivalence to the reopened source PNG, and
   playback count. Future valid-CRC retiming and playback fixtures are authored
   but unexecuted. This does not stage the numerical solve or long image-native
-  generation. Existing ordinary exports remain intact; staged rendering
-  currently chooses APNG only.
+  generation. Shared internal solver/geometry functions read the exact
+  captured production request rather than the continuation envelope, and the
+  long operation exposes the same typed geometry and Motion bindings.
+  Existing ordinary exports remain intact; staged rendering currently
+  chooses APNG only.
 
 - E04's Playback control now separates one play, automatic repeat only on
   observed closure, and an explicit requirement for a verified loop. Spatial
