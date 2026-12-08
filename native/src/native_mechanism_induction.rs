@@ -329,6 +329,8 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
     // model counterfactuals, not observed physical outcomes. Contract-invalid
     // combinations are retained as unavailable, never as negative evidence.
     let anchor=samples.iter().find(|s|s.selection).ok_or("E_EVIDENCE: selection partition")?;
+    let baseline=replays.iter().find(|row|row["observation"]==anchor.id&&row["root"]==anchor.root)
+        .and_then(|row|row["actualOutputDigest"].as_str()).ok_or("E_INTEGRITY: missing actual counterfactual baseline replay")?;
     let mut interventions=Vec::new();
     for f in &ins{
         budget.branch()?;
@@ -350,7 +352,7 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
                 let mut valid=true;for p in &typed_contract.postconditions{if contracts::predicate(p,&value,budget)?!=Truth::True{valid=false;break;}}
                 if valid{interventions.push(json!({"inputPath":f.path,"anchor":anchor.id,"donor":donor.id,"state":"predicted-not-observed",
                     "replacementDigest":operative::digest("mechanism-counterfactual-value",typed(donor.input,f)?)?,
-                    "outputDigest":operative::digest("mechanism-counterfactual-output",&value)?,"outputChanged":value!=*anchor.output}));}
+                    "outputDigest":operative::digest("induced-mechanism-replay",&value)?,"baselineOutputDigest":baseline,"outputChanged":operative::digest("induced-mechanism-replay",&value)?!=baseline}));}
                 else{interventions.push(json!({"inputPath":f.path,"state":"unresolved-output-constraint","anchor":anchor.id,"donor":donor.id}));}
             },
             Err(error)if error.to_string().starts_with("E_NUMERIC")||error.to_string().starts_with("E_RANGE")=>
