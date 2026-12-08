@@ -664,6 +664,42 @@ async function retainedAnimationCorrection(card, offer, box, expanded) {
   dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();await previewFrame();
 }
 
+async function retainedSpatialAnimationCorrection(card, offer, box, expanded) {
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),note=el("p",null,"caption"),clock=el("div",null,"native-evidence");
+  const count=offer.intervalCount;
+  if(!Number.isSafeInteger(count)||count<=0||!offer.choices?.length)throw Error("No actual native mechanical intervals.");
+  const number=label=>{const row=el("label",label),node=el("input");node.type="number";node.min=1;node.max=count;node.step=1;node.value=1;row.append(node);return [row,node];};
+  const [firstLabel,first]=number("First mechanical interval"),[lastLabel,last]=number("Last mechanical interval (inclusive)");
+  const producer=el("select"),instruction=el("textarea");producer.setAttribute("aria-label","Enrolled spatial Animation action");
+  offer.choices.forEach((row,index)=>{const option=el("option",row.title||row.action);option.value=index;producer.append(option);});
+  instruction.placeholder="Describe the change within these exact native mechanical intervals";
+  let busy=false,version=0,observed=null,controller=null;
+  const selection=()=>{const a=Number(first.value)-1,z=Number(last.value);if(!Number.isSafeInteger(a)||!Number.isSafeInteger(z)||a<0||a>=z||z>count)throw Error("Select an actual bounded mechanical interval.");return [a,z];};
+  const inspect=async()=>{let a,z;try{[a,z]=selection();}catch(problem){note.textContent=problem.message;return;}
+    const g=++version;observed=null;controller?.abort();controller=new AbortController();clock.replaceChildren(el("p","Reading exact native interval clocks."));
+    const read=async index=>{const p=await rpc("nativeRetainedSpatialAnimationCorrection",{...nativePin(card),operation:"intervals",object:card.id,after:index,limit:1},controller.signal);
+      if(p.namespace!==offer.namespace||p.revision!==offer.revision||p.object!==offer.object||p.intervalCount!==count||p.rows?.length!==1||p.rows[0].index!==index)throw Error("Actual mechanical interval or source changed.");return p.rows[0].clock;};
+    try{const [left,right]=await Promise.all([read(a),read(z-1)]);if(g!==version||!dialog.open)return;
+      observed=[a,z];clock.replaceChildren(el("h3","Exact first and last interval clocks"),valueView(left),valueView(right));note.textContent="";
+    }catch(problem){if(problem.name!=="AbortError"&&g===version)note.textContent=problem.message;}};
+  const close=()=>{version++;controller?.abort();dialog.close();dialog.remove();};
+  const apply=button("Correct selected mechanical intervals",async node=>{let a,z;try{[a,z]=selection();}catch(problem){note.textContent=problem.message;return;}
+    if(busy||!observed||observed[0]!==a||observed[1]!==z||!instruction.value.trim()){note.textContent="Read these exact interval clocks and describe the intended change.";return;}
+    busy=true;node.disabled=true;const choice=offer.choices[Number(producer.value)];
+    try{const result=await rpc("nativeRetainedSpatialAnimationCorrection",{...nativePin(card),operation:"invoke",object:card.id,
+      productionObject:choice.object,action:choice.action,firstStep:a,lastStepExclusive:z,instruction:instruction.value.trim(),
+      ...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
+      const durable=result.protocol==="asterion.action-task/1";
+      if(result.correction?.source!==card.id||durable!==(choice.execution==="task")||durable&&!result.task?.id||!durable&&!result.spatialCorrectionEvidence)throw Error("Actual scoped trajectory correction or owned verification is absent.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Scoped spatial trajectory candidate"));box.append(comparison);
+      await operationOutputs(result,comparison,card,expanded);
+    }catch(problem){busy=false;node.disabled=false;note.textContent=problem.message;}}, "primary");
+  panel.append(el("h2","Protected spatial trajectory correction"),el("p",count+" mechanical intervals · "+offer.frameCount+" rendered frames. Select mechanical intervals, not frame indices."),
+    firstLabel,lastLabel,button("Read selected native interval clocks",inspect),clock,producer,instruction,
+    el("p","The actual enrolled solver preserves the rest scene, camera, Motion source revisions, unselected intervals and exact cut states. No spatial edit is approximated by a pixel splice.","caption"),
+    note,apply,button("Close",()=>{if(!busy)close();}));
+  dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();await inspect();
+}
 async function animation(card, expanded) {
   const box = el("div"), wrap = el("div", null, "media"), v = card.native, video = items(card).find(m => m.mime?.startsWith("video/")), apng = items(card).find(m => ["image/apng", "image/png"].includes(m.mime));
   if (video) { const node = el("video"); node.src = mediaURL(video, card); node.controls = true; node.loop = v.cyclic === true; node.preload = "metadata"; wrap.append(node); box.append(wrap);
@@ -685,6 +721,10 @@ async function animation(card, expanded) {
     try{const offer=await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"prepare",object:card.id});
       if(offer.available)box.append(button("Correct selected frames and region",()=>retainedAnimationCorrection(card,offer,box,expanded)));
     }catch(problem){box.append(el("p","Frame correction unavailable: "+problem.message,"caption"));}
+    if(v.native3D===true)try{const offer=await rpc("nativeRetainedSpatialAnimationCorrection",{...pin,operation:"prepare",object:card.id,...(card.retainedTask?{sourceTask:card.retainedTask}:{})});
+      if(offer.available)box.append(button("Correct selected mechanical intervals",()=>retainedSpatialAnimationCorrection(card,offer,box,expanded)));
+      else if(offer.reason)box.append(el("p",offer.reason,"caption"));
+    }catch(problem){box.append(el("p","Spatial correction unavailable: "+problem.message,"caption"));}
   }
   if (v.phases) box.append(valueView(v.phases)); if (v.contacts) box.append(relationships(v.contacts, card)); return box;
 }
@@ -1755,15 +1795,18 @@ async function operationOutputs(result, box, owner, expanded) {
   if (result.protocol === "asterion.native-creator/1") { await durableCreator(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.action-task/1") { await durableTask(result, box, owner, expanded); return 1; }
   let count = 0;
+  if(result.spatialCorrectionEvidence){
+    const evidence=el("section",null,"detail-section");evidence.append(el("h3","Actual owned spatial correction verification"),valueView(result.spatialCorrectionEvidence));box.append(evidence);
+  }
   for (const value of result.outputs || []) {
     if (value.production) { const section = el("section", null, "native-population-result"); section.append(el("h3", `Candidate ${Number(value.index) + 1}`));
       const retained=(result.methodologyCandidates||[]).find(handle=>handle.index===value.index);
       if(retained)section.append(retainedMethodologyInspection(retained,owner,expanded));
       count += await operationOutputs(value.production, section, owner, expanded); box.append(section);
-    } else { box.append(await renderNative(await resolveCard(value, owner), expanded)); count++; }
+    } else { const card=await resolveCard(value,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded));count++; }
   }
   if (!result.outputs?.length && result.objects?.length) for (const object of result.objects) {
-    if (object.namespace && object.revision && object.object) { box.append(await renderNative(await resolveCard(object, owner), expanded)); count++; }
+    if (object.namespace && object.revision && object.object) { const card=await resolveCard(object,owner);if(result.taskCheckpoint)card.retainedTask=result.taskCheckpoint;box.append(await renderNative(card,expanded));count++; }
   }
   if (result.artifacts?.length) { const downloads = el("div", null, "actions");
     for (const artifact of result.artifacts) { if (!artifact.resource || !artifact.mime) continue; downloads.append(button(artifact.filename || words(artifact.format || "Download output"), async () => {
