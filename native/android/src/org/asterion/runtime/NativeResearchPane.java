@@ -113,8 +113,9 @@ final class NativeResearchPane implements Closeable {
         final TextView status,detail;
         JSONObject report;
         int offset=0;
-        long generation=0;
-        boolean active=true,busy=false;
+        volatile long generation=0;
+        volatile boolean active=true;
+        boolean busy=false;
         Panel(JSONObject scope,JSONObject actual)throws Exception{
             this.scope=scope;this.run=actual.getString("run");this.report=actual;
             body=column();status=text(body,"");detail=text(body,"");controls=column();body.addView(controls);
@@ -134,7 +135,7 @@ final class NativeResearchPane implements Closeable {
                 worker.execute(()->{try{
                     JSONObject next=request(scope,run,op,pinned);
                     view.post(()->{if(!live())return;busy=false;report=next;try{draw();}catch(Exception e){error(e);}});
-                }catch(Exception e){view.post(()->{if(live()){busy=false;detail.setText(String.valueOf(e.getMessage()));setControls(true);}});}});
+                }catch(Exception e){view.post(()->{if(live()){busy=false;draw();detail.setText(String.valueOf(e.getMessage()));}});}});
             }catch(Exception e){error(e);}
         }
         void setControls(boolean enabled){enableTree(controls,enabled);enableTree(placement,enabled);enableTree(roster,enabled);}
@@ -200,7 +201,7 @@ final class NativeResearchPane implements Closeable {
             for(int i=0;i<portraits.length();i++){JSONObject item=portraits.getJSONObject(i);if(first==null||item.optBoolean("identityVerified"))first=item;if(item.optBoolean("identityVerified"))break;}
             if(first!=null){ImageView image=new ImageView(context());image.setAdjustViewBounds(true);image.setMaxHeight(Math.round(230*context().getResources().getDisplayMetrics().density));image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setContentDescription("Retained original portrait for "+row.optString("name"));card.addView(image);
                 final JSONObject selected=first;TextView caption=text(card,"Loading actual retained portrait · "+row.optString("visualConfidence"));
-                worker.execute(()->{try{Bitmap bitmap=portrait(selected);view.post(()->{if(live()&&captured==generation){image.setImageBitmap(bitmap);caption.setText(selected.optBoolean("identityVerified")?"Native identity observation recorded; owner review remains separate.":"Unverified original portrait.");}else bitmap.recycle();});}
+                worker.execute(()->{try{if(!live()||captured!=generation)return;Bitmap bitmap=portrait(selected);view.post(()->{if(live()&&captured==generation){image.setImageBitmap(bitmap);caption.setText(selected.optBoolean("identityVerified")?"Native identity observation recorded; owner review remains separate.":"Unverified original portrait.");}else bitmap.recycle();});}
                     catch(Exception e){view.post(()->{if(live()&&captured==generation)caption.setText("Original portrait unavailable under current read grant: "+e.getMessage());});}});
             }else text(card,"No retained original portrait.");
             String key=row.getString("key");text(card,row.optString("name")+" · "+row.optString("classification","Unresolved")+"\n"+row.optString("identityConfidence")+" · "+row.optString("visualConfidence"));

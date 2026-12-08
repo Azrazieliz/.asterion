@@ -577,6 +577,55 @@ async function audioView(card, expanded) {
   if (card.viewGroup && media[0]) { card.viewGroup.audio ||= new Set(); card.viewGroup.audio.add(media[0]); retain(() => card.viewGroup.audio.delete(media[0]), expanded, card.viewScope); }
   return box;
 }
+// An exact retained native frame, rather than a free-running GIF/APNG
+// element, is the selection coordinate frame for this correction.
+async function retainedAnimationCorrection(card, offer, box, expanded) {
+  const dialog=el("dialog"),panel=el("div",null,"native-form"),canvas=el("canvas"),stage=el("div",null,"media"),note=el("p","Choose an exact frame and a rectangle on the native sample preview.","caption"),controls=el("div",null,"actions");
+  canvas.setAttribute("aria-label","Actual selected native animation frame");canvas.style.width="100%";canvas.style.height="auto";canvas.style.touchAction="none";stage.append(canvas);
+  const number=(label,min,max,value)=>{const wrap=el("label",label),node=el("input");node.type="number";node.min=min;node.max=max;node.step=1;node.value=value;wrap.append(node);return [wrap,node];};
+  const [frameLabel,frame]=number("Preview frame (1-based)",1,offer.frameCount,1),
+    [firstLabel,first]=number("First affected frame",1,offer.frameCount,1),
+    [lastLabel,last]=number("Last affected frame (inclusive)",1,offer.frameCount,1);
+  const coordinates=[number("Left pixel boundary",0,offer.width-1,0),number("Top pixel boundary",0,offer.height-1,0),number("Right boundary (exclusive)",1,offer.width,offer.width),number("Bottom boundary (exclusive)",1,offer.height,offer.height)];
+  const producer=el("select"),instruction=el("textarea");producer.setAttribute("aria-label","Enrolled Animation producer");
+  for(const [index,row] of offer.choices.entries()){const o=el("option",row.title||row.action);o.value=index;producer.append(o);}
+  instruction.placeholder="Describe the precise change within these frames and this region";instruction.setAttribute("aria-label","Requested animation correction");
+  let busy=false,preview=null,selected=false,start=null,generation=0,controller=null;
+  const rect=()=>coordinates.map(row=>Number(row[1].value));
+  const valid=()=>{const r=rect();return r.every(Number.isSafeInteger)&&r[0]>=0&&r[1]>=0&&r[0]<r[2]&&r[1]<r[3]&&r[2]<=offer.width&&r[3]<=offer.height;};
+  const paint=()=>{if(!preview)return;const ctx=canvas.getContext("2d");ctx.putImageData(preview,0,0);if(selected&&valid()){
+    const [x,y,z,w]=rect();ctx.strokeStyle="#ffb550";ctx.lineWidth=2;ctx.strokeRect(x*canvas.width/offer.width,y*canvas.height/offer.height,(z-x)*canvas.width/offer.width,(w-y)*canvas.height/offer.height);}};
+  const pick=e=>{const r=canvas.getBoundingClientRect();return [Math.max(0,Math.min(offer.width-1,Math.floor((e.clientX-r.left)*offer.width/r.width))),Math.max(0,Math.min(offer.height-1,Math.floor((e.clientY-r.top)*offer.height/r.height)))];};
+  canvas.onpointerdown=e=>{if(!preview||busy)return;start=pick(e);canvas.setPointerCapture(e.pointerId);};
+  canvas.onpointermove=e=>{if(!start)return;const p=pick(e),r=[Math.min(start[0],p[0]),Math.min(start[1],p[1]),Math.max(start[0],p[0])+1,Math.max(start[1],p[1])+1];coordinates.forEach((v,i)=>v[1].value=r[i]);selected=true;paint();};
+  canvas.onpointerup=e=>{if(!start)return;canvas.onpointermove(e);start=null;};
+  canvas.onpointercancel=()=>{start=null;};
+  for(const [,input] of coordinates)input.oninput=()=>{selected=true;paint();};
+  const previewFrame=async()=>{const index=Number(frame.value)-1;if(!Number.isSafeInteger(index)||index<0||index>=offer.frameCount){note.textContent="Select a frame in the actual retained sequence.";return;}
+    const g=++generation;controller?.abort();controller=new AbortController();preview=null;canvas.width=1;canvas.height=1;
+    try{const p=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"preview",object:card.id,frame:index,maxEdge:256},controller.signal);
+      if(g!==generation||!dialog.open)return;
+      if(p.namespace!==offer.namespace||p.revision!==offer.revision||p.object!==offer.object||p.frame!==index||p.sourceExtent?.[0]!==offer.width||p.sourceExtent?.[1]!==offer.height||!Number.isSafeInteger(p.width)||!Number.isSafeInteger(p.height)||p.width<1||p.height<1||p.width>256||p.height>256||p.argb?.length!==p.width*p.height)throw new Error("Native animation preview identity or extent changed.");
+      canvas.width=p.width;canvas.height=p.height;const pixels=new Uint8ClampedArray(p.argb.length*4);
+      p.argb.forEach((v,i)=>{pixels[i*4]=(v>>>16)&255;pixels[i*4+1]=(v>>>8)&255;pixels[i*4+2]=v&255;pixels[i*4+3]=v>>>24;});
+      preview=new ImageData(pixels,p.width,p.height);paint();note.textContent="Native sample preview, frame "+(index+1)+" of "+offer.frameCount+". Drag to select a region, or choose exact pixel boundaries.";
+    }catch(e){if(e.name!=="AbortError"&&g===generation)note.textContent=e.message;}};
+  const close=()=>{generation++;controller?.abort();dialog.close();dialog.remove();};
+  const apply=button("Correct selected frames",async node=>{const a=Number(first.value)-1,z=Number(last.value);
+    if(busy||!preview||!selected||!valid()||!Number.isSafeInteger(a)||!Number.isSafeInteger(z)||a<0||a>=z||z>offer.frameCount||!instruction.value.trim()){
+      note.textContent="Inspect a frame, select a region and an exact frame interval, and describe the change.";return;}
+    busy=true;node.disabled=true;const choice=offer.choices[Number(producer.value)];
+    try{const result=await rpc("nativeRetainedAnimationCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,firstFrame:a,lastFrameExclusive:z,rect:rect(),instruction:instruction.value.trim()});
+      if(!result.correction||result.correction.source!==card.id)throw new Error("No actual scoped native correction returned.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected animation candidate"));box.append(comparison);await operationOutputs(result,comparison,card,expanded);
+    }catch(problem){busy=false;node.disabled=false;note.textContent=problem.message;}
+  },"primary");
+  controls.append(apply,button("Close",()=>{if(!busy)close();}));
+  panel.append(el("h2","Protected animation correction"),frameLabel,button("Inspect exact frame",previewFrame),stage,note,firstLabel,lastLabel,...coordinates.map(v=>v[0]),producer,instruction,
+    el("p","The owned producer constructs a proposal and splices only the admitted frame and region samples. Earlier protected samples remain protected. This is not an edit of Motion-bound structural state or a guarantee of accepted visual quality.","caption"),controls);
+  dialog.append(panel);dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});document.body.append(dialog);dialog.showModal();await previewFrame();
+}
+
 async function animation(card, expanded) {
   const box = el("div"), wrap = el("div", null, "media"), v = card.native, video = items(card).find(m => m.mime?.startsWith("video/")), apng = items(card).find(m => ["image/apng", "image/png"].includes(m.mime));
   if (video) { const node = el("video"); node.src = mediaURL(video, card); node.controls = true; node.loop = v.cyclic === true; node.preload = "metadata"; wrap.append(node); box.append(wrap);
@@ -593,6 +642,12 @@ async function animation(card, expanded) {
     slider.oninput = () => seek(Number(slider.value)); timeline.append(toggle, button("Previous", () => seek((frame + frames.length - 1) % frames.length)), slider, button("Next", () => seek((frame + 1) % frames.length)), clock); box.append(wrap, timeline); paint(0); retain(() => { playing = false; clearTimeout(timer); }, expanded, card.viewScope);
   } else if (apng) { const node = el("img"); node.alt = card.title; node.src = mediaURL(apng, card); wrap.append(node); box.append(wrap); }
   else { unavailable(wrap, "The native loop or sequence is unavailable in this revision."); box.append(wrap); }
+  const pin=nativePin(card);
+  if(state.file.profile==="E04"&&v.role==="executable.results"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision){
+    try{const offer=await rpc("nativeRetainedAnimationCorrection",{...pin,operation:"prepare",object:card.id});
+      if(offer.available)box.append(button("Correct selected frames and region",()=>retainedAnimationCorrection(card,offer,box,expanded)));
+    }catch(problem){box.append(el("p","Frame correction unavailable: "+problem.message,"caption"));}
+  }
   if (v.phases) box.append(valueView(v.phases)); if (v.contacts) box.append(relationships(v.contacts, card)); return box;
 }
 function relationships(relations, owner) {

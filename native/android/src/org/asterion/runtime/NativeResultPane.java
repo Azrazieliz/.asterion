@@ -258,7 +258,8 @@ final class NativeResultPane {
         final Button read=action("Read actual written work",()->readText());
         final Button correct=action("Correct selected image region",()->correctRegion());
         final Button structure=action("Correct native feature",()->correctStructure());
-        JSONObject correction,structural;
+        final Button animationEdit=action("Correct selected frames and region",()->correctAnimation());
+        JSONObject correction,structural,animationCorrection;
         JSONObject audioHandle,phraseRange;
         long mixDuration,waveStart=-1,waveEnd;
         final TextView audioSource=new TextView(context),waveLabel=new TextView(context);
@@ -287,7 +288,7 @@ final class NativeResultPane {
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
             root.addView(detail);root.addView(selectedTarget);read.setVisibility(View.GONE);root.addView(read);
-            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);
+            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);structure.setVisibility(View.GONE);root.addView(structure);animationEdit.setVisibility(View.GONE);root.addView(animationEdit);
             orbit.setOrientation(1);
             LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
             rotation.addView(action("Rotate left",()->{yaw-=.35;draw();}));rotation.addView(action("Rotate right",()->{yaw+=.35;draw();}));
@@ -407,7 +408,7 @@ final class NativeResultPane {
             if(!open||i<0||i>=objects.size())return;
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
-            correction=null;structural=null;structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
+            correction=null;structural=null;animationCorrection=null;animationEdit.setVisibility(View.GONE);structure.setVisibility(View.GONE);correct.setVisibility(View.GONE);correct.setEnabled(false);
             audioHandle=null;phraseRange=null;audioTools.setVisibility(View.GONE);view.setVisibility(View.VISIBLE);resetWave();
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
             worker.execute(()->{try{
@@ -423,10 +424,16 @@ final class NativeResultPane {
                     try{structuralOffer=new JSONObject(file.request(pin(handle,"nativeStructuralCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
                     catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
                 }
-                final JSONObject available=prepared,structuralAvailable=structuralOffer;final String unavailableCorrection=correctionError;
+                JSONObject animationOffer=null;
+                if(!handle.optBoolean("outputView")&&!handle.optBoolean("hostView")&&!info.optBoolean("mesh")&&("animation".equals(info.optString("medium"))||info.optBoolean("image"))){
+                    try{animationOffer=new JSONObject(file.request(pin(handle,"nativeRetainedAnimationCorrection").put("operation","prepare").put("object",handle.getString("object")).toString()));}
+                    catch(Exception unavailable){if(correctionError==null)correctionError=unavailable.getMessage();}
+                }
+                final JSONObject available=prepared,structuralAvailable=structuralOffer,animationAvailable=animationOffer;final String unavailableCorrection=correctionError;
                 ui.post(()->{if(!open||g!=generation)return;
                     correction=available;correct.setVisibility(available!=null&&available.optBoolean("available")?View.VISIBLE:View.GONE);
                     structural=structuralAvailable;structure.setVisibility(structural!=null&&structural.optBoolean("available")?View.VISIBLE:View.GONE);
+                    animationCorrection=animationAvailable;animationEdit.setVisibility(animationAvailable!=null&&animationAvailable.optBoolean("available")?View.VISIBLE:View.GONE);
                     presentation=info;mesh=info.optBoolean("mesh");playable=info.optBoolean("playable");audible="audio".equals(info.optString("medium"));
                     duration=info.optLong("durationMs",0);animation=info.optInt("animation",-1);clipStart=info.optDouble("startSeconds",0);
                     detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native")+(unavailableCorrection==null?"":"\nCorrection unavailable: "+unavailableCorrection));
@@ -616,6 +623,71 @@ final class NativeResultPane {
                     draw();
                 });
             }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
+        }
+        void correctAnimation(){
+            if(!open||animationCorrection==null||!animationCorrection.optBoolean("available")||currentHandle==null)return;
+            pause();final JSONObject offer=animationCorrection,handle=currentHandle,original=currentOutput;
+            final int width=offer.optInt("width"),height=offer.optInt("height"),frames=offer.optInt("frameCount");
+            JSONArray choices=offer.optJSONArray("choices");if(width<=0||height<=0||frames<=0||choices==null||choices.length()==0)return;
+            LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
+            TextView guidance=new TextView(context);guidance.setText("Inspect an actual native frame, tap two corners to select its region, and choose the affected frame interval. Earlier protected pixels remain protected.");panel.addView(guidance);
+            java.util.function.BiFunction<String,Integer,EditText> number=(label,value)->{TextView t=new TextView(context);t.setText(label);panel.addView(t);EditText e=new EditText(context);e.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);e.setText(String.valueOf(value));e.setContentDescription(label);panel.addView(e);return e;};
+            EditText frameIndex=number.apply("Preview frame (1-based)",1);
+            Button inspect=action("Inspect exact frame",()->{});panel.addView(inspect);
+            ImageView image=new ImageView(context);image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setContentDescription("Actual retained native frame for region selection");
+            panel.addView(image,new LinearLayout.LayoutParams(-1,Math.round(220*context.getResources().getDisplayMetrics().density)));
+            TextView note=new TextView(context);panel.addView(note);
+            EditText first=number.apply("First affected frame",1),last=number.apply("Last affected frame (inclusive)",1);
+            EditText[] boundaries={number.apply("Left pixel boundary",0),number.apply("Top pixel boundary",0),number.apply("Right boundary (exclusive)",width),number.apply("Bottom boundary (exclusive)",height)};
+            Spinner producer=new Spinner(context);ArrayList<String> labels=new ArrayList<>();for(int i=0;i<choices.length();i++)labels.add(choices.optJSONObject(i).optString("title","Animation producer"));
+            producer.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));panel.addView(producer);
+            EditText instruction=new EditText(context);instruction.setHint("Precise change to the selected frames and region");instruction.setMinLines(2);panel.addView(instruction);
+            ScrollView scroll=new ScrollView(context);scroll.addView(panel);
+            final AlertDialog edit=new AlertDialog.Builder(context).setTitle("Protected animation correction").setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Correct",null).create();
+            final Bitmap[] bitmap={null};final int[] ticket={0},corner={-1,-1};
+            final boolean[] loaded={false},selected={false};
+            final boolean[] updating={false};
+            for(EditText boundary:boundaries)boundary.addTextChangedListener(new android.text.TextWatcher(){
+                public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+                public void onTextChanged(CharSequence s,int start,int before,int count){if(!updating[0])selected[0]=true;}
+                public void afterTextChanged(android.text.Editable e){}
+            });
+            image.setOnTouchListener((v,event)->{if(!loaded[0]||bitmap[0]==null||event.getAction()!=MotionEvent.ACTION_UP)return true;
+                double scale=Math.min((double)image.getWidth()/bitmap[0].getWidth(),(double)image.getHeight()/bitmap[0].getHeight());if(scale<=0)return true;
+                double px=(event.getX()-(image.getWidth()-bitmap[0].getWidth()*scale)/2)/(bitmap[0].getWidth()*scale),py=(event.getY()-(image.getHeight()-bitmap[0].getHeight()*scale)/2)/(bitmap[0].getHeight()*scale);
+                if(px<0||px>=1||py<0||py>=1)return true;
+                int x=(int)Math.floor(px*width),y=(int)Math.floor(py*height);
+                if(corner[0]<0){corner[0]=x;corner[1]=y;note.setText("First corner: "+x+", "+y+". Tap the opposite corner.");}
+                else{int[] r={Math.min(x,corner[0]),Math.min(y,corner[1]),Math.max(x,corner[0])+1,Math.max(y,corner[1])+1};updating[0]=true;for(int i=0;i<4;i++)boundaries[i].setText(String.valueOf(r[i]));updating[0]=false;corner[0]=-1;selected[0]=true;note.setText("Selected native rectangle: "+Arrays.toString(r));}return true;
+            });
+            Runnable preview=()->{
+                final int index;try{index=Integer.parseInt(frameIndex.getText().toString())-1;if(index<0||index>=frames)throw new NumberFormatException();}
+                catch(NumberFormatException e){frameIndex.setError("Choose an actual frame");return;}
+                final int g=++ticket[0];loaded[0]=false;corner[0]=-1;inspect.setEnabled(false);note.setText("Reading exact native frame…");
+                worker.execute(()->{try{
+                    JSONObject p=new JSONObject(file.request(pin(handle,"nativeRetainedAnimationCorrection").put("operation","preview").put("object",handle.getString("object")).put("frame",index).put("maxEdge",192).toString()));
+                    JSONArray extent=p.getJSONArray("sourceExtent"),pixels=p.getJSONArray("argb");int w=p.getInt("width"),h=p.getInt("height");
+                    if(!handle.getString("namespace").equals(p.getString("namespace"))||!handle.getString("revision").equals(p.getString("revision"))||!handle.getString("object").equals(p.getString("object"))||p.getInt("frame")!=index||extent.getInt(0)!=width||extent.getInt(1)!=height||w<=0||h<=0||w>256||h>256||pixels.length()!=w*h)throw new IOException("Native frame identity or extent changed.");
+                    int[] data=new int[w*h];for(int i=0;i<data.length;i++)data[i]=(int)pixels.getLong(i);Bitmap next=Bitmap.createBitmap(data,w,h,Bitmap.Config.ARGB_8888);
+                    ui.post(()->{if(open&&edit.isShowing()&&g==ticket[0]){image.setImageBitmap(next);if(bitmap[0]!=null)bitmap[0].recycle();bitmap[0]=next;loaded[0]=true;inspect.setEnabled(true);note.setText("Native sample preview: frame "+(index+1)+" of "+frames+". Select two corners.");}else next.recycle();});
+                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()&&g==ticket[0]){inspect.setEnabled(true);note.setText(String.valueOf(e.getMessage()));}});}});
+            };
+            inspect.setOnClickListener(v->preview.run());
+            edit.setOnDismissListener(d->{ticket[0]++;image.setImageDrawable(null);if(bitmap[0]!=null)bitmap[0].recycle();});
+            edit.setOnShowListener(d->{preview.run();edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                final int a,z;final JSONArray rect=new JSONArray();
+                try{a=Integer.parseInt(first.getText().toString())-1;z=Integer.parseInt(last.getText().toString());int[] r=new int[4];for(int i=0;i<4;i++)r[i]=Integer.parseInt(boundaries[i].getText().toString());
+                    if(a<0||a>=z||z>frames||r[0]<0||r[1]<0||r[0]>=r[2]||r[1]>=r[3]||r[2]>width||r[3]>height)throw new NumberFormatException();for(int x:r)rect.put(x);
+                }catch(NumberFormatException e){note.setText("Choose an exact bounded frame interval and region.");return;}
+                String requested=instruction.getText().toString().trim();if(!loaded[0]||!selected[0]||requested.isEmpty()){note.setText("Inspect a frame, select a region and describe the precise change.");return;}
+                JSONObject choice=choices.optJSONObject(producer.getSelectedItemPosition());if(choice==null)return;
+                edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);inspect.setEnabled(false);edit.setCancelable(false);
+                worker.execute(()->{try{
+                    JSONObject q=pin(handle,"nativeRetainedAnimationCorrection").put("operation","invoke").put("object",handle.getString("object")).put("productionObject",choice.getString("object")).put("action",choice.getString("action")).put("firstFrame",a).put("lastFrameExclusive",z).put("rect",rect).put("instruction",requested);
+                    JSONObject result=new JSONObject(file.request(q.toString()));if(result.optJSONObject("correction")==null||!handle.getString("object").equals(result.getJSONObject("correction").optString("source")))throw new IOException("No actual scoped Animation correction returned.");
+                    JSONObject comparison=new JSONObject().put("previousResult",original).put("currentResult",result);ui.post(()->{edit.dismiss();if(open){close();openCorrection.accept(comparison);}});
+                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.setCancelable(true);edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);edit.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);inspect.setEnabled(true);note.setText(String.valueOf(e.getMessage()));}});}});
+            });});edit.show();
         }
         void correctStructure(){
             if(!open||structural==null||!structural.optBoolean("available")||currentHandle==null)return;

@@ -173,6 +173,8 @@ impl NativeSession{
         let edit=json!({"schema":"asterion.animation-correction/1","source":source,"firstFrame":first,"lastFrameExclusive":end,
             "region":{"shape":[height,width],"values":mask}});
         let original=scope.record.pointer("/nativeConstruction/nativeConstruction").unwrap_or(&Value::Null);
+        let original_bytes=crate::native_program::value_bytes(original,b.limits.memory_bytes,0)?.checked_mul(3).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: retained animation context")?;
+        let _context=self.reserve_external(original_bytes)?;
         let request=json!({"operation":"invoke","namespace":self.source.namespace(),"revision":self.source.revision(),"object":choice["object"],"action":choice["action"],
             "selection":{"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id,"firstFrame":first,"lastFrameExclusive":end,"rect":rect},
             "inputs":{"instruction":instruction,"duration":scope.duration,"outputFormat":scope.format,"playback":"auto",

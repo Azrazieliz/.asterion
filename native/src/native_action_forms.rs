@@ -631,7 +631,7 @@ impl NativeSession{
         let records=result["records"].as_array().filter(|rows|rows.len()==1).ok_or("E_PERMISSION: native action declaration is not readable in this scope")?;
         Ok(records[0].clone())
     }
-    fn ordinary_action_binding(&self,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(PackageSnapshot,Value,Value,Value,String)>{
+    pub(super) fn ordinary_action_binding(&self,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<(PackageSnapshot,Value,Value,Value,String)>{
         let namespace=q["namespace"].as_str().unwrap_or(self.source.namespace());
         let revision=q["revision"].as_str().unwrap_or(self.source.revision());
         let source=PackageSnapshot::new(self.source_at(namespace,revision)?);
