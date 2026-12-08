@@ -374,14 +374,18 @@ public final class PackageView extends View implements AutoCloseable {
                             JSONObject feature=knowledge.getJSONObject(k);String key=feature.getString("id");
                             android.widget.CheckBox field=new android.widget.CheckBox(getContext());String label=feature.optString("label",key);
                             field.setText(label);field.setContentDescription(label);features.put(key,field);
+                            android.widget.Spinner representation=new android.widget.Spinner(getContext());representation.setContentDescription("Representation of "+label);
+                            java.util.ArrayList<String> representationLabels=new java.util.ArrayList<>();representationLabels.add("All corresponding representations");
+                            JSONArray actualRepresentations=feature.optJSONArray("representations");for(int a=0;actualRepresentations!=null&&a<actualRepresentations.length();a++)representationLabels.add(actualRepresentations.getJSONObject(a).optString("label"));
+                            representation.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,representationLabels));representation.setVisibility(View.GONE);field.setTag(representation);
                             search.put(key,(label+" "+feature.optString("role","")+" "+key).toLowerCase(java.util.Locale.ROOT));driverPane.addView(field);
-                            field.setOnCheckedChangeListener((button,checked)->updateCount.run());
+                            driverPane.addView(representation);field.setOnCheckedChangeListener((button,checked)->{representation.setVisibility(checked?View.VISIBLE:View.GONE);updateCount.run();});
                         }
                         filter.addTextChangedListener(new android.text.TextWatcher(){
                             public void beforeTextChanged(CharSequence value,int start,int count,int after){}
                             public void onTextChanged(CharSequence value,int start,int before,int count){
                                 String query=value.toString().trim().toLowerCase(java.util.Locale.ROOT);
-                                for(java.util.Map.Entry<String,android.widget.CheckBox> row:features.entrySet())row.getValue().setVisibility(search.get(row.getKey()).contains(query)?View.VISIBLE:View.GONE);
+                                for(java.util.Map.Entry<String,android.widget.CheckBox> row:features.entrySet()){boolean visible=search.get(row.getKey()).contains(query);row.getValue().setVisibility(visible?View.VISIBLE:View.GONE);((View)row.getValue().getTag()).setVisibility(visible&&row.getValue().isChecked()?View.VISIBLE:View.GONE);}
                             }
                             public void afterTextChanged(android.text.Editable editable){}
                         });
@@ -479,8 +483,11 @@ public final class PackageView extends View implements AutoCloseable {
                         if("characterSources".equals(id)){
                             java.util.LinkedHashMap<String,android.widget.CheckBox> features=featureControls.get(id).get(j);int n=0;
                             for(java.util.Map.Entry<String,android.widget.CheckBox> feature:features.entrySet())if(feature.getValue().isChecked()){
+                                Object representationId=JSONObject.NULL;int selectedRepresentation=((android.widget.Spinner)feature.getValue().getTag()).getSelectedItemPosition();
+                                if(selectedRepresentation>0){JSONArray rows=offer.getJSONArray("knowledgeChoices");JSONObject actualFeature=null;for(int a=0;a<rows.length();a++)if(feature.getKey().equals(rows.getJSONObject(a).getString("id"))){actualFeature=rows.getJSONObject(a);break;}
+                                    if(actualFeature==null)throw new IOException("Selected Character feature no longer exists");representationId=actualFeature.getJSONArray("representations").getJSONObject(selectedRepresentation-1).getString("id");}
                                 selectedFeatures.put(new JSONObject().put("namespace",offer.getString("namespace")).put("revision",offer.getString("revision"))
-                                    .put("feature",feature.getKey()).put("representation",JSONObject.NULL).put("conditioningPaths",new JSONArray()));n++;
+                                    .put("feature",feature.getKey()).put("representation",representationId).put("conditioningPaths",new JSONArray()));n++;
                             }
                             if(n==0)throw new IOException("Choose actual features of each selected Character.");
                         }else if("themeSource".equals(id)){
