@@ -792,6 +792,16 @@ continuation. No other branch is merged or changed.
   solver still abstains if interval dependency leaves no separating proof.
   See `native/src/owned_mechanics_collision.rs`; fixture source not run.
 
+- E04 now supports the first standalone long appearance-only splice on a
+  signed native predecessor with explicit preserved permissions. It
+  independently reproduces prior exact samples, runs owned flow for the
+  actual selected windows, and composes only the intersection of time,
+  region and old/current owner masks before native overlap/export checks.
+  The composite is not falsely marked replayable from a single latent.
+  Repeated standalone edits require exact prior native sample-range replay;
+  standalone periodic learning still lacks an enrolled independent closure
+  and terminal-velocity contract. Deferred source fixture was not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -803,7 +813,7 @@ continuation. No other branch is merged or changed.
   completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
 - E03/E04: arbitrary scoped topology replacement, broader coupled nonlinear physical planar correction,
-  long appearance-only correction, independent standalone long-loop synthesis, within-stage force-based planar
+  repeated standalone long appearance replay, independent standalone long-loop synthesis, within-stage force-based planar
   recovery, and checkpointing within individual generated spatial candidates
   or individual periodic verification intervals remain. Continue from `asterion/owned/artwork_motion_native.py` and
   `asterion/owned/spatial_animation_continuation_native.py`. Future WP04

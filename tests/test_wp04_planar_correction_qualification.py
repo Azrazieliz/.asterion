@@ -90,6 +90,11 @@ def test_frozen_signed_long_planar_correction_readback():
         for key in ("operation", "frameCount", "delay", "extent", "sourceSha256", "basisEditable", "motionBound"):
             assert old[key] == new[key]
         correction = new["correction"]
+        appearance_only = correction.get("mode") == "standalone-appearance-splice"
+        if appearance_only:
+            assert old["motionBound"] is False
+            assert old.get("replayableFromLatent", True) is True and new["replayableFromLatent"] is False
+            assert correction["priorLatentsReopened"] is True and correction["nativeLatentsReused"] is False
         assert correction["source"]["revision"] == prior["revision"]
         assert correction["source"]["namespace"] == prior["namespace"]
         assert correction["source"]["object"] == prior["construction"]
@@ -102,6 +107,7 @@ def test_frozen_signed_long_planar_correction_readback():
         assert all(not now or earlier for earlier, now in zip(old["editable"], editable, strict=True))
         permitted = [inside and writable for inside, writable in zip(region, editable, strict=True)]
         changed = 0
+        latent_changed = False
         frontier = 0
         rows = zip(old["nativeWindows"], new["nativeWindows"], correction["observations"], strict=True)
         for previous_window, changed_window, observation in rows:
@@ -126,6 +132,8 @@ def test_frozen_signed_long_planar_correction_readback():
             changed += window_changes
             frontier += count
         assert changed > 0 and frontier == new["frameCount"]
+        if appearance_only:
+            assert latent_changed
         data = _resource(after, revised, revised["playableResource"], revised["playableSha256"], case["maximumPlayableBytes"])
     from PIL import Image, ImageSequence
     timeline = read_apng_clock(data)

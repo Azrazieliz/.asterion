@@ -59,6 +59,41 @@ fn sample_hash(width:usize,height:usize,channels:usize,offset:usize,append:usize
     Ok(digest)
 }
 
+// A standalone appearance correction may combine the newly generated
+// proposal with an exact reopened predecessor before retention. Motion-bound
+// windows use the observer only, so no renderer-backed claim is spliced.
+fn compose_appearance(input:&Value,proposal:&[Value],channels:usize,frames:usize,width:usize,height:usize,
+    origin:usize,total:usize,b:&mut Budget<'_>)->Result<Option<Vec<Value>>>{
+    let correction=&input["correction"];
+    if correction["mode"]!="standalone-appearance-splice"{return Ok(None);}
+    let previous=&correction["priorProposal"];
+    if previous["shape"]!=json!([1,channels,frames,height,width]){
+        return Err("E_TYPE: exact earlier standalone native planar tensor extent".into());
+    }
+    let old=previous["values"].as_array().filter(|v|v.len()==proposal.len())
+        .ok_or("E_TYPE: complete earlier standalone planar samples")?;
+    let plane=product(&[width,height])?;
+    if correction["region"]["shape"]!=json!([height,width]){
+        return Err("E_TYPE: exact standalone native correction raster extent".into());
+    }
+    let region=correction["region"]["values"].as_array().filter(|v|v.len()==plane).ok_or("E_TYPE: complete standalone correction mask")?;
+    let permitted=correction["editable"].as_array().filter(|v|v.len()==plane).ok_or("E_TYPE: complete standalone correction permissions")?;
+    let first=count(&correction["firstFrame"])?;let last=count(&correction["lastFrameExclusive"])?;
+    if first>=last||last>total{return Err("E_SCOPE: exact standalone native correction time domain".into());}
+    let mut output=Vec::new();output.try_reserve_exact(proposal.len())?;
+    for (index,(prior,candidate)) in old.iter().zip(proposal).enumerate(){
+        if index%4096==0{b.charge(u64::try_from((proposal.len()-index).min(4096))?*16,0)?;}
+        let pixel=index%plane;let local=(index/plane)%frames;
+        let time=origin.checked_add(local).ok_or("E_LIMIT: standalone appearance clock")?;
+        let active=region[pixel].as_bool().ok_or("E_TYPE: boolean standalone correction selection")?;
+        let editable=permitted[pixel].as_bool().ok_or("E_TYPE: boolean standalone correction permission")?;
+        let selected=if time>=first&&time<last&&active&&editable{candidate}else{prior};
+        finite(selected)?;
+        output.push(selected.clone());
+    }
+    Ok(Some(output))
+}
+
 // Verify the actual earlier rendered values against their revision-pinned
 // digest, then compare every exact appended sample. Leading overlap is not
 // republished and has its separate continuous window-boundary observation.
@@ -190,30 +225,42 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let plane=product(&[width,height])?;let value_count=product(&[channels,frames,plane])?;
     let proposal=input["proposal"]["values"].as_array().filter(|v|v.len()==value_count).ok_or("E_TYPE: complete actual animation window samples")?;
     let previous=&input["priorTail"];
-    let (skip,checked)=if offset==0{
-        if !previous.is_null(){return Err("E_SCOPE: first window cannot invent prior state".into());}(0,Value::Null)
+    let skip=if offset==0{
+        if !previous.is_null(){return Err("E_SCOPE: first window cannot invent prior state".into());}0
     }else{
         if previous["shape"]!=json!([1,channels,overlap,height,width]){return Err("E_TYPE: complete exact retained overlap extent".into());}
-        let prior=previous["values"].as_array().filter(|v|v.len()==channels*overlap*plane).ok_or("E_TYPE: actual retained overlap samples")?;
-        let (rms,max)=validate_overlap(proposal,prior,channels,frames,overlap,plane,b)?;
-        if rms>finite(&program["maximumOverlapRms"])?||max>finite(&program["maximumOverlapAbsolute"])?{
-            return Err("E_UNACCEPTED: independently observed native frame-window overlap exceeds its acquired bounds".into());
-        }
-        (overlap,json!({"rms":rms,"maximum":max,"samples":prior.len(),"policy":"compare-actual-overlap; never-blend-to-hide-disagreement"}))
+        overlap
     };
     let append=(frames-skip).min(total-offset);
-    let correction=verify_correction(input,proposal,channels,frames,width,height,offset,skip,append,b)?;
     let next=offset+append;
     let latent=owned_latent(program,input,offset-skip,frames,b)?;
     let retain_count=if next==total{0}else{product(&[channels,overlap,plane])?};
     let per_frame=product(&[plane,16])?.checked_add(1<<20).ok_or("E_LIMIT: live temporal frame codec space")?;
     let anchor_count=if retain_count==0{0}else{product(&[channels,plane])?};
+    let appearance_scratch=if input["correction"]["mode"]=="standalone-appearance-splice"{
+        value_count.checked_mul(64).ok_or("E_LIMIT: standalone appearance composite tensor")?
+    }else{0};
+    if !input["correction"]["mode"].is_null()&&input["correction"]["mode"]!="standalone-appearance-splice"&&input["correction"]["mode"]!="observe"{
+        return Err("E_TYPE: available native planar correction mode".into());
+    }
     let staging=retain_count.checked_add(anchor_count).and_then(|n|n.checked_mul(64)).and_then(|n|n.checked_add(append.checked_mul(8192)?))
-        .and_then(|n|n.checked_add(per_frame)).ok_or("E_LIMIT: live codec and native tail space")?;
+        .and_then(|n|n.checked_add(per_frame)).and_then(|n|n.checked_add(appearance_scratch))
+        .ok_or("E_LIMIT: live codec, native tail and appearance composite space")?;
     let reserved=u64::try_from(staging)?;
     b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reserved)
         .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous animation frame, native overlap and journal")?;
     let result=(||->Result<Value>{
+    let composed=compose_appearance(input,proposal,channels,frames,width,height,offset-skip,total,b)?;
+    let proposal=composed.as_deref().unwrap_or(proposal);
+    let checked=if offset==0{Value::Null}else{
+        let prior=previous["values"].as_array().filter(|v|v.len()==channels*overlap*plane).ok_or("E_TYPE: actual retained overlap samples")?;
+        let (rms,max)=validate_overlap(proposal,prior,channels,frames,overlap,plane,b)?;
+        if rms>finite(&program["maximumOverlapRms"])?||max>finite(&program["maximumOverlapAbsolute"])?{
+            return Err("E_UNACCEPTED: independently observed native frame-window overlap exceeds its acquired bounds".into());
+        }
+        json!({"rms":rms,"maximum":max,"samples":prior.len(),"policy":"compare-actual-overlap; never-blend-to-hide-disagreement"})
+    };
+    let correction=verify_correction(input,proposal,channels,frames,width,height,offset,skip,append,b)?;
     // Keep editable native samples independently of playable quantized PNG.
     // The host writer meters aggregate durable output while this routine
     // writes only small serialized ranges from the already live proposal.
@@ -273,6 +320,21 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
 mod tests{
     use super::*;
     use std::sync::atomic::AtomicBool;
+    #[test]
+    fn standalone_appearance_composition_is_before_commit_and_never_uses_protected_proposals(){
+        let cancel=AtomicBool::new(false);
+        let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+            memory_bytes:32<<20,depth:64,branches:10_000},&cancel);
+        let input=json!({"totalFrames":6,"correction":{"mode":"standalone-appearance-splice",
+            "firstFrame":3,"lastFrameExclusive":4,"region":{"shape":[1,2],"values":[true,true]},"editable":[false,true],
+            "priorProposal":{"shape":[1,1,3,1,2],"values":[0.1,0.2,0.3,0.4,0.5,0.6]}}});
+        let proposal=vec![json!(1.);6];
+        let actual=compose_appearance(&input,&proposal,1,3,2,1,2,6,&mut b).unwrap().unwrap();
+        assert_eq!(json!(actual),json!([0.1,0.2,0.3,1.,0.5,0.6]));
+        let mut observing=input.clone();observing["correction"]["mode"]=json!("observe");
+        assert!(compose_appearance(&observing,&proposal,1,3,2,1,2,6,&mut b).unwrap().is_none());
+    }
+
     #[test]
     fn correction_preserves_protected_pixels_global_time_and_exact_parent_floats(){
         let cancel=AtomicBool::new(false);
