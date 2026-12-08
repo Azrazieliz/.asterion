@@ -399,7 +399,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             }
         }
         let material_observation=verify_materials(expected,decoded,b,c)?;
-        let mut cap_labels=Vec::new();
+        let mut cap_labels=Vec::new();let mut required_measured_caps=Vec::new();
         if !decoded_cap.is_null(){
             let cuts=if trim["schema"]=="asterion.native-convex-solid-trim/1"{array(&trim["planes"])?.as_slice()}
                 else{std::slice::from_ref(trim)};
@@ -408,7 +408,14 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 if !cut["cap"]["rigAttachment"].is_null(){
                     let role=cut["cap"]["faceLabel"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: exact rigged cap face label")?;
                     b.reserve(u64::try_from(role.len())?.checked_add(128).ok_or("E_LIMIT: decoded cap role admission")?)?;
+                    let required=&cut["cap"]["requireHeldOutInteriorMeasurements"];
+                    if !required.is_null()&&required.as_bool().is_none(){
+                        return Err("E_TYPE: explicit held-out cap interior evidence gate".into());
+                    }
+                    if required==true{b.reserve(u64::try_from(role.len())?+128)?;required_measured_caps.push(json!(role));}
                     cap_labels.push(json!(role));
+                }else if !cut["cap"]["requireHeldOutInteriorMeasurements"].is_null(){
+                    return Err("E_SCOPE: cap interior deformation observations require a retained articulated attachment".into());
                 }
             }
         }
@@ -579,8 +586,11 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             if let Some((part,face_labels))=decoded_pose_target{
                 let decoded_rig=json!({"joints":observed_joints,"inverse_bind_matrices":observed_inverse,"matrixConvention":"row-major"});
                 decoded_poses=crate::owned_skin::observe_decoded_cap_poses(&part,&decoded_rig,array(&decoded_cap["poses"])?,
-                    &decoded_cap["policy"],&cap_labels,face_labels,b,c)?;
+                    &decoded_cap["policy"],&cap_labels,face_labels,&required_measured_caps,b,c)?;
             }
+        }
+        if !required_measured_caps.is_empty()&&decoded_poses.is_null(){
+            return Err("E_EVIDENCE: requested held-out cap deformation measurements did not bind to a decoded cap and pose bank".into());
         }
         let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};

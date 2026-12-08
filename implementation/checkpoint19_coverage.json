@@ -21392,11 +21392,12 @@
       "native/src/owned_codec_mechanical_axis_glb.rs",
       "native/src/owned_codec_mechanical_log_glb.rs",
       "asterion/owned/artwork_motion_placement_native.py",
-      "native/src/owned_codec_view_camera_glb.rs"
+      "native/src/owned_codec_view_camera_glb.rs",
+      "native/src/owned_skin_cap_measurements.rs"
     ],
     "remaining_source": [
       "K01: arbitrary overlap, occluded semantic topology, and material/extraction inference not justified by the measured source views",
-      "E03: arbitrary protected retessellation and general independently evidenced deforming caps",
+      "E03: arbitrary protected retessellation, fitting independently evidenced deforming cap interiors, and continuous agreement beyond reopened finite held-out pose measurements",
       "E04: general feature-changing deforming contact, moving-frame friction and arbitrary dynamic appearance, camera motion and lighting equivalence",
       "Reconcile assigned remaining ASRC-012 portions without closing other owners’ obligations."
     ],

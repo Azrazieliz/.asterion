@@ -2199,6 +2199,17 @@ continuation. No other branch is merged or changed.
   conversion, generic viewer camera selection, or rendered-pixel equivalence.
   See [glTF camera view and projection](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#cameras).
 
+- E03 decoded articulated caps can consume retained registered original
+  `asterion.registered-trim-cap-interior-pose/1` evidence. The verifier
+  independently locates each strict interior bind-space point in the actual
+  decoded triangles, evaluates its posed material position through the decoded
+  skin and checks each measurement against the authorized error including
+  registration uncertainty. `requireHeldOutInteriorMeasurements` rejects any
+  missing requested cap role in any enrolled pose. Different held-outs cannot
+  reuse the same original SHA-256. These are sample-level checks using retained
+  independently registered evidence; they do not prove source reacquisition,
+  introduce fitted interior motion or qualify the unsampled surface.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

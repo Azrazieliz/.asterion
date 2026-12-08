@@ -9,6 +9,7 @@ use crate::{owned_inference::Budget, Result};
 use serde_json::{json, Value};
 use std::{collections::{BTreeMap, BTreeSet}, sync::atomic::AtomicBool};
 #[path = "owned_skin_math.rs"] mod math;
+#[path = "owned_skin_cap_measurements.rs"] mod cap_measurements;
 use math::*;
 
 type Point = [f64; 3];
@@ -258,7 +259,7 @@ pub(crate) fn retained_skin_transform_bank(rig:&Value,poses:&[Value],policy:&Val
 /// vertex or weight arrays. This observes the finite enrolled poses, not
 /// the unsampled intervals between them.
 pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Value],policy:&Value,
-    cap_labels:&[Value],face_labels:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    cap_labels:&[Value],face_labels:&[Value],required_measured_caps:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let baseline=b.live_bytes;
     let result=(||->Result<_>{
         let p=Policy::read(policy)?;
@@ -274,7 +275,7 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
             return Err("E_BINDING: exact decoded cap and seam represented by its actual oriented faces and original skin domains".into());
         }
         let bank=retained_skin_transform_bank(rig,poses,policy,b,c)?;
-        let mut sources=BTreeSet::new();let mut unique=BTreeSet::new();let mut reports=Vec::new();
+        let mut sources=BTreeSet::new();let mut original_owners=BTreeMap::new();let mut unique=BTreeSet::new();let mut reports=Vec::new();
         let mut cap_faces=Vec::new();
         for (i,label) in face_labels.iter().enumerate(){
             b.charge(8,c)?;
@@ -297,6 +298,12 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                 b.reserve(extent.checked_mul(3).and_then(|v|v.checked_add(320)).ok_or("E_LIMIT: actual decoded pose evidence")?)?;
                 let hash=crate::operative::digest("E03-reopened-cap-independent-pose-source/1",item)?;
                 if !sources.insert(hash){return Err("E_EVIDENCE: decoded cap may not reuse an enrolled pose original".into());}
+                if item["schema"]==cap_measurements::SCHEMA&&item["component"]==component["id"]{
+                    let original=item["sourceSha256"].as_str().ok_or("E_EVIDENCE: original cap capture digest")?;
+                    if original_owners.insert(original,id).is_some_and(|previous|previous!=id){
+                        return Err("E_EVIDENCE: different held-out cap poses cannot reuse the same original capture".into());
+                    }
+                }
             }
             let check=b.with_live_scope(|b|->Result<Value>{
                 b.reserve(u64::try_from(mesh.positions.len())?.checked_mul(192)
@@ -349,9 +356,10 @@ pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Valu
                     return Err("E_EXPORT: decoded posed cap intersects the actual shell or changes its signed volume orientation".into());
                 }
                 tested_pairs=tested_pairs.checked_add(tested).ok_or("E_LIMIT: total decoded posed-cap pair work")?;
+                let interior=cap_measurements::observe(component,pose,&source_faces,&posed,&cap_faces,face_labels,required_measured_caps,b,c)?;
                 Ok(json!({"pose":id,"capFaces":cap_faces.len(),"wholeShellFacePairs":tested,"minimumCapAreaRatio":minimum_ratio,
                     "maximumCapAreaRatio":maximum_ratio,"minimumCapEdgeRatio":minimum_edge,"maximumCapEdgeRatio":maximum_edge,
-                    "signedVolumeOrientationRetained":true}))
+                    "signedVolumeOrientationRetained":true,"registeredInteriorObservation":interior}))
             })?;
             let held=crate::native_program::value_bytes(&check,b.max_bytes.saturating_sub(b.live_bytes),0)?;
             b.reserve(held.checked_add(128).ok_or("E_LIMIT: retained decoded cap pose observation")?)?;reports.push(check);
@@ -456,10 +464,28 @@ mod decoded_cap_fixtures{
         let mut mesh=json!({"vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
             "triangles":[[0,2,1],[0,1,3],[0,3,2],[1,2,3]],"joint_indices":[[1],[1],[1],[1]],"weights":[[1.],[1.],[1.],[1.]]});
         let cap=[json!("cap")];let roles=[json!("old"),json!("cap"),json!("old"),json!("old")];
-        let supported=observe_decoded_cap_poses(&mesh,&rig,&poses,&policy,&cap,&roles,&mut b,&c).unwrap();
+        let supported=observe_decoded_cap_poses(&mesh,&rig,&poses,&policy,&cap,&roles,&[],&mut b,&c).unwrap();
         assert_eq!(supported["state"],"independently-reopened-conventional-cap-poses");
         assert_eq!(supported["poses"].as_array().unwrap().len(),2);
+        mesh["id"]=json!("capped-body");
+        let mut measured=poses.clone();
+        let first=json!({"schema":"asterion.registered-trim-cap-interior-pose/1","component":"capped-body",
+            "sourceSha256":"a".repeat(64),"pose":"heldout-1","coordinateFrame":"component-local-metric",
+            "registration":"independent-metric-observation","samples":[{"id":"interior-return","faceLabel":"cap",
+                "bindPointMeters":[0.25,0.,0.25],"measuredPointMeters":[0.25,0.,0.35],
+                "registrationRadiusMeters":0.001,"maximumTotalErrorMeters":0.005}]});
+        measured[0]["evidence"][0]=first;
+        let support=observe_decoded_cap_poses(&mesh,&rig,&measured,&policy,&cap,&roles,&[],&mut b,&c).unwrap();
+        assert_eq!(support["poses"][0]["registeredInteriorObservation"]["sampleCount"],1);
+        assert!(observe_decoded_cap_poses(&mesh,&rig,&measured,&policy,&cap,&roles,&cap,&mut b,&c).is_err());
+        let mut second=measured[0]["evidence"][0].clone();
+        second["sourceSha256"]=json!("b".repeat(64));second["pose"]=json!("heldout-2");
+        second["samples"][0]["measuredPointMeters"]=json!([0.25,0.,-0.75]);
+        measured[1]["evidence"][0]=second;
+        assert!(observe_decoded_cap_poses(&mesh,&rig,&measured,&policy,&cap,&roles,&cap,&mut b,&c).is_ok());
+        measured[0]["evidence"][0]["samples"][0]["measuredPointMeters"]=json!([0.25,0.,0.37]);
+        assert!(observe_decoded_cap_poses(&mesh,&rig,&measured,&policy,&cap,&roles,&[],&mut b,&c).is_err());
         mesh["joint_indices"]=json!([[0],[0],[0],[1]]);
-        assert!(observe_decoded_cap_poses(&mesh,&rig,&poses,&policy,&cap,&roles,&mut b,&c).is_err());
+        assert!(observe_decoded_cap_poses(&mesh,&rig,&poses,&policy,&cap,&roles,&[],&mut b,&c).is_err());
     }
 }
