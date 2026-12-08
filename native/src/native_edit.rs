@@ -29,6 +29,25 @@ pub(super) fn read_limits(memory:u64)->Result<ReadLimits>{
     crate::native_storage::limits(memory)
 }
 
+fn stage_free_memory(available:u64,held:&[u64])->Result<u64>{
+    let held=held.iter().try_fold(0u64,|sum,bytes|sum.checked_add(*bytes).ok_or("E_LIMIT: staged live workspace"))?;
+    available.checked_sub(held).filter(|bytes|*bytes>=65536)
+        .ok_or_else(||"E_RESOURCE_EXHAUSTED: simultaneous staged validation state".into())
+}
+
+fn staged_digest(domain:&str,value:&Value,budget:&mut Budget<'_>)->Result<String>{
+    let extent=crate::native_program::value_bytes(value,budget.limits.memory_bytes,0)?;
+    budget.charge(extent.div_ceil(16)+1,0)?;
+    let (normalized,encoded)=crate::native_program::canonical_extent(value,budget.limits.memory_bytes,0)?;
+    if normalized.checked_mul(2).and_then(|bytes|bytes.checked_add(8192)).is_none_or(|bytes|bytes>budget.limits.memory_bytes){
+        return Err("E_RESOURCE_EXHAUSTED: staged canonical digest workspace".into());
+    }
+    // The canonical projection is streamed twice, once for its extent and
+    // once to the hasher. Pay for both before inspecting any bytes.
+    budget.charge(encoded.checked_mul(2).ok_or("E_LIMIT: staged canonical digest work")?,0)?;
+    operative::digest(domain,value)
+}
+
 /// A normalization for comparing actual native records, independent of the
 /// viewer's map/array presentation. No runtime view or cached output is an
 /// authoritative record merely because it was visible in the edit context.
@@ -46,8 +65,9 @@ fn records_digest(snapshot:&Value,transients:&BTreeMap<String,Value>,budget:&mut
         }
         digest.update((table.len()as u64).to_le_bytes());digest.update(table.as_bytes());digest.update((records.len()as u64).to_le_bytes());
         for(id,record)in records{
-            let extent=crate::native_program::value_bytes(record,budget.limits.memory_bytes,0)?;budget.charge(extent.div_ceil(32)+1,0)?;
-            digest.update((id.len()as u64).to_le_bytes());digest.update(id.as_bytes());digest.update(operative::digest("staged-semantic-record",record)?.as_bytes());
+            let hash=budget.with_memory_cap(budget.limits.memory_bytes-budget.limits.memory_bytes/8,|budget|
+                staged_digest("staged-semantic-record",record,budget))?;
+            digest.update((id.len()as u64).to_le_bytes());digest.update(id.as_bytes());digest.update(hash.as_bytes());
         }
     }
     Ok(format!("{:x}",digest.finalize()))
@@ -194,37 +214,76 @@ impl NativeSession{
             crate::derivatives::validate_bounded(&snapshot,&json!({"method":"derivativeValidate"}),budget))?;
         if admission["state"]!="structurally-admissible"{return Err(format!("E_PENDING: actual staged derivative profile is incomplete: {admission}").into());}
         drop(snapshot);
+        let admission_bytes=crate::native_program::value_bytes(&admission,execution_memory,0)?;
+        let _admission_memory=self.reserve_external(admission_bytes)?;
+        let remaining=stage_free_memory(execution_memory,&[admission_bytes])?.min(self.available_memory()?);
         let mut invocation_limits=budget.limits.clone();invocation_limits.work=invocation_limits.work.saturating_sub(budget.work);
-        invocation_limits.read_bytes=invocation_limits.read_bytes.saturating_sub(budget.read_bytes);invocation_limits.memory_bytes=execution_memory;
+        invocation_limits.read_bytes=invocation_limits.read_bytes.saturating_sub(budget.read_bytes);invocation_limits.memory_bytes=remaining;
         router.restrict(invocation_limits);
-        let expected_records=records_digest(candidate,&self.generated,budget)?;let mut observations=Vec::new();
+        let expected_records=budget.with_memory_cap(remaining,|budget|records_digest(candidate,&self.generated,budget))?;
+        let labels=affected.iter().try_fold(0u64,|sum,id|sum.checked_add(id.len()as u64+128).ok_or("E_LIMIT: staged affected IDs"))?;
+        let input_bound=extent.checked_add(labels).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: staged invocation input")?;
+        let mut observations=Vec::new();let mut proofs_memory=0u64;let mut proof_reservations=Vec::new();
         for operation in required{
             budget.check()?;
+            let phase=stage_free_memory(remaining,&[proofs_memory])?.min(self.available_memory()?);
+            stage_free_memory(phase,&[input_bound])?;
+            let input_memory=self.reserve_external(input_bound)?;
+            budget.charge(input_bound.div_ceil(16)+1,0)?;
             let mut inputs=json!({"before":before,"candidate":candidate,"affected":affected});
             inputs["candidate"]["revision"]=json!(revision.to_string());
-            let remaining=budget.limits.work.saturating_sub(budget.work);
-            let invocation=router.invoke(pinned.namespace(),pinned.revision(),operation,&inputs,None,cancel.clone(),remaining,execution_memory)?;
+            let remaining_work=budget.limits.work.saturating_sub(budget.work);
+            // The router counts the input copy against this phase ceiling.
+            // The host reservation accounts its lifetime across live owners.
+            let invocation=router.invoke(pinned.namespace(),pinned.revision(),operation,&inputs,None,cancel.clone(),remaining_work,phase)?;
+            drop(inputs);drop(input_memory);
+            let invocation_bytes=crate::native_program::value_bytes(&invocation,phase,0)?;
+            let invocation_memory=self.reserve_external(invocation_bytes)?;
+            let proof_workspace=stage_free_memory(phase,&[invocation_bytes])?.min(self.available_memory()?);
             let receipt=&invocation["receipt"];
             let work=receipt["fuel"].as_u64().ok_or("E_INTEGRITY: actual staged invocation fuel")?.checked_add(receipt["hostWork"].as_u64().ok_or("E_INTEGRITY: staged host work")?).ok_or("E_LIMIT: staged invocation work")?;
             budget.charge(work,receipt["readBytes"].as_u64().ok_or("E_INTEGRITY: actual staged reads")?)?;
             let result=&invocation["result"];
             if result["complete"]!=true||result["valid"]!=true{return Err(format!("E_PENDING: changed native program failed its staged coherence operation {operation}").into());}
-            if let Some(reconciled)=result.get("candidate"){
-                if records_digest(reconciled,&self.generated,budget)?!=expected_records{return Err("E_PENDING: staged program proposed another canonical change; reconcile and validate that actual candidate before activation".into());}
-            }
+            let digest=budget.with_memory_cap(proof_workspace,|budget|{
+                if let Some(reconciled)=result.get("candidate"){
+                    if records_digest(reconciled,&self.generated,budget)?!=expected_records{return Err("E_PENDING: staged program proposed another canonical change; reconcile and validate that actual candidate before activation".into());}
+                }
+                staged_digest("staged-coherence-result",result,budget)
+            })?;
             self.check_output_retention(&invocation["dependencies"],"local",&cancel)?;
+            let receipt_bytes=crate::native_program::value_bytes(receipt,proof_workspace,0)?.checked_add(operation.len()as u64+4096).ok_or("E_LIMIT: staged proof record")?;
+            stage_free_memory(proof_workspace,&[receipt_bytes])?;
+            proof_reservations.push(self.reserve_external(receipt_bytes)?);
+            proofs_memory=proofs_memory.checked_add(receipt_bytes).ok_or("E_LIMIT: staged proof population")?;
             observations.push(json!({"operation":operation,"mechanism":invocation["mechanism"],"receipt":receipt,
-                "resultDigest":operative::digest("staged-coherence-result",result)?,"complete":true,"valid":true}));
+                "resultDigest":digest,"complete":true,"valid":true}));
+            drop(invocation);drop(invocation_memory);
         }
         // The private suffix disappears after every borrowed Reader has been
         // released. Publication independently reconstructs and checks this
         // exact revision; a temporary byte view never grants file authority.
-        let read_scope=scope.as_ref().map(|scope|scope.witness(budget)).transpose()?;
-        let result=json!({"protocol":"asterion.staged-coherence/1","namespace":pinned.namespace(),"baseline":self.source.revision(),"candidate":revision.to_string(),
-            "recordsDigest":expected_records,"writes":writes,"observations":observations,"profileAdmission":admission,
-            "privateQueryScope":read_scope,
-            "storage":"private-native-append-view",
+        let response_memory=stage_free_memory(remaining,&[proofs_memory])?.min(self.available_memory()?);
+        let read_scope=budget.with_memory_cap(response_memory,|budget|scope.as_ref().map(|scope|scope.witness(budget)).transpose())?;
+        let mut result=json!({"protocol":"asterion.staged-coherence/1","namespace":pinned.namespace(),"baseline":self.source.revision(),"candidate":revision.to_string(),
+            "recordsDigest":expected_records,"writes":writes,"storage":"private-native-append-view",
             "localCoherence":true,"empiricalReleaseVerified":false,"independentEvolutionRequiredForChangedCompetence":true});
-        drop(router);drop(pinned);budget.output(&result)?;Ok(result)
+        result["observations"]=Value::Array(observations);
+        result["profileAdmission"]=admission;
+        result["privateQueryScope"]=read_scope.unwrap_or(Value::Null);
+        drop(router);drop(pinned);
+        budget.with_memory_cap(response_memory,|budget|budget.output(&result))?;
+        drop(proof_reservations);Ok(result)
+    }
+}
+
+
+#[cfg(test)]
+mod staged_work_area_fixtures{
+    use super::*;
+    #[test]fn another_independent_proof_cannot_reuse_live_assurance_memory(){
+        assert_eq!(stage_free_memory(1<<20,&[128<<10,512<<10]).unwrap(),384<<10);
+        assert!(stage_free_memory(1<<20,&[128<<10,512<<10,350<<10]).is_err());
+        assert!(stage_free_memory(u64::MAX,&[u64::MAX,1]).is_err());
     }
 }

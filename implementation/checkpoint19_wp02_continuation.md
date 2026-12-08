@@ -19,3 +19,7 @@ After the existing signed append returns, an ordinary edit no longer reports a p
 ## ASRC-010: registration live overlap
 
 Constructed-file registration now reserves the extra request JSON before opening and pins the actual target memory while observing its signed closure. It moves only the closure observation into the reply and drops the rest, then admits the simultaneous retained target, closure, existing/merged trust sets, and registration policy before granting the lease. Signing and verification work are charged before activation; scoped memory release does not refund work or reads. A future test source covers aggregate rejection and arithmetic overflow. The change does not certify FFI, full storage history, or every native stage.
+
+## ASRC-010: overlapping staged input and witness projections
+
+The real private edit validator reserves the cloned before/candidate input before each mechanism call and accounts for the actually returned invocation plus every retained prior witness. It limits canonical record and witness hashing to the remaining workspace, precharges two streamed encoding passes, and moves the final proofs rather than copying all of them again. Memory reservations unwind on failure. Exact failed-child fuel/work propagation is a separate connected obligation; the authored aggregate-workspace fixture was not run.
