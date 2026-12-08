@@ -140,6 +140,11 @@ continuation. No other branch is merged or changed.
   receipt in conventional metadata. Long-project streaming comparison and
   independent GIF approximation checks remain separate.
 
+- The E04 spatial path now binds APNG/GIF play count to solved periodicity.
+  A nonperiodic scene emits one play instead of being silently advertised
+  as a loop; periodic outputs retain repeat behavior. APNG independently
+  reopens and reports the encoded count.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

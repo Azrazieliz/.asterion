@@ -641,9 +641,20 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     if program["schema"]!="asterion.codec/1"{return Err("E_TYPE: owned codec declaration".into());}
     let format=program["format"].as_str().ok_or("E_TYPE: codec format")?;let port=program["input"].as_str().ok_or("E_TYPE: codec input port")?;
     let input=inputs.get(port).ok_or("E_TYPE: codec actual input")?;
+    let plays=if let Some(role)=program.get("playCountInput"){
+        if !matches!(format,"apng"|"gif"){return Err("E_TYPE: conventional format has no native loop-count control".into());}
+        let role=role.as_str().ok_or("E_TYPE: actual playback count role")?;
+        inputs[role].as_u64().ok_or("E_TYPE: actual nonnegative animation play count")?
+    }else{program["plays"].as_u64().unwrap_or(0)};
     if format=="gif"{
         let(frames,width,height)=pixels(program,input,b,c)?;
-        let(bytes,metadata)=crate::owned_gif::encode(&frames,width,height,&inputs["durations"],program,b,c)?;
+        let (bytes,metadata)=if program.get("playCountInput").is_some(){
+            let temporary=crate::native_program::value_bytes(program,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(temporary)?;
+            let mut effective=program.clone();effective["plays"]=json!(plays);
+            let result=crate::owned_gif::encode(&frames,width,height,&inputs["durations"],&effective,b,c);
+            drop(effective);b.release(temporary);result?
+        }else{crate::owned_gif::encode(&frames,width,height,&inputs["durations"],program,b,c)?};
         b.release(u64::try_from(byte_extent(&[frames.len(),width,height,4])?)?);
         b.charge(u64::try_from(bytes.len())?,c)?;
         let hash=format!("{:x}",Sha256::digest(&bytes));
@@ -676,12 +687,12 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
     let(bytes,mime)=match format{
         "png"|"apng"|"ugoira"|"mov"=>{let(frames,w,h)=pixels(program,input,b,c)?;let bytes=match format{
             "png"=>{if frames.len()!=1{return Err("E_TYPE: still image frame count".into());}png(&frames[0],w,h)?},
-            "apng"=>animation(&frames,w,h,&inputs["durations"],u32::try_from(program["plays"].as_u64().unwrap_or(0))?)?,
+            "apng"=>animation(&frames,w,h,&inputs["durations"],u32::try_from(plays)?)?,
             "ugoira"=>ugoira(&frames,w,h,&inputs["durations"])?,
             _=>movie(&frames,w,h,&inputs["durations"],b,c)?};
             if matches!(format,"apng"|"ugoira"|"mov"){
                 observation=Some(crate::owned_video::verify_lossless_export(format,&bytes,&frames,w,h,&inputs["durations"],
-                    u32::try_from(program["plays"].as_u64().unwrap_or(0))?,b,c)?);
+                    u32::try_from(plays)?,b,c)?);
             }
             b.release(u64::try_from(byte_extent(&[frames.len(),w,h,4])?)?);
             (bytes,if format=="png"{"image/png"}else if format=="apng"{"image/apng"}else if format=="mov"{"video/quicktime"}else{"application/zip"})},
@@ -874,6 +885,17 @@ mod wp04_glb_source_tests {
 #[cfg(test)]
 mod wp04_lossless_source_tests{
     use super::*;
+    #[test]
+    fn finite_spatial_schedule_can_override_the_default_infinite_apng_loop(){
+        let c=AtomicBool::new(false);
+        let mut b=Budget::new(1<<24,1<<24);
+        let program=json!({"schema":"asterion.codec/1","format":"apng","layout":"RGBA8","input":"media",
+            "plays":0,"playCountInput":"plays"});
+        let input=json!({"media":{"width":1,"height":1,"frames":[[0,0,0,255],[255,255,255,255]]},
+            "durations":[{"numerator":1,"denominator":20},{"numerator":1,"denominator":20}],"plays":1});
+        let result=encode(&program,&input,&mut b,&c).unwrap();
+        assert_eq!(result["metadata"]["decodedPlayCount"],1);
+    }
     #[test]
     fn decoded_frame_clock_and_pixels_are_checked_for_each_lossless_container(){
         let c=AtomicBool::new(false);

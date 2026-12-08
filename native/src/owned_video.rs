@@ -1263,7 +1263,7 @@ pub(crate) fn verify_lossless_export(format:&str,bytes:&[u8],frames:&[Vec<u8>],w
         }
         Ok(json!({"container":detected["container"],"decodedFrames":frames.len(),"extent":[width,height],
             "duration":start.value()?,"decodedOrderedRgba":"exact","decodedOrderedTiming":"exact-rational",
-            "loopCountChecked":format=="apng","artisticAcceptance":false}))
+            "loopCountChecked":format=="apng","decodedPlayCount":if format=="apng"{Some(plays)}else{None},"artisticAcceptance":false}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{

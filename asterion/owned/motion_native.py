@@ -296,7 +296,7 @@ def spatial_motion_program(namespace,plan,operations):
             "every-selected-Motion-must-verify-all-actual-output-closure-obligations")),
         ("pixels",record(width=const(width),height=const(height),frames=map_(var("rendered"),"frame",get(var("frame"),"/rgba")))),
         ("durations",map_(range_(const(frame_count)),"frame",{"op":"rational","value":get(var("motion"),"/duration"),"scale":const({"numerator":1,"denominator":frame_count})})),
-        ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True)),
+        ("encoded",selected_export(namespace,entries,inputs,var("pixels"),var("durations"),spatial=True,periodic=get(var("motion"),"/periodic"))),
         ("spatial_alternate",get(native_invocation(namespace,entries["spatial_glb"],record(media=var("animated"))),"/result")),
     ]
     construction=record(scene=var("animated"),mechanicalPlan=var("motion"),mechanicalResult=var("solved"),view=var("view"),

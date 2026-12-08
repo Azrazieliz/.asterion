@@ -47,13 +47,19 @@ def gif_policy(policy):
     return deepcopy(policy)
 
 
-def selected_export(namespace, entries, inputs, media, durations, *, spatial=False):
+def selected_export(namespace, entries, inputs, media, durations, *, spatial=False, periodic=None):
     """Evaluate only the selected codec; its constraints cannot block another."""
     from .resolver_native import record
     keys = {name: "spatial_" + name if spatial else "export" if name == "apng" else "export_" + name for name in FORMATS}
     if not set(keys.values()) <= entries.keys():
         raise OwnedFault("incomplete_plan", "Animation lacks an actual conventional export operation")
-    invoke = lambda name: get(native_invocation(namespace, entries[keys[name]], record(media=media, durations=durations)), "/result")
+    def invoke(name):
+        values = {"media": media, "durations": durations}
+        if spatial and name in ("apng", "gif"):
+            if periodic is None:
+                raise OwnedFault("incomplete_plan", "Spatial loop-capable exports require the actual solved periodicity")
+            values["plays"] = branch(periodic, const(0), const(1))
+        return get(native_invocation(namespace, entries[keys[name]], record(**values)), "/result")
     selected = var("selected_animation_format")
     result = invoke("mov")
     for name in reversed(FORMATS[:-1]):
