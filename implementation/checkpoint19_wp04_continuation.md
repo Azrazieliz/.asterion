@@ -94,6 +94,12 @@ continuation. No other branch is merged or changed.
   General hypothesis acquisition, hidden surfaces/appearance and independent
   illustration construction still require connected implementation.
 
+- K06 periodic acquisition keeps unknown lag support explicit instead of
+  discarding an otherwise observable period after one occluded pair. Phase
+  alignment searches phase-equivalent windows for an entirely observed cycle,
+  rather than bridging missing samples or requiring the first cycle to be
+  visible. This does not infer general unobserved motion or physical laws.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

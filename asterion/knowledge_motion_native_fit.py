@@ -72,12 +72,23 @@ def motion_functions(policy):
         ("eligible",Filter(G(V("track"),"/samples"),Both(All(G(V("item"),"/visible"),Q("eq",V("item"),C(True))),
             Q("le",A("add",G(V("item"),"/time"),V("period")),
             G(At(G(V("track"),"/samples"),Z("sub",Len(G(V("track"),"/samples")),C(1))),"/time"))))),
-        ("lags",Map(V("eligible"),L([("later",Call("motion.interpolate",V("track"),A("add",G(V("sample"),"/time"),V("period"))))],
-            Sum(Map(Range(C(0),Len(G(V("sample"),"/value"))),L([("residual",A("div",A("sub",At(G(V("sample"),"/value"),V("i")),
-                At(G(V("later"),"/value"),V("i"))),A("max",G(V("sample"),"/sigma"),G(V("later"),"/sigma"))))],A("mul",V("residual"),V("residual"))),"i"))),"sample"))],
-        Require(Q("gt",Len(V("lags")),C(0)),R(period=V("period"),spectralLoss=G(V("state"),"/loss"),lagLoss=A("div",Sum(V("lags")),Len(V("lags"))),
-            score=A("add",A("div",G(V("state"),"/loss"),Len(V("rows"))),A("div",Sum(V("lags")),Len(V("lags")))),
-            state=V("state")),"period-needs-actual-repeated-visible-cycle")))
+        ("lagChecks",Map(V("eligible"),L([
+            ("later",{"op":"attempt","value":Call("motion.interpolate",V("track"),A("add",G(V("sample"),"/time"),V("period")))}),
+        ],T(G(V("later"),"/accepted"),L([("paired",G(V("later"),"/value"))],R(
+            time=G(V("sample"),"/time"), support=G(V("paired"),"/support"),
+            loss=Sum(Map(Range(C(0),Len(G(V("sample"),"/value"))),L([
+                ("residual",A("div",A("sub",At(G(V("sample"),"/value"),V("i")),
+                    At(G(V("paired"),"/value"),V("i"))),A("max",G(V("sample"),"/sigma"),G(V("paired"),"/sigma")))),
+            ],A("mul",V("residual"),V("residual"))),"i")))),
+            R(time=G(V("sample"),"/time"),loss=C(None),state=C("unobserved-lag-support")))), "sample")),
+        ("lags",Filter(V("lagChecks"),Q("ne",G(V("item"),"/loss"),C(None)))),
+        ("loss",T(Q("gt",Len(V("lags")),C(0)),A("div",Sum(Map(V("lags"),G(V("item"),"/loss"))),Len(V("lags"))),C(None)))],
+        Require(Both(Q("gt",Len(V("lags")),C(0)),
+            Q("ge",Len(V("lags")),A("min",Len(V("eligible")),C(policy["minimumTrackSamples"])))),
+            R(period=V("period"),spectralLoss=G(V("state"),"/loss"),lagLoss=V("loss"),
+              score=A("add",A("div",G(V("state"),"/loss"),Len(V("rows"))),V("loss")),state=V("state"),
+              lagSupport=R(eligible=Len(V("eligible")),observed=Len(V("lags")),unknown=Filter(V("lagChecks"),Q("eq",G(V("item"),"/loss"),C(None))))),
+            "period-needs-enough-actual-visible-lag-support")))
     # Dynamic programming permits monotone horizontal/vertical/diagonal steps
     # within the acquired warp band. Both endpoints are forced. Backtracking
     # returns actual sample correspondences, never a generated phase curve.
@@ -104,8 +115,23 @@ def motion_functions(policy):
                 T(Q("lt",G(V("acc"),"/index"),C(0)),V("acc"),L([("i",G(V("acc"),"/index"))],
                     R(index=G(At(V("cells"),V("i")),"/previous"),pairs=Concat(List(List(Z("div",V("i"),V("n")),Z("rem",V("i"),V("n")))),G(V("acc"),"/pairs")))))))],
                 R(cost=G(V("last"),"/cost"),pairs=G(V("walk"),"/pairs"),complete=Q("lt",G(V("walk"),"/index"),C(0)))),"unresolved-native-cycle-alignment")))
-    define("motion.cycle",["track","period"],Map(Range(C(0),C(policy["phaseSamples"])),Call("motion.interpolate",V("track"),
-        A("add",Call("motion.time",G(V("track"),"/phaseOrigin")),A("mul",V("period"),A("div",V("item"),C(policy["phaseSamples"]-1)))))))
+    window = L([("start",A("add",V("origin"),A("mul",V("offset"),V("period"))))],
+        T(Both(Q("ge",V("start"),V("first")),Q("le",A("add",V("start"),V("period")),V("last"))),
+            {"op":"attempt","value":Map(Range(C(0),C(policy["phaseSamples"])),Call("motion.interpolate",V("track"),
+                A("add",V("start"),A("mul",V("period"),A("div",V("item"),C(policy["phaseSamples"]-1))))))},
+            R(accepted=C(False),value=C(None))))
+    define("motion.cycle-window",["track","period","origin","first","last","offset"],window)
+    try_window = lambda offset: Call("motion.cycle-window",V("track"),V("period"),V("origin"),V("first"),V("last"),offset)
+    search = Fold(Range(C(0),Len(V("samples"))),R(accepted=C(False),value=C(None)),
+        T(G(V("acc"),"/accepted"),V("acc"),L([("forward",try_window(V("offset")))],
+            T(Either(G(V("forward"),"/accepted"),Q("eq",V("offset"),C(0))),V("forward"),
+                try_window(Z("sub",C(0),V("offset")))))),"offset")
+    define("motion.cycle",["track","period"],L([
+        ("samples",G(V("track"),"/samples")),("origin",Call("motion.time",G(V("track"),"/phaseOrigin"))),
+        ("first",G(At(V("samples"),C(0)),"/time")),
+        ("last",G(At(V("samples"),Z("sub",Len(V("samples")),C(1))),"/time")),
+        ("selected",search),
+    ],Require(G(V("selected"),"/accepted"),G(V("selected"),"/value"),"no-complete-visible-native-cycle-in-admitted-track")))
     # Candidate period clocks are exact admitted ticks. Estimated physical
     # time and phase uncertainty remain attached to the resulting driver.
     first=math.ceil(policy["minimumPeriod"]*policy["periodClock"])

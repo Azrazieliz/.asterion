@@ -136,6 +136,20 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         self.assertAlmostEqual(result["cost"],independent[-1][-1])
         self.assertEqual(result["pairs"][0],[0,0]);self.assertEqual(result["pairs"][-1],[4,4]);self.assertTrue(result["complete"])
 
+    def test_obscured_first_cycle_uses_a_later_observed_cycle_without_filling_it(self):
+        p=policy()
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        track={"representation":"native-2d","phaseOrigin":0.0,"samples":[
+            {"time":j/8,"value":[math.sin(2*math.pi*j/8)],"visible":[j!=4],"sigma":.1}
+            for j in range(17)]}
+        program=Program(R(cycle=Call("motion.cycle",Call("motion.track",I("/track")),C(1.0))),functions)
+        result=self.invoke(program,{"track":track},ordinary_contract("fixture","visible-cycle",["track"],["cycle"]))
+        self.assertEqual(len(result["cycle"]),9)
+        self.assertEqual(result["cycle"][0]["time"],1.0)
+        self.assertEqual(result["cycle"][-1]["time"],2.0)
+        for sample in result["cycle"]:
+            self.assertTrue(all(time>=1.0 for time in sample["support"]))
+
     def test_fitted_binding_reads_actual_values_and_excludes_unused_functions(self):
         functions=closure_functions(self.namespace,asset_catalog={},maximum_input_bytes=1<<20)
         native_program={"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","body":{"op":"call","name":"actual","args":[]},
