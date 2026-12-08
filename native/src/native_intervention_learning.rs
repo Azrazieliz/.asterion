@@ -40,7 +40,7 @@ fn keyed_coordinate_path(native:&Value,alternate:&str,selector:&Value,b:&mut Bud
     for (index,row) in rows.iter().enumerate(){
         b.branch()?;
         if ["semanticAnchor","role","semanticType"].iter().all(|key|row[*key]==selector[*key]&&row[*key].as_str().is_some_and(|v|!v.is_empty())){
-            if matched.is_some(){return Ok(None);}
+            if matched.is_some(){return Err("E_AMBIGUOUS: duplicate native semantic coordinate row".into());}
             matched=Some(format!("{alternate}/{index}/value"));
         }
     }
@@ -851,6 +851,33 @@ mod tests{
         let contrary=json!([paired_episode("f","source:f","development",0.5,1.2,0.0),
             paired_episode("g","source:g","development",1.5,4.0,1.0)]);
         assert!(learn(&contrary,&params,"owner",&learned,&mut b).unwrap()["correspondences"].as_array().unwrap().is_empty());
+    }
+    fn keyed_episode(id:&str,group:&str,partition:&str,x:f64,y:f64,reverse:bool)->Value{
+        let mut e=paired_episode(id,group,partition,x,y,0.0);
+        let candidate=&mut e["native"]["payload"]["statistics"]["after"]["native_state"]["population"][0];
+        let relevant=json!({"role":"joint","semanticType":"coordinate","semanticAnchor":"joint-1","unit":"native","frame":"rig","representation":"keyed-rig","value":[y,7.0]});
+        let unrelated=json!({"role":"joint","semanticType":"coordinate","semanticAnchor":"joint-2","unit":"native","frame":"rig","representation":"keyed-rig","value":[13.0,17.0]});
+        candidate["native"]["other"]["value"]=if reverse{json!([unrelated,relevant])}else{json!([relevant,unrelated])};
+        e
+    }
+    #[test]fn discovered_keyed_coordinate_survives_reordering_and_preserves_unrelated_native_rows(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let params=parameter();
+        let evidence=json!([keyed_episode("a","source:a","construction",0.0,0.0,false),
+            keyed_episode("b","source:b","construction",1.0,2.0,true),
+            keyed_episode("c","source:c","construction",2.0,6.0,false),
+            keyed_episode("d","source:d","development",0.5,1.0,true),
+            keyed_episode("e","source:e","development",1.5,4.0,false)]);
+        let learned=learn(&evidence,&params,"owner",&Value::Null,&mut b).unwrap();
+        assert_eq!(learned["correspondences"].as_array().unwrap().len(),1);
+        assert_eq!(learned["correspondences"][0]["coordinateSelector"]["semanticAnchor"],"joint-1");
+        let native=&evidence[1]["native"]["payload"]["statistics"]["after"]["native_state"]["population"][0]["native"];
+        let result=mutate_with_learning(native,&params[0],&json!(0.75),&learned,&mut b).unwrap();
+        assert_eq!(result["native"]["other"]["value"][0],native["other"]["value"][0]);
+        assert_eq!(result["native"]["other"]["value"][1]["value"],json!([4.0,7.0]));
+        let mut duplicate=native.clone();let extra=duplicate["other"]["value"][1].clone();duplicate["other"]["value"].as_array_mut().unwrap().push(extra);
+        assert!(mutate_with_learning(&duplicate,&params[0],&json!(0.75),&learned,&mut b).is_err());
     }
     #[test]fn repeated_native_response_becomes_reusable_but_scope_and_conflict_do_not(){
         let cancel=std::sync::atomic::AtomicBool::new(false);
