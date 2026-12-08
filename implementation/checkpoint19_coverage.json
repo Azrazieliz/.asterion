@@ -20589,10 +20589,10 @@
     "active_connected_source_defects": "implementation/checkpoint19_remaining_source_defects.json"
   },
   "last_remote_preservation": {
-    "commit": "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
+    "commit": "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
     "phase": "strictly-code-only",
     "date": "2026-12-08",
-    "note": "Last implementation source anchor before this reconciliation record; record commit itself is separately pinned."
+    "note": "Actual source anchor before this reconciliation record; no Cargo or product execution."
   },
   "acceptance_gates": [
     {
@@ -21330,7 +21330,7 @@
   "wp09": {
     "wp09Reconciliation": "implementation/checkpoint19_wp09_source_reconciliation.json",
     "nexusPartnerDependencies": "implementation/checkpoint19_wp09_nexus_partner_dependencies.json",
-    "reviewedSourceAnchor": "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
+    "reviewedSourceAnchor": "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
     "sourceComplete": false,
     "integratedHandoffs": {
       "shared": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -21389,6 +21389,21 @@
         "handoff": false,
         "source": "implementation/checkpoint19_wp07_reconciliation.json"
       }
+    },
+    "dependencyReconciliation": {
+      "status": "registry-backed-static-root-and-transitive-reconstruction-complete-for-current-manifest",
+      "sourceCommit": "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
+      "record": "implementation/checkpoint19_wp09_dependency_reconciliation.json",
+      "packages": 251,
+      "previousPackages": 208,
+      "rootDependencies": 35,
+      "addedPackages": 43,
+      "registryRecordsVerified": 90,
+      "retainedInheritedRegistryRecordsNotRefetched": 160,
+      "missingRootDirectDependencies": [],
+      "cargoValidated": false,
+      "finalSpecialistManifestReconciliationPending": true,
+      "remaining": "Actual Cargo resolver verification, complete final-manifest/feature closure, inherited-checksum/SDK/license/ABI validation and phone-local locked build in the authorized phase."
     }
   }
 }

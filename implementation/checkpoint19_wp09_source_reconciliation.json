@@ -3,7 +3,7 @@
   "phase": "strictly-code-only",
   "specification_sha256": "42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8",
   "branch": "implementation/checkpoint19-wp09-integration",
-  "sourceAnchor": "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
+  "sourceAnchor": "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
   "finalSourceComplete": false,
   "productExecuted": false,
   "testsExecuted": false,
@@ -130,6 +130,10 @@
     [
       "5d17554628e3be90ba65e5daeb8026c1c7b1ca75",
       "Remove duplicate identical vocal-selection helper introduced at different insertion anchors. No change to behavior."
+    ],
+    [
+      "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
+      "Reconstruct actual native/Cargo.lock with official pinned registry metadata; retain all inherited versions/checksums; complete ten omitted root edges and required incremental dependencies. Cargo-native validation remains pending."
     ]
   ],
   "sourceAudit": {
@@ -149,8 +153,20 @@
     "ASRC-013"
   ],
   "lock": {
-    "packages": 208,
-    "missingRootDirectDependencies": [
+    "status": "registry-backed-static-root-and-transitive-reconstruction-complete-for-current-manifest",
+    "sourceCommit": "5240301233444eac7bc6b0dbfdd0585c3a81afb2",
+    "record": "implementation/checkpoint19_wp09_dependency_reconciliation.json",
+    "packages": 251,
+    "previousPackages": 208,
+    "rootDependencies": 35,
+    "addedPackages": 43,
+    "registryRecordsVerified": 90,
+    "retainedInheritedRegistryRecordsNotRefetched": 160,
+    "missingRootDirectDependencies": [],
+    "cargoValidated": false,
+    "finalSpecialistManifestReconciliationPending": true,
+    "remaining": "Actual Cargo resolver verification, complete final-manifest/feature closure, inherited-checksum/SDK/license/ABI validation and phone-local locked build in the authorized phase.",
+    "previousMissingRootDirectDependencies": [
       {
         "name": "zstd",
         "declaredVersion": "0.13"
@@ -192,7 +208,8 @@
         "declaredVersion": "=0.5.1"
       }
     ],
-    "resolved": false
+    "resolved": false,
+    "staticRootDiscrepancyResolved": true
   },
   "partner": "3e5e9a9f74646f722219d9058c336740d51f9540",
   "initialCompetence": {
