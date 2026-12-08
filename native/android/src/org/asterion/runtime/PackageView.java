@@ -241,7 +241,7 @@ public final class PackageView extends View implements AutoCloseable {
                     for(int j=0;j<options.length();j++){JSONObject option=options.getJSONObject(j);labels.add(option.optString("label",String.valueOf(option.get("value"))));if(option.get("value").equals(initial))chosen=j;}
                     choices.setAdapter(new android.widget.ArrayAdapter<String>(getContext(),android.R.layout.simple_spinner_dropdown_item,labels));choices.setSelection(chosen);control=choices;
                 }else if("boolean".equals(field.optString("type"))){android.widget.CheckBox value=new android.widget.CheckBox(getContext());value.setChecked(Boolean.TRUE.equals(initial));control=value;
-                }else{EditText value=new EditText(getContext());value.setSingleLine(true);value.setText(initial==null||initial==JSONObject.NULL?"":String.valueOf(initial));
+                }else{EditText value=new EditText(getContext());value.setSingleLine(!field.optBoolean("multiline"));if(field.optBoolean("multiline"))value.setMinLines(3);value.setText(initial==null||initial==JSONObject.NULL?"":String.valueOf(initial));
                     if("number".equals(field.optString("type"))||"integer".equals(field.optString("type")))value.setInputType(android.text.InputType.TYPE_CLASS_NUMBER|android.text.InputType.TYPE_NUMBER_FLAG_SIGNED|android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
                     control=value;}
                 control.setContentDescription(field.optString("label",id));controls.put(id,control);form.addView(control);
@@ -320,7 +320,7 @@ public final class PackageView extends View implements AutoCloseable {
                 if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);if(control==null)continue;Object value;
                     if(control instanceof android.widget.Spinner)value=field.getJSONArray("options").getJSONObject(((android.widget.Spinner)control).getSelectedItemPosition()).get("value");
                     else if(control instanceof android.widget.CheckBox)value=((android.widget.CheckBox)control).isChecked();
-                    else{String text=((EditText)control).getText().toString();if("integer".equals(type))value=Long.parseLong(text.trim());else if("number".equals(type))value=Double.parseDouble(text.trim());else value=text;
+                    else{String text=((EditText)control).getText().toString();if("integer".equals(type))value=Long.parseLong(text.trim());else if("number".equals(type))value=Double.parseDouble(text.trim());else{if(field.has("maximumCharacters")&&text.codePointCount(0,text.length())>field.getLong("maximumCharacters"))throw new IOException(field.optString("label",id)+": exceeds the native text extent");value=field.optBoolean("nullable")&&text.isEmpty()?JSONObject.NULL:text;}
                         if(value instanceof Number){double number=((Number)value).doubleValue();if(!Double.isFinite(number)||field.has("minimum")&&number<field.getDouble("minimum")||field.has("maximum")&&number>field.getDouble("maximum"))throw new IOException(field.optString("label",id)+": outside the native control range");}}
                     inputs.put(id,value);
                 }
@@ -345,7 +345,7 @@ public final class PackageView extends View implements AutoCloseable {
                     if(choices==null)continue; // signed fixed input
                     for(int j=0;j<choices.size();j++)if(choices.get(j).isChecked()){
                         JSONObject offer=compatible.getJSONObject(j),handle=new JSONObject();
-                        for(String key:new String[]{"namespace","revision","operation","lease","lease_epoch","generation","selector","binding"})if(offer.has(key))handle.put(key,offer.get(key));
+                        for(String key:new String[]{"namespace","revision","operation","lease","lease_epoch","generation","selector","binding","object"})if(offer.has(key))handle.put(key,offer.get(key));
                         JSONObject related=slot.optJSONObject("requiredRelatedContracts");if(related!=null)for(java.util.Iterator<String> keys=related.keys();keys.hasNext();){String key=keys.next();handle.put(key,offer.getJSONObject(key));}
                         java.util.LinkedHashMap<String,android.widget.CheckBox> drivers=driverControls.get(id).get(j);
                         if(!drivers.isEmpty()){

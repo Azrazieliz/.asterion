@@ -902,7 +902,7 @@ function taskParameters(declarations, parameters = {}) {
     } else if (declaration.type === "number" || declaration.type === "integer") { field = el("input"); field.type = "number"; if (declaration.minimum !== undefined) field.min = declaration.minimum; if (declaration.maximum !== undefined) field.max = declaration.maximum; field.step = declaration.step || (declaration.type === "integer" ? 1 : "any"); field.value = parameters[declaration.id] ?? declaration.default ?? "";
       field.oninput = () => { if (field.checkValidity() && field.value !== "") parameters[declaration.id] = Number(field.value); else delete parameters[declaration.id]; }; }
     else if (declaration.type === "boolean") { field = el("input"); field.type = "checkbox"; field.checked = parameters[declaration.id] ?? declaration.default ?? false; field.onchange = () => parameters[declaration.id] = field.checked; }
-    else if (declaration.type === "text") { field = el("input"); field.type = "text"; field.value = parameters[declaration.id] ?? declaration.default ?? ""; field.oninput = () => parameters[declaration.id] = field.value; }
+    else if (declaration.type === "text") { field = el(declaration.multiline ? "textarea" : "input"); if (!declaration.multiline) field.type = "text"; field.value = parameters[declaration.id] ?? declaration.default ?? ""; field.oninput = () => { const tooLong=declaration.maximumCharacters!=null&&[...field.value].length>declaration.maximumCharacters; field.setCustomValidity(tooLong?"Exceeds the native text extent.":""); parameters[declaration.id] = declaration.nullable&&field.value===""?null:field.value; }; }
     else continue;
     if (declaration.default !== undefined && parameters[declaration.id] === undefined) parameters[declaration.id] = declaration.default;
     row.append(field); if (declaration.units) row.append(el("span", declaration.units, "caption")); box.append(row);
@@ -1096,7 +1096,7 @@ function cooperationInputs(card) {
     if ((!slot.multiple && selected.size > 1) || (slot.maximumSelections !== undefined && selected.size > slot.maximumSelections)) throw new Error(`Too many files selected for ${slot.label || words(slot.id)}.`);
     const handles = [...selected].sort((a, b) => a - b).map(index => {
       const offer = offers[index], handle = {};
-      for (const key of ["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "selector", "binding"]) if (offer[key] !== undefined) handle[key] = offer[key];
+      for (const key of ["namespace", "revision", "operation", "lease", "lease_epoch", "generation", "selector", "binding", "object"]) if (offer[key] !== undefined) handle[key] = offer[key];
       for (const key of Object.keys(slot.requiredRelatedContracts || {})) {
         if (!offer[key]) throw new Error(`The related ${key} operation is unavailable.`);
         handle[key] = offer[key];

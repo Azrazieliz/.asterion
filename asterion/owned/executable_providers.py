@@ -65,7 +65,7 @@ class ExecutableNativeConstructor:
         self.evidence_resolver = evidence_resolver
 
     def __call__(self, item, model, context, budget):
-        from ..knowledge_providers import Assembly, ordinary_contract
+        from ..knowledge_providers import Assembly, ordinary_contract, character_voice_contract
         from .sound import structure_schema
         from .phonology import inventory_record, frontend_schema, score_schema
         from .speech import transcription_schema
@@ -612,6 +612,9 @@ class ExecutableNativeConstructor:
                                 ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])})
                 else:
                     capacity=profile["phone_capacity"]
+                    controls.extend([{"id":"transcript","label":"Words to speak (optional with source audio)","type":"text","multiline":True,"nullable":True,
+                        "maximumCharacters":profile["maximum_transcript_characters"],"default":None},
+                        {"id":"preserveTiming","label":"Preserve source pronunciation timing","type":"boolean","default":True}])
                     plan.update(kind="native-phonology-voice",phone_capacity=capacity,samples=extent[0],sample_rate=spec.sample_rate,
                         acoustic_hop_samples=assets["acoustic_hop_samples"],voice_registers=assets["voice_registers"],
                         score_limits=assets["voice_score_limits"],register_count=spec.region_classes,channels=spec.input_channels,
@@ -928,12 +931,37 @@ class ExecutableNativeConstructor:
                 if item.derivative=="E04":
                     from ..knowledge_motion_samples import sample_contract
                     from .motion_verification_native import related_verifier
+                cooperation_slots=[]
+                if item.derivative=="E04":
+                    cooperation_slots=[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
+                        "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]
+                elif item.derivative=="E06":
+                    cooperation_slots=[{"id":"voiceIdentity","label":"Acquired Character voice","semanticRole":"asterion:voice/performance",
+                        "requiredProfile":"K01","requiredOperation":"character.voice","requiredContract":character_voice_contract(),"multiple":False,"required":False}]
+                elif item.derivative=="E08":
+                    cooperation_slots=[
+                        {"id":"taxonomy","label":"Authorized identification taxonomy","semanticRole":"asterion:taxonomy/revision",
+                         "requiredProfile":"K07","requiredOperation":"taxonomy.page","profileObject":True,"requiresQuery":True,"multiple":False,"required":False,
+                         "requiredContract":ordinary_contract("taxonomy","page",["revision","limit","cursor"],
+                            ["entries","next_cursor","revision","complete","count","canonical_order"],nullable=["cursor"]),
+                         "requiredRelatedContracts":{
+                             "traverse":{"operation":"taxonomy.traverse","semanticRole":"asterion:taxonomy/observations",
+                                "requiredContract":ordinary_contract("taxonomy","traverse",["subject","observations","sceneryOnly"],
+                                    ["rows","canonicalFactsAssertedVisible","subject","state"],nullable=["subject"])},
+                             "compare":{"operation":"taxonomy.compare-page","semanticRole":"asterion:taxonomy/candidates",
+                                "requiredContract":ordinary_contract("taxonomy","compare-page",["subject","observations","candidates"],
+                                    ["subject","candidates","eliminated","identity","completion","unknownKnowledgeDoesNotEliminate"])}}},
+                        {"id":"characters","label":"Character knowledge for graph matching","semanticRole":"asterion:character/observed",
+                         "requiredProfile":"K01","requiredOperation":"character.graph-match","profileObject":True,"requiresQuery":True,"multiple":True,"required":False,
+                         "requiredContract":ordinary_contract("character","graph-match",
+                            ["observed","unmatchedCost","relationMismatchCost","unmatchedRelationCost","maximumSearchWork","maximumFrontierStates"],
+                            ["assignments","relations","unaryLowerBound","bestCost","costBounds","exactCost","searchWork","unexpandedStates","state","identityEstablished",
+                             "equivalentMappingsEnumerated","globalOptimumWithinTolerance","numericTolerance","completeness","resourceLimit","continuation","source","receiverModified"])}]
                 production=assembly.object("production/"+label,"owned:production-interface",{
                     "title":TITLES[item.derivative],"description":configuration["purpose"],"resourceProfile":profile,
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
-                    **({"cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
-                        "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]} if item.derivative=="E04" else {}),
+                    **({"cooperationSlots":cooperation_slots} if cooperation_slots else {}),
                     **({"localizedCorrection":{"protocol":"asterion.native-raster-correction/1","action":"produce",
                         "width":extent[1],"height":extent[0],"sourceRole":"source","protectionRole":"nativeProtection",
                         "preservation":"decoded-source-samples-outside-selected-region"}}

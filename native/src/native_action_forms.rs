@@ -111,12 +111,16 @@ impl NativeSession{
             let related=declaration.get("requiredRelatedContracts").filter(|value|!value.is_null()).map(|value|value.as_object().ok_or("E_TYPE: related cooperation requirements")).transpose()?;
             let mut selected=Vec::new();
             for primary in available.iter().filter(|offer|offer["semanticRole"]==role&&
+                declaration["requiredProfile"].as_str().is_none_or(|profile|offer["profile"]==profile)&&
+                declaration["requiredOperation"].as_str().is_none_or(|operation|offer["operation"]==operation)&&
+                (declaration["profileObject"]!=true||offer["readableProfileObject"].is_string())&&
                 fingerprint.as_ref().is_none_or(|required|offer["binding"]["requirement"]==*required)&&
                 (declaration["requiresQuery"]!=true||offer["grantedOperations"].as_array().is_some_and(|operations|operations.iter().any(|operation|operation=="query")))){
                 let mut offer=primary.clone();let mut complete=true;
+                if declaration["profileObject"]==true{offer["object"]=primary["readableProfileObject"].clone();}
                 for(name,requirement)in related.into_iter().flatten(){
                     b.charge(1,0)?;
-                    if name.is_empty()||primary.get(name).is_some()||name=="drivers"||name=="driverChoices"||name=="periods"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
+                    if name.is_empty()||offer.get(name).is_some()||name=="drivers"||name=="driverChoices"||name=="periods"||name=="related"{return Err("E_TYPE: related cooperation handle key collides with primary scope".into());}
                     let contract:operative::contracts::Contract=serde_json::from_value(requirement["requiredContract"].clone())?;
                     let wanted=contract.fingerprint()?;
                     let matches=available.iter().filter(|candidate|candidate["namespace"]==primary["namespace"]&&candidate["revision"]==primary["revision"]&&
@@ -155,13 +159,14 @@ impl NativeSession{
             for selection in selected{
                 let fields=selection.as_object().ok_or("E_TYPE: native cooperation handle")?;
                 let related=slot["requiredRelatedContracts"].as_object();
-                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers"|"periods")&&!related.is_some_and(|requirements|requirements.contains_key(key))){
+                if fields.keys().any(|key|!matches!(key.as_str(),"namespace"|"revision"|"operation"|"lease"|"lease_epoch"|"generation"|"selector"|"binding"|"drivers"|"periods")&&!(key=="object"&&slot["profileObject"]==true)&&!related.is_some_and(|requirements|requirements.contains_key(key))){
                     return Err("E_PERMISSION: a cooperation choice cannot add producer inputs or host authority".into());
                 }
                 let key=(operative::field(selection,"namespace")?,operative::field(selection,"revision")?,operative::field(selection,"operation")?);
                 if !seen.insert(key){return Err("E_IDENTITY: duplicate native cooperation selection".into());}
                 let found=offered.iter().find(|offer|["namespace","revision","operation","lease","lease_epoch","generation","binding"].iter()
                     .all(|field|selection.get(*field).is_some()&&selection[*field]==offer[*field])&&
+                    (slot["profileObject"]!=true||selection.get("object").is_some_and(|object|object==&offer["object"]))&&
                     selection.get("selector").is_none_or(|selector|selector.as_str().is_some_and(|value|value==offer["selector"].as_str().unwrap_or("")))&&
                     related.into_iter().flatten().all(|(name,_)|selection.get(name).is_some()&&selection[name]==offer[name]));
                 let found=found.ok_or("E_REVOKED: selected native cooperation is unavailable, stale or not exactly compatible")?;
