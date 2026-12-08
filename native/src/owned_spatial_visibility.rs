@@ -99,7 +99,7 @@ impl<'a> Scope<'a>{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum AlphaSupport{Solid,Hidden,Unresolved}
 #[derive(Clone,Copy)]
-enum BoundAlpha{Solid,Threshold{factor:f64,texture:[f64;2],cutoff:f64}}
+enum BoundAlpha<'a>{Solid,Threshold{factor:f64,texture:[f64;2],inline:Option<&'a Value>,cutoff:f64}}
 fn exact_texture_alpha(texture:&Value,b:&mut Budget,c:&AtomicBool)->Result<[f64;2]>{
     if texture.get("resource").is_some()||texture.get("bytes").is_some(){return Ok([0.,1.]);}
     let mut extrema=[255u8,0u8];
@@ -134,7 +134,7 @@ fn exact_texture_alpha(texture:&Value,b:&mut Budget,c:&AtomicBool)->Result<[f64;
     // The renderer uses convex sampling/mipmap averages of actual alpha.
     Ok(extrema.map(|v|f64::from(f32::from(v)/255.)))
 }
-fn alpha_source(material:&Value,b:&mut Budget,c:&AtomicBool)->Result<BoundAlpha>{
+fn alpha_source<'a>(material:&'a Value,b:&mut Budget,c:&AtomicBool)->Result<BoundAlpha<'a>>{
     let gltf=material.get("gltf").filter(|v|v.is_object());
     let scoped=gltf.unwrap_or(material);
     if scoped["alphaMode"]!="MASK"{return Ok(BoundAlpha::Solid);}
@@ -152,10 +152,67 @@ fn alpha_source(material:&Value,b:&mut Budget,c:&AtomicBool)->Result<BoundAlpha>
     let texture=if let Some(inline)=inline{exact_texture_alpha(inline,b,c)?}
         else if gltf.is_some()&&!scoped["pbrMetallicRoughness"]["baseColorTexture"].is_null(){[0.,1.]}
         else{[1.,1.]};
-    Ok(BoundAlpha::Threshold{factor,texture,cutoff:f64::from(cutoff as f32)})
+    Ok(BoundAlpha::Threshold{factor,texture,inline,cutoff:f64::from(cutoff as f32)})
 }
-fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha,b:&mut Budget,c:&AtomicBool)->Result<AlphaSupport>{
-    let BoundAlpha::Threshold{factor,texture,cutoff}=alpha else{return Ok(AlphaSupport::Solid)};
+fn localized_texture_alpha(owner:&Value,face:usize,source:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<[f64;2]>>{
+    // The admitted scope uses actual base-level nearest/bilinear filtering
+    // with clamp-to-edge and unanimated, identity UV transform. Other
+    // samplers retain the safe full-texture alpha interval.
+    let sampler=&source["sampler"];
+    let clamp=|v:&Value|matches!(v.as_str(),Some("clamp"|"clamp-to-edge"))||v.as_u64()==Some(33071);
+    let same2=|v:&Value,expected:f64|v.is_null()||v.as_array().is_some_and(|x|x.len()==2&&x.iter().all(|v|v.as_f64()==Some(expected)));
+    if !matches!(sampler["min"].as_str(),Some("nearest"|"linear"))||!clamp(&sampler["wrapS"])||!clamp(&sampler["wrapT"])||
+        !same2(&source["offset"],0.)||!same2(&source["scale"],1.)||
+        (!source["rotation"].is_null()&&source["rotation"].as_f64()!=Some(0.))||
+        source.get("resource").is_some()||source.get("bytes").is_some(){
+        return Ok(None);
+    }
+    let Some(shape)=source["shape"].as_array().filter(|v|v.len()==3&&v[2].as_u64()==Some(4))else{return Ok(None)};
+    let height=size(&shape[0])?;let width=size(&shape[1])?;
+    if height==0||width==0||width>1<<20||height>1<<20{return Ok(None);}
+    let all=source["values"].as_array().filter(|v|height.checked_mul(width).and_then(|n|n.checked_mul(4))==Some(v.len()))
+        .ok_or("E_SHAPE: actual texture alpha source rows")?;
+    let coord=source.get("texCoord").or_else(||source.get("uvSet")).map(size).transpose()?.unwrap_or(0);
+    if let (Some(a),Some(z))=(source.get("texCoord"),source.get("uvSet")){if a!=z{return Err("E_BINDING: texture UV aliases differ".into());}}
+    let key=coord.to_string();
+    let uv=owner["texcoords"].get(&key).or_else(||(coord==0&&!owner["uv"].is_null()).then(||&owner["uv"]));
+    let Some(uv)=uv.and_then(Value::as_array)else{return Ok(None)};
+    let faces=owner["faces"].as_array().ok_or("E_BINDING: actual retained localized-mask face incidence")?;
+    let tri=faces.get(face).and_then(Value::as_array).filter(|v|v.len()==3).ok_or("E_BINDING: actual localized alpha triangle")?;
+    let mut low=[f64::INFINITY;2];let mut high=[f64::NEG_INFINITY;2];
+    for v in tri{
+        b.charge(16,c)?;
+        let source=uv.get(size(v)?).and_then(Value::as_array).filter(|v|v.len()==2).ok_or("E_BINDING: actual texture UV corner")?;
+        for k in 0..2{
+            let point=f64::from(real(&source[k])? as f32);
+            if !(0. ..=1.).contains(&point){return Ok(None);}
+            low[k]=low[k].min(point);high[k]=high[k].max(point);
+        }
+    }
+    let dimensions=[width,height];
+    let mut bounds=[[0usize;2];2];
+    for i in 0..2{
+        let n=dimensions[i];
+        // Bilinear taps are at floor(uv*size-0.5) and the next index.
+        // Also cover widened native f32 interpolation and nearest taps.
+        let guard=256.*f64::from(f32::EPSILON)*(n as f64)+2.;
+        let endpoint=|v:f64|v.floor().clamp(0.,(n-1)as f64)as usize;
+        bounds[i]=[endpoint(low[i]*(n as f64)-0.5-guard),endpoint(high[i]*(n as f64)+0.5+guard)];
+    }
+    let [x,y]=bounds;
+    let pixels=(x[1]-x[0]+1).checked_mul(y[1]-y[0]+1).ok_or("E_LIMIT: bounded local texture alpha")?;
+    if pixels>4096{return Ok(None);}
+    let mut extrema=[255f64,0f64];
+    for row in y[0]..=y[1]{for col in x[0]..=x[1]{
+        b.charge(12,c)?;
+        let value=real(&all[(row*width+col)*4+3])?;
+        if !(0. ..=255.).contains(&value)||value.fract()!=0.{return Err("E_RANGE: actual local RGBA alpha octet".into());}
+        extrema[0]=extrema[0].min(value);extrema[1]=extrema[1].max(value);
+    }}
+    Ok(Some(extrema.map(|a|f64::from((a as f32)/255.))))
+}
+fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha<'_>,editable_uv:bool,b:&mut Budget,c:&AtomicBool)->Result<AlphaSupport>{
+    let BoundAlpha::Threshold{factor,mut texture,inline,cutoff}=alpha else{return Ok(AlphaSupport::Solid)};
     let mut vertex=[1.;2];
     let colors=owner.get("colors").filter(|v|!v.is_null()).and_then(|v|if v.is_object(){v.get("0")}else{Some(v)});
     if let Some(colors)=colors{
@@ -171,6 +228,11 @@ fn face_alpha(owner:&Value,face:usize,alpha:BoundAlpha,b:&mut Budget,c:&AtomicBo
             if !(0. ..=1.).contains(&alpha){return Err("E_RANGE: actual native vertex alpha".into());}
             let alpha=f64::from(alpha as f32);
             vertex[0]=vertex[0].min(alpha);vertex[1]=vertex[1].max(alpha);
+        }
+    }
+    if texture[0]!=texture[1]&&!editable_uv{
+        if let Some(inline)=inline{
+            if let Some(local)=localized_texture_alpha(owner,face,inline,b,c)?{texture=local;}
         }
     }
     let low=factor*vertex[0]*texture[0];let high=factor*vertex[1]*texture[1];
@@ -203,6 +265,12 @@ impl<'a> MaskTimeline<'a>{
         b.reserve(bytes(materials.len(),128)?)?;
         let alpha_sources=materials.iter().map(|m|alpha_source(m,b,c)).collect::<Result<Vec<_>>>()?;
         let mut curves=BTreeMap::new();let mut applicable=BTreeSet::new();
+        let mut moved_uv=BTreeSet::new();
+        for row in channels.iter().filter(|row|row["property"]=="base-color-uv-offset"){
+            b.charge(32,c)?;b.reserve(128)?;
+            let id=row["component"].as_str().ok_or("E_BINDING: actual sampled UV component")?;
+            moved_uv.insert((id,size(&row["material"])?));
+        }
         b.reserve(bytes(times.len(),std::mem::size_of::<bool>())?)?;
         let mut changes=vec![false;times.len()];
         for row in channels.iter().filter(|row|row["property"]=="surface-visibility"){
@@ -250,7 +318,7 @@ impl<'a> MaskTimeline<'a>{
             };
             let target=optional_material(material)?;
             let bound=if let Some(slot)=target{*alpha_sources.get(slot).ok_or("E_BINDING: actual alpha material slot")?}else{BoundAlpha::Solid};
-            alpha.push(face_alpha(owner,face,bound,b,c)?);
+            alpha.push(face_alpha(owner,face,bound,target.is_some_and(|slot|moved_uv.contains(&(name,slot))),b,c)?);
             let curve=target.and_then(|slot|curves.get(&(name,slot)).map(|&keys|(slot,keys)));
             if let Some((slot,_))=curve{
                 if applicable.insert((name,slot)){b.reserve(144)?;}
@@ -551,12 +619,26 @@ mod tests{
         let ranges=[[0,0],[255,255],[0,255]];
         for (range,expected) in ranges.into_iter().zip([AlphaSupport::Hidden,AlphaSupport::Solid,AlphaSupport::Unresolved]){
             let bound=alpha_source(&material(range),&mut b,&c).unwrap();
-            assert_eq!(face_alpha(&owner,0,bound,&mut b,&c).unwrap(),expected);
+            assert_eq!(face_alpha(&owner,0,bound,false,&mut b,&c).unwrap(),expected);
         }
         let mut transparent=owner.clone();
         for i in 0..3{transparent["colors"][i][3]=json!(0.);}
         let bound=alpha_source(&material([255;2]),&mut b,&c).unwrap();
-        assert_eq!(face_alpha(&transparent,0,bound,&mut b,&c).unwrap(),AlphaSupport::Hidden);
+        assert_eq!(face_alpha(&transparent,0,bound,false,&mut b,&c).unwrap(),AlphaSupport::Hidden);
+    }
+
+    #[test]
+    fn admitted_clamp_footprint_can_resolve_mixed_texture_without_ignoring_uv_motion(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<21,1<<23);
+        let values=(0..8).flat_map(|_|(0..32).flat_map(|x|[255u8,255,255,if x<16{0}else{255}])).collect::<Vec<_>>();
+        let mat=json!({"alphaMode":"MASK","baseTexture":{"shape":[8,32,4],"values":values,
+            "sampler":{"min":"linear","mag":"linear","wrapS":"clamp","wrapT":"clamp"}}});
+        let part=json!({"faces":[[0,1,2],[3,4,5]],"uv":[[0.05,0.2],[0.125,0.3],[0.1,0.4],
+            [0.8,0.2],[0.9,0.3],[0.85,0.4]]});
+        let source=alpha_source(&mat,&mut b,&c).unwrap();
+        assert_eq!(face_alpha(&part,0,source,false,&mut b,&c).unwrap(),AlphaSupport::Hidden);
+        assert_eq!(face_alpha(&part,1,source,false,&mut b,&c).unwrap(),AlphaSupport::Solid);
+        assert_eq!(face_alpha(&part,0,source,true,&mut b,&c).unwrap(),AlphaSupport::Unresolved);
     }
 
 }
