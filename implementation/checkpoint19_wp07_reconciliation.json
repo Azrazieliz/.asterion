@@ -2,7 +2,7 @@
   "schema": "asterion.wp07-source-reconciliation/1",
   "date": "2026-12-08",
   "branch": "implementation/wp08-06-intelligence",
-  "inspectedImplementationHead": "ebd63c33e96ef3e8f344dcb38a491d298af596f9",
+  "inspectedImplementationHead": "e97282104dd47190f3df5dd80aab3f70900e73fd",
   "startingHead": "2494809a2dfa6d625ba87042b4b4031973466e4b",
   "specification": {
     "file": "Asterion_Master_Computational_Architecture_Checkpoint_19_Final.md",
@@ -17,7 +17,9 @@
     "asrc012": "open",
     "wp08": "preserved-not-modified-as-assigned-work",
     "wp09": "not-started",
-    "otherBranchesModified": false
+    "otherBranchesModified": false,
+    "fullSourceCompletionClaimed": false,
+    "notes": "No source closure or final WP09 handoff claimed. Full controlling specification and all cross-WP source obligations still require exhaustive reconciliation; inspected implementation is not proof of compile or product behavior."
   },
   "qualification": {
     "build": false,
@@ -74,27 +76,38 @@
         "native/src/native_mechanism_induction.rs::induce",
         "native/src/native_program.rs::mechanism.induce",
         "asterion/owned/closure_native.py::nativeInduction",
-        "native/src/native_creator_verify.rs"
+        "native/src/native_creator_verify.rs",
+        "native/src/native_mechanism_induction.rs::graph_rewrite_laws",
+        "native/src/native_mechanism_induction.rs::controlled_contrasts",
+        "native/src/native_mechanism_induction.rs::controlled_input_paths"
       ],
       "commits": [
         "94b1c2007190ce7b05cbb230c3d7e6a5293c8981",
         "873bd5c0b4fc68991dd0bdcfbdb0e3b3c257964f",
         "b7df2d34722e7bc6c919b81e1a4e84b9f4dbacd8",
-        "31d861d5c01bb9f5700b18684526c9ebc85a6b56"
+        "31d861d5c01bb9f5700b18684526c9ebc85a6b56",
+        "f4497a163ee4084a2cb3f8281c07268bf816462e",
+        "2f73251ac4b16bb2ce0b9c3e8b7fd409f212dd15",
+        "60dc558306c8161649c20631521d068c34196aa6"
       ],
       "mechanisms": [
         "typed variable-cardinality relational joins",
         "fit-only generation and frozen selection",
         "recurrent scalar transition induction with free trajectory rollout",
         "nonlinear dimensionless terms and typed discrete piecewise terms",
-        "retained alternatives and bounded rejected witnesses"
+        "retained alternatives and bounded rejected witnesses",
+        "typed port-matched graph removal, retention, replacement and extension",
+        "preserved linear/compositional frontier before nonlinear exploration",
+        "source-attested measured controlled-intervention witnesses with exact invariant input context and replayed contrasts"
       ],
       "futureFixtures": [
         "native_join_generalizes_to_unseen_graph_sizes_and_retains_ports",
-        "recurrent_transition_is_selected_by_free_rollout_not_teacher_forcing"
+        "recurrent_transition_is_selected_by_free_rollout_not_teacher_forcing",
+        "controlled_pair_rejects_an_unmeasured_context_change",
+        "typed_rewrite_removes_only_relations_with_matched_port_on_new_graph"
       ],
       "remainingSource": [
-        "general graph transformations and richer temporal and causal induction",
+        "general multi-hop and unrestricted typed graph transformations, multivariate temporal law discovery, genuine causal evidence and modality-specific law search beyond implemented bounded families",
         "source-specific modality observation extraction",
         "durable autonomous search and learning continuation",
         "independent verification beyond fit/selection",
@@ -104,7 +117,7 @@
         "independent held-out unseen works and contracts",
         "phone-native resource bounds"
       ],
-      "causalValidity": "not established"
+      "causalValidity": "not established; source-attested controlled contrasts retained independently from model-generated counterfactuals"
     },
     {
       "id": "WP07-C",
@@ -239,22 +252,66 @@
         "native/src/native_research_admission.rs::research_frozen_decisions",
         "native/src/native_research_admission.rs::research_admit",
         "native/src/native_collection.rs",
-        "native/src/native_research.rs::research_learn"
+        "native/src/native_research.rs::research_learn",
+        "native/src/native_research_admission.rs::research_canonical_preflight",
+        "native/src/native_research_admission.rs::research_canonical_digest",
+        "native/src/native_research_admission.rs::research_canonical_handoff",
+        "native/src/native_research_admission.rs::external_entry",
+        "native/src/native_research.rs::research(canonicalHostPreflight,canonicalReceiptDigest,canonicalHandoff,admit)",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java::completeResearch",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java::bindResearchSnapshot",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java::reconcileResearchSnapshot",
+        "native/android/src/org/asterion/runtime/NexusCorpusStore.java::canonicalSnapshot",
+        "native/android/src/org/asterion/runtime/NexusCanonicalMirror.java::advance"
       ],
       "mechanisms": [
         "owner-only frozen submission",
         "local K07 allocation intent and existing identity preservation",
         "exact identity-compatible portrait evidence or explicit missing-evidence acknowledgment",
         "signed subset construction queue and source grants",
-        "preference learning distinct from canonical authority"
+        "preference learning distinct from canonical authority",
+        "forward only existing opening host external canonical authority grant to actual K07 child session",
+        "freeze exact owner-signed external CH/SE intent and native K07 namespace",
+        "authenticate trusted non-revoked opening host signing key before real provider effect",
+        "reuse authenticated Nexus provider and durable exact idempotent outbox",
+        "bind terminal receipt to reviewed submission and retain signed external transaction",
+        "resume authorized immutable source revision enumeration and native mirror synchronization under explicit page/work bound",
+        "require reconciled exact authority snapshot, entry revision, owner-reviewed identity, placement and relationships before queue advancement",
+        "unchanged new SE requires exact creation provenance rather than implicit duplicate acceptance"
       ],
       "remainingSource": [
-        "external-authority transaction and signed snapshot reconciliation",
-        "source grant recovery and independently admitted construction/population integration",
-        "incremental maintenance and selective improvement audit"
+        "actual application host enrollment of new optional research signer and snapshot binding with approved query, purposes, and reopen/recovery scheduler",
+        "audit and finish external-authority independently admitted native Character association without unauthorized canonical metadata writes",
+        "source-grant recovery and per-identity original construction/population integration",
+        "incremental maintenance, authorized selective improvement and external conflict resolution or explicit rebase",
+        "complete independent future integration fixture for transaction, receipt, interrupted enumeration, signed mirror, and associated Character"
       ],
       "qualification": [
-        "idempotent retry, crash recovery, exact IDs, authoritative snapshots and population invariants"
+        "idempotent retry, crash recovery, exact IDs, authoritative snapshots and population invariants",
+        "native host proof, immutable revision conflict, exact receipt retention, interrupted page synchronization, reopen and authority association"
+      ],
+      "commits": [
+        "353008eef82c852ae3004302fefcf0bc3b19bedb",
+        "f4a009b488f94848da8404c9060e9dfee12730aa",
+        "8aa930191d324454fef8de871fef9d1e93e22579",
+        "e64492f741c224c2fc7f61e29fb555befa970c02",
+        "4edff865af2507fff5dba6b1b44e8e8e3b9973ea",
+        "81ba540425b0f0ce279bf7ca558a997f160951aa",
+        "126e205360215b105de2cb5ad9e27c0073ccb939",
+        "832a7fa5ba222de999aabde02dc148646ac057fc",
+        "43ebe0ff25ab49b1f5d57ac4424d0496dbdd039a",
+        "2c8634f8eeb19f646ccfd11e28c5a34e0e389ee4",
+        "e97282104dd47190f3df5dd80aab3f70900e73fd"
+      ],
+      "futureFixtures": [
+        "external_research_receipt_binds_exact_owner_intent_and_namespace"
+      ],
+      "dependencies": [
+        "actual authenticated Nexus canonical provider and its granted exact immutable committed revision",
+        "owner-authorized K07 mirror signing and snapshot/writeback grants",
+        "trusted research host Ed25519 key",
+        "existing NexusCorpusStore and NexusCanonicalMirror",
+        "WP04 specialist Character operative mechanisms"
       ]
     },
     {
@@ -267,10 +324,13 @@
       "state": "partial-source",
       "entryPoints": [
         "shared native session metering and cancellation",
-        "existing native runtime resource and acceleration contracts"
+        "existing native runtime resource and acceleration contracts",
+        "native/android/src/org/asterion/runtime/NexusCanonicalActions.java",
+        "native/android/src/org/asterion/runtime/NexusCorpusStore.java",
+        "native/android/src/org/asterion/runtime/NexusCanonicalMirror.java"
       ],
       "remainingSource": [
-        "bind all remaining WP07 paths to actual approved phone retrieval and acquisition",
+        "enroll actual authorized research discovery and original retrieval/registration transport, wire opening-host capabilities into product scheduler, and bind remaining WP07 paths to native phone acquisition",
         "verify streaming/bounded working sets and checkpoint coverage",
         "review applicable shared QNN/HTP inference and Vulkan/ARM routes without asserting NPU training"
       ],
@@ -282,6 +342,8 @@
   ],
   "handoff": {
     "wp09Ready": false,
-    "reason": "Applicable WP07 source obligations remain; source-only progress checkpoint, not final integration handoff."
+    "reason": "Applicable WP07 source obligations remain. The record preserves implementation entry points and future verification instruments, not a final WP09 integration handoff.",
+    "latestImplementationHead": "e97282104dd47190f3df5dd80aab3f70900e73fd",
+    "qualificationDeferred": true
   }
 }
