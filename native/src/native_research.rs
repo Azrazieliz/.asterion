@@ -54,7 +54,7 @@ fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"phase":s["phase"],"sequence":s["sequence"],
         "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
         "decisions":s["decisions"],"decisionBindings":s["decisionBindings"],"staleSelections":s["staleSelections"],"withdrawnSelections":s["withdrawnSelections"],"identityChoices":s["identityChoices"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
-        "sourceRecovery":s["sourceRecovery"],"recoveryRequiresReplan":s["recoveryRequiresReplan"].as_bool().unwrap_or(false),
+        "sourceRecovery":s["sourceRecovery"],"constructionQueueRenewalRequired":s["constructionQueueRenewalRequired"].as_bool().unwrap_or(false),"recoveryRequiresReplan":s["recoveryRequiresReplan"].as_bool().unwrap_or(false),
         "researchComplete":false,"boundedFrontierExhausted":s["frontierExhausted"],"boundedStop":s["boundedStop"],"canonicalAuthority":"K07",
         "canonicalWrite":s["admission"]["canonicalWrite"].as_bool().unwrap_or(false),"externalCanonicalWrite":s["admission"]["externalCanonicalWrite"].as_bool().unwrap_or(false),"knowledgeOperationallyAdmitted":false});
     b.output(&out)?;out["budget"]=b.receipt();Ok(out)
@@ -426,7 +426,7 @@ impl NativeSession{
         append(s,"receipts",json!(digest))?;s["pending"]=Value::Null;s["phase"]=json!("investigating");Ok(())
     }
     fn research_advance(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
-        if s["phase"]=="awaiting-host"||s["phase"]=="review"{return Ok(());}
+        if matches!(s["phase"].as_str(),Some("awaiting-host"|"review"|"approved"|"admitting"|"admitted")){return Ok(());}
         if s["phase"]!="investigating"{return Err("E_STATE: research is not active".into());}
         let required=self.research_capture_requirements(s,b)?;
         let rows=required.as_array().ok_or("E_INTEGRITY: source recovery frontier")?;
@@ -545,6 +545,7 @@ impl NativeSession{
                 s["phase"]=json!("submitted");
             },
             "admit"=>self.research_admit(&c,&work,&mut s,b,&cancel)?,
+            "renewConstructionQueue"=>self.research_renew_construction_queue(&c,&mut s,b)?,
             "cancel"=>{if matches!(s["phase"].as_str(),Some("submitted"|"approved"|"admitting"|"admitted")){return Err("E_PERMISSION: submitted owner approval cannot be silently cancelled".into());}s["phase"]=json!("cancelled");},
             _=>return Err("E_OPERATION: native research lifecycle".into())
         }
