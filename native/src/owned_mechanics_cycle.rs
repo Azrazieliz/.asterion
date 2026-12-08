@@ -200,6 +200,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
     let trial_steps=super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?;
     if trial_steps==Some(0){return Err("E_TYPE: positive native trial step checkpoint budget".into());}
     b.reserve(bytes(iterations,std::mem::size_of::<(usize,f64)>())?)?;let mut trace=Vec::new();trace.try_reserve_exact(iterations)?;
+    let replay_binding=if staged&&hybrid{Some(integration::journal_digest(program,inputs,b,c)?)}else{None};
     let mut finalize=hybrid;
     if staged&&!inputs["frontier"].is_null(){
         let frontier=&inputs["frontier"];
@@ -212,7 +213,8 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
             return Err("E_SCOPE: unfinished native Newton checkpoint cannot masquerade as final replay".into());
         }
         if rows.len()==iterations&&!finalize{return Err("E_SCOPE: periodic iteration grant exhausted".into());}
-        if hybrid&&(!finalize||!rows.is_empty()||!frontier["newton"].is_null()||
+        if hybrid&&(frontier["hybridReplayBinding"].as_str()!=replay_binding.as_deref()
+            ||!finalize||!rows.is_empty()||!frontier["newton"].is_null()||
             !frontier["multipleShooting"].is_null()||!frontier["multipleShootingFrontier"].is_null()){
             return Err("E_BINDING: exact hybrid replay cannot restore a smooth Newton frontier".into());
         }
@@ -238,7 +240,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
         return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
             "candidateBits":initial.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
             "trace":[],
-            "finalize":true,"replay":null},"solution":null}));
+            "finalize":true,"hybridReplayBinding":replay_binding,"replay":null},"solution":null}));
     }
     if staged&&!finalize{
         if let Some(step_limit)=trial_steps{
@@ -330,7 +332,36 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
             frames.try_reserve_exact(previous.len())?;
             for (index,frame) in previous.iter().enumerate(){
                 if size(&frame["step"])?!=index{return Err("E_SCOPE: journaled periodic replay frame is out of order".into());}
+                if hybrid{
+                    b.charge(256,c)?;
+                    let clip=frame["segmentFrames"].as_array();
+                    let first=clip.and_then(|frames|frames.first()).unwrap_or(frame);
+                    let last=clip.and_then(|frames|frames.last()).unwrap_or(frame);
+                    let actual=&steps[index]["clock"];
+                    if frame["converged"].as_bool().is_none()||clip.is_some_and(Vec::is_empty)
+                        ||first["integration"]["sourceClock"]["start"]!=actual["start"]
+                        ||last["integration"]["sourceClock"]["end"]!=actual["end"]{
+                        return Err("E_BINDING: exact restored hybrid replay frame does not cover its actual signed clock".into());
+                    }
+                }
                 frames.push(copy(frame,b,c)?);
+            }
+            if hybrid{
+                let last=frames.last().ok_or("E_BINDING: exact restored hybrid replay state needs a retained verified frame")?;
+                let at=frames.len()-1;
+                let (start,duration)=schedule.clocks.as_ref().and_then(|all|all.get(at)).copied()
+                    .ok_or("E_BINDING: actual hybrid replay logical clock frame")?;
+                let q=last["state"]["coordinates"].as_array().filter(|q|q.len()==n).ok_or("E_BINDING: actual retained hybrid coordinates")?;
+                let v=last["state"]["velocity"].as_array().filter(|v|v.len()==n).ok_or("E_BINDING: actual retained hybrid velocities")?;
+                if (start+duration).to_bits()!=time.to_bits(){
+                    return Err("E_BINDING: exact restored hybrid phase clock changed".into());
+                }
+                for (&checked,source) in current.iter().zip(q.iter().chain(v)){
+                    b.charge(16,c)?;
+                    if checked.to_bits()!=real(source)?.to_bits(){
+                        return Err("E_BINDING: exact hybrid checkpoint changed its last verified phase state".into());
+                    }
+                }
             }
         }
         let count=frames.len();
@@ -350,6 +381,7 @@ let tolerance=real(&settings["residualTolerance"])?;let difference=real(&setting
                 "trace":inputs["frontier"]["trace"],"finalize":true,"multipleShooting":boundary_receipt,
                 "replay":{"currentBits":current.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
                     "timeBits":format!("{:016x}",next_time.to_bits()),"frames":null}},"solution":null});
+            if let Some(binding)=&replay_binding{output["frontier"]["hybridReplayBinding"]=json!(binding);}
             output["frontier"]["replay"]["frames"]=Value::Array(frames);
             return Ok(output);
         }

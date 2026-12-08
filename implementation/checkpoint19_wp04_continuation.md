@@ -2835,3 +2835,11 @@ their original signed lengths differ within the admitted calibration.
 Exact cross-products establish that identity; no angular epsilon
 discards a real change. Folded-chart seam ordering also charges its
 actual sort work under the aggregate composition grant.
+
+Staged exact hybrid cycles now seal the original signed program and
+input, excluding the mutable frontier itself. On resume they rebind
+every retained source-window span and require that the phase cursor and
+state reproduce the last retained replay row. An authored source fixture
+checks altered phase bytes and reopening after an actual source-force
+change. This is source-integrity admission, not deferred runtime fault
+qualification.

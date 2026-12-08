@@ -138,7 +138,7 @@ fn same_state_verification(inputs:&Value,program:&Value,state:expression::State<
     }
     Ok((forces,residual,maximum))
 }
-fn journal_digest(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
+pub(super) fn journal_digest(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<String>{
     use sha2::{Digest,Sha256};
     let mut hash=Sha256::new();
     hash.update(b"asterion-native-force-solve-stage-input-v1\0");
