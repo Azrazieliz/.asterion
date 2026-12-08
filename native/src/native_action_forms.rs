@@ -179,6 +179,27 @@ impl NativeSession{
             if actual.get(name).is_some_and(|selected|selected!=value){return Err("E_PERMISSION: input conflicts with the signed action binding".into());}
             supplied.insert(name.clone(),value.clone());
         }}
+        if action["selectedRetainedSoundStem"]==true{
+            if source.namespace()!=self.source.namespace()||source.revision()!=self.source.revision()||!contract.inputs.contains_key("mixSource"){
+                return Err("E_SCOPE: stem correction belongs to the actual local Sound closure".into());
+            }
+            let selected=q.get("selection").unwrap_or(&self.view_state["selected"]);
+            if self.foreign_request(selected)||selected["outputView"]==true||selected.get("revision").is_some_and(|r|r!=self.source.revision()){
+                return Err("E_SCOPE: select a stem retained by this exact Sound revision".into());
+            }
+            let id=operative::field(selected,"object")?;
+            let retained=self.generated.get(id).ok_or("E_REFERENT: select a retained isolated stem")?;
+            self.retained_output_right(id,&retained["payload"],"local")?;
+            if retained["type"]!="media:audio"||!retained["payload"]["sourceRole"].is_string(){
+                return Err("E_SCOPE: select an isolated stem, not the complete mix".into());
+            }
+            b.charge(id.len()as u64+1,0)?;
+            let handle=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":id});
+            if supplied.get("mixSource").is_some_and(|value|!value.is_null()&&*value!=handle){
+                return Err("E_CONFLICT: explicit stem differs from the selected output".into());
+            }
+            supplied.insert("mixSource".into(),handle);
+        }
         self.validate_action_cooperation(payload,&supplied,&contract,b,&cancel)?;
         let creative=action["mode"]=="creative"||mechanism["payload"]["mode"]=="creative";
         let context=json!({"schema":"asterion.action-context/1","caller":self.caller,"receiver":{"namespace":self.source.namespace(),"revision":self.source.revision()},

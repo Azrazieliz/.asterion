@@ -902,6 +902,20 @@ class ExecutableNativeConstructor:
                 plan=None
             if plan is not None:
                 plans.append(plan)
+                if item.derivative=="E05":
+                    remix_operation="correct/stem-level/"+label
+                    remix_defaults={"mixSource":None,"stemLevel":1.0}
+                    remix_contract=contract(remix_operation,["instruction","revision","seed",*remix_defaults],
+                        ["artifacts","objects","outputs","construction","state"],nullable=("mixSource",))
+                    remix_contract["inputs"]["mixSource"].update(semantic_id="asterion:sound/retained-stem",native_type="asterion:native-object-handle")
+                    plans.append({**plan,"operation":remix_operation,"native_stem_correction":True,"mode":"deterministic",
+                        "input_defaults":remix_defaults,"contract":remix_contract})
+                    assembly.object("production/stem-level/"+label,"owned:production-interface",{
+                        "title":"Stem level correction","description":"Select an isolated stem, then adjust its level without regenerating the performance.",
+                        "actions":{"produce":{"operation":remix_operation,"mode":"deterministic","selectedRetainedSoundStem":True}},
+                        "actionLabels":{"produce":"Adjust selected stem"},"inputSlots":[],"nativeStateRetained":True,
+                        "parameterControls":[{"id":"stemLevel","label":"Level multiplier","type":"number","minimum":0.0,"maximum":4.0,"default":1.0}],
+                        "inputDefaults":{**remix_defaults,"instruction":"Stem level correction"}},role="executable.production")
                 if item.derivative=="E06":
                     from .sound_voice_native import limits as sound_source_limits
                     source_operation="realize/sound/"+label

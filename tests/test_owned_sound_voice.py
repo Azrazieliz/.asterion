@@ -17,6 +17,8 @@ from asterion.owned.creator import WorkItem
 from asterion.owned.resolver_native import call, const, record
 from asterion.owned.sound_voice import prepare_passages, source_bindings
 from asterion.owned.sound_voice_native import source_functions, binding_functions
+from asterion.owned.sound_native import sound_mode_functions
+from asterion.owned.sound_remix_native import functions as remix_functions
 
 
 LIMITS={"maximum_passages":4,"maximum_events":8,"maximum_text_bytes":128,"maximum_output_samples":19200}
@@ -91,7 +93,8 @@ class NativeSoundVoiceAuthority(SoundVoiceAuthority):
         item=WorkItem("authored-sound-voice-authority","E06","original",None,(),self.namespace,"test",
             ("native-semantic-invariant",),{"export_policy":{},"maximum_input_bytes":32<<20},1)
         assembly=Assembly(item,Budget(512<<20,1_000_000_000,512<<20),self.namespace)
-        assembly.program("regression",Program(record(value=expression),{**source_functions(LIMITS),**binding_functions()}),
+        assembly.program("regression",Program(record(value=expression),{**source_functions(LIMITS),**binding_functions(),
+            **sound_mode_functions(),**remix_functions(self.namespace,{"sample_rate":48000})}),
             ordinary_contract("regression","sound-source",[],["value"]))
         native=assembly.finish();path=self.root/(str(uuid.uuid4())+".asterion")
         self.library.construct({"construct":True,"edit":True,"path":str(path),"namespace":self.namespace,"profile":"E06",
@@ -116,3 +119,22 @@ class NativeSoundVoiceAuthority(SoundVoiceAuthority):
         self.assertEqual(actual,source_bindings(score,{},voice))
         with self.assertRaises(Exception):
             self.evaluate(call("sound.source-bindings",const(score),const({"lead":{**voice,"revision":"different"}}),const(voice)))
+
+    def test_explicit_sound_modes_cannot_use_rests_or_silence_as_an_acoustic_event(self):
+        complete=performance()["realization"]
+        music={**complete,"events":[event for event in complete["events"] if event["kind"]!="acoustic-event"]}
+        self.assertTrue(self.evaluate(call("sound.mode-matches",const(complete),const("hybrid"))))
+        self.assertTrue(self.evaluate(call("sound.mode-matches",const(music),const("music"))))
+        self.assertFalse(self.evaluate(call("sound.mode-matches",const(music),const("hybrid"))))
+        self.assertFalse(self.evaluate(call("sound.mode-matches",const({"events":[]}),const("acoustic"))))
+
+    def test_remix_changes_only_selected_source_gain_not_performance_or_other_stems(self):
+        left={"id":"lead","signal":{"shape":[1,1,2],"values":[0.2,-0.5]},
+            "source":{"gain":[{"time":0,"gain":0.8},{"time":1,"gain":0.3}],"description":"untouched"}}
+        right={"id":"drums","signal":{"shape":[1,1,2],"values":[0.1,0.2]},"source":{"gain":[{"time":0,"gain":0.6}]}}
+        source={"body":{"stems":[left,right]},"sourceRole":"lead"}
+        revised=self.evaluate(call("sound.adjust-stems",const(source),const(0.5)))
+        self.assertEqual(revised[0],{**left,"source":{**left["source"],"gain":[{"time":0,"gain":0.4},{"time":1,"gain":0.15}]}})
+        self.assertEqual(revised[1],right)
+        with self.assertRaises(Exception):
+            self.evaluate(call("sound.adjust-stems",const({**source,"sourceRole":"missing"}),const(0.5)))
