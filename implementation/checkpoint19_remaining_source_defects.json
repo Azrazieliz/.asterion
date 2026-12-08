@@ -47,28 +47,6 @@
       "runtime_verified": false
     },
     {
-      "id": "ASRC-009",
-      "scope": "E05",
-      "defect": "General finite-facet nonrectangular specular/spectral and diffuse propagation, bounded passive multiband feedback, measured decay/energy/specular calibration and independent decoded PCM instruments are now connected. Broader material identification with dispersive phase, frequency-dependent diffuse response and independently identifiable reflection/transmission/diffraction alternatives remain outside the currently verified source mechanism.",
-      "paths": [
-        "asterion/owned/acoustics_native.py",
-        "asterion/owned/music_acquisition_native.py",
-        "asterion/owned/room_decay_native.py",
-        "asterion/owned/sound_remix_native.py",
-        "native/src/native_independent_audio.rs",
-        "native/src/native_room_decay_fit.rs",
-        "native/src/native_specular_fit.rs",
-        "native/src/owned_acoustics.rs",
-        "native/src/owned_room_fdn.rs",
-        "native/src/owned_room_mesh.rs",
-        "native/src/owned_room_spectral.rs",
-        "native/src/owned_signal.rs"
-      ],
-      "state": "open",
-      "source_complete": false,
-      "runtime_verified": false
-    },
-    {
       "id": "ASRC-012",
       "scope": "K01/K02/E06/E07/E09",
       "defect": "Keep open across all assigned derivatives. WP05 connects native musical form/phrase induction, raw-signal observation, calibrated originality comparisons, and E06 vocal/phonological/temporal mechanisms and localized repair. Broader per-derivative acquisition and artistic, perceptual, semantic, linguistic and mechanism-acquisition intelligence remains. Do not equate physical/formal observability with artistic competence.",
@@ -273,6 +251,31 @@
       "source_complete": true,
       "runtime_verified": false,
       "repair": "Connected Android-default shared admission covers live native sessions, escaping FFI results, Android media/staging, known HTP/Vulkan lifetimes, bundled SQLite heap, codecs and active compatibility paths. Closure, signing, history and collection/task workers debit their actual or explicitly admitted work and allocations through interruption. Independent physical, vendor-private and full runtime proof remain deferred."
+    },
+    {
+      "id": "ASRC-009",
+      "scope": "E05",
+      "defect": "General finite-facet nonrectangular specular/spectral and diffuse propagation, bounded passive multiband feedback, measured decay/energy/specular calibration and independent decoded PCM instruments are now connected. Broader material identification with dispersive phase, frequency-dependent diffuse response and independently identifiable reflection/transmission/diffraction alternatives remain outside the currently verified source mechanism.",
+      "paths": [
+        "asterion/owned/acoustics_native.py",
+        "asterion/owned/music_acquisition_native.py",
+        "asterion/owned/room_decay_native.py",
+        "asterion/owned/sound_remix_native.py",
+        "native/src/native_independent_audio.rs",
+        "native/src/native_room_broadband_fit.rs",
+        "native/src/native_room_decay_fit.rs",
+        "native/src/native_specular_fit.rs",
+        "native/src/owned_acoustics.rs",
+        "native/src/owned_room_fdn.rs",
+        "native/src/owned_room_mesh.rs",
+        "native/src/owned_room_spectral.rs",
+        "native/src/owned_signal.rs"
+      ],
+      "state": "bounded-source-defect-addressed-unexecuted",
+      "source_complete": true,
+      "runtime_verified": false,
+      "repair": "Connected finite-facet nonrectangular specular/spectral and diffuse propagation, independent bounded passive multiband late feedback, and exact original-capture fitting of decay, energy, scalar pressure and broadband passive specular coefficients with disjoint held-out waveforms.",
+      "qualification": "Independent room and device checks, audible acceptance and unsupported dispersive-phase, transmission, diffraction or unidentified diffuse/absorption parameters remain explicit; this closure does not claim general wave-exact material inversion."
     }
   ],
   "wp01": {
