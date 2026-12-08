@@ -1,0 +1,177 @@
+"""Pinned native Knowledge cooperation for independently owned image production.
+
+The existing Character, Theme and Style exports retain their authority. This
+module lowers a contextual selection into actual scoped calls and carries the
+returned native constructions to the receiver. It is not a second resolver,
+a new model, an adapter-training mechanism or a specialist Methodology.
+"""
+from __future__ import annotations
+
+from ..knowledge_providers import (
+    C, V, G, Q, R, L, T, At, List, Call, Map, Filter, Len, Merge, Both,
+    Either, Require, ordinary_contract,
+)
+from .production_native import scoped_request
+
+
+def visual_knowledge_defaults():
+    return {"characterSources": [], "characterSelections": [], "themeSource": None,
+        "themeSelection": None, "styleKnowledgeSource": None, "styleSelection": None}
+
+
+def visual_knowledge_slots():
+    """Only these existing exact source contracts are offered for cooperation."""
+    character = ordinary_contract("character", "correspondence", ["feature", "representation"],
+        ["feature", "correspondences", "receiverModified", "authority"], nullable=["representation"])
+    theme = ordinary_contract("theme", "construct",
+        ["version", "context", "seed", "maximumBranches", "maximumSolutions", "maximumFrontierStates"],
+        ["version", "solutions", "unresolved", "rejected", "explored", "remainingBranches", "completeDiscreteSearch",
+         "requestedSolutionsReached", "globalContinuousInfeasibilityProved", "state", "source", "receiverModified",
+         "resourceLimit", "continuation", "requiredAcceptance"])
+    style = ordinary_contract("style", "apply", ["native", "protectedFeatures", "seed"],
+        ["native", "protectedFeatures", "receiverModified"], nullable=["seed"])
+    return [
+        {"id": "characterSources", "label": "Character identity and features", "semanticRole": "asterion:character/feature",
+         "multiple": True, "required": False, "requiredContract": character},
+        {"id": "themeSource", "label": "Theme construction", "semanticRole": "asterion:theme/version",
+         "multiple": False, "required": False, "requiredContract": theme},
+        {"id": "styleKnowledgeSource", "label": "Art Style construction", "semanticRole": "asterion:style/native",
+         "multiple": False, "required": False, "requiredContract": style},
+    ]
+
+
+def visual_knowledge_controls():
+    return {
+        "characterSelections": {"input": "characterSelections", "sourceSlot": "characterSources",
+            "selection": "exact pinned Character feature object and optional representation",
+            "fields": ["namespace", "revision", "feature", "representation", "conditioningPaths"],
+            "multiple": True, "promptRequired": False},
+        "themeSelection": {"input": "themeSelection", "sourceSlot": "themeSource",
+            "selection": "complete Theme version and actual feasible construction",
+            "fields": ["version", "context", "maximumBranches", "maximumSolutions", "maximumFrontierStates",
+                       "solutionIndex", "conditioningPaths", "directRealization"],
+            "directRealizationChoices": ["conditioning", "drawing", "physical-scene"],
+            "promptRequired": False},
+        "styleSelection": {"input": "styleSelection", "sourceSlot": "styleKnowledgeSource",
+            "selection": "actual existing native subject or constructed Theme state and protected features",
+            "fields": ["subject", "subjectPath", "protectedFeatures", "conditioningPaths", "directRealization"],
+            "directRealizationChoices": ["conditioning", "drawing", "physical-scene"],
+            "promptRequired": False},
+    }
+
+
+def visual_knowledge_functions():
+    source = V("source")
+    request = V("request")
+    def invoke(handle, contract, inputs):
+        return {"op": "native.invoke", "request": scoped_request(handle,
+            operation=G(handle, "/operation"), expectedContract=C(contract), inputs=inputs)}
+    def same(a,b):
+        return Both(Q("eq", G(a,"/namespace"), G(b,"/namespace")),
+                    Q("eq", G(a,"/revision"), G(b,"/revision")))
+    def all_(rows, predicate, name="item"):
+        return Q("eq", Len(Filter(rows,predicate,name)), Len(rows))
+    def receipt(reply, handle, contract):
+        return R(source=handle, contract=C(contract), receipt=G(reply,"/receipt"),
+                 dependencies=G(reply,"/dependencies",C([])))
+    def direct(selection):
+        return Require(Q("in",G(selection,"/directRealization",C("conditioning")),
+                       C(["conditioning","drawing","physical-scene"])),
+                       G(selection,"/directRealization",C("conditioning")),"actual-visual-native-realization-role")
+    # Explicit projections choose complete actual source fields. A projection
+    # never silently truncates a tree to fit the receiver's field budget.
+    project = L([("paths",G(V("selection"),"/conditioningPaths",C([]))),
+        ("unique",Require(Q("eq",Len({"op":"unique","value":V("paths")}),Len(V("paths"))),V("paths"),
+            "distinct-exact-native-conditioning-paths"))],
+        T(Q("eq",Len(V("paths")),C(0)),V("native"),
+          Map(V("paths"),R(path=V("path"),value=G(V("native"),V("path"))),"path")))
+    functions={"visual.knowledge.project":{"parameters":["native","selection"],"body":project}}
+    character = L([
+        ("sources",Filter(V("sources"),same(V("item"),V("selection")))),
+        ("source",At(Require(Q("eq",Len(V("sources")),C(1)),V("sources"),
+            "exact-one-selected-Character-clip-per-feature"),C(0))),
+        ("reply",invoke(source,"asterion.character.correspondence/1",
+            R(feature=G(V("selection"),"/feature"),representation=G(V("selection"),"/representation",C(None))))),
+        ("result",Require(Both(Q("eq",G(V("reply"),"/result/receiverModified"),C(False)),
+            Q("ne",G(V("reply"),"/result/feature"),C(None))),
+            G(V("reply"),"/result"),"actual-Character-feature-correspondence")),
+        ("native",R(feature=G(V("result"),"/feature"),correspondences=G(V("result"),"/correspondences"),
+            authority=G(V("result"),"/authority")))],
+        R(native=V("native"),conditioning=Call("visual.knowledge.project",V("native"),V("selection")),
+          invocation=receipt(V("reply"),source,"asterion.character.correspondence/1")))
+    functions["visual.knowledge.character"]={"parameters":["sources","selection"],"body":character}
+    theme = L([
+        ("reply",invoke(source,"asterion.theme.construct/1",R(version=G(V("selection"),"/version"),
+            context=Merge(G(V("selection"),"/context",C({})),R(characterKnowledge=V("characters"))),
+            seed=G(request,"/seed"),maximumBranches=G(V("selection"),"/maximumBranches"),
+            maximumSolutions=G(V("selection"),"/maximumSolutions"),maximumFrontierStates=G(V("selection"),"/maximumFrontierStates")))),
+        ("result",G(V("reply"),"/result")),
+        ("index",G(V("selection"),"/solutionIndex",C(0))),
+        ("solution",At(Require(Both(Q("eq",G(V("result"),"/receiverModified"),C(False)),
+            Q("eq",G(V("result"),"/version"),G(V("selection"),"/version")),
+            Q("ge",V("index"),C(0)),Q("lt",V("index"),Len(G(V("result"),"/solutions"))),
+            G(V("result"),"/solutions"),"selected-actual-feasible-Theme-solution"),V("index"))),
+        ("native",Require(Both(Q("eq",G(V("solution"),"/state"),C("native-hard-obligations-satisfied")),
+            G(V("solution"),"/verification/hardValid"),G(V("solution"),"/support/valid"),
+            G(V("solution"),"/authority/accepted")),G(V("solution"),"/native"),
+            "Theme-mandatory-obligations-and-independent-Character-authority"))],
+        R(native=V("native"),conditioning=Call("visual.knowledge.project",V("native"),V("selection")),
+          direct=direct(V("selection")),solutionIndex=V("index"),
+          verification=G(V("solution"),"/verification"),authority=G(V("solution"),"/authority"),
+          invocation=receipt(V("reply"),source,"asterion.theme.construct/1")))
+    functions["visual.knowledge.theme"]={"parameters":["source","selection","request","characters"],"body":theme}
+    # The Style operator receives actual native depiction. It cannot satisfy
+    # this route by returning a prompt, model label or a source receipt alone.
+    style=L([
+        ("subject",G(V("selection"),"/subject",C(None))),
+        ("subject",T(Q("ne",V("subject"),C(None)),V("subject"),T(Q("ne",V("theme"),C(None)),
+            G(V("theme"),"/native"),V("base")))),
+        ("path",G(V("selection"),"/subjectPath",C(""))),
+        ("subject",Require(Q("ne",V("subject"),C(None)),G(V("subject"),V("path")),"actual-native-subject-for-Art-Style")),
+        ("protected",G(V("selection"),"/protectedFeatures",C([]))),
+        ("reply",invoke(source,"asterion.style.apply/1",R(native=V("subject"),protectedFeatures=V("protected"),seed=G(request,"/seed")))),
+        ("native",Require(Both(Q("eq",G(V("reply"),"/result/receiverModified"),C(False)),
+            Q("eq",G(V("reply"),"/result/protectedFeatures"),V("protected")),
+            Q("ne",G(V("reply"),"/result/native"),C(None))),G(V("reply"),"/result/native"),
+            "actual-identity-preserving-Art-Style-native-result"))],
+        R(native=V("native"),conditioning=Call("visual.knowledge.project",V("native"),V("selection")),
+          direct=direct(V("selection")),invocation=receipt(V("reply"),source,"asterion.style.apply/1")))
+    functions["visual.knowledge.style"]={"parameters":["source","selection","request","theme","base"],"body":style}
+    selected_sources=G(request,"/characterSources",C([]))
+    selections=G(request,"/characterSelections",C([]))
+    theme_source=G(request,"/themeSource",C(None))
+    theme_selection=G(request,"/themeSelection",C(None))
+    style_source=G(request,"/styleKnowledgeSource",C(None))
+    style_selection=G(request,"/styleSelection",C(None))
+    actual_direct=lambda row,role:Both(Q("ne",row,C(None)),Q("eq",G(row,"/direct",C(None)),C(role)))
+    body=L([
+        ("sources",selected_sources),("selections",selections),
+        ("admission",Require(Both(
+            Q("eq",Len({"op":"unique","value":Map(V("sources"),R(namespace=G(V("item"),"/namespace"),revision=G(V("item"),"/revision")))}),Len(V("sources"))),
+            all_(V("sources"),Q("gt",Len(Filter(V("selections"),same(V("item"),V("selected")))),C(0)),"selected"),
+            Q("eq",Q("eq",theme_source,C(None)),Q("eq",theme_selection,C(None))),
+            Q("eq",Q("eq",style_source,C(None)),Q("eq",style_selection,C(None)))),C(True),"complete-pinned-visual-Knowledge-selection")),
+        ("base",G(request,"/nativeConstruction",C(None))),
+        ("characters",Map(V("selections"),Call("visual.knowledge.character",V("sources"),V("item")))),
+        ("theme",T(Q("eq",theme_source,C(None)),C(None),Call("visual.knowledge.theme",theme_source,theme_selection,request,
+            Map(V("characters"),G(V("item"),"/native"))))),
+        ("style",T(Q("eq",style_source,C(None)),C(None),Call("visual.knowledge.style",style_source,style_selection,request,V("theme"),V("base")))),
+        ("directAdmission",Require(Either(Q("eq",V("theme"),C(None)),Q("eq",V("style"),C(None)),
+            Q("eq",G(V("theme"),"/direct"),C("conditioning")),Q("eq",G(V("style"),"/direct"),C("conditioning"))),
+            C(True),"one-authoritative-direct-realization-state; compose-Style-and-Theme-before-direct-selection")),
+        ("active",Either(Q("gt",Len(V("characters")),C(0)),Q("ne",V("theme"),C(None)),Q("ne",V("style"),C(None))))],
+        R(native=T(V("active"),R(base=V("base"),characters=Map(V("characters"),G(V("item"),"/conditioning")),
+            theme=T(Q("eq",V("theme"),C(None)),C(None),G(V("theme"),"/conditioning")),
+            style=T(Q("eq",V("style"),C(None)),C(None),G(V("style"),"/conditioning"))),V("base")),
+          drawing=T(actual_direct(V("style"),"drawing"),G(V("style"),"/native"),
+            T(actual_direct(V("theme"),"drawing"),G(V("theme"),"/native"),C(None))),
+          physical=T(actual_direct(V("style"),"physical-scene"),G(V("style"),"/native"),
+            T(actual_direct(V("theme"),"physical-scene"),G(V("theme"),"/native"),C(None))),
+          retained=R(characters=V("characters"),theme=V("theme"),style=V("style"),
+            receiverTrainingRequired=C(False),canonicalMutation=C(False))))
+    functions["visual.knowledge"]={"parameters":["request"],"body":body}
+    return functions
+
+
+def visual_knowledge_bindings(inputs):
+    return [("visual_knowledge",Call("visual.knowledge",inputs))]
