@@ -39,6 +39,8 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     let mut positions=Vec::new();positions.try_reserve_exact(vertices.len())?;
     let mut locked=vec![false;vertices.len()];
     let mut check=BTreeMap::new();let mut fit_roots=BTreeSet::new();
+    let mut fit_works=BTreeSet::new();let mut check_works=BTreeSet::new();
+    let mut fit_capture=BTreeSet::new();let mut check_capture=BTreeSet::new();
     let mut vertex_ids=BTreeSet::new();
     for (i,vertex) in vertices.iter().enumerate(){
         b.charge(u64::try_from(grant.len())?.checked_mul(64).and_then(|n|n.checked_add(96)).ok_or("E_LIMIT: actual patch evidence work")?,c)?;
@@ -51,15 +53,23 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
         }
         let root=vertex["evidence"].as_str().filter(|s|!s.is_empty()&&s.len()<=256).ok_or("E_EVIDENCE: independent metric patch witness pin")?;
         if !grant.iter().any(|v|v.as_str()==Some(root)){return Err("E_PERMISSION: Character patch witness is outside the actual evidence grant".into());}
+        let work=vertex["sourceWork"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: exact metric source work")?;
+        let lineage=rows(vertex,"captureLineage")?;
         let observed=tuple::<3>(&vertex["position"])?;
-        match vertex["visibility"].as_str(){
-            Some("boundary")=>{positions.push(observed);locked[i]=true;fit_roots.insert(root);}
-            Some("check")=>{positions.push([0.;3]);check.insert(i,(observed,root));}
+        let captures=match vertex["visibility"].as_str(){
+            Some("boundary")=>{positions.push(observed);locked[i]=true;fit_roots.insert(root);fit_works.insert(work);&mut fit_capture}
+            Some("check")=>{positions.push([0.;3]);check.insert(i,(observed,root));check_works.insert(work);&mut check_capture}
             _=>return Err("E_TYPE: explicit patch boundary, heldout support or occlusion".into()),
+        };
+        for source in lineage{
+            let original=source.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: known original metric capture lineage")?;
+            b.charge(u64::try_from(original.len())?.checked_add(128).ok_or("E_LIMIT: capture lineage work")?,c)?;
+            if !captures.contains(original){b.reserve(384)?;captures.insert(original);}
         }
     }
-    if check.values().any(|(_,source)|fit_roots.contains(source)){
-        return Err("E_EVIDENCE: an actual heldout surface source was reused for fitting".into());
+    if check.values().any(|(_,source)|fit_roots.contains(source))||!fit_works.is_disjoint(&check_works)
+        ||!fit_capture.is_disjoint(&check_capture){
+        return Err("E_EVIDENCE: a heldout surface root, work or original capture was reused for fitting".into());
     }
     let mut adjacency=vec![BTreeMap::<usize,f64>::new();vertices.len()];
     let mut duplicates=BTreeSet::new();
@@ -159,6 +169,7 @@ pub fn complete(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Resul
     if !overlap.is_empty(){return Ok(pending("inferred-surface-self-intersection",json!({"facePair":overlap[0]})));}
     let mut out=json!({"state":"inferred-supported-candidate","method":"positive-metric-chart-Dirichlet-extension",
         "canonicalMutation":false,"heldout":checks,"connectedUnknownRegions":checked_components,
+        "inputAuthority":"arithmetic over supplied observations; exact signed record binding is checked by the enrolled K01 operation",
         "independentSurfaceObservation":{"nondegenerateFaces":faces.len(),"exactTestedPairs":tested,"selfIntersection":false},
         "representation":{"frame":request["frame"],"units":"m","faces":faces,"uv":chart,"vertices":positions,
             "vertexIds":vertices.iter().map(|v|&v["id"]).collect::<Vec<_>>(),
@@ -174,7 +185,8 @@ mod tests{
     fn inferred_patch_does_not_use_heldout_geometry_to_move_the_prediction(){
         let cancel=AtomicBool::new(false);
         let mut b=Budget::new(1<<24,1<<23);
-        let witness=|id,chart,position,visibility,source|json!({"id":id,"chart":chart,"position":position,"visibility":visibility,"evidence":source});
+        let witness=|id,chart,position,visibility,source|json!({"id":id,"chart":chart,"position":position,"visibility":visibility,
+            "evidence":source,"sourceWork":format!("work-{source}"),"captureLineage":[format!("capture-{source}")]});
         let mut input=json!({"schema":"asterion.character-hidden-surface/1","frame":"part","units":"m",
             "vertices":[witness("a",[0.,0.],json!([0,0,1]),"boundary","fit"),
                 witness("b",[1.,0.],json!([1,0,1]),"boundary","fit"),

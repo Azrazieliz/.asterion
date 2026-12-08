@@ -350,6 +350,16 @@ continuation. No other branch is merged or changed.
   proof binding, complementary to per-render world vertex observations;
   it does not assert continuous world transform or raster/material equality.
 
+- Hidden-patch evidence authority is now bound by the enrolled K01 operator
+  to exact signed, authorized native metric observation object handles.
+  Vertex identity, observation frame, units and optional caller coordinates
+  must match the measured record, and fit/check original capture lineages and
+  source works must be disjoint even if their retained root names differ. A
+  future regression rejects invented coordinates carrying an approved root.
+  The native solver itself explicitly identifies its arithmetic input trust
+  boundary. Actual typed metric records must be supplied at authorized
+  acquisition; none were fabricated or acquired here.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

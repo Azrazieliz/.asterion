@@ -93,6 +93,22 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         with self.assertRaisesRegex(Exception,"ambiguous-period-alternative-lacks-independent-visible-support"):
             self.invoke(program,{"candidates":[candidate(1.0),candidate(3.0)],"selection":[track]},contract)
 
+    def test_known_character_metric_root_does_not_authorize_an_invented_boundary_position(self):
+        from asterion.knowledge_character_surface_completion import completion_program
+        functions=completion_program({"maximumVertices":8}, {})["functions"]
+        args={"source":{"schema":"asterion.character-metric-observations/1","evidenceRoot":"approved-root",
+            "sourceWork":"fit-work","captureLineage":["camera-a"],"acquisitionRevision":"metric-v1",
+            "epistemic":"triangulated-from-pinned-observations","frame":"part","units":"m",
+            "observations":{"vertex-a":{"vertex":"vertex-a","visibility":"observed","position":[1,2,3]}}},
+            "request":{"frame":"part","units":"m"},
+            "vertex":{"id":"vertex-a","evidence":"approved-root","visibility":"boundary","position":None}}
+        body=Program(R(bound=Call("completion.validate",I("/vertex"),I("/source"),I("/request"))),functions)
+        contract=ordinary_contract("regression","binding-character-metric-witness",["source","request","vertex"],["bound"])
+        self.assertEqual(self.invoke(body,args,contract)["bound"]["position"],[1,2,3])
+        args["vertex"]["position"]=[1,2,4]
+        with self.assertRaisesRegex(Exception,"caller-position-is-not-the-actual-authorized-metric-observation"):
+            self.invoke(body,args,contract)
+
     def test_native_style_recovers_actual_controlled_affine_parameters(self):
         actual=self.reconstruct("K04",self.style_sources())
         self.assertEqual(actual["state"],"fitted-unaccepted-native-knowledge")
