@@ -508,7 +508,8 @@ class ExecutableNativeConstructor:
                         native_entries["inverse_fit"]=prefix+"inverse-transport"
                         codecs.append({"operation":native_entries["inverse_fit"],"program":{"schema":"asterion.inverse-transport/1","numericPolicy":"strict-reference-v1",
                             "policy":inverse,"calibration":calibration,"transport":{**physical["transport"],"schema":"asterion.transport/1","numericPolicy":"strict-reference-v1",
-                                "sceneInput":"scene","cameraInput":"camera","extentInput":"extent","maximumExtent":[extent[1],extent[0]]}},
+                                "sceneInput":"scene","cameraInput":"camera","extentInput":"extent","maximumExtent":[extent[1],extent[0]],
+                                "rasterWindowInput":"rasterWindow","maximumRasterPixels":high["maximumPixels"]}},
                             "kernel":"media.inverse-transport","max_input_bytes":maximum_input,
                             "contract":contract(native_entries["inverse_fit"],["hypotheses","observations","protectedPaths","seed","state"],
                                 ["state","complete","phase","result","stageSteps","authority"],nullable=["state"])})
@@ -532,7 +533,10 @@ class ExecutableNativeConstructor:
                             "inputSlots":[{"id":"source","label":"Original fit and independent comparison images","acceptedMimeTypes":["image/png","image/jpeg","image/webp"],
                                 "extensions":[],"required":True,"multiple":True,"maxBytes":profile["maximum_source_bytes"],"nativeRoles":["source"]},
                                 {"id":"calibration","label":"Source camera and sensor measurements","acceptedMimeTypes":["application/json"],"extensions":[".json"],
-                                    "required":False,"multiple":False,"maxBytes":inverse["maximumCalibrationBytes"],"nativeRoles":["calibration"]}],
+                                    "required":False,"multiple":False,"maxBytes":inverse["maximumCalibrationBytes"],"nativeRoles":["calibration"],
+                                    "nativeSelection":{"schema":"asterion.radiometric-observations/1","sourceExtent":"oriented original [width,height]",
+                                        "windows":"independently selected disjoint original windows with exact origin, extent and optional Boolean mask",
+                                        "fullOriginalWhenWithinGrant":True,"heldOutOriginalsNeverFit":True}}],
                             "parameterControls":[{"id":"exposure","label":"Output exposure","type":"number","minimum":1e-12,"default":physical["display_exposure"]}],
                             "inputDefaults":inverse_defaults,"nativeStateRetained":True,"cooperationSlots":visual_slots,"contextualOperations":visual_controls},role="executable.production")
                         inverse_tiled="produce/inverse-high-resolution-task/"+label
