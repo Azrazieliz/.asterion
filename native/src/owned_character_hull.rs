@@ -315,7 +315,9 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     let pair_policy=&policy["bodyEquipmentMembership"];
     if separate&&(pair_policy.is_null()||request["component"]!=pair_policy["component"])
         ||!separate&&!request["membershipPairs"].is_null()
-        ||request["reconstructBareBodyCounterpart"]==true&&(!separate||pair_policy["bareCounterpart"].is_null()){
+        ||request["reconstructBareBodyCounterpart"]==true&&(!separate||pair_policy["bareCounterpart"].is_null())
+        ||request["composeIndependentBody"]==true&&(!separate||pair_policy["independentBody"].is_null())
+        ||request["includeIndependentBodyGlb"]==true&&(!separate||request["composeIndependentBody"]!=true||pair_policy["independentBody"]["glb"].is_null()){
         return Err("E_SCOPE: require exact enrolled independently controlled pairs for this actual equipped Character hull".into());
     }
     if raw.len()>count(&policy["maximumViews"])?{return Err("E_LIMIT: actual silhouette view count".into());}

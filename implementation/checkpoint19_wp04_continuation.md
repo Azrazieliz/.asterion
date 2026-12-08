@@ -1621,6 +1621,13 @@ continuation. No other branch is merged or changed.
   skin normals and lighting stay separate. Future source fixtures
   were not executed.
 
+- K01 now can compose separately verified visible and bare-body
+  patches as directly usable independent multipart body geometry. Exact
+  cross-domain surface conflicts exclude affected faces from the assembly
+  without deleting either source. Optional independent GLB reopening
+  checks actual native fit, orientation and interference without caps,
+  arbitrary welding or rig claims. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

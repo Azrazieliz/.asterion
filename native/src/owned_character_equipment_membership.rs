@@ -8,6 +8,7 @@ use crate::{owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_bare_counterpart.rs"]mod bare_counterpart;
+#[path="owned_character_independent_body.rs"]mod independent_body;
 
 
 fn key(value:&Value)->Result<&str>{
@@ -437,6 +438,9 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
         let bare=if let Some(spec)=counterpart{
             bare_counterpart::construct(&spec,&pairs,&bare_clouds,&regions,triangles.len(),near,s.band,&request["frame"],b,c)?
         }else{Value::Null};
+        let body=if request["composeIndependentBody"]==true{
+            independent_body::compose(&regions,&bare,request,policy,&policy["independentBody"],b,c)?
+        }else{Value::Null};
         let mut result=json!({"schema":"asterion.character-controlled-body-equipment-membership/1",
             "state":if resolved[0]+resolved[1]>0{"independent-partial-native-body-equipment-representations"}else{"unresolved-controlled-membership"},
             "actualBodyFaces":resolved[BODY],"actualSeparableEquipmentFaces":resolved[EQUIPMENT],
@@ -447,7 +451,7 @@ pub(super) fn separate<'a>(request:&'a Value,policy:&Value,shell_sources:&'a [Va
             "scope":"Actual equipped shell facets observed from separately fit and held-out controlled body/equipment depth pairs. Mixed, missing and contradictory evidence remains unresolved. Hidden bare body was not fabricated.",
             "canonicalMutation":false});
         result["faceAssignments"]=Value::Array(assignments);result["regions"]=regions;
-        result["actualPairedCaptures"]=Value::Array(diagnostics);result["observedBareBodyCounterpart"]=bare;Ok(result)
+        result["actualPairedCaptures"]=Value::Array(diagnostics);result["observedBareBodyCounterpart"]=bare;result["independentBodyRepresentation"]=body;Ok(result)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     b.reserve(retained)?;Ok(result)
@@ -587,6 +591,28 @@ mod tests{
         assert_eq!(output["actualSeparableEquipmentFaces"],1);
         assert!(output["observedBareBodyCounterpart"]["patches"].as_array().unwrap().is_empty());
         assert_eq!(output["observedBareBodyCounterpart"]["state"],"unresolved-insufficient-independent-bare-first-hits-or-open-topology");
+    }
+
+    #[test]
+    fn actual_paired_body_and_bare_counterpart_are_independently_reusable_without_equipment_or_caps(){
+        let (mut request,mut policy,shell)=operation(false);
+        enable_bare_counterpart(&mut request,&mut policy);
+        request["composeIndependentBody"]=json!(true);
+        request["includeIndependentBodyGlb"]=json!(true);
+        policy["independentBody"]=json!({"schema":"asterion.character-independent-body-composition-policy/1",
+            "maximumSourceParts":32,"maximumSourceVertices":2000,"maximumSourceFaces":4000,"maximumOutputParts":32,
+            "maximumCrossIntersectionPairs":65536,"maximumConflictPairs":128,
+            "glb":{"maximumCoordinateShiftMetres":0.00005,"maximumReopenedIntersectionPairs":65536,"maximumEncodedBytes":1048576}});
+        let output=classify_fixture(&request,&policy,&shell).unwrap();
+        let body=&output["independentBodyRepresentation"];
+        assert_eq!(body["state"],"native-independent-partial-body-available");
+        let receipt=body["partSourceEvidence"].as_array().unwrap();
+        assert!(receipt.iter().any(|p|p["sourceKind"]=="visible-shared-body"));
+        assert!(receipt.iter().any(|p|p["sourceKind"]=="measured-bare-counterpart"));
+        assert_eq!(body["newSeamsWelded"],false);
+        assert_eq!(body["isIndependentOfEquipmentGeometry"],true);
+        assert_eq!(body["glbVerification"]["state"],"geometry-only-body-glb-independently-reopened");
+        assert_eq!(body["glb"]["mime"],"model/gltf-binary");
     }
 
 }

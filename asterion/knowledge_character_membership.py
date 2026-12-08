@@ -152,6 +152,30 @@ def prepare_membership(raw, character, authorized, hull_roots, hull_assets):
         if spec["minimumHeldoutPairs"]>counts["heldout"]:
             fail("unscoped_character_membership", "Require real independent heldout capture support for the bare body")
         policy["bareCounterpart"]=spec
+    body=raw.get("independentBody")
+    if body is not None:
+        if not isinstance(body,dict) or body.get("schema")!="asterion.character-independent-body-composition-policy/1":
+            fail("unscoped_character_membership", "Body reuse must reference actually reconstructed and held-out qualified geometry")
+        composed={"schema":body["schema"]}
+        for name,hi in (
+            ("maximumSourceParts",16_384),("maximumSourceVertices",524_288),("maximumSourceFaces",1_048_576),
+            ("maximumOutputParts",16_384),("maximumCrossIntersectionPairs",16_777_216),("maximumConflictPairs",65_536),
+        ):
+            value=body.get(name)
+            if type(value) is not int or not 1<=value<=hi:
+                fail("invalid_character_membership", "Native independent body composition needs complete source and geometric conflict limits", field=name)
+            composed[name]=value
+        if body.get("glb") is not None:
+            glb=body["glb"]
+            if not isinstance(glb,dict):
+                fail("invalid_character_membership", "Admit the actual geometry-only GLB coordinate conversion and reopen grant")
+            precision=finite(glb.get("maximumCoordinateShiftMetres"))
+            pairs=glb.get("maximumReopenedIntersectionPairs")
+            encoded=glb.get("maximumEncodedBytes")
+            if not 0<precision<=0.01 or type(pairs) is not int or not 1<=pairs<=16_777_216 or type(encoded) is not int or not 1<=encoded<=64<<20:
+                fail("invalid_character_membership", "Bound all reread conventional geometry and exact source evidence requirements")
+            composed["glb"]={"maximumCoordinateShiftMetres":precision,"maximumReopenedIntersectionPairs":pairs,"maximumEncodedBytes":encoded}
+        policy["independentBody"]=composed
     return {**policy, "pairPins": pins}, specs
 
 

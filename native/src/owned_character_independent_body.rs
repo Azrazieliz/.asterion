@@ -1,0 +1,403 @@
+//! Assemble actual independent body observations into reusable native parts.
+//! Source domains never share indices and no unsupported seam is welded,
+//! covered, or preferred over contrary original observations.
+use super::{count,positive,size};
+use super::super::{tuple,Interval,Point};
+use crate::{native_geometry::{orientation_2d,Bvh},owned_codec,owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+struct Settings{parts:usize,vertices:usize,faces:usize,outputs:usize,pairs:usize,conflicts:usize}
+impl Settings {
+    fn read(value:&Value)->Result<Self>{
+        if value["schema"]!="asterion.character-independent-body-composition-policy/1"{
+            return Err("E_SCOPE: body composition needs actually enrolled independent K01 geometry".into());
+        }
+        let s=Self{parts:size(&value["maximumSourceParts"])?,vertices:size(&value["maximumSourceVertices"])?,faces:size(&value["maximumSourceFaces"])?,
+            outputs:size(&value["maximumOutputParts"])?,pairs:size(&value["maximumCrossIntersectionPairs"])?,conflicts:size(&value["maximumConflictPairs"])?};
+        if s.parts>16384||s.outputs>16384||s.vertices>524288||s.faces>1048576||s.pairs>16_777_216||s.conflicts>65536{
+            return Err("E_LIMIT: actual independent body source geometry and pair grants".into());
+        }
+        Ok(s)
+    }
+}
+struct Piece{
+    family:&'static str,region:usize,source_object_index:usize,
+    vertices:Vec<Point>,faces:Vec<[usize;3]>,vertex_source:Vec<usize>,face_source:Vec<usize>,
+}
+impl Piece{
+    fn read(family:&'static str,ordinal:usize,region:usize,native:&Value,vertex_map:Option<&Value>,face_source:Vec<usize>,frame:&Value,
+        remaining_vertices:&mut usize,remaining_faces:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        if native["frame"]!=*frame||native["units"]!="m"{
+            return Err("E_SCOPE: exactly the same Character world frame and metric units for all independent body regions".into());
+        }
+        let vertices=native["vertices"].as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: actual independently acquired body positions")?;
+        let faces=native.get("triangles").or_else(||native.get("faces")).and_then(Value::as_array).filter(|v|!v.is_empty())
+            .ok_or("E_INTEGRITY: actual independent body surface incidence")?;
+        if face_source.len()!=faces.len()||native.get("faces").is_some_and(|alias|native.get("triangles").is_some_and(|v|v!=alias)){
+            return Err("E_INTEGRITY: unambiguous exact source face provenance for independent body".into());
+        }
+        *remaining_vertices=remaining_vertices.checked_sub(vertices.len()).ok_or("E_LIMIT: total actual body source vertex admission")?;
+        *remaining_faces=remaining_faces.checked_sub(faces.len()).ok_or("E_LIMIT: total actual body source triangle admission")?;
+        b.reserve(u64::try_from(vertices.len())?.checked_mul(96).and_then(|v|v.checked_add(u64::try_from(faces.len()).ok()?.checked_mul(96)?))
+            .ok_or("E_LIMIT: actual independent body source reads")?)?;
+        let mut positions=Vec::new();positions.try_reserve_exact(vertices.len())?;
+        for point in vertices{b.charge(32,c)?;positions.push(tuple::<3>(point)?);}
+        let mut incidence=Vec::new();incidence.try_reserve_exact(faces.len())?;
+        for row in faces{
+            b.charge(32,c)?;
+            let indices=row.as_array().filter(|r|r.len()==3).ok_or("E_INTEGRITY: actual qualified body triangle")?;
+            let ids=[count(&indices[0])?,count(&indices[1])?,count(&indices[2])?];
+            if ids.iter().any(|&v|v>=positions.len())||ids[0]==ids[1]||ids[0]==ids[2]||ids[1]==ids[2]{
+                return Err("E_INTEGRITY: actual qualified body vertex incidence".into());
+            }
+            incidence.push(ids);
+        }
+        let vertex_source=if let Some(source)=vertex_map{
+            let rows=source.as_array().filter(|v|v.len()==positions.len()).ok_or("E_INTEGRITY: body source vertex provenance")?;
+            rows.iter().map(|value|{b.charge(16,c)?;count(value)}).collect::<Result<Vec<_>>>()?
+        }else{(0..positions.len()).collect()};
+        Ok(Self{family,region,source_object_index:ordinal,vertices:positions,faces:incidence,vertex_source,face_source})
+    }
+}
+#[derive(Clone,Copy)]
+struct Ref{domain:usize,face:usize}
+fn source_receipt(pieces:&[Piece],face:Ref)->Value{
+    let source=&pieces[face.domain];
+    json!({"sourceKind":source.family,"sourcePatchIndex":source.source_object_index,"originalRegionSeed":source.region,
+        "sourceFace":source.face_source[face.face]})
+}
+fn source_face_indices(rows:&Value,field:Option<&str>,b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    let rows=rows.as_array().filter(|v|!v.is_empty()).ok_or("E_INTEGRITY: exact independent body surface provenance")?;
+    b.reserve(u64::try_from(rows.len())?.checked_mul(24).ok_or("E_LIMIT: actual body face provenance")?)?;
+    rows.iter().map(|v|{b.charge(16,c)?;count(field.map_or(v,|key|&v[key]))}).collect()
+}
+fn pieces(visible:&Value,bare:&Value,frame:&Value,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Vec<Piece>>{
+    let mut out=Vec::new();let mut vertices=s.vertices;let mut faces=s.faces;
+    for (i,region) in visible.as_array().ok_or("E_INTEGRITY: actual classified visible body regions")?.iter().enumerate(){
+        b.charge(16,c)?;
+        if region["hypothesis"]!="body"{continue;}
+        if out.len()>=s.parts{return Err("E_LIMIT: actual independent body source regions".into());}
+        b.reserve(512)?;
+        let indices=source_face_indices(&region["sourceFaceIndices"],None,b,c)?;
+        out.push(Piece::read("visible-shared-body",i,count(&region["regionSeedSourceFace"])?,&region["native"],
+            Some(&region["sourceVertexIndices"]),indices,frame,&mut vertices,&mut faces,b,c)?);
+    }
+    if bare["state"]=="independently-supported-editable-open-bare-body-counterpart"{
+        for (i,patch) in bare["patches"].as_array().ok_or("E_INTEGRITY: actual measured bare body patches")?.iter().enumerate(){
+            if out.len()>=s.parts{return Err("E_LIMIT: actual independent body source regions".into());}
+            b.reserve(512)?;
+            let indices=source_face_indices(&patch["actualFaceEvidence"],Some("sourceCandidateFace"),b,c)?;
+            out.push(Piece::read("measured-bare-counterpart",i,count(&patch["priorEquippedRegionSeedFace"])?,&patch["geometry"],None,
+                indices,frame,&mut vertices,&mut faces,b,c)?);
+        }
+    }
+    Ok(out)
+}
+
+struct Conflict{tested:usize,pairs:Vec<[usize;2]>,refs:Vec<Ref>}
+fn conflicts(pieces:&[Piece],s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Conflict>{
+    let total=pieces.iter().try_fold(0usize,|sum,p|sum.checked_add(p.faces.len())).ok_or("E_LIMIT: combined actual body triangle domain")?;
+    b.reserve(u64::try_from(total)?.checked_mul(96).ok_or("E_LIMIT: independent body cross-surface incidence")?)?;
+    let mut refs=Vec::new();let mut vertices=Vec::new();let mut domains=Vec::new();
+    let mut offset=0usize;
+    for (domain,piece) in pieces.iter().enumerate(){
+        for (face,&tri) in piece.faces.iter().enumerate(){
+            b.charge(16,c)?;refs.push(Ref{domain,face});vertices.push(tri.map(|v|offset+v));domains.push(domain);
+        }
+        offset=offset.checked_add(piece.vertices.len()).ok_or("E_LIMIT: exact disjoint native body vertex indexing")?;
+    }
+    if pieces.len()<2{return Ok(Conflict{tested:0,pairs:Vec::new(),refs});}
+    let tree=Bvh::build(total,4,|id|{
+        let r=refs[id];let p=&pieces[r.domain];
+        Ok(p.faces[r.face].map(|i|p.vertices[i]))
+    },b,c)?;
+    let (tested,pairs)=tree.cross_surface_intersections(&vertices,&domains,s.pairs,s.conflicts+1,b,c)?;
+    let resident=tree.resident_bytes();drop(tree);b.release(resident);
+    b.reserve(u64::try_from(pairs.len())?.checked_mul(32).ok_or("E_LIMIT: actual unresolved body region pair evidence")?)?;
+    Ok(Conflict{tested,pairs,refs})
+}
+
+struct Part{piece:usize,name:String,vertices:Vec<usize>,faces:Vec<[usize;3]>,source_local_faces:Vec<usize>,boundary:Vec<[usize;2]>}
+fn extract(pieces:&[Piece],invalid:&BTreeSet<(usize,usize)>,s:&Settings,b:&mut Budget,c:&AtomicBool)->Result<Vec<Part>>{
+    let mut out=Vec::new();
+    for (piece_id,piece) in pieces.iter().enumerate(){
+        b.reserve(u64::try_from(piece.faces.len())?.checked_mul(1408).ok_or("E_LIMIT: exact partial body component extraction")?)?;
+        let mut adjacency=vec![[None;3];piece.faces.len()];
+        let mut edges=BTreeMap::<[usize;2],(usize,Option<usize>)>::new();
+        for (face,ids) in piece.faces.iter().enumerate(){
+            if invalid.contains(&(piece_id,face)){continue;}
+            for k in 0..3{
+                b.charge(48,c)?;
+                let mut edge=[ids[k],ids[(k+1)%3]];edge.sort_unstable();
+                if let Some((peer,mate))=edges.get_mut(&edge){
+                    if mate.replace(face).is_some(){return Err("E_GEOMETRY: admitted source body part has nonmanifold edge incidence".into());}
+                    let opposite=piece.faces[*peer];
+                    let j=(0..3).find(|j|opposite[*j]==ids[(k+1)%3]&&opposite[(*j+1)%3]==ids[k])
+                        .ok_or("E_GEOMETRY: actual body source shared-edge direction")?;
+                    adjacency[face][k]=Some(*peer);adjacency[*peer][j]=Some(face);
+                }else{edges.insert(edge,(face,None));}
+            }
+        }
+        let mut visited=vec![false;piece.faces.len()];
+        for seed in 0..piece.faces.len(){
+            b.charge(24,c)?;
+            if visited[seed]||invalid.contains(&(piece_id,seed)){continue;}
+            if out.len()>=s.outputs{return Err("E_LIMIT: actual usable body component admission".into());}
+            let mut queue=vec![seed];let mut domain=Vec::new();visited[seed]=true;
+            while let Some(face)=queue.pop(){
+                b.charge(32,c)?;domain.push(face);
+                for &adjacent in adjacency[face].iter().flatten(){
+                    if !visited[adjacent]{visited[adjacent]=true;queue.push(adjacent);}
+                }
+            }
+            let len=u64::try_from(domain.len())?;
+            b.charge(len.checked_mul(u64::from(u64::BITS-len.leading_zeros())+1).ok_or("E_LIMIT: native body face ordering")?,c)?;
+            domain.sort_unstable();
+            let mut map=BTreeMap::new();let mut vertices=Vec::new();let mut faces=Vec::new();let mut boundary=Vec::new();
+            for &face in &domain{
+                let mut local=[0;3];
+                for (i,&vertex) in piece.faces[face].iter().enumerate(){
+                    b.charge(48,c)?;
+                    local[i]=*map.entry(vertex).or_insert_with(||{let i=vertices.len();vertices.push(vertex);i});
+                }
+                for k in 0..3{
+                    if adjacency[face][k].is_none(){boundary.push([local[k],local[(k+1)%3]]);}
+                }
+                faces.push(local);
+            }
+            out.push(Part{piece:piece_id,name:format!("body-{}-{}-{seed}",piece.family,piece.source_object_index),
+                vertices,faces,source_local_faces:domain,boundary});
+        }
+    }
+    Ok(out)
+}
+
+fn coordinate_shift(original:Point,converted:Point)->f64{
+    (0..3).fold(Interval::exact(0.),|value,k|{
+        let diff=Interval::exact(original[k]).sub(Interval::exact(converted[k]));
+        value.add(Interval::exact(diff.lo.abs().max(diff.hi.abs())))
+    }).hi
+}
+
+fn retains_orientation(before:[Point;3],after:[Point;3],b:&mut Budget,c:&AtomicBool)->Result<bool>{
+    for k in 0..3{
+        let project=|p:Point|[p[(k+1)%3],p[(k+2)%3]];
+        let original=orientation_2d(before.map(project),b,c)?;
+        if original!=Ordering::Equal{return Ok(orientation_2d(after.map(project),b,c)?==original);}
+    }
+    Err("E_INTEGRITY: already admitted body source orientation is degenerate".into())
+}
+
+fn export(mesh:&Value,parts:&[Part],sources:&[Piece],scope:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Value,Value)>{
+    let threshold=positive(&scope["maximumCoordinateShiftMetres"])?;
+    let maximum_pairs=size(&scope["maximumReopenedIntersectionPairs"])?;
+    let max_encoded=size(&scope["maximumEncodedBytes"])?;
+    if threshold>0.01||maximum_pairs>16_777_216||max_encoded>64<<20{return Err("E_LIMIT: actual independent body GLB conversion scope".into());}
+    let result=b.with_live_scope(|b|->Result<(Value,Value)>{
+        let mut predicted_shift=0f64;
+        for part in parts{
+            for id in &part.vertices{
+                b.charge(32,c)?;
+                let vertex=sources[part.piece].vertices[*id];
+                let projected=vertex.map(|v|f64::from(v as f32));
+                if projected.iter().any(|v|!v.is_finite()){
+                    return Ok((Value::Null,json!({"state":"unavailable-body-glb-outside-finite-binary32-domain","component":part.name})));
+                }
+                let delta=coordinate_shift(vertex,projected);
+                predicted_shift=predicted_shift.max(delta);
+                if delta>threshold{
+                    return Ok((Value::Null,json!({"state":"unavailable-body-glb-coordinate-shift","component":part.name,
+                        "maximumAllowedShiftMetres":threshold,"actualShiftUpperMetres":delta})));
+                }
+            }
+            for (face,&ids) in part.faces.iter().enumerate(){
+                b.charge(32,c)?;
+                let original=ids.map(|i|sources[part.piece].vertices[part.vertices[i]]);
+                let projected=original.map(|p|p.map(|v|f64::from(v as f32)));
+                if !retains_orientation(original,projected,b,c)?{
+                    return Ok((Value::Null,json!({"state":"unavailable-body-glb-orientation-loss","component":part.name,"face":face})));
+                }
+            }
+        }
+        let raw=crate::native_program::value_bytes(mesh,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+        let codec_input=raw.checked_mul(4).and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: admitted conventional body encoder simultaneous input buffers")?;
+        b.reserve(codec_input)?;
+        let mut input=serde_json::Map::new();input.insert("mesh".into(),mesh.clone());
+        let artifact=owned_codec::encode(&json!({"schema":"asterion.codec/1","format":"glb","input":"mesh"}),&Value::Object(input),b,c)?;
+        b.release(codec_input);
+        let n=artifact.pointer("/bytes/nativeBytes").and_then(Value::as_array).ok_or("E_INTEGRITY: actual independent body GLB bytes")?.len();
+        if n>max_encoded{
+            return Ok((Value::Null,json!({"state":"unavailable-body-glb-exceeds-admitted-encoded-bytes","actualBytes":n})));
+        }
+        let decoded=owned_codec::decode(&json!({"schema":"asterion.codec/1","format":"glb"}),&artifact,b,c)?;
+        if decoded["sourceSha256"]!=artifact["sha256"]||decoded["skins"].as_array().is_none_or(|v|!v.is_empty())
+            ||decoded["images"].as_array().is_none_or(|v|!v.is_empty())||decoded["animations"].as_array().is_none_or(|v|!v.is_empty()){
+            return Err("E_INTEGRITY: reopened body export must be identical-byte geometry-only content".into());
+        }
+        let geometry=decoded["parts"].as_array().filter(|rows|rows.len()==parts.len()).ok_or("E_INTEGRITY: exact reopened body primitive population")?;
+        let nodes=decoded["nodes"].as_array().filter(|rows|rows.len()==parts.len()).ok_or("E_INTEGRITY: exact reopened body node population")?;
+        let mut all_positions=Vec::<[Point;3]>::new();let mut topology=Vec::<[usize;3]>::new();
+        let mut source_topology=BTreeMap::new();let mut worst=0f64;
+        b.reserve(u64::try_from(parts.iter().map(|v|v.faces.len()).sum::<usize>())?.checked_mul(256)
+            .ok_or("E_LIMIT: full reopened body triangle geometry and original topology")?)?;
+        for (ordinal,part) in parts.iter().enumerate(){
+            b.charge(64,c)?;
+            let source=&sources[part.piece];let actual=&geometry[ordinal];let node=&nodes[ordinal];
+            if count(&actual["mesh"])?!=ordinal||count(&actual["primitive"])?!=0||actual["mode"]!="Triangles"
+                ||count(&node["mesh"])?!=ordinal||node["name"]!=part.name||node["children"].as_array().is_none_or(|v|!v.is_empty())
+                ||tuple::<3>(&node["translation"])?!=[0.;3]||tuple::<3>(&node["scale"])?!=[1.;3]
+                ||tuple::<4>(&node["rotation"])?!=[0.,0.,0.,1.]{
+                return Err("E_INTEGRITY: reopened independent body geometry topology and world transform exactly prescribed".into());
+            }
+            let points=actual["vertices"].as_array().filter(|v|v.len()==part.vertices.len()).ok_or("E_INTEGRITY: complete reopened body vertex set")?;
+            let indices=actual["indices"].as_array().filter(|v|v.len()==part.faces.len().saturating_mul(3))
+                .ok_or("E_INTEGRITY: complete reopened oriented body incidence")?;
+            b.reserve(u64::try_from(points.len())?.checked_mul(96).ok_or("E_LIMIT: actual reopened body part vertex workspace")?)?;
+            let mut reopened=Vec::new();
+            for (p,&old) in points.iter().zip(&part.vertices){
+                b.charge(48,c)?;
+                let measured=tuple::<3>(p)?;let original=source.vertices[old];
+                let expected=original.map(|v|f64::from(v as f32));
+                if measured!=expected{return Err("E_INTEGRITY: actual conventional body coordinate differs from declared binary32 projection".into());}
+                let delta=coordinate_shift(original,measured);
+                if !delta.is_finite()||delta>threshold{
+                    return Ok((Value::Null,json!({"state":"unavailable-body-glb-coordinate-shift","component":part.name,
+                        "maximumAllowedShiftMetres":threshold,"actualShiftUpperMetres":delta})));
+                }
+                worst=worst.max(delta);reopened.push(measured);
+            }
+            for (face,&ids) in part.faces.iter().enumerate(){
+                b.charge(96,c)?;
+                for k in 0..3{if count(&indices[3*face+k])?!=ids[k]{return Err("E_INTEGRITY: actual conventional body face reordered or changed".into());}}
+                let body_before=ids.map(|k|source.vertices[part.vertices[k]]);
+                let body_after=ids.map(|k|reopened[k]);
+                if !retains_orientation(body_before,body_after,b,c)?{
+                    return Ok((Value::Null,json!({"state":"unavailable-body-glb-orientation-loss","component":part.name,"face":face})));
+                }
+                let mut top=[0;3];
+                for k in 0..3{
+                    let key=(part.piece,part.vertices[ids[k]]);let next=source_topology.len();
+                    top[k]=*source_topology.entry(key).or_insert(next);
+                }
+                all_positions.push(body_after);topology.push(top);
+            }
+        }
+        if worst>predicted_shift{return Err("E_INTEGRITY: checked conventional displacement exceeded its preflight world-coordinate bound".into());}
+        let tree=Bvh::build(all_positions.len(),4,|i|Ok(all_positions[i]),b,c)?;
+        let (tested,found)=tree.surface_intersections(&topology,maximum_pairs,1,b,c)?;
+        if !found.is_empty(){
+            return Ok((Value::Null,json!({"state":"unavailable-body-glb-reopened-surface-conflict","actualTrianglePair":found[0]})));
+        }
+        Ok((artifact,json!({"state":"geometry-only-body-glb-independently-reopened","actualComponents":parts.len(),
+            "actualReopenedTrianglePairsChecked":tested,"maximumWorldCoordinateShiftUpperMetres":worst,
+            "preservesActualTriangleOrderAndMetricWorldPositions":true,"certifiesAppearanceOrPhysicalClearance":false})))
+    })?;
+    let ext=crate::native_program::value_bytes(&result.0,b.max_bytes.saturating_sub(b.live_bytes),0)?
+        .checked_add(crate::native_program::value_bytes(&result.1,b.max_bytes.saturating_sub(b.live_bytes),0)?)
+        .ok_or("E_LIMIT: retained independently reopened body GLB artifact and receipt")?;
+    b.reserve(ext)?;Ok(result)
+}
+
+pub(super) fn compose(regions:&Value,bare:&Value,request:&Value,membership:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let result=b.with_live_scope(|b|->Result<Value>{
+        let s=Settings::read(policy)?;
+        let frame=&request["frame"];
+        let pieces=pieces(regions,bare,frame,&s,b,c)?;
+        let dispute=conflicts(&pieces,&s,b,c)?;
+        let mut invalid=BTreeSet::new();let mut pairs=Vec::new();
+        for indices in dispute.pairs.iter().take(s.conflicts){
+            b.charge(32,c)?;b.reserve(2048)?;
+            let a=dispute.refs[indices[0]];let z=dispute.refs[indices[1]];
+            invalid.insert((a.domain,a.face));invalid.insert((z.domain,z.face));
+            pairs.push(json!({"first":source_receipt(&pieces,a),"second":source_receipt(&pieces,z),
+                "state":"unresolved-exact-cross-domain-body-surface-contact-or-overlap","sourceAlternativesRetained":true}));
+        }
+        if dispute.pairs.len()>s.conflicts{
+            return Ok(json!({"state":"unresolved-incomplete-cross-domain-body-conflict-enumeration","nativeBody":null,"glb":null,
+                "knownConflicts":pairs,"rawIndependentInputsRetained":true,"canonicalMutation":false}));
+        }
+        let parts=extract(&pieces,&invalid,&s,b,c)?;
+        let mut components=Vec::new();let mut receipts=Vec::new();
+        for part in &parts{
+            let source=&pieces[part.piece];
+            b.charge(u64::try_from(part.vertices.len())?.checked_add(u64::try_from(part.faces.len())?).ok_or("E_LIMIT: native body representation product")?,c)?;
+            components.push(json!({"id":part.name,"vertices":part.vertices.iter().map(|v|source.vertices[*v]).collect::<Vec<_>>(),
+                "triangles":part.faces,"sourceAuthority":{"kind":source.family,"patch":source.source_object_index,
+                    "regionSeed":source.region}}));
+            receipts.push(json!({"component":part.name,"sourceKind":source.family,"sourcePatchIndex":source.source_object_index,
+                "sourceRegionSeed":source.region,
+                "sourceVertexIndices":part.vertices.iter().map(|&v|source.vertex_source[v]).collect::<Vec<_>>(),
+                "sourceFaceIndices":part.source_local_faces.iter().map(|&f|source.face_source[f]).collect::<Vec<_>>(),
+                "actualNativeBoundaryEdges":part.boundary}));
+        }
+        let mut native=if parts.is_empty(){Value::Null}else{json!({"schema":"asterion.character-independent-observed-body-mesh/1",
+            "characterForm":membership["characterForm"],"frame":frame,"units":"m","space":"world","deformation":"final",
+            "registeredPoseSha256":membership["registeredPoseSha256"],"bareConfigurationSha256":membership["bareConfigurationSha256"],
+            "materials":[],"components":components})};
+        let (glb,glb_status)=if request["includeIndependentBodyGlb"]==true{
+            if native.is_null(){(Value::Null,json!({"state":"unavailable-no-independent-nonconflicting-body-geometry"}))}
+            else{export(&native,&parts,&pieces,&policy["glb"],b,c)?}
+        }else{(Value::Null,json!({"state":"not-requested"}))};
+        let mut output=json!({"schema":"asterion.character-independent-observed-body-composition/1",
+            "state":if native.is_null(){"unresolved-no-nonconflicting-supported-body-faces"}else{"native-independent-partial-body-available"},
+            "characterForm":membership["characterForm"],"frame":frame,"registeredPoseSha256":membership["registeredPoseSha256"],
+            "bareConfigurationSha256":membership["bareConfigurationSha256"],
+            "isIndependentOfEquipmentGeometry":true,"sourceAlternativesRetained":true,"newSeamsWelded":false,"newBoundaryCaps":false,
+            "rigOrMaterialsInferred":false,"wholeBodyCoverageCertified":false,"canonicalMutation":false,
+            "actualCrossDomainTrianglePairsChecked":dispute.tested,"facesExcludedForExactCrossDomainFindings":invalid.len(),
+            "partSourceEvidence":receipts,"conflicts":pairs,"glbVerification":glb_status});
+        output["nativeBody"]=native.take();output["glb"]=glb;Ok(output)
+    })?;
+    let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+    b.reserve(retained)?;Ok(result)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn visible(seed:usize,triangle:[[f64;3];3])->Value{
+        json!({"hypothesis":"body","regionSeedSourceFace":seed,"native":{"frame":"world","units":"m","vertices":triangle,"triangles":[[0,1,2]]},
+            "sourceVertexIndices":[seed*3,seed*3+1,seed*3+2],"sourceFaceIndices":[seed]})
+    }
+    fn bare(seed:usize,triangle:[[f64;3];3])->Value{
+        json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":[
+            {"priorEquippedRegionSeedFace":seed,"geometry":{"frame":"world","units":"m","vertices":triangle,"triangles":[[0,1,2]]},
+                "actualFaceEvidence":[{"sourceCandidateFace":seed}]}]})
+    }
+    fn policy()->Value{
+        json!({"schema":"asterion.character-independent-body-composition-policy/1",
+            "maximumSourceParts":16,"maximumSourceVertices":128,"maximumSourceFaces":64,"maximumOutputParts":16,
+            "maximumCrossIntersectionPairs":64,"maximumConflictPairs":5,
+            "glb":{"maximumCoordinateShiftMetres":0.001,"maximumReopenedIntersectionPairs":64,"maximumEncodedBytes":32768}})
+    }
+    fn apply(visible:&Value,bare:&Value,request:&Value)->Result<Value>{
+        compose(visible,bare,request,&json!({"characterForm":"fixture","registeredPoseSha256":"a".repeat(64),"bareConfigurationSha256":"b".repeat(64)}),
+            &policy(),&mut Budget::new(1<<28,1<<28),&AtomicBool::new(false))
+    }
+    #[test]
+    fn coincident_cross_domain_pairs_veto_both_source_triangles_while_preserving_original_alternatives(){
+        let coincident=[[0.,0.,1.],[1.,0.,1.],[0.,1.,1.]];
+        let separate=[[2.,0.,1.],[3.,0.,1.],[2.,1.,1.]];
+        let old=visible(3,coincident);let other=visible(4,separate);let counterpart=bare(6,coincident);
+        let source=Value::Array(vec![old.clone(),other]);
+        let result=apply(&source,&counterpart,&json!({"frame":"world","includeIndependentBodyGlb":true})).unwrap();
+        assert_eq!(result["facesExcludedForExactCrossDomainFindings"],2);
+        assert_eq!(result["conflicts"][0]["sourceAlternativesRetained"],true);
+        assert_eq!(result["nativeBody"]["components"].as_array().unwrap().len(),1);
+        assert_eq!(result["nativeBody"]["components"][0]["vertices"],json!(separate));
+        assert_eq!(source[0],old);
+        assert_eq!(counterpart["patches"][0]["geometry"]["vertices"],json!(coincident));
+        assert_eq!(result["glbVerification"]["state"],"geometry-only-body-glb-independently-reopened");
+    }
+    #[test]
+    fn conventional_binary32_loss_never_mutates_or_invalidates_the_exact_editable_source_body(){
+        let visible=visible(3,[[10000000.,0.,1.],[10000000.1,0.,1.],[10000000.,1.,1.]]);
+        let result=apply(&json!([visible]),&Value::Null,&json!({"frame":"world","includeIndependentBodyGlb":true})).unwrap();
+        assert_eq!(result["state"],"native-independent-partial-body-available");
+        assert_eq!(result["glbVerification"]["state"],"unavailable-body-glb-coordinate-shift");
+        assert_eq!(result["nativeBody"]["components"][0]["vertices"][1][0],json!(10000000.1));
+        assert!(result["glb"].is_null());
+    }
+}
