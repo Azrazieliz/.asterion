@@ -650,6 +650,10 @@ def compile_theme_study(namespace, produce_operation):
     study retains actual rule/support/authority observations and exact controls,
     never a synthetic claim of thematic or artistic acceptance.
     """
+    from .owned.visual_study_native import retain_visual_study_function
+    from .owned.production_native import uuid_functions
+    functions=uuid_functions()
+    functions["visual.study.retain"]=retain_visual_study_function("K03",namespace)
     sides=V("sides")
     left=At(sides,C(0))
     right=At(sides,C(1))
@@ -677,7 +681,9 @@ def compile_theme_study(namespace, produce_operation):
             Q("gt",Len(G(V("production"),"/result/artifacts",C([]))),C(0)),
             Q("gt",Len(G(V("production"),"/result/outputs",C([]))),C(0))),
             C(True),"Theme-study-requires-actual-conforming-construction-and-produced-artwork"))],
-        R(selection=side,object=V("object"),solution=V("solution"),production=V("production"),
+        R(selection=side,object=V("object"),solution=V("solution"),
+          artwork=Call("visual.study.retain",V("production"),I("/producer"),V("sideLabel"),V("studyScope")),
+          production=R(receipt=G(V("production"),"/receipt"),dependencies=G(V("production"),"/dependencies",C([]))),
           constructionReceipt=G(V("result"),"/constructionReceipt"),
           invocationReceipt=G(V("reply"),"/receipt"),
           source=G(V("result"),"/construction/source")))
@@ -696,11 +702,13 @@ def compile_theme_study(namespace, produce_operation):
             Either(Q("gt",Len(changes),C(0)),Q("ne",G(left,"/version"),G(right,"/version")))),
             Map(paths,R(path=V("item"),value=G(G(left,"/context"),V("item")))),
             "actual-controlled-Theme-study-with-explicit-context-or-version-intervention")),
-        ("realizations",Map(sides,realized,"side")),
+        ("studyScope",{"op":"digest","domain":"actual-Theme-study/v1","value":R(sides=sides,producer=I("/producer"),seed=I("/seed"))}),
+        ("realizations",List(L([("side",left),("sideLabel",C("Baseline"))],realized),L([("side",right),("sideLabel",C("Variation"))],realized))),
         ("id",study_id),
         ("study",R(title=I("/title"),role=C("theme.variation"),
             comparisons=List(R(label=C("Controlled Theme realization"),
-                reference=G(baseline,"/object/id"),generated=G(variation,"/object/id"),
+                reference=G(baseline,"/artwork/id"),generated=G(variation,"/artwork/id"),
+                referenceConstruction=G(baseline,"/object/id"),generatedConstruction=G(variation,"/object/id"),
                 producer=I("/producer"),controlledConditions=V("controls"),
                 changedConditions=Map(changes,R(path=V("item"),before=G(G(left,"/context"),V("item")),
                     after=G(G(right,"/context"),V("item")))),
@@ -708,6 +716,9 @@ def compile_theme_study(namespace, produce_operation):
                 generatedVerification=G(variation,"/solution/verification"))),
             realizations=result,seed=I("/seed"),sourceIndependentAuthorityRetained=C(True),
             empiricalAcceptance=C("pending"),status=C("constructed-unaccepted")))],
-        R(objects=Concat(Map(result,G(V("item"),"/object")),
+        R(artifacts=Map(result,G(V("item"),"/artwork/artifact")),
+          objects=Concat(Map(result,G(V("item"),"/object")),Fold(result,C([]),Concat(V("acc"),G(V("item"),"/artwork/objects"))),
             List(R(id=V("id"),kind=C("Object"),type=C("theme:constructed-study"),authority=C(namespace),payload=V("study")))),
-            outputs=List(V("id")),realizations=result,scope=C("task-state"),receiverModified=C(False))))
+            outputs=List(V("id")),realizations=Map(result,R(selection=G(V("item"),"/selection"),
+              construction=G(V("item"),"/object/id"),artwork=G(V("item"),"/artwork/id"),
+              provenance=G(V("item"),"/artwork/provenance"))),scope=C("task-state"),receiverModified=C(False))),functions)
