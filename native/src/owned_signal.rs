@@ -14,6 +14,7 @@ use std::sync::atomic::AtomicBool;
 #[path="owned_audio_blocks.rs"]pub(crate) mod blocks;
 #[path="owned_audio_stream.rs"]pub(crate) mod stream;
 #[path="owned_music_fingerprint.rs"]mod music_fingerprint;
+#[path="owned_music_harmonic_match.rs"]mod music_harmonic_match;
 #[path="owned_vocal_correction.rs"]mod vocal_correction;
 #[path="owned_music_observation.rs"]mod music_observation;
 #[path="owned_music_decompose.rs"]mod music_decompose;

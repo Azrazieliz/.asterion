@@ -37,22 +37,24 @@ def report_functions(namespace, comparison_operation, sample_rate):
         signal=tail, sampleRate=const(sample_rate), references=var("supported"))), "/result/measurement")
     reviews = map_(var("components"), "component", merge(checked, record(role=get(var("component"), "/id"))))
     comparable = filter_(var("reports"), "report", compare("gt", get(var("report"), "/compared"), const(0)))
+    harmonic_review = filter_(var("reports"), "report", compare("eq",get(var("report"),"/requiresHarmonicReview",False),const(True)))
     unresolved = filter_(var("reports"), "report", {"op":"or","items":[
         compare("gt", get(var("report"), "/differentSampleClock"), const(0)),
         compare("gt", get(var("report"), "/noObservableSpan"), const(0))]})
-    state = branch(compare("eq", length(var("fingerprints")), const(0)), const("no-enrolled-fingerprint-evidence"),
+    base_state = branch(compare("eq", length(var("fingerprints")), const(0)), const("no-enrolled-fingerprint-evidence"),
         branch(compare("eq", length(var("supported")), const(0)), const("only-unhandled-fingerprint-evidence"),
             branch(compare("eq", length(var("comparable")), const(0)), const("no-comparable-calibrated-original-clock-span"),
                 branch({"op":"or","items":[compare("gt", length(var("unhandled")), const(0)),
                     compare("gt", length(var("unresolved")), const(0))]}, const("partial-known-sample-comparison"),
                     const("known-sample-comparisons-clear-for-observed-spans")))))
+    state=branch(compare("gt",length(var("harmonicReview")),const(0)),const("calibrated-harmonic-source-review-required"),base_state)
     return {"sound.sample-originality":function(["fingerprints", "components"], bind([
         ("supported", supported), ("unhandled", unsupported),
         ("reports", branch(compare("gt", length(var("supported")), const(0)), reviews, const([]))),
-        ("comparable", comparable), ("unresolved", unresolved)],
+        ("comparable", comparable), ("unresolved", unresolved), ("harmonicReview",harmonic_review)],
         require(all_(var("reports"), "report", compare("eq", get(var("report"), "/veto"), const(False))),
             record(state=state, observations=var("reports"),
                 unhandledFingerprintKinds=map_(var("unhandled"), "row", get(var("row"), "/kind")),
                 perceptualOriginality=const("unverified"), tempoAndPitchInvariance=const(False),
-                transformedScope=const("only-independently-enrolled-uniform-replay-ratios")),
+                transformedScope=const("uniform-replay-sample-veto-and-calibrated-pitch-class-contour-review")),
             "actual-Sound-component-matches-a-calibrated-source-sample")))}

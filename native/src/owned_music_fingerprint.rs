@@ -4,7 +4,7 @@
 use super::{amount, number, size, AtomicBool, Budget, Result, Signal, Value, json};
 
 #[derive(Clone, Copy, PartialEq)]
-struct Geometry { rate: usize, window: usize, hop: usize, bins: usize }
+pub(super) struct Geometry { pub(super) rate: usize, pub(super) window: usize, pub(super) hop: usize, bins: usize }
 impl Geometry {
     fn parse(value: &Value, plan: &Value) -> Result<Self> {
         let geometry = Self {
@@ -44,7 +44,7 @@ pub(super) trait FingerprintTrace {
 }
 
 #[derive(Clone,Copy,PartialEq,Eq)]
-struct Replay { numerator: u64, denominator: u64 }
+pub(super) struct Replay { numerator: u64, denominator: u64 }
 impl Replay {
     const EXACT: Self = Self { numerator:1, denominator:1 };
     fn parse(value:&Value)->Result<Self> {
@@ -59,12 +59,12 @@ impl Replay {
         if a!=1 { return Err("E_TYPE: reduced replay ratio required".into()); }
         Ok(Self{numerator,denominator})
     }
-    fn coordinate(self, index:usize)->Result<(usize,u64)> {
+    pub(super) fn coordinate(self, index:usize)->Result<(usize,u64)> {
         let exact=(index as u128)*u128::from(self.numerator);
         let denominator=u128::from(self.denominator);
         Ok((usize::try_from(exact/denominator)?,(exact%denominator)as u64))
     }
-    fn virtual_samples(self, actual:usize)->Result<usize>{
+    pub(super) fn virtual_samples(self, actual:usize)->Result<usize>{
         let n=(actual-1)as u128*u128::from(self.denominator)/u128::from(self.numerator)+1;
         Ok(usize::try_from(n)?)
     }
@@ -178,9 +178,12 @@ fn observe_inner(plan: &Value, inputs: &Value, budget: &mut Budget, cancel: &Ato
         }
         channels.push(Value::Array(features));
     }
-    let result = json!({"schema":"asterion.native-sample-fingerprint/1","geometry":geometry.value(),
+    let mut result = json!({"schema":"asterion.native-sample-fingerprint/1","geometry":geometry.value(),
         "startSample":0,"samples":signal.samples,"amplitudeFloor":floor,"channels":channels,"nonSilentFrames":non_silent,
         "scope":"original-clock-gain-and-polarity-tolerant-sample-shape","perceptualOriginality":"unverified"});
+    if inputs["geometry"]["observeHarmonicContour"]==true{
+        result["harmonic"]=super::music_harmonic_match::observe(&mut input,signal.channels,frames,geometry,floor)?;
+    }
     budget.release(buf_size);
     signal.release(budget);
     Ok(json!({"fingerprint":result}))
@@ -253,6 +256,7 @@ pub(super) fn verify_trace(plan: &Value, references: &Value, rate: usize, candid
     let mut unobservable = 0usize;
     let mut transformed_comparisons = 0usize;
     let mut matches = Vec::new();
+    let mut harmonic_matches=Vec::new();
     for row in evidence {
         candidate.charge(1)?;
         if row["kind"] != "sample-fingerprint" { return Err("E_TYPE: musical sample fingerprint reference".into()); }
@@ -300,6 +304,34 @@ pub(super) fn verify_trace(plan: &Value, references: &Value, rate: usize, candid
             let samples=replay.virtual_samples(candidate_samples)?;
             tested[index]=proposed_extent(geometry,samples,plan)?;
         }
+        if let Some(policy)=row.get("harmonicCalibration"){
+            if policy["calibration"].as_str().is_none_or(str::is_empty)||
+                trace["harmonic"]["schema"]!="asterion.native-harmonic-fingerprint/1"{
+                return Err("E_TYPE: independently calibrated actual harmonic fingerprint".into());
+            }
+            let harmonic=trace["harmonic"]["channels"].as_array().filter(|a|a.len()==tracks.len())
+                .ok_or("E_TYPE: harmonic reference channel correspondence")?;
+            for (original_channel,channel) in harmonic.iter().enumerate(){
+                let frames=channel.as_array().filter(|a|a.len()==bound).ok_or("E_TYPE: exact harmonic reference extent")?;
+                for candidate_channel in 0..candidate_channels{
+                    for &replay in &options[..count]{
+                        let observations=super::music_harmonic_match::matches(candidate,candidate_channel,candidate_samples,frames,
+                            geometry,floor,policy,replay)?;
+                        for mut m in observations{
+                            let bytes=identity.len().checked_add(source_root.len()).ok_or("E_LIMIT: harmonic provenance text")?;
+                            candidate.reserve(amount(bytes,4)?.checked_add(1024).ok_or("E_LIMIT: harmonic observation metadata")?)?;
+                            m["fingerprint"]=json!(identity);
+                            m["source"]=json!(source_root);
+                            m["harmonicCalibration"]=policy["calibration"].clone();
+                            m["originalChannel"]=json!(original_channel);
+                            m["candidateChannel"]=json!(candidate_channel);
+                            m["replayRatio"]=json!({"numerator":replay.numerator,"denominator":replay.denominator});
+                            harmonic_matches.push(m);
+                        }
+                    }
+                }
+            }
+        }
         if !has_salient_source || tested[..count].iter().all(|frames|*frames<salient) { unobservable += 1; continue; }
         compared += 1;
         for (original_channel, track) in tracks.iter().enumerate() {
@@ -332,7 +364,8 @@ pub(super) fn verify_trace(plan: &Value, references: &Value, rate: usize, candid
             }
         }
     }
-    Ok(json!({"measurement":{"matches":matches,"veto":!matches.is_empty(),"compared":compared,
+    Ok(json!({"measurement":{"matches":matches,"harmonicReviewCandidates":harmonic_matches,
+        "requiresHarmonicReview":!harmonic_matches.is_empty(),"veto":!matches.is_empty(),"compared":compared,
         "differentSampleClock":unmatched_clock,"noObservableSpan":unobservable,"transformedComparisons":transformed_comparisons,
         "scope":"bounded-calibrated-uniform-replay-sample-shape",
         "acceptedPerceptualOriginality":false}}))
@@ -397,6 +430,38 @@ mod tests {
         assert!(measurement["matches"].as_array().unwrap().iter().any(|m|
             m["replayRatio"]["numerator"]==2&&m["candidateReadSpanSamples"]==23&&m["sampleSpan"]==12));
         assert_eq!(measurement["acceptedPerceptualOriginality"],false);
+        Ok(())
+    }
+
+    #[test]
+    fn transposed_and_retimed_changing_phrase_is_a_review_candidate_not_a_sample_veto() -> Result<()> {
+        let frame=2048;
+        let rate=8192;
+        let source=[57,60,64,62,69,67];
+        let wave=|transpose:i32,repeats:usize|source.iter().flat_map(|note|{
+            let hz=440.*libm::exp2(f64::from(note+transpose-69)/12.);
+            (0..frame*repeats).map(move|i|0.2*libm::sin(std::f64::consts::TAU*hz*i as f64/rate as f64))
+        }).collect::<Vec<_>>();
+        let plan=json!({"maximumSamples":32768,"maximumFingerprintBins":16,"maximumFingerprintChannels":1,
+            "maximumFingerprintWindows":32,"maximumFingerprints":2});
+        let cancel=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<24,100_000_000);
+        let original=wave(0,1);
+        let candidate=wave(3,2);
+        let trace=observe(&plan,&json!({"sampleRate":rate,"signal":signal(&original),"amplitudeFloor":1e-10,
+            "geometry":{"sampleRate":rate,"windowSamples":frame,"hopSamples":frame,"bins":16,"observeHarmonicContour":true}}),
+            &mut budget,&cancel)?["fingerprint"].clone();
+        let reference=json!({"kind":"sample-fingerprint","fingerprint":trace,"source":"analytic-original",
+            "id":"pinned-original","calibration":"analytic-waveform","minimumCorrelation":1.0,"minimumConsecutiveWindows":6,
+            "calibratedReplayRatios":[{"numerator":2,"denominator":1}],
+            "harmonicCalibration":{"calibration":"independent-phrase-fixture","minimumSimilarity":0.97,"minimumWindows":6,
+                "minimumTransitions":4,"pitchClassShifts":[3]}});
+        let result=verify(&plan,&json!({"sampleRate":rate,"signal":signal(&candidate),"references":[reference]}),&mut budget,&cancel)?;
+        let measurement=&result["measurement"];
+        assert_eq!(measurement["veto"],false);
+        assert_eq!(measurement["requiresHarmonicReview"],true);
+        assert!(measurement["harmonicReviewCandidates"].as_array().unwrap().iter().any(|m|m["pitchClassShift"]==3&&
+            m["replayRatio"]["numerator"]==2&&m["changingNotes"]==5));
         Ok(())
     }
 
