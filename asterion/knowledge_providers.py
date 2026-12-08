@@ -4338,6 +4338,15 @@ class KnowledgeProvider:
                 driver["physicalAcquisitionRecord"] = fitted
             if driver.get("representation") not in ("native-2d", "native-3d", "appearance"):
                 fail("incomplete_motion", "Motion driver must retain its actual native representation domain", driver=identity)
+            variation = driver.get("intensityVariation")
+            if variation is not None:
+                interval = variation.get("interval") if isinstance(variation, dict) else None
+                if (not isinstance(interval, list) or len(interval) != 2 or
+                        variation.get("mode") != "harmonic-amplitude" or driver.get("basis") != "harmonic" or
+                        driver.get("effect") not in ("displacement", "soft-trajectory", "opacity", "flow", "pigment") or
+                        driver.get("stateLaw") is not None or any(type(value) not in (int, float) for value in interval) or
+                        not 0 <= finite(interval[0]) <= 1 <= finite(interval[1])):
+                    fail("invalid_motion_intensity", "A task amplitude interval must be authored for an actual admissible harmonic field", driver=identity)
             assembly.object("motion/dynamics/" + identity, "motion:periodic-field", {**driver, "id": identity,
                 "actions": {"Evaluate field": "motion.evaluate", "Inspect trajectory": "motion.trace"}}, role="motion.dynamics", binding="/drivers/" + pointer_segment(identity), preserve=["id", "actions", "demonstrations"])
         motion["drivers"] = drivers
@@ -4398,11 +4407,9 @@ class KnowledgeProvider:
             ["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"], ["state", "mapped", "missing", "missingDependencies", "source", "receiver", "correspondence",
                 "receiverModified", "sourceAuthorityUnchanged", "empiricalMorphologyAcceptance"], nullable=["receiver", "correspondence", "receiverState", "correspondenceState", "drivers"]),
             dependencies=[profile_id, *prototype_objects.values()])
-        from .knowledge_motion import compile_motion_mechanical_fields
+        from .knowledge_motion import compile_motion_mechanical_fields, mechanical_fields_contract
         assembly.program("motion.mechanical-fields", compile_motion_mechanical_fields(motion, profile_id, assembly.operation("motion.retarget")),
-            ordinary_contract("motion", "mechanical-fields", ["start", "end", "receiver", "correspondence", "receiverState", "correspondenceState", "drivers", "periods"],
-                ["state", "clock", "fields", "retargeting", "source", "receiverModified", "sourceAuthorityUnchanged", "empiricalAcceptance"],
-                nullable=["receiver", "correspondence", "receiverState", "correspondenceState", "drivers", "periods"]), dependencies=[profile_id, assembly.operation("motion.retarget")])
+            mechanical_fields_contract(), dependencies=[profile_id, assembly.operation("motion.retarget")])
         from .knowledge_motion_samples import compile_motion_samples, sample_contract
         assembly.program("motion.sample-fields", compile_motion_samples(assembly.operation("motion.mechanical-fields")),
             sample_contract(),
