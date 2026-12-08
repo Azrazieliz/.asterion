@@ -958,16 +958,20 @@ def artist_articulation_contract():
     return contract
 
 
-def artist_development_contract(*, audition=False):
+def artist_development_contract(*, audition=False, prepared=False):
     """Native material from a selection/study; no written prompt required."""
-    operation = "audition-development" if audition else "develop"
+    operation = "prepare-development" if prepared else "audition-development" if audition else "develop"
     inputs = ["era", "bars", "tonic", "ticksPerBeat", "seed", "motif"]
     outputs = ["era", "sections", "events", "ticksPerBeat", "metre", "arrangement", "signalChains", "seed", "sourceFingerprints", "acceptance"]
-    if audition:
+    if prepared or audition:
         inputs += ["tempoBeatsPerMinute", "producer"]
         outputs = ["nativeScore", "outputs", "objects", "scoreObject", "constructionReceipt", "scope", "receiverModified"]
+    if prepared:
+        outputs = ["nativeScore", "constructionReceipt", "scope", "receiverModified"]
     contract = ordinary_contract("artist", operation, inputs, outputs)
     contract["inputs"]["motif"].update(semantic_id="asterion:sound/relative-motif", native_type="asterion:relative-motif")
+    if "nativeScore" in contract["outputs"]:
+        contract["outputs"]["nativeScore"].update(semantic_id="asterion:sound/score", native_type="asterion:native-score")
     return contract
 
 
@@ -2466,7 +2470,7 @@ def compile_artist(artist, profile_id=None, *, search_only=False, task_operation
     return program
 
 
-def compile_artist_audition(namespace, profile_id, compose_operation, extent_operation, *, supplied_motif=False):
+def compile_artist_audition(namespace, profile_id, compose_operation, extent_operation, *, supplied_motif=False, prepare_only=False):
     """Cooperate with a scoped Sound file using the actual original score."""
     page = {"op": "native.query", "request": R(operation=C("get"), kind=C("objects"), revision=C("self"), id=C(profile_id), limit=C(1))}
     compose = {"op": "native.invoke", "request": R(operation=C(compose_operation), revision=C("self"), inputs=R(
@@ -2491,17 +2495,23 @@ def compile_artist_audition(namespace, profile_id, compose_operation, extent_ope
     inputs = Merge(G(I("/producer"), "/inputs"), R(instruction=C(""), duration=duration, seed=I("/seed")),
         Obj(List(List(G(I("/producer"), "/constructionRole"), native_score))))
     produce = {"op": "native.invoke", "request": Merge(native_request_scope(I("/producer")), R(inputs=inputs))}
-    return Program(Require(Both(Q("gt", I("/tempoBeatsPerMinute"), C(0.0)), Q("gt", I("/ticksPerBeat"), C(0)), Q("gt", I("/bars"), C(0))),
-        L([("page", page)], Require(Q("eq", Len(G(V("page"), "/records")), C(1)), L([
+    bindings = [
             ("artist", G(At(G(V("page"), "/records"), C(0)), "/payload/data/artist")), ("era", At(G(V("artist"), "/eras"), I("/era"))),
             ("composition", compose), ("compositionScore", G(V("composition"), "/result")), ("sourceExtent", extent), ("callbacks", callback),
-            ("sourceOffer", offer), ("sourceOperator", source_operator), ("score", realized_score), ("production", produce),
-            ("scoreID", {"op": "identity", "namespace": C(namespace), "seed": R(score=native_score, seed=I("/seed")), "stream": "artist-original-score"})],
-            R(nativeScore=native_score, outputs=List(R(index=C(0), production=V("production"))),
+            ("sourceOffer", offer), ("sourceOperator", source_operator), ("score", realized_score)]
+    receipt = G(V("composition"), "/receipt")
+    if prepare_only:
+        result = R(nativeScore=native_score, constructionReceipt=receipt, scope=C("native-score-with-bound-instrument-callbacks"), receiverModified=C(False))
+    else:
+        bindings += [("production", produce), ("scoreID", {"op": "identity", "namespace": C(namespace),
+            "seed": R(score=native_score, seed=I("/seed")), "stream": "artist-original-score"})]
+        result = R(nativeScore=native_score, outputs=List(R(index=C(0), production=V("production"))),
               objects=List(R(id=V("scoreID"), kind=C("Object"), type=C("artist:constructed-score"), authority=C(namespace),
                 payload=Merge(native_score, R(title=C("Development of supplied musical material" if supplied_motif else "Original native musical construction"),
-                    constructionReceipt=G(V("composition"), "/receipt"))))), scoreObject=V("scoreID"),
-              constructionReceipt=G(V("composition"), "/receipt"), scope=C("task-state"), receiverModified=C(False))),
+                    constructionReceipt=receipt)))), scoreObject=V("scoreID"),
+              constructionReceipt=receipt, scope=C("task-state"), receiverModified=C(False))
+    return Program(Require(Both(Q("gt", I("/tempoBeatsPerMinute"), C(0.0)), Q("gt", I("/ticksPerBeat"), C(0)), Q("gt", I("/bars"), C(0))),
+        L([("page", page)], Require(Q("eq", Len(G(V("page"), "/records")), C(1)), L(bindings, result),
             "actual-owned-Artist-grammar")), "explicit-positive-Artist-musical-clock"))
 
 
@@ -4302,6 +4312,11 @@ class KnowledgeProvider:
             compile_artist_audition(assembly.namespace, profile_id, assembly.operation("artist.develop"),
                 assembly.operation("artist.source-extent"), supplied_motif=True),
             artist_development_contract(audition=True), creative=True,
+            dependencies=[profile_id, assembly.operation("artist.develop"), assembly.operation("artist.source-extent"), assembly.operation("artist.articulate")])
+        assembly.program("artist.prepare-development",
+            compile_artist_audition(assembly.namespace, profile_id, assembly.operation("artist.develop"),
+                assembly.operation("artist.source-extent"), supplied_motif=True, prepare_only=True),
+            artist_development_contract(prepared=True), creative=True,
             dependencies=[profile_id, assembly.operation("artist.develop"), assembly.operation("artist.source-extent"), assembly.operation("artist.articulate")])
 
     def _motion(self, assembly, motion, descriptors, item, evidence, context, budget):

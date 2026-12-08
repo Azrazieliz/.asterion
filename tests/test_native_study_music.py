@@ -5,12 +5,14 @@ PCM counterexamples or open the native runtime. These tests are not musical
 quality evidence and acquire no model, corpus or owner judgments.
 """
 from hashlib import sha256
+from copy import deepcopy
 import io
 import struct
 import unittest
 import wave
 
-from asterion.knowledge_providers import ordinary_contract
+from asterion.knowledge_providers import ordinary_contract, Call, I, Program, R
+from asterion.owned.music_study_native import _honest_score, _paired_audio
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.resolver import selected_native_catalog
 from test_knowledge_portable import PortableKnowledgeTests
@@ -20,6 +22,7 @@ class NativeStudyMusic(unittest.TestCase):
     _seed = PortableKnowledgeTests._seed
     _public = PortableKnowledgeTests._public
     setUp = PortableKnowledgeTests.setUp
+    write_fixture = PortableKnowledgeTests.write_fixture
 
     def audio(self, name, *, samples=32000, **native):
         buffer = io.BytesIO()
@@ -95,6 +98,51 @@ class NativeStudyMusic(unittest.TestCase):
             self.assertEqual((complete["object"], complete["timeMs"]), (mix, 250))
             with self.assertRaises(Exception):
                 session.request({"method": "viewScore", "operation": "select", "object": mix, "event": 1})
+
+    def test_matched_artist_study_derives_exact_caller_material_not_a_label(self):
+        source = {"namespace": "fixture-k05", "revision": "fixture-k05-pin"}
+        note = {"degree": -1, "pitch": 59, "startTick": 1, "durationTicks": 1, "anchor": True}
+        caller = {"degree": -1, "startTick": 2, "durationTicks": 2, "anchor": True}
+        metre = {"beatUnit": [1, 4], "beatsPerBar": 4}
+        settings = {"era": "test"}
+        score = {"authority": source["namespace"], "source": {**source, "era": settings["era"]},
+            "clock": {"tempoBeatsPerMinute": 96, "ticksPerBeat": 4},
+            "score": {"metre": metre, "arrangement": {"motifs": [{"relation": {
+                "sourceKind": "caller-supplied-motif", "sourceEvents": [note]}}]}}}
+        brief = {"metre": metre, "tempoBeatsPerMinute": 96, "ticksPerBeat": 4, "motif": {
+            "ticksPerBeat": 8, "events": [caller]}}
+        program = Program(R(witness=Call("study.material", I("/score"), I("/source"), I("/settings"), I("/brief"))),
+                          {"study.material": _honest_score()})
+        arguments = {"score": score, "source": source, "settings": settings, "brief": brief}
+        result = PortableKnowledgeTests.invoke(self, program, arguments, ["witness"])
+        self.assertEqual(result["witness"], [{"pitch": 59, "startTick": 1, "durationTicks": 1, "anchor": True}])
+        for field, altered in (("startTick", 2), ("durationTicks", 3), ("anchor", False), ("degree", 2)):
+            with self.subTest(field=field), self.assertRaisesRegex(Exception, "Artist-source-notes-match"):
+                tampered = deepcopy(arguments)
+                tampered["score"]["score"]["arrangement"]["motifs"][0]["relation"]["sourceEvents"][0][field] = altered
+                PortableKnowledgeTests.invoke(self, program, tampered, ["witness"])
+
+    def test_matched_study_rejects_an_unaligned_or_different_native_sound_take(self):
+        producer = {"namespace": "e05-fixture", "revision": "e05-pinned", "mechanism": "e05-render"}
+        score = {"actual-artist-construction": True}
+        wave_bytes = b"fixture-media-digest-only"
+        resource = {"id": "test-wave", "mime": "audio/wav", "sha256": sha256(wave_bytes).hexdigest()}
+        sound = {"id": "test-sound", "type": "media:audio", "payload": {"resource": "test-wave",
+            "sameTimeOrigin": True, "nativeScore": score, "sampleRate": 48000, "samples": 144000, "stems": []}}
+        envelope = {**producer, "result": {"outputs": ["test-sound"], "objects": [sound], "artifacts": [resource]},
+            "receipt": {"policy": "fixture-observable"}}
+        program = Program(R(witness=Call("study.mix", I("/envelope"), I("/score"), I("/revision"), I("/namespace"), I("/mechanism"))),
+                          {"study.mix": _paired_audio()})
+        arguments = {**producer, "envelope": envelope, "score": score}
+        result = PortableKnowledgeTests.invoke(self, program, arguments, ["witness"])
+        self.assertEqual(result["witness"]["object"], sound["id"])
+        self.assertEqual(result["witness"]["sha256"], resource["sha256"])
+        self.assertEqual(result["witness"]["executionReceipt"], envelope["receipt"])
+        for field, altered in (("sameTimeOrigin", False), ("nativeScore", {"unrelated": True})):
+            with self.subTest(field=field), self.assertRaisesRegex(Exception, "actual-playable-common-origin"):
+                tampered = deepcopy(arguments)
+                tampered["envelope"]["result"]["objects"][0]["payload"][field] = altered
+                PortableKnowledgeTests.invoke(self, program, tampered, ["witness"])
 
 
 class ActualSelectedNativeCatalog(unittest.TestCase):

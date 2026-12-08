@@ -958,6 +958,18 @@ class ExecutableNativeConstructor:
                     "parameterControls":controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E05","E06") else defaults,
                     "nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
+                    from ..knowledge_providers import artist_development_contract
+                    from .music_study_native import artist_study_program, study_contract, ARTIST_DEVELOPMENT_EXPORT
+                    profile_id = assembly.identity("asterion.profile")
+                    production_id = plan.setdefault("identity", assembly.identity("mechanism/"+operation))
+                    study_operation = "study/artist/"+label
+                    assembly.program(study_operation, artist_study_program(assembly.namespace, profile_id, production_id, defaults),
+                        study_contract(), dependencies=[profile_id, {"table":"mechanisms","id":production_id}], creative=True)
+                    assembly.data.setdefault("artistStudyOperations", {})[label] = {
+                        "operation": assembly.operation(study_operation), "producer": production_id,
+                        "requiredArtistExport": ARTIST_DEVELOPMENT_EXPORT,
+                        "requiredArtistContract": artist_development_contract(prepared=True),
+                        "state": "independent-listening-acceptance-deferred"}
                     assembly.object("production/vocal/"+label,"owned:production-interface",{
                         "title":"Sound with Voice","description":"Compose actual musical or spoken passages and realize their precise events through the selected Voice file.",
                         "actions":production_actions,"actionLabels":{"produce":"Create sound with Voice"},"inputSlots":slots,
@@ -1045,7 +1057,8 @@ class ExecutableNativeConstructor:
             "worked_fixtures":deepcopy(configuration.get("worked_fixtures",[])),
             "conformance_suites":deepcopy(configuration.get("conformance_suites",[])),
             "uncertainty":[{"scope":"empirical product quality","status":"unverified"}]}
-        if item.derivative == "E09":
+        if item.derivative in ("E05", "E09"):
             result["profile_id"] = assembly.identity("asterion.profile")
+        if item.derivative == "E09":
             result["provider_models"] = deepcopy(configuration["provider_models"])
         return result
