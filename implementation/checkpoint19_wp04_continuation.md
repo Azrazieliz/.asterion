@@ -1547,6 +1547,14 @@ continuation. No other branch is merged or changed.
   multipliers. General rotating/compliant friction and nonunique loads
   remain separate. Future source fixtures were not executed.
 
+- K01 now can place an independently owned rigid element on an actual
+  verified Character pose through signed mounted-geometry measurements.
+  It pins both reopened native representations and validates the proper
+  rigid placement with disjoint held-out metric observations. Neither
+  representation is merged or rewritten, and collision clearance and
+  general deforming attachments remain separate. Future source fixtures
+  were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

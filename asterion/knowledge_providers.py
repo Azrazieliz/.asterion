@@ -3720,6 +3720,8 @@ class KnowledgeProvider:
         assembly.program("character.pose-glb", compile_character_pose(profile_id, assembly.operation("character.geometry"), articulation),
             ordinary_contract("character", "pose-glb", ["mesh", "pose"], ["mesh", "valid", "native", "anchors", "verification", "source", "scope", "canonicalMutation"]),
             dependencies=[profile_id, assembly.operation("character.geometry")])
+        from .knowledge_character_attachment import install_rigid_attachment
+        install_rigid_attachment(assembly, character, representations, vocal_evidence)
 
         from .knowledge_projection import compile_character_project_graph
         assembly.program("character.project-graph",
