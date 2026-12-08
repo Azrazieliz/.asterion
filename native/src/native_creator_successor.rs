@@ -149,6 +149,31 @@ fn executable_sources_absent(child:&NativeSession,producer:&str,forbidden:&BTree
     }Ok(())
 }
 
+// A named export and a deserializable descriptor are not enough. Bind
+// the signed export's actual native contract chunk to its owned mechanism
+// and to the caller ports used by the existing Creator path.
+fn successor_contract(child:&NativeSession,operation:&str,inputs:&[&str],outputs:&[&str],b:&mut Budget<'_>)->Result<Value>{
+    let reader=&child.source.reader;
+    let export=reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual successor owned export")?;
+    if reader.authority()!=AuthorityState::Authorized||export.object.namespace.to_string()!=child.source.namespace(){
+        return Err("E_AUTHORITY: successor operation must be owned by its signed independent E09".into());
+    }
+    let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual successor mechanism")?;
+    let reference=reader.reference(export.contract)?;
+    b.charge(reference.raw_bytes.div_ceil(32)+1,reference.raw_bytes)?;
+    let actual=reader.get_bounded(reference.digest,b.limits.memory_bytes/8,b.cancellation())?;
+    if actual.kind!=ChunkKind::NATIVE||decode_projection(&actual.bytes,b.limits.memory_bytes/4)?!=mechanism["payload"]["contract"]{
+        return Err("E_INTEGRITY: successor signed export contract differs from actual owned mechanism".into());
+    }
+    let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+    if !contract.effects.is_empty()||inputs.iter().any(|key|!contract.inputs.contains_key(*key))||
+        outputs.iter().any(|key|!contract.outputs.contains_key(*key))||
+        (contract.owner_revision!="self"&&contract.owner_revision!=child.source.revision()){
+        return Err("E_INCOMPATIBLE: actual successor contract cannot serve its required independently owned call path".into());
+    }
+    Ok(json!({"operation":operation,"object":export.object.to_string(),"closure":export.closure.to_string(),
+        "contractChunk":export.contract.to_string(),"contractFingerprint":contract.fingerprint()?}))
+}
 impl NativeSession{
     fn successor_catalog(&self,child:&NativeSession,b:&mut Budget<'_>)->Result<Value>{
         if child.source.reader.manifest().manifest.profile!=Some(Profile::Executable(9)){return Err("E_EVALUATION: actual successor is not E09".into());}
@@ -161,34 +186,41 @@ impl NativeSession{
                 let operations=data[catalog][&derivative].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: actual successor lacks one of the sixteen construction/acquisition providers")?;
                 for operation in operations{
                     b.charge(1,0)?;let operation=operation.as_str().ok_or("E_TYPE: actual successor operation name")?;
-                    let export=child.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: successor provider catalog names an unavailable operation")?;
-                    let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual successor provider body")?;
-                    let _:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
-                    if export.object.namespace.to_string()!=child.source.namespace(){return Err("E_EVALUATION: successor delegates its owned provider to another file".into());}
-                    rows.push(json!({"catalog":catalog,"operation":operation,"object":export.object.to_string(),"closure":export.closure.to_string()}));
+                    let mut contract=if catalog=="portableProviderOperations"{
+                        successor_contract(child,operation,&["evidence","objective","seed","revision","deterministic","mediaAssets","acquiredAssets","acquiredGraphs","fittedKnowledge","reconstruction","retainedVocalKnowledge","inductionCheckpoints"],
+                            &["nativeCandidate","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed"],b)?
+                    }else{successor_contract(child,operation,&["evidence","objective","seed","revision","deterministic"],
+                        &["architectureProposal","derivative","sourceRevision","state","canonicalWrite","acquisitionPerformed","requiredVerification"],b)?};
+                    contract["catalog"]=json!(catalog);rows.push(contract);
                 }
             }entries.insert(derivative,Value::Array(rows));
         }
+        let mut observers=serde_json::Map::new();
         for modality in ["image","audio","video","geometry","text"]{
+            let mut rows=Vec::new();
             let operations=data["observationOperations"][modality].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: actual successor raw-source perception catalog")?;
             for operation in operations{
                 b.charge(1,0)?;let name=operation.as_str().ok_or("E_TYPE: actual raw-source observer name")?;
-                let export=child.source.reader.manifest().manifest.exports.get(name).ok_or("E_INCOMPLETE: actual successor raw-source perception is absent")?;
-                if export.object.namespace.to_string()!=child.source.namespace(){return Err("E_EVALUATION: actual successor observation delegates to external competence".into());}
-                let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual successor observer body")?;
-                let _:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+                rows.push(successor_contract(child,name,&["resource","objective","evidence","seed","revision","deterministic","track","schedule","embeddedImage"],
+                    &["observations","source","state","sourceRevision","sourceBytesPreserved","completeSourceCoverage","canonicalWrite","receiverAdaptation"],b)?);
             }
+            observers.insert(modality.to_owned(),Value::Array(rows));
         }
+        let mut fitters=serde_json::Map::new();
         for derivative in ["K01","K04","K05","K06","E06","E07","E08"]{
+            let mut rows=Vec::new();
             let operations=data["nativeReconstructionOperations"][derivative].as_array().filter(|rows|!rows.is_empty()).ok_or("E_INCOMPLETE: actual successor lacks its derivative-specific native reconstruction fitter")?;
             for operation in operations{
                 let operation=operation.as_str().ok_or("E_TYPE: actual native reconstruction operation")?;
-                let export=child.source.reader.manifest().manifest.exports.get(operation).ok_or("E_INCOMPLETE: actual successor fitter is not independently callable")?;
-                if export.object.namespace.to_string()!=child.source.namespace(){return Err("E_EVALUATION: actual successor fitter depends on predecessor competence".into());}
-                let mechanism=child.source.record("mechanisms",&export.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual successor fitter body")?;
-                let _:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+                rows.push(successor_contract(child,operation,&["evidence","objective","seed","revision"],
+                    &["derivative","sourceRevision","state","evidence","canonicalWrite","acquisitionPerformed"],b)?);
             }
+            fitters.insert(derivative.to_owned(),Value::Array(rows));
         }
+        entries.insert("observationContracts".into(),Value::Object(observers));
+        entries.insert("reconstructionContracts".into(),Value::Object(fitters));
+        let discovery=operative::field(data,"mechanismDiscoveryOperation")?;
+        entries.insert("discoveryContract".into(),successor_contract(child,discovery,&["request"],&["discovery"],b)?);
         if data["nativeAcquisitionOperations"].as_object().is_none_or(|entries|!entries.values().any(|entry|entry["source"]=="owned-architecture-corpus")){
             return Err("E_INCOMPLETE: successor has no actual native new-topology acquisition enrollment".into());
         }
