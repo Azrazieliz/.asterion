@@ -53,7 +53,7 @@ def calibration_program(namespace,plan,operations):
     define("capture",["resources","declared","group"],L([
         ("handle",call("select",V("resources"),declared)),
         ("decoded",bounded_image_projection(V("handle"),plan,extent=extent,channels=4,
-            maximum_pixels=p["maximumObservationPixels"],exact_origin=origin)),
+            maximum_pixels=plan["maximum_source_pixels"],exact_origin=origin)),
         ("metadata",R(sourceBitDepth=G(V("decoded"),"/native/sourceBitDepth"),
             srgbIntent=G(V("decoded"),"/native/srgbIntent"),
             otherColorMetadata=G(V("decoded"),"/native/otherColorMetadata"))),
