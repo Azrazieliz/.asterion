@@ -50,8 +50,18 @@ pub(in crate::native_session) fn admitted(state:&Value,evaluator:&Value)->Result
             preservation["schema"]!="asterion.original-character-operative-preservation/1"||preservation["complete"]!=true||
             preservation["sourceRoot"]!=original["root"]||preservation["candidateRevision"]!=candidate["revision"]||
             preservation["candidateSha256"]!=candidate["candidateSha256"]||
+            preservation["sourceCoverage"]["schema"]!="asterion.original-character-source-coverage/1"||preservation["sourceCoverage"]["complete"]!=true||
+            preservation["sourceCoverage"]!=state["originalSourceCoverage"]||preservation["sourceCoverage"]["sourceRoot"]!=original["root"]||
+            preservation["resolvedPlanDigest"]!=state["originalResolvedPlanDigest"]||
             preservation["comparisons"].as_array().is_none_or(|rows|rows.is_empty()||rows.iter().any(|row|row["equal"]!=true)){
             return Err("E_INCOMPLETE: original Character construction has no matching independent operative preservation witness".into());
+        }
+    }
+    if state["originalResolvedPlan"].is_object(){
+        let digest=operative::digest("original-character-resolved-review-plan",&state["originalResolvedPlan"])?;
+        if state["originalResolvedPlanDigest"]!=digest||state["originalPlanSelection"]["receipt"].is_null()||
+            state["originalPlanSelection"]["reviewer"]!=evaluator["revision"]||state["originalPlanSelection"]["templateDigest"]!=state["planDigest"]{
+            return Err("E_INTEGRITY: source-selected original review must retain its independent plan and invocation receipt".into());
         }
     }
     if let Some(requirements)=state["inductionRequirements"].as_array(){
