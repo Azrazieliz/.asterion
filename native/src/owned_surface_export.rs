@@ -49,7 +49,7 @@ fn compare_texture_bytes(texture:&Value,image:&Value,b:&mut Budget,c:&AtomicBool
     b.live_bytes=state;result
 }
 
-fn verify_materials(expected:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn verify_materials(expected:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let materials=array(&expected["materials"])?;let actual=array(&decoded["document"]["materials"])?;
     if materials.len()!=actual.len(){return Err("E_EXPORT: complete native material catalog changed".into());}
     let present=|v:&Value|if v.is_array(){v.as_array().map_or(0,Vec::len)}else{0};

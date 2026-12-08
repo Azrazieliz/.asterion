@@ -597,6 +597,100 @@ fn verify_context_skin(primitive:&gltf::mesh::Primitive<'_>,part:&Value,binary:&
     Ok(())
 }
 
+fn verify_active_attributes(primitive:&gltf::mesh::Primitive<'_>,part:&Value,binary:&[u8],driven:bool,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    use std::collections::{BTreeMap,BTreeSet};
+    let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
+    let mut uv=BTreeMap::<u32,&Value>::new();let mut colors=BTreeMap::<u32,&Value>::new();
+    if part["texcoords"].is_object()&&part["uvSets"].is_object()&&part["texcoords"]!=part["uvSets"]{
+        return Err("E_EXPORT: conflicting native UV set aliases".into());
+    }
+    if let Some(sets)=part["texcoords"].as_object().or_else(||part["uvSets"].as_object()){
+        for(key,value)in sets{b.charge(4,c)?;b.reserve(96)?;uv.insert(key.parse::<u32>()?,value);}
+    }
+    if !part["uv"].is_null()&&part["uv"].as_array().is_some_and(|v|!v.is_empty()){
+        b.reserve(96)?;uv.entry(0).or_insert(&part["uv"]);
+    }
+    if let Some(sets)=part["colors"].as_object(){
+        for(key,value)in sets{b.charge(4,c)?;b.reserve(96)?;colors.insert(key.parse::<u32>()?,value);}
+    }else if part["colors"].is_array(){b.reserve(96)?;colors.insert(0,&part["colors"]);}
+    let mut seen_uv=BTreeSet::new();let mut seen_colors=BTreeSet::new();
+    let mut tangents=false;
+    for(semantic,_) in primitive.attributes(){
+        match semantic{
+            gltf::Semantic::TexCoords(i)=>{b.reserve(64)?;seen_uv.insert(i);},
+            gltf::Semantic::Colors(i)=>{b.reserve(64)?;seen_colors.insert(i);},
+            gltf::Semantic::Tangents=>{tangents=true;},
+            _=>{},
+        }
+    }
+    if !seen_uv.iter().copied().eq(uv.keys().copied())||!seen_colors.iter().copied().eq(colors.keys().copied()){
+        return Err("E_EXPORT: actual animated surface UV/color attribute universe changed".into());
+    }
+    for (set,values) in uv{
+        let mut observed=reader.read_tex_coords(set).ok_or("E_EXPORT: missing actual UV attribute accessor")?.into_f32();
+        for row in row(values)?{
+            b.charge(8,c)?;
+            if observed.next()!=Some(native_f32::<2>(row)?){return Err("E_EXPORT: decoded retained animated UV coordinate changed".into());}
+        }
+        if observed.next().is_some(){return Err("E_EXPORT: unexpected decoded animated UV rows".into());}
+    }
+    for (set,values) in colors{
+        let mut observed=reader.read_colors(set).ok_or("E_EXPORT: missing actual color attribute accessor")?.into_rgba_f32();
+        for row in row(values)?{
+            b.charge(8,c)?;
+            if observed.next()!=Some(native_f32::<4>(row)?){return Err("E_EXPORT: decoded retained animated vertex color changed".into());}
+        }
+        if observed.next().is_some(){return Err("E_EXPORT: unexpected decoded animated color rows".into());}
+    }
+    let authored=part["tangents"].as_array().filter(|v|!v.is_empty()&&!driven);
+    if tangents!=authored.is_some(){return Err("E_EXPORT: decoded tangent authority differs from the native posed mode".into());}
+    if let Some(authored)=authored{
+        let mut observed=reader.read_tangents().ok_or("E_EXPORT: actual context tangent accessor")?;
+        for value in authored{b.charge(8,c)?;
+            if observed.next()!=Some(native_f32::<4>(value)?){return Err("E_EXPORT: decoded retained context tangents changed".into());}
+        }
+        if observed.next().is_some(){return Err("E_EXPORT: unexpected decoded context tangent rows".into());}
+    }
+    Ok(())
+}
+
+fn observe_material_payloads(source:&Value,document:&gltf::Document,bytes:&[u8],binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    use sha2::{Digest,Sha256};
+    let baseline=b.live_bytes;
+    let result=(||->Result<Value>{
+        let header=bytes.get(12..20).filter(|head| &head[4..8]==b"JSON").ok_or("E_EXPORT: actual conventional material JSON section")?;
+        let size=usize::try_from(u32::from_le_bytes(header[..4].try_into()?))?;
+        let end=20usize.checked_add(size).ok_or("E_LIMIT: decoded appearance JSON extent")?;
+        let json_bytes=bytes.get(20..end).ok_or("E_EXPORT: truncated decoded material JSON section")?;
+        b.reserve(u64::try_from(size)?.checked_mul(96).ok_or("E_LIMIT: decoded appearance JSON tree")?)?;
+        b.charge(u64::try_from(size)?,c)?;
+        let document_json:Value=serde_json::from_slice(json_bytes)?;
+        let inherited=source["sourceGltf"]["images"].as_array().map_or(0,Vec::len);
+        let mut images=Vec::new();
+        for image in document.images(){
+            b.reserve(512)?;b.charge(32,c)?;
+            let gltf::image::Source::View{view,mime_type}=image.source()else{
+                return Err("E_EXPORT: actual animated texture requires portable embedded material bytes".into());};
+            if view.buffer().index()!=0{return Err("E_EXPORT: unexpectedly external decoded texture buffer".into());}
+            let start=view.offset();let end=start.checked_add(view.length()).ok_or("E_LIMIT: actual animated texture extent")?;
+            let payload=binary.get(start..end).ok_or("E_EXPORT: an animated texture is outside the actual binary buffer")?;
+            let mut sha=Sha256::new();
+            for chunk in payload.chunks(65536){b.charge(u64::try_from(chunk.len())?,c)?;sha.update(chunk);}
+            let mut record=json!({"index":image.index(),"mime":mime_type,"sha256":format!("{:x}",sha.finalize()),"state":"materialized"});
+            if image.index()>=inherited{
+                b.reserve(u64::try_from(payload.len())?.checked_mul(48).ok_or("E_LIMIT: actual native texture payload projection")?)?;
+                record["bytes"]=json!({"nativeBytes":payload});
+            }
+            images.push(record);
+        }
+        let decoded=json!({"document":document_json,"images":images});
+        crate::owned_surface::verify_export_materials(source,&decoded,b,c)
+    })();
+    b.live_bytes=baseline;
+    if let Ok(result)=&result{b.reserve(crate::native_program::value_bytes(result,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
+    result
+}
+
 fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Budget,c:&AtomicBool)->Result<std::collections::BTreeSet<usize>>{
     use std::collections::{BTreeMap,BTreeSet};
     let components=row(&source["components"])?;let joints=row(&source["joints"])?;
@@ -642,12 +736,19 @@ fn active_geometry(source:&Value,document:&gltf::Document,binary:&[u8],b:&mut Bu
             if (skinned&&node.skin().is_none_or(|v|v.index()!=0))||(!skinned&&node.skin().is_some()){
                 return Err("E_EXPORT: active animated component uses a different skin authority".into());
             }
+            if node.weights().is_some(){
+                return Err("E_EXPORT: node-level morph overrides would change the actual initial presentation".into());
+            }
+            if !driven.contains(id)&&(mesh.weights().is_some()||mesh.primitives().any(|primitive|primitive.morph_targets().next().is_some())){
+                return Err("E_EXPORT: unchanged context mesh gained an actual morph authority".into());
+            }
             // Driven components already go through this observer with their
             // actual channel. Ordinary visible context geometry also gets its
             // complete independently decoded material/index incidence.
             if !driven.contains(id){
                 let (primitive,_)=world_partition(mesh,part,binary,b,c)?;
                 verify_static_mesh_part(&primitive,part,binary,b,c)?;
+                verify_active_attributes(&primitive,part,binary,false,b,c)?;
                 verify_context_skin(&primitive,part,binary,b,c)?;
             }
         }else{
@@ -738,6 +839,7 @@ fn verify_world_surface(
     }
     if weights.next().is_some(){return Err("E_EXPORT: extra decoded surface morph weight".into());}
     let (primitive,material_partitions)=world_partition(mesh,part,binary,b,c)?;
+    verify_active_attributes(&primitive,part,binary,true,b,c)?;
     let reader=primitive.reader(|buffer|if buffer.index()==0{Some(binary)}else{None});
     let mut targets=reader.read_morph_targets();
     let normal_scratch=u64::try_from(byte_extent(&[indices.len(),256])?)?;
@@ -843,6 +945,7 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         let decoded=gltf::Gltf::from_slice(bytes)?;
         let binary=decoded.blob.as_deref().ok_or("E_EXPORT: verified GLB animation has no binary samples")?;
         let active=active_geometry(source,&decoded.document,binary,b,c)?;
+        let material_observation=observe_material_payloads(source,&decoded.document,bytes,binary,b,c)?;
         let timeline=&source["timeline"];let track=&timeline["coordinatePath"];
         let bindings=row(&track["bindings"])?;let states=row(&track["states"])?;
         let keys=row(&timeline["times"])?;let joints=row(&source["joints"])?;
@@ -962,7 +1065,8 @@ pub(super) fn verify_binary(source:&Value,bytes:&[u8],b:&mut Budget,c:&AtomicBoo
         if used.len()!=bindings.len(){return Err("E_EXPORT: decoded animation dropped retained mechanical coordinates".into());}
         Ok(json!({"scope":"decoded morph normals versus independently derived continuous oriented source normals at corresponding segment phase",
             "method":"outward Bernstein cross/dot bounds; unresolved is not equivalent",
-            "componentBounds":normal_bounds,"activeSceneAndPrimitiveMaterialsObserved":true,"betweenKeyMaterialOrLightingEquivalence":false}))
+            "componentBounds":normal_bounds,"activeSceneAndPrimitiveMaterialsObserved":true,"materialRecordObservation":material_observation,
+            "betweenKeyMaterialOrLightingEquivalence":false}))
     })();
     b.live_bytes=baseline;
     if let Ok(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
@@ -980,7 +1084,9 @@ mod independent_normal_tests{
             json!({"kind":"component","id":"panel","vertex":vertex,"axis":axis,"frame":"world","unit":"m"}))).collect::<Vec<_>>();
         let mut source=json!({"components":[{
             "id":"panel","vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[1.,1.,0.]],
-            "triangles":[[0,1,2],[1,3,2]],"material":0,"faceMaterials":[1,0]}],
+            "triangles":[[0,1,2],[1,3,2]],"uv":[[0.,0.],[1.,0.],[0.,1.],[1.,1.]],
+            "colors":{"0":[[1.,0.,0.,1.],[0.,1.,0.,1.],[0.,0.,1.,1.],[1.,1.,1.,1.]]},
+            "material":0,"faceMaterials":[1,0]}],
             "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind","componentCoordinates":"bind-world",
             "joints":[],"materials":[{"base_color":[1.,0.,0.,1.]},{"base_color":[0.,1.,0.,1.]}],
             "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
@@ -992,6 +1098,16 @@ mod independent_normal_tests{
         let (bytes,observed)=super::super::glb(&source,&mut b,&c).unwrap();
         assert_eq!(observed["componentBounds"][0]["verifiedMaterialPartitionsWithSharedMorphs"],2);
         assert!(verify_binary(&source,&bytes,&mut b,&c).is_ok());
+        assert_eq!(observed["materialRecordObservation"]["materialCount"],2);
+        let mut recolored=source.clone();
+        recolored["components"][0]["colors"]["0"][0][0]=json!(0.25);
+        assert!(verify_binary(&recolored,&bytes,&mut b,&c).is_err());
+        let mut different_uv=source.clone();
+        different_uv["components"][0]["uv"][0][0]=json!(0.25);
+        assert!(verify_binary(&different_uv,&bytes,&mut b,&c).is_err());
+        let mut different_material=source.clone();
+        different_material["materials"][0]["base_color"][0]=json!(0.25);
+        assert!(verify_binary(&different_material,&bytes,&mut b,&c).is_err());
         source["components"][0]["faceMaterials"]=json!([0,1]);
         assert!(verify_binary(&source,&bytes,&mut b,&c).is_err());
     }

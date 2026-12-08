@@ -393,6 +393,8 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
     if let Some(components)=mesh["components"].as_array(){
         normalized["parts"]=json!(components.iter().map(|component|{
             let mut part=component.clone();part["name"]=component["id"].clone();part["faces"]=component["triangles"].clone();
+            if part["texcoords"].is_null()&&part["uvSets"].is_object(){part["texcoords"]=part["uvSets"].clone();}
+            if part["colors"].is_array(){part["colors"]=json!({"0":part["colors"]});}
             if let Some(joints)=component.get("joint_indices").filter(|value|value.as_array().is_some_and(|rows|!rows.is_empty())){part["joints"]=joints.clone();}
             else if let Some(record)=part.as_object_mut(){record.remove("joint_indices");record.remove("joints");record.remove("weights");}part
         }).collect::<Vec<_>>());
@@ -436,6 +438,9 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<(Vec<u8>,Value)>{
             // in the retained native construction, not in this baked node.
             let record=part.as_object_mut().ok_or("E_TYPE: actual cloth part")?;
             record.remove("joints");record.remove("weights");record.remove("joint_indices");
+            // Native posed world surfaces derive tangent basis from the
+            // actual deformed surface and UVs, not rest-pose tangent fields.
+            record.remove("tangents");
         }
     }
     let mesh=&normalized;

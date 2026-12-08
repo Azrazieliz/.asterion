@@ -213,5 +213,9 @@ pub fn prepare(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&A
     })();b.live_bytes=scope;if let Ok(value)=&result{let size=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(size.div_ceil(16)+1,c)?;b.reserve(size)?;}result
 }
 
+pub(crate) fn verify_export_materials(expected:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    export::verify_materials(expected,decoded,b,c)
+}
+
 fn has_texture(value:&Value)->bool{match value{Value::Object(fields)=>fields.iter().any(|(key,value)|key.ends_with("Texture")||has_texture(value)),
     Value::Array(values)=>values.iter().any(has_texture),_=>false}}

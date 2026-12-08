@@ -960,6 +960,14 @@ continuation. No other branch is merged or changed.
   same surgical revision and independently checked against their limits.
   Future source fixture rejects a two-fan pinched vertex; no run.
 
+- E04's conventional alternate now independently compares active decoded
+  UV, vertex color and applicable tangent fields, actual embedded material
+  records, texture payloads and sampler authority through the E03 material
+  observer. It rejects unowned node morph defaults and morphs on unchanged
+  surroundings. Baked final-world surfaces use the native geometry/UV
+  tangent policy rather than retained rest tangents. Static appearance
+  binding is not time-continuous lighting equivalence. Fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
