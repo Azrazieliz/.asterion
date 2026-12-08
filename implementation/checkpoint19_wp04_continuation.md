@@ -58,14 +58,15 @@ continuation. No other branch is merged or changed.
   from representable linear/cubic mechanical tracks to conventional channels,
   reconstructing untouched axes and retaining Hermite tangents. Unsupported
   components, quaternion paths and unrepresentable clocks still fail closed.
-  E04 still does not advertise an alternate until decoded-byte equivalence
-  is independently checked. See `native/src/owned_codec_mechanical_glb.rs`.
+  E04 now advertises this subset only after decoded-byte curve agreement. See `native/src/owned_codec_mechanical_glb.rs`.
 
 - Representable direct GLB motion is independently reopened from its
   actual bytes. The decoder compares complete target/clock coverage and
   bounds the difference across linear/cubic translation and scale segments
-  using Bernstein controls, including non-key differences. E04 packaging
-  still needs a typed optional export outcome for unsupported scenes.
+  using Bernstein controls, including non-key differences. E04 packages the
+  verified subset and leaves unsupported alternates unavailable without
+  suppressing native or raster animation. Unsupported formats are distinct
+  from malformed input, budget failures and cancellation.
 
 ## Open entry points
 

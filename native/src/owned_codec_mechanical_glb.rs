@@ -1,13 +1,20 @@
 //! Lower representable local mechanical trajectories to ordinary glTF TRS
 //! channels. Retained generalized coordinates remain the source of truth.
 //! Unsupported surface/quaternion paths never become stationary exports.
-use super::{byte_extent,glb_times,number,Budget,Result,Value};
+use super::{byte_extent,number,Budget,Result,Value};
 use serde_json::json;
 use std::{collections::BTreeMap,sync::atomic::AtomicBool};
 
-fn unsupported(why:&str)->Box<dyn std::error::Error>{
-    format!("E_CAPABILITY: equivalent GLB encoding of the retained mechanical coordinate path: {why}").into()
+#[derive(Debug)]
+pub(super) struct Unavailable(&'static str);
+impl std::fmt::Display for Unavailable{
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{
+        write!(f,"E_CAPABILITY: equivalent GLB encoding of the retained mechanical coordinate path: {}",self.0)
+    }
 }
+impl std::error::Error for Unavailable{}
+fn unsupported(why:&'static str)->Box<dyn std::error::Error>{Box::new(Unavailable(why))}
+
 fn index(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: mechanical GLB index")?)?)}
 fn row(value:&Value)->Result<&[Value]>{value.as_array().map(Vec::as_slice).ok_or_else(||"E_TYPE: mechanical GLB array".into())}
 
@@ -36,14 +43,16 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
     }
     b.reserve(u64::try_from(byte_extent(&[source_times.len(),32])?)?)?;
     b.charge(u64::try_from(byte_extent(&[source_times.len(),128])?)?,c)?;
-    let times=glb_times(&timeline["times"])?;
-    for (i,key) in source_times.iter().enumerate(){
+    let mut times=Vec::new();times.try_reserve_exact(source_times.len())?;
+    for key in source_times{
         b.charge(1,c)?;
         let n=key["numerator"].as_u64().ok_or("E_CLOCK: native GLB rational numerator")?;
         let d=key["denominator"].as_u64().filter(|v|*v!=0).ok_or("E_CLOCK: native GLB rational denominator")?;
-        if f64::from(times[i])!=(n as f64/d as f64){
-            return Err(unsupported("this profile requires keys exactly representable in the GLB float clock"));
+        let time=n as f64/d as f64;let encoded=time as f32;
+        if !encoded.is_finite()||f64::from(encoded)!=time||times.last().is_some_and(|last|*last>=encoded){
+            return Err(unsupported("this profile requires strictly increasing keys exactly representable in the GLB float clock"));
         }
+        times.push(encoded);
     }
     if times[0]!=0.{return Err("E_CLOCK: mechanical GLB timeline origin".into());}
     for (i,segment) in segments.iter().enumerate(){
@@ -56,7 +65,29 @@ pub(super) fn lower(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Option<Valu
             return Err(unsupported("numerical Hermite and GLB clocks do not coincide"));
         }
     }
+    if mesh["matrixConvention"]!="row-major"||mesh["skinConvention"]!="world-joint-times-inverse-bind"
+        ||mesh["componentCoordinates"]!="bind-world"{
+        return Err(unsupported("the source frame, inverse-bind and skin conventions are not admitted"));
+    }
+    for component in row(&mesh["components"])?{
+        b.charge(32,c)?;
+        if component.get("transform").is_some_and(|v|!v.is_null())
+            ||component["morphTargets"].as_array().is_some_and(|v|!v.is_empty())
+            ||component["morph_targets"].as_array().is_some_and(|v|!v.is_empty()){
+            return Err(unsupported("base component transform or morph must be represented before offering an alternate"));
+        }
+    }
     let joints=row(&mesh["joints"])?;
+    for (i,joint) in joints.iter().enumerate(){
+        b.charge(16,c)?;
+        if !joint["parent"].is_null()&&!joint["parent"].as_u64().is_some_and(|p|p<i as u64){
+            return Err(unsupported("joint hierarchy is not lowered to conventional parent indexes"));
+        }
+        if joint.get("angle").is_some_and(|v|!v.is_null())&&joint["rotation"].is_null(){
+            return Err(unsupported("an axis-angle rest orientation must first be projected without changing the pose"));
+        }
+    }
+
     let extent=u64::try_from(byte_extent(&[bindings.len(),192])?)?;
     b.reserve(extent)?;
     let mut groups=BTreeMap::<(usize,&str),[Option<usize>;3]>::new();
@@ -127,6 +158,8 @@ mod tests{
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<21);
         let a=json!({"numerator":0,"denominator":1});let z=json!({"numerator":1,"denominator":1});
         let mut mesh=json!({"joints":[{"id":"wrist","translation":[2.,3.,4.]}],
+            "matrixConvention":"row-major","skinConvention":"world-joint-times-inverse-bind",
+            "componentCoordinates":"bind-world","components":[],
             "timeline":{"channels":[],"cloth":[],"times":[a,z],"duration":z,"coordinatePath":{
                 "schema":"asterion.mechanical-coordinate-trajectory/1","interpolation":"cubic-hermite",
                 "states":[{"coordinates":[2.],"velocity":[4.]},{"coordinates":[2.],"velocity":[-4.]}],
@@ -147,6 +180,11 @@ mod tests{
         assert!(verify_binary(&wrong,&encoded,&mut b,&c).is_err());
         mesh["timeline"]["coordinatePath"]["bindings"][0]["kind"]=json!("component");
         assert!(lower(&mesh,&mut b,&c).is_err());
+        let unavailable=super::super::encode(&json!({"schema":"asterion.codec/1","format":"glb","input":"media",
+            "optionalMechanicalExport":true}),&json!({"media":mesh}),&mut b,&c).unwrap();
+        assert_eq!(unavailable["state"],"unavailable");
+        assert!(unavailable["artifact"].is_null());
+
     }
 }
 

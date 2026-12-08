@@ -133,6 +133,8 @@ class ExecutableNativeConstructor:
                 "audio":["audio","sampleRate","sourceSha256","native"],
                 "video":["frames","positions","durations","sourceSha256","native"],
                 "text":["text"],"json":["value","sourceSha256"],"glb":["parts","nodes","skins","animations","images","document","nativeBytes","sourceSha256"]}.get(format_,[]) if kernel=="media.decode" else ["bytes","mime","sha256","format",*(["metadata"] if format_=="gif" or settings.get("layout")=="image-tiles" else [])]
+            if settings.get("optionalMechanicalExport"):
+                outputs=["state","status","artifact"]
             codecs.append({"operation":name,"program":{"schema":"asterion.codec/1","format":format_,"input":input_,**settings},
                 "kernel":kernel,"max_input_bytes":maximum_input,
                 "contract":contract(name,["bytes","track","schedule"] if kernel=="media.decode" and format_=="video" else ["bytes","track"] if kernel=="media.decode" and format_=="audio" else ["bytes"] if kernel=="media.decode" else [input_,"durations"] if format_ in ("apng","gif","ugoira","mov") else [input_],
@@ -389,7 +391,7 @@ class ExecutableNativeConstructor:
                                 "absoluteMetres":1e-5,"relative":4e-6},
                             "viewInput":"view","extentInput":"extent","maximumExtent":[extent[2],extent[1]],"outputs":["rgba"]},
                             "kernel":"media.render","max_input_bytes":maximum_input,"contract":contract(native_entries["spatial_render"],["scene","view","extent","collisionGeometry"],["width","height","rgba","metadata","work","alpha","colorSpace"])})
-                        native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb")
+                        native_entries["spatial_glb"]=codec(prefix+"spatial-glb","glb",optionalMechanicalExport=True)
                         for name in ("apng","gif","ugoira","mov"):
                             native_entries["spatial_"+name]=codec(prefix+"spatial-"+name,name,layout="RGBA8",plays=0,**({"gifPolicy":gif} if name=="gif" else {}))
                         spatial_defaults={**defaults,"nativeScene":None,"nativeDynamics":None,"view":None,"motionSources":[],"sourcePose":spatial["source_pose"]}

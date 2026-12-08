@@ -617,6 +617,29 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
         let hash=format!("{:x}",Sha256::digest(&bytes));
         return Ok(json!({"bytes":{"nativeBytes":bytes},"mime":"image/gif","sha256":hash,"format":"gif","metadata":metadata}));
     }
+    if format=="glb"&&program["optionalMechanicalExport"]==true{
+        if !input.pointer("/timeline/coordinatePath").is_some_and(Value::is_object){
+            return Err("E_TYPE: optional mechanical GLB requires its native coordinate trajectory".into());
+        }
+        let baseline=b.live_bytes;
+        return match glb(input,b,c){
+            Ok(bytes)=>{
+                b.charge(u64::try_from(bytes.len())?,c)?;
+                let hash=format!("{:x}",Sha256::digest(&bytes));
+                Ok(json!({"state":"available","status":{"motion":"decoded-linear-or-cubic-local-joint-curve-agreement"},
+                    "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
+            }
+            Err(error)=>{
+                b.live_bytes=baseline;
+                // Unsupported representation is an optional result, not a
+                // cancellation, budget retry, or malformed source exception.
+                b.charge(1,c)?;
+                if error.is::<mechanical_glb::Unavailable>(){
+                    Ok(json!({"state":"unavailable","status":{"reason":error.to_string()},"artifact":null}))
+                }else{Err(error)}
+            }
+        };
+    }
     let(bytes,mime)=match format{
         "png"|"apng"|"ugoira"|"mov"=>{let(frames,w,h)=pixels(program,input,b,c)?;let bytes=match format{
             "png"=>{if frames.len()!=1{return Err("E_TYPE: still image frame count".into());}png(&frames[0],w,h)?},
