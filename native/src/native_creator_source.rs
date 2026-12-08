@@ -441,6 +441,7 @@ impl NativeSession{
             if retained>b.limits.memory_bytes/8{return Err("E_RESOURCE_EXHAUSTED: actual complete evidence context".into());}
             reservations.push(self.reserve_external(bytes)?);observed.push(observation);
         }
+        self.creator_calibration_enrollment(configuration,request,&mut observed,b,cancel)?;
         Ok((Value::Array(observed),Value::Object(media)))
     }
 
@@ -564,6 +565,9 @@ impl NativeSession{
         if operation.is_none()&&needs_fit{return Err("E_INCOMPLETE: actual derivative-specific native reconstruction mechanism is not enrolled".into());}
         if request["mode"]=="original"&&request["evidence"].as_array().is_some_and(Vec::is_empty){state["phase"]=json!("assembly");return Ok(());}
         let Some(operation)=operation else{state["phase"]=json!("assembly");return Ok(());};
+        // Re-open independently signed calibration evidence on every fit
+        // continuation; a retained checkpoint cannot extend expired rights.
+        self.creator_calibration_enrollment(configuration,&request,state["sourceEvidence"].as_array_mut().ok_or("E_EVIDENCE: actual reconstruction sources")?,b,cancel)?;
         state["fittingOperation"]=json!(operation);
         let output=self.invoke_metered(&json!({"operation":operation,"revision":self.source.revision(),"seed":request["seed"],"inputs":{
             "evidence":state["sourceEvidence"],"objective":request["objective"],"seed":request["seed"],"revision":self.source.revision()}}),b,cancel.clone())?;
