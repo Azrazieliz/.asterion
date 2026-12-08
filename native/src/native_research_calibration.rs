@@ -92,6 +92,29 @@ fn review_region(s:&Value,candidate:&str,root:&Value,region:&Value,digest:&Value
     matched.ok_or_else(||"E_EVIDENCE: actual grounded review region absent".into())
 }
 impl NativeSession{
+    // A score-free transfer request is not a calibration grant. The
+    // separately authorized host must still sign actual source-use rights.
+    pub(super) fn research_portrait_calibration_requirements(&self,c:&Value,s:&Value,q:&Value,b:&mut Budget<'_>)->Result<Value>{
+        let grant=&c["portraitCalibrationCapture"];
+        if grant["enabled"]!=true{return Err("E_PERMISSION: separately approved calibration-evidence transfer is required".into());}
+        let consumer=operative::field(grant,"consumerNamespace")?;NamespaceId::from_str(consumer)?;
+        let (portrait,record)=prediction(s,q,b)?;
+        let payload=feature_payload(portrait,record)?;
+        let left=source_binding(s,&payload["sourceRoots"][0],&portrait["receipt"],b)?;
+        let right=source_binding(s,&payload["sourceRoots"][1],&record["referenceReceipt"],b)?;
+        if !group_set(&left)?.is_disjoint(&group_set(&right)?){return Err("E_EVIDENCE: calibration pair reuses original work lineage".into());}
+        let pair=&payload["sourcePair"];
+        // Confirm exact independently reviewable masks already exist, without
+        // returning predictions or candidate identity to the blind reviewer.
+        review_region(s,operative::field(q,"candidate")?,&pair["left"]["sha256"],&pair["left"]["region"],&pair["left"]["maskDigest"],b)?;
+        review_region(s,operative::field(record,"referenceCandidate")?,&pair["right"]["sha256"],&pair["right"]["region"],&pair["right"]["maskDigest"],b)?;
+        let required=json!({"schema":"asterion.research-calibration-use-grant/1","run":s["id"],"scope":s["scope"],
+            "consumer":consumer,"purpose":"recognition-calibration","comparison":q["comparison"],"sources":[left,right],"retention":["local","export"]});
+        let result=json!({"protocol":"asterion.research-portrait-calibration-requirements/1","run":s["id"],"sequence":s["sequence"],
+            "issuer":c["hostIssuer"],"required":required,"sourcePair":pair,"requiresSeparateSourceRights":true,
+            "predictionScoresSupplied":false,"labelSupplied":false,"canonicalWrite":false});
+        b.output(&result)?;Ok(result)
+    }
     pub(super) fn research_capture_portrait_prediction(&self,c:&Value,work:&Work,s:&mut Value,q:&Value,b:&mut Budget<'_>,cancel:&AtomicBool)->Result<Value>{
         let grant=&c["portraitCalibrationCapture"];
         if grant["enabled"]!=true{return Err("E_PERMISSION: separately approved calibration-evidence transfer is required".into());}
