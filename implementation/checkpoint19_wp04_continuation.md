@@ -500,6 +500,15 @@ continuation. No other branch is merged or changed.
   retaining disconnected components independently without naming them
   semantically. Semantic discovery and cross-view extraction stay open.
 
+- K01 `character.surface.infer-silhouette-hull` carves bounded actual
+  metric cells from independently registered full silhouettes, rejects a grid
+  that merely clips the unknown volume, and verifies coverage and overfill
+  against disjoint held-out views. It exposes a vertex/triangle outer
+  envelope as an editable candidate, without claiming physical occupancy,
+  manifold topology, actual hidden concavity or a canonical update. The
+  operation needs exact signed `nativeSilhouetteHull.witnesses` referring to
+  calibrated silhouette records, not arbitrary supplied camera masks.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
@@ -508,7 +517,7 @@ continuation. No other branch is merged or changed.
   profiles are still open. Enter at `native/src/owned_mechanics_collision.rs`,
   `native/src/scene_dynamic.rs` and `native/src/owned_surface_export.rs`.
 - K01 / ASRC-012: automatic semantic regions and hidden textured/material
-  completion beyond isolated charts/patches; continue from
+  completion beyond isolated charts/patches and silhouette envelopes; continue from
   `native/src/owned_plate_observation.rs` and K01 native surface completion.
 - E03/E04: scoped topology/material changes, dynamic and long Motion-bound
   planar kinematic correction, independent standalone long-loop synthesis, within-stage force-based planar

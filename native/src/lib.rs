@@ -33,6 +33,7 @@ mod owned_animation_stream;
 mod owned_spatial_edit;
 mod owned_animation_windows;
 mod owned_character_completion;
+mod owned_character_hull;
 mod owned_surface_edit;
 pub(crate) mod owned_json;
 pub mod owned_signal;

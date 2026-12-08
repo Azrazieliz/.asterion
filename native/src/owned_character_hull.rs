@@ -1,0 +1,273 @@
+//! Conservative K01 metric silhouette carving with independent view checks.
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::collections::{BTreeMap,BTreeSet};
+use std::sync::atomic::AtomicBool;
+
+type Point=[f64;3];
+type Grid=[usize;3];
+type Matrix=[[f64;4];3];
+
+fn positive(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()&&*v>0.).ok_or_else(||"E_TYPE: positive calibrated silhouette policy".into())}
+fn count(v:&Value)->Result<usize>{Ok(usize::try_from(v.as_u64().ok_or("E_TYPE: actual silhouette count")?)?)}
+fn values(v:&Value,n:usize)->Result<&[Value]>{Ok(v.as_array().filter(|v|v.len()==n).ok_or("E_TYPE: actual silhouette coordinate extent")?)}
+fn scalar(v:&Value)->Result<f64>{v.as_f64().filter(|v|v.is_finite()).ok_or_else(||"E_TYPE: finite silhouette coordinate".into())}
+fn tuple<const N:usize>(v:&Value)->Result<[f64;N]>{let row=values(v,N)?;let mut result=[0.;N];for i in 0..N{result[i]=scalar(&row[i])?;}Ok(result)}
+fn product(grid:Grid)->Result<usize>{grid.into_iter().try_fold(1,|a,q|a.checked_mul(q).ok_or_else(||"E_LIMIT: admitted silhouette grid extent".into()))}
+fn cross(a:Point,z:Point)->Point{[a[1]*z[2]-a[2]*z[1],a[2]*z[0]-a[0]*z[2],a[0]*z[1]-a[1]*z[0]]}
+fn dot(a:Point,z:Point)->f64{(0..3).map(|k|a[k]*z[k]).sum()}
+fn normal(a:Point)->Option<Point>{let n=a[0].hypot(a[1]).hypot(a[2]);(n.is_finite()&&n>0.).then(||a.map(|v|v/n))}
+fn block(g:Grid,linear:usize)->Grid{[linear%g[0],linear/g[0]%g[1],linear/g[0]/g[1]]}
+fn index(g:Grid,p:Grid)->usize{(p[2]*g[1]+p[1])*g[0]+p[0]}
+
+struct View<'a>{width:usize,height:usize,matrix:Matrix,integral:Vec<u64>,silhouette:Vec<bool>,source:&'a str,heldout:bool}
+impl View<'_>{
+    fn area(&self,[x0,y0,x1,y1]:[usize;4])->u64{
+        let pitch=self.width+1;
+        (self.integral[y1*pitch+x1]-self.integral[y0*pitch+x1])-
+            (self.integral[y1*pitch+x0]-self.integral[y0*pitch+x0])
+    }
+}
+fn projection(matrix:&Matrix,p:Point)->[f64;3]{
+    std::array::from_fn(|r|matrix[r][3]+(0..3).map(|k|p[k]*matrix[r][k]).sum::<f64>())
+}
+fn centre_ray(matrix:&Matrix,point:Point,near:f64)->Option<Point>{
+    let h=projection(matrix,point);
+    if h[2]<=near||h.iter().any(|v|!v.is_finite()){return None;}
+    let grad=|row|std::array::from_fn(|axis|matrix[row][axis]-h[row]/h[2]*matrix[2][axis]);
+    normal(cross(grad(0usize),grad(1usize)))
+}
+fn projection_enclosure(matrix:&Matrix,p:Point)->Option<[[f64;2];3]>{
+    let h=projection(matrix,p);
+    let mut bounds=[[0.;2];3];
+    for r in 0..3{
+        let absolute=matrix[r][3].abs()+(0..3).map(|k|(p[k]*matrix[r][k]).abs()).sum::<f64>();
+        // Outward arithmetic allowance above the eight operations per
+        // homogeneous coordinate; nonrepresentable scale stays unresolved.
+        let error=absolute*(32.*f64::EPSILON)+32.*f64::MIN_POSITIVE;
+        bounds[r]=[h[r]-error,h[r]+error];
+        if bounds[r].iter().any(|v|!v.is_finite()){return None;}
+    }
+    Some(bounds)
+}
+
+fn projection_box(view:&View<'_>,base:Point,cell:f64,near:f64,margin:f64)->Option<[usize;4]>{
+    let mut lo=[f64::INFINITY;2];let mut hi=[f64::NEG_INFINITY;2];
+    for ordinal in 0..8{
+        let p=std::array::from_fn(|k|base[k]+if ordinal&(1<<k)==0{0.}else{cell});
+        let h=projection_enclosure(&view.matrix,p)?;
+        if h[2][0]<=near{return None;}
+        for k in 0..2{
+            for numerator in h[k]{for denominator in h[2]{
+                let u=numerator/denominator;if !u.is_finite(){return None;}
+                let error=u.abs()*(8.*f64::EPSILON)+8.*f64::MIN_POSITIVE;
+                lo[k]=lo[k].min(u-error);hi[k]=hi[k].max(u+error);
+            }}
+        }
+    }
+    // A projective ratio over a convex cell with positive depth takes
+    // extrema at vertices. Expand before converting to the calibrated pixel
+    // domain. Outside-view cells stay unresolved rather than being carved.
+    let x0=(lo[0]-margin).floor();let y0=(lo[1]-margin).floor();
+    let x1=(hi[0]+margin).floor()+1.;let y1=(hi[1]+margin).floor()+1.;
+    if x0<0.||y0<0.||x1>view.width as f64||y1>view.height as f64{return None;}
+    Some([x0 as usize,y0 as usize,x1 as usize,y1 as usize])
+}
+fn view<'a>(v:&'a Value,p:&Value,maximum:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<View<'a>>{
+    if v["schema"]!="asterion.character-calibrated-silhouette/1"||v["completeSilhouette"]!=true||
+        v["pixelConvention"]!="top-left-pixel-cell"||v["units"]!="m"{return Err("E_TYPE: complete registered Character silhouette witness".into());}
+    let source=v["evidenceRoot"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact silhouette source root")?;
+    let extent=values(&v["extent"],2)?;let width=count(&extent[0])?;let height=count(&extent[1])?;
+    if width==0||height==0{return Err("E_RANGE: positive silhouette raster extent".into());}
+    let pixels=width.checked_mul(height).ok_or("E_LIMIT: silhouette pixel domain")?;
+    *maximum=maximum.checked_sub(pixels).ok_or("E_LIMIT: aggregate silhouette raster evidence pixel grant")?;
+    let pitch=width.checked_add(1).ok_or("E_LIMIT: silhouette integral row")?;
+    let integral_size=pitch.checked_mul(height.checked_add(1).ok_or("E_LIMIT: silhouette integral height")?).ok_or("E_LIMIT: silhouette integral extent")?;
+    b.reserve(u64::try_from(integral_size)?.checked_mul(8).and_then(|v|v.checked_add(u64::try_from(pixels).ok()?.checked_mul(2)?))
+        .ok_or("E_LIMIT: silhouette mask and directed integral scratch")?)?;
+    let mut silhouette=vec![false;pixels];let mut last=None;
+    let spans=v["spans"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: nonempty actual silhouette runs")?;
+    if spans.len()>count(&p["maximumRunsPerView"])?{return Err("E_LIMIT: actual silhouette run count".into());}
+    for run in spans{
+        let fields=values(run,3)?;let y=count(&fields[0])?;let a=count(&fields[1])?;let z=count(&fields[2])?;
+        if y>=height||a>=z||z>width||last.is_some_and(|(previous,stop)|y<previous||y==previous&&a<stop){
+            return Err("E_SCOPE: ordered disjoint silhouette runs do not match their source extent".into());
+        }
+        b.charge(u64::try_from(z-a)?.checked_add(8).ok_or("E_LIMIT: actual silhouette run work")?,c)?;
+        silhouette[y*width+a..y*width+z].fill(true);last=Some((y,z));
+    }
+    let mut integral=vec![0u64;integral_size];
+    for y in 0..height{
+        b.charge(u64::try_from(width)?.checked_mul(4).ok_or("E_LIMIT: actual silhouette integral work")?,c)?;
+        let mut occupied=0u64;
+        for x in 0..width{
+            occupied+=u64::from(silhouette[y*width+x]);
+            integral[(y+1)*pitch+x+1]=integral[y*pitch+x+1]+occupied;
+        }
+    }
+    let rows=values(&v["camera"],3)?;
+    let heldout=match v["partition"].as_str(){Some("fit")=>false,Some("heldout")=>true,_=>return Err("E_EVIDENCE: explicit view partition".into())};
+    Ok(View{width,height,matrix:[tuple(&rows[0])?,tuple(&rows[1])?,tuple(&rows[2])?],integral,silhouette,source,heldout})
+}
+fn unresolved(reason:&str,context:Value)->Value{
+    json!({"state":"unresolved","reason":reason,"details":context,"canonicalMutation":false,"representation":null})
+}
+const SIDES:[[[usize;3];4];6]=[
+    [[0,0,0],[0,0,1],[0,1,1],[0,1,0]],[[1,0,0],[1,1,0],[1,1,1],[1,0,1]],
+    [[0,0,0],[1,0,0],[1,0,1],[0,0,1]],[[0,1,0],[0,1,1],[1,1,1],[1,1,0]],
+    [[0,0,0],[0,1,0],[1,1,0],[1,0,0]],[[0,0,1],[1,0,1],[1,1,1],[0,1,1]],
+];
+pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let raw=request["views"].as_array().filter(|v|v.len()>=3).ok_or("E_EVIDENCE: multi-view and heldout silhouette witnesses")?;
+    let frame=request["frame"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: exact metric reconstruction frame")?;
+    let component=request["component"].as_str().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual Character component scope")?;
+    if raw.len()>count(&policy["maximumViews"])?{return Err("E_LIMIT: actual silhouette view count".into());}
+    let origin=tuple::<3>(&request["origin"])?;let cell=positive(&request["cellMetres"])?;
+    let axes=values(&request["grid"],3)?;let grid=[count(&axes[0])?,count(&axes[1])?,count(&axes[2])?];
+    let cells=product(grid)?;if cells==0||cells>count(&policy["maximumCells"])?{return Err("E_LIMIT: actual silhouette grid".into());}
+    let near=positive(&policy["minimumDepth"])?;let margin=positive(&policy["projectionMarginPixels"])?;
+    let smallest_angle=positive(&policy["minimumRaySeparationSine"])?;
+    let minimum_coverage=positive(&policy["minimumHeldoutCoverage"])?;
+    let maximum_overfill=positive(&policy["maximumHeldoutOverfill"])?;
+    if smallest_angle>1.||minimum_coverage>1.||maximum_overfill>1.{return Err("E_RANGE: silhouette verification policy".into());}
+    let mut pixels=count(&policy["maximumEvidencePixels"])?;
+    let mut views=Vec::new();views.try_reserve_exact(raw.len())?;
+    let mut roots=BTreeSet::new();let mut fit_captures=BTreeSet::new();let mut check_captures=BTreeSet::new();
+    let mut fit_works=BTreeSet::new();let mut check_works=BTreeSet::new();
+    for row in raw{
+        b.charge(1,c)?;
+        if row["frame"]!=frame||row["component"]!=component{return Err("E_SCOPE: actual registered Character frame and identity differ".into());}
+        let observed=view(row,policy,&mut pixels,b,c)?;
+        if !roots.insert(observed.source){return Err("E_EVIDENCE: repeated actual silhouette bytes".into());}
+        let (captures,works)=if observed.heldout{(&mut check_captures,&mut check_works)}else{(&mut fit_captures,&mut fit_works)};
+        let work=row["sourceWork"].as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: actual silhouette source work")?;
+        if works.insert(work){b.reserve(384)?;}
+        let lineage=row["captureLineage"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: silhouette capture lineage")?;
+        for capture in lineage{
+            b.charge(64,c)?;let capture=capture.as_str().filter(|v|!v.is_empty()&&v.len()<=256).ok_or("E_EVIDENCE: actual silhouette capture lineage")?;
+            if captures.insert(capture){b.reserve(384)?;}
+        }
+        views.push(observed);
+    }
+    if check_works.is_empty()||!fit_works.is_disjoint(&check_works)||!fit_captures.is_disjoint(&check_captures){
+        return Err("E_EVIDENCE: independent heldout silhouette lineage is missing or reused".into());
+    }
+    b.reserve(u64::try_from(views.len())?.checked_mul(64).ok_or("E_LIMIT: actual fit camera direction scratch")?)?;
+    let center=std::array::from_fn(|k|origin[k]+(grid[k]as f64*cell)*0.5);
+    let directions=views.iter().filter(|v|!v.heldout).filter_map(|v|centre_ray(&v.matrix,center,near)).collect::<Vec<_>>();
+    let mut calibrated=false;
+    for (i,&first) in directions.iter().enumerate(){for &second in &directions[i+1..]{
+        b.charge(12,c)?;let n=cross(first,second);if dot(n,n)>=smallest_angle*smallest_angle{calibrated=true;}
+    }}
+    if !calibrated{return Ok(unresolved("unidentifiable-fit-camera-baseline",Value::Null));}
+    b.reserve(u64::try_from(cells)?.checked_mul(4).ok_or("E_LIMIT: actual silhouette cell states")?)?;
+    let position=|p:Grid|->Point{std::array::from_fn(|k|origin[k]+p[k]as f64*cell)};
+    let mut possible=vec![true;cells];let mut unresolved_cells=0usize;
+    for (i,keep) in possible.iter_mut().enumerate(){
+        let base=position(block(grid,i));let mut covered=false;
+        for v in views.iter().filter(|v|!v.heldout){
+            b.charge(448,c)?;
+            if let Some(bounds)=projection_box(v,base,cell,near,margin){
+                covered=true;
+                if v.area(bounds)==0{*keep=false;break;}
+            }
+        }
+        if *keep&&!covered{unresolved_cells+=1;}
+    }
+    b.charge(u64::try_from(cells)?,c)?;
+    let count_possible=possible.iter().filter(|v|**v).count();
+    if count_possible==0||unresolved_cells>0{return Ok(unresolved("inconsistent-silhouette-or-unseen-domain",
+        json!({"possibleCells":count_possible,"unseenCells":unresolved_cells})));}
+    // No implicit capping by the user-supplied metric domain. If evidence
+    // allows possible material on a grid wall, the hull is not identified.
+    for (i,_) in possible.iter().enumerate().filter(|(_,keep)|**keep){
+        b.charge(4,c)?;let p=block(grid,i);
+        if (0..3).any(|axis|p[axis]==0||p[axis]+1==grid[axis]){
+            return Ok(unresolved("silhouettes-do-not-bound-the-requested-metric-domain",json!({"boundaryCell":p})));
+        }
+    }
+    let mut checks=Vec::new();
+    for v in views.iter().filter(|v|v.heldout){
+        let size=v.silhouette.len();let bytes=u64::try_from(size)?;
+        b.reserve(bytes)?;let mut projected=vec![false;size];
+        for (i,_) in possible.iter().enumerate().filter(|(_,keep)|**keep){
+            b.charge(448,c)?;
+            let Some([x0,y0,x1,y1])=projection_box(v,position(block(grid,i)),cell,near,margin)else{
+                return Ok(unresolved("heldout-cannot-observe-possible-surface",json!({"source":v.source})));
+            };
+            for y in y0..y1{b.charge(u64::try_from(x1-x0)?,c)?;projected[y*v.width+x0..y*v.width+x1].fill(true);}
+        }
+        b.charge(bytes.checked_mul(4).ok_or("E_LIMIT: heldout silhouette compare work")?,c)?;
+        let mut agreement=0usize;let mut overfill=0usize;let mut actual=0usize;let mut emitted=0usize;
+        for (&candidate,&observed) in projected.iter().zip(&v.silhouette){
+            agreement+=usize::from(candidate&&observed);overfill+=usize::from(candidate&&!observed);
+            actual+=usize::from(observed);emitted+=usize::from(candidate);
+        }
+        drop(projected);b.release(bytes);
+        let coverage=agreement as f64/actual.max(1)as f64;let extra=overfill as f64/emitted.max(1)as f64;
+        let receipt=json!({"source":v.source,"coverage":coverage,"outerProjectionOverfill":extra,
+            "projectedPixels":emitted,"observedPixels":actual});
+        if coverage<minimum_coverage||extra>maximum_overfill{
+            return Ok(unresolved("independent-heldout-silhouette-does-not-support-hull",receipt));
+        }
+        b.reserve(1024)?;checks.push(receipt);
+    }
+    let max_faces=count(&policy["maximumFaces"])?;let max_vertices=count(&policy["maximumVertices"])?;
+    let mut vertices=Vec::new();let mut triangles=Vec::new();let mut indices=BTreeMap::<Grid,usize>::new();
+    let mut occupied=Vec::new();
+    for (i,_) in possible.iter().enumerate().filter(|(_,keep)|**keep){
+        let p=block(grid,i);
+        b.reserve(256)?;occupied.push(p);
+        for (side,corners) in SIDES.iter().enumerate(){
+            b.charge(64,c)?;let axis=side/2;let mut adjacent=p;
+            if side%2==0{adjacent[axis]-=1;}else{adjacent[axis]+=1;}
+            if possible[index(grid,adjacent)]{continue;}
+            if triangles.len().checked_add(2).is_none_or(|n|n>max_faces){return Err("E_LIMIT: actual hull face extent".into());}
+            let mut ids=[0usize;4];
+            for (i,offset) in corners.iter().enumerate(){
+                let key=std::array::from_fn(|axis|p[axis]+offset[axis]);
+                if let Some(&known)=indices.get(&key){ids[i]=known;}else{
+                    if vertices.len()>=max_vertices{return Err("E_LIMIT: actual hull vertex extent".into());}
+                    b.reserve(640)?;let next=vertices.len();let position=position(key);
+                    if !position.iter().all(|v|v.is_finite()){return Err("E_NUMERIC: valid metric hull coordinate".into());}
+                    vertices.push(position);indices.insert(key,next);ids[i]=next;
+                }
+            }
+            b.reserve(384)?;triangles.extend([[ids[0],ids[1],ids[2]],[ids[0],ids[2],ids[3]]]);
+        }
+    }
+    b.reserve(4096)?;
+    Ok(json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,
+        "representation":{"frame":frame,"units":"m","component":component,"vertices":vertices,"triangles":triangles,
+            "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,
+            "epistemic":"silhouette-constrained-outer-envelope; concavities and voxel occupancy are not observed",
+            "sourceEvidence":roots,"editableMeshCandidate":true,
+            "qualification":"heldout conservative projection, not manifold, material, or physical-solid certification"}}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn exact_independent_silhouettes_bound_one_metric_cell_and_detect_disagreement(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let witness=|root:&str,partition:&str,camera:Value,pixel:[usize;3]|json!({
+            "schema":"asterion.character-calibrated-silhouette/1","completeSilhouette":true,"pixelConvention":"top-left-pixel-cell",
+            "evidenceRoot":root,"sourceWork":root,"captureLineage":[root],"partition":partition,"camera":camera,
+            "frame":"part","component":"cloak","units":"m","extent":[18,18],"spans":[pixel]});
+        let mut input=json!({"frame":"part","component":"cloak","origin":[0.,0.,0.],"cellMetres":1.,"grid":[7,7,7],"views":[
+            witness("xy","fit",json!([[2,0,0,2.25],[0,2,0,2.25],[0,0,0,1]]),[9,9,10]),
+            witness("xz","fit",json!([[2,0,0,2.25],[0,0,2,2.25],[0,0,0,1]]),[9,9,10]),
+            witness("yz","heldout",json!([[0,2,0,2.25],[0,0,2,2.25],[0,0,0,1]]),[9,9,10])]});
+        let policy=json!({"maximumViews":4,"maximumEvidencePixels":2048,"maximumRunsPerView":32,"maximumCells":512,
+            "maximumVertices":1024,"maximumFaces":1024,"minimumDepth":0.001,"projectionMarginPixels":0.05,
+            "minimumRaySeparationSine":0.1,"minimumHeldoutCoverage":1.,"maximumHeldoutOverfill":0.9});
+        let result=carve(&input,&policy,&mut b,&c).unwrap();
+        assert_eq!(result["state"],"inferred-supported-envelope");
+        assert_eq!(result["representation"]["possibleCells"],json!([[3,3,3]]));
+        assert_eq!(result["representation"]["triangles"].as_array().unwrap().len(),12);
+        input["views"][2]["spans"]=json!([[1,1,2]]);
+        assert_eq!(carve(&input,&policy,&mut b,&c).unwrap()["reason"],"independent-heldout-silhouette-does-not-support-hull");
+    }
+}
