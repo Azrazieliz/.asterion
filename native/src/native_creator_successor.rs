@@ -96,7 +96,7 @@ impl NativeSession{
         let mut trial_groups=BTreeSet::new();let mut trial_sources=Vec::new();
         for id in names{
             b.branch()?;
-            let source=super::source::actual_source(&host["taskRuntime"]["creator"],id.as_str().ok_or("E_EVIDENCE: exact successor source")?,now)?;
+            let source=super::evidence::actual_source(&host["taskRuntime"]["creator"],id.as_str().ok_or("E_EVIDENCE: exact successor source")?,now)?;
             let root=source["sha256"].as_str().or_else(||source["digest"].as_str()).or_else(||source["root"].as_str());
             if root.is_some_and(|root|parent_roots.contains(root)){return Err("E_EVALUATION: successor trial reuses predecessor construction evidence".into());}
             for group in source["groups"].as_array().ok_or("E_EVIDENCE: trial source groups")?{
