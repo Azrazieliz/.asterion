@@ -159,6 +159,42 @@ fn binomial(n:usize,k:usize)->u32{
     if k>n{return 0;}
     (0..k).fold(1u32,|v,i|v*(n-i)as u32/(i+1)as u32)
 }
+/// Recover an exact rational root from convergents of the actual
+/// isolated cell midpoint. A candidate need not use a dyadic clock
+/// fraction. Acceptance is by the original integer polynomial (not
+/// by closeness to the numerical midpoint), and the caller has already
+/// proved uniqueness and descent across the full isolating cell.
+fn rational_cell_root(p:&Polynomial,degree:usize,slot:u64,depth:usize,width_num:&BigInt,width_den:&BigInt,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<(u128,u128)>>{
+    b.with_live_scope(|b|{
+        b.reserve(8192)?;
+        let cell_den=1u128<<depth;
+        let (mut n,mut d)=(2*u128::from(slot)+1,2*cell_den);
+        let (mut before_n,mut previous_n,mut before_d,mut previous_d)=(0u128,1u128,1u128,0u128);
+        while d!=0{
+            b.charge(512,c)?;
+            let q=n/d;let remainder=n%d;
+            let numerator=q.checked_mul(previous_n).and_then(|m|m.checked_add(before_n)).ok_or("E_LIMIT: polynomial rational convergent numerator")?;
+            let denominator=q.checked_mul(previous_d).and_then(|m|m.checked_add(before_d)).ok_or("E_LIMIT: polynomial rational convergent denominator")?;
+            if denominator>0&&u128::from(slot)*denominator<numerator*cell_den
+                &&numerator*cell_den<u128::from(slot+1)*denominator{
+                let offset=width_num*BigInt::from(numerator);
+                let divisor=width_den*BigInt::from(denominator);
+                let mut value=p[degree].clone();let mut scale=BigInt::from(1);
+                for k in (0..degree).rev(){
+                    b.charge(1024,c)?;
+                    scale*=&divisor;
+                    value=value*&offset+&p[k]*&scale;
+                }
+                if value.sign()==Sign::NoSign{return Ok(Some((numerator,denominator)));}
+            }
+            (before_n,previous_n,before_d,previous_d)=(previous_n,numerator,previous_d,denominator);
+            (n,d)=(d,remainder);
+        }
+        Ok(None)
+    })
+}
+
 /// Propose only an exact strictly descending polynomial root. Certification
 /// of contact and the subsequent momentum change remain separate. Bernstein
 /// signs prove no earlier inward zero; a scale-free dyadic time partition
@@ -207,6 +243,13 @@ fn polynomial_clock(start:&Value,end:&Value,p:Polynomial,maximum_cells:usize,max
         }
         if controls[0].sign()==Sign::Minus{return Err("E_UNIDENTIFIED: exact earlier polynomial contact was not isolated".into());}
         if controls[..=n].iter().all(|v|v.sign()!=Sign::Minus){continue;}
+        let strictly_descending_zero=controls[0].sign()==Sign::Plus&&controls[n].sign()==Sign::Minus
+            &&controls[..=n].windows(2).all(|pair|pair[0]>=pair[1]);
+        if strictly_descending_zero&&(depth==maximum_depth||depth>=4&&depth%4==0){
+            if let Some((numerator,denominator))=rational_cell_root(&p,n,slot,depth,&width_num,&width_den,b,c)?{
+                return exact_clock_from_offset(start,end,&width_num*BigInt::from(numerator),&width_den*BigInt::from(denominator),b,c);
+            }
+        }
         if depth==maximum_depth{return Err("E_UNIDENTIFIED: earliest polynomial impact has no verified exact key in the admitted partition".into());}
         // de Casteljau midpoint subdivision; shift each level by its
         // missing powers of two, preserving both positive scales.
@@ -523,6 +566,9 @@ mod source_fixtures{
         let state=json!({"coordinates":[0.],"velocity":[1.]});
         let mut visited=0;let p=along(&term,&state,&[0.],[16,128],4,0,&mut visited,&mut b,&c).unwrap();
         assert_eq!(polynomial_clock(&start,&end,p,128,28,&mut b,&c).unwrap(),Some(hit));
+        let one_third=[1.,-3.,1.,-3.,0.].map(dyadic_scaled); // (1-3u)*(1+u^2)
+        assert_eq!(polynomial_clock(&start,&end,one_third,128,28,&mut b,&c).unwrap(),
+            Some(json!({"numerator":2,"denominator":3})));
         let only_terminal=[1.,-1.,0.,1.,-1.].map(dyadic_scaled); // (1-u)*(1+u^3)
         assert_eq!(polynomial_clock(&start,&end,only_terminal,128,28,&mut b,&c).unwrap(),Some(end.clone()));
         let positive=[1.,0.,0.,1.,0.].map(dyadic_scaled);

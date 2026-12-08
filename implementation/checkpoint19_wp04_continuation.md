@@ -2743,3 +2743,12 @@ verifies the entire manifold and intersection-free shell; it does not
 align inconsistent planes or average a fold. Future source checks a
 diagonal overlay whose newly measured edge coordinate subdivides the
 actual neighboring hinge. No tests were executed.
+
+Exact polynomial impacts can now recover modest-denominator non-dyadic
+rational roots from a strictly decreasing isolated cell. Convergents
+only propose candidates; the original homogeneous integer polynomial
+must vanish exactly, and all independent collision, bound state and
+material momentum checks are unchanged. A new future source case
+covers a true one-third offset. Irrational clocks, unresolved
+high-denominator roots and subsequently uncertifiable physical phases
+still abstain. Build and runtime checks remain deferred.
