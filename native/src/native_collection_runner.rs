@@ -195,7 +195,7 @@ impl NativeSession{
         let authority=&root["payload"]["data"]["taxonomy"]["externalAuthority"];
         let external=!authority.is_null();
         if !external{crate::canonical_catalog::require_local_association_authority(&root["payload"]["data"]["taxonomy"])?;}
-        else if !root["payload"]["data"]["taxonomy"]["externalPending"].is_null(){return Err("E_PENDING: external canonical snapshot reconciliation in progress".into());}
+        let snapshot_pending=!root["payload"]["data"]["taxonomy"]["externalPending"].is_null();
         let entry=&context["entry"];let id=operative::field(entry,"object")?;
         let current=taxonomy.source.record("objects",id,b)?.ok_or("E_UNAVAILABLE: actual canonical association entry")?;
         if current["type"]!="taxonomy:candidate"||current["payload"]["identity"]!=context["identity"]{return Err("E_IDENTITY: native collection association cannot replace another canonical entity".into());}
@@ -222,7 +222,7 @@ impl NativeSession{
         let mut external_entry_revision=Value::Null;
         let recovered=!external&&current["payload"]["character"]==target&&current["payload"]["maintenance"]==maintenance&&current["payload"]["attributes"]==attributes;
         let revision=if external{
-            let result=self.collection_external_association(configuration,call,&mut taxonomy,authority,&current,&target,&maintenance,b)?;
+            let result=self.collection_external_association(configuration,call,&mut taxonomy,authority,snapshot_pending,&current,&target,&maintenance,b)?;
             if result["state"]!="associated"{return Ok(result);}
             external_receipt=result["externalReceipt"].clone();external_entry_revision=result["entryRevision"].clone();
             operative::field(&result,"nativeRevision")?.to_owned()
