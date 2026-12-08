@@ -213,9 +213,9 @@ pub fn prepare(asset:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&A
     })();b.live_bytes=scope;if let Ok(value)=&result{let size=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(size.div_ceil(16)+1,c)?;b.reserve(size)?;}result
 }
 
-pub(crate) fn verify_export_with_evidence(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,open_depth:&Value,trim:&Value,
+pub(crate) fn verify_export_with_evidence(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,open_depth:&Value,trim:&Value,decoded_cap:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    export::verify_export_with_evidence(expected,decoded,requirements,policy,open_depth,trim,b,c)
+    export::verify_export_with_evidence(expected,decoded,requirements,policy,open_depth,trim,decoded_cap,b,c)
 }
 
 pub(crate) fn verify_export_materials(expected:&Value,decoded:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{

@@ -162,6 +162,8 @@ def surface_program(namespace,plan,operations):
         ("decoded_output",get(native_invocation(namespace,entries["export_decode"],record(bytes=get(var("encoded_output"),"/bytes"))),"/result")),
         ("output_binding",require(compare("eq",get(var("decoded_output"),"/sourceSha256"),get(var("encoded_output"),"/sha256")),const(True),"actual-conventional-byte-digest-required")),
         ("export_verification",{"op":"geometry.verify-export","asset":var("asset"),"decoded":var("decoded_output"),"requirements":var("surface_requirements"),"policy":const(preparation),"openDepthEvidence":var("open_depth_evidence"),
+            "decodedCapPoseScope":branch(compare("in",get(scope,"/mode",None),const(["trim-halfspace","trim-convex-solid"])),
+                record(policy=const(rig_policy),poses=get(prior,"/rigRequirements/poses",[])),const(None)),
             "trimPlane":branch(compare("eq",get(scope,"/mode",None),const("trim-halfspace")),
                 branch(compare("eq",get(var("native_edit"),"/normalPreservationWitness",None),const(None)),get(scope,"/halfspace"),
                     merge(get(scope,"/halfspace"),record(normalWitness=get(var("native_edit"),"/normalPreservationWitness"),

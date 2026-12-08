@@ -2110,6 +2110,15 @@ continuation. No other branch is merged or changed.
   block finite-difference probe or normal matrix remains atomic. Future
   fixtures preserve exact bit comparison with the direct solve; not run.
 
+- Enrolled articulated E03 caps now receive a separate held-out pose
+  observation of the actual decoded conventional skin and rig. The
+  verifier collapses only previously checked seam aliases, reconstructs
+  the decoded inverse-bind matrices and active hierarchy, binds the
+  original distinct pose sources, and independently checks posed cap
+  edge/area envelopes, whole-shell pair intersections and signed
+  orientation. This covers the actual enrolled pose samples, not
+  unobserved between-pose deformation.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

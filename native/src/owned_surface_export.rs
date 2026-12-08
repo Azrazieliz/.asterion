@@ -342,9 +342,9 @@ fn decoded_containment(rows:&[SceneTriangle],domains:&[DecodedDomain],boundary:&
 }
 
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    verify_export_with_evidence(expected,decoded,requirements,policy,&Value::Null,&Value::Null,b,c)
+    verify_export_with_evidence(expected,decoded,requirements,policy,&Value::Null,&Value::Null,&Value::Null,b,c)
 }
-pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,open_depth:&Value,trim:&Value,
+pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,open_depth:&Value,trim:&Value,decoded_cap:&Value,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let coordinate_error=tolerance(policy,"maximumExportCoordinateError")?;
     let normal_error=tolerance(policy,"maximumExportNormalError")?;let uv_error=tolerance(policy,"maximumExportUVError")?;let weight_error=tolerance(policy,"maximumExportWeightError")?;
@@ -399,6 +399,20 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
             }
         }
         let material_observation=verify_materials(expected,decoded,b,c)?;
+        let mut cap_labels=Vec::new();
+        if !decoded_cap.is_null(){
+            let cuts=if trim["schema"]=="asterion.native-convex-solid-trim/1"{array(&trim["planes"])?.as_slice()}
+                else{std::slice::from_ref(trim)};
+            for cut in cuts{
+                b.charge(8,c)?;
+                if !cut["cap"]["rigAttachment"].is_null(){
+                    let role=cut["cap"]["faceLabel"].as_str().filter(|v|!v.is_empty()).ok_or("E_BINDING: exact rigged cap face label")?;
+                    b.reserve(u64::try_from(role.len())?.checked_add(128).ok_or("E_LIMIT: decoded cap role admission")?)?;
+                    cap_labels.push(json!(role));
+                }
+            }
+        }
+        let mut decoded_pose_target=None;
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
         let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;
         let mut scene_triangles=Vec::<SceneTriangle>::new();let mut vertex_base=0usize;
@@ -521,6 +535,12 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 trim_pending=false;proof
             }else{Value::Null};
             let edit=actual_edit(&mesh,&check,policy,b,c)?;
+            if !cap_labels.is_empty()&&component["id"]==trim["component"]&&!array(&decoded_cap["poses"])?.is_empty(){
+                let roles=array(&component["faceLabels"])?;
+                if roles.iter().any(|label|cap_labels.contains(label)){
+                    decoded_pose_target=Some((source,roles.as_slice()));
+                }
+            }
             reports.push(json!({"component":component["id"],"vertices":positions.len(),"faces":original.len(),"topology":topology_value(&topology),
                 "uvPairChecks":tested,"baseSelfIntersection":baseline,"openDepthSurfaceVerification":observed_depth,"trimSurfaceVerification":trim_observation,"localEdit":edit,"allSkinInfluencesCompared":true,"decodedMaterialPartitions":per_mesh[index].len(),"actualCoordinateAndUVConversionChecked":true}));
         }
@@ -528,11 +548,17 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         if trim_pending{return Err("E_BINDING: actual decoded scene omitted the authorized trim component".into());}
         // Skeleton hierarchy and bind matrices remain actual conventional
         // data; they are not satisfied by a native metadata copy alone.
+        let mut decoded_poses=Value::Null;
         let skins=array(&decoded["skins"])?;if joints.is_empty(){if !skins.is_empty(){return Err("E_EXPORT: unexpected skin hierarchy".into());}}
         else{
             if skins.len()!=1||array(&skins[0]["joints"])?.len()!=joints.len(){return Err("E_EXPORT: complete actual joint hierarchy".into());}
             let nodes=array(&decoded["nodes"])?;let ids=array(&skins[0]["joints"])?;let inverse=array(&skins[0]["inverseBindMatrices"])?;
             if inverse.len()!=joints.len(){return Err("E_EXPORT: actual inverse bind matrices are absent".into());}
+            let mut observed_joints=Vec::new();let mut observed_inverse=Vec::new();
+            if decoded_pose_target.is_some(){
+                b.reserve(bytes(joints.len(),4096)?)?;
+                observed_joints.try_reserve_exact(joints.len())?;observed_inverse.try_reserve_exact(joints.len())?;
+            }
             for(i,joint)in joints.iter().enumerate(){let id=count(&ids[i])?;let node=nodes.iter().find(|node|node["index"].as_u64()==Some(id as u64)).ok_or("E_EXPORT: actual joint node")?;
                 if node["name"]!=joint["id"]{return Err("E_EXPORT: stable joint identity changed".into());}
                 let parents=nodes.iter().filter(|node|node["children"].as_array().is_some_and(|children|children.contains(&ids[i]))).collect::<Vec<_>>();
@@ -541,6 +567,19 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
                 let expected_matrix=&expected["inverse_bind_matrices"][i];let mut flat=Vec::new();for column in 0..4{for row in 0..4{flat.push(expected_matrix[row][column].clone());}}
                 equal_numbers(&inverse[i],&json!(flat),coordinate_error,b,c)?;
                 for field in ["translation","rotation","scale"]{equal_numbers(&node[field],&joint[field],coordinate_error,b,c)?;}
+                if decoded_pose_target.is_some(){
+                    observed_joints.push(json!({"id":node["name"],"parent":joint["parent"],"translation":node["translation"],
+                        "rotation":node["rotation"],"scale":node["scale"]}));
+                    let native=array(&inverse[i])?;
+                    if native.len()!=16{return Err("E_EXPORT: complete decoded column-major inverse bind".into());}
+                    let matrix=(0..4).map(|row|(0..4).map(|col|native[col*4+row].clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
+                    observed_inverse.push(json!(matrix));
+                }
+            }
+            if let Some((part,face_labels))=decoded_pose_target{
+                let decoded_rig=json!({"joints":observed_joints,"inverse_bind_matrices":observed_inverse,"matrixConvention":"row-major"});
+                decoded_poses=crate::owned_skin::observe_decoded_cap_poses(&part,&decoded_rig,array(&decoded_cap["poses"])?,
+                    &decoded_cap["policy"],&cap_labels,face_labels,b,c)?;
             }
         }
         let interaction=if active_instances>1{cross_instance_observation(&scene_triangles,&p,b,c)?}
@@ -548,7 +587,7 @@ pub(super) fn verify_export_with_evidence(expected:&Value,decoded:&Value,require
         let containment=if active_instances>1{decoded_containment(&scene_triangles,&scene_domains,&interaction,&p,b,c)?}
             else{json!({"state":"not-applicable","scope":"single decoded component"})};
         Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":active_instances,"crossComponentBoundaryObservation":interaction,
-            "crossComponentContainmentObservation":containment,"explicitGeometryReopened":true,"materialObservation":material_observation,
+            "crossComponentContainmentObservation":containment,"independentDecodedCapPoseObservation":decoded_poses,"explicitGeometryReopened":true,"materialObservation":material_observation,
             "nativeResultUnchanged":true,"independentEmpiricalAcceptance":"pending","scope":"actual independently decoded GLB structure and local edit; not a visual, rig-quality or canonical-truth acceptance claim"}))
     })();b.live_bytes=baseline;if let Ok(value)=&result{let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;}result
 }

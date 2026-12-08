@@ -253,6 +253,117 @@ pub(crate) fn retained_skin_transform_bank(rig:&Value,poses:&[Value],policy:&Val
     b.reserve(bytes)?;Ok(result)
 }
 
+/// Independently pose the actual reopened GLB seam-collapsed geometry
+/// with its decoded linear skin and inverse bind, never the producer's
+/// vertex or weight arrays. This observes the finite enrolled poses, not
+/// the unsampled intervals between them.
+pub(crate) fn observe_decoded_cap_poses(component:&Value,rig:&Value,poses:&[Value],policy:&Value,
+    cap_labels:&[Value],face_labels:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let baseline=b.live_bytes;
+    let result=(||->Result<_>{
+        let p=Policy::read(policy)?;
+        let extent=u64::try_from(array(&component["vertices"])?.len())?.checked_mul(384)
+            .and_then(|v|v.checked_add(u64::try_from(array(&component["triangles"]).ok()?.len()).ok()?.checked_mul(512)?))
+            .ok_or("E_LIMIT: decoded cap original topology workspace")?;
+        b.reserve(extent)?;
+        let mesh=mesh(component,&p,b,c)?;
+        let joints=array(&rig["joints"])?.len();
+        let indices=array(&component["joint_indices"])?;let weights=array(&component["weights"])?;
+        if indices.len()!=mesh.positions.len()||weights.len()!=mesh.positions.len()||face_labels.len()!=mesh.faces.len()||
+            !face_labels.iter().any(|label|cap_labels.contains(label)){
+            return Err("E_BINDING: exact decoded cap and seam represented by its actual oriented faces and original skin domains".into());
+        }
+        let bank=retained_skin_transform_bank(rig,poses,policy,b,c)?;
+        let mut sources=BTreeSet::new();let mut unique=BTreeSet::new();let mut reports=Vec::new();
+        let mut cap_faces=Vec::new();
+        for (i,label) in face_labels.iter().enumerate(){
+            b.charge(8,c)?;
+            if cap_labels.contains(label){b.reserve(16)?;cap_faces.push(i);}
+        }
+        b.reserve(u64::try_from(mesh.faces.len())?.checked_mul(96).ok_or("E_LIMIT: source decoded capped shell retained triangles")?)?;
+        let source_faces=mesh.faces.iter().map(|f|f.map(|i|mesh.positions[i])).collect::<Vec<_>>();
+        let source_orientation=crate::native_geometry::shell_orientation(&source_faces,b,c)?;
+        if source_orientation==std::cmp::Ordering::Equal{return Err("E_EXPORT: zero oriented original decoded capped solid".into());}
+        let mut tested_pairs=0usize;
+        for (pose,matrices) in poses.iter().zip(&bank){
+            b.charge(64,c)?;
+            let id=pose["id"].as_str().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: exact decoded capped pose identity")?;
+            if !unique.insert(id)||pose["partition"]!="heldout"||pose["independent"]!=true||array(&pose["evidence"])?.is_empty(){
+                return Err("E_EVIDENCE: independent source-pinned alternate poses required for decoded cap".into());
+            }
+            for item in array(&pose["evidence"])?{
+                let extent=crate::native_program::value_bytes(item,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+                b.charge(extent.checked_add(64).ok_or("E_LIMIT: decoded cap pose evidence digest")?,c)?;
+                b.reserve(extent.checked_mul(3).and_then(|v|v.checked_add(320)).ok_or("E_LIMIT: actual decoded pose evidence")?)?;
+                let hash=crate::operative::digest("E03-reopened-cap-independent-pose-source/1",item)?;
+                if !sources.insert(hash){return Err("E_EVIDENCE: decoded cap may not reuse an enrolled pose original".into());}
+            }
+            let check=b.with_live_scope(|b|->Result<Value>{
+                b.reserve(u64::try_from(mesh.positions.len())?.checked_mul(192)
+                    .and_then(|v|v.checked_add(u64::try_from(mesh.faces.len()).ok()?.checked_mul(128)?))
+                    .ok_or("E_LIMIT: actual decoded posed cap geometry")?)?;
+                let mut positions=Vec::new();positions.try_reserve_exact(mesh.positions.len())?;
+                for (i,point) in mesh.positions.iter().enumerate(){
+                    let actual=array(&indices[i])?;let blend=array(&weights[i])?;
+                    if actual.is_empty()||actual.len()!=blend.len()||actual.len()>p.influences{
+                        return Err("E_EXPORT: actual decoded cap vertex has incomplete skin influence incidence".into());
+                    }
+                    let mut posed=[0.;3];let mut sum=0.;
+                    for (joint,weight) in actual.iter().zip(blend){
+                        b.charge(96,c)?;
+                        let index=count(joint)?;let w=number(weight)?;
+                        if index>=joints||w<0.{return Err("E_EXPORT: actual decoded cap joint weight".into());}
+                        let matrix=matrices.get(index).ok_or("E_EXPORT: actual decoded pose joint transform")?;
+                        posed=add(posed,scale(affine(*matrix,*point),w));sum+=w;
+                    }
+                    if (sum-1.).abs()>p.weight_tolerance||posed.iter().any(|v|!v.is_finite()){
+                        return Err("E_EXPORT: actual decoded cap pose is not a finite normalized influence field".into());
+                    }
+                    positions.push(posed);
+                }
+                let posed=mesh.faces.iter().map(|f|f.map(|i|positions[i])).collect::<Vec<_>>();
+                let mut minimum_ratio=f64::INFINITY;let mut maximum_ratio=0f64;
+                let mut minimum_edge=f64::INFINITY;let mut maximum_edge=0f64;
+                for &face in &cap_faces{
+                    b.charge(48,c)?;
+                    let area=|[a,z,q]:[Point;3]|norm(cross(sub(z,a),sub(q,a)));
+                    let observed=area(posed[face]);let baseline=area(source_faces[face]);let ratio=observed/baseline;
+                    if !ratio.is_finite()||observed<=p.minimum_area||ratio<p.minimum_area_ratio||ratio>p.maximum_area_ratio{
+                        return Err("E_EXPORT: decoded posed cap has a folded or excessively distorted face".into());
+                    }
+                    minimum_ratio=minimum_ratio.min(ratio);maximum_ratio=maximum_ratio.max(ratio);
+                    for i in 0..3{
+                        b.charge(16,c)?;
+                        let j=(i+1)%3;
+                        let edge=norm(sub(posed[face][i],posed[face][j]))/norm(sub(source_faces[face][i],source_faces[face][j]));
+                        if !edge.is_finite()||edge<p.minimum_edge_ratio||edge>p.maximum_edge_ratio{
+                            return Err("E_EXPORT: actual decoded posed cap edge left its admitted geometric envelope".into());
+                        }
+                        minimum_edge=minimum_edge.min(edge);maximum_edge=maximum_edge.max(edge);
+                    }
+                }
+                let tree=crate::native_geometry::Bvh::build(posed.len(),8,|i|Ok(posed[i]),b,c)?;
+                let remaining=p.pairs.checked_sub(tested_pairs).ok_or("E_BUDGET: aggregate independently reopened cap pose surface pairs")?;
+                let (tested,hits)=tree.surface_intersections(&mesh.faces,remaining.max(1),1,b,c)?;
+                if tested>remaining||!hits.is_empty()||crate::native_geometry::shell_orientation(&posed,b,c)?!=source_orientation{
+                    return Err("E_EXPORT: decoded posed cap intersects the actual shell or changes its signed volume orientation".into());
+                }
+                tested_pairs=tested_pairs.checked_add(tested).ok_or("E_LIMIT: total decoded posed-cap pair work")?;
+                Ok(json!({"pose":id,"capFaces":cap_faces.len(),"wholeShellFacePairs":tested,"minimumCapAreaRatio":minimum_ratio,
+                    "maximumCapAreaRatio":maximum_ratio,"minimumCapEdgeRatio":minimum_edge,"maximumCapEdgeRatio":maximum_edge,
+                    "signedVolumeOrientationRetained":true}))
+            })?;
+            let held=crate::native_program::value_bytes(&check,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.reserve(held.checked_add(128).ok_or("E_LIMIT: retained decoded cap pose observation")?)?;reports.push(check);
+        }
+        Ok(json!({"state":"independently-reopened-conventional-cap-poses","poses":reports,
+            "actualDecodedInverseBindAndWeightsUsed":true,"betweenPoseGuarantee":false,"poseGeometryAcceptance":"recorded-source-poses-only"}))
+    })();
+    b.live_bytes=baseline;
+    if let Ok(value)=&result{b.reserve(crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?)?;}
+    result
+}
+
 pub fn execute(asset:&Value,requirements:&Value,policy:&Value,fit:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let p=Policy::read(policy)?;let source=crate::native_program::value_bytes(asset,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     let baseline=b.live_bytes;b.reserve(p.workspace(source)?)?;let result=(||->Result<Value>{
@@ -320,5 +431,35 @@ mod future_native_skin_regressions{
         let dual=polar_dual(matrix,&p,&mut b,&c)?;let(actual,linear)=blend(&[0],&[1.],&[matrix],&[dual],&p,&mut b,&c)?;
         for point in [[0.,0.,0.],[1.,2.,3.],[-3.,1.,2.]]{let expected=affine(matrix,point);for result in [affine(actual,point),affine(linear,point)]{
             for axis in 0..3{assert!((result[axis]-expected[axis]).abs()<1e-9);}}}Ok(())
+    }
+}
+
+#[cfg(test)]
+mod decoded_cap_fixtures{
+    use super::*;
+    #[test]
+    fn actual_reopened_cap_skin_and_inverse_bind_control_alternate_observation(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<27);
+        let joint=|name:&str,t:[f64;3]|json!({"id":name,"parent":null,"translation":t,
+            "rotation":[0.,0.,0.,1.],"scale":[1.,1.,1.]});
+        let rig=json!({"matrixConvention":"row-major","joints":[joint("a",[0.;3]),joint("b",[0.;3])],
+            "inverse_bind_matrices":[identity4(),identity4()]});
+        let pose=|i:usize,z:f64|json!({"id":format!("heldout-{i}"),"partition":"heldout","independent":true,
+            "evidence":[format!("original-capture-{i}")],"joints":[joint("a",[0.;3]),joint("b",[0.,0.,z])]});
+        let poses=[pose(1,0.1),pose(2,-1.)];
+        let policy=json!({"maximumVertices":16,"maximumFaces":24,"maximumJoints":2,"maximumInfluences":2,
+            "maximumComponents":1,"maximumPoses":2,"maximumIterations":1,"maximumPairChecks":128,"maximumPolarIterations":16,
+            "minimumEdgeLength":1e-8,"minimumDoubleArea":1e-8,"minimumScale":0.001,"maximumScale":100.,
+            "weightTolerance":1e-7,"quaternionTolerance":1e-7,"matrixTolerance":1e-7,"inverseTolerance":1e-10,
+            "polarTolerance":1e-8,"solverTolerance":1e-8,"minimumEdgeRatio":0.25,"maximumEdgeRatio":4.,
+            "minimumAreaRatio":0.25,"maximumAreaRatio":4.,"maximumDualLinearDifference":0.1});
+        let mut mesh=json!({"vertices":[[0.,0.,0.],[1.,0.,0.],[0.,1.,0.],[0.,0.,1.]],
+            "triangles":[[0,2,1],[0,1,3],[0,3,2],[1,2,3]],"joint_indices":[[1],[1],[1],[1]],"weights":[[1.],[1.],[1.],[1.]]});
+        let cap=[json!("cap")];let roles=[json!("old"),json!("cap"),json!("old"),json!("old")];
+        let supported=observe_decoded_cap_poses(&mesh,&rig,&poses,&policy,&cap,&roles,&mut b,&c).unwrap();
+        assert_eq!(supported["state"],"independently-reopened-conventional-cap-poses");
+        assert_eq!(supported["poses"].as_array().unwrap().len(),2);
+        mesh["joint_indices"]=json!([[0],[0],[0],[1]]);
+        assert!(observe_decoded_cap_poses(&mesh,&rig,&poses,&policy,&cap,&roles,&mut b,&c).is_err());
     }
 }
