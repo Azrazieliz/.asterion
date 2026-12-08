@@ -506,7 +506,23 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
                 let position_delta=positions.iter().zip(&vertices).flat_map(|(a,b)|(a-b).to_le_bytes()).collect::<Vec<_>>();
                 let normal_delta=normals.iter().zip(&baseline).flat_map(|(a,b)|(a-b).to_le_bytes()).collect::<Vec<_>>();
                 targets.push(json!({"POSITION":append(&position_delta,5126,"VEC3",count,None,None)?,"NORMAL":append(&normal_delta,5126,"VEC3",count,None,None)?}));
-            }primitive["targets"]=json!(targets);
+            }
+            if let Some(derivatives)=part.pointer("/finalWorldDeformation/velocities").and_then(Value::as_array){
+                if derivatives.len()!=frames.len(){return Err("E_TYPE: final world derivative clock extent".into());}
+                let bytes=vertices.len().checked_mul(4).ok_or("E_LIMIT: decoded surface derivative extent")?;
+                b.reserve(u64::try_from(bytes.checked_mul(3).ok_or("E_LIMIT: derivative codec scratch")?)?)?;
+                let zero_normals=vec![0u8;bytes];
+                for derivative in derivatives{
+                    b.charge(u64::try_from(bytes)?,c)?;
+                    let vectors=native_array(derivative,3)?;
+                    if vectors.len()!=vertices.len(){return Err("E_TYPE: complete final world vertex derivative".into());}
+                    let raw=vectors.iter().flat_map(|x|x.to_le_bytes()).collect::<Vec<_>>();
+                    targets.push(json!({"POSITION":append(&raw,5126,"VEC3",count,None,None)?,
+                        "NORMAL":append(&zero_normals,5126,"VEC3",count,None,None)?}));
+                }
+                b.release(u64::try_from(bytes*3)?);
+            }
+            primitive["targets"]=json!(targets);
         }
         let mesh_index=meshes.len();meshes.push(json!({"name":part["name"],"primitives":[primitive]}));
         let mut node=json!({"mesh":mesh_index,"name":part["name"]});if part["joints"].as_array().is_some_and(|rows|!rows.is_empty()){node["skin"]=json!(0);}nodes.push(node);
@@ -552,12 +568,23 @@ fn glb(mesh:&Value,b:&mut Budget,c:&AtomicBool)->Result<Vec<u8>>{
         }
         for(index,part)in parts.iter().enumerate(){if let Some(frames)=part.pointer("/finalWorldDeformation/positions").and_then(Value::as_array){
             let times=glb_times(&timeline["times"])?;if times.len()!=frames.len(){return Err("E_TYPE: cloth exact clock/frame extent".into());}
-            let weight_count=byte_extent(&[frames.len(),frames.len()])?;b.reserve(u64::try_from(byte_extent(&[weight_count,4])?)?)?;b.charge(u64::try_from(weight_count)?,c)?;
-            let weights=(0..frames.len()).flat_map(|frame|(0..frames.len()).map(move|target|if target==frame{1f32}else{0.})).collect::<Vec<_>>();
+            let cubic=part.pointer("/finalWorldDeformation/velocities").is_some();
+            let basis=frames.len().checked_mul(if cubic{2}else{1}).ok_or("E_LIMIT: morph basis width")?;
+            let slots=if cubic{3}else{1};
+            let weight_count=byte_extent(&[frames.len(),basis,slots])?;
+            let bytes=byte_extent(&[weight_count,8])?;
+            b.reserve(u64::try_from(bytes)?)?;b.charge(u64::try_from(weight_count)?,c)?;
+            let mut weights=Vec::<u8>::new();weights.try_reserve_exact(weight_count.checked_mul(4).ok_or("E_LIMIT: morph sample bytes")?)?;
+            for frame in 0..frames.len(){for slot in 0..slots{
+                b.charge(u64::try_from(basis)?,c)?;
+                let coefficient=if cubic&&slot!=1{frames.len()+frame}else{frame};
+                for target in 0..basis{weights.extend_from_slice(&(if target==coefficient{1f32}else{0.}).to_le_bytes());}
+            }}
             let clock=append(&times.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",times.len(),Some(json!([times[0]])),Some(json!([times[times.len()-1]])))?;
-            let samples=append(&weights.iter().flat_map(|value|value.to_le_bytes()).collect::<Vec<_>>(),5126,"SCALAR",weight_count,None,None)?;
-            meshes[index]["weights"]=json!((0..frames.len()).map(|i|if i==0{1.}else{0.}).collect::<Vec<_>>());
-            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":"LINEAR"}));channels.push(json!({"sampler":sampler,"target":{"node":index,"path":"weights"}}));
+            let samples=append(&weights,5126,"SCALAR",weight_count,None,None)?;
+            drop(weights);b.release(u64::try_from(bytes/2)?);
+            meshes[index]["weights"]=json!((0..basis).map(|i|if i==0{1.}else{0.}).collect::<Vec<_>>());
+            let sampler=samplers.len();samplers.push(json!({"input":clock,"output":samples,"interpolation":if cubic{"CUBICSPLINE"}else{"LINEAR"}}));channels.push(json!({"sampler":sampler,"target":{"node":index,"path":"weights"}}));
         }}
         if !channels.is_empty(){animations.push(json!({"name":"Native construction","samplers":samplers,"channels":channels,
             "extras":{"nativeClock":timeline["times"],"duration":timeline["duration"],"sourcePins":timeline["sourcePins"]}}));}
@@ -631,7 +658,7 @@ pub fn encode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
             Ok(bytes)=>{
                 b.charge(u64::try_from(bytes.len())?,c)?;
                 let hash=format!("{:x}",Sha256::digest(&bytes));
-                Ok(json!({"state":"available","status":{"motion":"decoded-local-joint-curve-agreement-including-admitted-rotations"},
+                Ok(json!({"state":"available","status":{"motion":"decoded-joint-curves-and-world-surface-positions-where-applicable"},
                     "artifact":{"bytes":{"nativeBytes":bytes},"mime":"model/gltf-binary","sha256":hash,"format":"glb"}}))
             }
             Err(error)=>{

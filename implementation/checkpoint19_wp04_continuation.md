@@ -83,8 +83,7 @@ continuation. No other branch is merged or changed.
 - Linear final-world component trajectories now lower to an actual
   independently reopened morph-weight animation without applying the skin
   twice. The observer checks exact one-hot weights, topology, clock, and
-  decoded positions; linear interpolation binds intermediate positions. Cubic
-  world surfaces, animated shading equivalence, and broader clocks remain open.
+  decoded positions; linear interpolation binds intermediate positions. Animated shading equivalence and broader clocks remain open.
 
 - K01's native landmark fit now exercises acquired metric occlusion
   hypotheses against current multiview anchors and a separate check feature.
@@ -99,6 +98,13 @@ continuation. No other branch is merged or changed.
   alignment searches phase-equivalent windows for an entirely observed cycle,
   rather than bridging missing samples or requiring the first cycle to be
   visible. This does not infer general unobserved motion or physical laws.
+
+- Cubic final world surfaces now export ordinary glTF morph positions plus
+  velocity basis targets and cubic weight channels. Independent re-opening
+  checks actual clock, topology, base/target incidence, weight coefficients,
+  and derivative contributions to intermediate world-space vertex positions.
+  Normal/appearance evolution and extreme long basis budgets remain distinct
+  from position-curve equivalence.
 
 ## Open entry points
 
