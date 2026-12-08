@@ -1,7 +1,7 @@
 //! Generic media projection over an already authorized immutable resource.
 //! The caller supplies the existing native resource reader and grant. This
 //! module cannot resolve a package, source, selector, lease, or host path.
-use crate::{owned_inference,owned_video::{ImageByteSource,decode_png_conditioning_source,decode_png_exact_tile,decode_jpeg_conditioning_source},operative::Budget,Result};
+use crate::{owned_inference,owned_video::{ImageByteSource,decode_png_conditioning_source,decode_png_exact_tile,decode_jpeg_conditioning_source,decode_webp_conditioning_source},operative::Budget,Result};
 use serde_json::{json,Value};
 
 const MAX_BLOCK:usize=1<<20;
@@ -55,6 +55,7 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
     let(codec,mime,implementation)=match(q["codec"].as_str(),info["mime"].as_str()){
         (Some("png"),Some("image/png"))=>("png","image/png","authenticated-range-png-scanline-adam7"),
         (Some("jpeg"),Some("image/jpeg"))=>("jpeg","image/jpeg","authenticated-range-jpeg-mcu-strips"),
+        (Some("webp"),Some("image/webp"))=>("webp","image/webp","authenticated-range-webp-lossless-scanlines"),
         _=>return Err("E_UNSUPPORTED: bounded authenticated resource codec".into())
     };
     let size=positive(info,"size")?;
@@ -124,7 +125,11 @@ pub(crate) fn condition<'b>(q:&Value,info:&Value,b:&mut Budget<'b>,
         }
         let(image,(width,height),selected,digest)=if codec=="png"{
             decode_png_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?
-        }else{decode_jpeg_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?};
+        }else if codec=="jpeg"{decode_jpeg_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?}
+        else{match decode_webp_conditioning_source(&mut source,maximum,window,output,&mut numeric,cancel)?{
+            Some(decoded)=>decoded,
+            None=>return Ok(json!({"status":"unsupported-bounded-process","codecProcess":"webp-vp8-lossy"})),
+        }};
         let rgba_bytes=pixels.checked_mul(4).ok_or("E_LIMIT: conditioned image allocation")?;
         if !digest.eq_ignore_ascii_case(expected){
             drop(image);numeric.release(rgba_bytes);
