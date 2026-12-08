@@ -2102,6 +2102,14 @@ continuation. No other branch is merged or changed.
   force observer now also bounds the authored contributions over the
   retained Hermite curve; it does not claim between-step dynamic balance.
 
+- The periodic multi-knot fallback shares the native Newton pivot/backsolve
+  arithmetic and now also persists actual partially eliminated state under
+  its signed stage budget. Saved factors remain bound to the exact source
+  schedule, actual block residual, and trace ordinal. Only a genuine line
+  search candidate reaches the subsequent continuous replay. Building one
+  block finite-difference probe or normal matrix remains atomic. Future
+  fixtures preserve exact bit comparison with the direct solve; not run.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and

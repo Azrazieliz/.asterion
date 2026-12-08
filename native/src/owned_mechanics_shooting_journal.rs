@@ -7,7 +7,7 @@ use serde_json::json;
 use std::sync::atomic::AtomicBool;
 
 fn bits(values:&[f64])->Vec<String>{values.iter().map(|value|format!("{:016x}",value.to_bits())).collect()}
-fn read_bits(value:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
+pub(super) fn read_bits(value:&Value,n:usize,b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>{
     let rows=value.as_array().filter(|v|v.len()==n).ok_or("E_SHAPE: actual journaled shooting numeric vector")?;
     b.reserve(bytes(n,8)?)?;
     let mut output=Vec::new();output.try_reserve_exact(n)?;
@@ -41,7 +41,7 @@ fn perturb(base:&[f64],column:usize,sign:f64,difference:f64,scale:&[f64],b:&mut 
     Ok((state,delta))
 }
 
-fn factor_frontier(matrix:&[f64],right:&[f64],pivots:usize,solved:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+pub(super) fn factor_frontier(matrix:&[f64],right:&[f64],pivots:usize,solved:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(u64::try_from(matrix.len().checked_add(right.len()).ok_or("E_LIMIT: exact Newton factor checkpoint extent")?)?
         .checked_mul(16).ok_or("E_LIMIT: exact Newton factor checkpoint work")?,c)?;
     b.reserve(bytes(matrix.len(),96)?.checked_add(bytes(right.len(),96)?).and_then(|v|v.checked_add(2048))

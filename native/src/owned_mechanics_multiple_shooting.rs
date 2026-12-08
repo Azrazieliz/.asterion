@@ -2,7 +2,7 @@
 //! walks the existing coupled integrator from an independent knot;
 //! continuity equations, the physical seam and pinned gauges are
 //! distinct. Finite-difference probes do not become accepted frames.
-use super::{bytes,dot,eliminate,json,real,size,Budget,Result,Schedule,Value};
+use super::{back_substitute_row,bytes,dot,eliminate,eliminate_column,json,newton_journal,real,size,Budget,Result,Schedule,Value};
 use std::sync::atomic::AtomicBool;
 
 struct Policy{blocks:usize,variables:usize,iterations:usize,search:usize,damping:f64}
@@ -117,6 +117,71 @@ fn checkpoint_scope(schedule:&Schedule<'_>,settings:&Value,start:&[f64],b:&mut B
     for value in start{sha.update(value.to_bits().to_be_bytes());}
     b.reserve(128)?;Ok(format!("{:x}",sha.finalize()))
 }
+fn line_search(blocks:&Blocks<'_,'_>,knots:&[f64],residual:&[f64],variables:&[usize],change:&[f64],limit:usize,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Vec<f64>>>{
+    let total=knots.len();let before=dot(residual,residual)?;let mut fraction=1.;
+    for _ in 0..limit{
+        let live=b.live_bytes;
+        b.reserve(bytes(total,16)?)?;
+        let mut candidate=knots.to_vec();
+        for (&column,&delta) in variables.iter().zip(change){
+            b.charge(8,c)?;
+            candidate[column]+=fraction*delta*blocks.schedule.scale[column%blocks.stride];
+        }
+        if candidate.iter().all(|value|value.is_finite()){
+            let next=blocks.residual(&candidate,b,c)?;b.charge(u64::try_from(total)?,c)?;
+            if dot(&next,&next)?<before{
+                drop(next);b.live_bytes=live;b.reserve(bytes(candidate.capacity(),8)?)?;
+                return Ok(Some(candidate));
+            }
+        }
+        drop(candidate);b.live_bytes=live;fraction*=0.5;
+    }
+    Ok(None)
+}
+fn boundary_checkpoint(scope:&Option<String>,blocks:&Blocks<'_,'_>,knots:&[f64],trace:&[Value],factor:Option<Value>,b:&mut Budget,c:&AtomicBool)
+    ->Result<Progress>{
+    let held=factor.as_ref().map(|value|super::held(value,b,c)).transpose()?.unwrap_or(0);
+    b.reserve(bytes(knots.len(),96)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(held))
+        .and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: actual journaled multiple-shooting candidate")?)?;
+    let mut frontier=json!({"schema":"asterion.native-periodic-boundary-frontier/1",
+        "sourceScope":scope,"blockStepBoundaries":blocks.indices,
+        "knotsBits":knots.iter().map(|value|format!("{:016x}",value.to_bits())).collect::<Vec<_>>(),
+        "trace":trace});
+    if let Some(value)=factor{frontier["pendingNewtonFactor"]=value;}
+    Ok(Progress::Yielded(frontier))
+}
+fn block_factor(raw:&Value,n:usize,extent:usize,pivot:f64,grant:usize,b:&mut Budget,c:&AtomicBool)
+    ->Result<Option<(Vec<f64>,Option<Value>)>>{
+    if raw["schema"]!="asterion.native-newton-factor-frontier/1"{return Err("E_BINDING: exact multiple-shooting factor schema".into());}
+    let mut eliminated=size(&raw["completedPivotColumns"])?;let mut solved=size(&raw["solvedTailRows"])?;
+    if eliminated>n||solved>=n||solved>0&&eliminated!=n||grant==0{
+        return Err("E_BINDING: actual multiple-shooting pivot or backsolve cursor".into());
+    }
+    let mut matrix=newton_journal::read_bits(&raw["matrixBits"],extent,b,c)?;
+    let mut rhs=newton_journal::read_bits(&raw["rightBits"],n,b,c)?;
+    for column in 0..eliminated{
+        b.charge(u64::try_from(n-column)?,c)?;
+        if matrix[column*n+column]==0.||(column+1..n).any(|row|matrix[row*n+column]!=0.){
+            return Err("E_BINDING: completed multiple-shooting pivot incidence changed".into());
+        }
+    }
+    for _ in 0..grant.min(n.checked_mul(2).ok_or("E_LIMIT: actual multiple-shooting pivot work interval")?){
+        if eliminated<n{
+            let next=eliminate_column(&mut matrix,&mut rhs,n,eliminated,pivot,b,c);
+            if let Err(error)=next{
+                if error.to_string().starts_with("E_NUMERIC: periodic Jacobian is singular"){return Ok(None);}
+                return Err(error);
+            }
+            eliminated+=1;
+        }else if solved<n{
+            back_substitute_row(&matrix,&mut rhs,n,n-1-solved,b,c)?;solved+=1;
+        }else{break;}
+    }
+    let frontier=if solved==n{None}else{Some(newton_journal::factor_frontier(&matrix,&rhs,eliminated,solved,b,c)?)};
+    Ok(Some((rhs,frontier)))
+}
+
 pub(super) fn try_close(schedule:&Schedule<'_>,settings:&Value,start:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<f64>,Value)>>{
     match run(schedule,settings,start,None,false,b,c)?{
         Progress::Unresolved=>Ok(None),Progress::Seed(seed,receipt)=>Ok(Some((seed,receipt))),
@@ -184,14 +249,36 @@ pub(super) fn run(schedule:&Schedule<'_>,settings:&Value,start:&[f64],resume:Opt
         let jac_size=columns.checked_mul(total).ok_or("E_LIMIT: exact periodic boundary residual Jacobian extent")?;
         let differences=real(&settings["differenceStep"])?;
         let pivot=real(&settings["pivotTolerance"])?;
+        let grant=if staged{super::super::optional(settings,"maximumTrialStepsPerStage").map(size).transpose()?}else{None};
+        if let Some(pending)=resume.and_then(|v|super::super::optional(v,"pendingNewtonFactor")){
+            let grant=grant.filter(|g|*g>0).ok_or("E_BINDING: multiple-shooting factor lacks its original bounded stage grant")?;
+            if pending["iteration"].as_u64()!=Some(u64::try_from(trace.len()-1)?){
+                return Err("E_BINDING: multiple-shooting factor does not belong to the actual retained iteration".into());
+            }
+            let residual=newton_journal::read_bits(&pending["residualBits"],total,b,c)?;
+            if trace.last().and_then(|v|v["maximumScaledBlockLinkResidual"].as_f64())!=Some(maximum(&residual)){
+                return Err("E_BINDING: retained multiple-shooting factor is not bound to its block residual".into());
+            }
+            let Some((rhs,frontier))=block_factor(&pending["factor"],columns,degree,pivot,grant,b,c)?else{
+                return Ok(Progress::Unresolved);
+            };
+            if let Some(frontier)=frontier{
+                let next=json!({"iteration":pending["iteration"],"residualBits":pending["residualBits"],"factor":frontier});
+                return boundary_checkpoint(&scope,&blocks,&knots,&trace,Some(next),b,c);
+            }
+            let Some(candidate)=line_search(&blocks,&knots,&residual,&variables,&rhs,policy.search,b,c)?else{
+                return Ok(Progress::Unresolved);
+            };
+            return boundary_checkpoint(&scope,&blocks,&candidate,&trace,None,b,c);
+        }
         let from=trace.len();
         for iteration in from..=policy.iterations{
             let live=b.live_bytes;
-            let next=(||->Result<Option<Vec<f64>>>{
+            let next=(||->Result<(Option<Vec<f64>>,Option<Value>)>{
                 let residual=blocks.residual(&knots,b,c)?;
                 let maximum=maximum(&residual);
                 b.reserve(1024)?;trace.push(json!({"iteration":iteration,"maximumScaledBlockLinkResidual":maximum}));
-                if maximum<=tolerance||iteration==policy.iterations{return Ok(None);}
+                if maximum<=tolerance||iteration==policy.iterations{return Ok((None,None));}
                 b.reserve(bytes(jac_size.checked_add(degree).ok_or("E_LIMIT: actual bounded block Newton matrices")?,8)?
                     .checked_add(bytes(columns+stride,256)?).ok_or("E_LIMIT: actual simultaneous block solve workspace")?)?;
                 let mut jacobian=vec![0.;jac_size];
@@ -227,44 +314,27 @@ pub(super) fn run(schedule:&Schedule<'_>,settings:&Value,start:&[f64],resume:Opt
                     }
                     matrix[i*columns+i]+=policy.damping;
                 }
+                if grant.is_some(){
+                    b.reserve(bytes(total,96)?)?;
+                    let record=json!({"iteration":iteration,"residualBits":residual.iter().map(|v|format!("{:016x}",v.to_bits())).collect::<Vec<_>>(),
+                        "factor":newton_journal::factor_frontier(&matrix,&rhs,0,0,b,c)?});
+                    return Ok((None,Some(record)));
+                }
                 if let Err(error)=eliminate(&mut matrix,&mut rhs,columns,pivot,b,c){
-                    if error.to_string().starts_with("E_NUMERIC: periodic Jacobian is singular"){return Ok(None);}
+                    if error.to_string().starts_with("E_NUMERIC: periodic Jacobian is singular"){return Ok((None,None));}
                     return Err(error);
                 }
-                let before=dot(&residual,&residual)?;let mut fraction=1.;
-                for _ in 0..policy.search{
-                    let stage=b.live_bytes;
-                    b.reserve(bytes(total,16)?)?;
-                    let mut candidate=knots.clone();
-                    for (&column,&change) in variables.iter().zip(&rhs){
-                        b.charge(8,c)?;candidate[column]+=fraction*change*schedule.scale[column%stride];
-                    }
-                    if candidate.iter().all(|value|value.is_finite()){
-                        let next=blocks.residual(&candidate,b,c)?;
-                        b.charge(u64::try_from(total)?,c)?;
-                        if dot(&next,&next)?<before{
-                            drop(next);b.live_bytes=stage;b.reserve(bytes(candidate.capacity(),8)?)?;
-                            return Ok(Some(candidate));
-                        }
-                    }
-                    drop(candidate);b.live_bytes=stage;fraction*=0.5;
-                }
-                Ok(None)
+                Ok((line_search(&blocks,&knots,&residual,&variables,&rhs,policy.search,b,c)?,None))
             })();
             b.live_bytes=live;
             match next?{
-                Some(candidate)=>{
+                (Some(candidate),None)=>{
                     knots=candidate;
-                    if staged{
-                        b.reserve(bytes(knots.len(),96)?.checked_add(bytes(trace.len(),1024)?)
-                            .and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: actual journaled multiple-shooting candidate")?)?;
-                        return Ok(Progress::Yielded(json!({"schema":"asterion.native-periodic-boundary-frontier/1",
-                            "sourceScope":scope,"blockStepBoundaries":blocks.indices,
-                            "knotsBits":knots.iter().map(|value|format!("{:016x}",value.to_bits())).collect::<Vec<_>>(),
-                            "trace":trace})));
-                    }
-                }
-                None=>break,
+                    if staged{return boundary_checkpoint(&scope,&blocks,&knots,&trace,None,b,c);}
+                },
+                (None,Some(factor))=>return boundary_checkpoint(&scope,&blocks,&knots,&trace,Some(factor),b,c),
+                (None,None)=>break,
+                _=>return Err("E_INVARIANT: multiple-shooting emitted both a factor state and a solved trial".into()),
             }
         }
         let residual=blocks.residual(&knots,b,c)?;
@@ -325,6 +395,30 @@ mod fixtures{
             }
         }
         let (candidate,report)=resumed.ok_or("fixture native multiple stepping did not finish in its own budget")?;
+        assert_eq!(candidate.iter().map(|value|value.to_bits()).collect::<Vec<_>>(),
+                   initial.iter().map(|value|value.to_bits()).collect::<Vec<_>>());
+        assert_eq!(report["trace"],receipt["trace"]);
+
+        let mut bounded=settings.clone();
+        bounded["maximumTrialStepsPerStage"]=json!(1);
+        let Progress::Yielded(mut frontier)=run(&schedule,&bounded,&[0.,0.],None,true,&mut b,&c)?else{
+            return Err("fixture distinct dense multiple-shooting phase should yield".into());
+        };
+        assert_eq!(frontier["pendingNewtonFactor"]["factor"]["completedPivotColumns"],0);
+        let mut observed_pivot=false;let mut observed_backsolve=false;let mut accepted=None;
+        for _ in 0..96{
+            match run(&schedule,&bounded,&[0.,0.],Some(&frontier),true,&mut b,&c)?{
+                Progress::Yielded(next)=>{
+                    observed_pivot|=next["pendingNewtonFactor"]["factor"]["completedPivotColumns"].as_u64().unwrap_or(0)>0;
+                    observed_backsolve|=next["pendingNewtonFactor"]["factor"]["solvedTailRows"].as_u64().unwrap_or(0)>0;
+                    frontier=next;
+                },
+                Progress::Seed(candidate,proof)=>{accepted=Some((candidate,proof));break;},
+                Progress::Unresolved=>return Err("fixture actual resumable block factor lost its known solution".into()),
+            }
+        }
+        let (candidate,report)=accepted.ok_or("fixture exhausted bounded block phase stages")?;
+        assert!(observed_pivot&&observed_backsolve);
         assert_eq!(candidate.iter().map(|value|value.to_bits()).collect::<Vec<_>>(),
                    initial.iter().map(|value|value.to_bits()).collect::<Vec<_>>());
         assert_eq!(report["trace"],receipt["trace"]);
