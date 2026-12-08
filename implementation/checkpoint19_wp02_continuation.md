@@ -213,3 +213,7 @@ Persisting a task result now subtracts the actual live captured inputs, SQLite a
 ### Aggregate durable stage execution and cleanup
 
 The connected native task run and derivative action now share the caller's existing work/read/output ledger across claim, execution, validation and persistence. The actual engine receives the smaller remaining grant, including its task-local streamed-output catalogue. An error or cancellation settles observed execution work/read bytes; an unreadable receipt retains its admitted bound. Interruption cleanup spends a slice set aside before claim, not a fresh full grant, and never promotes output. The direct remembering path reconciles its stage's actual read consumption instead of refunding only the outer receipt while leaving its shared counter overcharged. Future fault-source assertions cover valid, out-of-grant and absent interrupted receipts.
+
+### Compatibility metadata and codec workspace
+
+The existing v1/v2 readers now preflight metadata parse amplification and compare original canonical bytes without rebuilding a recursive JSON string. Their historical UTF-16 ordering and exact digest stay unchanged. Legacy index and object admission include the still-live manifest; the v2 SQLite schema walk and returned fields are bounded, mapped cache is disabled, and zlib uses an admitted exact output extent plus EOF verification. This meters the addressed compatibility readers, not every operation in an unconfigured v2 host. The canonical-order/denial fixture was authored only.

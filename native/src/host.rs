@@ -344,7 +344,7 @@ fn parse_limits(state:&State)->Result<crate::operative::Limits>{
     limits.memory_bytes=limits.memory_bytes.checked_sub(interaction_bytes(state,limits.memory_bytes)?).ok_or("E_RESOURCE_EXHAUSTED: host request memory after interactions")?;
     Ok(limits)
 }
-fn parse_json_metered(bytes:&[u8],limits:crate::operative::Limits,cancel:&AtomicBool)->Result<(Value,u64)>{
+pub(crate) fn parse_json_metered(bytes:&[u8],limits:crate::operative::Limits,cancel:&AtomicBool)->Result<(Value,u64)>{
     if bytes.len()>64<<20{return Err("E_LIMIT: host control envelope".into());}
     let maximum=limits.memory_bytes;let mut budget=crate::operative::Budget::new(limits,cancel);
     let extent=crate::operative::transactions::json_extent(bytes,&mut budget)?;

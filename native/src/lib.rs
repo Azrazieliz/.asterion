@@ -120,6 +120,7 @@ pub fn canonical(v: &Value) -> Result<String> {
 }
 
 mod legacy;
+mod legacy_metadata;
 mod schema;
 pub struct Package(Connection, Option<legacy::Legacy>);
 impl Package {
@@ -137,13 +138,13 @@ impl Package {
         let c = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let _ = c.set_limit(Limit::SQLITE_LIMIT_LENGTH, (META + CHUNK) as i32);
         c.execute_batch(
-            "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA mmap_size=67108864;",
+            "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA mmap_size=0; PRAGMA cache_size=-2048;",
         )?;
         let pragma = |s| c.query_row(s, [], |r| r.get::<_, i64>(0));
         if pragma("PRAGMA application_id")? != 0x41535452 || pragma("PRAGMA user_version")? != 2 {
             return Err("E_HEADER".into());
         }
-        let mut stmt = c.prepare("SELECT name,sql FROM sqlite_master ORDER BY name")?;
+        let mut stmt=c.prepare("SELECT CASE WHEN length(name)<=128 THEN name END,CASE WHEN length(sql)<=8192 THEN sql END FROM sqlite_master ORDER BY name LIMIT 4")?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -186,15 +187,8 @@ impl Package {
         schema::manifest(&m)?;
         Ok(m)
     }
-    fn json(key: &str, data: &[u8]) -> Result<Value> {
-        if format!("{:x}", Sha256::digest(data)) != key {
-            return Err("E_INTEGRITY".into());
-        }
-        let v: Value = serde_json::from_slice(data)?;
-        if canonical(&v)?.as_bytes() != data {
-            return Err("E_ENCODING".into());
-        }
-        Ok(v)
+    fn json(key:&str,data:&[u8])->Result<Value>{
+        legacy_metadata::parse(data,Some(key),crate::operative::Limits::default().memory_bytes)
     }
     fn block(&self, key: &str, max: usize) -> Result<Vec<u8>> {
         let (codec,size,data):(String,usize,Vec<u8>)=self.0.query_row(
@@ -203,10 +197,13 @@ impl Package {
         let raw = match codec.as_str() {
             "raw" => data,
             "zlib" => {
-                let mut buf = Vec::new();
-                let mut d = flate2::read::ZlibDecoder::new(data.as_slice());
-                (&mut d).take(size as u64 + 1).read_to_end(&mut buf)?;
-                if d.total_in() != data.len() as u64 {
+                let mut buf=Vec::new();buf.try_reserve_exact(size)?;
+                if buf.capacity()>size{return Err("E_RESOURCE_EXHAUSTED: exact compatibility codec buffer".into());}
+                buf.resize(size,0);
+                let mut d=flate2::read::ZlibDecoder::new(data.as_slice());
+                d.read_exact(&mut buf)?;
+                let mut extra=[0u8;1];
+                if d.read(&mut extra)?!=0||d.total_in()!=data.len()as u64 {
                     return Err("E_INTEGRITY".into());
                 }
                 buf
@@ -227,7 +224,11 @@ impl Package {
         }
         let m = self.manifest(rev)?;
         let key = m["objects"][id].as_str().ok_or("E_DEFINITION")?;
-        let obj = Self::json(key, &self.block(key, META)?)?;
+        let free=legacy_metadata::free_after(&m)?;
+        // Stored and inflated buffers may coexist. Keep them inside the
+        // workspace left by the actual manifest before asking SQLite to read.
+        let maximum=usize::try_from(free/4)?.min(META);
+        let obj=legacy_metadata::parse(&self.block(key,maximum)?,Some(key),free)?;
         if obj["id"].as_str() != Some(id) {
             return Err("E_INTEGRITY".into());
         }

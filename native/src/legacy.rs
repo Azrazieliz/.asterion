@@ -1,5 +1,5 @@
 //! Read the original indexed header in place and verify its original whole-file pins.
-use crate::{canonical, persistence::ident, session::string, Package, Result, META};
+use crate::{persistence::ident, session::string, Result, META};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -30,14 +30,15 @@ impl Legacy {
         }
         let mut raw = vec![0; n];
         file.read_exact(&mut raw)?;
-        let m: Value = serde_json::from_slice(&raw)?;
-        if canonical(&m)?.as_bytes() != raw || !ident(string(&m, "id")?) {
+        let m=crate::legacy_metadata::parse(&raw,None,crate::operative::Limits::default().memory_bytes)?;
+        if !ident(string(&m, "id")?) {
             return Err("E_ENCODING: legacy manifest".into());
         }
         let total = file.metadata()?.len();
         let mut hash = Sha256::new();
         hash.update(header);
         hash.update(&raw);
+        drop(raw);
         std::io::copy(&mut file, &mut hash)?;
         let revision = format!("{:x}", hash.finalize());
         let prefix = 16 + n as u64;
@@ -49,6 +50,15 @@ impl Legacy {
                 .filter(|v| v.len() <= 100000)
                 .ok_or("E_INDEX: legacy array")
         };
+        let count=["blocks","objects","resources","dependencies","entrypoints"].iter().try_fold(0u64,|sum,key|->Result<u64>{
+            Ok(sum.checked_add(arr(key)?.len()as u64).ok_or("E_LIMIT: compatibility index length")?)
+        })?;
+        let ceiling=crate::operative::Limits::default().memory_bytes;
+        let copied=crate::native_program::value_bytes(&m,ceiling,0)?;
+        let maximum=crate::legacy_metadata::free_after(&m)?;
+        if count.checked_mul(768).and_then(|n|n.checked_add(copied)).is_none_or(|peak|peak>maximum){
+            return Err("E_RESOURCE_EXHAUSTED: legacy index and manifest overlap".into());
+        }
         let mut prev = "";
         for e in arr("blocks")? {
             let key = string(e, "hash")?;
@@ -127,11 +137,15 @@ impl Legacy {
         if n > META as u64 {
             return Err("E_LIMIT: legacy object".into());
         }
+        let index=(self.extents.len() as u64).checked_add(self.types.len()as u64).and_then(|n|n.checked_mul(512))
+            .ok_or("E_LIMIT: retained v1 index")?;
+        let maximum=crate::legacy_metadata::free_after(&self.manifest)?.checked_sub(index)
+            .filter(|free|n<=*free).ok_or("E_RESOURCE_EXHAUSTED: legacy index and object record")?;
         let mut b = vec![0; n as usize];
         let mut f = self.file.try_clone()?;
         f.seek(SeekFrom::Start(off))?;
         f.read_exact(&mut b)?;
-        let o = Package::json(key, &b)?;
+        let o=crate::legacy_metadata::parse(&b,Some(key),maximum)?;
         if o["id"] != id || Some(string(&o, "type")?) != self.types.get(id).map(String::as_str) {
             return Err("E_INTEGRITY: legacy object".into());
         }
