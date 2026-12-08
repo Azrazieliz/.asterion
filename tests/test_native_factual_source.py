@@ -77,3 +77,23 @@ class FactualSourceNative(unittest.TestCase):
         right["eligible"]=False
         right["assertion"]["commitment"]="attributed"
         self.assertIsNone(self.invoke("fixture.compare",{"left":left,"right":right})["result"])
+
+    def test_strong_source_conflict_needs_typed_alignment_and_demonstrated_overlap(self):
+        def claim(sha, start, end, value, work, lineage):
+            return {"eligible":True,"subject":{"kind":"pinned-correspondence","namespace":"fixture","id":"resolved"},
+                "predicate":{"property":"count","cardinality":"single"},"object":{"kind":"pinned-typed-value","value":value,
+                    "unit":"count","valueType":"number"},"assertion":{"polarity":"positive","commitment":"asserted"},
+                "source":{"original":{"sha256":sha}},"position":{"start":0,"end":10},
+                "timeEvidence":{"status":"pinned","evidence":{"interval":{"timeline":"fixture","clock":"gregorian-day","start":start,"end":end}}},
+                "lineageEvidence":{"status":"pinned","evidence":{"lineage":lineage,"work":work}}}
+        left=claim("one",0,10,2,"capture-one","published-origin")
+        right=claim("two",8,15,3,"capture-two","published-origin")
+        overlap=self.invoke("fixture.compare",{"left":left,"right":right})["result"]
+        self.assertEqual(overlap["kind"],"contradictory-source-assertions")
+        self.assertTrue(overlap["temporalOverlapEstablished"])
+        self.assertFalse(overlap["evidenceIndependenceEstablished"])
+        right=claim("two",10,15,3,"capture-two","separate-origin")
+        separate=self.invoke("fixture.compare",{"left":left,"right":right})["result"]
+        self.assertEqual(separate["kind"],"distinct-pinned-times")
+        self.assertFalse(separate["temporalOverlapEstablished"])
+        self.assertTrue(separate["evidenceIndependenceEstablished"])

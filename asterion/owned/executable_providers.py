@@ -1004,14 +1004,16 @@ class ExecutableNativeConstructor:
                         from .factual_reconciliation_native import reconciliation_policy
                         reconciliation=reconciliation_policy(profile["factual_reconciliation"],factual)
                         operation_id="reconcile/factual-sources/"+label
-                        reconciliation_contract=contract(operation_id,["sources","correspondences"],
-                            ["schema","observed","assertions","compared","authorityChanged","inferredConclusions",
-                             "correspondencesOwnerConfirmed","externalTruthAsserted"],nullable=("correspondences",))
+                        reconciliation_contract=contract(operation_id,["sources","correspondences","proofHandles"],
+                            ["schema","observed","assertions","compared","proofs","authorityChanged","inferredConclusions",
+                             "correspondencesOwnerConfirmed","externalTruthAsserted"],nullable=("correspondences","proofHandles"))
+                        reconciliation_contract["inputs"]["proofHandles"].update(semantic_id="asterion:linguistics/pinned-factual-proofs",
+                            native_type="asterion:native-object-handles")
                         reconciliation_contract["outputs"]["compared"].update(semantic_id="asterion:linguistics/source-assertion-comparison",
                             native_type="asterion:factual-assertion-comparisons")
                         plans.append({**plan,"operation":operation_id,"kind":"native-factual-reconciliation","mode":"deterministic",
                             "factual_reconciliation":reconciliation,"factual_operation":factual_operation,
-                            "input_defaults":{"correspondences":[]},"contract":reconciliation_contract})
+                            "input_defaults":{"correspondences":[],"proofHandles":[]},"contract":reconciliation_contract})
                 elif "factual_reconciliation" in profile:
                     raise OwnedFault("invalid_profile","Factual reconciliation requires the exact source observation profile")
                 native_entries["claim_tokens"]=prefix+"claim-tokens"
