@@ -220,6 +220,23 @@ impl TextWindowPlan{
         Ok(json!(self.rows))
     }
 }
+#[cfg(test)]
+mod future_structured_text_windows{
+    use super::*;
+    #[test]fn literal_structure_windows_never_omit_or_duplicate_unicode_scalars(){
+        let cancel=AtomicBool::new(false);let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let source="a,\"é\n日\"\nb,2\nc,3\n";
+        let mut planner=TextWindowPlan::new("text/csv",9,16).unwrap();
+        for ch in source.chars(){planner.consume(&ch.to_string(),&mut b).unwrap();}
+        let rows=planner.finish(&mut b).unwrap();let mut end=0;
+        for row in rows.as_array().unwrap(){
+            assert_eq!(row["startScalar"],json!(end));
+            let next=row["endScalar"].as_u64().unwrap();assert!(next>end&&next-end<=9);end=next;
+            assert_eq!(row["sourceStructure"]["format"],"delimited-records");
+        }
+        assert_eq!(end,source.chars().count()as u64);
+    }
+}
 fn text_windows(session:&NativeSession,handle:&Value,bytes:u64,window:u64,limit:u64,expiry:u64,b:&mut Budget<'_>)->Result<Value>{
     let snapshot=PackageSnapshot::new(session.source_at(operative::field(handle,"namespace")?,operative::field(handle,"revision")?)?);
     let id=operative::field(handle,"object")?;
