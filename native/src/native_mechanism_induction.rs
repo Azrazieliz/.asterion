@@ -18,6 +18,11 @@ const SWITCH_SEARCH:usize=96;
 const MAX_JOIN_ATTEMPTS:usize=128;
 const MAX_ROW_PORTS:usize=16;
 const MAX_PAIRED_ROWS:usize=4096;
+const MAX_TEMPORAL_STATES:usize=8;
+const MAX_JOINT_TERMS:usize=128;
+const MAX_DIMENSIONAL_PAIRS:usize=4096;
+const MAX_JOINT_RANK:usize=6;
+const MAX_COUPLED_ROLLOUTS:usize=24;
 
 // Ports are measurement semantics declared by the same pinned source as
 // the enclosing field. Equality of incidental IDs or scalar values is
@@ -53,22 +58,39 @@ fn port_value<'a>(row:&'a Value,port:&RowPort<'_>)->Result<&'a Value>{
 #[derive(Clone)]
 struct Field<'a>{path:&'a str,kind:&'a str,semantic:&'a str,unit:&'a Value,tolerance:f64,row_ports:Vec<RowPort<'a>>,temporal:Option<Temporal<'a>>}
 #[derive(Clone)]
-struct Temporal<'a>{initial:&'a str,schedule:&'a str,state:&'a str,time:Option<&'a str>,tolerance:f64}
+struct TemporalPort<'a>{initial:&'a str,state:&'a str,tolerance:f64}
+#[derive(Clone)]
+struct Temporal<'a>{schedule:&'a str,time:Option<&'a str>,states:Vec<TemporalPort<'a>>}
 fn temporal_scope<'a>(r:&'a Value,output:bool,kind:&str,ports:&[RowPort<'a>])->Result<Option<Temporal<'a>>>{
     let Some(v)=r.get("temporal")else{return Ok(None);};
     if !output||kind!="array"{return Err("E_TYPE: temporal law must declare an observed output trajectory".into());}
-    let initial=operative::field(v,"initial")?;
     let schedule=operative::field(v,"schedule")?;
-    let state=operative::field(v,"state")?;
     let time=v.get("scheduleTime").map(|v|v.as_str().ok_or("E_TYPE: temporal schedule time path")).transpose()?;
-    let tolerance=numeric(&v["tolerance"])?;
-    if !initial.starts_with('/')||!schedule.starts_with('/')||initial==schedule||
-        (!state.is_empty()&&!state.starts_with('/'))||
-        time.is_some_and(|p|!p.is_empty()&&!p.starts_with('/'))||
-        tolerance<0.0||!ports.iter().any(|p|p.path==state&&p.kind=="number"){
-        return Err("E_TYPE: exact measured temporal state and schedule binding".into());
+    if !schedule.starts_with('/')||time.is_some_and(|p|!p.is_empty()&&!p.starts_with('/')){
+        return Err("E_TYPE: exact measured schedule binding".into());
     }
-    Ok(Some(Temporal{initial,schedule,state,time,tolerance}))
+    let declarations=if let Some(states)=v.get("states"){
+        if v.get("initial").is_some()||v.get("state").is_some()||v.get("tolerance").is_some(){
+            return Err("E_TYPE: conflicting scalar and coupled state declaration".into());
+        }
+        states.as_array().filter(|rows|!rows.is_empty()&&rows.len()<=MAX_TEMPORAL_STATES)
+            .ok_or("E_LIMIT: bounded coupled temporal state ports")?.iter().collect::<Vec<_>>()
+    }else{vec![v]};
+    let mut states=Vec::<TemporalPort<'a>>::new();
+    for row in declarations{
+        let initial=operative::field(row,"initial")?;
+        let state=operative::field(row,"state")?;
+        let tolerance=numeric(&row["tolerance"])?;
+        if !initial.starts_with('/')||initial==schedule||(!state.is_empty()&&!state.starts_with('/'))||
+            tolerance<0.0||!ports.iter().any(|p|p.path==state&&p.kind=="number")||
+            states.iter().any(|p|p.initial==initial||p.state==state||
+                state.strip_prefix(p.state).is_some_and(|x|x.starts_with('/'))||
+                p.state.strip_prefix(state).is_some_and(|x|x.starts_with('/'))){
+            return Err("E_TYPE: unique nonoverlapping measured temporal state and initial input".into());
+        }
+        states.push(TemporalPort{initial,state,tolerance});
+    }
+    Ok(Some(Temporal{schedule,time,states}))
 }
 #[derive(Clone,Copy)]
 struct Sample<'a>{input:&'a Value,output:&'a Value,selection:bool,id:&'a str,root:&'a str}
@@ -134,6 +156,152 @@ fn regression(x:&[f64],y:&[f64],s:&[Sample<'_>])->Option<(f64,f64)>{
     for ((x,y),s) in x.iter().zip(y).zip(s){if !s.selection{xx+=(*x-mx)*(*x-mx);xy+=(*x-mx)*(*y-my);}}
     if !xx.is_finite()||xx<=0.0{return None;}
     let a=xy/xx;let b=my-a*mx;if a.is_finite()&&b.is_finite(){Some((a,b))}else{None}
+}
+// Use the actual shared Unit contract, including exact rational scale
+// and offset. A legacy opaque unit may participate only by exact equality;
+// never invent a dimension from its spelling. Affine units cannot be
+// multiplied or divided. Pair terms are generated without output labels.
+#[derive(Clone)]
+struct MeasuredNumeric{expr:Value,values:Vec<f64>,unit:Value}
+fn linear_unit(v:&Value)->Result<Option<contracts::Unit>>{
+    if v==&json!("1"){
+        return Ok(Some(contracts::Unit{dimensions:BTreeMap::new(),
+            scale:contracts::Rational::new(1,1)?,offset:contracts::Rational::new(0,1)?}));
+    }
+    if !v.is_object(){return Ok(None);}
+    let u:contracts::Unit=serde_json::from_value(v.clone())?;
+    u.scale.validate()?;u.offset.validate()?;
+    if u.scale.numerator<=0||u.dimensions.len()>32||u.dimensions.iter().any(|(k,p)|k.is_empty()||*p==0){
+        return Err("E_TYPE: exact canonical measured unit".into());
+    }
+    Ok((u.offset.numerator==0).then_some(u))
+}
+fn scale_value(r:&contracts::Rational)->f64{r.numerator as f64/r.denominator as f64}
+fn dimensional_conversion(a:&Value,b:Option<(&Value,bool)>,target:&Value)->Result<Option<f64>>{
+    if b.is_none()&&a==target{return Ok(Some(1.0));}
+    let(Some(a),Some(target))=(linear_unit(a)?,linear_unit(target)?)else{return Ok(None);};
+    let mut dimensions=a.dimensions.clone();let mut scale=scale_value(&a.scale);
+    if let Some((unit,divide))=b{
+        let Some(unit)=linear_unit(unit)?else{return Ok(None);};
+        for (axis,exponent) in &unit.dimensions{
+            let current=dimensions.get(axis).copied().unwrap_or(0);
+            let result=if divide{current.checked_sub(*exponent)}else{current.checked_add(*exponent)}.ok_or("E_LIMIT: derived unit exponent")?;
+            if result==0{dimensions.remove(axis);}else{dimensions.insert(axis.clone(),result);}
+        }
+        let factor=scale_value(&unit.scale);scale=if divide{scale/factor}else{scale*factor};
+    }
+    if dimensions!=target.dimensions{return Ok(None);}
+    let result=scale/scale_value(&target.scale);
+    Ok((result.is_finite()&&result>0.0).then_some(result))
+}
+fn scaled_expression(expr:Value,scale:f64)->Value{
+    if scale==1.0{expr}else{ar("mul",vec![constant(json!(scale)),expr])}
+}
+fn measured_terms(features:&[MeasuredNumeric],unit:&Value,samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Vec<(Value,Vec<f64>)>,Vec<(Value,Vec<f64>)>,usize)>{
+    let mut terms=Vec::new();let mut factors=Vec::new();let mut tried=0usize;
+    let cap=budget.limits.memory_bytes/8;let mut extent=0u64;
+    let mut admit=|expr:Value,values:Vec<f64>,dest:&mut Vec<(Value,Vec<f64>)>,budget:&mut Budget<'_>|->Result<()>{
+        if dest.len()>=MAX_JOINT_TERMS||dest.iter().any(|(v,_)|v==&expr)||
+            values.iter().zip(samples).any(|(x,s)|!s.selection&&!x.is_finite()){return Ok(());}
+        let bytes=value_bytes(&expr,cap,0)?.checked_add((values.len()as u64).checked_mul(8).ok_or("E_LIMIT: measured vector")?).ok_or("E_LIMIT: measured basis extent")?;
+        extent=extent.checked_add(bytes).filter(|n|*n<=cap).ok_or("E_RESOURCE_EXHAUSTED: dimensional basis workspace")?;
+        budget.charge(values.len()as u64+1,0)?;dest.push((expr,values));Ok(())
+    };
+    for feature in features{
+        for (target,dest) in [(unit,&mut terms),(&json!("1"),&mut factors)]{
+            budget.branch()?;
+            if let Some(scale)=dimensional_conversion(&feature.unit,None,target)?{
+                admit(scaled_expression(feature.expr.clone(),scale),feature.values.iter().map(|x|x*scale).collect(),dest,budget)?;
+            }
+        }
+    }
+    // A compatible dimensional product or quotient becomes an ordinary
+    // target-unit term. Source-variable identity remains in the emitted AST.
+    // The pair enumeration is finite, cancellable and independent of selection.
+    'pairs:for (i,left) in features.iter().enumerate(){
+        for (j,right) in features.iter().enumerate(){
+            for divide in [false,true]{
+                if (!divide&&j<i)||(divide&&i==j){continue;}
+                if tried>=MAX_DIMENSIONAL_PAIRS{break 'pairs;}
+                tried+=1;budget.branch()?;
+                for (target,dest) in [(unit,&mut terms),(&json!("1"),&mut factors)]{
+                    let Some(scale)=dimensional_conversion(&left.unit,Some((&right.unit,divide)),target)?else{continue;};
+                    let expr=scaled_expression(ar(if divide{"div"}else{"mul"},vec![left.expr.clone(),right.expr.clone()]),scale);
+                    let values=left.values.iter().zip(&right.values).map(|(x,y)|if divide{scale*x/y}else{scale*x*y}).collect();
+                    admit(expr,values,dest,budget)?;
+                }
+            }
+        }
+    }
+    Ok((terms,factors,tried))
+}
+// Rank-revealing, fit-only orthogonal matching pursuit. All admitted bases
+// already have the measured target unit. Each added term is selected by
+// its independent residual direction, not by a fixed variable priority.
+// Retain the successive fitted native expressions as distinct alternatives.
+fn joint_affine(target:&[f64],samples:&[Sample<'_>],base:&[(Value,Vec<f64>)],budget:&mut Budget<'_>)->Result<Vec<Candidate>>{
+    let fit=samples.iter().enumerate().filter(|(_,s)|!s.selection).map(|(i,_)|i).collect::<Vec<_>>();
+    if fit.len()<3||base.len()<2{return Ok(Vec::new());}
+    let mean=|values:&[f64]|fit.iter().enumerate().fold(0.0,|m,(n,i)|m+(values[*i]-m)/(n+1)as f64);
+    let center=mean(target);if !center.is_finite(){return Ok(Vec::new());}
+    let y=fit.iter().map(|i|target[*i]-center).collect::<Vec<_>>();
+    let mut residual=y.clone();let mut chosen=Vec::<usize>::new();let mut q=Vec::<Vec<f64>>::new();
+    let mut r=Vec::<Vec<f64>>::new();let mut projections=Vec::<f64>::new();let mut means=Vec::<f64>::new();
+    let dot=|a:&[f64],b:&[f64]|a.iter().zip(b).map(|(x,y)|x*y).sum::<f64>();
+    let norm=|a:&[f64]|libm::sqrt(dot(a,a));
+    let mut result=Vec::new();
+    for _ in 0..MAX_JOINT_RANK.min(fit.len()-2){
+        budget.check()?;
+        let mut best:Option<(usize,f64,Vec<f64>,Vec<f64>,f64,f64)>=None;
+        for (index,(_,values)) in base.iter().enumerate(){
+            if chosen.contains(&index)||values.len()!=target.len(){continue;}
+            budget.branch()?;budget.charge((fit.len()as u64).saturating_mul(8+4*q.len()as u64),0)?;
+            let m=mean(values);if !m.is_finite(){continue;}
+            let mut column=fit.iter().map(|i|values[*i]-m).collect::<Vec<_>>();
+            let original=norm(&column);if !original.is_finite()||original<=0.0{continue;}
+            let mut coefficients=vec![0.0;q.len()];
+            // Reorthogonalize to avoid accepting nearly dependent columns.
+            for _ in 0..2{
+                for (i,direction) in q.iter().enumerate(){
+                    let projection=dot(direction,&column);
+                    coefficients[i]+=projection;
+                    for (x,u) in column.iter_mut().zip(direction){*x-=projection*u;}
+                }
+            }
+            let length=norm(&column);
+            if !length.is_finite()||length<=original*1e-10{continue;}
+            for x in &mut column{*x/=length;}
+            let score=dot(&column,&residual).abs();
+            if !score.is_finite()||score<=0.0{continue;}
+            if best.as_ref().is_none_or(|old|score>old.1){
+                best=Some((index,score,column,coefficients,length,m));
+            }
+        }
+        let Some((index,_,direction,coefficients,length,m))=best else{break;};
+        let projected=dot(&direction,&y);
+        if !projected.is_finite(){break;}
+        for (x,u) in residual.iter_mut().zip(&direction){*x-=projected*u;}
+        for (i,row) in r.iter_mut().enumerate(){row.push(coefficients[i]);}
+        let mut row=vec![0.0;chosen.len()];row.push(length);r.push(row);
+        chosen.push(index);q.push(direction);projections.push(projected);means.push(m);
+        if chosen.len()<2{continue;}
+        let n=chosen.len();let mut coefficients=vec![0.0;n];
+        for i in (0..n).rev(){
+            let remainder=(i+1..n).map(|j|r[i][j]*coefficients[j]).sum::<f64>();
+            coefficients[i]=(projections[i]-remainder)/r[i][i];
+        }
+        let intercept=center-dot(&means,&coefficients);
+        if !intercept.is_finite()||coefficients.iter().any(|v|!v.is_finite()){continue;}
+        let mut args=vec![constant(json!(intercept))];
+        let mut predictions=vec![intercept;target.len()];
+        for (index,coefficient) in chosen.iter().zip(&coefficients){
+            args.push(scaled_expression(base[*index].0.clone(),*coefficient));
+            for (prediction,value) in predictions.iter_mut().zip(&base[*index].1){*prediction+=coefficient*value;}
+        }
+        let fit_error=error(&predictions,target,samples,false);
+        if fit_error.is_finite(){result.push(Candidate{expr:ar("add",args),values:predictions,fit:fit_error,complexity:3*n+1});}
+    }
+    Ok(result)
 }
 // The same fit-only expression search is reused for isolated observations
 // and recurrent transition proposals. The caller must exercise a temporal
@@ -276,8 +444,17 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
     // introducing nonlinear bases. Expanded factors must not consume
     // every attempt of an older applicable native hypothesis.
     let (mut beam,attempted)=numeric_frontier(&target,samples,&base,&dimensionless,MAX_CANDIDATES,budget)?;
+    let measured=ins.iter().filter(|f|f.kind=="number").map(|field|{
+        let values=samples.iter().map(|s|numeric(typed(s.input,field)?)).collect::<Result<Vec<_>>>()?;
+        Ok(MeasuredNumeric{expr:input(field.path),values,unit:field.unit.clone()})
+    }).collect::<Result<Vec<_>>>()?;
+    let (typed_terms,typed_factors,dimensional_attempted)=measured_terms(&measured,out.unit,samples,budget)?;
+    for (expr,values) in typed_terms{if !base.iter().any(|(term,_)|term==&expr){base.push((expr,values));}}
+    for (expr,values) in typed_factors{if !dimensionless.iter().any(|(term,_)|term==&expr){dimensionless.push((expr,values));}}
+    let joint=joint_affine(&target,samples,&base,budget)?;let joint_count=joint.len();
+    for c in joint{if !beam.iter().any(|v|v.expr==c.expr){beam.push(c);}}
     expand_dimensionless(&mut dimensionless,samples,budget)?;
-    if out.unit==&json!("1"){
+    if dimensional_conversion(out.unit,None,&json!("1"))?==Some(1.0){
         for (expr,values) in &dimensionless{if !base.iter().any(|(term,_)|term==expr){base.push((expr.clone(),values.clone()));}}
     }
     let (nonlinear,nonlinear_attempted)=numeric_frontier(&target,samples,&base,&dimensionless,NONLINEAR_CANDIDATES,budget)?;
@@ -311,7 +488,7 @@ fn numeric_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut
     }).collect::<Vec<_>>();
     let residuals=samples.iter().zip(best.values.iter().zip(&target)).map(|(s,(v,t))|
         json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},"residual":v-t})).collect::<Vec<_>>();
-    Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"nonlinearSearchAttempts":nonlinear_attempted,"switchSearchAttempts":switch_attempted,"fitMaximumError":best.fit,
+    Ok((best.expr.clone(),json!({"path":out.path,"kind":"continuous","attempted":attempted,"dimensionalPairAttempts":dimensional_attempted,"jointAffineAlternatives":joint_count,"nonlinearSearchAttempts":nonlinear_attempted,"switchSearchAttempts":switch_attempted,"fitMaximumError":best.fit,
         "selectionMaximumError":selection,"tolerance":out.tolerance,"alternatives":alternatives,"rejected":rejected,"residuals":residuals,
         "uncertainty":if !variable{"unidentified-variable-response"}else{"bounded-observational-law-not-causal-proof"}}),variable))
 }
@@ -559,59 +736,63 @@ fn graph_rewrite_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budg
 
 // Compare the numeric state of a whole trajectory within the source's
 // declared tolerance while requiring exact non-state content and shape.
-fn exact_except(a:&Value,b:&Value,path:&str,hole:&str,budget:&mut Budget<'_>,depth:u32)->Result<bool>{
+fn exact_except(a:&Value,b:&Value,path:&str,states:&[TemporalPort<'_>],budget:&mut Budget<'_>,depth:u32)->Result<bool>{
     budget.charge(1,0)?;
     if depth>budget.limits.depth.min(48){return Err("E_LIMIT: trajectory observation depth".into());}
-    if path==hole{return Ok(true);}
-    if !hole.strip_prefix(path).is_some_and(|p|p.starts_with('/')){return Ok(a==b);}
+    if states.iter().any(|s|path==s.state){return Ok(true);}
+    if !states.iter().any(|s|s.state.strip_prefix(path).is_some_and(|p|p.starts_with('/'))){return Ok(a==b);}
     match(a,b){
         (Value::Object(a),Value::Object(b))if a.len()==b.len()=>{
             for(k,v)in a{
                 let Some(other)=b.get(k)else{return Ok(false);};
-                if !exact_except(v,other,&format!("{path}/{}",escape(k)),hole,budget,depth+1)?{return Ok(false);}
+                if !exact_except(v,other,&format!("{path}/{}",escape(k)),states,budget,depth+1)?{return Ok(false);}
             }Ok(true)
         },
         (Value::Array(a),Value::Array(b))if a.len()==b.len()=>{
             for(i,(v,w))in a.iter().zip(b).enumerate(){
-                if !exact_except(v,w,&format!("{path}/{i}"),hole,budget,depth+1)?{return Ok(false);}
+                if !exact_except(v,w,&format!("{path}/{i}"),states,budget,depth+1)?{return Ok(false);}
             }Ok(true)
         },_=>Ok(false)
     }
 }
-fn trajectory_residual(observed:&Value,predicted:&Value,t:&Temporal<'_>,budget:&mut Budget<'_>)->Result<Option<f64>>{
+fn trajectory_residual(observed:&Value,predicted:&Value,t:&Temporal<'_>,budget:&mut Budget<'_>)->Result<Option<Vec<f64>>>{
     let(Some(a),Some(b))=(observed.as_array(),predicted.as_array())else{return Ok(None);};
     if a.len()!=b.len(){return Ok(None);}
-    let mut maximum=0.0f64;
+    let mut maximum=vec![0.0f64;t.states.len()];
     for (a,b) in a.iter().zip(b){
-        budget.charge(1,0)?;
-        let(Some(x),Some(y))=(a.pointer(t.state),b.pointer(t.state))else{return Ok(None);};
-        let(Ok(x),Ok(y))=(numeric(x),numeric(y))else{return Ok(None);};
-        let residual=(x-y).abs();
-        if !residual.is_finite()||!exact_except(a,b,"",t.state,budget,0)?{return Ok(None);}
-        maximum=maximum.max(residual);
+        budget.charge(t.states.len()as u64,0)?;
+        for (state,max) in t.states.iter().zip(&mut maximum){
+            let(Some(x),Some(y))=(a.pointer(state.state),b.pointer(state.state))else{return Ok(None);};
+            let(Ok(x),Ok(y))=(numeric(x),numeric(y))else{return Ok(None);};
+            let residual=(x-y).abs();
+            if !residual.is_finite(){return Ok(None);}
+            *max=(*max).max(residual);
+        }
+        if !exact_except(a,b,"",&t.states,budget,0)?{return Ok(None);}
     }
     Ok(Some(maximum))
 }
 fn measured_match(out:&Field<'_>,a:&Value,b:&Value,tolerance_scale:f64,budget:&mut Budget<'_>)->Result<bool>{
     if out.kind=="number"{return Ok((numeric(a)?-numeric(b)?).abs()<=tolerance_scale*out.tolerance);}
     if let Some(t)=&out.temporal{
-        return Ok(trajectory_residual(a,b,t,budget)?.is_some_and(|error|error<=tolerance_scale*t.tolerance));
+        return Ok(trajectory_residual(a,b,t,budget)?.is_some_and(|errors|errors.iter().zip(&t.states).all(|(error,state)|*error<=tolerance_scale*state.tolerance)));
     }
     Ok(a==b)
 }
-// Construct the other native row roles from the observed schedule, and
-// reserve the state port for the discovered recurrent operation.
-fn temporal_row(pairs:&[AlignedRow<'_>],path:&str,hole:&str,budget:&mut Budget<'_>,depth:u32)->Result<Option<Value>>{
+// State coordinates are replaced together, while the other row fields
+// must be abstracted from the actual schedule. Each next coordinate reads
+// the same old state vector, never an updated coordinate or observed target.
+fn temporal_row(pairs:&[AlignedRow<'_>],path:&str,states:&[TemporalPort<'_>],budget:&mut Budget<'_>,depth:u32)->Result<Option<Value>>{
     if depth>budget.limits.depth.min(8)||pairs.is_empty(){return Ok(None);}
     budget.branch()?;
-    if path==hole{return Ok(Some(variable_path("temporalNext","")));}
-    if !hole.strip_prefix(path).is_some_and(|v|v.starts_with('/')){return row_abstraction(pairs,budget,depth);}
+    if let Some(index)=states.iter().position(|s|s.state==path){return Ok(Some(variable_path("temporalNext",&format!("/{index}"))));}
+    if !states.iter().any(|s|s.state.strip_prefix(path).is_some_and(|v|v.starts_with('/'))){return row_abstraction(pairs,budget,depth);}
     let first=pairs[0].2;
     if let Some(fields)=first.as_object(){
         if pairs.iter().any(|(_,_,row)|row.as_object().is_none_or(|o|o.len()!=fields.len()||o.keys().ne(fields.keys()))){return Ok(None);}
         let mut result=Map::new();for key in fields.keys(){
             let children=pairs.iter().map(|(left,right,output)|(*left,*right,&output[key])).collect::<Vec<_>>();
-            let Some(expr)=temporal_row(&children,&format!("{path}/{}",escape(key)),hole,budget,depth+1)?else{return Ok(None);};
+            let Some(expr)=temporal_row(&children,&format!("{path}/{}",escape(key)),states,budget,depth+1)?else{return Ok(None);};
             result.insert(key.clone(),expr);
         }return Ok(Some(json!({"op":"record","fields":result})));
     }
@@ -619,21 +800,25 @@ fn temporal_row(pairs:&[AlignedRow<'_>],path:&str,hole:&str,budget:&mut Budget<'
         if pairs.iter().any(|(_,_,row)|row.as_array().is_none_or(|a|a.len()!=items.len())){return Ok(None);}
         let mut result=Vec::new();for index in 0..items.len(){
             let children=pairs.iter().map(|(left,right,output)|(*left,*right,&output[index])).collect::<Vec<_>>();
-            let Some(expr)=temporal_row(&children,&format!("{path}/{index}"),hole,budget,depth+1)?else{return Ok(None);};result.push(expr);
+            let Some(expr)=temporal_row(&children,&format!("{path}/{index}"),states,budget,depth+1)?else{return Ok(None);};result.push(expr);
         }return Ok(Some(json!({"op":"array","items":result})));
     }
     Ok(None)
 }
 fn temporal_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Vec<(Value,bool)>,usize)>{
     let Some(t)=&out.temporal else{return Ok((Vec::new(),0));};
-    let initial=ins.iter().find(|f|f.path==t.initial&&f.kind=="number").ok_or("E_TYPE: temporal initial state input")?;
     let schedule=ins.iter().find(|f|f.path==t.schedule&&f.kind=="array").ok_or("E_TYPE: temporal schedule input")?;
-    let state=out.row_ports.iter().find(|p|p.path==t.state&&p.kind=="number").ok_or("E_TYPE: temporal measured state port")?;
-    if initial.semantic!=state.semantic||initial.unit!=state.unit{return Err("E_TYPE: temporal initial/output state semantics or units differ".into());}
+    let mut states=Vec::new();let mut initials=Vec::new();
+    for port in &t.states{
+        let initial=ins.iter().find(|f|f.path==port.initial&&f.kind=="number").ok_or("E_TYPE: temporal initial state input")?;
+        let state=out.row_ports.iter().find(|p|p.path==port.state&&p.kind=="number").ok_or("E_TYPE: temporal measured state port")?;
+        if initial.semantic!=state.semantic||initial.unit!=state.unit{return Err("E_TYPE: temporal initial/output state semantics or units differ".into());}
+        initials.push(initial);states.push(state);
+    }
     let time=t.time.map(|path|schedule.row_ports.iter().find(|p|p.path==path&&matches!(p.kind,"number"|"integer"))
         .ok_or("E_TYPE: declared numeric schedule time port")).transpose()?;
-    let controls=schedule.row_ports.iter().filter(|p|p.kind=="number"&&((p.semantic==state.semantic&&p.unit==state.unit)||p.unit==&json!("1"))).collect::<Vec<_>>();
-    let mut fitting=Vec::new();let mut previous=Vec::new();let mut target=Vec::new();
+    let controls=schedule.row_ports.iter().filter(|p|matches!(p.kind,"number"|"integer")).collect::<Vec<_>>();
+    let mut fitting=Vec::new();let mut previous=vec![Vec::<f64>::new();states.len()];let mut targets=previous.clone();
     let mut pairs=Vec::new();let mut features=vec![Vec::<f64>::new();controls.len()];
     let mut fit_trajectories=0usize;
     for sample in samples{
@@ -641,8 +826,6 @@ fn temporal_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&m
         let observations=typed(sample.output,out)?.as_array().ok_or("E_TYPE: observed trajectory")?;
         if steps.len()!=observations.len(){return Err("E_EVIDENCE: actual schedule and trajectory must correspond one-to-one".into());}
         if steps.len()>MAX_PAIRED_ROWS{return Err("E_RESOURCE_EXHAUSTED: temporal observation steps".into());}
-        // Time ordering is a declared input fact. It is not inferred from
-        // similarity of output labels or a candidate-generated trajectory.
         if let Some(time)=time{
             let mut last=None;
             for step in steps{
@@ -655,47 +838,83 @@ fn temporal_laws(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&m
         if sample.selection||steps.is_empty(){continue;}
         fit_trajectories+=1;
         if fitting.len()+steps.len()>MAX_PAIRED_ROWS{return Err("E_RESOURCE_EXHAUSTED: temporal fitting frontier".into());}
-        let mut prior=numeric(typed(sample.input,initial)?)?;
+        let mut prior=initials.iter().map(|f|numeric(typed(sample.input,f)?)).collect::<Result<Vec<_>>>()?;
         for (step,observed) in steps.iter().zip(observations){
-            budget.charge(controls.len()as u64+1,0)?;
-            let next=numeric(port_value(observed,state)?)?;
-            previous.push(prior);target.push(next);prior=next;
+            budget.charge((controls.len()+states.len()*2)as u64+1,0)?;
+            for (index,state) in states.iter().enumerate(){
+                let next=numeric(port_value(observed,state)?)?;
+                previous[index].push(prior[index]);targets[index].push(next);prior[index]=next;
+            }
             for (p,values) in controls.iter().zip(&mut features){values.push(numeric(port_value(step,p)?)?);}
             pairs.push((step,None,observed));
             fitting.push(Sample{input:sample.input,output:sample.output,selection:false,id:sample.id,root:sample.root});
         }
     }
-    if fit_trajectories<2||fitting.len()<3||!previous.iter().any(|x|*x!=previous[0]){return Ok((Vec::new(),0));}
-    let Some(row)=temporal_row(&pairs,"",t.state,budget,0)?else{return Ok((Vec::new(),0));};
-    let mut base=vec![(variable_path("temporalState","/previous"),previous.clone())];
-    let mut dimensionless=Vec::new();
-    if state.unit==&json!("1"){dimensionless.push((variable_path("temporalState","/previous"),previous));}
-    for (control,values) in controls.iter().zip(features){
-        let expression=variable_path("measuredRow",control.path);
-        if control.semantic==state.semantic&&control.unit==state.unit{base.push((expression.clone(),values.clone()));}
-        if control.unit==&json!("1"){dimensionless.push((expression,values));}
+    if fit_trajectories<2||fitting.len()<3||!previous.iter().any(|v|v.iter().any(|x|*x!=v[0])){return Ok((Vec::new(),0));}
+    let Some(row)=temporal_row(&pairs,"",&t.states,budget,0)?else{return Ok((Vec::new(),0));};
+    let mut measured=Vec::new();
+    for (index,state) in states.iter().enumerate(){
+        measured.push(MeasuredNumeric{expr:variable_path("temporalState",&format!("/previous/{index}")),values:previous[index].clone(),unit:state.unit.clone()});
     }
-    let(mut beam,attempted)=numeric_frontier(&target,&fitting,&base,&dimensionless,MAX_CANDIDATES,budget)?;
-    expand_dimensionless(&mut dimensionless,&fitting,budget)?;
-    if state.unit==&json!("1"){for (expr,values) in &dimensionless{if !base.iter().any(|(term,_)|term==expr){base.push((expr.clone(),values.clone()));}}}
-    let(nonlinear,additional)=numeric_frontier(&target,&fitting,&base,&dimensionless,NONLINEAR_CANDIDATES,budget)?;
-    for c in nonlinear{if !beam.iter().any(|v|v.expr==c.expr){beam.push(c);}}
-    let attempted=attempted.checked_add(additional).ok_or("E_LIMIT: trajectory search attempts")?;
-    // No teacher forcing after construction: each returned state is fed
-    // into the next step. Selection never supplies an intermediate state.
+    for (control,values) in controls.iter().zip(features){
+        measured.push(MeasuredNumeric{expr:variable_path("measuredRow",control.path),values,unit:control.unit.clone()});
+    }
+    let mut frontiers=Vec::<Vec<Candidate>>::new();let mut total_attempts=0usize;
+    for (index,state) in states.iter().enumerate(){
+        budget.check()?;
+        let target=&targets[index];
+        let (mut base,mut factors,dimensional)=measured_terms(&measured,state.unit,&fitting,budget)?;
+        let (mut beam,attempted)=numeric_frontier(target,&fitting,&base,&factors,MAX_CANDIDATES,budget)?;
+        for candidate in joint_affine(target,&fitting,&base,budget)?{
+            if !beam.iter().any(|v|v.expr==candidate.expr){beam.push(candidate);}
+        }
+        expand_dimensionless(&mut factors,&fitting,budget)?;
+        if dimensional_conversion(state.unit,None,&json!("1"))?==Some(1.0){
+            for (expr,values) in &factors{if !base.iter().any(|(term,_)|term==expr){base.push((expr.clone(),values.clone()));}}
+        }
+        let (nonlinear,additional)=numeric_frontier(target,&fitting,&base,&factors,NONLINEAR_CANDIDATES,budget)?;
+        for c in nonlinear{if !beam.iter().any(|v|v.expr==c.expr){beam.push(c);}}
+        total_attempts=total_attempts.checked_add(dimensional).and_then(|v|v.checked_add(attempted)).and_then(|v|v.checked_add(additional)).ok_or("E_LIMIT: coupled trajectory attempts")?;
+        beam.retain(|c|c.fit<=t.states[index].tolerance);
+        beam.sort_by(|a,b|order(a,b));
+        if beam.is_empty(){return Ok((Vec::new(),total_attempts));}
+        frontiers.push(beam);
+    }
+    // Freeze candidate combinations using fit rank only, then let the
+    // caller exercise the complete native rollouts on every source work.
+    // Alternative coordinates are explored independently and jointly;
+    // a bounded Cartesian frontier never claims exhaustive discovery.
+    let mut combinations=vec![vec![0usize;states.len()]];
+    for offset in 1..MAX_COUPLED_ROLLOUTS{
+        let mut added=false;
+        for index in 0..states.len(){
+            if combinations.len()>=MAX_COUPLED_ROLLOUTS{break;}
+            if offset>=frontiers[index].len(){continue;}
+            let mut selection=vec![0usize;states.len()];selection[index]=offset;
+            combinations.push(selection);added=true;
+        }
+        if combinations.len()<MAX_COUPLED_ROLLOUTS&&states.len()>1{
+            let joint=frontiers.iter().map(|c|offset.min(c.len()-1)).collect::<Vec<_>>();
+            if !combinations.contains(&joint){combinations.push(joint);added=true;}
+        }
+        if !added||combinations.len()>=MAX_COUPLED_ROLLOUTS{break;}
+    }
+    let initial=json!({"op":"array","items":initials.iter().map(|f|input(f.path)).collect::<Vec<_>>()});
     let mut result=Vec::new();
-    for candidate in beam{
-        if candidate.fit>t.tolerance{continue;}
+    for selection in combinations{
+        budget.branch()?;
+        let terms=selection.iter().enumerate().map(|(i,j)|frontiers[i][*j].expr.clone()).collect::<Vec<_>>();
+        let recurrence=terms.iter().any(|term|references_variable(term,"temporalState"));
         let rollout=json!({"op":"fold","value":input(schedule.path),"itemName":"measuredRow","accumulatorName":"temporalState",
-            "initial":{"op":"record","fields":{"previous":input(initial.path),"rows":constant(json!([]))}},
-            "body":{"op":"let","bindings":[{"name":"temporalNext","value":candidate.expr}],
+            "initial":{"op":"record","fields":{"previous":initial,"rows":constant(json!([]))}},
+            "body":{"op":"let","bindings":[{"name":"temporalNext","value":{"op":"array","items":terms}}],
                 "body":{"op":"record","fields":{"previous":variable_path("temporalNext",""),
                     "rows":{"op":"concat","args":[variable_path("temporalState","/rows"),{"op":"array","items":[row.clone()]}]}}}}});
-        let recurrence=references_variable(&candidate.expr,"temporalState");
         result.push((json!({"op":"get","value":rollout,"path":"/rows"}),recurrence));
     }
-    Ok((result,attempted))
+    Ok((result,total_attempts))
 }
+
 fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&mut Budget<'_>)->Result<(Value,Value,bool)>{
     let target=samples.iter().map(|s|typed(s.output,out)).collect::<Result<Vec<_>>>()?;
     let first=*target.iter().zip(samples).find(|(_,s)|!s.selection).ok_or("E_EVIDENCE: fit partition")?.0;
@@ -747,7 +966,9 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
                 Ok(v)=>{
                     if let Some(t)=&out.temporal{
                         let residual=trajectory_residual(expected,&v,t,budget)?;
-                        residuals.push(json!({"observation":sample.id,"root":sample.root,"partition":if sample.selection{"selection"}else{"fit"},"rolloutMaximumError":residual}));
+                        residuals.push(json!({"observation":sample.id,"root":sample.root,"partition":if sample.selection{"selection"}else{"fit"},
+                            "rolloutMaximumError":residual.as_ref().filter(|r|r.len()==1).map(|r|r[0]),
+                            "stateResiduals":residual.as_ref().map(|r|r.iter().zip(&t.states).map(|(error,state)|json!({"path":state.state,"maximumError":error,"tolerance":state.tolerance})).collect::<Vec<_>>())}));
                     }
                     if !measured_match(out,expected,&v,1.0,budget)?{counterexamples.push(json!({"observation":sample.id,"root":sample.root,"partition":if sample.selection{"selection"}else{"fit"},"reason":"nonmatching-output"}));}
                 },
@@ -774,7 +995,9 @@ fn structural_law(out:&Field<'_>,ins:&[Field<'_>],samples:&[Sample<'_>],budget:&
     let stateless_alternative=candidates.iter().any(|term|!recurrent_survivors.contains(term));
     Ok((best,json!({"path":out.path,"kind":"structural","alternatives":candidates,"rejected":rejected,
         "joinAttempts":join_attempted,"joinFrontierCapped":join_capped,"graphRewriteAttempts":rewrite_attempted,"graphRewriteFrontierCapped":rewrite_capped,"temporalAttempts":temporal_attempted,
-        "trajectoryReplays":trajectory_replays,"temporalScope":out.temporal.as_ref().map(|t|json!({"initial":t.initial,"schedule":t.schedule,"state":t.state,"scheduleTime":t.time,"tolerance":t.tolerance,"causalIdentification":false,
+        "trajectoryReplays":trajectory_replays,"temporalScope":out.temporal.as_ref().map(|t|json!({"schedule":t.schedule,"scheduleTime":t.time,
+            "states":t.states.iter().map(|s|json!({"initial":s.initial,"state":s.state,"tolerance":s.tolerance})).collect::<Vec<_>>(),
+            "simultaneousStateUpdates":true,"causalIdentification":false,
             "transitionSupported":transition_supported,"statelessAlternativeSurvives":stateless_alternative,"recurrenceIdentified":false})),
         "searchComplete":false,
         "uncertainty":if variable{"observationally-equivalent-structural-mappings"}else{"invariant-observed-fragment"}}),variable))
@@ -1149,6 +1372,60 @@ mod discovery_fixtures{
         let paths=vec![json!("/force")];
         assert_eq!(controlled_input_paths(&a,&b,&paths,&ins,&mut budget)?,vec!["/force".to_owned()]);
         assert!(controlled_input_paths(&a,&confounded,&paths,&ins,&mut budget).is_err());
+        Ok(())
+    }
+    #[test]
+    fn dimensionally_typed_product_and_joint_affine_are_discovered_from_fit_only()->Result<()>{
+        let unit=|dimensions:Value|json!({"dimensions":dimensions,"scale":{"numerator":1,"denominator":1},"offset":{"numerator":0,"denominator":1}});
+        let distance=unit(json!({"length":1}));let speed=unit(json!({"length":1,"time":-1}));let time=unit(json!({"time":1}));
+        let source=[json!({}),json!({}),json!({}),json!({}),json!({}),json!({})];
+        let samples=source.iter().enumerate().map(|(i,v)|Sample{input:v,output:v,selection:i>=4,id:"measured",root:"work"}).collect::<Vec<_>>();
+        let measured=vec![
+            MeasuredNumeric{expr:input("/position"),values:vec![0.,3.,1.,4.,8.,-2.],unit:distance.clone()},
+            MeasuredNumeric{expr:input("/velocity"),values:vec![1.,2.,4.,3.,5.,-1.],unit:speed},
+            MeasuredNumeric{expr:input("/duration"),values:vec![2.,1.,3.,4.,2.,3.],unit:time}
+        ];
+        let target=vec![2.,5.,13.,16.,18.,-5.];
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(operative::Limits{work:100_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let (terms,_,_)=measured_terms(&measured,&distance,&samples,&mut budget)?;
+        assert!(terms.iter().any(|(e,_)|e["operator"]=="mul"));
+        let candidates=joint_affine(&target,&samples,&terms,&mut budget)?;
+        assert!(candidates.iter().any(|c|c.fit<1e-8&&error(&c.values,&target,&samples,true)<1e-8));
+        Ok(())
+    }
+    #[test]
+    fn coupled_trajectory_uses_simultaneous_old_state_and_unseen_rollout()->Result<()>{
+        let unit=|dimensions:Value|json!({"dimensions":dimensions,"scale":{"numerator":1,"denominator":1},"offset":{"numerator":0,"denominator":1}});
+        let position=unit(json!({"length":1}));let velocity=unit(json!({"length":1,"time":-1}));let duration=unit(json!({"time":1}));
+        let inputs_decl=json!([
+            {"path":"/p","kind":"number","semanticType":"position","unit":position},
+            {"path":"/v","kind":"number","semanticType":"velocity","unit":velocity},
+            {"path":"/steps","kind":"array","semanticType":"schedule","unit":"1","rowPorts":[
+                {"path":"/dt","kind":"number","semanticType":"duration","unit":duration},
+                {"path":"/kick","kind":"number","semanticType":"velocity","unit":velocity}]}
+        ]);
+        let outputs_decl=json!([{"path":"/trajectory","kind":"array","semanticType":"coupled-trajectory","unit":"1","rowPorts":[
+            {"path":"/p","kind":"number","semanticType":"position","unit":position},
+            {"path":"/v","kind":"number","semanticType":"velocity","unit":velocity}],
+            "temporal":{"schedule":"/steps","states":[{"initial":"/p","state":"/p","tolerance":1e-7},
+                {"initial":"/v","state":"/v","tolerance":1e-7}]}}]);
+        let ins=fields(&inputs_decl,false)?;let outs=fields(&outputs_decl,true)?;
+        let cases=[(1.,2.,vec![(1.,1.),(2.,-1.),(3.,2.)]),(4.,-1.,vec![(2.,2.),(1.,3.),(2.,-2.)]),
+            (-3.,4.,vec![(0.5,-1.),(1.5,2.),(2.5,-4.),(1.,0.5)])];
+        let mut inputs=Vec::new();let mut outputs=Vec::new();
+        for (p,v,steps) in cases{
+            let(mut x,mut y)=(p,v);let mut rows=Vec::new();let mut schedule=Vec::new();
+            for (dt,kick) in steps{schedule.push(json!({"dt":dt,"kick":kick}));x+=y*dt;y+=kick;rows.push(json!({"p":x,"v":y}));}
+            inputs.push(json!({"p":p,"v":v,"steps":schedule}));outputs.push(json!({"trajectory":rows}));
+        }
+        let names=["fit-a","fit-b","selection-a"];
+        let samples=(0..3).map(|i|Sample{input:&inputs[i],output:&outputs[i],selection:i==2,id:names[i],root:names[i]}).collect::<Vec<_>>();
+        let cancel=AtomicBool::new(false);let mut budget=Budget::new(operative::Limits{work:250_000_000,memory_bytes:128<<20,..Default::default()},&cancel);
+        let(body,witness,_)=structural_law(&outs[0],&ins,&samples,&mut budget)?;
+        assert_eq!(witness["temporalScope"]["states"].as_array().unwrap().len(),2);
+        let program=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body});
+        let actual=super::super::execute(&program,&inputs[2],&mut budget,&mut |_,_,_,_|Err("unexpected host call".into()))?;
+        assert!(measured_match(&outs[0],&outputs[2]["trajectory"],&actual,1.0,&mut budget)?);
         Ok(())
     }
     #[test]
