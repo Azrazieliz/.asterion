@@ -6,17 +6,26 @@ use jni::{
     JNIEnv,
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
+pub(crate) fn report_diagnostic(env:&mut JNIEnv<'_>,message:&dyn std::fmt::Display){
+    // Fixed emergency error when no room remains; never expand an unbounded
+    // backend diagnostic just to create its Java representation.
+    const WORKSPACE:u64=32<<10;
+    let result=(||->Result<()>{
+        let _foreign=host::admit_foreign_diagnostic(WORKSPACE)?;
+        let bytes=host::bounded_wire_error(message,4096)?;
+        let text=String::from_utf8(bytes)?;
+        env.throw_new("java/io/IOException",text)?;
+        Ok(())
+    })();
+    if result.is_err()&&!env.exception_check().unwrap_or(true){
+        let _=env.throw_new("java/io/IOException","E_RESOURCE_EXHAUSTED: native diagnostic budget");
+    }
+}
 fn boundary<T: Default>(mut env: JNIEnv, f: impl FnOnce(&mut JNIEnv) -> Result<T>) -> T {
     match catch_unwind(AssertUnwindSafe(|| f(&mut env))) {
         Ok(Ok(value)) => value,
-        other => {
-            let msg = match other {
-                Ok(Err(e)) => e.to_string(),
-                _ => "E_INTERNAL: panic".into(),
-            };
-            let _ = env.throw_new("java/io/IOException", msg);
-            T::default()
-        }
+        Ok(Err(error))=>{report_diagnostic(&mut env,&error);T::default()},
+        Err(_)=>{report_diagnostic(&mut env,&"E_INTERNAL: panic");T::default()},
     }
 }
 /// JNI string conversion can hold the Java UTF-16 input, a distinct

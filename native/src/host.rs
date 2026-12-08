@@ -210,11 +210,20 @@ pub(crate) fn admit_typed_operation(request:&Value,limits:&mut crate::operative:
 }
 /// Foreign host code must hold this token across the admitted allocation
 /// and its cleanup, not just across the JNI conversion subcall. Without an
-/// explicit host process grant the caller's own ceiling continues to apply.
+/// process grant on a portable host the caller's own ceiling continues to apply.
 #[cfg(target_os="android")]
 pub(crate) fn admit_foreign_memory(bytes:u64)->Result<AbiAdmission>{
+    admit_foreign_scope(start_process_admission()?,bytes)
+}
+#[cfg(target_os="android")]
+pub(crate) fn admit_foreign_diagnostic(bytes:u64)->Result<AbiAdmission>{
+    // A bad configure argument must not seize the first real process grant.
+    let capacity=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.capacity.clone();
+    admit_foreign_scope(capacity,bytes)
+}
+#[cfg(target_os="android")]
+fn admit_foreign_scope(capacity:Option<Arc<ProcessCapacity>>,bytes:u64)->Result<AbiAdmission>{
     if bytes==0{return Err("E_TYPE: positive foreign host memory extent".into());}
-    let capacity=start_process_admission()?;
     let lease=capacity.map(|cap|ProcessReservation::begin(cap,bytes)).transpose()?;
     if lease.as_ref().is_some_and(|grant|grant.bytes!=bytes){
         return Err("E_RESOURCE_EXHAUSTED: foreign host memory overlaps retained native state".into());
@@ -743,16 +752,33 @@ fn buffer_reply(mut reply:EncodedReply,status:i32)->AstBuffer{
         Err(_)=>AstBuffer{data:std::ptr::null_mut(),len:0,status:1},
     }
 }
-fn buffer(bytes:Vec<u8>,status:i32)->AstBuffer{buffer_reply(EncodedReply{bytes,held:None},status)}
-fn guard_reply(f:impl FnOnce()->Result<EncodedReply>)->AstBuffer{
-    match catch_unwind(AssertUnwindSafe(f)){
-        Ok(Ok(reply))=>buffer_reply(reply,0),
-        Ok(Err(error))=>buffer(error.to_string().into_bytes(),1),
-        Err(_)=>buffer(b"E_INTERNAL: panic".to_vec(),1),
+const DIAGNOSTIC_BYTES:usize=4096;
+fn report_c_diagnostic(message:&dyn std::fmt::Display)->AstBuffer{
+    // A caller can retain or repeat diagnostic replies just like success
+    // buffers. Admit the actual bounded response even if the request has no
+    // open handle, or its existing handle was revoked before the error.
+    let capacity=match start_process_admission(){Ok(grant)=>grant,Err(_)=>return no_error_buffer()};
+    let lease=match capacity.map(|owner|ProcessReservation::begin(owner,PROCESS_CONTROL_BYTES+DIAGNOSTIC_BYTES as u64)).transpose(){
+        Ok(token)=>token,Err(_)=>return no_error_buffer(),
+    };
+    let grant=AbiAdmission(lease);
+    let extent=grant.memory_limit().saturating_sub(PROCESS_CONTROL_BYTES).min(DIAGNOSTIC_BYTES as u64);
+    if extent==0{return no_error_buffer();}
+    match bounded_wire_error(message,extent as usize){
+        Ok(bytes)=>finish_standalone_reply(bytes,1,grant),
+        Err(_)=>no_error_buffer(),
     }
 }
+fn guard_reply(f:impl FnOnce()->Result<EncodedReply>)->AstBuffer{
+    let response=catch_unwind(AssertUnwindSafe(||match catch_unwind(AssertUnwindSafe(f)){
+        Ok(Ok(reply))=>buffer_reply(reply,0),
+        Ok(Err(error))=>report_c_diagnostic(&error),
+        Err(_)=>report_c_diagnostic(&"E_INTERNAL: panic"),
+    }));
+    response.unwrap_or_else(|_|no_error_buffer())
+}
 fn no_error_buffer()->AstBuffer{AstBuffer{data:std::ptr::null_mut(),len:0,status:1}}
-fn bounded_wire_error(message:&dyn std::fmt::Display,limit:usize)->Result<Vec<u8>>{
+pub(crate) fn bounded_wire_error(message:&dyn std::fmt::Display,limit:usize)->Result<Vec<u8>>{
     use std::fmt::Write;
     struct Text{bytes:Vec<u8>,limit:usize}
     impl Write for Text{
@@ -825,10 +851,10 @@ pub unsafe extern "C" fn ast_open(data: *const u8, len: usize) -> AstBuffer {
         if wire.status==0{opened.deliver();}
         Ok(wire)
     }));
-    match result{
-        Ok(Ok(wire))=>wire,Ok(Err(error))=>buffer(error.to_string().into_bytes(),1),
-        Err(_)=>buffer(b"E_INTERNAL: panic".to_vec(),1),
-    }
+    catch_unwind(AssertUnwindSafe(||match result{
+        Ok(Ok(wire))=>wire,Ok(Err(error))=>report_c_diagnostic(&error),
+        Err(_)=>report_c_diagnostic(&"E_INTERNAL: panic"),
+    })).unwrap_or_else(|_|no_error_buffer())
 }
 #[no_mangle]
 pub unsafe extern "C" fn ast_request(id: u64, data: *const u8, len: usize) -> AstBuffer {

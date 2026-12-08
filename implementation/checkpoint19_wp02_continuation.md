@@ -233,3 +233,7 @@ Ordinary Android opens, typed and standalone ABI controls and registered native 
 ### HTP owned heap, backing sizes and Vulkan independent pressure gate
 
 The actual QNN graph, key, backend wrapper and asynchronous callback/control blocks allocate through the shared tracked host allocator. Page-rounded client arena admission occurs before preparing the vendor graph; actual logical transfers remain distinct. A callback-retained graph and its reservation survive failed or cancelled publication until released. The optional Vulkan memory-budget extension checks the selected heap before explicit allocation and detects over-budget pressure before dispatch, without treating its estimate as a byte-exact heap census. The linked vendor documentation distinguishes context hints and observed pressure from a hard cap. No GPU/NPU dispatch or fixture ran.
+
+### Failed FFI outcomes retain the same ownership discipline
+
+Failed opens and stateful C calls now admit a bounded UTF-8 diagnostic before allocating a returned buffer and retain its shared process charge through exact `ast_free`. If no grant remains, the C caller gets a nonzero status with null data rather than a new unadmitted error allocation. JNI error conversion is bounded and does not implicitly consume the first configurable grant; an exhausted boundary reports a fixed emergency diagnostic. No boundary fixture ran.

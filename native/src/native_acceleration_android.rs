@@ -3,7 +3,13 @@
 use crate::{native_acceleration as acceleration,Result};
 use jni::{objects::{JByteArray,JClass,JObject,JString},sys::{jbyteArray,jint,jlong,jstring},JNIEnv};
 use std::panic::{catch_unwind,AssertUnwindSafe};
-fn boundary<T:Default>(mut env:JNIEnv,f:impl FnOnce(&mut JNIEnv)->Result<T>)->T{match catch_unwind(AssertUnwindSafe(||f(&mut env))){Ok(Ok(value))=>value,other=>{let reason=match other{Ok(Err(error))=>error.to_string(),_=>"E_INTERNAL: accelerator host boundary".to_owned()};let _=env.throw_new("java/io/IOException",reason);T::default()}}}
+fn boundary<T:Default>(mut env:JNIEnv,f:impl FnOnce(&mut JNIEnv)->Result<T>)->T{
+    match catch_unwind(AssertUnwindSafe(||f(&mut env))){
+        Ok(Ok(value))=>value,
+        Ok(Err(error))=>{crate::android::report_diagnostic(&mut env,&error);T::default()},
+        Err(_)=>{crate::android::report_diagnostic(&mut env,&"E_INTERNAL: accelerator host boundary");T::default()},
+    }
+}
 const CACHE_PAYLOAD_LIMIT:u64=64<<20;
 const CACHE_TRANSFER_LIMIT:u64=192<<20;
 const CACHE_TRANSFER_FIXED:u64=64<<10;
