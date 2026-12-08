@@ -600,6 +600,9 @@ class ExecutableNativeConstructor:
                     for field, value in fingerprint_settings.items():
                         if type(value) is not int or value <= 0:
                             raise OwnedFault("invalid_resource_profile", "Sample fingerprint limits need actual positive resource extents", field=field)
+                    from .music_originality_native import admitted_sound_fingerprints
+                    plan["sound_fingerprints"]=admitted_sound_fingerprints(assets.get("sound_fingerprint_observations",[]),
+                        actual,fingerprint_settings["maximumFingerprints"])
                     for purpose, inputs, outputs in (
                         ("observe", ["signal","sampleRate","geometry","amplitudeFloor"], ["fingerprint"]),
                         ("verify", ["signal","sampleRate","references"], ["measurement"]),

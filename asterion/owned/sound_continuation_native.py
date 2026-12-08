@@ -280,7 +280,11 @@ def sound_task_program(namespace,plan,entries,functions):
     score=G(state,"/nativeScore")
     long_fingerprints=L([("fingerprints",Filter(G(score,"/score/sourceFingerprints",C([])),Q("ne",G(V("item"),"/kind"),C("score")))),
         ("bound",Require(Q("eq",V("fingerprints"),G(score,"/score/arrangement/originality/acousticFingerprints",C([]))),
-            V("fingerprints"),"exact-retained-long-Artist-acoustic-fingerprint-scope"))],
+            V("fingerprints"),"exact-retained-long-Artist-acoustic-fingerprint-scope")),
+        ("bound",{"op":"unique","value":Concat(C(plan.get("sound_fingerprints",[])),V("bound"))}),
+        ("fingerprintIDs",Map(V("bound"),G(V("item"),"/id"))),
+        ("uniqueScope",Require(Q("eq",Len(V("fingerprintIDs")),Len({"op":"unique","value":V("fingerprintIDs")})),C(True),
+            "conflicting-protected-long-Sound-and-Artist-fingerprint-authority"))],
         Call("sound.sample-originality",V("bound"),T(
             Q("gt",Len(Filter(V("bound"),Q("eq",G(V("item"),"/kind"),C("sample-fingerprint")))),C(0)),
             Concat(List(R(id=C("mastered-mix"),signal=G(V("master"),"/signal"))),

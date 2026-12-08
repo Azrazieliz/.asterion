@@ -2,6 +2,29 @@
 from .resolver_native import const, var, record, get, bind, call, compare, branch, map_, merge, require, function
 from .identification_native import filter_, all_
 from .production_native import length, native_invocation
+from .contracts import OwnedFault
+
+
+def admitted_sound_fingerprints(selected,evidence,limit):
+    """Resolve enrolled source observations, not producer-authored feature rows."""
+    if not isinstance(selected,list) or len(selected)>limit:
+        raise OwnedFault("invalid_profile","Sound originality needs an explicitly bounded source bank")
+    bank={}
+    for selector in selected:
+        if (not isinstance(selector,dict) or set(selector)!={"root","observation","extractorRevision"} or
+                any(not isinstance(value,str) or not value for value in selector.values())):
+            raise OwnedFault("unavailable_sound_fingerprint","An originality observation needs an exact source and observer selection")
+        source=evidence.get(selector["root"],{})
+        observation=source.get("nativeMeasurements",{}).get(selector["observation"],{})
+        fingerprint=observation.get("reference")
+        if (observation.get("schema")!="asterion.sound-protected-sample-observation/1" or not source.get("sha256") or
+                observation.get("sourceSha256")!=source["sha256"] or observation.get("extractorRevision")!=selector["extractorRevision"] or
+                observation.get("independent") is not True or not isinstance(fingerprint,dict) or
+                fingerprint.get("kind")!="sample-fingerprint" or not fingerprint.get("id") or not fingerprint.get("calibration") or
+                fingerprint["id"] in bank):
+            raise OwnedFault("unavailable_sound_fingerprint","Protected Sound originals require unique actual pinned calibrated waveform observations")
+        bank[fingerprint["id"]]=fingerprint
+    return list(bank.values())
 
 
 def report_functions(namespace, comparison_operation, sample_rate):

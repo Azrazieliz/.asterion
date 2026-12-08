@@ -315,7 +315,11 @@ def sound_program(namespace,plan,operations):
                 compare("ne",get(var("fingerprint"),"/kind"),const("score")))),
             ("bound_fingerprints",require(compare("eq",var("fingerprints"),
                 get(var("native_score"),"/score/arrangement/originality/acousticFingerprints",[])),
-                var("fingerprints"),"exact-retained-Artist-acoustic-fingerprint-scope"))],
+                var("fingerprints"),"exact-retained-Artist-acoustic-fingerprint-scope")),
+            ("bound_fingerprints",{"op":"unique","value":concat(const(plan.get("sound_fingerprints",[])),var("bound_fingerprints"))}),
+            ("fingerprint_ids",map_(var("bound_fingerprints"),"fingerprint",get(var("fingerprint"),"/id"))),
+            ("distinct_fingerprints",require(compare("eq",length(var("fingerprint_ids")),length({"op":"unique","value":var("fingerprint_ids")})),
+                const(True),"conflicting-protected-Sound-and-Artist-fingerprint-authority"))],
             call("sound.sample-originality",var("bound_fingerprints"),branch(
                 compare("gt",length(filter_(var("bound_fingerprints"),"fingerprint", compare("eq",get(var("fingerprint"),"/kind"),const("sample-fingerprint")))),const(0)),
                 concat(array(record(id=const("mastered-mix"),signal=get(var("master"),"/signal"))),
