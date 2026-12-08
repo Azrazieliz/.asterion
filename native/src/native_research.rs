@@ -22,7 +22,7 @@ fn report(s:&Value,b:&mut Budget<'_>)->Result<Value>{
     let mut out=json!({"protocol":"asterion.native-research/1","run":s["id"],"phase":s["phase"],"sequence":s["sequence"],
         "objective":s["objective"],"pending":s["pending"],"proposal":s["proposal"],"proposalDigest":s["proposalDigest"],
         "decisions":s["decisions"],"identityChoices":s["identityChoices"],"placementDecision":s["placementDecision"],"submission":s["submission"],"admission":s["admission"],
-        "researchComplete":false,"boundedFrontierExhausted":s["frontierExhausted"],"canonicalAuthority":"K07",
+        "researchComplete":false,"boundedFrontierExhausted":s["frontierExhausted"],"boundedStop":s["boundedStop"],"canonicalAuthority":"K07",
         "canonicalWrite":s["admission"]["canonicalWrite"].as_bool().unwrap_or(false),"knowledgeOperationallyAdmitted":false});
     b.output(&out)?;out["budget"]=b.receipt();Ok(out)
 }
@@ -69,7 +69,7 @@ impl NativeSession{
         p["model"]=result["plan"].clone();
         for row in array(body,"decisions",4096)?{
             let key=label(row,"key",64)?;
-            if row["decision"]=="exclude"{object(&mut p,"exclusions")?.insert(key,row["candidate"].clone());}
+            if row["decision"]=="exclude"{object(&mut p,"exclusions")?.insert(key,json!({"candidate":row["candidate"],"seriesScope":body["objective"]["seriesScope"],"seriesReference":body["objective"]["reference"]}));}
             else if row["decision"]=="include"{object(&mut p,"exclusions")?.remove(&key);}
         }
         append(&mut p,"learned",json!(digest))?;
@@ -83,7 +83,7 @@ impl NativeSession{
     }
     fn research_plan(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
         let preferences=self.research_preferences(c,b)?;
-        let excluded=preferences["exclusions"].as_object().ok_or("E_INTEGRITY: exclusion history")?.keys().cloned().collect::<Vec<_>>();
+        let excluded=preferences["exclusions"].as_object().ok_or("E_INTEGRITY: exclusion history")?;
         let request=json!({"operation":"plan","objective":s["objective"],"reconciliation":s["reconciliation"],"canonicalMatches":s["canonicalMatches"],
             "priorExclusions":excluded,"preferences":preferences["model"],"portraits":s["portraits"],"history":s["history"],
             "discoveries":s["discoveries"],"acquired":s["acquired"]});
@@ -116,7 +116,8 @@ impl NativeSession{
         if s["proposalDigest"]!=digest{s["placementDecision"]=Value::Null;}
         s["proposalDigest"]=json!(digest);s["proposal"]=p;
         if s["proposal"]["next"].is_null()||array(s,"history",16384)?.len()as u64>=positive(c,"maximumActions",16384)?{
-            s["phase"]=json!("review");s["frontierExhausted"]=json!(true);return Ok(());
+            s["phase"]=json!("review");s["frontierExhausted"]=json!(s["proposal"]["next"].is_null());
+            s["boundedStop"]=if s["proposal"]["next"].is_null(){Value::Null}else{json!("maximumActions")};return Ok(());
         }
         let next=s["proposal"]["next"].clone();
         let body=json!({"protocol":"asterion.nexus-research/1","run":s["id"],"producer":s["owner"],"revision":s["baseline"],
@@ -140,19 +141,23 @@ impl NativeSession{
             if action["kind"]=="discover"{
                 let hits=array(body,"hits",positive(c,"maximumHits",4096)?)?;
                 let mut seen=BTreeSet::new();
-                for h in hits{let id=label(h,"id",512)?;label(h,"locator",2048)?;label(h,"sourceGroup",512)?;if !seen.insert(id){return Err("E_EVIDENCE: duplicate discovery hit".into());}}
-                append(s,"discoveries",json!({"goal":action["goal"],"pin":digest,"hits":hits,"continuation":body["continuation"]}))?;
+                for h in hits{let id=label(h,"id",512)?;label(h,"locator",2048)?;label(h,"sourceGroup",512)?;for key in ["title","snippet"]{if !h[key].is_null(){label(h,key,8192)?;}}if !seen.insert(id){return Err("E_EVIDENCE: duplicate discovery hit".into());}}
+                if !body["continuation"].is_null(){label(body,"continuation",4096)?;if body["continuation"]==action["continuation"]{return Err("E_EVIDENCE: discovery continuation did not advance".into());}}
+                append(s,"discoveries",json!({"goal":action["goal"],"pin":digest,"hits":hits,"continuation":body["continuation"],"requestContinuation":action["continuation"],"previousDiscoveryPin":action["previousDiscoveryPin"]}))?;
             }else if action["kind"]=="acquire"{
                 if array(s,"acquired",4096)?.len()as u64>=positive(c,"maximumSources",4096)?{return Err("E_LIMIT: research original-source frontier".into());}
                 if body["locator"]!=action["locator"]||body["hit"]!=action["hit"]||body["discoveryPin"]!=action["discoveryPin"]{return Err("E_SCOPE: acquired original differs from selected discovery hit".into());}
                 let source=&body["source"];let hash=pin(source,"sha256")?;
-                let bytes=positive(source,"bytes",positive(c,"maximumOriginalBytes",1<<34)?)?;
+                let maximum=positive(c,"maximumOriginalBytes",1<<34)?;let bytes=positive(source,"bytes",maximum)?;
+                let mut total=bytes;for original in array(s,"acquired",4096)?{total=total.checked_add(positive(&original["source"],"bytes",maximum)?).ok_or("E_LIMIT: cumulative original extent")?;}
+                if total>maximum{return Err("E_RESOURCE: cumulative original-source grant exhausted".into());}
                 let mime=label(source,"mime",256)?;label(source,"sourceGroup",512)?;label(source,"rightsReceipt",4096)?;
                 let resource=&source["resource"];self.source_at(operative::field(resource,"namespace")?,operative::field(resource,"revision")?)?;
                 let mut query=resource.clone();query["id"]=resource["object"].clone();query["operation"]=json!("resourceInfo");
                 let info=self.query_metered(&query,b,cancel.clone())?["info"].clone();
                 if info["sha256"]!=hash||info["size"]!=bytes||info["mime"]!=mime{return Err("E_INTEGRITY: acquired original native resource pin".into());}
-                if source["expires"].as_u64().is_none_or(|t|t<=self.now){return Err("E_PERMISSION: original source rights expired".into());}
+                if source["notBefore"].as_u64().is_none_or(|t|t>self.now)||source["expires"].as_u64().is_none_or(|t|t<=self.now)||source["purposes"].as_array().is_none_or(|a|!a.iter().any(|p|p=="research")){return Err("E_PERMISSION: current original research rights required".into());}
+                if (action["media"]=="image"&&!mime.starts_with("image/"))||(action["media"]=="text"&&!mime.starts_with("text/")&&mime!="application/json"&&mime!="application/xhtml+xml"){return Err("E_TYPE: original source does not match the requested modality".into());}
                 let row=json!({"locator":body["locator"],"sourceGroup":source["sourceGroup"],"goal":action["goal"],"media":action["media"],
                     "source":source,"receipt":digest});
                 append(s,"acquired",row)?;
@@ -175,7 +180,7 @@ impl NativeSession{
                     let candidates=array(&s["proposal"],"candidates",4096)?.clone();
                     let goal=s["proposal"]["goals"].as_array().and_then(|a|a.iter().find(|g|g["key"]==action["goal"]));
                     if let Some(goal)=goal{
-                        let subject=goal["subject"].as_str().unwrap_or("");
+                        let subject=goal["subject"].as_str().unwrap_or("").to_owned();
                         for candidate in candidates{
                             if subject==format!("{} {}",s["objective"]["reference"].as_str().unwrap_or(""),candidate["name"].as_str().unwrap_or("")){
                                 let key=label(&candidate,"key",64)?;
@@ -187,7 +192,7 @@ impl NativeSession{
                 }else{return Err("E_TYPE: research acquisition modality".into());}
             }else{return Err("E_OPERATION: unknown pending discovery operation".into());}
         }else if body["status"]!="unavailable"{return Err("E_TYPE: Nexus research result state".into());}
-        append(s,"history",json!({"kind":action["kind"],"goal":action["goal"],"locator":action["locator"],"receipt":digest,"status":body["status"]}))?;
+        append(s,"history",json!({"kind":action["kind"],"goal":action["goal"],"locator":action["locator"],"continuation":action["continuation"],"previousDiscoveryPin":action["previousDiscoveryPin"],"receipt":digest,"status":body["status"]}))?;
         append(s,"receipts",json!(digest))?;s["pending"]=Value::Null;s["phase"]=json!("investigating");Ok(())
     }
     fn research_advance(&self,c:&Value,s:&mut Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<()>{
@@ -224,7 +229,7 @@ impl NativeSession{
                 "phase":"investigating","objective":{"reference":reference,"locale":locale,"mode":mode,"seriesScope":series_scope},
                 "pending":null,"proposal":null,"proposalDigest":null,"decisions":{},"identityChoices":{},"placementDecision":null,"submission":null,"admission":null,
                 "canonicalMatches":{},"seriesLookups":{},"portraits":{},"history":[],"discoveries":[],"acquired":[],"windows":[],"proofHandles":[],
-                "receipts":[],"reconciliation":null,"needsReconciliation":false,"frontierExhausted":false})
+                "receipts":[],"reconciliation":null,"needsReconciliation":false,"frontierExhausted":false,"boundedStop":null})
         };
         if op=="inspect"{return report(&s,b);}
         if op!="start"&&q["expectedSequence"]!=s["sequence"]{return Err("E_CONFLICT: research checkpoint changed; inspect current sequence".into());}
