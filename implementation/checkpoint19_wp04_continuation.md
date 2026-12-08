@@ -447,6 +447,13 @@ continuation. No other branch is merged or changed.
   and replace only exact native point/frame keys. Added deferred source for
   continuation and scope regressions.
 
+- E04 collision verification can now strip a proved common translation
+  from independently read native vertex expressions before verifying exact
+  oblique contacts, triangle nondegeneracy and separation. No sampled motion
+  equality promotes contact; different expression roots fall back to directed
+  enclosures. World broadphase/raster checks stay in world coordinates, and a
+  zero relative gap still does not authorize or compute load transfer.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

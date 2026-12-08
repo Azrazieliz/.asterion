@@ -70,6 +70,44 @@ fn point(source:&Value,path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Bud
 fn vertices(triangle:&Triangle,sources:&[Value],path:&Path<'_>,time:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<[Point;3]>{
     Ok([point(&sources[triangle.vertices[0]],path,time,u,program,b,c)?,point(&sources[triangle.vertices[1]],path,time,u,program,b,c)?,point(&sources[triangle.vertices[2]],path,time,u,program,b,c)?])
 }
+// A common translation is removed symbolically, not inferred from equal
+// samples or subtracted as unrelated intervals. Then independent dyadic
+// predicates can prove a genuinely moving oblique boundary contact.
+fn literal(v:&Value)->Result<Option<f64>>{
+    if v.is_number(){return Ok(Some(real(v)?));}
+    if v["op"]=="constant"{return Ok(Some(real(&v["value"])?));}
+    Ok(None)
+}
+fn translation_term(v:&Value)->Result<(f64,Option<&Value>)>{
+    if let Some(number)=literal(v)?{return Ok((number,None));}
+    if v["op"]=="add"{
+        if let Some(args)=v["args"].as_array().filter(|v|v.len()==2){
+            match(literal(&args[0])?,literal(&args[1])?){
+                (Some(a),None)=>return Ok((a,Some(&args[1]))),
+                (None,Some(z))=>return Ok((z,Some(&args[0]))),
+                _=>{}
+            }
+        }
+    }
+    Ok((0.,Some(v)))
+}
+fn translated_local<const N:usize>(ids:[usize;N],sources:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Option<[Point;N]>>{
+    let mut local=[[Range::exact(0.);3];N];let mut translated=false;
+    for axis in 0..3{
+        let (_,common)=translation_term(&sources[ids[0]]["position"][axis])?;
+        translated|=common.is_some();
+        let authority_work=match common{Some(v)=>crate::native_program::value_bytes(v,b.max_bytes,0)?,None=>0};
+        for(i,id)in ids.into_iter().enumerate(){
+            let (constant,term)=translation_term(&sources[id]["position"][axis])?;
+            let work=crate::native_program::value_bytes(&sources[id]["position"][axis],b.max_bytes,0)?;
+            b.charge(authority_work.checked_add(work).ok_or("E_LIMIT: common translation identity work")?,c)?;
+            if term!=common{return Ok(None);}
+            local[i][axis]=Range::exact(constant);
+        }
+    }
+    Ok(translated.then_some(local))
+}
+fn all_defined(points:&[Point])->bool{points.iter().flatten().all(|coordinate|coordinate.defined)}
 fn midpoint(points:[Point;3])->Option<[[f64;3];3]>{
     if points.iter().flatten().any(|v|!v.defined){return None;}Some(std::array::from_fn(|vertex|std::array::from_fn(|axis|points[vertex][axis].low*0.5+points[vertex][axis].high*0.5)))
 }
@@ -301,8 +339,10 @@ fn primitive(index:usize,triangle:&Triangle,sources:&[Value],path:&Path<'_>,time
     if limit==0||depth==0||depth>53||width<=0.||width>1.{return Err("E_TYPE: actual primitive interval policy".into());}
     let extent=limit.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: actual primitive partition extent")?;
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: primitive proof admission")?)?;
+    let local=translated_local(triangle.vertices,sources,b,c)?;
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut visited=0;let mut valid=true;
     while let Some(segment)=pending.pop(){b.charge(1,c)?;let bound=if visited<limit{visited+=1;let positions=vertices(triangle,sources,path,time,Range::interval(segment.low,segment.high),program,b,c)?;
+            let positions=if all_defined(&positions){local.unwrap_or(positions)}else{positions};
             let normal=cross(subtract(positions[1],positions[0]),subtract(positions[2],positions[0]));dot(normal,normal)}else{Range{low:f64::NEG_INFINITY,high:f64::INFINITY,defined:false}};
         let proved=bound.defined&&bound.low>0.;if !proved&&visited<limit&&segment.depth<depth&&segment.high-segment.low>width{let middle=segment.low+(segment.high-segment.low)*0.5;
             if middle>segment.low&&middle<segment.high{pending.push(Segment{low:middle,high:segment.high,depth:segment.depth+1});pending.push(Segment{low:segment.low,high:middle,depth:segment.depth+1});continue;}}
@@ -331,12 +371,18 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
     if limit==0||depth==0||depth>53||width<=0.||width>1.{return Err("E_TYPE: actual continuous collision partition policy".into());}
     let extent=limit.checked_add(depth).and_then(|v|v.checked_add(2)).ok_or("E_LIMIT: collision interval extent")?;
     b.reserve(bytes(depth+2,std::mem::size_of::<Segment>())?.checked_add(bytes(extent,2048)?).ok_or("E_LIMIT: collision interval/output admission")?)?;
+    let [a0,a1,a2]=triangles[first].vertices;let[z0,z1,z2]=triangles[second].vertices;
+    let local=translated_local([a0,a1,a2,z0,z1,z2],sources,b,c)?;
     let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Segment{low:0.,high:1.,depth:0});let mut records=Vec::new();records.try_reserve_exact(extent)?;let mut count=0;let mut proved=true;let mut penetration=false;let mut common_plane=None;
-    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;
+    while let Some(segment)=pending.pop(){b.charge(1,c)?;let mut axis=None;let mut topological=None;let mut crossing=None;let mut planar_contact=None;let mut fixed_contact=None;let mut near=None;let mut common_translation=false;
         if count<limit{count+=1;let u=Range::interval(segment.low,segment.high);let a=vertices(&triangles[first],sources,path,time,u,program,b,c)?;let z=vertices(&triangles[second],sources,path,time,u,program,b,c)?;
+            let (a,z)=match local{Some([a0,a1,a2,z0,z1,z2])if all_defined(&a)&&all_defined(&z)=>{
+                common_translation=true;([a0,a1,a2],[z0,z1,z2])
+            },_=>(a,z)};
             topological=shared_separation(&triangles[first],&triangles[second],a,z,b,c)?;
-            if topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;let am=midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?);
-                let zm=midpoint(vertices(&triangles[second],sources,path,time,Range::exact(middle),program,b,c)?);
+            if topological.is_none(){let middle=segment.low+(segment.high-segment.low)*0.5;
+                let am=if common_translation{midpoint(a)}else{midpoint(vertices(&triangles[first],sources,path,time,Range::exact(middle),program,b,c)?)};
+                let zm=if common_translation{midpoint(z)}else{midpoint(vertices(&triangles[second],sources,path,time,Range::exact(middle),program,b,c)?)};
                 if let(Some(am),Some(zm))=(am,zm){let padding=Range::exact(triangles[first].radius).add(Range::exact(triangles[second].radius)).high;if !padding.is_finite(){return Err("E_NUMERIC: actual collision thickness sum".into());}
                     let mut shared=None;let mut count=0;for ai in 0..3{for zi in 0..3{if triangles[first].vertices[ai]==triangles[second].vertices[zi]{shared=Some((ai,zi));count+=1;}}}if count!=1{shared=None;}
                     if let Some((direction,vertex_only))=separating_axis(a,z,am,zm,padding,shared,b,c)?{
@@ -382,9 +428,12 @@ fn pair(first:usize,second:usize,triangles:&[Triangle],sources:&[Value],path:&Pa
             "localWitness":[a,z],"authorization":"unresolved","penetrationInferred":false}));
         records.push(json!({"parameter":[segment.low,segment.high],"depth":segment.depth,
             "classification":if separated{"proved-separated"}else if witness.is_some(){"proved-transverse-intersection"}
-                else if contact_patch.is_some(){"proved-coplanar-area-contact"}else if fixed_contact.is_some(){"proved-fixed-pose-contact"}else{"unresolved-overlap"},
-            "axis":axis,"topologyPredicate":topological,"transverseWitness":witness,"coplanarContactWitness":contact_patch,
-            "exactFixedContact":fixed_contact.map(|predicate|json!({"predicate":predicate,"scope":"exact-coordinates-throughout-cell",
+                else if contact_patch.is_some(){"proved-coplanar-area-contact"}else if fixed_contact.is_some(){
+                    if common_translation{"proved-co-translated-contact"}else{"proved-fixed-pose-contact"}
+                }else{"unresolved-overlap"},
+            "commonTranslationCancelled":common_translation,"axis":axis,"topologyPredicate":topological,"transverseWitness":witness,"coplanarContactWitness":contact_patch,
+            "exactFixedContact":fixed_contact.map(|predicate|json!({"predicate":predicate,
+                "scope":if common_translation{"exact-relative-coordinates-throughout-common-translation"}else{"exact-coordinates-throughout-cell"},
                 "authorization":"unresolved","penetrationInferred":false})),
             "surfaceProximity":near.or_else(||contact.map(|_|json!({"state":"unresolved"}))),"paddingRule":"sum-of-actual-triangle-thicknesses-times-axis-L1-upper-bound"}));
     }
@@ -517,5 +566,27 @@ mod planar_contact_tests{
         assert!(coplanar_contact(first,moving,[false;3],&mut budget,&cancel).unwrap().is_none());
         let adjacent=[plane(0.,0.,flat),plane(3.,0.,flat),plane(0.,-3.,flat)];
         assert!(coplanar_contact(first,adjacent,[false;3],&mut budget,&cancel).unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod translated_contact_tests{
+    use super::*;
+    #[test]
+    fn exact_oblique_contact_survives_common_motion_but_not_unrelated_motion(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<24);
+        let point=|[x,y,z]:[f64;3]|json!({"position":[{"op":"add","args":[x,{"op":"coordinate","index":0}]},y,z]});
+        let mut sources=[[0.,0.,0.],[2.,0.,2.],[0.,2.,2.],[0.5,0.5,1.],[1.,0.5,1.5],[0.5,1.,1.5]].map(point);
+        let triangles=[Triangle{vertices:[0,1,2],radius:0.,bounds:Bounds::empty()},
+            Triangle{vertices:[3,4,5],radius:0.,bounds:Bounds::empty()}];
+        let path=Path{previous:&[0.,0.],previous_velocity:&[3.,0.],current:&[3.,1.],current_velocity:&[3.,0.],dt:1.,cubic:true};
+        let policy=json!({"maximumIntervals":8,"maximumDepth":4,"minimumParameterWidth":0.001,"contactObservationMetres":0.});
+        let program=json!({"maximumExpressionNodes":100,"maximumExpressionDepth":12});
+        let result=pair(0,1,&triangles,&sources,&path,0.,&program,&policy,&mut b,&c).unwrap();
+        assert_eq!(result["intervals"][0]["classification"],"proved-co-translated-contact");
+        assert_eq!(result["intervals"][0]["exactFixedContact"]["authorization"],"unresolved");
+        assert_eq!(result["intervals"][0]["parameter"],json!([0.,1.]));
+        sources[3]["position"][0]["args"][1]["index"]=json!(1);
+        assert!(translated_local([0,1,2,3,4,5],&sources,&mut b,&c).unwrap().is_none());
     }
 }
