@@ -1,0 +1,36 @@
+"""Future D29 allocation regressions; no product execution in coding."""
+import unittest
+from asterion.owned.contracts import OwnedFault
+from asterion.owned.wp08_interface_trials import PROFILES, freeze_layout_trials, native_device_review_instrument
+
+class NativeInterfaceAllocation(unittest.TestCase):
+    def files(self):
+        return {p: {"namespace": f"actual-owner-{p}", "revision": f"{i+1:064x}"} for i,p in enumerate(PROFILES)}
+
+    def allocate(self, files):
+        return freeze_layout_trials(files=files, viewport=(1080, 1920), export_policy={},
+                                    max_input_bytes=1<<20, maximum_elements=100000)
+
+    def test_all_derivatives_and_machine_only_taxonomy(self):
+        trial=self.allocate(self.files())
+        self.assertEqual(set(trial["profiles"]), set(PROFILES))
+        self.assertEqual(trial["profiles"]["K07"]["reviewArtifactIds"], [])
+        self.assertFalse(any(s.get("kind")=="captureFrame" for s in trial["profiles"]["K07"]["experiment"]["steps"]))
+        for p in set(PROFILES)-{"K07"}:
+            self.assertTrue(trial["profiles"][p]["reviewArtifactIds"])
+            self.assertTrue(any(s.get("kind")=="captureFrame" for s in trial["profiles"][p]["experiment"]["steps"]))
+
+    def test_missing_and_duplicate_actual_files_fail(self):
+        files=self.files()
+        del files["E09"]
+        with self.assertRaises(OwnedFault): self.allocate(files)
+        files=self.files();files["E09"]=files["E08"]
+        with self.assertRaises(OwnedFault): self.allocate(files)
+
+    def test_native_review_cannot_be_substituted_by_candidate_claim(self):
+        descriptor=native_device_review_instrument(metric="D29/native-review",reviewer_namespace="e5ae8a98-6c8c-498d-ac7b-8cfb09eaf187",
+            reviewer_keys=["a"*64],criterion="Actual contextual selection",export_policy={},max_input_bytes=1<<20,maximum_elements=64)
+        spec=descriptor["specification"]
+        self.assertEqual(spec["measure"],"owner-review")
+        self.assertTrue(spec["requireNativeInspection"])
+        self.assertFalse(spec["requireBlinded"])
