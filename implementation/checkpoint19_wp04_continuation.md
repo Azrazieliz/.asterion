@@ -476,6 +476,15 @@ continuation. No other branch is merged or changed.
   future windows directly from latent anchors, rather than authorized raster
   anchors, remains an acquisition and source obligation.
 
+- Registered K01 plates can now discover actual source-connected visible
+  masks from pinned region seeds, independently of manual contour geometry.
+  Ambiguous colors and disconnected same-color details remain unmapped.
+  The neutral span representation carries the original source and can return
+  candidates without materializing a plate or authorizing canonical writes.
+  `character.plate.construct` now returns `regionObservations` separately;
+  read that field when integrating callers. Unseeded semantic discovery,
+  generalized disconnected appearance and cross-view extraction stay open.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

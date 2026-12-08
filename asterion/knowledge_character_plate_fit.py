@@ -53,6 +53,22 @@ def plate_policy(source, allowed):
             if type(source.get(key)) is not int or not (0 <= source[key] <= 255) or key in pigment[:2] and source[key]==0:
                 fail("invalid_character_plate_fit", "Paint observations need admitted patch and color bounds")
             result[key]=source[key]
+    discovery=source.get("regionDiscovery")
+    if discovery is not None:
+        if not isinstance(discovery,dict) or not all(key in result for key in raster):
+            fail("invalid_character_plate_fit","Seeded visible regions require registered raster authority")
+        limits={}
+        for key in ("maximumSeeds","maximumSpans","minimumRegionAlpha"):
+            if type(discovery.get(key)) is not int or discovery[key]<=0:
+                fail("invalid_character_plate_fit","Actual region seeds and spans require positive bounds")
+            limits[key]=discovery[key]
+        if limits["minimumRegionAlpha"]>255:
+            fail("invalid_character_plate_fit","Region opacity threshold must be a code value")
+        for key in ("maximumLinearColorDistance","minimumLinearColorMargin"):
+            limits[key]=finite(discovery[key])
+            if not 0<limits[key]<=3**0.5:
+                fail("invalid_character_plate_fit","Seeded visible region distances require calibrated linear RGB bounds")
+        result["regionDiscovery"]=limits
     return result
 
 
@@ -159,20 +175,22 @@ def compile_plate_fit(policy):
         ("observedRaster",Q("ne",G(request,"/rasterEvidence",C(None)),C(None))),
         ("source",T(V("observedRaster"),{"op":"media.observe-plate-contours","request":request,"policy":V("policy")},request)),
         ("frame",G(V("source"),"/frame")),("regions",G(V("source"),"/regions")),
-        ("fitted",Require(Both(Q("gt",Len(V("regions")),C(0)),Q("le",Len(V("regions")),P("maximumRegions")),
+        ("regionObservations",G(V("source"),"/regionObservations",C([]))),
+        ("fitted",T(Both(Q("eq",Len(V("regions")),C(0)),Q("gt",Len(V("regionObservations")),C(0))),C([]),
+            Require(Both(Q("gt",Len(V("regions")),C(0)),Q("le",Len(V("regions")),P("maximumRegions")),
              Q("gt",Len(V("frame")),C(0)),Q("gt",Len(G(V("source"),"/units")),C(0)),
              Q("gt",G(V("source"),"/width"),C(0)),Q("gt",G(V("source"),"/height"),C(0)),
              Q("gt",Len(G(V("source"),"/palette")),C(0)),Q("gt",Len(G(V("source"),"/legend")),C(0)),
              Q("eq",Len({"op":"unique","value":Map(V("regions"),G(V("item"),"/id"))}),Len(V("regions")))),
              Map(V("regions"),call("region",V("item"),V("frame"),V("policy"),R(width=G(V("source"),"/width"),height=G(V("source"),"/height")),
-                 V("observedRaster"))),"bounded-independent-character-plate")),
+                 V("observedRaster"))),"bounded-independent-character-plate"))),
         ("usable",Filter(V("fitted"),G(V("item"),"/valid"))),
-    ],R(representation=T(Q("eq",Len(V("usable")),Len(V("regions"))),
+    ],R(representation=T(Both(Q("gt",Len(V("regions")),C(0)),Q("eq",Len(V("usable")),Len(V("regions")))),
         R(kind=C("native-illustration"),frame=V("frame"),units=G(V("source"),"/units"),
           width=G(V("source"),"/width"),height=G(V("source"),"/height"),
           paths=Map(V("usable"),G(V("item"),"/contour")),palette=G(V("source"),"/palette"),
           legend=G(V("source"),"/legend"),authority=C("independently-fit-candidate")),C(None)),
-        diagnostics=V("fitted"),canonicalMutation=C(False)))
+        diagnostics=V("fitted"),regionObservations=V("regionObservations"),canonicalMutation=C(False)))
     define("fit",["request","policy"],output)
     return Program(call("fit",I("/request"),C(policy)),functions)
 
@@ -182,7 +200,7 @@ def install_plate_fit(assembly, character, evidence):
     if source is not None:
         policy=plate_policy(source,evidence)
         assembly.program("character.plate.construct",compile_plate_fit(policy),
-            ordinary_contract("character","plate-construct",["request"],["representation","diagnostics","canonicalMutation"]))
+            ordinary_contract("character","plate-construct",["request"],["representation","diagnostics","regionObservations","canonicalMutation"]))
 
 
 def plate_assembly_functions():
@@ -211,7 +229,8 @@ def plate_assembly_functions():
         ("actual",Require(Q("ne",G(V("fit"),"/representation"),C(None)),
             G(V("fit"),"/representation"),"unresolved-native-plate-construction")),
     ],Merge(V("object"),R(payload=Merge(V("payload"),V("actual"),R(independentPlateFit=R(
-        diagnostics=G(V("fit"),"/diagnostics"),scope=C("independent-planar-evidence"),canonicalWrite=C(False)))))))
+        diagnostics=G(V("fit"),"/diagnostics"),regionObservations=G(V("fit"),"/regionObservations"),
+        scope=C("independent-planar-evidence"),canonicalWrite=C(False)))))))
     define("materialize-object",["object","work","plateIds","policy"],L([("matches",belongs)],
         Require(Q("le",Len(V("matches")),C(1)),T(Q("eq",Len(V("matches")),C(1)),patch,V("object")),
             "native-plate-construction-object-scope")))

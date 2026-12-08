@@ -8,6 +8,9 @@ use serde_json::{json, Value};
 use sha2::{Digest,Sha256};
 use std::sync::atomic::AtomicBool;
 
+#[path="owned_plate_regions.rs"]
+mod region_discovery;
+
 fn count(value:&Value,key:&str)->Result<usize>{
     Ok(usize::try_from(value[key].as_u64().filter(|n|*n>0).ok_or_else(||format!("E_TYPE: bounded plate {key}"))?)?)
 }
@@ -256,6 +259,23 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
     let max_pixels=count(policy,"maximumRasterPixels")?;
     let source_rows=sources.as_object().filter(|rows|!rows.is_empty()&&rows.len()<=max_sources).ok_or("E_LIMIT: actual plate raster evidence count")?;
     let allowed=policy["evidence"].as_array().ok_or("E_TYPE: authorized plate raster roots")?;
+    let region_seeds=match request.get("regionSeeds"){
+        None=>&[][..],
+        Some(rows)=>rows.as_array().filter(|v|!v.is_empty()).ok_or("E_TYPE: actual nonempty Character region seeds")?.as_slice(),
+    };
+    let mut seeds_by_source=std::collections::BTreeMap::<&str,Vec<&Value>>::new();
+    let seed_scratch=u64::try_from(region_seeds.len())?.checked_mul(96).ok_or("E_LIMIT: Character plate seed index scratch")?;
+    if !region_seeds.is_empty(){
+        if region_seeds.len()>count(&policy["regionDiscovery"],"maximumSeeds")?{return Err("E_LIMIT: Character plate region seed count".into());}
+        b.reserve(seed_scratch)?;
+        for seed in region_seeds{
+            b.charge(96,c)?;
+            let root=seed["evidence"].as_str().ok_or("E_EVIDENCE: exact region seed raster pin")?;
+            if !source_rows.contains_key(root){return Err("E_EVIDENCE: region seed raster is missing".into());}
+            seeds_by_source.entry(root).or_default().push(seed);
+        }
+    }
+    let mut region_observations=Vec::new();
     let expected=(u32::try_from(count(request,"width")?)?,u32::try_from(count(request,"height")?)?);
     let max_regions=count(policy,"maximumRegions")?;
     let regions=output["regions"].as_array_mut().filter(|rows|rows.len()<=max_regions).ok_or("E_LIMIT: plate regions")?;
@@ -299,7 +319,7 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
             }
         }
     }
-    if scan_count==0{return Err("E_EVIDENCE: provided plate raster has no actual contour probes".into());}
+    if scan_count==0&&seeds_by_source.is_empty(){return Err("E_EVIDENCE: provided plate raster has no actual stated contour or region probes".into());}
     b.reserve(scan_count.checked_mul(2048).ok_or("E_LIMIT: observed contour points")?)?;
     let mut cumulative=0usize;
     for (root,source) in source_rows{
@@ -336,6 +356,17 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
         let image=crate::owned_video::decode_image(&bytes,image::ImageFormat::Png,max_pixels,max_pixels,Some(expected),b,c)?;
         if image.dimensions()!=expected{return Err("E_TYPE: a plate raster must be registered in the same post-orientation frame".into());}
         let mut matched=false;
+        if let Some(seeds)=seeds_by_source.get(root.as_str()){
+            matched=true;
+            let evidence=if srgb&&!custom_profile{
+                region_discovery::observe(&image,seeds,root,&policy["regionDiscovery"],b,c)?
+            }else{
+                b.reserve(1024)?;
+                json!({"schema":"asterion.character-visible-regions/1","source":root,
+                    "state":"unresolved-source-color-calibration","regions":[],"canonicalMutation":false})
+            };
+            region_observations.push(evidence);
+        }
         for region in regions.iter_mut(){
             b.charge(1,c)?;
             if let Some(probes)=region.get_mut("appearanceProbes").and_then(Value::as_array_mut){
@@ -390,6 +421,8 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
         drop(image);drop(bytes);b.release(temporary);
     }
     for region in regions.iter_mut(){learn_fill(region,policy,b,c)?;}
+    drop(seeds_by_source);b.release(seed_scratch);
+    output["regionObservations"]=Value::Array(region_observations);
     Ok(output)
 }
 
