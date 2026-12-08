@@ -667,6 +667,16 @@ continuation. No other branch is merged or changed.
   result. No arbitrary nonparallel manifold, closed-solid or load-transfer
   claim follows. Source fixture covers allowed, denied and overlapped bands.
 
+- K01 depth-registered diffuse fitting now uses explicit signed calibrated
+  captures and the actual emitted envelope. Each pixel has one conservative
+  first visibility hit, with depth matching, separate fit/held-out originals,
+  support across the triangle, and independently bounded residuals. Native
+  outputs carry per-face supported linear-albedo assignments plus a diagnostic
+  projection of only solved faces. Unobserved/specular and disagreeing
+  appearance stays unresolved; no canonical changes. See
+  `asterion/knowledge_character_hull.py` and
+  `native/src/owned_character_appearance.rs`; fixture source is not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

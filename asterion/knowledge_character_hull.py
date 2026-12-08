@@ -1,5 +1,5 @@
 """Exact signed calibrated silhouettes feeding native K01 visual hull inference."""
-from .knowledge_providers import (At, Both, C, Call, G, I, L, Len, Map, Merge, Program, Q, R, Require, V, Z,
+from .knowledge_providers import (At, Both, C, Call, G, I, L, Len, Map, Merge, Program, Q, R, Require, T, V, Z,
     fail, finite, ordinary_contract)
 from .owned.production_native import scoped_request
 from .owned.resolver_native import const, get
@@ -28,18 +28,35 @@ def hull_program(policy, witnesses, *, population=False):
                 Len(G(V("request"),"/witnesses")))),
             G(V("request"),"/witnesses"),"distinct-pinned-Character-fit-and-heldout-views")),
         ("views",Map(V("sources"),Call("hull.bind",V("item"),V("request")))),
+        ("appearancePolicy",Require(T(Q("eq",G(V("request"),"/inferAppearance",C(False)),C(True)),
+            C("appearance" in policy),C(True)),C(True),"actual-enrolled-K01-depth-diffuse-policy")),
     ],{"op":"geometry.infer-character-hull","request":Merge(V("request"),R(views=V("views"))),"policy":C(policy)})}
     if not population:
-        return Program(L([("hull",Call("hull.solve",request))],
-            R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
-                diagnostics=V("hull"),canonicalMutation=C(False))),functions)
+        field,face,requested=map(V,("field","face","requested"))
+        functions["hull.sample-diffuse"]={"parameters":["field","requested"],"body":L([
+            ("face",Require(Both(Q("ge",requested,C(0)),Q("lt",requested,Len(G(field,"/faceMaterials"))),
+                Q("eq",Z("rem",requested,C(1)),C(0))),requested,"actual-K01-hull-face-index")),
+            ("material",At(G(field,"/faceMaterials"),face)),
+        ],T(Q("eq",V("material"),C(None)),R(face=face,state=C("appearance-unresolved"),rgb=C(None)),
+            R(face=face,state=C("inferred-heldout-supported-face-diffuse"),colorSpace=G(field,"/colorSpace"),
+                rgb=G(At(G(field,"/materials"),V("material")),"/linearRgb"))))}
+        return Program(L([("hull",Call("hull.solve",request)),
+            ("field",G(V("hull"),"/representation/appearance",C(None))),
+            ("requested",G(request,"/appearanceFaces",C([]))),
+            ("samples",T(Q("eq",V("field"),C(None)),C([]),
+                Require(Q("le",Len(V("requested")),C(policy["maximumFaces"])),
+                    Map(V("requested"),Call("hull.sample-diffuse",V("field"),V("item"))),
+                    "bounded-K01-hull-diffuse-query"))),
+        ],R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
+            diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"))),canonicalMutation=C(False))),functions)
     components=G(request,"/components")
     grid=G(request,"/grid")
     extent=Z("mul",Z("mul",Z("mul",At(grid,C(0)),At(grid,C(1))),At(grid,C(2))),Len(components))
     one=R(component=G(V("item"),"/component"),result=Call("hull.solve",
         Merge(V("frame"),R(component=G(V("item"),"/component"),witnesses=G(V("item"),"/witnesses")))))
     return Program(L([
-        ("frame",R(frame=G(request,"/frame"),origin=G(request,"/origin"),grid=grid,cellMetres=G(request,"/cellMetres"))),
+        ("frame",R(frame=G(request,"/frame"),origin=G(request,"/origin"),grid=grid,cellMetres=G(request,"/cellMetres"),
+            inferAppearance=G(request,"/inferAppearance",C(False)))),
         ("requested",Require(Both(Q("ge",Len(components),C(2)),Q("le",Len(components),C(policy["maximumComponents"])),
             Q("eq",Len({"op":"unique","value":Map(components,G(V("item"),"/component"))}),Len(components)),
             Q("eq",Len(grid),C(3)),Q("le",extent,C(policy["maximumCombinedCells"]))),components,
@@ -80,6 +97,29 @@ def install_silhouette_hull(assembly, character, authorized):
         if margin<=0:
             fail("invalid_character_hull","Front-depth witnesses require calibrated positive free-space separation")
         policy["minimumFreeSpaceSeparationMetres"]=margin
+    if source.get("appearance") is not None:
+        appearance=source["appearance"]
+        if not isinstance(appearance,dict) or appearance.get("schema")!="asterion.character-depth-diffuse-policy/1":
+            fail("invalid_character_hull","Depth-registered Character appearance requires a scoped native policy")
+        limits={"maximumSamples":3,"minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1}
+        color={}
+        for key,minimum in limits.items():
+            value=appearance.get(key)
+            if type(value) is not int or value<minimum:
+                fail("invalid_character_hull","Depth-diffuse inference requires a finite sample allowance and independent support")
+            color[key]=value
+        if (color["maximumSamples"]>policy["maximumEvidencePixels"] or
+            color["minimumPixelsPerFacePerView"]>color["maximumSamples"] or
+            color["minimumFitViews"]+color["minimumHeldoutViews"]>policy["maximumViews"]):
+            fail("invalid_character_hull","Depth-diffuse requirements exceed admitted visible capture scope")
+        for key in ("maximumRegistrationErrorMetres","maximumDepthIntervalMetres","maximumFitChannelError",
+                    "maximumHeldoutChannelError","maximumCalibratedChannelUncertainty"):
+            color[key]=finite(appearance.get(key))
+            if color[key]<=0 or key.endswith(("ChannelError","Uncertainty")) and color[key]>1:
+                fail("invalid_character_hull","Depth-diffuse inference needs finite calibrated depth and RGB tolerances")
+        if color["maximumCalibratedChannelUncertainty"]>min(color["maximumFitChannelError"],color["maximumHeldoutChannelError"]):
+            fail("invalid_character_hull","Diffuse certification cannot exceed the admitted channel calibration uncertainty")
+        policy["appearance"]=color
     maximum=source.get("maximumComponents",1)
     if type(maximum) is not int or maximum<=0:
         fail("invalid_character_hull","The simultaneous envelope count needs an owned positive bound")

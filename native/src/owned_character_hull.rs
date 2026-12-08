@@ -5,6 +5,7 @@ use std::collections::{BTreeMap,BTreeSet};
 use std::sync::atomic::AtomicBool;
 
 #[path="owned_character_triangulation.rs"]mod triangulation;
+#[path="owned_character_appearance.rs"]mod appearance;
 pub(crate) fn triangulate(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     triangulation::triangulate(request,policy,b,c)
 }
@@ -341,13 +342,16 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     }
     let defect=manifold(&triangles,vertices.len(),b,c)?;
     let qualified_mesh=defect.is_none();
+    let diffuse=if request["inferAppearance"]==true&&qualified_mesh{
+        appearance::infer(raw,&views,&vertices,&triangles,&policy["appearance"],component,near,b,c)?
+    }else{Value::Null};
     b.reserve(4096)?;
     Ok(json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,
         "freeSpaceCarvedCells":free_carved,"representation":{"frame":frame,"units":"m","component":component,
             "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
             "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,
             "epistemic":"silhouette-constrained-outer-envelope; concavities and voxel occupancy are not observed",
-            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,
+            "sourceEvidence":roots,"editableMeshCandidate":qualified_mesh,"appearance":diffuse,
             "shellVerification":{"state":if qualified_mesh{"closed-oriented-manifold-grid-shell"}else{"unresolved-nonmanifold-grid-shell"},
                 "firstCounterexample":defect,"scope":"directed edge pairs and connected simple vertex links"},
             "qualification":"heldout conservative projection, not material or physical-solid certification"}}))

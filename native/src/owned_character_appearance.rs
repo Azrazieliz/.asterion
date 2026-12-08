@@ -1,0 +1,372 @@
+//! Candidate face diffuse reconstruction from signed, depth-registered captures.
+//! Each calibrated pixel centre is independently traced against the emitted hull;
+//! neither its nearest image-space projection nor a caller-supplied face is evidence.
+use super::{count,positive,tuple,values,Matrix,Point,View};
+use crate::{owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+
+#[derive(Clone,Copy)]
+struct Interval{lo:f64,hi:f64}
+impl Interval{
+    fn exact(v:f64)->Self{Self{lo:v,hi:v}}
+    fn enclosing(lo:f64,hi:f64)->Self{
+        if !lo.is_finite()||!hi.is_finite(){return Self{lo:f64::NEG_INFINITY,hi:f64::INFINITY};}
+        let adjacent=|v:f64,up:bool| if v==0.{if up{f64::from_bits(1)}else{-f64::from_bits(1)}}
+            else if (v>0.)==up{f64::from_bits(v.to_bits()+1)}else{f64::from_bits(v.to_bits()-1)};
+        Self{lo:adjacent(lo,false),hi:adjacent(hi,true)}
+    }
+    fn finite(self)->bool{self.lo.is_finite()&&self.hi.is_finite()&&self.lo<=self.hi}
+    fn add(self,z:Self)->Self{Self::enclosing(self.lo+z.lo,self.hi+z.hi)}
+    fn sub(self,z:Self)->Self{Self::enclosing(self.lo-z.hi,self.hi-z.lo)}
+    fn mul(self,z:Self)->Self{
+        if !self.finite()||!z.finite(){return Self{lo:f64::NEG_INFINITY,hi:f64::INFINITY};}
+        let p=[self.lo*z.lo,self.lo*z.hi,self.hi*z.lo,self.hi*z.hi];
+        if p.iter().any(|v|!v.is_finite()){return Self{lo:f64::NEG_INFINITY,hi:f64::INFINITY};}
+        Self::enclosing(p.iter().copied().fold(f64::INFINITY,f64::min),p.iter().copied().fold(f64::NEG_INFINITY,f64::max))
+    }
+    fn div(self,z:Self)->Self{
+        if !z.finite()||z.lo<=0.&&z.hi>=0.{return Self{lo:f64::NEG_INFINITY,hi:f64::INFINITY};}
+        self.mul(Self::enclosing(1./z.hi,1./z.lo))
+    }
+    fn sign(self)->i8{if !self.finite(){0}else if self.lo>0.{1}else if self.hi<0.{-1}else{0}}
+}
+type Screen=[Interval;2];
+fn orient(a:Screen,z:Screen,q:Screen)->Interval{
+    z[0].sub(a[0]).mul(q[1].sub(a[1])).sub(z[1].sub(a[1]).mul(q[0].sub(a[0])))
+}
+fn camera_sign(matrix:&Matrix)->i8{
+    let [a,z,q]:[[Interval;3];3]=matrix.map(|r|[r[0],r[1],r[2]].map(Interval::exact));
+    a[0].mul(z[1].mul(q[2]).sub(z[2].mul(q[1])))
+        .add(a[1].mul(z[2].mul(q[0]).sub(z[0].mul(q[2]))))
+        .add(a[2].mul(z[0].mul(q[1]).sub(z[1].mul(q[0])))).sign()
+}
+#[derive(Clone,Copy)]
+struct Projected{uv:Screen,axial:Interval}
+fn project(matrix:&Matrix,p:Point,near:f64)->Option<Projected>{
+    let h=matrix.map(|row|(0..3).fold(Interval::exact(row[3]),|a,k|
+        a.add(Interval::exact(row[k]).mul(Interval::exact(p[k])))));
+    if !h[2].finite()||h[2].lo<=near{return None;}
+    let uv=[h[0].div(h[2]),h[1].div(h[2])];
+    uv.iter().all(|v|v.finite()).then_some(Projected{uv,axial:h[2]})
+}
+
+#[derive(Clone,Copy)]
+struct Hit{face:usize,axial:Interval,outward:bool,coverage:u8}
+struct Pixel{x:usize,depth:[f64;2],rgb:Point,nearest:Option<Hit>,other_lower:f64}
+impl Pixel{
+    fn trace(&mut self,hit:Hit){
+        let Some(old)=self.nearest else{self.nearest=Some(hit);return;};
+        if hit.axial.hi<old.axial.lo{
+            self.other_lower=self.other_lower.min(old.axial.lo);self.nearest=Some(hit);
+        }else{self.other_lower=self.other_lower.min(hit.axial.lo);}
+    }
+    fn uncertain(&mut self,depth_lower:f64){self.other_lower=self.other_lower.min(depth_lower);}
+}
+struct Settings{
+    maximum_samples:usize, minimum_pixels:usize, minimum_fit:usize, minimum_heldout:usize,
+    registration:f64, observation_width:f64, fit_error:f64, heldout_error:f64, maximum_uncertainty:f64,
+}
+impl Settings{
+    fn read(value:&Value)->Result<Self>{
+        let result=Self{maximum_samples:count(&value["maximumSamples"])?,
+            minimum_pixels:count(&value["minimumPixelsPerFacePerView"])?,
+            minimum_fit:count(&value["minimumFitViews"])?,
+            minimum_heldout:count(&value["minimumHeldoutViews"])?,
+            registration:positive(&value["maximumRegistrationErrorMetres"])?,
+            observation_width:positive(&value["maximumDepthIntervalMetres"])?,
+            fit_error:positive(&value["maximumFitChannelError"])?,
+            heldout_error:positive(&value["maximumHeldoutChannelError"])?,
+            maximum_uncertainty:positive(&value["maximumCalibratedChannelUncertainty"])?};
+        if result.minimum_pixels<3||result.minimum_fit<2||result.minimum_heldout==0||
+            result.maximum_samples<result.minimum_pixels||result.fit_error>1.||result.heldout_error>1.||
+            result.maximum_uncertainty>result.fit_error.min(result.heldout_error){
+            return Err("E_TYPE: bounded and independently repeated Character diffuse fit policy".into());
+        }
+        Ok(result)
+    }
+}
+fn digest_pin(v:&Value)->Result<&str>{
+    v.as_str().filter(|s|s.len()==64&&s.bytes().all(|v|matches!(v,b'0'..=b'9'|b'a'..=b'f')))
+        .ok_or_else(||"E_EVIDENCE: exact original calibrated appearance digest".into())
+}
+fn load_pixels(v:&Value,view:&View<'_>,settings:&Settings,remaining:&mut usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<usize,Vec<Pixel>>>{
+    let samples=v["samples"].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual calibrated depth and diffuse samples")?;
+    *remaining=remaining.checked_sub(samples.len()).ok_or("E_LIMIT: aggregate Character appearance sample grant")?;
+    b.reserve(u64::try_from(samples.len())?.checked_mul(192).ok_or("E_LIMIT: depth-fused appearance sample workspace")?)?;
+    let mut pixels=BTreeMap::<usize,Vec<Pixel>>::new();let mut last=None;
+    for sample in samples{
+        b.charge(96,c)?;
+        let pixel=values(&sample["pixel"],2)?;let x=count(&pixel[0])?;let y=count(&pixel[1])?;
+        if x>=view.width||y>=view.height||!view.silhouette[y*view.width+x]||last.is_some_and(|p|p>=(y,x)){
+            return Err("E_EVIDENCE: strictly ordered unique measured foreground appearance pixels".into());
+        }
+        let rgb=tuple::<3>(&sample["linearRgb"])?;
+        let mut depth=tuple::<2>(&sample["firstHitAxialDepthMetres"])?;
+        if rgb.iter().any(|v|!(0. ..=1.).contains(v))||depth[0]<=0.||depth[1]<depth[0]||
+            Interval::exact(depth[1]).sub(Interval::exact(depth[0])).hi>settings.observation_width{
+            return Err("E_EVIDENCE: narrow calibrated metric first-hit interval and bounded linear RGB".into());
+        }
+        if let Some(lower)=view.front_depth.as_ref().and_then(|row|row[y*view.width+x]){
+            if depth[1]<lower{return Err("E_EVIDENCE: registered diffuse interval contradicts the same capture's lower depth bound".into());}
+            depth[0]=depth[0].max(lower);
+        }
+        pixels.entry(y).or_default().push(Pixel{x,depth,rgb,nearest:None,other_lower:f64::INFINITY});
+        last=Some((y,x));
+    }
+    Ok(pixels)
+}
+fn trace(projected:&[Projected],triangles:&[[usize;3]],sign:i8,rows:&mut BTreeMap<usize,Vec<Pixel>>,view:&View<'_>,
+    b:&mut Budget,c:&AtomicBool)->Result<()>{
+    for (face,ids) in triangles.iter().enumerate(){
+        b.charge(128,c)?;
+        let triangle=ids.map(|i|projected[i]);let uv=triangle.map(|p|p.uv);
+        let xlo=uv.iter().map(|p|p[0].lo).fold(f64::INFINITY,f64::min);
+        let xhi=uv.iter().map(|p|p[0].hi).fold(f64::NEG_INFINITY,f64::max);
+        let ylo=uv.iter().map(|p|p[1].lo).fold(f64::INFINITY,f64::min);
+        let yhi=uv.iter().map(|p|p[1].hi).fold(f64::NEG_INFINITY,f64::max);
+        if xhi<0.||yhi<0.||xlo>=view.width as f64||ylo>=view.height as f64{continue;}
+        // Deliberately include boundary pixels in the raster query. Only an
+        // independently strict perspective-correct interior hit can emit color.
+        let minx=xlo.floor().max(0.)as usize;let maxx=xhi.floor().min((view.width-1)as f64)as usize;
+        let miny=ylo.floor().max(0.)as usize;let maxy=yhi.floor().min((view.height-1)as f64)as usize;
+        let denominator=orient(uv[0],uv[1],uv[2]);let winding=denominator.sign();
+        let lower=triangle.iter().map(|p|p.axial.lo).fold(f64::INFINITY,f64::min);
+        for (&y,row) in rows.range_mut(miny..=maxy){
+            b.charge(64,c)?;
+            let start=row.partition_point(|p|p.x<minx);let stop=row.partition_point(|p|p.x<=maxx);
+            for pixel in &mut row[start..stop]{
+                b.charge(192,c)?;
+                let position=[Interval::exact(pixel.x as f64+0.5),Interval::exact(y as f64+0.5)];
+                let edges=[orient(uv[1],uv[2],position),orient(uv[2],uv[0],position),orient(uv[0],uv[1],position)];
+                if winding!=0&&edges.iter().any(|e|e.sign()==-winding){continue;}
+                if winding==0||edges.iter().any(|e|e.sign()!=winding){pixel.uncertain(lower);continue;}
+                let weights=std::array::from_fn::<_,3,_>(|i|edges[i].div(denominator).div(triangle[i].axial));
+                let inverse_depth=weights.iter().fold(Interval::exact(0.),|a,value|a.add(*value));
+                let axial=Interval::exact(1.).div(inverse_depth);
+                if !axial.finite(){pixel.uncertain(lower);continue;}
+                // These are actual perspective-correct coordinates. Demand
+                // support in the three corner neighborhoods, not a crop of
+                // one favorable patch of an otherwise unobserved face.
+                let coverage=(0..3).fold(0u8,|mask,i|
+                    if weights[i].mul(axial).lo>0.5{mask|(1<<i)}else{mask});
+                pixel.trace(Hit{face,axial,outward:winding==-sign,coverage});
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone,Copy)]
+struct ColorStats{samples:usize,coverage:u8,sum:Point,lo:Point,hi:Point}
+impl ColorStats{
+    fn new()->Self{Self{samples:0,coverage:0,sum:[0.;3],lo:[1.;3],hi:[0.;3]}}
+    fn add(&mut self,rgb:Point,coverage:u8){
+        self.coverage|=coverage;
+        for k in 0..3{self.sum[k]+=rgb[k];self.lo[k]=self.lo[k].min(rgb[k]);self.hi[k]=self.hi[k].max(rgb[k]);}
+        self.samples+=1;
+    }
+    fn center(self)->Point{self.sum.map(|v|v/self.samples as f64)}
+    fn error(self,rgb:Point,uncertainty:f64)->f64{
+        let residual=(0..3).fold(0f64,|e,k|{
+            let lo=Interval::exact(self.lo[k]).sub(Interval::exact(rgb[k]));
+            let hi=Interval::exact(self.hi[k]).sub(Interval::exact(rgb[k]));
+            e.max(lo.lo.abs()).max(lo.hi.abs()).max(hi.lo.abs()).max(hi.hi.abs())
+        });
+        Interval::exact(residual).add(Interval::exact(uncertainty)).hi
+    }
+}
+struct Support<'a>{stats:ColorStats,root:&'a str,work:&'a str,lineage:Vec<&'a str>,uncertainty:f64,heldout:bool}
+fn distinct_indices(views:&[&Support<'_>],b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    // Require a conservative lower bound on truly independent work/capture
+    // support, not the number of aliases or duplicated color samples.
+    let space=views.iter().try_fold(0u64,|total,row|->Result<u64>{
+        b.charge(1,c)?;
+        let extra=u64::try_from(row.lineage.len())?.checked_add(1).and_then(|n|n.checked_mul(96)).ok_or("E_LIMIT: diffuse independence scratch")?;
+        Ok(total.checked_add(extra).ok_or("E_LIMIT: diffuse independence scratch")?)
+    })?;
+    b.reserve(space)?;
+    let mut works=BTreeSet::new();let mut captures=BTreeSet::new();let mut distinct=Vec::new();
+    for (index,row) in views.iter().enumerate(){
+        b.charge(u64::try_from(row.lineage.len())?.checked_mul(64).and_then(|n|n.checked_add(64)).ok_or("E_LIMIT: actual diffuse lineage work")?,c)?;
+        if works.contains(row.work)||row.lineage.iter().any(|v|captures.contains(v)){continue;}
+        works.insert(row.work);captures.extend(row.lineage.iter().copied());distinct.push(index);
+    }
+    drop(works);drop(captures);b.release(space);
+    Ok(distinct)
+}
+pub(super) fn infer(raw:&[Value],views:&[View<'_>],vertices:&[Point],triangles:&[[usize;3]],policy:&Value,
+    component:&str,near:f64,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(0,c)?;
+    let settings=Settings::read(policy)?;
+    let mut remaining=settings.maximum_samples;
+    let memory=u64::try_from(triangles.len())?.checked_mul(4096)
+        .and_then(|v|v.checked_add(u64::try_from(vertices.len()).ok()?.checked_mul(96)?))
+        .ok_or("E_LIMIT: bounded Character diffuse inference workspace")?;
+    b.reserve(memory)?;
+    let mut support=(0..triangles.len()).map(|_|Vec::<Support<'_>>::new()).collect::<Vec<_>>();
+    let mut digests=BTreeSet::new();let mut calibration=None;let mut diagnostics=Vec::new();
+    for (source,view) in raw.iter().zip(views){
+        b.charge(1,c)?;
+        let v=&source["surfaceAppearance"];if v.is_null(){continue;}
+        if v["schema"]!="asterion.character-depth-diffuse-capture/1"||v["kind"]!="opaque-first-hit-diffuse-albedo"||
+            v["colorSpace"]!="linear-srgb"||v["sampleConvention"]!="top-left-pixel-centre"||
+            v["captureRoot"]!=source["evidenceRoot"]||v["frame"]!=source["frame"]||v["component"]!=source["component"]||
+            v["extent"]!=source["extent"]||v["depthUnit"]!="m"||
+            ((0..3).map(|k|view.matrix[2][k].powi(2)).sum::<f64>()-1.).abs()>1e-8{
+            return Err("E_EVIDENCE: depth-diffuse samples must bind the exact signed opaque calibrated silhouette capture".into());
+        }
+        let rgb_reference=digest_pin(&v["calibrationSha256"])?;
+        if calibration.is_some_and(|v|v!=rgb_reference){return Err("E_EVIDENCE: incompatible linear diffuse calibration reference".into());}
+        calibration=Some(rgb_reference);
+        let original=digest_pin(&v["sourceMediaSha256"])?;
+        if !digests.insert(original){return Err("E_EVIDENCE: repeated actual original appearance bytes".into());}
+        b.reserve(256)?;
+        let uncertainty=super::scalar(&v["calibratedChannelUncertainty"])?;
+        if !(0. ..=settings.maximum_uncertainty).contains(&uncertainty){
+            return Err("E_EVIDENCE: diffuse capture uncertainty exceeds the admitted calibration".into());
+        }
+        let rows_before=b.live_bytes;
+        let mut rows=load_pixels(v,view,&settings,&mut remaining,b,c)?;
+        if view.width>(1usize<<30)||view.height>(1usize<<30){return Err("E_LIMIT: representable appearance raster coordinates".into());}
+        let mut projected=Vec::with_capacity(vertices.len());
+        let sign=camera_sign(&view.matrix);
+        for &vertex in vertices{
+            b.charge(128,c)?;
+            if let Some(value)=project(&view.matrix,vertex,near){projected.push(value);}else{break;}
+        }
+        if sign==0||projected.len()!=vertices.len(){
+            drop(rows);drop(projected);b.live_bytes=rows_before;
+            b.reserve(512)?;diagnostics.push(json!({"source":view.source,"state":"unresolved-camera-or-near-plane"}));continue;
+        }
+        trace(&projected,triangles,sign,&mut rows,view,b,c)?;
+        let mut contributing=BTreeMap::<usize,ColorStats>::new();
+        let mut accepted=0usize;
+        for pixel in rows.values().flat_map(|v|v.iter()){
+            b.charge(32,c)?;
+            let Some(hit)=pixel.nearest else{continue;};
+            let measured=Interval::exact(pixel.depth[0]).sub(Interval::exact(settings.registration));
+            let deepest=Interval::exact(pixel.depth[1]).add(Interval::exact(settings.registration));
+            if !hit.outward||hit.axial.hi>=pixel.other_lower||hit.axial.lo<measured.hi||hit.axial.hi>deepest.lo{continue;}
+            if !contributing.contains_key(&hit.face){b.reserve(128)?;}
+            contributing.entry(hit.face).or_insert_with(ColorStats::new).add(pixel.rgb,hit.coverage);accepted+=1;
+        }
+        let work=source["sourceWork"].as_str().ok_or("E_EVIDENCE: exact appearance source work")?;
+        let source_lineage=source["captureLineage"].as_array().ok_or("E_EVIDENCE: exact appearance capture lineage")?;
+        let mut retained=0u64;
+        for (face,stats) in contributing{
+            if stats.samples<settings.minimum_pixels||stats.coverage!=0b111{continue;}
+            let amount=u64::try_from(source_lineage.len())?.checked_add(1).and_then(|n|n.checked_mul(32))
+                .and_then(|n|n.checked_add(384)).ok_or("E_LIMIT: actual retained appearance support")?;
+            b.reserve(amount)?;retained=retained.checked_add(amount).ok_or("E_LIMIT: actual retained appearance support")?;
+            let mut lineage=source_lineage.iter().map(|row|row.as_str().ok_or("E_EVIDENCE: capture lineage pin"))
+                .collect::<std::result::Result<Vec<_>,_>>()?;
+            lineage.push(original);
+            support[face].push(Support{stats,root:view.source,work,lineage,uncertainty,heldout:view.heldout});
+        }
+        drop(rows);drop(projected);b.live_bytes=rows_before.checked_add(retained).ok_or("E_LIMIT: retained appearance ledger")?;
+        b.reserve(512)?;diagnostics.push(json!({"source":view.source,"partition":if view.heldout{"heldout"}else{"fit"},
+            "state":"geometry-bound-first-hit-compared","admittedDepthAndColorPixels":accepted}));
+    }
+    let mut materials=Vec::new();let mut assignments=Vec::new();let mut face_observations=Vec::new();
+    let mut flat_faces=Vec::new();let mut unlit=Vec::new();
+    for (face,rows) in support.iter().enumerate(){
+        b.charge(u64::try_from(rows.len())?.checked_mul(192).and_then(|v|v.checked_add(128)).ok_or("E_LIMIT: bounded multiview diffuse fit")?,c)?;
+        let (heldout,fit):(Vec<_>,Vec<_>)=rows.iter().partition(|row|row.heldout);
+        let basis=distinct_indices(&fit,b,c)?;
+        let independent_fit=basis.len();let independent_heldout=distinct_indices(&heldout,b,c)?.len();
+        let (state,rgb,fit_error,heldout_error)=if independent_fit<settings.minimum_fit||independent_heldout<settings.minimum_heldout{
+            ("unresolved-insufficient-independent-visible-evidence",None,None,None)
+        }else{
+            // Fit only on the disjoint fitting partition. Each view is
+            // weighted equally, regardless of its pixel density. Compare the
+            // extreme observed channel deviations as well as mean agreement.
+            let rgb:Point=std::array::from_fn(|k|basis.iter()
+                .map(|&i|fit[i].stats.center()[k]/basis.len()as f64).sum::<f64>().clamp(0.,1.));
+            let fit_error=fit.iter().map(|row|row.stats.error(rgb,row.uncertainty)).fold(0f64,f64::max);
+            let heldout_error=heldout.iter().map(|row|row.stats.error(rgb,row.uncertainty)).fold(0f64,f64::max);
+            if fit_error>settings.fit_error{("unresolved-nonuniform-or-disagreeing-fit",None,Some(fit_error),Some(heldout_error))}
+            else if heldout_error>settings.heldout_error{("unresolved-heldout-diffuse-disagreement",None,Some(fit_error),Some(heldout_error))}
+            else{("inferred-heldout-supported-face-diffuse",Some(rgb),Some(fit_error),Some(heldout_error))}
+        };
+        let material=rgb.map(|[r,g,z]|{
+            let i=materials.len();
+            materials.push(json!({"model":"piecewise-constant-diffuse-albedo","linearRgb":[r,g,z],"otherOpticalProperties":null}));
+            unlit.push(json!({"baseColor":[r,g,z,1.],"unlit":true}));
+            flat_faces.push(triangles[face]);
+            i
+        });
+        assignments.push(material);
+        b.reserve(u64::try_from(rows.len())?.checked_mul(384).and_then(|n|n.checked_add(512)).ok_or("E_LIMIT: appearance face provenance")?)?;
+        face_observations.push(json!({"face":face,"state":state,"material":material,
+            "fitIndependentViews":independent_fit,"heldoutIndependentViews":independent_heldout,
+            "maximumFitChannelResidual":fit_error,"maximumHeldoutChannelResidual":heldout_error,
+            "sources":rows.iter().map(|v|json!({"root":v.root,"actualVisiblePixels":v.stats.samples,"verifiedCornerCoverage":v.stats.coverage,
+                "partition":if v.heldout{"heldout"}else{"fit"}})).collect::<Vec<_>>()}));
+    }
+    let supported=materials.len();
+    let diagnostic=if supported==0{Value::Null}else{
+        b.reserve(u64::try_from(vertices.len())?.checked_mul(384)
+            .and_then(|n|n.checked_add(u64::try_from(supported).ok()?.checked_mul(768)?))
+            .ok_or("E_LIMIT: native diffuse diagnostic geometry")?)?;
+        let faces=(0..supported).collect::<Vec<_>>();
+        json!({"viewPurpose":"unlit supported diffuse only; omitted faces have unknown appearance","materials":unlit,
+            "components":[{"id":component,"vertices":vertices,"triangles":flat_faces,"material":0,"faceMaterials":faces}]})
+    };
+    Ok(json!({"schema":"asterion.character-surface-diffuse-field/1","colorSpace":"linear-srgb",
+        "state":if supported==0{"unresolved"}else if supported==triangles.len(){"all-faces-supported"}else{"partially-supported"},
+        "faceMaterials":assignments,"materials":materials,"faceObservations":face_observations,
+        "calibrationSha256":calibration,"views":diagnostics,"diagnosticNativeMesh":diagnostic,
+        "scope":"exact signed calibrated first-hit records independently traced on inferred hull charts; unobserved, specular and transmissive appearance are unresolved",
+        "canonicalMutation":false}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn raw<'a>(root:&'a str,digest:char,partition:&str,x:f64,rgb:Point,depth:[f64;2])->(Value,View<'a>){
+        let calibration="a".repeat(64);let source_digest=digest.to_string().repeat(64);
+        let samples=[[7,7],[11,7],[7,11]].map(|pixel|json!({"pixel":pixel,"linearRgb":rgb,"firstHitAxialDepthMetres":depth}));
+        let source=json!({"extent":[20,20],"frame":"body-rest","component":"cloak","sourceWork":root,"captureLineage":[root],
+            "evidenceRoot":root,"surfaceAppearance":{"schema":"asterion.character-depth-diffuse-capture/1","kind":"opaque-first-hit-diffuse-albedo",
+            "colorSpace":"linear-srgb","sampleConvention":"top-left-pixel-centre","captureRoot":root,"frame":"body-rest","component":"cloak",
+            "extent":[20,20],"depthUnit":"m","calibrationSha256":calibration,"sourceMediaSha256":source_digest,
+            "calibratedChannelUncertainty":0.001,"samples":samples}});
+        let view=View{width:20,height:20,matrix:[[16.,0.,10.,x],[0.,16.,10.,0.],[0.,0.,1.,0.]],
+            integral:vec![],silhouette:vec![true;400],front_depth:None,source:root,heldout:partition=="heldout"};
+        (source,view)
+    }
+    #[test]
+    fn actual_nearest_depth_and_independent_color_support_bind_exact_hull_faces(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let (a,av)=raw("fit-a",'1',"fit",0.,[0.4,0.2,0.1],[3.999,4.001]);
+        let (z,zv)=raw("fit-z",'2',"fit",0.125,[0.42,0.2,0.1],[3.999,4.001]);
+        let (check,cv)=raw("check",'3',"heldout",-0.125,[0.41,0.2,0.1],[3.999,4.001]);
+        let mut sources=[a,z,check];let views=[av,zv,cv];
+        // The farther similar triangle projects onto the same observed pixels.
+        // Never paint its surface from the nearer observed first hit.
+        let vertices=[[-1.,-1.,4.],[-1.,1.,4.],[1.,-1.,4.],[-1.25,-1.25,5.],[-1.25,1.25,5.],[1.25,-1.25,5.]];
+        let faces=[[0,1,2],[3,4,5]];
+        let policy=json!({"maximumSamples":24,"minimumPixelsPerFacePerView":3,"minimumFitViews":2,"minimumHeldoutViews":1,
+            "maximumRegistrationErrorMetres":0.01,"maximumDepthIntervalMetres":0.02,
+            "maximumFitChannelError":0.025,"maximumHeldoutChannelError":0.025,"maximumCalibratedChannelUncertainty":0.01});
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,&mut b,&c).unwrap();
+        assert_eq!(result["state"],"partially-supported");
+        assert_eq!(result["faceMaterials"],json!([0,null]));
+        assert!((result["materials"][0]["linearRgb"][0].as_f64().unwrap()-0.41).abs()<1e-12);
+        assert_eq!(result["diagnosticNativeMesh"]["components"][0]["triangles"],json!([[0,1,2]]));
+        assert_eq!(result["faceObservations"][0]["fitIndependentViews"],2);
+        // Deliberately conflicting heldout appearance must not influence the estimate.
+        for sample in sources[2]["surfaceAppearance"]["samples"].as_array_mut().unwrap(){sample["linearRgb"]=json!([0.6,0.2,0.1]);}
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,&mut b,&c).unwrap();
+        assert_eq!(result["faceMaterials"],json!([null,null]));
+        assert_eq!(result["faceObservations"][0]["state"],"unresolved-heldout-diffuse-disagreement");
+        // Even a claimed deeper observation cannot be reused behind a candidate occluder.
+        for sample in sources[2]["surfaceAppearance"]["samples"].as_array_mut().unwrap(){sample["firstHitAxialDepthMetres"]=json!([4.999,5.001]);}
+        let result=infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,&mut b,&c).unwrap();
+        assert_eq!(result["faceMaterials"],json!([null,null]));
+        // A second signed selector over identical originals is not held-out evidence.
+        sources[2]["surfaceAppearance"]["sourceMediaSha256"]=sources[0]["surfaceAppearance"]["sourceMediaSha256"].clone();
+        assert!(infer(&sources,&views,&vertices,&faces,&policy,"cloak",0.001,&mut b,&c).is_err());
+    }
+}
