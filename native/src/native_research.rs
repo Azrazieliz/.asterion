@@ -443,7 +443,7 @@ impl NativeSession{
     pub(super) fn research(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let c=self.research_configuration()?;let id=label(q,"run",128)?;
         if id=="research-preferences"{return Err("E_PERMISSION: reserved research preference checkpoint".into());}
-        let op=label(q,"operation",64)?;let work=Work::open(&c,&id,!matches!(op.as_str(),"inspect"|"hostPreflight"|"receiptDigest"|"captureDigest"|"captureStatus"|"sourceRequirements"|"canonicalHostPreflight"|"canonicalReceiptDigest"))?;
+        let op=label(q,"operation",64)?;let work=Work::open(&c,&id,!matches!(op.as_str(),"inspect"|"hostPreflight"|"receiptDigest"|"sourceHostPreflight"|"captureDigest"|"captureStatus"|"sourceRequirements"|"canonicalHostPreflight"|"canonicalReceiptDigest"))?;
         let current=work.load(self.source.namespace(),&self.trust,b)?;
         let scope=scope(self,&c)?;
         let mut s=if let Some(s)=current{
@@ -476,6 +476,7 @@ impl NativeSession{
         if op!="start"&&q["expectedSequence"]!=s["sequence"]{return Err("E_CONFLICT: research checkpoint changed; inspect current sequence".into());}
         let live=crate::native_program::value_bytes(&s,b.limits.memory_bytes,0)?;
         let _memory=self.reserve_external(live.saturating_mul(2).saturating_add(65536))?;
+        if op=="sourceHostPreflight"{return self.research_source_preflight(&c,&s,q,b);}
         if op=="captureDigest"{return self.research_capture_digest(&c,&s,q,b);}
         if op=="captureStatus"{
             let key=label(q,"captureKey",64)?;let plan=s["capturePlans"].get(&key).ok_or("E_UNAVAILABLE: reserved original capture")?;
