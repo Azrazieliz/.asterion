@@ -247,7 +247,7 @@ fn reconstruct_strip(frame:&Frame,columns:usize,row:usize,store:&Coefficients,qu
     Ok(())
 }
 pub(super) fn replay_conditioning(source:&mut impl ImageByteSource,frame:&Frame,columns:usize,rows:usize,mh:usize,mv:usize,
-    strip_bytes:usize,selected:[u32;4],output:[usize;2],b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
+    strip_bytes:usize,selected:[u32;4],output:[usize;2],grid:Option<ProjectionGrid>,b:&mut Budget,c:&AtomicBool)->Result<RgbaImage>{
     let blocks_per_row=frame.components.iter().try_fold(0usize,|a,v|add(a,amount(amount(columns,v.h)?,v.v)?))?;
     let mask_bytes=u64::try_from(amount(amount(blocks_per_row,rows)?,8)?)?;
     let coefficient_row=u64::try_from(amount(blocks_per_row,256)?)?;
@@ -262,7 +262,7 @@ pub(super) fn replay_conditioning(source:&mut impl ImageByteSource,frame:&Frame,
     let retained=u64::try_from(amount(amount(output[0],output[1])?,4)?)?;
     b.reserve(reservation)?;
     let result=(||->Result<RgbaImage>{
-        let mut projection=ScanlineProjection::new([frame.width,frame.height],frame.orientation,selected.map(|v|v as usize),output,b,c)?;
+        let mut projection=ScanlineProjection::new([frame.width,frame.height],frame.orientation,selected.map(|v|v as usize),output,grid,b,c)?;
         let(mut previous,mut current,mut next)=(make_strip(frame,columns)?,make_strip(frame,columns)?,make_strip(frame,columns)?);
         let basis=basis();let mut first=0usize;
         while first<rows{
