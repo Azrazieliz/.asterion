@@ -37,7 +37,7 @@ final class NativeResultPane {
     private final java.util.function.Consumer<JSONObject> openText;
     private final java.util.function.BiConsumer<JSONObject,JSONObject> startVariation;
     private final java.util.function.Consumer<JSONObject> openCorrection;
-    private final java.util.function.Consumer<JSONObject> openAudioForm;
+    private final java.util.function.Consumer<JSONObject> openAudioForm,openPromotion;
     private JSONObject currentOutput;
     private final ArrayList<Slot> slots=new ArrayList<>();
     private Slot playing;
@@ -45,8 +45,8 @@ final class NativeResultPane {
     private boolean compareVisible=false;
 
     NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,Runnable dismissed,java.util.function.Consumer<JSONObject> openText,
-                     java.util.function.BiConsumer<JSONObject,JSONObject> startVariation,java.util.function.Consumer<JSONObject> openCorrection,java.util.function.Consumer<JSONObject> openAudioForm){
-        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;this.openCorrection=openCorrection;this.openAudioForm=openAudioForm;
+                     java.util.function.BiConsumer<JSONObject,JSONObject> startVariation,java.util.function.Consumer<JSONObject> openCorrection,java.util.function.Consumer<JSONObject> openAudioForm,java.util.function.Consumer<JSONObject> openPromotion){
+        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;this.openCorrection=openCorrection;this.openAudioForm=openAudioForm;this.openPromotion=openPromotion;
     }
     private static JSONObject pin(JSONObject h,String method)throws Exception{
         JSONObject q=new JSONObject().put("method",method).put("namespace",h.getString("namespace"))
@@ -104,6 +104,24 @@ final class NativeResultPane {
             Spinner choose=new Spinner(context);choose.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,names));
             choose.setContentDescription("Select exact retained Methodology candidate");form.addView(choose);
             form.addView(action("Inspect selected native construction",()->{int index=choose.getSelectedItemPosition();if(index>=0&&index<retained.size())inspectCandidate(retained.get(index),"",0,null);}));
+            final Button promote=action("Create independent Character Knowledge",()->{
+                int index=choose.getSelectedItemPosition();if(index>=0&&index<retained.size())preparePromotion(retained.get(index));
+            });
+            promote.setVisibility(View.GONE);form.addView(promote);
+            final int[] serial={0};
+            choose.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onNothingSelected(AdapterView<?> parent){serial[0]++;promote.setVisibility(View.GONE);}
+                public void onItemSelected(AdapterView<?> parent,View item,int index,long id){
+                    final int generation=++serial[0];promote.setVisibility(View.GONE);
+                    if(index<0||index>=retained.size())return;
+                    JSONObject candidate=retained.get(index);
+                    worker.execute(()->{try{
+                        JSONObject reply=new JSONObject(file.request(promotionRequest(candidate,"prepare").toString()));
+                        if(!"asterion.original-character/1".equals(reply.optString("protocol"))&&reply.optBoolean("available"))throw new IOException("E_INTEGRITY: original Character offer");
+                        ui.post(()->{if(open&&serial[0]==generation)promote.setVisibility(reply.optBoolean("available")?View.VISIBLE:View.GONE);});
+                    }catch(Exception e){ui.post(()->{if(open&&serial[0]==generation)promote.setVisibility(View.GONE);});}});
+                }
+            });
         }
         for(JSONObject artifact:artifacts){
             form.addView(action("Export "+artifact.optString("filename",artifact.optString("mime","native artifact")),()->prepareExport(artifact)));
@@ -123,6 +141,56 @@ final class NativeResultPane {
         }
         dialog=new AlertDialog.Builder(context).setTitle("Retained native production").setView(scroll).setPositiveButton("Close",null).create();
         dialog.setOnDismissListener(d->close());dialog.show();
+    }
+    private static JSONObject promotionRequest(JSONObject candidate,String operation)throws Exception{
+        JSONObject selection=new JSONObject();
+        for(String key:new String[]{"namespace","revision","task","checkpoint","stage","index"})selection.put(key,candidate.get(key));
+        return pin(candidate,"nativeOriginalCharacter").put("operation",operation).put("selection",selection);
+    }
+    private void preparePromotion(JSONObject candidate){
+        if(!open)return;if(playing!=null)playing.pause();
+        worker.execute(()->{try{
+            JSONObject request=promotionRequest(candidate,"prepare");
+            JSONObject offer=new JSONObject(file.request(request.toString()));
+            if(!offer.optBoolean("available"))throw new IOException(offer.optString("reason","No authorized independent File Creator destination for this exact design."));
+            if(!"asterion.original-character/1".equals(offer.optString("protocol")))throw new IOException("E_INTEGRITY: original Character construction offer");
+            JSONObject exact=offer.getJSONObject("selection");
+            for(String key:new String[]{"namespace","revision","task","checkpoint","stage","index"})if(!String.valueOf(candidate.get(key)).equals(String.valueOf(exact.get(key))))
+                throw new IOException("E_STALE: selected original Character design changed");
+            ui.post(()->{if(open)showPromotionForm(candidate,offer);});
+        }catch(Exception e){ui.post(()->{if(open)failure.report(e);});}});
+    }
+    private void showPromotionForm(JSONObject candidate,JSONObject offer){
+        try{
+            JSONArray routes=offer.getJSONArray("routes");if(routes.length()==0)throw new IOException("No authorized independent Character destination.");
+            LinearLayout content=new LinearLayout(context);content.setOrientation(1);
+            TextView guidance=new TextView(context);guidance.setText("Candidate "+(candidate.getLong("index")+1)+" · Preserve the original native construction and its representations. Independent review precedes publication; canonical registration is separate.");content.addView(guidance);
+            Spinner route=new Spinner(context);ArrayList<String> labels=new ArrayList<>();
+            for(int i=0;i<routes.length();i++)labels.add(routes.getJSONObject(i).getString("title"));
+            route.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));route.setContentDescription("Authorized File Creator destination");content.addView(route);
+            EditText name=new EditText(context);name.setSingleLine(true);name.setHint("Character name");content.addView(name);
+            Runnable setIdentity=()->{JSONObject selected=routes.optJSONObject(route.getSelectedItemPosition());if(selected==null)return;
+                name.setText(selected.isNull("identity")?"":selected.optString("identity"));name.setEnabled(!selected.optBoolean("identityFixed"));};
+            route.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                public void onNothingSelected(AdapterView<?> parent){}
+                public void onItemSelected(AdapterView<?> parent,View item,int index,long id){setIdentity.run();}
+            });setIdentity.run();
+            AlertDialog form=new AlertDialog.Builder(context).setTitle("Create independent Character Knowledge").setView(content)
+                .setPositiveButton("Create or reopen job",null).setNegativeButton("Close",null).create();
+            form.setOnShowListener(d->form.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                String identity=name.getText().toString().trim();JSONObject selected=routes.optJSONObject(route.getSelectedItemPosition());
+                if(identity.isEmpty()||selected==null){name.setError("Select a destination and enter a Character name");return;}
+                form.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                worker.execute(()->{try{
+                    JSONObject q=promotionRequest(candidate,"start").put("route",selected.getString("route")).put("identity",identity);
+                    JSONObject result=new JSONObject(file.request(q.toString()));
+                    if(!"asterion.native-creator/1".equals(result.optString("protocol"))||result.optJSONObject("promotion")==null)
+                        throw new IOException("No actual original Character job was admitted.");
+                    ui.post(()->{if(open){form.dismiss();close();openPromotion.accept(result);}});
+                }catch(Exception e){ui.post(()->{if(open){if(form.isShowing())form.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);failure.report(e);}});}});
+            }));
+            form.show();
+        }catch(Exception e){failure.report(e);}
     }
     private void inspectCandidate(JSONObject candidate,String pointer,long after,String expectedDigest){
         if(!open)return;if(playing!=null)playing.pause();
