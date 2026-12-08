@@ -201,7 +201,7 @@ fn wetness_material_channels(config:&Value,initial:&Value,frames:&[Value],clock:
     }
     Ok(json!({"schema":"asterion.native-material-timeline/1","times":clock,"channels":rows}))
 }
-pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+fn channel(program:&Value,input:&Value,baffles:&grid::BarrierMap,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let config=&input["channel"];
     if config["schema"]!="asterion.native-conserved-shallow-liquid-channel/1"{
         return Err("E_SCOPE: actual file-owned finite-volume liquid domain".into());
@@ -230,7 +230,7 @@ pub(super) fn channel(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
     let bed=bed.into_iter().map(|v|v.ok_or_else(||"E_BINDING: exactly one original bed height per actual liquid cell".into())).collect::<Result<Vec<_>>>()?;
     let periodic=input["periodic"]==true;
     let (initial_state,mut frames,evidence)=if !config["grid"].is_null(){
-        grid::solve(program,config,clock,&bed,periodic,b,c)?
+        grid::solve(program,config,clock,&bed,periodic,baffles,b,c)?
     }else{
         let original=cells.iter().map(read).collect::<Result<Vec<_>>>()?;
         let maximum_warm=config.get("maximumWarmCycles").map(size).transpose()?.unwrap_or(0);
@@ -316,11 +316,9 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         program["continuous"].is_null()||program["collision"].is_null(){
         return Err("E_SCOPE: a directly mapped liquid surface needs independent complete continuous geometry on its actual linear substep clock".into());
     }
-    let water=channel(program,input,b,c)?;
-    let source=array(&water["frames"])?;
     let times=array(&input["times"])?;
     let dimension=size(&input["coordinates"])?;
-    if dimension==0||source.len()+1!=times.len(){return Err("E_BINDING: actual liquid displacement timeline extent".into());}
+    if dimension==0||times.len()<2{return Err("E_BINDING: actual liquid displacement timeline extent".into());}
     let original_coordinates=super::vector(&input["initial"]["coordinates"],dimension,b)?;
     let original_velocity=super::vector(&input["initial"]["velocity"],dimension,b)?;
     let axis=size(&input["channel"]["verticalAxis"])?;
@@ -345,8 +343,9 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
         else if original_velocity[i]!=0.{return Err("E_SCOPE: unmodeled lateral motion in fixed-grid liquid surface".into());}
     }
     if seen.values().any(|mask|*mask!=7){return Err("E_BINDING: complete original XYZ liquid surface vertices".into());}
-    if let Some(grid)=input["channel"].get("grid").filter(|v|!v.is_null()){
+    let baffles=if let Some(grid)=input["channel"].get("grid").filter(|v|!v.is_null()){
         let rows=size(&grid["rows"])?;let columns=size(&grid["columns"])?;
+        if rows<2||columns<2{return Err("E_SCOPE: actual rectangular liquid dimensions".into());}
         let dx=real(&input["channel"]["cellLengthMetres"])?;
         let dz=real(&input["channel"]["channelWidthMetres"])?/rows as f64;
         let error=real(&grid["maximumPlanarCellBindingErrorMetres"])?;
@@ -380,7 +379,11 @@ pub(super) fn animate(program:&Value,input:&Value,b:&mut Budget,c:&AtomicBool)->
                 }
             }
         }
-    }
+        grid::bind_barriers(&input["channel"],&input["collisionGeometry"],[planes[0],planes[1]],axis,origin,[dx,dz],b,c)?
+    }else{grid::BarrierMap::new()};
+    let water=channel(program,input,&baffles,b,c)?;
+    let source=array(&water["frames"])?;
+    if source.len()+1!=times.len(){return Err("E_BINDING: actual solved liquid timeline extent".into());}
     let coordinates=|targets:&Value,b:&mut Budget|->Result<Vec<f64>>{
         let targets=targets.as_array().filter(|v|v.len()==vertical.len())
             .ok_or("E_SCOPE: directly mapped independent liquid surface must cover every actual vertical coordinate")?;

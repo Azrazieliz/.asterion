@@ -2948,3 +2948,23 @@ reuses the actual original fit and held-out rays only after the normal
 exact study-revision and mapped path-membership checks. An authored
 source fixture checks real fit/check incidence and no nominal point
 substitution. Unsupported and unobserved features are not assigned.
+
+### Native stationary liquid baffles
+
+A rectangular E04 liquid field can use selected independent original
+world-space baffle facets. Admission rebinds the actual rendered source
+triangles to the selected finite-volume interface on both planar axes
+and insists on one full rectangle from two static original faces. It
+does not accept an arbitrary wall mask or infer hidden geometry. The
+same conservative two-axis update then evaluates both wall pressures,
+allows zero liquid and tracer crossing and retains the directed net
+reaction impulse per fluid density on the published clock. A separate
+connectivity traversal observes volume and tracer conservation for every
+resulting connected liquid compartment, not only globally. Both sides
+must stay within the original vertical baffle extent; the operation
+withholds an unsupported overtopping result. Original liquid coordinate
+registration, full continuous geometry checks and normal rendering
+remain required. Independent future source covers dry-side dye
+exclusion, pressure imbalance, incorrect triangulation and overtopping.
+Moving or submerged objects, geometric interface cuts, free-surface
+meshing at baffles, and actual coupled rigid-body motion remain open.

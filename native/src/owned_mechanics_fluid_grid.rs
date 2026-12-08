@@ -50,11 +50,164 @@ fn totals(water:&[Cell],area:f64,b:&mut Budget,c:&AtomicBool)->Result<[interval:
     Ok(result.map(|sum|sum.mul(interval::Range::exact(area))))
 }
 
-pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,b:&mut Budget,c:&AtomicBool)
+#[derive(Clone, Copy)]
+pub(super) struct Barrier { pub axis:usize, pub lower:usize, pub bottom:f64, pub top:f64 }
+pub(super) type BarrierMap=std::collections::BTreeMap<(usize,usize),Barrier>;
+
+fn barrier_flux(a:Cell,z:Cell,beds:[f64;2],solid:Barrier,dt:f64,width:f64,g:f64,floor:f64,
+    reaction:&mut interval::Range)->Result<[Cell;2]>{
+    for (q,bed) in [a,z].into_iter().zip(beds){
+        let head=interval::Range::exact(bed).add(interval::Range::exact(q[0]));
+        if !head.defined||bed<solid.bottom||head.high>solid.top{
+            return Err("E_UNIDENTIFIED: original stationary baffle does not cover the actual liquid column; overtopping is not a wall".into());
+        }
+    }
+    let normal=if solid.axis==0{1}else{3};
+    let l=wall(a,beds[0],solid.axis,true,g,floor)?[0];
+    let r=wall(z,beds[1],solid.axis,false,g,floor)?[1];
+    // Equal and opposite of the two fluid momentum fluxes, per unit density.
+    let signed=interval::Range::exact(l[normal]).sub(interval::Range::exact(r[normal]));
+    *reaction=reaction.add(signed.mul(interval::Range::exact(dt)).mul(interval::Range::exact(width)));
+    if !reaction.defined{return Err("E_NUMERIC: bounded hydrodynamic face reaction".into());}
+    Ok([l,r])
+}
+
+/// Admit only two real, static original triangles making one complete grid-face
+/// rectangle. The actual world surface is the source; the signed request only
+/// selects original component/triangle identifiers and a metric grid tolerance.
+pub(super) fn bind_barriers(config:&Value,geometry:&Value,world_axes:[usize;2],vertical:usize,origin:[f64;2],
+    spacing:[f64;2],b:&mut Budget,c:&AtomicBool)->Result<BarrierMap>{
+    let mut result=BarrierMap::new();
+    let domain=&config["grid"];
+    let Some(baffles)=domain.get("stationaryBaffles")else{return Ok(result)};
+    let rows=size(&domain["rows"])?;let columns=size(&domain["columns"])?;
+    let n=rows.checked_mul(columns).filter(|n|*n<=4096).ok_or("E_LIMIT: signed baffle grid")?;
+    let rows_in=baffles.as_array().filter(|v|!v.is_empty()&&v.len()<=n).ok_or("E_LIMIT: signed original baffle faces")?;
+    let triangles=geometry["triangles"].as_array().ok_or("E_BINDING: original baffle triangle catalog")?;
+    let vertices=geometry["vertices"].as_array().ok_or("E_BINDING: original baffle vertex catalog")?;
+    let tolerance=real(&domain["maximumPlanarCellBindingErrorMetres"])?;
+    b.reserve(bytes(rows_in.len(),768)?)?;
+    let mut used=std::collections::BTreeSet::new();
+    let mut index=std::collections::BTreeMap::new();
+    for row in rows_in{
+        let source=row["component"].as_str().filter(|id|!id.is_empty()&&*id!=config["component"].as_str().unwrap_or(""))
+            .ok_or("E_BINDING: a baffle requires an independent native component")?;
+        let pair=row["triangles"].as_array().filter(|v|v.len()==2).ok_or("E_BINDING: original baffle pair")?;
+        for tri in pair{
+            b.charge(64,c)?;
+            if !used.insert((source,size(tri)?)){return Err("E_BINDING: original baffle face reused".into());}
+        }
+    }
+    for triangle in triangles{
+        b.charge(96,c)?;
+        let source=triangle["source"]["component"].as_str().ok_or("E_BINDING: actual baffle component catalog")?;
+        let key=(source,size(&triangle["source"]["triangle"])?);
+        if used.contains(&key)&&index.insert(key,triangle).is_some(){return Err("E_BINDING: duplicate original baffle face".into());}
+    }
+    for row in rows_in{
+        let axis=size(&row["axis"])?;
+        let lower=size(&row["lowerCell"])?;
+        if axis>1||lower>=n||(axis==0&&lower%columns+1>=columns)||(axis==1&&lower/columns+1>=rows){
+            return Err("E_BINDING: stationary baffle must bind an internal adjacent grid face".into());
+        }
+        let k=world_axes[axis];let t=world_axes[1-axis];
+        let source=row["component"].as_str().ok_or("E_BINDING: actual baffle component")?;
+        let mut points=[[[0.;3];3];2];
+        let pair=row["triangles"].as_array().ok_or("E_BINDING: original baffle pair")?;
+        for (i,tri) in pair.iter().enumerate(){
+            let face=index.get(&(source,size(tri)?)).ok_or("E_BINDING: original baffle face unavailable")?;
+            if real(&face["thickness"])?!=0.{return Err("E_SCOPE: only an original zero-thickness stationary baffle is admitted".into());}
+            for (j,vertex) in face["vertices"].as_array().filter(|v|v.len()==3).ok_or("E_SHAPE: original baffle triangle")?.iter().enumerate(){
+                b.charge(128,c)?;
+                let row=vertices.get(size(vertex)?).ok_or("E_BINDING: original baffle vertex")?;
+                if row["source"]["component"].as_str()!=Some(source){return Err("E_BINDING: baffle vertex has different original authority".into());}
+                let position=row["position"].as_array().filter(|p|p.len()==3).ok_or("E_BINDING: original static baffle position")?;
+                for h in 0..3{points[i][j][h]=real(&position[h])?;}
+            }
+        }
+        let bounds=|h:usize|{
+            points.iter().flatten().fold([f64::INFINITY,f64::NEG_INFINITY],|[a,z],p|[a.min(p[h]),z.max(p[h])])
+        };
+        let across=bounds(t);let height=bounds(vertical);let plane=bounds(k);
+        if across[0]>=across[1]||height[0]>=height[1]||plane[0]!=plane[1]{
+            return Err("E_BINDING: original baffle is not one nondegenerate axis-aligned vertical plane".into());
+        }
+        let mut masks=[0u8;2];
+        for (i,face) in points.iter().enumerate(){
+            for vertex in face{
+                let a=if vertex[t]==across[0]{0}else if vertex[t]==across[1]{1}else{return Err("E_BINDING: original baffle lateral corner".into())};
+                let h=if vertex[vertical]==height[0]{0}else if vertex[vertical]==height[1]{2}else{return Err("E_BINDING: original baffle height corner".into())};
+                masks[i]|=1u8<<(a+h);
+            }
+        }
+        if masks.iter().any(|m|m.count_ones()!=3)||(masks[0]|masks[1])!=15||![6,9].contains(&(masks[0]&masks[1])){
+            return Err("E_BINDING: original baffle triangles must partition the complete rectangle along a diagonal".into());
+        }
+        let location=[(lower%columns)as f64,(lower/columns)as f64];
+        let pin=|actual:f64,dim:usize,cell:f64|->Result<()>{
+            let offset=interval::Range::exact(cell).mul(interval::Range::exact(spacing[dim]));
+            let delta=interval::Range::exact(actual).sub(interval::Range::exact(origin[dim])).sub(offset);
+            if !delta.defined||delta.low< -tolerance||delta.high>tolerance{
+                return Err("E_BINDING: original baffle rectangle does not register to the selected finite-volume face".into());
+            }
+            Ok(())
+        };
+        pin(plane[0],axis,location[axis]+0.5)?;
+        pin(across[0],1-axis,location[1-axis]-0.5)?;
+        pin(across[1],1-axis,location[1-axis]+0.5)?;
+        if result.insert((axis,lower),Barrier{axis,lower,bottom:height[0],top:height[1]}).is_some(){
+            return Err("E_BINDING: multiple baffles for one grid face".into());
+        }
+    }
+    Ok(result)
+}
+
+fn compartments(rows:usize,columns:usize,wrapped:bool,baffles:&BarrierMap,b:&mut Budget,c:&AtomicBool)
+    ->Result<(Vec<usize>,usize)>{
+    if baffles.is_empty(){return Ok((Vec::new(),0));}
+    let n=rows*columns;
+    b.reserve(bytes(n,32)?)?;
+    let mut labels=vec![usize::MAX;n];let mut stack=Vec::with_capacity(n);
+    let mut groups=0;
+    for i in 0..n{
+        b.charge(24,c)?;
+        if labels[i]!=usize::MAX{continue;}
+        labels[i]=groups;stack.push(i);
+        while let Some(at)=stack.pop(){
+            let (row,col)=(at/columns,at%columns);
+            let neighbours=[
+                if col>0&&!baffles.contains_key(&(0,at-1)){Some(at-1)}else if col==0&&wrapped{Some(at+columns-1)}else{None},
+                if col+1<columns&&!baffles.contains_key(&(0,at)){Some(at+1)}else if col+1==columns&&wrapped{Some(at+1-columns)}else{None},
+                if row>0&&!baffles.contains_key(&(1,at-columns)){Some(at-columns)}else if row==0&&wrapped{Some(at+(rows-1)*columns)}else{None},
+                if row+1<rows&&!baffles.contains_key(&(1,at)){Some(at+columns)}else if row+1==rows&&wrapped{Some(at-(rows-1)*columns)}else{None}
+            ];
+            b.charge(160,c)?;
+            for other in neighbours.into_iter().flatten(){
+                if labels[other]==usize::MAX{labels[other]=groups;stack.push(other);}
+            }
+        }
+        groups+=1;
+    }
+    Ok((labels,groups))
+}
+
+fn separate_totals(water:&[Cell],labels:&[usize],sums:&mut [[interval::Range;2]],area:f64,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    sums.fill([interval::Range::exact(0.);2]);
+    for (cell,&group) in water.iter().zip(labels){
+        b.charge(64,c)?;
+        sums[group][0]=sums[group][0].add(interval::Range::exact(cell[0]));
+        sums[group][1]=sums[group][1].add(interval::Range::exact(cell[2]));
+    }
+    for pair in sums{*pair=pair.map(|x|x.mul(interval::Range::exact(area)));}
+    Ok(())
+}
+
+pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],periodic:bool,baffles:&BarrierMap,b:&mut Budget,c:&AtomicBool)
     ->Result<(Value,Vec<Value>,Value)>{
     let grid=&config["grid"];
     if grid["schema"]!="asterion.native-conserved-shallow-liquid-rectangular-grid/1"||
-        grid.as_object().is_none_or(|v|v.len()!=5){
+        grid.as_object().is_none_or(|v|v.len()!=(if v.contains_key("stationaryBaffles"){6}else{5}))||
+        grid.get("stationaryBaffles").is_some()==baffles.is_empty(){
         return Err("E_SCOPE: actual native rectangular liquid grid scope".into());
     }
     let columns=size(&grid["columns"])?;let rows=size(&grid["rows"])?;
@@ -85,17 +238,24 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
     b.reserve(bytes(n,1024)?.checked_add(8192).ok_or("E_LIMIT: simultaneously retained actual liquid grid fluxes")?)?;
     let mut entry=values.iter().map(cell).collect::<Result<Vec<_>>>()?;
     let original=totals(&entry,area,b,c)?;
+    let (partitions,groups)=compartments(rows,columns,wrapped,baffles,b,c)?;
+    b.reserve(bytes(groups,128)?)?;
+    let mut partition_original=vec![[interval::Range::exact(0.);2];groups];
+    let mut partition_updated=partition_original.clone();
+    separate_totals(&entry,&partitions,&mut partition_original,area,b,c)?;
     let mut total_steps=0usize;let mut cycles=0usize;
     let horizontal=columns.checked_add(1).and_then(|v|v.checked_mul(rows)).ok_or("E_LIMIT: actual grid horizontal face count")?;
     let vertical=rows.checked_add(1).and_then(|v|v.checked_mul(columns)).ok_or("E_LIMIT: actual grid vertical face count")?;
     let mut xflux=vec![[[0.;4];2];horizontal];let mut zflux=vec![[[0.;4];2];vertical];
     let mut updated=vec![[0.;4];n];
     loop{
-        let (final_state,frames,residual,seam)=b.with_live_scope(|b|->Result<_>{
+        let (final_state,frames,residual,seam,reaction,partition_residual)=b.with_live_scope(|b|->Result<_>{
             b.reserve(bytes(n,64)?)?;
             let mut water=entry.clone();
             let mut frames=Vec::new();
             let mut residual=[0f64;2];
+            let mut reaction=[interval::Range::exact(0.);2];
+            let mut partition_residual=[0f64;2];
             for (i,times) in clock.windows(2).enumerate(){
                 let (_,duration)=cycle::clock_projection(&times[0],&times[1])?;
                 let ax=real(config["accelerationMetresPerSecondSquared"].get(i).ok_or("E_CLOCK: actual longitudinal liquid acceleration")?)?;
@@ -119,7 +279,11 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                             else{wall(water[begin],bed[begin],0,false,gravity,floor)?};
                         for i in 1..columns{
                             b.charge(224,c)?;
-                            xflux[out+i]=face(water[begin+i-1],water[begin+i],[bed[begin+i-1],bed[begin+i]],0,gravity,floor)?;
+                            let a=begin+i-1;let z=a+1;
+                            xflux[out+i]=if let Some(&wall)=baffles.get(&(0,a)){
+                                b.charge(224,c)?;
+                                barrier_flux(water[a],water[z],[bed[a],bed[z]],wall,dt,dz,gravity,floor,&mut reaction[0])?
+                            }else{face(water[a],water[z],[bed[a],bed[z]],0,gravity,floor)?};
                         }
                         xflux[out+columns]=if wrapped{xflux[out]}else{wall(water[right],bed[right],0,true,gravity,floor)?};
                     }
@@ -130,7 +294,11 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                         for row in 1..rows{
                             b.charge(224,c)?;
                             let at=row*columns+col;
-                            zflux[at]=face(water[at-columns],water[at],[bed[at-columns],bed[at]],1,gravity,floor)?;
+                            let a=at-columns;
+                            zflux[at]=if let Some(&wall)=baffles.get(&(1,a)){
+                                b.charge(224,c)?;
+                                barrier_flux(water[a],water[at],[bed[a],bed[at]],wall,dt,dx,gravity,floor,&mut reaction[1])?
+                            }else{face(water[a],water[at],[bed[a],bed[at]],1,gravity,floor)?};
                         }
                         zflux[rows*columns+col]=if wrapped{zflux[col]}else{wall(water[last],bed[last],1,true,gravity,floor)?};
                     }
@@ -144,8 +312,26 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                         primitive(axis(q,0),gravity,floor)?;primitive(axis(q,1),gravity,floor)?;
                         updated[at]=q;
                     }}
+                    for solid in baffles.values(){
+                        let upper=solid.lower+if solid.axis==0{1}else{columns};
+                        for i in [solid.lower,upper]{
+                            b.charge(56,c)?;
+                            let head=interval::Range::exact(bed[i]).add(interval::Range::exact(updated[i][0]));
+                            if !head.defined||head.high>solid.top{
+                                return Err("E_UNIDENTIFIED: liquid step overtops the original stationary baffle".into());
+                            }
+                        }
+                    }
                     let error=check_conserved(original,totals(&updated,area,b,c)?,conservation)?;
                     for k in 0..2{residual[k]=residual[k].max(error[k]);}
+                    if groups!=0{
+                        separate_totals(&updated,&partitions,&mut partition_updated,area,b,c)?;
+                        for (&original,&actual) in partition_original.iter().zip(&partition_updated){
+                            b.charge(52,c)?;
+                            let error=check_conserved(original,actual,conservation)?;
+                            for k in 0..2{partition_residual[k]=partition_residual[k].max(error[k]);}
+                        }
+                    }
                     std::mem::swap(&mut water,&mut updated);
                     elapsed=if dt==remaining{duration}else{elapsed+dt};
                 }
@@ -159,12 +345,16 @@ pub(super) fn solve(program:&Value,config:&Value,clock:&[Value],bed:&[f64],perio
                 if !error.defined{return Err("E_NUMERIC: closed rectangular grid liquid seam".into());}
                 seam[k]=seam[k].max(error.low.abs().max(error.high.abs()));
             }}
-            Ok((water,frames,residual,seam))
+            Ok((water,frames,residual,seam,reaction,partition_residual))
         })?;
         if !periodic||(0..4).all(|k|seam[k]<=tolerance[k]){
             for frame in &frames{let size=super::super::held(frame,b,c)?;b.reserve(size)?;}
             return Ok((json!(entry),frames,json!({"actualGrid":[rows,columns],"warmCycles":cycles,"verifiedSubsteps":total_steps,
-                "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":seam})));
+                "observedVolumeAndTracerResidualCubicMetres":residual,"observedClosureResidual":seam,
+                "stationaryOriginalBaffleFaces":baffles.len(),"independentlyRecountedLiquidCompartments":groups,
+                "observedCompartmentVolumeAndTracerResidualCubicMetres":partition_residual,
+                "stationaryBaffleReactionImpulsePerDensity":[[reaction[0].low,reaction[0].high],[reaction[1].low,reaction[1].high]],
+                "baffleReactionScope":"published cycle only; fixed no-through-flow face; no body displacement or overtopping"})));
         }
         if cycles==warm{return Err("E_UNIDENTIFIED: actual four-field liquid grid did not close within its original phase and work grant".into());}
         cycles+=1;entry=final_state;
@@ -186,10 +376,42 @@ mod future_grid_channel_fixtures{
             "accelerationMetresPerSecondSquared":[0.],"initialState":[[0.25,0.,0.125,0.03],[0.25,0.,0.125,0.03],
                 [0.125,0.,0.,0.],[0.125,0.,0.,0.]]});
         let program=json!({"fluid":{"maximumCells":16,"maximumSubsteps":64}});
-        let (_,frames,evidence)=solve(&program,&config,&clock,&[0.;4],false,&mut b,&c).unwrap();
+        let (_,frames,evidence)=solve(&program,&config,&clock,&[0.;4],false,&BarrierMap::new(),&mut b,&c).unwrap();
         assert!(frames[0]["state"][2][0].as_f64().unwrap()>0.125);
         assert!(frames[0]["state"][2][2].as_f64().unwrap()>0.);
         assert!(frames[0]["state"][2][3].as_f64().unwrap()>0.);
         assert!(evidence["observedVolumeAndTracerResidualCubicMetres"][0].as_f64().unwrap()<1e-8);
     }
+    #[test]
+    fn verified_static_panel_blocks_mass_and_dye_in_the_actual_flux(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<23,1<<26);
+        let clock=[json!({"numerator":0,"denominator":1}),json!({"numerator":1,"denominator":32})];
+        let config=json!({"grid":{"schema":"asterion.native-conserved-shallow-liquid-rectangular-grid/1",
+                "rows":2,"columns":2,"maximumPlanarCellBindingErrorMetres":0.001,"accelerationAcrossMetresPerSecondSquared":[0.],
+                "stationaryBaffles":[{"axis":0,"lowerCell":0,"component":"glass","triangles":[0,1]},
+                    {"axis":0,"lowerCell":2,"component":"glass","triangles":[2,3]}]},
+            "component":"water","boundary":"reflecting","minimumDepthMetres":0.001,"cellLengthMetres":1.,"channelWidthMetres":2.,
+            "gravityMetresPerSecondSquared":8.,"linearDragPerSecond":0.,"courantLimit":0.4,
+            "maximumVolumeResidualCubicMetres":1e-8,"maximumTracerResidualCubicMetres":1e-8,
+            "maximumPeriodicDepthDifferenceMetres":1e-6,"maximumPeriodicDischargeDifference":1e-6,
+            "maximumPeriodicDyeDifference":1e-6,"accelerationMetresPerSecondSquared":[0.],
+            "initialState":[[0.25,0.,0.125,0.],[0.125,0.,0.,0.],[0.25,0.,0.125,0.],[0.125,0.,0.,0.]]});
+        let positions=[[0.5,0.,-0.5],[0.5,0.,0.5],[0.5,1.,-0.5],[0.5,1.,0.5],[0.5,0.,1.5],[0.5,1.,1.5]];
+        let geometry=json!({
+            "vertices":positions.iter().enumerate().map(|(i,p)|json!({"source":{"component":"glass","vertex":i},"position":p})).collect::<Vec<_>>(),
+            "triangles":[[0,1,2],[2,1,3],[1,4,3],[3,4,5]].iter().enumerate()
+                .map(|(i,face)|json!({"source":{"component":"glass","triangle":i},"thickness":0.,"vertices":face})).collect::<Vec<_>>()
+        });
+        let barriers=bind_barriers(&config,&geometry,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).unwrap();
+        let program=json!({"fluid":{"maximumCells":16,"maximumSubsteps":64}});
+        let (_,frames,receipt)=solve(&program,&config,&clock,&[0.;4],false,&barriers,&mut b,&c).unwrap();
+        assert_eq!(frames[0]["state"],config["initialState"]);
+        assert_eq!(receipt["independentlyRecountedLiquidCompartments"],2);
+        assert!(receipt["stationaryBaffleReactionImpulsePerDensity"][0][0].as_f64().unwrap()>0.);
+        let mut forged=geometry.clone();forged["triangles"][1]["vertices"]=json!([0,1,3]);
+        assert!(bind_barriers(&config,&forged,[0,2],1,[0.,0.],[1.,1.],&mut b,&c).is_err());
+        let mut overflow=config;overflow["initialState"][0][0]=json!(1.25);
+        assert!(solve(&program,&overflow,&clock,&[0.;4],false,&barriers,&mut b,&c).is_err());
+    }
+
 }
