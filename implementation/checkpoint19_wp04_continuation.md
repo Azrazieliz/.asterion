@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:24 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `eebd96ebfe8219fa5341db983b469742fd9fb5bd`.
+this update: `7e5723e545a0fff6fb6a4474f25b4b3b9a6d84d7`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3042,3 +3042,19 @@ material tracks, and rejection of a changed plan. Recovery within an
 individual source window, and periodic liquid warm-pass/closure recovery,
 remain source-open. Existing non-liquid and independently native artwork
 animation paths are unchanged.
+
+### Occlusion-correct native 2D source-footprint sampling
+
+The same ordinary artwork renderer now rebinds every positive-weight
+bilinear source tap to the actual independently ordered original
+region. A visible continuous inverse coordinate no longer authorizes
+nearby pixels hidden by a different layer. Unsupported footprints
+use the existing owned completion tensor and carry explicit inferred
+provenance. Supported RGBA footprints filter premultiplied samples,
+not hidden RGB from fully transparent taps. Protected output keeps
+original pixels and does not mark them inferred; conflicting proposals
+still fail the existing locality guard. The future fixture isolates the
+working portable native renderer for a moving region crossing an
+occluded neighbor, transparency, and a protected source pixel. General
+layer recovery, moving visibility topology and artistic quality remain
+separate from this source correctness repair.

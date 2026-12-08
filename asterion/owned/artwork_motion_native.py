@@ -733,16 +733,36 @@ def _raster_functions(functions, define, call, plan, policy):
     define("hit", ["cells", "point"], L([("hits", hits)], top))
     define("pixel", ["pixels", "channel", "x", "y"], At(G(V("pixels"), "/values"),
         Z("add", Z("mul", V("channel"), C(count)), Z("add", Z("mul", V("y"), C(width)), V("x")))))
-    bilinear = L([("x0", _integer(A("floor", At(V("position"), C(0))))), ("y0", _integer(A("floor", At(V("position"), C(1))))),
+    # Derive the actual lattice support once per inverse sample. A visible
+    # continuous query alone cannot authorize a neighbor hidden by an
+    # independently ordered foreground layer.
+    tap_point = List(T(Q("eq", At(V("corner"), C(0)), C(0)), V("x0"), V("x1")),
+        T(Q("eq", At(V("corner"), C(1)), C(0)), V("y0"), V("y1")))
+    tap_weight = A("mul",
+        T(Q("eq", At(V("corner"), C(0)), C(0)), A("sub", C(1.0), V("dx")), V("dx")),
+        T(Q("eq", At(V("corner"), C(1)), C(0)), A("sub", C(1.0), V("dy")), V("dy")))
+    define("bilinear-taps", ["position"], L([
+        ("x0", _integer(A("floor", At(V("position"), C(0))))), ("y0", _integer(A("floor", At(V("position"), C(1))))),
         ("x1", T(Q("eq", V("x0"), C(width - 1)), V("x0"), Z("add", V("x0"), C(1)))),
         ("y1", T(Q("eq", V("y0"), C(height - 1)), V("y0"), Z("add", V("y0"), C(1)))),
-        ("dx", A("sub", At(V("position"), C(0)), V("x0"))), ("dy", A("sub", At(V("position"), C(1)), V("y0")))],
-        _sum(Map(C([[0, 0], [1, 0], [0, 1], [1, 1]]), A("mul",
-            T(Q("eq", At(V("corner"), C(0)), C(0)), A("sub", C(1.0), V("dx")), V("dx")),
-            T(Q("eq", At(V("corner"), C(1)), C(0)), A("sub", C(1.0), V("dy")), V("dy")),
-            call("pixel", V("pixels"), V("channel"), T(Q("eq", At(V("corner"), C(0)), C(0)), V("x0"), V("x1")),
-                T(Q("eq", At(V("corner"), C(1)), C(0)), V("y0"), V("y1")))), "corner")))
-    define("bilinear", ["pixels", "position", "channel"], bilinear)
+        ("dx", A("sub", At(V("position"), C(0)), V("x0"))), ("dy", A("sub", At(V("position"), C(1)), V("y0"))),
+    ], Filter(Map(C([[0,0],[1,0],[0,1],[1,1]]), R(point=tap_point,weight=tap_weight), "corner"),
+        Q("gt", G(V("item"), "/weight"), C(0.)))))
+    tap = V("tap")
+    at_tap = lambda channel: call("pixel", G(V("source"), "/pixels"), channel,
+        At(G(tap,"/point"),C(0)),At(G(tap,"/point"),C(1)))
+    alpha_tap = A("div",A("add",at_tap(C(3)),C(1.)),C(2.)) if channels==4 else C(1.)
+    weighted_alpha = A("mul",G(tap,"/weight"), alpha_tap)
+    color = _sum(Map(V("taps"), A("mul",weighted_alpha,at_tap(V("channel"))), "tap"))
+    if channels==4:
+        sampled = L([("alpha",_sum(Map(V("taps"),weighted_alpha,"tap")))],
+            Map(Range(C(0),C(channels)), T(Q("eq",V("channel"),C(3)),A("sub",A("mul",C(2.),V("alpha")),C(1.)),
+                T(Q("eq",V("alpha"),C(0.)),C(-1.),A("div",color,V("alpha")))), "channel"))
+    else:
+        sampled = Map(Range(C(0),C(channels)),color,"channel")
+    define("bilinear-visible", ["source","taps"], sampled)
+    define("tap-observed", ["tap","originalCells","region"],
+        Q("eq",G(call("hit",V("originalCells"),G(tap,"/point")),"/cell/region",C(None)),V("region")))
     generated = Map(Range(C(0), C(channels)), At(G(V("completion"), "/values"), Z("add",
         Z("mul", Z("add", Z("mul", V("channel"), At(G(V("completion"), "/shape"), C(2))), V("completionIndex")), C(count)), V("pixel"))), "channel")
     original = Map(Range(C(0), C(channels)), call("pixel", G(V("source"), "/pixels"), V("channel"), At(V("point"), C(0)), At(V("point"), C(1))), "channel")
@@ -754,10 +774,18 @@ def _raster_functions(functions, define, call, plan, policy):
     inside = Both(Q("ge", At(V("position"), C(0)), C(0.0)), Q("le", At(V("position"), C(0)), C(width - 1)),
         Q("ge", At(V("position"), C(1)), C(0.0)), Q("le", At(V("position"), C(1)), C(height - 1)))
     warped = L([("position", source_position), ("visible", T(inside, call("hit", V("originalCells"), V("position")), C(None))),
-        ("known", Both(Q("ne", V("visible"), C(None)), Q("eq", G(V("visible"), "/cell/region", C(None)), G(V("hit"), "/cell/region")))),
-        ("unchanged", Both(V("known"), Q("eq", V("position"), V("point")), Q("eq", G(V("hit"), "/cell/opacity"), C(1.0)),
+        ("region", G(V("hit"), "/cell/region")),
+        ("visibleCentre", Both(Q("ne", V("visible"), C(None)), Q("eq", G(V("visible"), "/cell/region", C(None)), V("region")))),
+        ("stationary", Both(V("visibleCentre"),Q("eq",V("position"),V("point")))),
+        ("taps", T(Both(V("visibleCentre"),{"op":"not","value":V("stationary")}),call("bilinear-taps",V("position")),C([]))),
+        ("known", T(V("stationary"),C(True),
+            Both(V("visibleCentre"),Q("gt",Len(V("taps")),C(0)),
+                _all(V("taps"),call("tap-observed",V("item"),V("originalCells"),V("region")))))),
+        ("unchanged", Both(V("stationary"), Q("eq", G(V("hit"), "/cell/opacity"), C(1.0)),
             Q("eq", Len(G(V("hit"), "/cell/pigment")), C(0)))),
-        ("sample", T(V("known"), Map(Range(C(0), C(channels)), call("bilinear", G(V("source"), "/pixels"), V("position"), V("channel")), "channel"), V("generated"))),
+        ("inferredReason", T(V("known"), C(None),
+            T(V("visibleCentre"),C("occlusion-crosses-source-filter-footprint"),C("no-observed-source-at-inverse-coordinate")))),
+        ("sample", T(V("stationary"),V("original"),T(V("known"),call("bilinear-visible",V("source"),V("taps")), V("generated")))),
         ("sample", call("pigment", V("sample"), G(V("hit"), "/cell/pigment"))),
         ("background", T(Q("eq", V("originalHit"), C(None)), V("original"), V("generated"))),
         ("alpha", A("mul", G(V("hit"), "/cell/opacity"), A("div", A("add", At(V("sample"), C(3)), C(1.0)), C(2.0))) if channels == 4 else G(V("hit"), "/cell/opacity")),
@@ -768,16 +796,21 @@ def _raster_functions(functions, define, call, plan, policy):
                 A("mul", A("sub", C(1.0), V("alpha")), V("backgroundAlpha"), At(V("background"), V("channel")))), V("outputAlpha")))), "channel")),
             inferred=Both({"op": "not", "value": V("unchanged")}, Either({"op": "not", "value": V("known")},
                 Both(Q("lt", V("alpha"), C(1.0)), Q("ne", V("originalHit"), C(None))))),
-            sourceCoordinate=V("position"), region=G(V("hit"), "/cell/region")))
+            inferredReason=T(V("unchanged"),C(None),T(Q("ne",V("inferredReason"),C(None)),V("inferredReason"),
+                T(Both(Q("lt",V("alpha"),C(1.)),Q("ne",V("originalHit"),C(None))),C("underlying-layer-not-observed"),C(None)))),
+            sourceCoordinate=V("position"), region=V("region")))
     define("sample-pixel", ["cells", "originalCells", "source", "completion", "completionIndex", "pixel"], L([
         ("point", xy), ("hit", call("hit", V("cells"), V("point"))), ("originalHit", call("hit", V("originalCells"), V("point"))),
         ("original", original), ("generated", generated),
         ("sample", T(Q("ne", V("hit"), C(None)), warped, T(Q("ne", V("originalHit"), C(None)),
-            R(values=V("generated"), inferred=C(True), sourceCoordinate=C(None), region=C(None)),
-            R(values=V("original"), inferred=C(False), sourceCoordinate=V("point"), region=C(None))))),
+            R(values=V("generated"), inferred=C(True), inferredReason=C("newly-uncovered-original-foreground"),
+                sourceCoordinate=C(None), region=C(None)),
+            R(values=V("original"), inferred=C(False), inferredReason=C(None), sourceCoordinate=V("point"), region=C(None))))),
         ("editable", At(G(V("source"), "/locality/editable"), V("pixel"))),
         ("conflict", Both({"op": "not", "value": V("editable")}, Q("ne", G(V("sample"), "/values"), V("original"))))],
         Merge(V("sample"), R(values=T(V("editable"), G(V("sample"), "/values"), V("original")),
+            inferred=Both(V("editable"),G(V("sample"),"/inferred")),
+            inferredReason=T(V("editable"),G(V("sample"),"/inferredReason"),C(None)),
             protectedConflict=V("conflict"), originalPixelRetained={"op": "not", "value": V("editable")}))))
     frame = L([("positions", G(At(G(V("solved"), "/frames"), V("sampleIndex")), "/points")),
         ("cells", call("cells", V("artwork"), V("positions"), G(V("sampled"), "/fields"), V("sampleIndex"))),
@@ -829,7 +862,7 @@ def _raster_functions(functions, define, call, plan, policy):
         ("inspectionEnd", frame_at(C(frames), C(0))),
         ("protected", protected(V("rendered")))],
         R(media=R(shape=C([1, channels, frames, height, width]), values=raster_values(V("rendered"))),
-            frames=V("rendered"), sourceSha256=G(V("source"), "/sourceSha256"), sampling=C("inverse-planar-barycentric-bilinear"),
+            frames=V("rendered"), sourceSha256=G(V("source"), "/sourceSha256"), sampling=C("inverse-planar-barycentric-with-observed-premultiplied-bilinear-footprint"),
             inspection=R(start=At(V("rendered"),C(0)),end=V("inspectionEnd"),endpointIsPlaybackFrame=C(False),
                 inferredEndpointCompletion=C("wrapped-inference-only; unknown-as-independent-seam-evidence")),
             boundary=C("out-of-source-or-occluded-sample-needs-owned-inferred-completion"),

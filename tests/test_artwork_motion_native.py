@@ -98,9 +98,12 @@ class NativeArtworkAlgebra(unittest.TestCase):
         self.assertFalse(value["sampledPredicateSubstitution"])
 
     def test_inverse_sampling_reads_actual_original_pixel_values(self):
-        pixels = {"shape": [1, 4, 4, 4], "values": [float(i % 4) / 2 - 1 for i in range(64)]}
-        value = self.evaluate("artwork.bilinear", {"pixels": pixels, "position": [1.5, 2.], "channel": 0})
-        self.assertAlmostEqual(value, -.25)
+        pixels = {"shape": [1, 4, 4, 4], "values": [float(i % 4) / 2 - 1 for i in range(48)]+[1.]*16}
+        taps = self.evaluate("artwork.bilinear-taps", {"position": [1.5, 2.]})
+        self.assertEqual(taps, [{"point":[1,2],"weight":0.5},{"point":[2,2],"weight":0.5}])
+        value = self.evaluate("artwork.bilinear-visible", {"source":{"pixels":pixels}, "taps":taps})
+        self.assertAlmostEqual(value[0], -.25)
+        self.assertEqual(value[3], 1.)
 
     def test_source_pigment_addition_combines_before_one_declared_clamp(self):
         law = {"value": [2.], "units": "srgb-unit", "operator": "add", "boundary": "clamp", "composition": "additive"}

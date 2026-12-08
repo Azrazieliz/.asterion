@@ -21368,7 +21368,8 @@
       "E04.1"
     ],
     "recent_verified_source": {
-      "current_verified_checkpoint_before_source_update": "eebd96ebfe8219fa5341db983b469742fd9fb5bd",
+      "current_verified_checkpoint_before_source_update": "7e5723e545a0fff6fb6a4474f25b4b3b9a6d84d7",
+      "authored_nonperiodic_liquid_recovery": "7e5723e545a0fff6fb6a4474f25b4b3b9a6d84d7",
       "registered_native_surface_differential_reconstruction": "37307f530de4cf2bb65efcc209479b3500067c95",
       "stationary_original_baffles_and_independent_compartment_ledgers": "319a5eca5e81300789443aca2c51142f8b952c2d",
       "controlled_oriented_character_reflectance_and_reopened_consumer": "b39d58686112c2f555fa7e9780435eef534a4c2e",
