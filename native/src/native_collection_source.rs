@@ -46,13 +46,32 @@ fn allocation(configuration:&Value,taxonomy:&str,identity:&str,b:&mut Budget<'_>
 }
 
 impl NativeSession{
+    fn approved_research_evidence(&self,configuration:&Value,root:&str,b:&mut Budget<'_>)->Result<Option<Value>>{
+        let Some(queue)=configuration.get("approvedResearch").filter(|v|!v.is_null())else{return Ok(None);};
+        let body=verify(queue,self.source.namespace(),"native-research-construction-queue",&self.trust,b)?;
+        if body["protocol"]!="asterion.research-approved-construction/1"||body["producer"]!=self.source.namespace()||
+            body["revision"]!=self.source.revision()||body["ownerAuthorized"]!=true||
+            body["taxonomy"]["namespace"]!=configuration["taxonomy"]["namespace"]||body["taxonomy"]["revision"]!=configuration["taxonomy"]["revision"]{
+            return Err("E_PERMISSION: original source grant must bind the exact approved roster queue".into());
+        }
+        let source=body["originalSources"].get(root).cloned();
+        if source.as_ref().is_some_and(|s|s["kind"]!="original-media"||s["sha256"]!=root){return Err("E_INTEGRITY: research source root does not match the retained original".into());}
+        Ok(source)
+    }
     pub(super) fn collection_handoff(&self,configuration:&Value,journal:&mut Journal,q:&Value,b:&mut Budget<'_>,cancel:&Arc<AtomicBool>)->Result<Value>{
         if configuration["evidenceHandoffGrant"]!=true{return Err("E_PERMISSION: actual original-source handoff is not granted by the opening host".into());}
         let keys=q["keys"].as_array().filter(|keys|!keys.is_empty()&&keys.len()as u64<=integer(configuration,"pageSize").unwrap_or(0)).ok_or("E_RESOURCE: bounded source handoff page")?;
         let mut retained=Vec::new();let mut seen=BTreeSet::new();
         for key in keys{
             let root=key.as_str().ok_or("E_TYPE: actual evidence root")?;if !seen.insert(root){return Err("E_EVIDENCE: duplicate handoff root".into());}
-            let source=configuration["evidenceHandoff"].get(root).ok_or("E_PERMISSION: this source root is not in the host's actual handoff")?;
+            let retained=self.approved_research_evidence(configuration,root,b)?;
+            let source=if let Some(source)=configuration["evidenceHandoff"].get(root){
+                if let Some(old)=retained.as_ref(){
+                    let mut a=stable_descriptor(source);let mut z=stable_descriptor(old);
+                    for value in [&mut a,&mut z]{value.as_object_mut().ok_or("E_TYPE: construction source descriptor")?.remove("researchReceipt");}
+                    if a!=z{return Err("E_CONFLICT: renewed construction grant changed the reviewed original source".into());}
+                }source
+            }else{retained.as_ref().ok_or("E_PERMISSION: this source root is not in an actual approved handoff")?};
             if source["purposes"].as_array().is_none_or(|purposes|!purposes.iter().any(|purpose|purpose=="construct_owned_file"))||source["rightsReceipt"].as_str().is_none_or(str::is_empty)||
                 source["groups"].as_array().is_none_or(Vec::is_empty)||source["notBefore"].as_u64().is_none_or(|time|time>self.now)||source["expires"].as_u64().is_none_or(|time|time<=self.now){
                 return Err("E_PERMISSION: collection handoff needs current original rights and independent source grouping".into());
@@ -130,7 +149,8 @@ impl NativeSession{
         let roots=evidence_roots(configuration,entry)?;let mut evidence=serde_json::Map::new();let mut handoffs=Vec::new();let mut pins:Vec<tasks::Pin>=Vec::new();let mut evidence_scope=Vec::new();
         for root in &roots{
             let mut retained=journal.collection_evidence(self.source.namespace(),root,b)?;
-            if let Some(granted)=configuration["evidenceHandoff"].get(root){
+            let approved=self.approved_research_evidence(configuration,root,b)?;
+            if let Some(granted)=configuration["evidenceHandoff"].get(root).or(approved.as_ref()){
                 if retained.as_ref().is_none_or(|old|old["body"]["source"]!=*granted){
                     self.collection_handoff(configuration,journal,&json!({"keys":[root]}),b,cancel)?;
                     retained=journal.collection_evidence(self.source.namespace(),root,b)?;
