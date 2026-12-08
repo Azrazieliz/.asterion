@@ -517,8 +517,8 @@ mod future_original_specialist_scope{
     use super::*;
     #[test]fn specialist_input_cannot_select_non_native_source_or_unfinished_dependency(){
         let original=json!({"native":{"candidate":{"native":{"geometry":{"v":[1,2,3]}}},"metadata":{"forbidden":true}}});
-        assert!(select_input(&json!({"source":"original","pointer":"/metadata"}),&original,&json!({})).is_err());
-        assert_eq!(select_input(&json!({"source":"original","pointer":"/candidate/native/geometry"}),&original,&json!({})).unwrap(),json!({"v":[1,2,3]}));
-        assert!(select_input(&json!({"source":"shape","pointer":"/vertices"}),&original,&json!({"shape":{"state":"not-applicable"}})).is_err());
+        assert!(select_input(&json!({"source":"original","pointer":"/metadata"}) ,&original,&json!({}),&json!({})).is_err());
+        assert_eq!(select_input(&json!({"source":"original","pointer":"/candidate/native/geometry"}) ,&original,&json!({}),&json!({})).unwrap(),json!({"v":[1,2,3]}));
+        assert!(select_input(&json!({"source":"shape","pointer":"/vertices"}) ,&original,&json!({"shape":{"state":"not-applicable"}}),&json!({})).is_err());
     }
 }
