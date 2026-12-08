@@ -596,6 +596,14 @@ continuation. No other branch is merged or changed.
   Shared ancillary calibration can still be cited; it is not misidentified
   as the consumed capture.
 
+- E03 semantic-scope refinement now subdivides only selected existing
+  faces. Actual positions, texture coordinates, normals, original sources
+  and joint weights are transferred from the enclosing triangle. It retains
+  seam IDs, maps unselected face indices, and reopens the GLB for independent
+  verification. This enables targeted resolution edits without wholesale
+  replacement. Arbitrary patch replacement and refinement of unsupported
+  morph or additional attribute domains remain open.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
