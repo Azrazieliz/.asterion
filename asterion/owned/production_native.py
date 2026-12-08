@@ -594,6 +594,16 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-planar-loop-observation":
         from .animation_loop_observation_native import acquisition_program
         return acquisition_program(namespace,plan,operations)
+    if plan.get("kind") == "native-planar-phase-input":
+        from .animation_phase_native import compile_phase_features
+        return compile_phase_features(plan["phase_enrollment"]["policy"])
+    if plan.get("kind") == "native-planar-continuous-phase-observer":
+        from .animation_phase_native import compile_continuous_seam_observer
+        phase = plan["phase_enrollment"]
+        return compile_continuous_seam_observer(phase["policy"], enrolled=phase)
+    if plan.get("kind") == "native-planar-phase-conditioned-window":
+        from .animation_phase_native import compile_phase_conditioned_window
+        return compile_phase_conditioned_window(namespace,plan,operations)
     if plan.get("kind") == "native-original-music-observation":
         from .music_acquisition_native import observation_program
         return observation_program(namespace, plan, operations)

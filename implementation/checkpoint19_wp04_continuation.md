@@ -1070,6 +1070,16 @@ continuation. No other branch is merged or changed.
   crossing by the rest of the contacting triangle. No continuous load
   transfer is inferred. Future supported and tampered law fixtures not run.
 
+- E04 now owns exact cyclic phase tensors and a separate continuous
+  observer of signed retained cubic coordinate cells using distinct
+  one-sided seam jets and C1 coverage. With a separately fitted signed
+  harmonic-to-latent lift and disjoint adjudication, an exact pinned E04
+  learned flow and codec can generate a phase-conditioned native window.
+  The window is an unaccepted candidate. Long wraparound assembly and
+  continuity tied to actual visible output are not proved by the phase
+  observer; no repeat is granted. Actual acquired input and empirical
+  qualification remain deferred. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

@@ -383,6 +383,32 @@ class ExecutableNativeConstructor:
                                 "contract":contract(long_operation,["protocol","request","context","task","nativeState","continuation","streams","artifacts","operationSeed"],
                                     ["protocol","status","phase","nativeState","continuation","retainedArtifacts"],nullable=["nativeState","continuation"])}
                             plans.append(long_plan)
+                            if "animation_phase_acquisition" in assets:
+                                from .animation_phase_native import FEATURE_OUTPUTS, SEAM_OUTPUTS, WINDOW_OUTPUTS, phase_enrollment, phase_lift_enrollment
+                                phase=phase_enrollment(assets["animation_phase_acquisition"],actual)
+                                if phase["policy"]["maximumPeriodFrames"]>window_policy["maximumFrames"]:
+                                    raise OwnedFault("invalid_planar_phase_policy","Owning animation profile cannot admit that exact phase period extent")
+                                phase_input="prepare/planar-phase-input/"+label
+                                phase_seam="observe/planar-continuous-phase/"+label
+                                base={**plan,"entries":{},"phase_enrollment":phase,"mode":"deterministic","input_defaults":{}}
+                                plans.extend([
+                                    {**base,"operation":phase_input,"kind":"native-planar-phase-input",
+                                        "contract":contract(phase_input,["periodFrames","originFrame","strideFrames","sampleCount","harmonics"],
+                                            FEATURE_OUTPUTS)},
+                                    {**base,"operation":phase_seam,"kind":"native-planar-continuous-phase-observer",
+                                        "contract":contract(phase_seam,["source"],[*SEAM_OUTPUTS,"sourcePin","instrumentEnrollment"])},
+                                ])
+                                if "animation_phase_lift" in assets:
+                                    lift=phase_lift_enrollment(assets["animation_phase_lift"],phase,actual)
+                                    if profile["latent_shape"][2]>phase["policy"]["maximumWindowSamples"]:
+                                        raise OwnedFault("invalid_planar_phase_lift","The actual latent window exceeds its signed phase input budget")
+                                    phase_window="produce/planar-phase-conditioned-window/"+label
+                                    plans.append({**base,"operation":phase_window,"kind":"native-planar-phase-conditioned-window",
+                                        "entries":{key:native_entries[key] for key in ("context","flow_source","codec","construction_labels","construction_fields")}
+                                            |{"phase_input":phase_input},"phase_lift":lift,"codec_factor":factor,"mode":"creative",
+                                        "input_defaults":{"nativeConstruction":None},
+                                        "contract":contract(phase_window,["instruction","seed","periodFrames","originFrame","nativeConstruction"],
+                                            WINDOW_OUTPUTS,nullable=["nativeConstruction"])})
                             # Original seam acquisition has a separate signed
                             # policy/evidence contract. Temporal overlap's
                             # quality policy cannot silently authorize repeat.
