@@ -56,16 +56,51 @@ def motion_functions(policy):
     # an explicit predicate, including independent selection tracks.
     before=Filter(G(V("track"),"/samples"),Q("le",G(V("item"),"/time"),V("time")))
     after=Filter(G(V("track"),"/samples"),Q("ge",G(V("item"),"/time"),V("time")))
+    def lerp(a,z,t):
+        return Map(Range(C(0),Len(a)),A("add",A("mul",A("sub",C(1.),t),At(a,V("axis"))),
+            A("mul",t,At(z,V("axis")))),"axis")
+    define("motion.unit-quaternion",["q"],L([
+        ("norm",A("sqrt",Sum(Map(V("q"),A("mul",V("item"),V("item"))))))],
+        Require(Both(Q("eq",Len(V("q")),C(4)),Q("gt",V("norm"),C(0.))),
+            Map(V("q"),A("div",V("item"),V("norm"))),"actual-nonsingular-source-rotation")))
+    define("motion.slerp",["first","last","fraction"],L([
+        ("a",Call("motion.unit-quaternion",V("first"))),("q",Call("motion.unit-quaternion",V("last"))),
+        ("dot",Call("fit.dot",V("a"),V("q"))),
+        ("z",T(Q("lt",V("dot"),C(0.)),Map(V("q"),A("neg",V("item"))),V("q"))),
+        ("angle",A("acos",A("min",C(1.),A("abs",V("dot"))))),
+        ("sine",A("sin",V("angle"))),
+    ],Call("motion.unit-quaternion",T(Q("eq",V("sine"),C(0.)),lerp(V("a"),V("z"),V("fraction")),
+        Map(C([0,1,2,3]),A("div",A("add",
+            A("mul",At(V("a"),V("axis")),A("sin",A("mul",A("sub",C(1.),V("fraction")),V("angle")))),
+            A("mul",At(V("z"),V("axis")),A("sin",A("mul",V("fraction"),V("angle"))))),V("sine")),"axis")))))
+    left_value,right_value=G(V("left"),"/value"),G(V("right"),"/value")
+    u=V("fraction")
+    u2=A("mul",u,u);u3=A("mul",u2,u)
+    cubic_terms=[
+        A("add",A("mul",C(2.),u3),A("mul",C(-3.),u2),C(1.)),
+        A("mul",V("dt"),A("add",u3,A("mul",C(-2.),u2),u)),
+        A("add",A("mul",C(-2.),u3),A("mul",C(3.),u2)),
+        A("mul",V("dt"),A("sub",u3,u2)),
+    ]
+    cubic_fields=(left_value,G(V("left"),"/outgoing"),right_value,G(V("right"),"/incoming"))
+    value_at_axis=A("add",*[A("mul",coefficient,At(value,V("axis"))) for coefficient,value in zip(cubic_terms,cubic_fields)])
+    curve=Require(Both(Q("eq",Len(G(V("left"),"/outgoing")),Len(left_value)),
+        Q("eq",Len(G(V("right"),"/incoming")),Len(right_value))),
+        Map(Range(C(0),Len(left_value)),value_at_axis,"axis"),"exact-retained-source-cubic-tangent-pair")
+    mode=G(V("track"),"/originalInterpolation",C("LINEAR"))
+    rotation=Q("eq",G(V("track"),"/sourceChannelPath",C(None)),C("rotation"))
+    produced=T(Either(Q("eq",V("dt"),C(0.)),Q("eq",mode,C("STEP"))),left_value,
+        T(Q("eq",mode,C("CUBICSPLINE")),curve,
+            T(rotation,Call("motion.slerp",left_value,right_value,u),lerp(left_value,right_value,u))))
     define("motion.interpolate",["track","time"],L([("before",before),("after",after)],
         Require(Both(Q("gt",Len(V("before")),C(0)),Q("gt",Len(V("after")),C(0))),L([
             ("left",At(V("before"),Z("sub",Len(V("before")),C(1)))),("right",At(V("after"),C(0))),
             ("dt",A("sub",G(V("right"),"/time"),G(V("left"),"/time"))),
             ("fraction",T(Q("eq",V("dt"),C(0)),C(0.0),A("div",A("sub",V("time"),G(V("left"),"/time")),V("dt"))))],
-            Require(Both(Q("le",V("dt"),C(policy["maximumInterpolationGap"])),All(G(V("left"),"/visible"),Q("eq",V("item"),C(True))),
-                All(G(V("right"),"/visible"),Q("eq",V("item"),C(True)))),R(time=V("time"),value=Map(Range(C(0),Len(G(V("left"),"/value"))),
-                    A("add",A("mul",A("sub",C(1),V("fraction")),At(G(V("left"),"/value"),V("item"))),
-                        A("mul",V("fraction"),At(G(V("right"),"/value"),V("item"))))),
-                    sigma=A("max",G(V("left"),"/sigma"),G(V("right"),"/sigma")),support=List(G(V("left"),"/time"),G(V("right"),"/time"))),
+            Require(Both(Q("in",mode,C(["LINEAR","STEP","CUBICSPLINE"])),
+                Q("le",V("dt"),C(policy["maximumInterpolationGap"])),All(G(V("left"),"/visible"),Q("eq",V("item"),C(True))),
+                All(G(V("right"),"/visible"),Q("eq",V("item"),C(True)))),R(time=V("time"),value=T(rotation,Call("motion.unit-quaternion",produced),produced),
+                    sigma=A("max",G(V("left"),"/sigma"),G(V("right"),"/sigma")),support=List(G(V("left"),"/time"),G(V("right"),"/time")),sourceInterpolation=mode),
                 "unobserved-native-motion-interpolation-interval")),"actual-motion-interpolation-extent")))
     define("motion.period-score",["track","period"],L([("completeCycles",Require(Q("ge",A("sub",
         G(At(G(V("track"),"/samples"),Z("sub",Len(G(V("track"),"/samples")),C(1))),"/time"),

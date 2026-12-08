@@ -604,6 +604,13 @@ continuation. No other branch is merged or changed.
   replacement. Arbitrary patch replacement and refinement of unsupported
   morph or additional attribute domains remain open.
 
+- K06 original glTF Motion acquisition now retains incoming/outgoing
+  tangents and interprets the actual source clock and interpolation. Cubic
+  samples use the authored Hermite derivatives; STEP retains discontinuities;
+  linear rotations use shortest-arc spherical interpolation. Unknown or
+  occluded source intervals still do not supply fitting evidence. This
+  preserves source motion observations, not arbitrary receiver-loop acceptance.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

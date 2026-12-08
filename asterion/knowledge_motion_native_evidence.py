@@ -68,18 +68,21 @@ def motion_source_functions(namespace,plan,operations):
                 Q("eq",G(V("source"),"/native/nativeResource",None),C(None))),native,"inferred-observation-cannot-be-reread-as-independent-native-measurement"),original),
             "same-actual-source-work-for-native-Motion-measurement")))
 
-    # glTF accessors are already decoded from the original by the native codec.
-    # Cubic tangents remain in source lineage; only their actual central values
-    # enter the periodic observation fit. STEP discontinuities remain explicit.
+    # Retain exact authored controls for actual source-curve sampling.
     channel=At(G(At(G(V("decoded"),"/animations"),G(V("pin"),"/animation")),"/channels"),G(V("pin"),"/channel"))
+    cubic=Q("eq",G(V("channel"),"/interpolation"),C("CUBICSPLINE"))
+    tangent_index=Z("mul",V("index"),C(3))
     animation_sample=R(time=At(G(V("channel"),"/times"),V("index")),
-        value=At(G(V("channel"),"/samples"),T(Q("eq",G(V("channel"),"/interpolation"),C("CUBICSPLINE")),Z("add",Z("mul",V("index"),C(3)),C(1)),V("index"))),
+        value=At(G(V("channel"),"/samples"),T(cubic,Z("add",tangent_index,C(1)),V("index"))),
+        incoming=T(cubic,At(G(V("channel"),"/samples"),tangent_index),C(None)),
+        outgoing=T(cubic,At(G(V("channel"),"/samples"),Z("add",tangent_index,C(2))),C(None)),
         visible=Map(Range(C(0),G(V("channel"),"/sampleWidth")),C(True)),sigma=G(V("row"),"/measurementSigma"))
     define("animation",["row","decoded"],L([("pin",G(V("row"),"/originalMotion")),("channel",channel)],
         Require(Both(Q("eq",G(V("channel"),"/target"),G(V("pin"),"/target")),
             Q("le",Len(G(V("channel"),"/times")),C(policy["maximumObservations"])),Q("gt",G(V("row"),"/measurementSigma"),C(0.0))),
             Merge(V("row"),R(samples=Map(Range(C(0),Len(G(V("channel"),"/times"))),animation_sample,"index"),
                 representation=C("native-3d"),originalInterpolation=G(V("channel"),"/interpolation"),
+                sourceChannelPath=G(V("channel"),"/target/path"),
                 extraction=R(kind=C("actual-original-native-animation-accessors"),sourceRoot=G(V("pin"),"/sourceRoot"),
                     sourceSha256=G(V("decoded"),"/sourceSha256"),target=G(V("channel"),"/target"),sourceValuesRecomputed=C(True)))),
             "actual-native-animation-target-clock-and-measurement-resolution")))

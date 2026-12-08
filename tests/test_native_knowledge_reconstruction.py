@@ -197,6 +197,30 @@ class NativeKnowledgeReconstruction(unittest.TestCase):
         for sample in result["cycle"]:
             self.assertTrue(all(time>=1.0 for time in sample["support"]))
 
+    def test_original_cubic_and_step_controls_are_not_reinterpreted_as_linear_motion(self):
+        p={**policy(),"maximumInterpolationGap":2.}
+        functions={**common_functions(p,"K06"),**motion_functions(p)}
+        program=Program(R(sample=Call("motion.interpolate",I("/track"),I("/time"))),functions)
+        contract=ordinary_contract("fixture","exact-original-motion-curve",["track","time"],["sample"])
+        def sample(track,time):
+            return self.invoke(program,{"track":track,"time":time},contract)["sample"]
+        track={"originalInterpolation":"CUBICSPLINE","samples":[
+            {"time":0.,"value":[0.],"visible":[True],"sigma":.1,"incoming":[0.],"outgoing":[4.]},
+            {"time":1.,"value":[0.],"visible":[True],"sigma":.1,"incoming":[-4.],"outgoing":[0.]}]}
+        result=sample(track,.5)
+        self.assertAlmostEqual(result["value"][0],1.)
+        self.assertEqual(result["sourceInterpolation"],"CUBICSPLINE")
+        track["originalInterpolation"]="STEP"
+        track["samples"][1]["value"]=[2.]
+        self.assertEqual(sample(track,.5)["value"],[0.])
+        self.assertEqual(sample(track,1.)["value"],[2.])
+        rotation={"originalInterpolation":"LINEAR","sourceChannelPath":"rotation","samples":[
+            {"time":0.,"value":[0.,0.,0.,1.],"visible":[True]*4,"sigma":.1},
+            {"time":1.,"value":[0.,0.,1.,0.],"visible":[True]*4,"sigma":.1}]}
+        observed=sample(rotation,.25)["value"]
+        self.assertAlmostEqual(observed[2],math.sin(math.pi/8))
+        self.assertAlmostEqual(observed[3],math.cos(math.pi/8))
+
     def test_exact_grid_ticks_cannot_hide_intertick_occlusion_or_missing_support(self):
         p={**policy(),"maximumInterpolationGap":.2}
         def window_source(times,visible):
