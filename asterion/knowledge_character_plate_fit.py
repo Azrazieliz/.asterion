@@ -179,6 +179,29 @@ def _occlusion_registration(spec, allowed, catalog, plate_policy):
     return {"foregroundHandle":pick(witness),"maskHandle":pick(mask),"occlusionPolicy":approved}
 
 
+def _observed_contour_policy(spec, plate_policy):
+    if spec is None:
+        return None
+    if not isinstance(spec,dict) or spec.get("schema")!="asterion.character-visible-feature-contour-policy/1":
+        fail("unscoped_character_plate_contour","A visible feature contour must use its enrolled actual pixel-interface procedure")
+    bound={"schema":spec["schema"]}
+    for key,minimum,maximum in (
+        ("maximumBoundaryEdges",4,4*plate_policy["maximumRasterPixels"]),
+        ("maximumPaths",1,4*plate_policy["maximumRasterPixels"]),
+        ("minimumOpaqueAlpha",1,255),("minimumObservedPathEdges",1,4*plate_policy["maximumRasterPixels"])):
+        value=spec.get(key)
+        if type(value) is not int or not minimum<=value<=maximum:
+            fail("invalid_character_plate_contour","Actual visible geometry requires explicit work and support limits",field=key)
+        bound[key]=value
+    if bound["maximumPaths"]>bound["maximumBoundaryEdges"] or bound["minimumObservedPathEdges"]>bound["maximumBoundaryEdges"]:
+        fail("invalid_character_plate_contour","Actual contour path limits must fit the independently observed edge budget")
+    contrast=finite(spec.get("minimumAdjacentLinearRgbContrast"))
+    if not 0<contrast<=3**0.5:
+        fail("invalid_character_plate_contour","A visible internal contour needs a positive calibrated adjacent-pixel contrast")
+    bound["minimumAdjacentLinearRgbContrast"]=contrast
+    return bound
+
+
 def _feature_match_catalog(source, policy, assembly, character, evidence, representations, feature_ids):
     requested = source.get("registeredFeatureMatching")
     if requested is None:
@@ -262,6 +285,9 @@ def _feature_match_catalog(source, policy, assembly, character, evidence, repres
         occlusion=_occlusion_registration(row.get("occlusionEvidence"),allowed,catalog[root],policy)
         if occlusion is not None:
             catalog[root].update(occlusion)
+        contour=_observed_contour_policy(row.get("observedContourConstruction"),policy)
+        if contour is not None:
+            catalog[root]["observedContourConstruction"]=contour
     return catalog
 
 

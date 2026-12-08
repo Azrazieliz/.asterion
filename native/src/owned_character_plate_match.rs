@@ -8,6 +8,7 @@ use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{cmp::Ordering,collections::BTreeSet,sync::atomic::AtomicBool};
 
+#[path="owned_character_visible_contour.rs"]mod visible_contour;
 const PPM:u128=1_000_000;
 fn count(value:&Value)->Result<usize>{Ok(usize::try_from(value.as_u64().ok_or("E_TYPE: actual registered Character mask extent")?)?)}
 fn rows(value:&Value)->Result<&[Value]>{Ok(value.as_array().ok_or("E_TYPE: actual registered Character rows")?.as_slice())}
@@ -399,7 +400,11 @@ impl Occlusion{
     }
 }
 
-pub(super) fn observe(observation:&Value,catalog:&Value,canvas:(u32,u32),b:&mut Budget,c:&AtomicBool)->Result<Value>{
+#[cfg(test)]
+fn observe(observation:&Value,catalog:&Value,canvas:(u32,u32),b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    observe_with_image(observation,catalog,canvas,None,b,c)
+}
+pub(super) fn observe_with_image(observation:&Value,catalog:&Value,canvas:(u32,u32),image:Option<&image::RgbaImage>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(0,c)?;
     if catalog["schema"]!="asterion.character-plate-feature-correspondence/1"||catalog["source"]!=observation["source"]||
         catalog["source"]==catalog["prototypeEvidence"]||catalog["extent"]!=json!([canvas.0,canvas.1]){
@@ -566,6 +571,16 @@ pub(super) fn observe(observation:&Value,catalog:&Value,canvas:(u32,u32),b:&mut 
             assignments.push(json!({"component":row["localCandidate"],"feature":selected.map(|j|prototypes[j]["feature"].clone()),
                 "state":if selected.is_some(){"candidate-registered-visible-feature"}else{"unresolved"},
                 "possibleMatches":alternatives}));
+        }
+        if let Some(policy)=catalog.get("observedContourConstruction"){
+            let raster=image.filter(|v|v.dimensions()==canvas)
+                .ok_or("E_EVIDENCE: actual hash-verified target raster must be retained for editable feature construction")?;
+            let observations=visible_contour::acquire(raster,&owners,occlusion.as_ref().map(|m|m.alpha.as_slice()),
+                &assignments,&observation["source"],&catalog["frame"],policy,b,c)?;
+            if observations.len()!=assignments.len(){return Err("E_INTEGRITY: exact native feature and observed anonymous component association".into());}
+            for (record,candidate) in assignments.iter_mut().zip(observations){
+                if let Some(candidate)=candidate{record["observedContourCandidate"]=candidate;}
+            }
         }
         Ok(json!({"state":"independent-visible-candidates","source":catalog["source"],"prototypeEvidence":catalog["prototypeEvidence"],
             "registration":catalog["registration"],"form":catalog["form"],"representation":catalog["representation"],"prototypeDigest":catalog["prototypeDigest"],

@@ -406,7 +406,7 @@ pub fn acquire(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result
             }
             if let Some(catalog)=request["featureMatchCatalog"].get(root.as_str()){
                 if catalog["frame"]!=request["frame"]{return Err("E_BINDING: exact registered Character prototype frame".into());}
-                let matched=plate_match::observe(&evidence,catalog,expected,b,c)?;
+                let matched=plate_match::observe_with_image(&evidence,catalog,expected,Some(&image),b,c)?;
                 evidence["featureCorrespondence"]=matched;
             }
             region_observations.push(evidence);

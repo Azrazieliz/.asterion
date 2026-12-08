@@ -1359,6 +1359,13 @@ continuation. No other branch is merged or changed.
   certificate inside the requested event still fails. Future source
   fixture not executed.
 
+- K01 can now build editable native feature contours from actually
+  observed boundaries of a uniquely matched visible region. Independent
+  edge re-enumeration uses original signed raster cells; ambiguous,
+  occluded, cropped and low-contrast boundaries remain open. No
+  prototype outline is substituted for missing visible structure and
+  no canonical change occurs. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
