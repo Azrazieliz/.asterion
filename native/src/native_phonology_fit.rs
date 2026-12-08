@@ -52,6 +52,13 @@ pub(crate) fn fit(model:&Value,observations:&Value,policy:&Value,budget:&mut Bud
             originals.insert(digest,partition).is_some_and(|prior|prior!=partition){
             return Err("E_EVIDENCE: duplicate lexical identity, unsupported locale or cross-partition work/source leakage".into());
         }
+        if let Some(media)=row.get("audioSourceSha256").filter(|v|!v.is_null()){
+            let media=text(media)?;
+            if media.len()!=64||!media.bytes().all(|c|c.is_ascii_hexdigit())||
+                originals.insert(media,partition).is_some_and(|prior|prior!=partition){
+                return Err("E_EVIDENCE: repeated actual recording crossed pronunciation fit and independent selection".into());
+            }
+        }
         let surface=text(&row["surface"])?;
         if surface.chars().count()>extent(&phonetic["maximumScalars"])?||rows(&row["units"])?.len()>max_units{
             return Err("E_BUDGET: actual pronunciation alignment extent".into());

@@ -31,11 +31,15 @@ def compile_pronunciation_acquisition(namespace,plan,operations):
     def define(name,parameters,body):
         functions[name]={"parameters":parameters,"body":body}
     row,source=V("row"),V("source")
+    audio=G(row,"/audioSourceSha256",C(None))
+    eligible_audio=Filter(I("/evidence"),Both(Q("eq",G(V("item"),"/sha256"),audio),
+        Q("in",G(row,"/sourceWork"),G(V("item"),"/groups",G(V("item"),"/provenance/groups",C([]))))))
     define("pronunciation.fit-row",["row","source","original","extractor"],Require(Both(
         Q("in",G(row,"/sourceWork"),G(source,"/groups",G(source,"/provenance/groups",C([])))),
         Q("eq",G(row,"/locale"),I("/locale")),
         Q("in",G(row,"/partition"),C(["fit","selection"])),
-        Q("le",Len(G(row,"/units")),C(p["maximumUnits"]))),
+        Q("le",Len(G(row,"/units")),C(p["maximumUnits"])),
+        T(Q("eq",audio,C(None)),C(True),Q("eq",Len(eligible_audio),C(1)))),
         Merge(row,R(surface={"op":"text.slice","value":V("original"),"start":G(row,"/sourceSpan/0"),"end":G(row,"/sourceSpan/1")},
             sourceRoot=G(source,"/root"),sourceSha256=G(source,"/sha256"),extractorRevision=V("extractor"))),
         "actual-source-bound-pronunciation-alignment"))

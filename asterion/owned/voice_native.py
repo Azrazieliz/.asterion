@@ -65,48 +65,10 @@ def tensor_functions(plan):
 
 
 def ctc_functions(plan):
-    """An exact finite CTC path search over the owned aligner's actual logits."""
-    functions = {}
-    candidate = at(var("scores"), var("candidate"))
-    better = branch(compare("eq", candidate, const(None)), const(False),
-        branch(compare("eq", var("acc"), const(None)), const(True), compare("gt", candidate, at(var("scores"), var("acc")))))
-    functions["voice.ctc-best"] = function(["scores", "candidates"], fold(var("candidates"), "candidate", const(None),
-        branch(better, var("candidate"), var("acc"))))
-    predecessors = concat(array(var("state")), branch(compare("gt", var("state"), const(0)), array(integer("sub", var("state"), const(1))), const([])),
-        branch(and_(compare("ge", var("state"), const(2)), compare("ne", at(var("symbols"), var("state")), const(0)),
-                    compare("ne", at(var("symbols"), var("state")), at(var("symbols"), integer("sub", var("state"), const(2))))),
-               array(integer("sub", var("state"), const(2))), const([])))
-    item = bind([
-        ("prior", call("voice.ctc-best", var("scores"), predecessors)),
-        ("score", branch(compare("eq", var("prior"), const(None)), const(None), arithmetic("add", at(var("scores"), var("prior")),
-            at(get(var("logits"), "/values"), integer("add", integer("mul", var("time"), get(var("logits"), "/shape/2")), at(var("symbols"), var("state"))))))),
-    ], record(score=var("score"), predecessor=var("prior")))
-    functions["voice.ctc-row"] = function(["scores", "symbols", "logits", "time"], map_(range_(length(var("symbols"))), "state", item))
-    row_fold = fold(range_(var("steps")), "time", record(scores=map_(range_(length(var("symbols"))), "state",
-        branch(compare("eq", var("state"), const(0)), const(0.0), const(None))), rows=const([])),
-        bind([("row", call("voice.ctc-row", get(var("acc"), "/scores"), var("symbols"), var("logits"), var("time")))],
-            record(scores=map_(var("row"), "cell", get(var("cell"), "/score")), rows=concat(get(var("acc"), "/rows"), array(var("row"))))))
-    backtrack = fold(range_(var("steps")), "offset", record(state=var("last"), path=const([])),
-        bind([("time", integer("sub", integer("sub", var("steps"), const(1)), var("offset"))),
-              ("cell", at(at(get(var("trace"), "/rows"), var("time")), get(var("acc"), "/state")))],
-            record(state=get(var("cell"), "/predecessor"), path=concat(array(get(var("acc"), "/state")), get(var("acc"), "/path")))))
-    observed_times = filter_(range_(var("steps")), "time", compare("eq", at(var("path"), var("time")), integer("add", integer("mul", var("phone"), const(2)), const(1))))
-    units = map_(range_(length(var("phones"))), "phone", bind([
-        ("support", require(compare("gt", length(observed_times), const(0)), observed_times, "actual-acoustic-phone-support")),
-        ("first", at(var("support"), const(0))),
-        ("last", at(var("support"), integer("sub", length(var("support")), const(1)))),
-    ], record(phone_index=var("phone"), start_sample=integer("div", integer("mul", var("first"), var("samples")), var("steps")),
-        end_sample=integer("div", integer("mul", integer("add", var("last"), const(1)), var("samples")), var("steps")))))
-    functions["voice.ctc"] = function(["logits", "phones", "samples"], bind([
-        ("steps", integer("div", integer("add", var("samples"), const(plan["source_feature_factor"] - 1)), const(plan["source_feature_factor"]))),
-        ("symbols", concat(const([0]), flat(map_(var("phones"), "phone", array(var("phone"), const(0)))))),
-        ("trace", row_fold),
-        ("last", call("voice.ctc-best", get(var("trace"), "/scores"), array(integer("sub", length(var("symbols")), const(2)), integer("sub", length(var("symbols")), const(1))))),
-        ("last", require(compare("ne", var("last"), const(None)), var("last"), "actual-complete-CTC-alignment")),
-        ("path", get(backtrack, "/path")),
-    ], record(units=units, samples=var("samples"), sampleRate=const(plan["sample_rate"]), path=var("path"),
-        rawPathScore=at(get(var("trace"), "/scores"), var("last")), normalizedProbability=const(None), state=const("inferred-requires-independent-evidence"))))
-    return functions
+    """Reuse the actual owned logit tensor without copying it per CTC cell."""
+    return {"voice.ctc":function(["logits","phones","samples"],{
+        "op":"signal.align-vocal-phones","request":record(logits=var("logits"),phones=var("phones"),samples=var("samples"),
+            sourceFeatureFactor=const(plan["source_feature_factor"]),sampleRate=const(plan["sample_rate"]))})}
 
 
 def singing_functions(plan):
@@ -425,6 +387,7 @@ def voice_program(namespace, plan, operations):
         ("spans", spans), ("support", require(transcript_support, const(True), "every-transcribed-word-has-acoustic-support")),
     ], transcript))
     inputs = {"op": "input", "path": ""}
+    observer=plan.get("pronunciation_observer")
     capacity, hop = plan["phone_capacity"], plan["acoustic_hop_samples"]
     units = get(var("pronunciation"), "/units")
     chars = {"op": "text.chars", "value": var("text")}
@@ -452,16 +415,27 @@ def voice_program(namespace, plan, operations):
         ("decoded_mapping", decoded_mapping if alignment_policy else var("trained_mapping")),
         ("mapping", get(call("choose", var("decoded_mapping"), get(inputs, "/seed"), get(inputs, "/deterministic")), "/value")),
     ], call("voice.singing-timeline", var("score"), var("pronunciation"), var("mapping")))
+    source_admission=[]
+    if observer:
+        source_admission=[
+            ("originalInfo",get({"op":"native.query","request":scoped_request(var("handle"),operation=const("resourceInfo"),
+                id=get(var("handle"),"/object"))},"/info")),
+            ("originalBound",require(and_(compare("eq",get(var("originalInfo"),"/sha256"),get(inputs,"/audioSha256")),
+                compare("le",get(var("originalInfo"),"/size"),const(observer["maximumAudioBytes"]))),const(True),"bounded-exact-vocal-alignment-source")),
+        ]
     source_audio = bind([
         ("handle", require(compare("eq", length(var("source_handles")), const(1)), at(var("source_handles"), const(0)), "one-explicit-vocal-source")),
+        *source_admission,
         ("raw", call("read_resource", var("handle"))),
+        *(([("originalVerified",require(compare("eq",{"op":"bytes.sha256","value":get(var("raw"),"/bytes")},get(inputs,"/audioSha256")),
+            const(True),"verified-original-vocal-alignment-bytes"))]) if observer else []),
         ("decoded_source", get(native_invocation(namespace, entries["source_decode"], record(bytes=get(var("raw"), "/bytes"), track=get(var("handle"), "/track", None))), "/result")),
         ("signal", branch(compare("eq", get(var("decoded_source"), "/sampleRate"), const(plan["sample_rate"])), get(var("decoded_source"), "/audio"),
             get(native_invocation(namespace, entries["resample"], record(signal=get(var("decoded_source"), "/audio"), sourceRate=get(var("decoded_source"), "/sampleRate"),
                 sampleRate=const(plan["sample_rate"]))), "/result/signal"))),
         ("padded", call("voice.pad-source", var("signal"))),
         ("logits", get(native_invocation(namespace, entries["alignment"], record(media=var("padded"))), "/result/outputs/logits")),
-        ("latent", get(native_invocation(namespace, entries["source_codec"], record(media=var("padded"))), "/result/outputs/latent")),
+        ("latent", const(None) if observer else get(native_invocation(namespace, entries["source_codec"], record(media=var("padded"))), "/result/outputs/latent")),
     ], record(handle=var("handle"), originalClock=get(var("decoded_source"), "/sampleRate"), sourceSha256=get(var("decoded_source"), "/sourceSha256"),
               audio=var("signal"), padded=var("padded"), logits=var("logits"), latent=var("latent"), channelMap=branch(compare("eq", get(var("signal"), "/shape/1"), const(1)),
                 const("lossless-mono-replication"), const("preserved-native-channels"))))
@@ -523,7 +497,15 @@ def voice_program(namespace, plan, operations):
                 learned_route("owned-lattice-has-no-complete-literal-route"),record(decoded=var("lexicalCandidates"),
                     authority=const("source-owned-pronunciation-lattice"),latticeFallback=const(None),
                     sourceRevision=get(var("lexicalCandidates"),"/sourceRevision")))), pronunciation_decode)
-    capture=record(transcript=var("text"),instruction=get(inputs,"/instruction"),sourceScore=get(inputs,"/score",None))
+    capture=record(transcript=var("text"),instruction=const("") if observer else get(inputs,"/instruction"),sourceScore=get(inputs,"/score",None))
+    text_inputs=[
+        ("source_transcription", branch(and_(compare("ne", var("source"), const(None)), compare("eq", get(inputs, "/transcript", None), const(None))), transcription, const(None))),
+        ("text", branch(compare("eq", get(inputs, "/transcript", None), const(None)),
+            branch(compare("eq", var("source_transcription"), const(None)), get(inputs, "/instruction"), get(var("source_transcription"), "/text")), get(inputs, "/transcript"))),
+    ]
+    if observer:
+        from .voice_alignment_observer import transcript_bindings
+        text_inputs=transcript_bindings(namespace,entries["transcript_decode"],inputs,observer["maximumTextBytes"])
     values = [
         ("requestedLocale",require(or_(compare("eq",requested_locale,const(None)),compare("in",requested_locale,const(supported_locales))),
             requested_locale,"requested-vocal-locale-has-no-admitted-phonological-route")),
@@ -531,11 +513,9 @@ def voice_program(namespace, plan, operations):
         ("deliveryMode",branch(compare("eq",var("mode_input"),const(None)),const("auto"),var("mode_input"))),
         ("deliveryMode", require(compare("in", var("deliveryMode"), const(["auto", "speech", "singing"])),
             var("deliveryMode"), "typed-E06-delivery-mode")),
-        ("source_handles", get(inputs, "/nativeInputs/source", [])),
+        ("source_handles", array(get(inputs,"/audioResource")) if observer else get(inputs, "/nativeInputs/source", [])),
         ("source", branch(compare("eq", length(var("source_handles")), const(0)), const(None), source_audio)),
-        ("source_transcription", branch(and_(compare("ne", var("source"), const(None)), compare("eq", get(inputs, "/transcript", None), const(None))), transcription, const(None))),
-        ("text", branch(compare("eq", get(inputs, "/transcript", None), const(None)),
-            branch(compare("eq", var("source_transcription"), const(None)), get(inputs, "/instruction"), get(var("source_transcription"), "/text")), get(inputs, "/transcript"))),
+        *text_inputs,
         ("text", require(and_(compare("gt", length(var("text")), const(0)), compare("le", length(var("text")), const(plan["maximum_transcript_characters"]))), var("text"), "complete-vocal-transcript-resource-profile")),
         ("encoded", get(native_invocation(namespace, entries["context"], record(captured_context=branch(compare("eq",requested_locale,const(None)),
             capture,merge(capture,record(locale=requested_locale))))), "/result")),
@@ -546,6 +526,12 @@ def voice_program(namespace, plan, operations):
             sourceRevision=get(var("pronunciationRoute"),"/sourceRevision"))),
         ("phonology_order", monotone),
         ("coverage", require(covered, const(True), "complete-literal-pronunciation-coverage")),
+    ]
+    if observer:
+        from .voice_alignment_observer import output
+        return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":functions,
+            "body":bind(values,output(inputs,observer))}
+    values.extend([
         ("score", branch(compare("eq", get(inputs, "/score", None), const(None)),
             branch(compare("eq", var("deliveryMode"), const("speech")), const({"kind":"speech","notes":[]}),
                 get(call("choose", get(native_invocation(namespace, entries["score"], record(captured_context=merge(
@@ -575,7 +561,7 @@ def voice_program(namespace, plan, operations):
         ("typed_performance", merge(var("typed_performance"), record(articulatoryTrajectory={"op":"signal.gesture-trajectory",
             "model":const(plan["gesture_model"]), "performance":var("typed_performance"), "policy":const(plan["gesture_policy"])}))),
         ("identity_binding", get(inputs, "/voiceIdentity", None)),
-    ]
+    ])
     mask = record(shape=const([1, 1, 1, capacity]), values=map_(range_(const(capacity)), "i",
         branch(compare("lt", var("i"), length(var("phone_values"))), const(1), const(0))))
     flow_inputs = record(state=var("initial"), native=get(var("condition"), "/context"), native_mask=get(var("condition"), "/mask"), time=const({"shape": [1], "values": [0]}))

@@ -804,6 +804,17 @@ class ExecutableNativeConstructor:
                                 {"id":"targetHz","label":"Target pitch (Hz)","type":"number",
                                     "minimum":edit["minimumFrequencyHz"],"maximum":edit["maximumFrequencyHz"]}],
                             "inputDefaults":{**edit_defaults,"instruction":"Local vocal pitch correction"}},role="executable.production")
+                    if "pronunciation_observer" in profile:
+                        from .voice_alignment_observer import observer_policy
+                        observation=observer_policy(profile["pronunciation_observer"],actual)
+                        text_decoder=codec(prefix+"alignment-original-transcript","text",kernel="media.decode",maximumBytes=observation["maximumTextBytes"])
+                        operation_observe="observe/original-vocal-alignment/"+label
+                        plans.append({**plan,"operation":operation_observe,"entries":{**native_entries,"transcript_decode":text_decoder},
+                            "mode":"deterministic","input_defaults":{},"pronunciation_observer":observation,
+                            "contract":contract(operation_observe,["audioResource","audioSha256","transcriptResource","transcriptSha256","transcriptSpan",
+                                "locale","pronunciationContext","lexicalScope","sourceWork","seed"],
+                                ["state","observation","fittedLexicalCandidate","failedUnits"],
+                                nullable=("pronunciationContext","lexicalScope","sourceWork"))})
             elif item.derivative=="E03":
                 from .geometry_reference_native import reference_policy
                 from .geometry_surface_native import surface_policy,surface_schema
@@ -1204,6 +1215,7 @@ class ExecutableNativeConstructor:
             assembly.data["gestureAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-gesture-acquisition"]
         if item.derivative=="E06":
             assembly.data["pronunciationAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-pronunciation-acquisition"]
+            assembly.data["pronunciationObservationOperations"]=[plan["operation"] for plan in plans if plan.get("pronunciation_observer")]
             assembly.data["characterVoiceStudyOperations"]=audio_study_operations
         if item.derivative == "E09":
             assembly.data["portableProviderOperations"] = {derivative:[plan["operation"] for plan in plans
