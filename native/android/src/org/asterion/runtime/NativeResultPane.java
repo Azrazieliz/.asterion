@@ -96,6 +96,15 @@ final class NativeResultPane {
                 linked.setOnCheckedChangeListener((b,checked)->{if(checked&&slots.size()>1)syncPeer(playing==null?first:playing,()->{});});
             }
         }
+        JSONArray candidates=current.optJSONArray("methodologyCandidates");
+        if(candidates!=null&&candidates.length()>0){
+            ArrayList<JSONObject> retained=new ArrayList<>();ArrayList<String> names=new ArrayList<>();
+            for(int i=0;i<candidates.length();i++){JSONObject handle=candidates.getJSONObject(i);
+                retained.add(handle);names.add("Candidate "+(handle.getLong("index")+1)+" · native construction");}
+            Spinner choose=new Spinner(context);choose.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,names));
+            choose.setContentDescription("Select exact retained Methodology candidate");form.addView(choose);
+            form.addView(action("Inspect selected native construction",()->{int index=choose.getSelectedItemPosition();if(index>=0&&index<retained.size())inspectCandidate(retained.get(index),"",0,null);}));
+        }
         for(JSONObject artifact:artifacts){
             form.addView(action("Export "+artifact.optString("filename",artifact.optString("mime","native artifact")),()->prepareExport(artifact)));
         }
@@ -114,6 +123,33 @@ final class NativeResultPane {
         }
         dialog=new AlertDialog.Builder(context).setTitle("Retained native production").setView(scroll).setPositiveButton("Close",null).create();
         dialog.setOnDismissListener(d->close());dialog.show();
+    }
+    private void inspectCandidate(JSONObject candidate,String pointer,long after,String expectedDigest){
+        if(!open)return;if(playing!=null)playing.pause();
+        worker.execute(()->{try{
+            JSONObject q=pin(candidate,"derivativeTask").put("operation","candidate").put("pointer",pointer).put("after",after).put("limit",16);
+            for(String key:new String[]{"task","checkpoint","stage","index"})q.put(key,candidate.get(key));
+            JSONObject reply=new JSONObject(file.request(q.toString()));
+            JSONObject actual=reply.getJSONObject("selection");
+            if(!"asterion.methodology-candidate-inspection/1".equals(reply.optString("protocol"))||!pointer.equals(reply.getString("pointer")))throw new IOException("E_INTEGRITY: exact native candidate page");
+            for(String key:new String[]{"namespace","revision","task","checkpoint","stage","index"})if(!String.valueOf(candidate.get(key)).equals(String.valueOf(actual.get(key))))throw new IOException("E_STALE: candidate identity changed");
+            String digest=reply.getString("sourceDigest");if(expectedDigest!=null&&!expectedDigest.equals(digest))throw new IOException("E_STALE: retained construction digest changed");
+            ui.post(()->{if(!open)return;try{
+                LinearLayout content=new LinearLayout(context);content.setOrientation(1);ScrollView scroll=new ScrollView(context);scroll.addView(content);
+                TextView caption=new TextView(context);caption.setText((pointer.isEmpty()?"Complete retained native construction":pointer)+"\nIndependent admission pending");content.addView(caption);
+                AlertDialog view=new AlertDialog.Builder(context).setTitle("Candidate "+(candidate.getLong("index")+1)).setView(scroll).setNegativeButton("Close",null).create();
+                if(!pointer.isEmpty()){int slash=pointer.lastIndexOf('/');String parent=pointer.substring(0,Math.max(0,slash));content.addView(action("Parent",()->{view.dismiss();inspectCandidate(candidate,parent,0,digest);}));}
+                if("text".equals(reply.optString("kind"))){TextView text=new TextView(context);text.setText(reply.optString("text"));text.setTextIsSelectable(true);content.addView(text);}
+                else{JSONArray rows=reply.optJSONArray("entries");if(rows!=null)for(int i=0;i<rows.length();i++){
+                    JSONObject row=rows.getJSONObject(i);String kind=row.getString("kind"),label=row.getString("key"),path=row.getString("pointer");
+                    if("object".equals(kind)||"array".equals(kind)||row.optBoolean("truncated"))content.addView(action(label+" · "+kind+(row.has("extent")?" ("+row.optLong("extent")+")":""),()->{view.dismiss();inspectCandidate(candidate,path,0,digest);}));
+                    else{TextView text=new TextView(context);text.setText(label+": "+String.valueOf(row.opt("value")));text.setTextIsSelectable(true);content.addView(text);}
+                }}
+                if(after>0)content.addView(action("First page",()->{view.dismiss();inspectCandidate(candidate,pointer,0,digest);}));
+                if(!reply.isNull("after")){long next=reply.getLong("after");if(next<=after)throw new IOException("E_INTEGRITY: candidate page cursor did not advance");content.addView(action("More",()->{view.dismiss();inspectCandidate(candidate,pointer,next,digest);}));}
+                view.show();
+            }catch(Exception e){failure.report(e);}});
+        }catch(Exception e){ui.post(()->{if(open)failure.report(e);});}});
     }
     void close(){
         if(!open)return;

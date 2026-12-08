@@ -1244,6 +1244,28 @@ function retainedTasks(card, output, expanded) {
   };
   history.append(load, list, more); return history;
 }
+function retainedMethodologyInspection(handle, owner){
+  const box=el("details",null,"native-details"),content=el("div",null,"detail-section");box.append(el("summary","Inspect native construction and provenance"),content);
+  let digest=null,ticket=0,loaded=false;
+  async function page(pointer="",after=0){
+    const current=++ticket;
+    const pin=Object.fromEntries(["namespace","revision","task","checkpoint","stage","index"].map(key=>[key,handle[key]]));
+    const reply=await rpc("derivativeTask",{...pin,expected:pin.revision,operation:"candidate",pointer,after,limit:16});
+    if(current!==ticket||owner.viewScope?.disposed)return;
+    if(reply.protocol!=="asterion.methodology-candidate-inspection/1"||reply.pointer!==pointer||Object.keys(pin).some(key=>reply.selection?.[key]!==pin[key]))throw new Error("The returned page does not match the retained candidate.");
+    if(digest!==null&&reply.sourceDigest!==digest)throw new Error("The retained native construction changed.");digest=reply.sourceDigest;
+    const navigation=el("div",null,"view-controls");content.replaceChildren(el("p",pointer||"Complete retained native construction","caption"),el("p","Independent admission pending.","caption"),navigation);
+    if(pointer)navigation.append(button("Parent",()=>page(pointer.slice(0,pointer.lastIndexOf("/")))));
+    if(reply.kind==="text")content.append(el("p",reply.text,"copy"));
+    else for(const row of reply.entries||[]){
+      if(["object","array"].includes(row.kind)||row.truncated)content.append(button(row.key+" · "+row.kind+(row.extent==null?"":" ("+row.extent+")"),()=>page(row.pointer)));
+      else{const line=el("p",null,"copy");line.append(el("strong",row.key+": "),document.createTextNode(display(row.value)));content.append(line);}
+    }
+    if(after>0)navigation.append(button("First page",()=>page(pointer)));
+    if(reply.after!=null){if(reply.after<=after)throw new Error("Invalid candidate pagination cursor.");navigation.append(button("More",()=>page(pointer,reply.after)));}
+  }
+  box.addEventListener("toggle",()=>{if(box.open&&!loaded){loaded=true;page().catch(problem=>{loaded=false;error(problem);});}});return box;
+}
 async function operationOutputs(result, box, owner, expanded) {
   if (result.protocol === "asterion.native-collection/1") { await durableCollection(result, box, owner, expanded); return 1; }
   if (result.protocol === "asterion.native-creator/1") { await durableCreator(result, box, owner, expanded); return 1; }
@@ -1251,6 +1273,8 @@ async function operationOutputs(result, box, owner, expanded) {
   let count = 0;
   for (const value of result.outputs || []) {
     if (value.production) { const section = el("section", null, "native-population-result"); section.append(el("h3", `Candidate ${Number(value.index) + 1}`));
+      const retained=(result.methodologyCandidates||[]).find(handle=>handle.index===value.index);
+      if(retained)section.append(retainedMethodologyInspection(retained,owner));
       count += await operationOutputs(value.production, section, owner, expanded); box.append(section);
     } else { box.append(await renderNative(await resolveCard(value, owner), expanded)); count++; }
   }
