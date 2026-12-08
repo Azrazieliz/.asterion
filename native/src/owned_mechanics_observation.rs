@@ -160,6 +160,42 @@ fn flux_polynomial(expr:&Value,path:&Path<'_>,time:f64,depth:usize,limits:[usize
         _=>Ok(None),
     }
 }
+fn analytic_rate(expr:&Value,path:&Path<'_>,start:f64,u:Range,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Range>{
+    let baseline=b.live_bytes;
+    let coordinate=|index|path.value(index,u,false);let velocity=|index|path.value(index,u,true);
+    let acceleration=|index|path.acceleration(index,u);
+    let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(path.dt))))};
+    let result=interval::evaluate_with_rate(expr,&state,&acceleration,program,b,c).map(|(_,rate)|rate);
+    b.live_bytes=baseline;result
+}
+fn analytic_centered_integral(expr:&Value,path:&Path<'_>,start:f64,slice:Slice,span:Range,program:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Option<Range>>{
+    // At depth <= 51 both ends and their dyadic midpoint are exact binary64
+    // subdivision addresses. A coincident midpoint cannot carry a proof.
+    if slice.depth>=52{return Ok(None);}
+    let middle=slice.low+(slice.high-slice.low)*0.5;
+    if !(slice.low<middle&&middle<slice.high){return Ok(None);}
+    let baseline=b.live_bytes;
+    let result=(||->Result<_>{
+        let u=Range::interval(slice.low,slice.high);
+        let coordinate=|i|path.value(i,u,false);let velocity=|i|path.value(i,u,true);
+        let acceleration=|i|path.acceleration(i,u);let jerk=|i|path.jerk(i);
+        let state=interval::State{coordinate:&coordinate,velocity:&velocity,time:Some(Range::exact(start).add(u.mul(Range::exact(path.dt))))};
+        let(_,_,rate)=interval::evaluate_with_second(expr,&state,&acceleration,Some(&jerk),program,b,c)?;
+        if !rate.defined{return Ok(None);}
+        let mid=evaluate(expr,path,start,Range::exact(middle),program,b,c)?;
+        if !mid.defined{return Ok(None);}
+        let physical_width=span.mul(Range::exact(path.dt));
+        let magnitude=Range::exact(rate.low.abs().max(rate.high.abs()));
+        // Integral of the Taylor remainder about the cell midpoint is
+        // bounded by h^3 sup |f''| / 24 in actual SI seconds.
+        let error=magnitude.mul(physical_width.square()).mul(physical_width).div(Range::exact(24.));
+        if !error.defined||error.high<0.{return Ok(None);}
+        let interval=mid.mul(physical_width).add(Range::interval(-error.high,error.high));
+        Ok(interval.defined.then_some(interval))
+    })();
+    b.live_bytes=baseline;result
+}
 fn integrate(expr:&Value,path:&Path<'_>,start:f64,tolerance:f64,program:&Value,b:&mut Budget,c:&AtomicBool)->Result<Bound>{
     let policy=&program["continuous"];let maximum=size(&policy["maximumIntervals"])?;let depth=size(&policy["maximumDepth"])?;let width=real(&policy["minimumParameterWidth"])?;
     if maximum==0||depth==0||depth>53||width<=0.||width>1.||tolerance<0.{return Err("E_TYPE: bounded real native flux enclosure policy".into());}
@@ -187,20 +223,32 @@ fn integrate(expr:&Value,path:&Path<'_>,start:f64,tolerance:f64,program:&Value,b
         }
     }
     let held=bytes(depth+2,std::mem::size_of::<Slice>())?;b.reserve(held)?;let mut pending=Vec::new();pending.try_reserve_exact(depth+2)?;pending.push(Slice{low:0.,high:1.,depth:0});
-    let mut total=Range::exact(0.);let mut visited=0usize;let mut partitions=0usize;let mut cursor=0.;let mut complete=true;
+    let mut total=Range::exact(0.);let mut visited=0usize;let mut partitions=0usize;let mut cursor=0.;let mut complete=true;let mut analytic=false;
     while let Some(slice)=pending.pop(){b.charge(1,c)?;let parameter=Range::interval(slice.low,slice.high);
-        let bound=if visited<maximum{visited+=1;evaluate(expr,path,start,parameter,program,b,c)?}else{Range::interval(f64::NEG_INFINITY,f64::INFINITY)};
-        let span=Range::exact(slice.high).sub(Range::exact(slice.low));let integral=bound.mul(span).mul(Range::exact(path.dt));
-        let allowed=tolerance*(slice.high-slice.low);let precise=center(integral).is_some_and(|middle|radius(integral,middle)<=allowed);
+        let admitted=visited<maximum;
+        let bound=if admitted{visited+=1;evaluate(expr,path,start,parameter,program,b,c)?}else{Range::interval(f64::NEG_INFINITY,f64::INFINITY)};
+        let span=Range::exact(slice.high).sub(Range::exact(slice.low));let mut integral=bound.mul(span).mul(Range::exact(path.dt));
+        let allowed=tolerance*(slice.high-slice.low);
+        let sufficiently_precise=|enclosure|center(enclosure).is_some_and(|middle|radius(enclosure,middle)<=allowed);
+        let mut used_center=false;
+        if admitted&&integral.defined&&!sufficiently_precise(integral){
+            if let Some(tighter)=analytic_centered_integral(expr,path,start,slice,span,program,b,c)?{
+                let intersection=Range::interval(tighter.low.max(integral.low),tighter.high.min(integral.high));
+                if !intersection.defined{return Err("E_INVARIANT: independent whole-cell flux bounds disagree".into());}
+                integral=intersection;used_center=true;
+            }
+        }
+        let precise=sufficiently_precise(integral);
         if !precise&&visited<maximum&&slice.depth<depth&&slice.high-slice.low>width{
             let middle=slice.low+(slice.high-slice.low)*0.5;if middle>slice.low&&middle<slice.high{
                 pending.push(Slice{low:middle,high:slice.high,depth:slice.depth+1});pending.push(Slice{low:slice.low,high:middle,depth:slice.depth+1});continue;}}
         if slice.low!=cursor||slice.high<=slice.low{return Err("E_INVARIANT: actual native flux partition has a gap".into());}cursor=slice.high;partitions+=1;
-        total=total.add(integral);complete&=precise;
+        total=total.add(integral);complete&=precise;analytic|=used_center;
     }
     b.release(held);if cursor!=1.{return Err("E_INVARIANT: actual flux does not cover the whole retained interval".into());}
     complete&=center(total).is_some_and(|middle|radius(total,middle)<=tolerance);
-    Ok(Bound{range:total,partitions,complete,method:"partitioned-outward-enclosure-of-actual-retained-coordinate-path"})
+    Ok(Bound{range:total,partitions,complete,method:if analytic{"partitioned-outward-midpoint-and-original-range-enclosure"}
+        else{"partitioned-outward-enclosure-of-actual-retained-coordinate-path"}})
 }
 fn phase(clock:&Value,period:&Value)->Result<f64>{
     let pair=period.as_array().filter(|v|v.len()==2).ok_or("E_CLOCK: exact owned observable period")?;
@@ -295,7 +343,11 @@ fn monotone_transition(row:&Value,path:&Path<'_>,start:f64,ends:[Option<bool>;2]
         Some(value) if strict(value)=>Some(value),
         _=>polynomial_rate(&row["expression"],path,start,[maximum,size(&program["maximumExpressionNodes"])?],b,c)?,
     };
-    let Some(rate)=polynomial.filter(|value|strict(*value))else{return Ok(None);};
+    let rate=if let Some(source)=polynomial.filter(|value|strict(*value)){source}else{
+        let full=analytic_rate(&row["expression"],path,start,Range::interval(0.,1.),program,b,c)?;
+        if !strict(full){return Ok(None);}
+        full
+    };
     let (mut lo,mut hi)=(0.,1.);
     for _ in 0..depth{
         b.charge(8,c)?;
@@ -411,6 +463,29 @@ pub(super) fn step(program:&Value,inputs:&Value,previous:&[f64],previous_velocit
         let actual=integrate(&nonlinear,&path,0.,1e-10,&p,&mut b,&c).unwrap();
         assert!(actual.complete&&actual.range.low<=286./15.&&actual.range.high>=286./15.);
         assert_eq!(actual.method,"analytic-outward-actual-native-polynomial");
+    }
+    #[test]fn actual_smooth_nonlinear_flux_gets_a_certified_bound_under_small_fixed_partition_budget(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
+        let path=Path{previous:&[0.],previous_velocity:&[1.],current:&[1.],current_velocity:&[1.],dt:1.,cubic:false};
+        let rate=json!({"op":"sin","args":[{"op":"coordinate","index":0}]});
+        let mut policy=program();policy["continuous"]["maximumIntervals"]=json!(128);
+        let actual=integrate(&rate,&path,0.,0.00002,&policy,&mut b,&c).unwrap();
+        let expected=1.-libm::cos(1.);
+        assert!(actual.complete&&actual.range.low<=expected&&actual.range.high>=expected);
+        assert!(actual.partitions<=64);
+        assert_eq!(actual.method,"partitioned-outward-midpoint-and-original-range-enclosure");
+    }
+    #[test]fn actual_trigonometric_event_only_certifies_a_unique_crossing_with_a_strict_rate_proof(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let path=Path{previous:&[0.],previous_velocity:&[1.],current:&[1.],current_velocity:&[1.],dt:1.,cubic:false};
+        let expression=json!({"op":"sin","args":[{"op":"time"}]});
+        let row=json!({"maximumTransitionParameterWidth":0.001,"expression":expression});
+        let crossing=monotone_transition(&row,&path,0.,[Some(true),Some(false)],0.5,&program(),&mut b,&c).unwrap().unwrap();
+        let time=std::f64::consts::PI/6.;
+        assert!(crossing["parameter"][0].as_f64().unwrap()<=time&&crossing["parameter"][1].as_f64().unwrap()>=time);
+        let nonmonotone=json!({"maximumTransitionParameterWidth":0.001,
+            "expression":{"op":"sin","args":[{"op":"mul","args":[4.,{"op":"time"}]}]}});
+        assert!(monotone_transition(&nonmonotone,&path,0.,[Some(false),Some(true)],0.5,&program(),&mut b,&c).unwrap().is_none());
     }
     #[test]fn actual_nonlinear_polynomial_predicate_can_have_a_unique_verified_exit(){
         let q0=[1.];let q1=[3.];let v=[2.];let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1_000_000);

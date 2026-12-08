@@ -1881,6 +1881,15 @@ continuation. No other branch is merged or changed.
   bounds. Inexact cutoffs, contact, integration and device arithmetic
   remain separate. Future source fixtures were not executed.
 
+- Native retained-trajectory conservation observers now independently
+  bound smooth nonlinear flux with both directed range enclosure and a
+  certified midpoint remainder from the true second derivative. Tight
+  source budgets no longer require only a slow rectangle approximation;
+  singular or inconclusive derivatives still fall back without
+  inventing flux. Actual nonlinear event laws can also prove a unique
+  crossing from an independently strict analytic rate over the same
+  retained path. Future source fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
