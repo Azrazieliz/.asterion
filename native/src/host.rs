@@ -141,6 +141,19 @@ pub(crate) fn begin_abi_admission()->Result<AbiAdmission>{
     let allowance=crate::operative::Limits::default().memory_bytes;
     Ok(AbiAdmission(capacity.map(|capacity|ProcessReservation::begin(capacity,allowance)).transpose()?))
 }
+/// Foreign host code must hold this token across the admitted allocation
+/// and its cleanup, not just across the JNI conversion subcall. Without an
+/// explicit host process grant the caller's own ceiling continues to apply.
+#[cfg(target_os="android")]
+pub(crate) fn admit_foreign_memory(bytes:u64)->Result<AbiAdmission>{
+    if bytes==0{return Err("E_TYPE: positive foreign host memory extent".into());}
+    let capacity=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.start();
+    let lease=capacity.map(|cap|ProcessReservation::begin(cap,bytes)).transpose()?;
+    if lease.as_ref().is_some_and(|grant|grant.bytes!=bytes){
+        return Err("E_RESOURCE_EXHAUSTED: foreign host memory overlaps retained native state".into());
+    }
+    Ok(AbiAdmission(lease))
+}
 pub(crate) struct WireHandle{id:u64,process_memory:Option<Arc<ProcessReservation>>,delivered:bool}
 impl WireHandle{
     pub(crate) fn deliver(mut self)->u64{self.delivered=true;self.id}

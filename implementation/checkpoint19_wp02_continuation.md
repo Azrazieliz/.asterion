@@ -201,3 +201,7 @@ The public typed host registry now spends the same explicitly configured process
 ### Accelerator heap callbacks and retained process ownership
 
 The Android Vulkan instance and every created child use the same admitted allocation/reallocation/free callbacks with exact backing extents, including alignment and temporary overlap during growth. Explicit Vulkan buffers, HTP shared client buffers, callback-retained graphs and imported cache bytes now debit the configured Rust process ceiling as well as dispatch workspace. Registration refuses pre-existing accelerator allocations rather than adopting an unaccounted state. Driver/kernel memory that does not use these callbacks is not described as measured. The deferred fixture exercises denied growth, lifetime releases and aggregate contention, without running a driver or test.
+
+### Android foreign host cache and qualification calls
+
+The actual Java cache importer/exporter holds a scoped shared-process credit before allocating its Java buffer and through JNI, digest, staging and cleanup. The separately retained driver cache owns its own exact credit. An unavailable or denied cache transfer no longer deletes intact persisted data. Independent qualification assembly admits the complete input/output workspace before conversion. These paths are source-only; pending JNI exceptions and pressure fixtures have not been executed.

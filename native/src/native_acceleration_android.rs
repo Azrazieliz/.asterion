@@ -1,7 +1,7 @@
 //! Android host binding for generic accelerator configuration and disposable
 //! compiled cache bytes. No file-owned program can call this ambient host API.
 use crate::{native_acceleration as acceleration,Result};
-use jni::{objects::{JByteArray,JClass,JString},sys::{jbyteArray,jint,jlong,jstring},JNIEnv};
+use jni::{objects::{JByteArray,JClass,JObject,JString},sys::{jbyteArray,jint,jlong,jstring},JNIEnv};
 use std::panic::{catch_unwind,AssertUnwindSafe};
 fn boundary<T:Default>(mut env:JNIEnv,f:impl FnOnce(&mut JNIEnv)->Result<T>)->T{match catch_unwind(AssertUnwindSafe(||f(&mut env))){Ok(Ok(value))=>value,other=>{let reason=match other{Ok(Err(error))=>error.to_string(),_=>"E_INTERNAL: accelerator host boundary".to_owned()};let _=env.throw_new("java/io/IOException",reason);T::default()}}}
 const CACHE_PAYLOAD_LIMIT:u64=64<<20;
@@ -22,7 +22,28 @@ fn backend_name(env:&mut JNIEnv<'_>,backend:&JString<'_>)->Result<String>{
     Ok(env.get_string(backend)?.into())
 }
 #[no_mangle]
-pub extern "system" fn Java_org_asterion_runtime_NativeAcceleration_initialize0(env:JNIEnv,_:JClass,path:JString){boundary(env,|env|{let path:String=env.get_string(&path)?.into();acceleration::configure_android_library_directory(&path)})}
+pub extern "system" fn Java_org_asterion_runtime_NativeAcceleration_cacheTransfer0(
+    env:JNIEnv,_:JClass,bytes:jlong,operation:JObject,
+){
+    boundary(env,|env|{
+        let bytes=u64::try_from(bytes)?;
+        if bytes>CACHE_TRANSFER_LIMIT{return Err("E_RESOURCE_EXHAUSTED: Java cache transfer grant".into());}
+        let _foreign=crate::host::admit_foreign_memory(bytes)?;
+        match env.call_method(operation,"run","()V",&[]){
+            Ok(_)=>Ok(()),
+            // Preserve the Java detail; it differentiates damage from a
+            // rejected admission which must not invalidate an existing cache.
+            Err(jni::errors::Error::JavaException)=>Ok(()),
+            Err(error)=>Err(error.into()),
+        }
+    })
+}
+#[no_mangle]
+pub extern "system" fn Java_org_asterion_runtime_NativeAcceleration_initialize0(env:JNIEnv,_:JClass,path:JString){boundary(env,|env|{let (live,_)=crate::android::string_extent(env,&path,64<<10)?;
+    // Initialization may precede process-grant configuration. The directory
+    // conversion is still bounded locally and retains no JNI string copy.
+    if live>1<<20{return Err("E_RESOURCE_EXHAUSTED: Android native library path".into());}
+    let path:String=env.get_string(&path)?.into();acceleration::configure_android_library_directory(&path)})}
 #[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_NativeAcceleration_import0(env:JNIEnv,_:JClass,backend:JString,bytes:JByteArray,workspace:jlong){boundary(env,|env|{
     let _transfer=CACHE_TRANSFER.lock().map_err(|_|"E_INTERNAL: accelerator cache transfer")?;
@@ -51,6 +72,7 @@ pub extern "system" fn Java_org_asterion_runtime_NativeAcceleration_trim0(_:JNIE
 #[no_mangle]
 pub extern "system" fn Java_org_asterion_runtime_NativeAcceleration_assemble0(env:JNIEnv,_:JClass,plan:JString,observations:JString,options:JString,now:jlong,maximum:jlong)->jstring{boundary(env,|env|{
     let maximum=usize::try_from(maximum)?;if maximum==0{return Err("E_RESOURCE: independent qualification assembly memory grant".into());}
+    let _foreign=crate::host::admit_foreign_memory(maximum as u64)?;
     let incoming=[&plan,&observations,&options].into_iter().try_fold(0u64,|sum,value|->Result<u64>{
         let (live,_)=crate::android::string_extent(env,value,maximum as u64)?;
         Ok(sum.checked_add(live).ok_or("E_LIMIT: qualification input conversion workspace")?)
