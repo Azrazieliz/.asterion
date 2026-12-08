@@ -96,6 +96,17 @@ impl TaskOutputWriter{
         self.file.write_at(offset,bytes)?;self.length=self.length.max(next);self.position=next;Ok(())
     }
     pub(crate) fn write(&mut self,bytes:&[u8],b:&mut Budget<'_>)->Result<()>{self.write_at(self.position,bytes,b)}
+    /// Reopen bounded ranges of this owner's private, not-yet-published
+    /// output. Independent codec observers cannot read gaps or another spool.
+    pub(crate) fn observe_range(&mut self,offset:u64,bytes:&mut[u8],b:&mut Budget<'_>)->Result<()>{
+        let count=u64::try_from(bytes.len())?;
+        if count>64<<10||offset.checked_add(count).is_none_or(|end|end>self.length){
+            return Err("E_RANGE: bounded actual private codec observation range".into());
+        }
+        b.charge(count.div_ceil(16)+1,count)?;
+        self.file.read_at(offset,bytes)
+    }
+    pub(crate) fn written_extent(&self)->u64{self.length}
     pub(crate) fn finish(mut self,b:&mut Budget<'_>)->Result<Value>{
         let journal=Journal::open(&self.binding.root,self.binding.policy.clone(),false,b)?;self.binding.live(&journal)?;
         if self.length==0||self.file.len()?!=self.length{return Err("E_INTEGRITY: complete nonempty actual codec output required".into());}

@@ -57,6 +57,10 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let mut control=[0u8;8];control[..4].copy_from_slice(&u32::try_from(frames.len())?.to_be_bytes());
     control[4..].copy_from_slice(&play_count.to_be_bytes());chunk(&mut writer,b"acTL",&[],&control,b)?;
     let mut sequence=0;
+    let reference_resident=u64::try_from(frames.len().checked_mul(64).ok_or("E_LIMIT: APNG frame proofs")?)?;
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reference_resident)
+        .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: retained APNG proof rows")?;
+    let mut reference_digests=Vec::new();reference_digests.try_reserve_exact(frames.len())?;
     for(index,row)in frames.iter().enumerate(){
         if count(&row["index"])?!=index{return Err("E_INTEGRITY: ordered nonduplicated animation frames".into());}
         let handle=&row["retained"];let actual=binding.actual_handle(handle)?;
@@ -86,13 +90,14 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         chunk(&mut writer,b"fcTL",&[],&timing,b)?;
         let mut saw_data=false;
         let mut saw_color=false;
+        let mut source_compressed=Sha256::new();
         loop{
             b.charge(1,0)?;
             let(kind,data,next)=png_span(&bytes,cursor)?;cursor=next;
             match kind{
                 b"sRGB" if !saw_data&&!saw_color&&data==&[0]=>{saw_color=true;}
                 b"IDAT" if saw_color=>{
-                    saw_data=true;
+                    saw_data=true;source_compressed.update(data);
                     if index==0{chunk(&mut writer,b"IDAT",&[],data,b)?;}
                     else{chunk(&mut writer,b"fdAT",&take_sequence(&mut sequence)?,data,b)?;}
                 }
@@ -100,12 +105,15 @@ pub(crate) fn encode(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
                 _=>return Err("E_TYPE: unexpected retained frame chunks; refused to change image interpretation".into()),
             }
         }
+        reference_digests.push(<[u8;32]>::from(source_compressed.finalize()));
     }
     chunk(&mut writer,b"IEND",&[],&[],b)?;
+    let receipt=observe_assembly(&mut writer,canvas,play_count,frames,&reference_digests,b)?;
+    drop(reference_digests);b.limits.memory_bytes+=reference_resident;
     let reference=writer.finish(b)?;
     Ok(json!({"bytes":reference,"sha256":reference["sha256"],"mime":"image/apng","format":"apng",
         "metadata":{"extent":[width,height],"frameCount":frames.len(),"plays":play_count,"exactRationalDelays":true,
-            "sourceFramesReopened":true,"finalIndependentPlaybackAcceptance":"pending"}}))
+            "sourceFramesReopened":true,"byteObservation":receipt,"artisticAcceptance":"pending"}}))
 }
 
 #[cfg(test)]
@@ -120,5 +128,156 @@ mod tests{
         assert!(png_span(&bytes[..bytes.len()-1],next).is_err());
         let mut sequence=u32::MAX;
         assert!(take_sequence(&mut sequence).is_err());
+    }
+}
+
+/// Independently parse bytes back from the task spool. The reader does not use
+/// encoder chunk offsets or the encoder's sequence counter. Every decoded
+/// source has the same ordinary RGBA8 interpretation; exact compressed raster
+/// agreement, reconstructed frame order, full-source blending, zero disposal,
+/// and exact canvas/color contract therefore bind all displayed RGBA samples.
+fn observe_assembly(writer:&mut TaskOutputWriter,canvas:(u32,u32),plays:u32,rows:&[Value],expected:&[[u8;32]],b:&mut Budget<'_>)->Result<Value>{
+    observe_apng(writer.written_extent(),|offset,buffer,b|writer.observe_range(offset,buffer,b),canvas,plays,rows,expected,b)
+}
+fn observe_apng(length:u64,mut read:impl FnMut(u64,&mut[u8],&mut Budget<'_>)->Result<()>,canvas:(u32,u32),plays:u32,
+    rows:&[Value],expected:&[[u8;32]],b:&mut Budget<'_>)->Result<Value>{
+    b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(1<<16).ok_or("E_RESOURCE_EXHAUSTED: APNG observation buffer")?;
+    let result=(||->Result<Value>{
+        let mut marker=[0u8;8];
+        read(0,&mut marker,b)?;
+        if marker!=*b"\x89PNG\r\n\x1a\n"{return Err("E_EXPORT: readback APNG signature".into());}
+        let mut offset=8u64;
+        let mut raster=Sha256::new();
+        let mut buffer=vec![0u8;1<<16];
+        let mut sequence=0u32;
+        let mut frame=None::<usize>;
+        let mut data_bytes=0u64;
+        let mut header=false;let mut srgb=false;let mut animation=false;let mut ended=false;
+        let check_frame=|frame:usize,hash:&mut Sha256,count:u64|->Result<()>{
+            if count==0||expected.get(frame)!=Some(&<[u8;32]>::from(hash.finalize_reset())){
+                return Err("E_EXPORT: actual assembled APNG raster differs from independently decoded retained frame".into());
+            }Ok(())
+        };
+        while offset<length{
+            read(offset,&mut marker,b)?;
+            let n=u64::from(u32::from_be_bytes(marker[..4].try_into()?));
+            let kind=&marker[4..8];
+            let finish=offset.checked_add(12).and_then(|v|v.checked_add(n)).filter(|n|*n<=length).ok_or("E_TRUNCATED: readback APNG frame chunk")?;
+            let data_start=offset+8;
+            let mut crc=0xffff_ffffu32;
+            let mut accumulate=|bytes:&[u8]|for value in bytes{
+                crc^=u32::from(*value);
+                for _ in 0..8{crc=if crc&1==1{(crc>>1)^0xedb8_8320}else{crc>>1};}
+            };
+            accumulate(kind);
+            let take_u32=|value:&[u8]|->Result<u32>{Ok(u32::from_be_bytes(value.try_into()?))};
+            if kind==b"IDAT"||kind==b"fdAT"{
+                let index=frame.ok_or("E_EXPORT: readback APNG data without presentation control")?;
+                let prefix=if index==0&&kind==b"IDAT"{0}else if index>0&&kind==b"fdAT"&&n>=4{
+                    let mut tag=[0u8;4];read(data_start,&mut tag,b)?;
+                    if take_u32(&tag)?!=sequence{return Err("E_EXPORT: actual APNG data ordering".into());}
+                    sequence=sequence.checked_add(1).ok_or("E_LIMIT: APNG observed sequence")?;
+                    accumulate(&tag);4
+                }else{return Err("E_EXPORT: incorrect APNG frame-data role".into());};
+                let mut consumed=prefix;
+                while consumed<n{
+                    let count=usize::try_from((n-consumed).min(buffer.len()as u64))?;
+                    read(data_start+consumed,&mut buffer[..count],b)?;
+                    b.charge(count as u64*10,0)?;
+                    accumulate(&buffer[..count]);raster.update(&buffer[..count]);consumed+=count as u64;
+                }
+                data_bytes=data_bytes.checked_add(n-prefix).ok_or("E_LIMIT: actual APNG compressed coverage")?;
+            }else{
+                let small=usize::try_from(n).ok().filter(|n|*n<=26).ok_or("E_EXPORT: unexpected APNG control extent")?;
+                read(data_start,&mut buffer[..small],b)?;
+                b.charge(small as u64*8+32,0)?;
+                let payload=&buffer[..small];accumulate(payload);
+                match kind{
+                    b"IHDR" if !header&&offset==8&&small==13=>{
+                        if take_u32(&payload[..4])?!=canvas.0||take_u32(&payload[4..8])?!=canvas.1||payload[8..]!=[8,6,0,0,0]{
+                            return Err("E_EXPORT: APNG readback canvas/source predictor".into());}
+                        header=true;
+                    }
+                    b"sRGB" if header&&!srgb&&!animation&&payload==&[0]=>{srgb=true;}
+                    b"acTL" if srgb&&!animation&&small==8=>{
+                        if usize::try_from(take_u32(&payload[..4])?)?!=rows.len()||take_u32(&payload[4..8])?!=plays{
+                            return Err("E_EXPORT: APNG readback play count and frame count".into());}
+                        animation=true;
+                    }
+                    b"fcTL" if animation&&small==26=>{
+                        let next=if let Some(index)=frame{check_frame(index,&mut raster,data_bytes)?;index+1}else{0};
+                        let clock=&rows.get(next).ok_or("E_EXPORT: readback APNG extra frame")?["duration"];
+                        let(numerator,denominator)=crate::owned_codec::rational(clock)?;
+                        if take_u32(&payload[..4])?!=sequence||take_u32(&payload[4..8])?!=canvas.0||take_u32(&payload[8..12])?!=canvas.1
+                            ||payload[12..20]!=[0;8]||u64::from(u16::from_be_bytes(payload[20..22].try_into()?))!=numerator
+                            ||u64::from(u16::from_be_bytes(payload[22..24].try_into()?))!=denominator||payload[24..26]!=[0,0]{
+                            return Err("E_EXPORT: APNG readback presentation clock, order, blend or disposal".into());}
+                        sequence=sequence.checked_add(1).ok_or("E_LIMIT: readback APNG sequence")?;
+                        frame=Some(next);data_bytes=0;
+                    }
+                    b"IEND" if small==0&&finish==length=>{
+                        let index=frame.filter(|i|i+1==rows.len()).ok_or("E_EXPORT: final APNG frame coverage")?;
+                        check_frame(index,&mut raster,data_bytes)?;ended=true;
+                    }
+                    _=>return Err("E_EXPORT: unexpected APNG readback control event".into()),
+                }
+            }
+            let mut crc_bytes=[0u8;4];read(finish-4,&mut crc_bytes,b)?;
+            if take_u32(&crc_bytes)?!=!crc{return Err("E_EXPORT: actual APNG readback chunk CRC".into());}
+            offset=finish;
+        }
+        if !ended{return Err("E_TRUNCATED: actual APNG readback trailer".into());}
+        Ok(json!({"complete":true,"frames":rows.len(),"loopCount":plays,"clock":"exact-rational",
+            "rgba":"equivalent to independently reopened retained PNGs; identical IDAT stream, color, full source layer and no disposal"}))
+    })();
+    b.limits.memory_bytes+=1<<16;
+    result
+}
+
+#[cfg(test)]
+mod readback_tests{
+    use super::*;
+    use std::{io::Write,sync::atomic::AtomicBool};
+    fn independent_fixture(durations:[u16;2])->(Vec<u8>,Vec<[u8;32]>){
+        let mut bytes=b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut append=|kind:&[u8;4],value:&[u8]|{
+            bytes.extend_from_slice(&(value.len()as u32).to_be_bytes());
+            bytes.extend_from_slice(kind);bytes.extend_from_slice(value);
+            let mut crc=0xffff_ffffu32;
+            for x in kind.iter().chain(value){crc^=u32::from(*x);
+                for _ in 0..8{crc=if crc&1==1{crc>>1^0xedb8_8320}else{crc>>1};}}
+            bytes.extend_from_slice(&(!crc).to_be_bytes());
+        };
+        let canvas=[0,0,0,1,0,0,0,1];
+        let mut header=canvas.to_vec();header.extend([8,6,0,0,0]);
+        append(b"IHDR",&header);append(b"sRGB",&[0]);append(b"acTL",&[0,0,0,2,0,0,0,1]);
+        let mut hashes=Vec::new();
+        for (frame,delay) in durations.into_iter().enumerate(){
+            let mut control=(frame as u32).to_be_bytes().to_vec();
+            control.extend(canvas);control.extend([0;8]);control.extend(delay.to_be_bytes());control.extend([0,100,0,0]);append(b"fcTL",&control);
+            let mut deflate=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::fast());
+            deflate.write_all(&[0,frame as u8*255,0,0,255]).unwrap();
+            let raster=deflate.finish().unwrap();
+            hashes.push(<[u8;32]>::from(Sha256::digest(&raster)));
+            if frame==0{append(b"IDAT",&raster);}else{let mut body=2u32.to_be_bytes().to_vec();body.extend(raster);append(b"fdAT",&body);}
+        }
+        append(b"IEND",&[]);(bytes,hashes)
+    }
+    #[test]
+    fn actual_stream_readback_rejects_retimed_frames_even_with_valid_chunk_checksums(){
+        let cancel=AtomicBool::new(false);
+        let rows=[json!({"duration":{"numerator":7,"denominator":100}}),json!({"duration":{"numerator":9,"denominator":100}})];
+        let observe=|clock:[u16;2],plays:u32|{
+            let (bytes,hashes)=independent_fixture(clock);
+            let mut b=Budget::new(crate::operative::Limits{work:1<<22,read_bytes:1<<20,output_bytes:1<<20,
+                memory_bytes:32<<20,depth:64,branches:10_000},&cancel);
+            observe_apng(bytes.len()as u64,|offset,buffer,_|{
+                let start=usize::try_from(offset)?;let end=start.checked_add(buffer.len()).ok_or("test range")?;
+                buffer.copy_from_slice(bytes.get(start..end).ok_or("test extent")?);Ok(())
+            },(1,1),plays,&rows,&hashes,&mut b)
+        };
+        assert_eq!(observe([7,9],1).unwrap()["frames"],2);
+        assert!(observe([8,9],1).is_err());
+        assert!(observe([7,9],0).is_err());
     }
 }

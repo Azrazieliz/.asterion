@@ -206,10 +206,14 @@ continuation. No other branch is merged or changed.
   hash, invokes all selected K06 closure verifiers, and streams one reopened
   PNG at a time into exact-clock APNG using the existing task writer.
   See `asterion/owned/spatial_animation_continuation_native.py` and
-  `native/src/owned_animation_stream.rs`. This does not stage the numerical
-  solve itself, accept long image-native generation, or independently reopen
-  the final assembled APNG yet. Existing ordinary exports remain intact;
-  staged rendering currently chooses APNG only.
+  `native/src/owned_animation_stream.rs`. Before publication an independent
+  bounded reader now reopens the actual private APNG spool and checks every
+  frame's order, clock, color/canvas and composition profile, chunk integrity,
+  complete compressed raster equivalence to the reopened source PNG, and
+  playback count. Future valid-CRC retiming and playback fixtures are authored
+  but unexecuted. This does not stage the numerical solve or long image-native
+  generation. Existing ordinary exports remain intact; staged rendering
+  currently chooses APNG only.
 
 ## Open entry points
 
