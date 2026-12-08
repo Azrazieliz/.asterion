@@ -90,40 +90,102 @@ fn globally_closed(schedule:&Schedule<'_>,state:&[f64],tolerance:f64,b:&mut Budg
     })();
     b.live_bytes=live;result
 }
+pub(super) enum Progress{Unresolved,Yielded(Value),Seed(Vec<f64>,Value)}
+fn checkpoint_scope(schedule:&Schedule<'_>,settings:&Value,start:&[f64],b:&mut Budget,c:&AtomicBool)->Result<String>{
+    use sha2::{Digest,Sha256};
+    let mut sha=Sha256::new();
+    sha.update(b"asterion.periodic-multiple-shooting-scope/1");
+    let mut absorb=|value:&Value,b:&mut Budget|->Result<()>{
+        let available=b.max_bytes.saturating_sub(b.live_bytes);
+        let (native,canonical)=crate::native_program::canonical_extent(value,available,0)?;
+        let workspace=native.checked_mul(3).and_then(|v|v.checked_add(canonical.checked_mul(3)?))
+            .and_then(|v|v.checked_add(1024)).ok_or("E_LIMIT: retained periodic boundary checkpoint input identity")?;
+        b.reserve(workspace)?;
+        let result=(||->Result<()>{
+            b.charge(native.checked_add(canonical).ok_or("E_LIMIT: native periodic boundary checkpoint identity work")?,c)?;
+            let exact=crate::operative::canonical(value)?;
+            sha.update(u64::try_from(exact.len())?.to_be_bytes());sha.update(exact);Ok(())
+        })();
+        b.release(workspace);result
+    };
+    absorb(schedule.program,b)?;absorb(settings,b)?;
+    absorb(&schedule.inputs["fixed"],b)?;absorb(&schedule.inputs["stateScale"],b)?;
+    absorb(&schedule.inputs["forceScale"],b)?;
+    for step in schedule.steps{absorb(step,b)?;}
+    drop(absorb);
+    b.charge(bytes(start.len(),8)?,c)?;
+    for value in start{sha.update(value.to_bits().to_be_bytes());}
+    b.reserve(128)?;Ok(format!("{:x}",sha.finalize()))
+}
 pub(super) fn try_close(schedule:&Schedule<'_>,settings:&Value,start:&[f64],b:&mut Budget,c:&AtomicBool)->Result<Option<(Vec<f64>,Value)>>{
-    let Some(raw)=super::super::optional(settings,"multipleShooting")else{return Ok(None);};
+    match run(schedule,settings,start,None,false,b,c)?{
+        Progress::Unresolved=>Ok(None),Progress::Seed(seed,receipt)=>Ok(Some((seed,receipt))),
+        Progress::Yielded(_)=>Err("E_INVARIANT: an unstaged multiple-shooting attempt cannot yield".into()),
+    }
+}
+pub(super) fn run(schedule:&Schedule<'_>,settings:&Value,start:&[f64],resume:Option<&Value>,staged:bool,
+    b:&mut Budget,c:&AtomicBool)->Result<Progress>{
+    let Some(raw)=super::super::optional(settings,"multipleShooting")else{return Ok(Progress::Unresolved);};
     let policy=policy(raw)?;
-    if schedule.clocks.is_none()||schedule.steps.len()<2{return Ok(None);}
+    if schedule.clocks.is_none()||schedule.steps.len()<2{
+        if resume.is_some(){return Err("E_BINDING: a multiple-shooting frontier needs its original exact block clock".into());}
+        return Ok(Progress::Unresolved);
+    }
     let tolerance=real(&settings["residualTolerance"])?;
-    if globally_closed(schedule,start,tolerance,b,c)?{return Ok(None);}
+    if resume.is_none()&&globally_closed(schedule,start,tolerance,b,c)?{return Ok(Progress::Unresolved);}
+    let scope=if staged{Some(checkpoint_scope(schedule,settings,start,b,c)?)}else{None};
     let base=b.live_bytes;
-    let result=(||->Result<Option<(Vec<f64>,Value)>>{
+    let result=(||->Result<Progress>{
         let stride=start.len();
         let count=(policy.variables/stride).min(policy.blocks).min(schedule.steps.len());
-        if count<2{return Ok(None);}
+        if count<2{
+            if resume.is_some(){return Err("E_BINDING: a periodic boundary checkpoint no longer has its original block admission".into());}
+            return Ok(Progress::Unresolved);
+        }
         let total=count.checked_mul(stride).ok_or("E_LIMIT: actual independent periodic knot extent")?;
         let mut indices=Vec::new();indices.try_reserve_exact(count+1)?;
         for i in 0..=count{indices.push(i.checked_mul(schedule.steps.len()).ok_or("E_LIMIT: exact periodic block partition")?/count);}
         let blocks=Blocks{schedule,indices,stride};
         b.reserve(bytes(total,256)?.checked_add(bytes(policy.iterations,1024)?).ok_or("E_LIMIT: actual periodic boundary workspace")?)?;
         let mut knots=Vec::new();knots.try_reserve_exact(total)?;
-        knots.extend_from_slice(start);
-        for (i,pin) in &schedule.fixed{knots[*i]=*pin;}
-        for block in 0..count-1{
-            let live=b.live_bytes;
-            let offset=block*stride;
-            let next=blocks.integrate(block,&knots[offset..offset+stride],b,c)?;
-            knots.extend(next);b.live_bytes=live;
+        let mut trace=Vec::new();trace.try_reserve_exact(policy.iterations.checked_add(1).ok_or("E_LIMIT: retained periodic boundary history")?)?;
+        if let Some(resume)=resume{
+            if !staged||resume["schema"]!="asterion.native-periodic-boundary-frontier/1"||
+                resume["sourceScope"].as_str()!=scope.as_deref()||resume["blockStepBoundaries"]!=json!(&blocks.indices){
+                return Err("E_BINDING: actual multiple-shooting checkpoint belongs to a different source schedule or policy".into());
+            }
+            let state=resume["knotsBits"].as_array().filter(|v|v.len()==total).ok_or("E_SHAPE: actual journaled periodic knots")?;
+            for value in state{b.charge(16,c)?;knots.push(super::exact_float(value)?);}
+            let history=resume["trace"].as_array().filter(|v|!v.is_empty()&&v.len()<=policy.iterations)
+                .ok_or("E_SCOPE: actual journaled periodic boundary iteration")?;
+            for (i,entry) in history.iter().enumerate(){
+                if size(&entry["iteration"])?!=i||real(&entry["maximumScaledBlockLinkResidual"])?<0.{
+                    return Err("E_BINDING: actual multiple-shooting residual history is not ordered".into());
+                }
+                trace.push(super::copy(entry,b,c)?);
+            }
+            for (i,pin) in &schedule.fixed{
+                if knots[*i].to_bits()!=pin.to_bits(){return Err("E_BINDING: native periodic boundary checkpoint changed a pinned gauge".into());}
+            }
+        }else{
+            knots.extend_from_slice(start);
+            for (i,pin) in &schedule.fixed{knots[*i]=*pin;}
+            for block in 0..count-1{
+                let live=b.live_bytes;
+                let offset=block*stride;
+                let next=blocks.integrate(block,&knots[offset..offset+stride],b,c)?;
+                knots.extend(next);b.live_bytes=live;
+            }
         }
         let variables=(0..total).filter(|i|!schedule.fixed.iter().any(|(fixed,_)|i==fixed)).collect::<Vec<_>>();
         let columns=variables.len();
-        if columns==0{return Ok(None);}
+        if columns==0{return Ok(Progress::Unresolved);}
         let degree=columns.checked_mul(columns).ok_or("E_LIMIT: actual periodic boundary normal matrix extent")?;
         let jac_size=columns.checked_mul(total).ok_or("E_LIMIT: exact periodic boundary residual Jacobian extent")?;
         let differences=real(&settings["differenceStep"])?;
         let pivot=real(&settings["pivotTolerance"])?;
-        let mut trace=Vec::new();
-        for iteration in 0..=policy.iterations{
+        let from=trace.len();
+        for iteration in from..=policy.iterations{
             let live=b.live_bytes;
             let next=(||->Result<Option<Vec<f64>>>{
                 let residual=blocks.residual(&knots,b,c)?;
@@ -191,22 +253,36 @@ pub(super) fn try_close(schedule:&Schedule<'_>,settings:&Value,start:&[f64],b:&m
             })();
             b.live_bytes=live;
             match next?{
-                Some(candidate)=>{knots=candidate;}
+                Some(candidate)=>{
+                    knots=candidate;
+                    if staged{
+                        b.reserve(bytes(knots.len(),96)?.checked_add(bytes(trace.len(),1024)?)
+                            .and_then(|v|v.checked_add(4096)).ok_or("E_LIMIT: actual journaled multiple-shooting candidate")?)?;
+                        return Ok(Progress::Yielded(json!({"schema":"asterion.native-periodic-boundary-frontier/1",
+                            "sourceScope":scope,"blockStepBoundaries":blocks.indices,
+                            "knotsBits":knots.iter().map(|value|format!("{:016x}",value.to_bits())).collect::<Vec<_>>(),
+                            "trace":trace})));
+                    }
+                }
                 None=>break,
             }
         }
         let residual=blocks.residual(&knots,b,c)?;
         let maximum=maximum(&residual);
-        if maximum>tolerance||!globally_closed(schedule,&knots[..stride],tolerance,b,c)?{return Ok(None);}
+        if maximum>tolerance||!globally_closed(schedule,&knots[..stride],tolerance,b,c)?{return Ok(Progress::Unresolved);}
         let answer=knots[..stride].to_vec();
         let receipt=json!({"state":"independent-periodic-boundary-seed-found","actualBlockStepBoundaries":blocks.indices,
             "maximumScaledBlockLinkResidual":maximum,"trace":trace,"replayUsesSingleActualTrajectory":true,
             "endpointBlending":false,"requiresIndependentContinuousReplay":true});
-        Ok(Some((answer,receipt)))
+        Ok(Progress::Seed(answer,receipt))
     })();
     b.live_bytes=base;
-    if let Ok(Some((seed,receipt)))=&result{b.reserve(bytes(seed.capacity(),8)?.checked_add(super::held(receipt,b,c)?)
-        .ok_or("E_LIMIT: actual periodic boundary accepted seed and receipt")?)?;}
+    match result.as_ref(){
+        Ok(Progress::Seed(seed,receipt))=>b.reserve(bytes(seed.capacity(),8)?.checked_add(super::held(receipt,b,c)?)
+            .ok_or("E_LIMIT: actual periodic boundary accepted seed and receipt")?)?,
+        Ok(Progress::Yielded(frontier))=>b.reserve(super::held(frontier,b,c)?)?,
+        _=>{},
+    }
     result
 }
 
@@ -235,6 +311,23 @@ mod fixtures{
         assert!(globally_closed(&schedule,&initial,1e-8,&mut b,&c)?);
         assert_eq!(receipt["actualBlockStepBoundaries"],json!([0,1,2]));
         assert_eq!(receipt["endpointBlending"],false);
+        let Progress::Yielded(ref mut first)=run(&schedule,&settings,&[0.,0.],None,true,&mut b,&c)?else{
+            return Err("fixture first real multiple shooting candidate should be resumable".into());
+        };
+        let mut wrong=first.clone();wrong["sourceScope"]=json!("another-boundary");
+        assert!(run(&schedule,&settings,&[0.,0.],Some(&wrong),true,&mut b,&c).is_err());
+        let mut resumed=None;
+        for _ in 0..8{
+            match run(&schedule,&settings,&[0.,0.],Some(&*first),true,&mut b,&c)?{
+                Progress::Yielded(next)=>*first=next,
+                Progress::Seed(candidate,report)=>{resumed=Some((candidate,report));break;},
+                Progress::Unresolved=>return Err("fixture staged boundary lost its actual known solution".into()),
+            }
+        }
+        let (candidate,report)=resumed.ok_or("fixture native multiple stepping did not finish in its own budget")?;
+        assert_eq!(candidate.iter().map(|value|value.to_bits()).collect::<Vec<_>>(),
+                   initial.iter().map(|value|value.to_bits()).collect::<Vec<_>>());
+        assert_eq!(report["trace"],receipt["trace"]);
         Ok(())
     }
 }

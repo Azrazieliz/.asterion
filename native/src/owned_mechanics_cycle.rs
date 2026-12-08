@@ -226,12 +226,33 @@ fn shooting(program:&Value,inputs:&Value,staged:bool,b:&mut Budget,c:&AtomicBool
             "trace":trace.iter().map(|(iteration,maximum)|json!({"iteration":iteration,"residualBits":format!("{:016x}",maximum.to_bits())}))
                 .collect::<Vec<_>>(),"finalize":finalize||trace.len()==iterations,"replay":null},"solution":null}));
     }
-    let restored_boundary=if staged{&inputs["frontier"]["multipleShooting"]}else{&Value::Null};
+    static EMPTY_BOUNDARY:Value=Value::Null;
+    let restored_boundary=if staged{&inputs["frontier"]["multipleShooting"]}else{&EMPTY_BOUNDARY};
     let mut boundary_receipt=if restored_boundary.is_null(){Value::Null}else{copy(restored_boundary,b,c)?};
+    let boundary_frontier=if staged{super::optional(&inputs["frontier"],"multipleShootingFrontier")}else{None};
+    if boundary_frontier.is_some()&&(!allow_boundary||!finalize||!inputs["frontier"]["replay"].is_null()||!boundary_receipt.is_null()){
+        return Err("E_BINDING: an unfinished multiple-shooting frontier cannot masquerade as final replay".into());
+    }
     if allow_boundary&&boundary_receipt.is_null()&&(!staged||inputs["frontier"]["replay"].is_null()){
-        if let Some((candidate,receipt))=multiple_shooting::try_close(&schedule,settings,&initial,b,c)?{
-            let retained=bytes(initial.capacity(),8)?;drop(initial);b.release(retained);
-            initial=candidate;boundary_receipt=receipt;
+        let boundary=if staged{multiple_shooting::run(&schedule,settings,&initial,boundary_frontier,true,b,c)?}
+        else{match multiple_shooting::try_close(&schedule,settings,&initial,b,c)?{
+            Some((seed,receipt))=>multiple_shooting::Progress::Seed(seed,receipt),
+            None=>multiple_shooting::Progress::Unresolved,
+        }};
+        match boundary{
+            multiple_shooting::Progress::Seed(candidate,receipt)=>{
+                let retained=bytes(initial.capacity(),8)?;drop(initial);b.release(retained);
+                initial=candidate;boundary_receipt=receipt;
+            },
+            multiple_shooting::Progress::Yielded(frontier)=>{
+                b.reserve(bytes(variables,96)?.checked_add(bytes(trace.len(),1024)?).and_then(|v|v.checked_add(8192))
+                    .ok_or("E_LIMIT: actual retained periodic boundary checkpoint owner")?)?;
+                return Ok(json!({"state":"yielded","frontier":{"schema":"asterion.native-periodic-shooting-frontier/1",
+                    "candidateBits":initial.iter().map(|value|format!("{:016x}",value.to_bits())).collect::<Vec<_>>(),
+                    "trace":inputs["frontier"]["trace"],"finalize":true,"replay":null,"multipleShootingFrontier":frontier},
+                    "solution":null}));
+            },
+            multiple_shooting::Progress::Unresolved=>{},
         }
     }
     let(final_state,history,steps_converged,error)=if staged{

@@ -1930,9 +1930,10 @@ continuation. No other branch is merged or changed.
   rotation winding distinct, and only supplies a seed if one full
   uninterrupted coupled replay closes. Existing independent
   verification and journaled final frame replay remain mandatory.
-  This fallback's finite optimization is one bounded source phase,
-  not a claim of resumable interruption inside its dense solve.
-  Future source fixtures were not executed.
+  Long staged solves now retain authenticated exact binary64 knots
+  and residual history between accepted outer iterations, pinned to
+  the actual source clock, forces, grants and gauges. An individual
+  dense linear solve remains atomic. Future source fixtures were not executed.
 
 - The measured stitched Character body now has an explicit independent
   conventional reopen and an exact native rig-binding port. Recorded
