@@ -91,3 +91,7 @@ A common-version read admits the signed decision's canonical hash/signature and 
 ### Still open
 
 ASRC-010: account for remaining helper/accelerator and third-party codec scratch, exact live retained bytes in the less-used direct paths, and standalone output availability after a known-durable mutation. ASRC-011: finish authenticated remote multi-authority delivery and recovery faults, broader replay and revocation boundary reconciliation, and independent cross-owner fault fixture coverage. Source fixtures are unexecuted by instruction; physical memory, storage, crash-restart and acceptance behavior remain deferred. WP03 has not started.
+
+## ASRC-011: authorized remote decision replay
+
+A coordinator durably stages its exact signed participant receipts before exposing the common decision. A recipient verifies both signatures, its address, the full vote set, exact local prepare and its retention before persisting a replayable decision packet. Local recovery checks current admission and never claims all participants are current. Two-store future fixtures cover different recipient, partial visibility, offline recovery and idempotent replay.

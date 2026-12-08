@@ -52,7 +52,7 @@ pub trait Admission {
     }
 
 }
-fn identifier(id:&str)->Result<()> {
+pub(crate) fn identifier(id:&str)->Result<()> {
     if id.is_empty()||id.len()>160||!id.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_')) {
         return Err("E_TYPE: journal identifier".into());
     }Ok(())
@@ -606,6 +606,41 @@ impl Journal {
         b.with_memory_cap(free,|b|admit_recovery_report(
             json!({"transaction":id,"decision":decision,"vector":vector}),true,b))
     }
+    fn outbox_path(&self,id:&str,participant:&str)->Result<PathBuf>{
+        identifier(id)?;identifier(participant)?;
+        // Hash the framed pair instead of joining untrusted labels with a
+        // delimiter (a-b/c and a/b-c must not share a durable pathname).
+        let digest=digest("transaction-outbox-entry/v1",&json!([id,participant]))?;
+        Ok(self.root.join(format!("outbox-{digest}.json")))
+    }
+    /// Called only after the package adapter authenticated the entire receipt
+    /// set. Keep all exact deliveries before the common decision is visible.
+    /// Any interruption before that point leaves private, non-deliverable intent.
+    pub(crate) fn record_coordinator_outbox(&self,id:&str,decision:&Value,receipts:&serde_json::Map<String,Value>,
+        b:&mut Budget<'_>)->Result<()>{
+        identifier(id)?;
+        self.exclusive(||{
+            let common=self.root.join(format!("coordinator-{id}.json"));
+            if common.try_exists()?{durable_new(&common,decision,b)?;}
+            for(participant,receipt)in receipts{
+                b.charge(1,0)?;
+                durable_new(&self.outbox_path(id,participant)?,receipt,b)?;
+            }
+            b.check()?;
+            durable_new(&common,decision,b)
+        })
+    }
+    pub(crate) fn coordinator_delivery_bounded(&self,id:&str,participant:&str,b:&mut Budget<'_>)->Result<Option<(Value,Value)>>{
+        let path=self.outbox_path(id,participant)?;
+        self.exclusive(||{
+            let common=self.root.join(format!("coordinator-{id}.json"));
+            if !common.try_exists()?||!path.try_exists()?{return Ok(None);}
+            let common=read_json_bounded(&common,64<<20,b)?;
+            let free=recovery_free(b,recovery_value_bytes(&common,b)?)?;
+            let receipt=b.with_memory_cap(free,|b|read_json_bounded(&path,64<<20,b))?;
+            Ok(Some((common,receipt)))
+        })
+    }
     /// The coordinator's signed common decision precedes every delivery. A
     /// retry may replay these exact bytes but cannot change a COMMIT to ABORT.
     pub(crate) fn record_coordinator_delivery(&self,id:&str,decision:&Value,receipt:&DecisionReceipt,
@@ -616,12 +651,18 @@ impl Journal {
             Self::require_decision_matches(&raw,id,receipt)?;
             if receipt.decision==Decision::Commit{self.require_retention(&raw,id,b)?;}
             a.verify_common_delivery(decision,receipt,b)?;
+            let common=self.root.join(format!("coordinator-{id}.json"));
+            let published=self.root.join(format!("decision-{id}.json"));
+            let receipt=serde_json::to_value(receipt)?;
+            // Reject conflicting durable history before staging new intent.
+            if common.try_exists()?{durable_new(&common,decision,b)?;}
+            if published.try_exists()?{durable_new(&published,&receipt,b)?;}
             b.check()?;
             // Retain the already signed local receipt first. If interrupted
             // here, recovery cannot apply it until the common record exists.
-            durable_new(&self.root.join(format!("delivery-{id}.json")),&serde_json::to_value(receipt)?,b)?;
+            durable_new(&self.root.join(format!("delivery-{id}.json")),&receipt,b)?;
             b.check()?;
-            durable_new(&self.root.join(format!("coordinator-{id}.json")),decision,b)
+            durable_new(&common,decision,b)
         })
     }
     pub fn record_coordinator(&self,id:&str,decision:&Value)->Result<()> {

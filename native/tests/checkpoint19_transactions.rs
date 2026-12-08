@@ -182,7 +182,8 @@ fn joint_current_resolution_blocks_partial_delivery_and_requires_both_actual_sou
     let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
     let keys=BTreeMap::from([(a.namespace.to_string(),vec![hex(&a.key.verifying_key().to_bytes())]),(b.namespace.to_string(),vec![hex(&b.key.verifying_key().to_bytes())])]);
     let files_a=BTreeMap::from([(a.namespace.to_string(),a.path.clone())]);let files_b=BTreeMap::from([(b.namespace.to_string(),b.path.clone())]);
-    let q=json!({"operation":"coherentState","journal":path_a,"participant":"store-a","files":files_a,"trustedKeys":keys,
+    let mut coherent_limits=Limits::default();coherent_limits.work=200_000_000;
+    let q=json!({"operation":"coherentState","journal":path_a,"participant":"store-a","files":files_a,"trustedKeys":keys,"budget":coherent_limits,
         "coordinators":[a.namespace.to_string()],"transaction":"joint-current","coordinatorJournal":path_a,"participants":{
             "store-a":{"journal":path_a,"files":files_a},"store-b":{"journal":path_b,"files":files_b}}});
     assert!(asterion_store::native_transactions::request(&q,&cancel).unwrap_err().to_string().contains("E_PENDING"));
@@ -408,5 +409,81 @@ fn report_exhaustion_after_roll_forward_preserves_exact_durable_completion()->Re
     assert_eq!(journal.current()?,next);
     assert_eq!(journal.completion_vector_bounded(&r,&authority,&mut b)?,Some(next));
     assert!(journal.recover(&authority)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn authenticated_remote_outbox_replays_exact_cross_owner_decision_without_coordinator_online()->Result<()>{
+    use asterion_store::native_transactions::request;
+    let root=tempfile::tempdir()?;
+    let a=fixture(&root.path().join("remote-a.asterion"),112)?;
+    let b=fixture(&root.path().join("remote-b.asterion"),113)?;
+    let path_a=root.path().join("participant-a");let path_b=root.path().join("participant-b");
+    let coordinator=root.path().join("coordinator");
+    let ja=Journal::open(&path_a)?;let jb=Journal::open(&path_b)?;
+    ja.initialize(BTreeMap::from([(a.namespace.to_string(),a.old.to_string())]),|_|Ok(()))?;
+    jb.initialize(BTreeMap::from([(b.namespace.to_string(),b.old.to_string())]),|_|Ok(()))?;
+    let pa=proposal("remote-common",ja.current()?,&a,&[&a],&a)?;
+    let pb=proposal("remote-common",jb.current()?,&b,&[&b],&a)?;
+    let mut aa=admission(&[&a,&b],&a);aa.participant="store-a".into();
+    let mut ab=admission(&[&a,&b],&a);ab.participant="store-b".into();
+    let cancel=AtomicBool::new(false);let mut limits=Limits::default();limits.work=200_000_000;
+    let mut budget=Budget::new(limits.clone(),&cancel);
+    let va=ja.prepare(&pa,&aa,&mut budget)?;let vb=jb.prepare(&pb,&ab,&mut budget)?;
+    let votes=BTreeMap::from([("store-a".to_owned(),va.clone()),("store-b".to_owned(),vb.clone())]);
+    let body=json!({"transaction":"remote-common","decision":"commit","proposals":votes,"votes":votes});
+    let common=json!({"coordinator":a.namespace.to_string(),"body":body,"proof":proof(&a.key,"coordinator-decision",&body)?});
+    let receipt=|vote:&str|->Result<Value>{
+        let mut r=DecisionReceipt{transaction:"remote-common".into(),proposal_digest:vote.into(),coordinator:a.namespace.to_string(),
+            decision:Decision::Commit,participants:votes.clone(),signature:Value::Null};
+        let mut signed=serde_json::to_value(&r)?;signed.as_object_mut().ok_or("receipt")?.remove("signature");
+        r.signature=proof(&a.key,"transaction-decision",&signed)?;Ok(serde_json::to_value(r)?)
+    };
+    let ra=receipt(&va)?;let rb=receipt(&vb)?;
+    let hex=|bytes:&[u8]|bytes.iter().map(|b|format!("{b:02x}")).collect::<String>();
+    let keys=BTreeMap::from([(a.namespace.to_string(),vec![hex(&a.key.verifying_key().to_bytes())]),
+        (b.namespace.to_string(),vec![hex(&b.key.verifying_key().to_bytes())])]);
+    let files_a=BTreeMap::from([(a.namespace.to_string(),a.path.clone())]);
+    let files_b=BTreeMap::from([(b.namespace.to_string(),b.path.clone())]);
+    let base=|operation:&str,journal:&Path,participant:&str,files:Value|json!({
+        "operation":operation,"journal":journal,"participant":participant,"files":files,
+        "trustedKeys":keys,"coordinators":[a.namespace.to_string()],"transaction":"remote-common",
+        "transactionGrant":true,"budget":limits
+    });
+    let mut seal=base("recordCoordinatorOutbox",&coordinator,"store-a",json!({}));
+    seal["record"]=common.clone();seal["receipts"]=json!({"store-a":ra,"store-b":ra});
+    assert!(request(&seal,&cancel).unwrap_err().to_string().contains("recipient"));
+    assert!(!coordinator.join("coordinator-remote-common.json").exists());
+    seal["receipts"]=json!({"store-a":ra,"store-b":rb});
+    assert_eq!(request(&seal,&cancel)?["status"],"coordinator_outbox_staged");
+    let da=request(&base("coordinatorDelivery",&coordinator,"store-a",json!({})),&cancel)?["delivery"].clone();
+    let db=request(&base("coordinatorDelivery",&coordinator,"store-b",json!({})),&cancel)?["delivery"].clone();
+    let mut stage_a=base("stageDecisionDelivery",&path_a,"store-a",json!(files_a));
+    let mut stage_b=base("stageDecisionDelivery",&path_b,"store-b",json!(files_b));
+    stage_b["delivery"]=da.clone();assert!(request(&stage_b,&cancel).unwrap_err().to_string().contains("participant"));
+    stage_a["delivery"]=da;assert_eq!(request(&stage_a,&cancel)?["status"],"participant_delivery_staged");
+    assert_eq!(ja.current()?.heads[&a.namespace.to_string()],a.old.to_string());
+    let recover_a=base("recover",&path_a,"store-a",json!(files_a));
+    request(&recover_a,&cancel)?;
+    let mut coherent=base("coherentState",&coordinator,"store-a",json!({}));
+    coherent["coordinatorJournal"]=json!(coordinator);
+    coherent["participants"]=json!({"store-a":{"journal":path_a,"files":files_a},"store-b":{"journal":path_b,"files":files_b}});
+    assert!(request(&coherent,&cancel).unwrap_err().to_string().contains("E_PENDING"));
+    stage_b["delivery"]=db;request(&stage_b,&cancel)?;
+    let offline=root.path().join("coordinator-offline");std::fs::rename(&coordinator,&offline)?;
+    drop(jb);
+    let recover_b=base("recover",&path_b,"store-b",json!(files_b));
+    let completed=request(&recover_b,&cancel)?;
+    assert_eq!(completed["recovery"][0]["decision"],"commit");
+    let jb=Journal::open(&path_b)?;let visible=jb.current()?;
+    assert_eq!(visible.heads[&b.namespace.to_string()],b.new.to_string());
+    request(&stage_b,&cancel)?;
+    assert_eq!(request(&recover_b,&cancel)?["recovery"],json!([]));
+    assert_eq!(jb.current()?,visible);
+    std::fs::rename(&offline,&coordinator)?;
+    let current=request(&coherent,&cancel)?;
+    assert_eq!(current["status"],"coherent_current");
+    assert_eq!(current["heads"][a.namespace.to_string()],a.new.to_string());
+    assert_eq!(current["heads"][b.namespace.to_string()],b.new.to_string());
     Ok(())
 }

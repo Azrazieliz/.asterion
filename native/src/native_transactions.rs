@@ -3,7 +3,7 @@
 //! vectors/decisions; it is not a library knowledge or execution service.
 use crate::{native_session::verify_statement,native_construct,
     neutral::{ChunkRead,identity::{Digest,NamespaceId,SemanticId,TrustedKeys},container::{Reader,ReadLimits},merkle::MerkleMap},
-    operative::{self,Budget,Limits,transactions::{Admission,HeadVector,ReadGuard,Proposal,DecisionReceipt,Journal}},Result};
+    operative::{self,Budget,Limits,transactions::{Admission,Decision,HeadVector,ReadGuard,Proposal,DecisionReceipt,Journal}},Result};
 use serde_json::{json,Value};
 use std::{cell::RefCell,collections::{BTreeMap,BTreeSet},path::{Path,PathBuf},str::FromStr,sync::atomic::AtomicBool};
 
@@ -274,6 +274,62 @@ impl Admission for PackageAdmission{
     }
 
 }
+const DECISION_DELIVERY_SCHEMA:&str="asterion.transaction-decision-delivery/v1";
+struct AuthenticatedCommon<'a>{
+    transaction:&'a str,coordinator:&'a str,decision:Decision,votes:&'a serde_json::Map<String,Value>,
+}
+fn verify_delivery_signature(authority:&PackageAdmission,issuer:&str,domain:&str,body:&Value,proof:&Value,b:&mut Budget<'_>)->Result<()>{
+    let (native,encoded)=crate::native_program::canonical_extent(body,b.limits.memory_bytes,0)?;
+    let proof_extent=crate::native_program::value_bytes(proof,b.limits.memory_bytes,0)?;
+    if native.checked_mul(2).and_then(|n|n.checked_add(8192)).and_then(|n|n.checked_add(proof_extent))
+        .is_none_or(|n|n>b.limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: signed delivery projection".into());}
+    b.charge(encoded.checked_mul(2).and_then(|n|n.checked_add(proof_extent)).and_then(|n|n.checked_add(6_400_000))
+        .ok_or("E_LIMIT: delivery verification work")?,0)?;
+    verify_statement(&authority.trust,issuer,domain,body,proof)?;
+    Ok(())
+}
+fn authenticated_common<'a>(common:&'a Value,authority:&PackageAdmission,b:&mut Budget<'_>)->Result<AuthenticatedCommon<'a>>{
+    let coordinator=operative::field(common,"coordinator")?;
+    if !authority.coordinators.contains(coordinator){return Err("E_AUTHORITY: delivery coordinator is not granted".into());}
+    let body=&common["body"];let transaction=operative::field(body,"transaction")?;
+    operative::transactions::identifier(transaction)?;
+    let decision=match body["decision"].as_str(){
+        Some("commit")=>Decision::Commit,Some("abort")=>Decision::Abort,_=>return Err("E_TYPE: coordinator delivery decision".into()),
+    };
+    let proposals=body["proposals"].as_object().filter(|entries|!entries.is_empty()&&entries.len()<=1024)
+        .ok_or("E_LIMIT: bounded coordinator participant set")?;
+    let votes=body["votes"].as_object().ok_or("E_TYPE: exact common delivery votes")?;
+    if votes.iter().any(|(id,vote)|proposals.get(id)!=Some(vote))||(decision==Decision::Commit&&proposals!=votes){
+        return Err("E_INTEGRITY: common delivery lacks exact participant prepare votes".into());
+    }
+    for(participant,digest)in proposals{
+        b.charge(1,0)?;
+        operative::transactions::identifier(participant)?;
+        Digest::from_str(digest.as_str().ok_or("E_TYPE: prepared proposal digest")?)?;
+    }
+    verify_delivery_signature(authority,coordinator,"coordinator-decision",body,&common["proof"],b)?;
+    Ok(AuthenticatedCommon{transaction,coordinator,decision,votes})
+}
+fn authenticated_delivery(participant:&str,raw:&Value,common:&AuthenticatedCommon<'_>,
+    authority:&PackageAdmission,b:&mut Budget<'_>)->Result<DecisionReceipt>{
+    operative::transactions::identifier(participant)?;
+    let vote=common.votes.get(participant).and_then(Value::as_str).ok_or("E_SCOPE: recipient has no admitted prepare vote")?;
+    let extent=crate::native_program::value_bytes(raw,b.limits.memory_bytes,0)?;
+    let memory=coherent_free(b.limits.memory_bytes,&[extent,extent])?;
+    b.with_memory_cap(memory,|b|{
+        let receipt:DecisionReceipt=serde_json::from_value(raw.clone())?;
+        if receipt.transaction!=common.transaction||receipt.coordinator!=common.coordinator||
+            receipt.decision!=common.decision||receipt.proposal_digest!=vote||
+            receipt.participants.len()!=common.votes.len()||
+            receipt.participants.iter().any(|(participant,digest)|common.votes.get(participant).and_then(Value::as_str)!=Some(digest.as_str())){
+            return Err("E_INTEGRITY: delivery disagrees with exact common decision, recipient or vote set".into());
+        }
+        let mut body=raw.clone();let proof=body.as_object_mut().ok_or("E_TYPE: participant receipt")?
+            .remove("signature").ok_or("E_TYPE: participant receipt signature")?;
+        verify_delivery_signature(authority,common.coordinator,"transaction-decision",&body,&proof,b)?;
+        Ok(receipt)
+    })
+}
 fn admission(q:&Value)->Result<PackageAdmission>{
     let files=q["files"].as_object().ok_or("E_TYPE: host participant files")?.iter()
         .map(|(namespace,path)|Ok((namespace.clone(),PathBuf::from(path.as_str().ok_or("E_TYPE: participant path")?)))).collect::<Result<_>>()?;
@@ -449,7 +505,7 @@ pub(crate) fn coherent_session_state(configuration:&Value,trust:&TrustedKeys,par
 }
 pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
     let operation=operative::field(q,"operation")?;
-    let readonly=matches!(operation,"state"|"inspect"|"proposalDigest"|"prepared"|"coordinatorDecision"|"coherentState"|"completion");
+    let readonly=matches!(operation,"state"|"inspect"|"proposalDigest"|"prepared"|"coordinatorDecision"|"coherentState"|"completion"|"coordinatorDelivery");
     if !readonly&&q["transactionGrant"]!=true{return Err("E_PERMISSION: host transaction capability".into());}
     let journal=if readonly{Journal::open_readonly(operative::field(q,"journal")?)?}else{Journal::open(operative::field(q,"journal")?)?};let authority=admission(q)?;
     let mut budget=Budget::new(q.get("budget").map(|v|serde_json::from_value::<Limits>(v.clone())).transpose()?.unwrap_or_default(),cancel);
@@ -500,6 +556,55 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
             }
             journal.record_coordinator_bounded(transaction,record,&mut budget)?;
             Ok(json!({"transaction":transaction,"decision":decision,"durable":true}))
+        }
+        "recordCoordinatorOutbox"=>{
+            let record=&q["record"];let common=authenticated_common(record,&authority,&mut budget)?;
+            let receipts=q["receipts"].as_object().ok_or("E_TYPE: coordinator delivery receipts")?;
+            if receipts.len()!=common.votes.len()||receipts.keys().any(|recipient|!common.votes.contains_key(recipient)){
+                return Err("E_INTEGRITY: coordinator outbox requires every voted participant's exact signed receipt".into());
+            }
+            for(recipient,receipt)in receipts{
+                authenticated_delivery(recipient,receipt,&common,&authority,&mut budget)?;
+            }
+            let result=json!({"transaction":common.transaction,"decision":common.decision,"deliveries":receipts.len(),
+                "status":"coordinator_outbox_staged","claimsCommonCurrent":false});
+            budget.output(&result)?;
+            journal.record_coordinator_outbox(common.transaction,record,receipts,&mut budget)?;
+            Ok(result)
+        }
+        "coordinatorDelivery"=>{
+            let transaction=operative::field(q,"transaction")?;let participant=&authority.participant;
+            let Some((record,receipt))=journal.coordinator_delivery_bounded(transaction,participant,&mut budget)? else{
+                return Ok(json!({"found":false,"claimsCommonCurrent":false}));
+            };
+            let held=crate::native_program::value_bytes(&record,budget.limits.memory_bytes,0)?;
+            let receipt_held=crate::native_program::value_bytes(&receipt,budget.limits.memory_bytes,0)?;
+            let memory=coherent_free(budget.limits.memory_bytes,&[held,receipt_held])?;
+            budget.with_memory_cap(memory,|b|{
+                let common=authenticated_common(&record,&authority,b)?;
+                if common.transaction!=transaction{return Err("E_INTEGRITY: outbox transaction differs from durable lookup".into());}
+                authenticated_delivery(participant,&receipt,&common,&authority,b)?;
+                Ok(())
+            })?;
+            let result=json!({"found":true,"claimsCommonCurrent":false,"delivery":{
+                "schema":DECISION_DELIVERY_SCHEMA,"participant":participant,"record":record,"receipt":receipt}});
+            budget.output(&result)?;Ok(result)
+        }
+        "stageDecisionDelivery"=>{
+            let delivery=&q["delivery"];
+            if delivery["schema"]!=DECISION_DELIVERY_SCHEMA||delivery["participant"]!=authority.participant{
+                return Err("E_SCOPE: decision delivery does not address this authorized participant".into());
+            }
+            let record=&delivery["record"];let common=authenticated_common(record,&authority,&mut budget)?;
+            let receipt=authenticated_delivery(&authority.participant,&delivery["receipt"],&common,&authority,&mut budget)?;
+            let result=json!({"transaction":common.transaction,"decision":common.decision,
+                "status":"participant_delivery_staged","claimsCommonCurrent":false});
+            // Only stage. The existing bounded recover operation checks the
+            // same signed common+receipt against live local authority before
+            // promotion; a remote host cannot implicitly advance another head.
+            budget.output(&result)?;
+            journal.record_coordinator_delivery(common.transaction,record,&receipt,&authority,&mut budget)?;
+            Ok(result)
         }
         "initialize"=>{
             let heads:BTreeMap<String,String>=serde_json::from_value(q["heads"].clone())?;
