@@ -3,7 +3,7 @@
 //! Selection data never changes fitted coefficients. This kernel emits ordinary
 //! native.program ASTs, not an interpreter, model wrapper or accepted claim.
 use super::{numeric,value_bytes};
-use crate::{operative::{self,Budget},Result};
+use crate::{operative::{self,Budget,contracts::{self,Contract,Truth}},Result};
 use serde_json::{json,Map,Value};
 use std::collections::{BTreeMap,BTreeSet};
 
@@ -211,6 +211,7 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
     if contract["effects"]!=json!([])||contract["owner_revision"]!="self"||contract["numeric_policy"]!="strict-reference-v1"{
         return Err("E_PERMISSION: mechanism induction requires a pure self-owned native contract".into());
     }
+    let typed_contract:Contract=serde_json::from_value(contract.clone())?;
     let sources=evidence.as_array().filter(|s|s.len()<=MAX_SAMPLES).ok_or("E_LIMIT: induction evidence frontier")?;
     let mut samples=Vec::new();let mut declaration:Option<(&Value,&Value)>=None;
     let mut ids=BTreeSet::new();let mut inputs_seen=BTreeMap::new();let mut group_split=BTreeMap::new();let mut roots=BTreeSet::new();
@@ -281,11 +282,11 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
         }
         budget.charge(ins.len()as u64+outs.len()as u64,0)?;
     }
-    let expected_inputs=contract["inputs"].as_object().ok_or("E_TYPE: mechanism contract inputs")?;
-    let expected_outputs=contract["outputs"].as_object().ok_or("E_TYPE: mechanism contract outputs")?;
+    let expected_inputs=typed_contract.inputs.keys().collect::<BTreeSet<_>>();
+    let expected_outputs=typed_contract.outputs.keys().collect::<BTreeSet<_>>();
     for s in &samples{
         budget.check()?;
-        if s.input.as_object().unwrap().keys().ne(expected_inputs.keys())||s.output.as_object().unwrap().keys().ne(expected_outputs.keys()){
+        if s.input.as_object().unwrap().keys().collect::<BTreeSet<_>>()!=expected_inputs||s.output.as_object().unwrap().keys().collect::<BTreeSet<_>>()!=expected_outputs{
             return Err("E_EVIDENCE: measurement ports differ from operative contract".into());
         }
     }
@@ -302,9 +303,64 @@ pub(super) fn induce(evidence:&Value,id:&str,derivative:&str,contract:&Value,bud
     }}
     let mut used=BTreeSet::new();let body=assemble(first,"",&laws,&mut used,budget,0)?;
     if used.len()!=laws.len(){return Err("E_EVIDENCE: overlapping or unused measured output fields".into());}
-    let result=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body,
-        "induction":{"schema":"asterion.induced-mechanism/1","mechanism":id,"derivative":derivative,
-            "sourceRoots":roots,"sourceWorkPartitions":group_split,"measurements":witnesses,
-            "independentlyAccepted":false,"canonicalWrite":false,"unresolved":["causal identifiability","unobserved-domain extrapolation","independent operative review"]}});
+    let mut result=json!({"schema":"asterion.program/1","numericPolicy":"strict-reference-v1","functions":{},"body":body});
+    // Execute the emitted ordinary AST itself on the original observations.
+    // This is a construction-stage replay, not an independent acceptance.
+    // No dynamic source program is evaluated: the AST above was constructed
+    // entirely by this bounded compiler and has no external effects.
+    let replay_limit=budget.limits.memory_bytes.checked_sub(ceiling).ok_or("E_RESOURCE_EXHAUSTED: induction replay workspace")?;
+    let mut replays=Vec::new();
+    for s in &samples{
+        budget.check()?;
+        contracts::require_all(&typed_contract.preconditions,s.input,budget)?;
+        let evaluated=budget.with_memory_cap(replay_limit,|b|super::execute(&result,s.input,b,&mut |_,_,_,_|Err("E_EFFECT: induced program cannot call a host".into())))?;
+        contracts::require_all(&typed_contract.postconditions,&evaluated,budget)?;
+        if !shape_matches(s.output,&evaluated,"",&laws,budget,0)?{return Err("E_INTEGRITY: emitted mechanism changes measured output shape".into());}
+        for f in &outs{
+            let observed=typed(s.output,f)?;let predicted=typed(&evaluated,f)?;
+            if if f.kind=="number"{(numeric(observed)?-numeric(predicted)?).abs()>f.tolerance}else{observed!=predicted}{
+                return Err("E_INTEGRITY: emitted mechanism does not realize its measured hypothesis".into());
+            }
+        }
+        replays.push(json!({"observation":s.id,"root":s.root,"partition":if s.selection{"selection"}else{"fit"},
+            "actualOutputDigest":operative::digest("induced-mechanism-replay",&evaluated)?}));
+    }
+    // Probe one-feature substitutions from observed works. These are explicit
+    // model counterfactuals, not observed physical outcomes. Contract-invalid
+    // combinations are retained as unavailable, never as negative evidence.
+    let anchor=samples.iter().find(|s|s.selection).ok_or("E_EVIDENCE: selection partition")?;
+    let mut interventions=Vec::new();
+    for f in &ins{
+        budget.branch()?;
+        let original=typed(anchor.input,f)?;
+        let mut donor=None;
+        for sample in samples.iter().filter(|s|!s.selection){if typed(sample.input,f)?!=original{donor=Some(sample);break;}}
+        let Some(donor)=donor else{interventions.push(json!({"inputPath":f.path,"state":"unvaried-observed-feature"}));continue;};
+        let mut counterfactual=anchor.input.clone();
+        *counterfactual.pointer_mut(f.path).ok_or("E_PATH: measured counterfactual feature")?=typed(donor.input,f)?.clone();
+        let mut applicable=true;
+        for p in &typed_contract.preconditions{if contracts::predicate(p,&counterfactual,budget)?!=Truth::True{applicable=false;break;}}
+        if !applicable{interventions.push(json!({"inputPath":f.path,"state":"outside-proven-contract-domain","anchor":anchor.id,"donor":donor.id}));continue;}
+        // Evaluate only declared pure, finite expressions. A missing-domain
+        // numeric result is unresolved; resource, cancellation and other
+        // infrastructure failures must still propagate.
+        let outcome=budget.with_memory_cap(replay_limit,|b|super::execute(&result,&counterfactual,b,&mut |_,_,_,_|Err("E_EFFECT: induced program cannot call a host".into())));
+        match outcome{
+            Ok(value)=>{
+                let mut valid=true;for p in &typed_contract.postconditions{if contracts::predicate(p,&value,budget)?!=Truth::True{valid=false;break;}}
+                if valid{interventions.push(json!({"inputPath":f.path,"anchor":anchor.id,"donor":donor.id,"state":"predicted-not-observed",
+                    "replacementDigest":operative::digest("mechanism-counterfactual-value",typed(donor.input,f)?)?,
+                    "outputDigest":operative::digest("mechanism-counterfactual-output",&value)?,"outputChanged":value!=*anchor.output}));}
+                else{interventions.push(json!({"inputPath":f.path,"state":"unresolved-output-constraint","anchor":anchor.id,"donor":donor.id}));}
+            },
+            Err(error)if error.to_string().starts_with("E_NUMERIC")||error.to_string().starts_with("E_RANGE")=>
+                interventions.push(json!({"inputPath":f.path,"state":"unresolved-numeric-domain","anchor":anchor.id,"donor":donor.id})),
+            Err(error)=>return Err(error),
+        }
+    }
+    result["induction"]=json!({"schema":"asterion.induced-mechanism/1","mechanism":id,"derivative":derivative,
+        "sourceRoots":roots,"sourceWorkPartitions":group_split,"measurements":witnesses,"constructionReplays":replays,
+        "counterfactuals":interventions,"independentlyAccepted":false,"canonicalWrite":false,
+        "unresolved":["causal identifiability","unobserved-domain extrapolation","independent operative review"]});
     value_bytes(&result,budget.limits.memory_bytes,0)?;Ok(result)
 }
