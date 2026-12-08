@@ -83,6 +83,7 @@ def _replace_inputs(value,replacement):
 
 
 def inverse_program(namespace,plan,operations):
+    from .visual_knowledge_native import visual_knowledge_functions
     p=inverse_profile(plan["inverse_profile"]);entries={key:operations[name] for key,name in plan["entries"].items()}
     required={"context","construction_labels","construction_fields","physical_source","inverse_context_decode","inverse_original_decode",
         "inverse_calibration_decode","inverse_scene","inverse_fit","transport","physical_export"}
@@ -90,7 +91,7 @@ def inverse_program(namespace,plan,operations):
     task=plan.get("continuation_protocol")=="asterion.continuation/1"
     if not plan.get("checkpoint_input") or task and not plan.get("mechanism_identity"):
         raise OwnedFault("incomplete_plan","Inverse construction requires the actual retained forward-transport checkpoint role")
-    functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries)}
+    functions={**uuid_functions(),**value_functions(),**resource_functions(),**native_functions(namespace,plan,entries),**visual_knowledge_functions()}
     functions["inverse.request"]={"parameters":[],"body":I("/request") if task else I("")}
     if task:
         original=I("/request")
@@ -147,7 +148,10 @@ def inverse_program(namespace,plan,operations):
         ("sources",Map(V("handles"),Call("inverse.observe",V("item"),V("document")))),
         ("observations",Map(V("sources"),G(V("item"),"/observation"))),
         ("encoded",G(native_invocation(namespace,entries["context"],R(text=G(request,"/instruction"))),"/result")),
-        ("construction_context",Call("construction.context",R(source=G(request,"/nativeConstruction",C(None)),calibration=R(calibrationId=G(V("document"),"/calibrationId"),views=Map(V("observations"),
+        ("visual_knowledge",Call("visual.knowledge",request)),
+        ("knowledgeAdmission",Require(Both(Q("eq",G(V("visual_knowledge"),"/drawing"),C(None)),Q("eq",G(V("visual_knowledge"),"/physical"),C(None))),
+            C(True),"inverse-fit-requires-actual-hypotheses-not-an-unbound-direct-scene")),
+        ("construction_context",Call("construction.context",R(source=G(V("visual_knowledge"),"/native"),calibration=R(calibrationId=G(V("document"),"/calibrationId"),views=Map(V("observations"),
             R(sourceSha256=T(Q("eq",G(V("item"),"/partition"),C("fit")),G(V("item"),"/sourceSha256"),C(None)),
                 partition=G(V("item"),"/partition"),camera=G(V("item"),"/camera"),exposure=G(V("item"),"/exposure"))))),
             G(V("encoded"),"/context"),G(V("encoded"),"/mask"))),
@@ -166,7 +170,7 @@ def inverse_program(namespace,plan,operations):
             T(Q("eq",G(At(V("observations"),V("item")),"/exposure"),C(None)),C([]),List(At(C(["/exposures/"+str(i) for i in range(p["maximumViews"])]),V("item")))))))),
         ("seed",{"op":"digest","domain":"owned-E02-inverse-transport","bytes":True,"value":R(seed=G(request,"/seed"),revision=G(request,"/revision"))})],
         R(hypotheses=V("hypotheses"),observations=V("observations"),protectedPaths=Concat(G(request,"/protectedPaths",C([])),V("fixed")),
-            calibrationDocument=V("calibration"),nativeConstruction=G(V("construction_context"),"/retained"),seed=V("seed")))
+            calibrationDocument=V("calibration"),nativeConstruction=G(V("construction_context"),"/retained"),knowledgeCooperation=G(V("visual_knowledge"),"/retained"),seed=V("seed")))
     functions["inverse.prepare"]={"parameters":[],"body":prepared}
     functions["inverse.fit"]={"parameters":["prepared","state"],"body":G(native_invocation(namespace,entries["inverse_fit"],R(
         hypotheses=G(V("prepared"),"/hypotheses"),observations=G(V("prepared"),"/observations"),protectedPaths=G(V("prepared"),"/protectedPaths"),
