@@ -538,7 +538,7 @@ public final class PackageView extends View implements AutoCloseable {
             resultPane=new NativeResultPane(getContext(),file,worker,this::taskError,
                 (mime,name,selection)->{if(outputPicker==null){taskError(new IOException("The opening host has not connected its granted export destination picker."));return;}outputPicker.choose(mime,name,selection);},
                 ()->{resultPane=null;if(!closed)refresh();},textPane::show,
-                (variation,previous)->showTask(variation,true,previous));
+                (variation,previous)->showTask(variation,true,previous),this::showTaskOutputs);
             resultPane.open(output);
         }catch(Exception e){if(resultPane!=null)resultPane.close();resultPane=null;taskError(e);}
     }

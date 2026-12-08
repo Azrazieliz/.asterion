@@ -33,14 +33,16 @@ final class NativeResultPane {
     private final Runnable dismissed;
     private final java.util.function.Consumer<JSONObject> openText;
     private final java.util.function.BiConsumer<JSONObject,JSONObject> startVariation;
+    private final java.util.function.Consumer<JSONObject> openCorrection;
+    private JSONObject currentOutput;
     private final ArrayList<Slot> slots=new ArrayList<>();
     private Slot playing;
     private CheckBox linked;
     private boolean compareVisible=false;
 
     NativeResultPane(Context context,NativePackage file,ExecutorService worker,Failure failure,PackageView.OutputPicker picker,Runnable dismissed,java.util.function.Consumer<JSONObject> openText,
-                     java.util.function.BiConsumer<JSONObject,JSONObject> startVariation){
-        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;
+                     java.util.function.BiConsumer<JSONObject,JSONObject> startVariation,java.util.function.Consumer<JSONObject> openCorrection){
+        this.context=context;this.file=file;this.worker=worker;this.failure=failure;this.picker=picker;this.dismissed=dismissed;this.openText=openText;this.startVariation=startVariation;this.openCorrection=openCorrection;
     }
     private static JSONObject pin(JSONObject h,String method)throws Exception{
         JSONObject q=new JSONObject().put("method",method).put("namespace",h.getString("namespace"))
@@ -70,7 +72,7 @@ final class NativeResultPane {
     private Button action(String title,Runnable run){Button b=new Button(context);b.setAllCaps(false);b.setText(title);b.setOnClickListener(v->run.run());return b;}
     void open(JSONObject output)throws Exception{
         JSONObject previous=output.optJSONObject("previousResult"),latest=output.optJSONObject("currentResult");
-        final JSONObject current=latest==null?output:latest;
+        final JSONObject current=latest==null?output:latest;currentOutput=current;
         if(previous!=null)collect(previous);
         collect(current);
         if(objects.isEmpty()&&artifacts.isEmpty())throw new IOException("No actual native result is available.");
@@ -146,6 +148,8 @@ final class NativeResultPane {
         final CheckBox loop=new CheckBox(context);
         final Button play=action("Play",()->toggle());
         final Button read=action("Read actual written work",()->readText());
+        final Button correct=action("Correct selected image region",()->correctRegion());
+        JSONObject correction;
         final Runnable next=()->pump();
         double yaw=0,pitch=0,zoom=1,clipStart=0;
         long duration=0,position=0,anchorTime,anchorPosition;
@@ -166,6 +170,7 @@ final class NativeResultPane {
             view.setScaleType(ImageView.ScaleType.FIT_CENTER);view.setContentDescription("Actual retained native object");
             root.addView(view,new LinearLayout.LayoutParams(-1,Math.round(230*context.getResources().getDisplayMetrics().density)));
             root.addView(detail);root.addView(selectedTarget);read.setVisibility(View.GONE);root.addView(read);
+            correct.setVisibility(View.GONE);correct.setEnabled(false);root.addView(correct);
             orbit.setOrientation(1);
             LinearLayout rotation=new LinearLayout(context), tilt=new LinearLayout(context), magnify=new LinearLayout(context);
             rotation.addView(action("Rotate left",()->{yaw-=.35;draw();}));rotation.addView(action("Rotate right",()->{yaw+=.35;draw();}));
@@ -281,11 +286,15 @@ final class NativeResultPane {
             if(!open||i<0||i>=objects.size())return;
             pause();clearFrame();presentation=null;currentHandle=objects.get(i);duration=0;position=0;read.setVisibility(View.GONE);
             yaw=.35;pitch=.15;zoom=1;animation=-1;nativeTarget=null;selectedTarget.setText("");orbit.setVisibility(View.GONE);media.setVisibility(View.GONE);
+            correction=null;correct.setVisibility(View.GONE);correct.setEnabled(false);
             final JSONObject handle=currentHandle;final int g=++generation;detail.setText("Opening retained object…");
             worker.execute(()->{try{
                 JSONObject info=new JSONObject(file.request(pin(handle,"resultPresentation").put("object",handle.getString("object")).toString()));
                 if(!handle.getString("object").equals(info.getString("object"))||!handle.getString("namespace").equals(info.getString("namespace"))||!handle.getString("revision").equals(info.getString("revision")))throw new IOException("E_INTEGRITY: presentation identity changed");
+                final JSONObject available=info.optBoolean("image")&&!handle.optBoolean("hostView")&&!handle.optBoolean("outputView")?
+                    new JSONObject(file.request(pin(handle,"nativeResultCorrection").put("operation","prepare").put("object",handle.getString("object")).toString())):null;
                 ui.post(()->{if(!open||g!=generation)return;
+                    correction=available;correct.setVisibility(available!=null&&available.optBoolean("available")?View.VISIBLE:View.GONE);
                     presentation=info;mesh=info.optBoolean("mesh");playable=info.optBoolean("playable");audible="audio".equals(info.optString("medium"));
                     duration=info.optLong("durationMs",0);animation=info.optInt("animation",-1);clipStart=info.optDouble("startSeconds",0);
                     detail.setText(info.optString("title","Retained result")+" · "+info.optString("medium","native"));
@@ -342,6 +351,7 @@ final class NativeResultPane {
                 JSONObject target=response.optJSONObject("target");
                 ui.post(()->{if(!open||g!=generation)return;
                     nativeTarget=target;
+                    correct.setEnabled(correction!=null&&correction.optBoolean("available")&&target!=null&&target.optJSONArray("point")!=null);
                     if(target==null){selectedTarget.setText("No native feature at this point.");return;}
                     JSONArray candidates=response.optJSONArray("matches");
                     if(candidates!=null&&candidates.length()>1){
@@ -357,6 +367,43 @@ final class NativeResultPane {
                     draw();
                 });
             }catch(Exception e){ui.post(()->{if(open&&g==generation)failure.report(e);});}});
+        }
+        void correctRegion(){
+            if(!open||correction==null||!correction.optBoolean("available")||nativeTarget==null||nativeTarget.optJSONArray("point")==null)return;
+            pause();
+            final JSONObject descriptor=correction,handle=currentHandle;
+            final JSONArray point=nativeTarget.optJSONArray("point");
+            JSONArray choices=descriptor.optJSONArray("choices");if(choices==null||choices.length()==0)return;
+            LinearLayout panel=new LinearLayout(context);panel.setOrientation(1);
+            TextView guidance=new TextView(context);guidance.setText("Choose the correction radius. The enrolled visual intelligence can modify only selected native image samples; the original result remains unchanged.");panel.addView(guidance);
+            Spinner producer=new Spinner(context);ArrayList<String> labels=new ArrayList<>();
+            for(int i=0;i<choices.length();i++)labels.add(choices.optJSONObject(i).optString("title","Image producer"));
+            producer.setAdapter(new ArrayAdapter<String>(context,android.R.layout.simple_spinner_dropdown_item,labels));panel.addView(producer);
+            TextView amount=new TextView(context);panel.addView(amount);SeekBar radius=new SeekBar(context);radius.setMax(99);radius.setProgress(9);panel.addView(radius);
+            final double extent=Math.min(descriptor.optLong("width"),descriptor.optLong("height"));
+            Runnable update=()->amount.setText("Radius: "+(radius.getProgress()+1)+"% of the shorter image edge");
+            radius.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+                public void onProgressChanged(SeekBar bar,int progress,boolean user){update.run();}
+                public void onStartTrackingTouch(SeekBar bar){}
+                public void onStopTrackingTouch(SeekBar bar){}
+            });update.run();
+            EditText instruction=new EditText(context);instruction.setHint("Precise change to the selected region");instruction.setMinLines(2);panel.addView(instruction);
+            AlertDialog edit=new AlertDialog.Builder(context).setTitle("Localized correction").setView(panel).setNegativeButton("Cancel",null).setPositiveButton("Correct",null).create();
+            edit.setOnShowListener(d->edit.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+                String requested=instruction.getText().toString().trim();if(requested.isEmpty()){instruction.setError("Specify the precise change");return;}
+                JSONObject choice=choices.optJSONObject(producer.getSelectedItemPosition());
+                final double pixels=Math.max(1.,extent*(radius.getProgress()+1)/100.);
+                edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                worker.execute(()->{try{
+                    JSONObject request=pin(handle,"nativeResultCorrection").put("operation","invoke").put("object",handle.getString("object"))
+                        .put("productionObject",choice.getString("object")).put("action",choice.getString("action"))
+                        .put("point",point).put("radius",pixels).put("instruction",requested);
+                    JSONObject result=new JSONObject(file.request(request.toString()));
+                    if(result.optJSONObject("correction")==null)throw new IOException("The native operation did not return a correction result.");
+                    JSONObject comparison=new JSONObject().put("previousResult",currentOutput).put("currentResult",result);
+                    ui.post(()->{edit.dismiss();if(open){close();openCorrection.accept(comparison);}});
+                }catch(Exception e){ui.post(()->{if(open&&edit.isShowing()){edit.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(true);failure.report(e);}});}});
+            }));edit.show();
         }
         void readText(){
             if(!open||presentation==null||!presentation.optBoolean("text")||currentHandle==null)return;

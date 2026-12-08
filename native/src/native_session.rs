@@ -746,6 +746,7 @@ impl NativeSession {
             "nativeConstructedView"=>self.constructed_view(&q,&mut b),
             "derivativeTask"=>self.action_task(&q,&mut b,cancel.clone()),
             "derivativeAction"=>self.action_form(&q,&mut b,cancel.clone()),
+            "nativeResultCorrection"=>self.result_correction(&q,&mut b,cancel.clone()),
             "nativeTask"|"nativeConstruct"|"nativeStageCandidate"|"nativePublishCandidate"|"nativeTransaction"|"nativeEvolution"=>{
                 if method!="nativeTask"&&!self.edit{return Err("E_PERMISSION: host session has no construction/publication authority".into());}
                 let added=crate::native_program::value_bytes(&q,b.limits.memory_bytes,0)?.checked_add(4096)

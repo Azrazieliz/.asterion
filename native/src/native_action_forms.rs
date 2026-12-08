@@ -271,6 +271,99 @@ impl NativeSession{
             .filter(|value|*value<=b.limits.memory_bytes/4).ok_or("E_RESOURCE_EXHAUSTED: ordinary action declaration retention")?;
         b.charge(extent.div_ceil(32)+1,0)?;Ok((source,object,action,mechanism,operation))
     }
+    // The host chooses only an existing retained raster and a spatial scope.
+    // The file's enrolled visual localization and production operations still
+    // decide the actual edit; the explicit mask can only reduce their scope.
+    pub(super) fn result_correction(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
+        if self.output_only||self.foreign_request(q)||q["hostView"]==true||q["outputView"]==true||
+            q["namespace"]!=self.source.namespace()||q["revision"]!=self.source.revision(){
+            return Err("E_PERMISSION: correction needs its exact locally owned producer view".into());
+        }
+        let profile=match self.source.reader.manifest().manifest.profile{
+            Some(Profile::Executable(1))=>"E01",Some(Profile::Executable(2))=>"E02",
+            _=>return Ok(json!({"available":false,"reason":"no-enrolled-raster-correction-contract"})),
+        };
+        let id=operative::field(q,"object")?;
+        let Some(record)=self.generated.get(id)else{return Ok(json!({"available":false,"reason":"not-a-retained-result"}))};
+        let native=&record["payload"];
+        if record["type"]!="media:image"||native["role"]!="executable.results"||native["mime"]!="image/png"{
+            return Ok(json!({"available":false,"reason":"not-a-retained-raster-result"}));
+        }
+        let resource=operative::field(native,"resource")?;
+        let construction=operative::field(native,"construction")?;
+        let actual=self.generated.get(construction).ok_or("E_INCOMPLETE: original retained construction")?;
+        let retained=&actual["payload"];
+        if actual["type"]!=format!("owned:{profile}-construction")||retained["profile"]!=profile||
+            retained["revision"]!=self.source.revision()||retained["ownedOperations"]["edit_localization"].as_str().is_none(){
+            return Ok(json!({"available":false,"reason":"this-construction-needs-its-own-structural-correction-contract"}));
+        }
+        let info=self.resource_info_bounded(resource,b)?;
+        if !self.artifacts.contains_key(resource)||info["mime"]!="image/png"||info["construction"]!=construction{
+            return Err("E_INTEGRITY: result does not bind its own actual retained raster".into());
+        }
+        for (identity,payload) in [(id,native),(construction,retained),(resource,&info)]{
+            self.retained_output_right(identity,payload,"local")?;
+            self.check_output_retention(&payload["consumption"],"local",&cancel)?;
+        }
+        let width=native["width"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result width")?;
+        let height=native["height"].as_u64().filter(|n|*n>0).ok_or("E_TYPE: actual result height")?;
+        let root=self.source.reader.manifest().manifest.exports.get("asterion.profile").ok_or("E_INCOMPLETE: actual producer profile")?;
+        let root=self.source.record("objects",&root.object.to_string(),b)?.ok_or("E_INCOMPLETE: actual producer profile record")?;
+        let mut choices=Vec::new();
+        for object in root["payload"]["content"]["executable.production"].as_array().into_iter().flatten(){
+            b.charge(1,0)?;
+            let object=object.as_str().ok_or("E_TYPE: actual production object")?;
+            let declaration=self.source.record("objects",object,b)?.ok_or("E_REFERENT: production interface")?;
+            let capability=&declaration["payload"]["localizedCorrection"];
+            if capability["protocol"]!="asterion.native-raster-correction/1"||capability["width"].as_u64()!=Some(width)||
+                capability["height"].as_u64()!=Some(height)||capability["sourceRole"]!="source"||capability["protectionRole"]!="nativeProtection"{continue;}
+            let action=operative::field(capability,"action")?;
+            let binding=json!({"namespace":self.source.namespace(),"revision":self.source.revision(),"object":object,"action":action});
+            let(_,_,signed,mechanism,_)=self.ordinary_action_binding(&binding,b,&cancel)?;
+            let contract:operative::contracts::Contract=serde_json::from_value(mechanism["payload"]["contract"].clone())?;
+            if !contract.effects.is_empty()||!["nativeInputs","nativeProtection","nativeConstruction","instruction","seed"].iter().all(|role|contract.inputs.contains_key(*role))||
+                signed["inputs"].as_object().is_some_and(|fields|["nativeInputs","nativeProtection","nativeConstruction","instruction","seed"].iter().any(|role|fields.contains_key(*role))){
+                continue;
+            }
+            choices.push(json!({"object":object,"action":action,"title":declaration["payload"]["title"]}));
+        }
+        if q["operation"]=="prepare"{
+            let result=json!({"available":!choices.is_empty(),"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),
+                "width":width,"height":height,"choices":choices,"scope":"spatial-raster-correction","nativeStructuralPreservation":"not-claimed"});
+            b.output(&result)?;return Ok(result);
+        }
+        if q["operation"]!="invoke"{return Err("E_OPERATION: retained raster correction".into());}
+        if !self.compute{return Err("E_PERMISSION: native compute grant".into());}
+        let choice=choices.iter().find(|choice|choice["object"]==q["productionObject"]&&choice["action"]==q["action"])
+            .ok_or("E_PERMISSION: correction action was not enrolled by the actual producer")?;
+        let point=q["point"].as_array().filter(|v|v.len()==2).ok_or("E_TYPE: select a point in the actual retained image")?;
+        let x=point[0].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<width as f64).ok_or("E_RANGE: native image x")?;
+        let y=point[1].as_f64().filter(|v|v.is_finite()&&*v>=0.&&*v<height as f64).ok_or("E_RANGE: native image y")?;
+        let radius=q["radius"].as_f64().filter(|v|v.is_finite()&&*v>=1.&&*v<=width.max(height)as f64).ok_or("E_RANGE: native correction radius")?;
+        let instruction=operative::field(q,"instruction")?.trim();
+        if instruction.is_empty(){return Err("E_TYPE: specify the requested precise correction".into());}
+        let count=width.checked_mul(height).ok_or("E_LIMIT: actual protection mask extent")?;
+        let retained_input=retained.pointer("/nativeConstruction/nativeConstruction").unwrap_or(&Value::Null);
+        let original_extent=crate::native_program::value_bytes(retained_input,b.limits.memory_bytes,0)?;
+        let bytes=count.checked_mul((std::mem::size_of::<Value>()as u64).max(32)).and_then(|n|n.checked_add(original_extent))
+            .and_then(|n|n.checked_mul(4)).and_then(|n|n.checked_add(65536)).ok_or("E_LIMIT: native correction input extent")?;
+        if bytes>b.limits.memory_bytes/2{return Err("E_RESOURCE_EXHAUSTED: complete native protection mask and original construction".into());}
+        let _memory=self.reserve_external(bytes)?;
+        let mut values=Vec::new();values.try_reserve_exact(usize::try_from(count)?)?;
+        let radius2=radius*radius;
+        for row in 0..height{b.charge(width,0)?;b.check()?;
+            for column in 0..width{let dx=column as f64+0.5-x;let dy=row as f64+0.5-y;values.push(Value::Bool(dx*dx+dy*dy>radius2));}
+        }
+        if values.iter().all(|value|value==true){return Err("E_RANGE: correction does not contain any native sample".into());}
+        let request=json!({"operation":"invoke","namespace":self.source.namespace(),"revision":self.source.revision(),
+            "object":choice["object"],"action":choice["action"],"selection":{"object":id,"namespace":self.source.namespace(),"revision":self.source.revision(),"point":[x,y]},
+            "inputs":{"instruction":instruction,"nativeInputs":{"source":[{"object":resource,"namespace":self.source.namespace(),"revision":self.source.revision()}]},
+                "nativeProtection":{"shape":[height,width],"values":values},"nativeConstruction":retained_input}});
+        let provenance=json!({"source":id,"construction":construction,"resource":resource,"point":[x,y],"radius":radius,
+            "scope":"raster-samples","outsideRegion":"protected-decoded-source-samples","canonicalPublication":false});
+        let mut result=self.action_form(&request,b,cancel)?;
+        result["correction"]=provenance;b.output(&result)?;Ok(result)
+    }
     pub(super) fn action_form(&mut self,q:&Value,b:&mut Budget<'_>,cancel:Arc<AtomicBool>)->Result<Value>{
         let(source,object,action,mechanism,operation)=self.ordinary_action_binding(q,b,&cancel)?;
         if action["hostOperation"]=="nativeCreator"{return self.creator_action(&source,&object,&action,q,b,cancel);}

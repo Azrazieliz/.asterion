@@ -934,6 +934,10 @@ class ExecutableNativeConstructor:
                     "inputSlots":slots,
                     **({"cooperationSlots":[{"id":"motionSources","label":"Motion files","semanticRole":"asterion:motion/sample-times",
                         "requiredContract":sample_contract(),"requiredRelatedContracts":related_verifier(),"requiresQuery":True,"multiple":True,"required":False}]} if item.derivative=="E04" else {}),
+                    **({"localizedCorrection":{"protocol":"asterion.native-raster-correction/1","action":"produce",
+                        "width":extent[1],"height":extent[0],"sourceRole":"source","protectionRole":"nativeProtection",
+                        "preservation":"decoded-source-samples-outside-selected-region"}}
+                        if item.derivative in ("E01","E02") else {}),
                     "parameterControls":controls,"inputDefaults":defaults,"nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     assembly.object("production/vocal/"+label,"owned:production-interface",{

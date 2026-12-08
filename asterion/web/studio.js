@@ -259,6 +259,11 @@ async function illustration(card, expanded) {
   if (item) { const image = el("img"); image.src = mediaURL(item, card); image.alt = card.title; image.loading = "lazy";
     image.onerror = () => { image.remove(); unavailable(media, "The image resource could not be read from this revision."); };
     media.append(image); const overlay = regions(card, media); imageExploration(image, expanded, overlay, card.viewGroup, card.viewScope); if (!expanded) image.onclick = () => expand(card).catch(error);
+    const pin=nativePin(card);
+    if(card.native.role==="executable.results"&&item.mime==="image/png"&&!pin.outputView&&!pin.hostView&&pin.namespace===state.file.namespace&&pin.revision===state.file.revision&&["E01","E02"].includes(state.file.profile)){
+      const capability=await rpc("nativeResultCorrection",{...pin,operation:"prepare",object:card.id});
+      if(capability.available)box.append(button("Correct a selected region",()=>rasterCorrection(card,item,capability,box,expanded)));
+    }
   } else { const scene = drawing(card, expanded); if (scene) media.append(scene);
     else if (card.native.layers?.length) { const image = el("img"), extent = card.native.extent || [card.native.width, card.native.height], width = Math.min(2048, Math.max(1, extent[0])), height = Math.min(2048, Math.max(1, extent[1]));
       if (![width, height].every(Number.isFinite)) throw new Error("Native layered illustration dimensions are absent.");
@@ -267,6 +272,39 @@ async function illustration(card, expanded) {
       imageExploration(image, expanded, regions(card, media), card.viewGroup, card.viewScope); if (!expanded) image.onclick = () => expand(card).catch(error);
     } else unavailable(media); }
   box.append(media, palette(card)); return box;
+}
+async function rasterCorrection(card,item,capability,box,expanded){
+  const dialog=el("dialog"),panel=el("div",null,"card-body"),image=el("img"),stage=el("div",null,"media"),circle=el("div"),note=el("p","Choose the center of the correction on the original image.","caption");
+  stage.style.position="relative";stage.style.overflow="hidden";image.style.width="100%";image.style.display="block";image.src=mediaURL(item,card);image.alt=card.title;
+  Object.assign(circle.style,{position:"absolute",border:"2px solid currentColor",borderRadius:"50%",pointerEvents:"none",transform:"translate(-50%,-50%)",display:"none"});
+  stage.append(image,circle);const radius=el("input"),amount=el("output"),producer=el("select"),instruction=el("textarea");
+  radius.type="range";radius.min=1;radius.max=100;radius.value=10;radius.setAttribute("aria-label","Correction radius as percentage of shorter edge");
+  producer.setAttribute("aria-label","Enrolled correction producer");
+  for(const [index,choice] of capability.choices.entries()){const option=el("option",choice.title||"Image producer");option.value=String(index);producer.append(option);}
+  instruction.placeholder="Precise change to the selected region";instruction.setAttribute("aria-label","Requested correction");
+  let point=null,busy=false;
+  const update=()=>{amount.textContent=radius.value+"% of shorter edge";if(!point)return;
+    const pixels=Math.max(1,Math.min(capability.width,capability.height)*Number(radius.value)/100);
+    circle.style.display="block";circle.style.left=(point[0]/capability.width*100)+"%";circle.style.top=(point[1]/capability.height*100)+"%";
+    circle.style.width=(2*pixels/capability.width*100)+"%";circle.style.height=(2*pixels/capability.height*100)+"%";};
+  image.onclick=e=>{const rect=image.getBoundingClientRect();if(!rect.width||!rect.height)return;
+    point=[Math.max(0,Math.min(capability.width-1,(e.clientX-rect.left)*capability.width/rect.width)),Math.max(0,Math.min(capability.height-1,(e.clientY-rect.top)*capability.height/rect.height))];
+    update();};radius.oninput=update;update();
+  const close=()=>{dialog.close();dialog.remove();};
+  const apply=button("Correct selected region",async node=>{if(busy)return;if(!point||!instruction.value.trim()){note.textContent="Select an actual image point and specify the change.";return;}
+    busy=true;node.disabled=true;const choice=capability.choices[Number(producer.value)];
+    try{const result=await rpc("nativeResultCorrection",{...nativePin(card),operation:"invoke",object:card.id,productionObject:choice.object,action:choice.action,
+      point,radius:Math.max(1,Math.min(capability.width,capability.height)*Number(radius.value)/100),instruction:instruction.value.trim()});
+      if(!result.correction)throw new Error("No actual native correction result was returned.");
+      close();const comparison=el("section",null,"operation-result");comparison.append(el("h3","Corrected candidate"));
+      await operationOutputs(result,comparison,card,expanded);box.append(comparison);
+    }catch(problem){busy=false;node.disabled=false;error(problem);}
+  },"primary");
+  const controls=el("div",null,"actions");controls.append(apply,button("Close",()=>{if(!busy)close();}));
+  dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)close();});
+  panel.append(el("h2","Localized raster correction"),stage,note,producer,radius,amount,instruction,
+    el("p","The original result remains unchanged. Native protection applies to decoded samples outside the selected region, not an asserted structural identity guarantee.","caption"),controls);
+  dialog.append(panel);document.body.append(dialog);dialog.showModal();
 }
 async function mesh(card, expanded) {
   const box = el("div"), viewport = el("div", null, "mesh-viewport"), canvas = el("canvas"), controls = el("div", null, "view-controls");
