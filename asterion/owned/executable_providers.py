@@ -206,6 +206,7 @@ class ExecutableNativeConstructor:
             if item.derivative=="E03":
                 defaults["referenceCameras"]=[]
                 defaults["surfaceFit"]=None
+                defaults["nativeSurfaceCorrection"]=None
                 defaults["surfaceConstruction"]=None
                 defaults["solidReconstruction"]=None
                 defaults["sourcePose"]=profile["source_pose"]

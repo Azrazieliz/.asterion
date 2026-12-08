@@ -317,6 +317,17 @@ continuation. No other branch is merged or changed.
   different raster after verification. This does not yet support localized
   planar kinematic edits or long Motion-bound planar synthesis.
 
+- E03 now accepts a pinned earlier independently observed construction as a
+  local surface fit target. The actual component and semantic face labels
+  define editable interior vertices; shared region boundaries and UV
+  duplicate topology are protected. The existing calibrated multiview
+  fitter runs against that prior asset, with authored or independently
+  acquired observations. The native edit then preserves all unaffected
+  position/normal values, UVs, topology, materials, rig and other retained
+  atoms, and reopens the actual GLB through the connected geometry verifier.
+  Local topology-changing correction and material appearance updates are
+  separate remaining obligations.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to
