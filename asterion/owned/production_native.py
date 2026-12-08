@@ -597,6 +597,9 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-planar-phase-input":
         from .animation_phase_native import compile_phase_features
         return compile_phase_features(plan["phase_enrollment"]["policy"])
+    if plan.get("kind") == "native-planar-phase-lift-acquisition":
+        from .animation_phase_acquisition_native import acquisition_program
+        return acquisition_program(namespace,plan,operations)
     if plan.get("kind") == "native-planar-continuous-phase-observer":
         from .animation_phase_native import compile_continuous_seam_observer
         phase = plan["phase_enrollment"]

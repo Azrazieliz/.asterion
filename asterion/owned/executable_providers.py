@@ -403,6 +403,41 @@ class ExecutableNativeConstructor:
                                     {**base,"operation":phase_seam,"kind":"native-planar-continuous-phase-observer",
                                         "contract":contract(phase_seam,["source"],[*SEAM_OUTPUTS,"sourcePin","instrumentEnrollment"])},
                                 ])
+                                if "animation_phase_lift_acquisition" in assets:
+                                    from .animation_phase_acquisition_native import FIT_OUTPUTS, PHASE_FIT_OUTPUTS, phase_fit_enrollment
+                                    phase_fit=phase_fit_enrollment(assets["animation_phase_lift_acquisition"],phase,actual,
+                                        item.objective["namespace"],maximum_input,extent,factor,profile["latent_shape"])
+                                    phase_policy=phase_fit["policy"]
+                                    phase_decode=prefix+"reopen-aligned-original-phase-video"
+                                    codecs.append({"operation":phase_decode,"program":{"schema":"asterion.codec/1","format":"video","input":"bytes",
+                                        **phase_policy["codec"],"phaseAcquisition":{"windowFrames":extent[0],"height":extent[1],
+                                            "width":extent[2],"channels":spec.input_channels,"codecFactor":factor}},
+                                        "kernel":"media.decode","max_input_bytes":maximum_input,
+                                        "contract":contract(phase_decode,["bytes","track","schedule","alignment"],["media","observation"],
+                                            nullable=["track","schedule"])})
+                                    # This genuinely consumes the entire video tensor. The
+                                    # existing source.animation entry expands only a single still.
+                                    phase_encode=tensor(prefix+"encode-aligned-original-phase-video","codec.encode",
+                                        {"media":[1,spec.input_channels,*extent]},outputs=["latent"])
+                                    phase_moments=prefix+"observe-original-phase-latent-moments"
+                                    phase_fit_kernel=prefix+"fit-original-phase-harmonics"
+                                    for operation_,layout,port,outputs_,nullable_ in (
+                                        (phase_moments,"animation-phase-latent-moments","latent",
+                                            ["latentShape","moments","cellsPerMoment","spatialResidualRetained"],[]),
+                                        (phase_fit_kernel,"animation-phase-harmonic-fit","observations",FIT_OUTPUTS,
+                                            ["bias","coefficients","minimumPivotRatio","calibratedRmse"])):
+                                        codecs.append({"operation":operation_,"program":{**phase_policy,
+                                            "schema":"asterion.planar-phase-acquisition-kernel/1","layout":layout,
+                                            "latentShape":profile["latent_shape"],"harmonics":phase_fit["harmonics"]},
+                                            "kernel":"media.encode","max_input_bytes":maximum_input,
+                                            "contract":contract(operation_,[port],outputs_,nullable=nullable_)})
+                                    acquire="acquire/planar-phase-lift/"+label
+                                    plans.append({**base,"operation":acquire,"kind":"native-planar-phase-lift-acquisition",
+                                        "entries":{"phase_input":phase_input,"phase_decode":phase_decode,"phase_encode":phase_encode,
+                                            "phase_moments":phase_moments,"phase_fit_kernel":phase_fit_kernel,
+                                            "flow_source":native_entries["flow_source"]},
+                                        "phase_fit":phase_fit,"codec_factor":factor,
+                                        "contract":contract(acquire,["histories"],PHASE_FIT_OUTPUTS,nullable=["candidateLift"])})
                                 if "animation_phase_lift" in assets:
                                     lift=phase_lift_enrollment(assets["animation_phase_lift"],phase,actual)
                                     if profile["latent_shape"][2]>phase["policy"]["maximumWindowSamples"]:
@@ -1639,6 +1674,11 @@ class ExecutableNativeConstructor:
             "improvements":[],"regressions":[],"boundaries":configuration["declared_boundaries"]},role="executable.evolution")
         assembly.data={"domain":item.derivative,"architecture":spec.record(),"resourceProfiles":capacities,
                        "nativeStructures":configuration["native_structures"],"acquisitionState":"trained_candidate"}
+        if item.derivative=="E04":
+            phase_fit_operations=[plan["operation"] for plan in plans if plan.get("kind")=="native-planar-phase-lift-acquisition"]
+            if "animation_phase_lift_acquisition" in assets and not phase_fit_operations:
+                raise OwnedFault("unacquired_planar_phase_fit", "An actual long animation and phase-feature enrollment must own the phase-lift fitting instrument")
+            assembly.data["planarPhaseLiftAcquisitionOperations"]=phase_fit_operations
         if item.derivative=="E05":
             assembly.data["roomDecayAcquisitionOperations"]=[plan["operation"] for plan in plans if plan.get("kind")=="native-room-decay-acquisition"]
             assembly.data["artistStudyOperations"]=audio_study_operations

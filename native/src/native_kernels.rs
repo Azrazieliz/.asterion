@@ -322,6 +322,15 @@ pub(crate) fn request(q:&Value,source:&PackageSnapshot,mechanism_id:&str,budget:
         return Ok(value);
     }
     if matches!(q["kernel"].as_str(),Some("media.encode"|"media.decode")){
+        if q["kernel"]=="media.encode"&&program["schema"]=="asterion.planar-phase-acquisition-kernel/1"{
+            return match program["layout"].as_str(){
+                Some("animation-phase-latent-moments")=>crate::owned_animation_phase_acquisition::summarize(
+                    &q["inputs"]["latent"],program,&mut numeric,cancelled),
+                Some("animation-phase-harmonic-fit")=>crate::owned_animation_phase_acquisition::fit(
+                    &q["inputs"]["observations"],program,&mut numeric,cancelled),
+                _=>Err("E_UNSUPPORTED: actual E04 phase acquisition operation".into()),
+            };
+        }
         if q["kernel"]=="media.encode"&&program["layout"]=="native-illustration"{
             if program["format"]!="png"{return Err("E_UNSUPPORTED: native illustration export format".into());}
             let port=program["input"].as_str().unwrap_or("illustration");let native=&q["inputs"][port];

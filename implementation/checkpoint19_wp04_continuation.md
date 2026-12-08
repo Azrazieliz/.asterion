@@ -1271,6 +1271,15 @@ continuation. No other branch is merged or changed.
   the collar. Unenrolled, oversized or folded joins are not blanket
   exclusions. Future signed hinge fixture not executed.
 
+- E04 now has a native source pathway to fit the signed phase lift
+  from actual authorized, independently aligned packet-timed video
+  windows. The real sequence encoder consumes distinct frames rather
+  than repeating a still. Capture partitions support fit, finite
+  calibrated residual rank and separately evaluated phase-shuffle
+  comparison. Returns a provisional operator; independent signing,
+  acquired competence and learned continuous output qualification
+  remain separate. Future fixtures were authored, not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

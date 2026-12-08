@@ -20,7 +20,10 @@ def test_frozen_signed_authored_replay_preserves_exact_keys_and_reopens_a_true_f
         raise OwnedFault("permission_denied", "Actual retained raster replay requires the separate execution phase")
     library = NativeLibrary(case["nativeLibrary"])
     candidate = case["candidate"]
-    with library.open(case["executable"], **case["openOptions"]) as session, +            library.open(candidate["package"], **candidate["openOptions"]) as output:
+    with (
+        library.open(case["executable"], **case["openOptions"]) as session,
+        library.open(candidate["package"], **candidate["openOptions"]) as output,
+    ):
         for clip in case.get("clipRequests", []):
             assert clip["method"] == "clipAttach"
             assert session.request(clip)["receiverUnchanged"] is True

@@ -1112,7 +1112,21 @@ pub fn decode(program:&Value,inputs:&Value,b:&mut Budget,c:&AtomicBool)->Result<
                     "conditioning":{"width":out_width,"height":out_height,"channels":channels,"filter":if conditioning.is_some(){"lanczos3"}else{"identity"},"canonicalRepresentationReplaced":false}}}))
         },
         "audio"=>audio_decode(program,inputs,bytes,b,c),
-        "video"=>if let Some(policy)=program.get("loopObservation"){
+        "video"=>if let Some(policy)=program.get("phaseAcquisition"){
+            let baseline=b.live_bytes;
+            let byte_storage=u64::try_from(bytes.len())?;
+            let result=(||->Result<Value>{
+                if bytes.starts_with(b"GIF")||bytes.starts_with(b"\x89PNG\r\n\x1a\n")||bytes.starts_with(b"PK"){
+                    return Err("E_TYPE: actual packet-timed video is required for original phase acquisition".into());
+                }
+                let decoded=crate::owned_video::decode(program,inputs,&bytes,b,c)?;
+                crate::owned_animation_phase_acquisition::project_window(&decoded,&inputs["alignment"],policy,b,c)
+            })();
+            drop(bytes);b.live_bytes=baseline;b.release(byte_storage);
+            let output=result?;
+            let retained=crate::native_program::value_bytes(&output,b.max_bytes.saturating_sub(b.live_bytes),0)?;
+            b.charge(retained.div_ceil(16)+1,c)?;b.reserve(retained)?;Ok(output)
+        }else if let Some(policy)=program.get("loopObservation"){
             let baseline=b.live_bytes;
             let byte_storage=u64::try_from(bytes.len())?;
             let result=(||->Result<Value>{
