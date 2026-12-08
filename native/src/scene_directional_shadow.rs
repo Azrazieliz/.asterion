@@ -28,13 +28,13 @@ impl Environment{
 
 #[derive(Clone,Copy,Debug)]
 pub(super) struct Policy{maximum_rays:u64,maximum_hits:usize,bias:f64,angular_radius:f64,angular_samples:usize,alpha_transmission:bool,
-    environment:Option<Environment>}
+    environment:Option<Environment>,rgb_transmission:bool}
 impl Policy{
     pub(super) fn read(v:&Value)->Result<Self>{
         if v["schema"]!="asterion.native-directional-hard-shadow/1"
             ||v.as_object().is_none_or(|fields|fields.keys().any(|k|!matches!(k.as_str(),
                 "schema"|"maximumRays"|"maximumIntersectionsPerRay"|"surfaceBiasMetres"|"angularRadiusDegrees"|"angularSamples"|
-                "allowScalarAlphaTransmission"|"diffuseEnvironment"))){
+                "allowScalarAlphaTransmission"|"diffuseEnvironment"|"allowRGBSurfaceTransmission"))){
             return Err("E_TYPE: exact signed directional shadow sampling profile".into());
         }
         let maximum_rays=v["maximumRays"].as_u64().filter(|n|(1..=8_000_000).contains(n)).ok_or("E_LIMIT: native shadow ray grant")?;
@@ -50,7 +50,9 @@ impl Policy{
         let alpha_transmission=v.get("allowScalarAlphaTransmission").map(|value|value.as_bool()
             .ok_or("E_TYPE: explicit native surface alpha transmission policy")).transpose()?.unwrap_or(false);
         let environment=v.get("diffuseEnvironment").map(Environment::read).transpose()?;
-        Ok(Self{maximum_rays,maximum_hits,bias,angular_radius,angular_samples,alpha_transmission,environment})
+        let rgb_transmission=v.get("allowRGBSurfaceTransmission").map(|v|v.as_bool()
+            .ok_or("E_TYPE: explicitly authorized native primary-color light transmission")).transpose()?.unwrap_or(false);
+        Ok(Self{maximum_rays,maximum_hits,bias,angular_radius,angular_samples,alpha_transmission,environment,rgb_transmission})
     }
     pub(super) fn value(self)->Value{
         let mut value=json!({"schema":"asterion.native-directional-hard-shadow/1","maximumRays":self.maximum_rays,
@@ -60,12 +62,14 @@ impl Policy{
         }
         if self.alpha_transmission{value["allowScalarAlphaTransmission"]=json!(true);}
         if let Some(environment)=self.environment{value["diffuseEnvironment"]=environment.value();}
+        if self.rgb_transmission{value["allowRGBSurfaceTransmission"]=json!(true);}
         value
     }
     pub(super) fn describe(self)->Value{json!({"source":self.value(),"actualPosedScene":true,
         "maskSampling":"actual level-zero transformed UV and vertex alpha",
         "angularVisibility":if self.angular_samples>1{"deterministic solid-angle emitter samples"}else{"point direction"},
         "scalarPerSurfaceAlphaTransmission":self.alpha_transmission,
+        "authoredRGBSurfaceTransmission":self.rgb_transmission,
         "diffuseEnvironment":self.environment.map(|env|json!({"worldFrame":true,"samples":env.samples,
             "scope":"native cosine quadrature against actual posed obstruction; no indirect bounce or specular environment integration"})),
         "globalIllumination":false})}
@@ -109,7 +113,12 @@ impl Shadow{
             for triangle in 0..instance.geometry.triangles.len(){
                 meter.charge(16,c)?;
                 let material=&asset.materials[instance.face_material(triangle)];
-                if material.blend&&!policy.alpha_transmission{return Err("E_SCOPE: blended directional shadow surfaces need an explicit scalar transmission law".into());}
+                if material.ray_transmission.is_some()&&!policy.rgb_transmission{
+                    return Err("E_SCOPE: an actual authored RGB transmitting surface requires its separately admitted native ray law".into());
+                }
+                if material.blend&&!policy.alpha_transmission&&material.ray_transmission.is_none(){
+                    return Err("E_SCOPE: blended shadow surfaces need an actual typed transmission law".into());
+                }
                 faces.push(Face{instance:i,triangle});
             }
         }
@@ -136,16 +145,17 @@ impl Shadow{
         let(faces,tree,local_environment)=prepared?;
         Ok(Self{faces,tree,meter,policy,rays:0,local_environment})
     }
-    pub(super) fn visibility(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<f32>{
+    pub(super) fn visibility(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         let policy=self.policy;
         let prep=u64::try_from(policy.angular_samples)?.checked_mul(384).ok_or("E_LIMIT: native shadow angular sampling work")?;
         *work=work.checked_add(prep).filter(|v|*v<=limit).ok_or("E_RESOURCE_EXHAUSTED: native shadow angular sampling work")?;
         let (directions,count)=policy.directions(direction);
-        let mut transmitted=0.;
+        let mut transmitted=[0f32;3];
         for sample in directions.into_iter().take(count){
-            transmitted+=self.ray(asset,face,point,sample,work,limit,c)?;
+            let observed=self.ray(asset,face,point,sample,work,limit,c)?;
+            for k in 0..3{transmitted[k]+=observed[k];}
         }
-        Ok(transmitted/count as f32)
+        Ok(transmitted.map(|v|v/count as f32))
     }
     /// E[incident radiance * visibility] under cosine importance
     /// sampling. The Lambertian π cancels in the consuming diffuse BRDF.
@@ -170,12 +180,12 @@ impl Shadow{
             if dot(geometric,l)<=0.{continue;}
             let radiance=if dot(env.up,l)>=0.{env.sky}else{env.ground};
             if radiance==[0.;3]{continue;}
-            let visible=f64::from(self.ray(asset,face,point,l,work,limit,c)?);
-            for k in 0..3{sum[k]+=f64::from(radiance[k])*visible;}
+            let visible=self.ray(asset,face,point,l,work,limit,c)?;
+            for k in 0..3{sum[k]+=f64::from(radiance[k])*f64::from(visible[k]);}
         }
         Ok(sum.map(|accum|(accum/env.samples as f64)as f32))
     }
-    fn ray(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<f32>{
+    fn ray(&mut self,asset:&Asset,face:u32,point:V3,direction:V3,work:&mut u64,limit:u64,c:&AtomicBool)->Result<V3>{
         let origin=point.map(f64::from);
         let direction=direction.map(f64::from);
         let receiver=usize::try_from(face)?;
@@ -183,19 +193,19 @@ impl Shadow{
         let before=self.meter.work;
         self.meter.max_work=before.checked_add(limit.checked_sub(*work).ok_or("E_RESOURCE_EXHAUSTED: directional shadow fragment work")?)
             .ok_or("E_LIMIT: aggregate directional shadow work")?;
-        let result=(||->Result<f32>{
+        let result=(||->Result<V3>{
             self.meter.charge(32,c)?;
             self.rays=self.rays.checked_add(1).filter(|n|*n<=self.policy.maximum_rays)
                 .ok_or("E_RESOURCE_EXHAUSTED: actual native directional shadow ray count")?;
             let mut excluded=[usize::MAX;65];excluded[0]=receiver;let mut used=1usize;
-            let mut transmittance=1.0f32;
+            let mut transmittance=[1f32;3];
             for _ in 0..self.policy.maximum_hits{
                 let hit=self.tree.closest(Ray{origin,direction},Interval::open(self.policy.bias,f64::INFINITY),&excluded[..used],&mut self.meter,c)?;
                 let Some(hit)=hit else{return Ok(transmittance);};
                 self.meter.charge(160,c)?;
                 let source=&self.faces[hit.index];let instance=&asset.instances[source.instance];
                 let material=&asset.materials[instance.face_material(source.triangle)];
-                if material.mask.is_some()||material.blend{
+                let coverage=if material.mask.is_some()||material.blend{
                     let g=&instance.geometry;
                     let vertices=g.triangles[source.triangle].map(|i|i as usize);
                     let weights=hit.barycentric.map(|w|w as f32);
@@ -209,14 +219,18 @@ impl Shadow{
                         opacity*=sample(&asset.images[texture.image],texture,Coord{uv:keyed,dx:[0.;2],dy:[0.;2]},true)[3];
                     }
                     if let Some(cutoff)=material.mask{
-                        if opacity>=cutoff{return Ok(0.);}
-                    }else{
-                        transmittance*=1.-opacity.clamp(0.,1.);
-                        if transmittance==0.{return Ok(0.);}
-                    }
-                    let at=excluded[..used].binary_search(&hit.index).err().ok_or("E_INVARIANT: duplicate actual shadow exclusion")?;
-                    excluded.copy_within(at..used,at+1);excluded[at]=hit.index;used+=1;
-                }else{return Ok(0.);}
+                        if opacity>=cutoff{1.}else{0.}
+                    }else{opacity.clamp(0.,1.)}
+                }else{1.};
+                let pigment=material.ray_transmission.unwrap_or([0.;3]);
+                // A cutout contributes either no interface or one full
+                // interface. Blend coverage combines uncovered area with the
+                // explicitly authored spectral-neutral or RGB layer response.
+                for k in 0..3{transmittance[k]*=(1.-coverage)+coverage*pigment[k];}
+                if transmittance==[0.;3]{return Ok([0.;3]);}
+                let at=excluded[..used].binary_search(&hit.index).err().ok_or("E_INVARIANT: duplicate actual shadow exclusion")?;
+                excluded.copy_within(at..used,at+1);excluded[at]=hit.index;used+=1;
+
             }
             // Inspect the path after the last admitted transparent candidate
             // before declaring it clear. An additional hit remains unknown.
@@ -249,13 +263,13 @@ mod future_directional_shadow_source{
         let lamp=view(8.,8,false);
         let mut shadow=Shadow::new(&asset.asset,&lamp,lamp.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
         let mixed=shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap();
-        assert!(mixed>0.&&mixed<1.);
+        assert!(mixed.iter().all(|v|*v>0.&&*v<1.));
         let mesh=json!({"components":[receiver,cover("one",1.,false),cover("two",2.,false)],
             "materials":[{"id":"body"},{"id":"translucent","base_color":[1.,1.,1.,0.5],"gltf":{"alphaMode":"BLEND"}}]});
         let asset=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
         let lamp=view(0.,1,true);
         let mut shadow=Shadow::new(&asset.asset,&lamp,lamp.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
-        assert_eq!(shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap(),0.25);
+        assert_eq!(shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap(),[0.25;3]);
         let unsupported=view(0.,1,false);
         assert!(Shadow::new(&asset.asset,&unsupported,unsupported.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).is_err());
     }
@@ -278,12 +292,12 @@ mod future_directional_shadow_source{
         let mut work=0;
         let asset=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
         let mut shadow=Shadow::new(&asset.asset,&view,view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
-        assert_eq!(shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap(),0.);
+        assert_eq!(shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap(),[0.;3]);
         assert!(shadow.visibility(&asset.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).is_err());
         mesh["materials"][1]["base_color"][3]=json!(0.);
         let open=NativeAsset::from_mesh(&mesh,Value::Null,&budget,&c).unwrap();
         let mut shadow=Shadow::new(&open.asset,&view,view.directional_shadow.unwrap(),1<<25,&mut work,1<<29,&c).unwrap();
-        assert_eq!(shadow.visibility(&open.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap(),1.);
+        assert_eq!(shadow.visibility(&open.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<29,&c).unwrap(),[1.;3]);
     }
     #[test]
     fn native_environment_quadrature_reflects_original_world_blockers_and_spectral_radiance(){
@@ -310,6 +324,27 @@ mod future_directional_shadow_source{
         let roof=make(vec![receiver,blocker]);
         let mut trace=Shadow::new(&roof.asset,&reopened,policy,1<<25,&mut work,1<<30,&c).unwrap();
         assert_eq!(trace.diffuse_environment(&roof.asset,0,[0.;3],zenith,zenith,&mut work,1<<30,&c).unwrap(),[0.;3]);
+    }
+
+    #[test]
+    fn actual_two_colored_interfaces_combine_full_rgb_and_explicit_coverage(){
+        let c=AtomicBool::new(false);let mut work=0;
+        let plane=|id:&str,z,material|json!({"id":id,"vertices":[[-2.,-2.,z],[2.,-2.,z],[0.,2.,z]],
+            "triangles":[[0,1,2]],"material":material});
+        let mesh=json!({"components":[plane("receiver",0.,0),plane("film-a",1.,1),plane("film-b",2.,1)],
+            "materials":[{"id":"body"},{"id":"film","base_color":[1.,1.,1.,0.5],"alphaMode":"BLEND",
+                "nativeRayTransmission":{"schema":"asterion.native-rgb-surface-light-transmission/1","linearRGB":[0.25,1.,0.]}}]});
+        let a=NativeAsset::from_mesh(&mesh,Value::Null,&RenderBudget::default(),&c).unwrap();
+        let mut settings=json!({"lighting":{"ambient":[0.,0.,0.],"exposure":1.,"toneMap":"linear",
+            "directional":[{"direction":[0.,0.,1.],"radiance":[1.,1.,1.]}],
+            "directionalShadow":{"schema":"asterion.native-directional-hard-shadow/1","maximumRays":16,
+                "maximumIntersectionsPerRay":4,"surfaceBiasMetres":0.00001}}});
+        let refused=NativeView::from_value(&settings).unwrap();
+        assert!(Shadow::new(&a.asset,&refused,refused.directional_shadow.unwrap(),1<<24,&mut work,1<<28,&c).is_err());
+        settings["lighting"]["directionalShadow"]["allowRGBSurfaceTransmission"]=json!(true);
+        let view=NativeView::from_value(&settings).unwrap();
+        let mut shadow=Shadow::new(&a.asset,&view,view.directional_shadow.unwrap(),1<<24,&mut work,1<<28,&c).unwrap();
+        assert_eq!(shadow.visibility(&a.asset,0,[0.;3],[0.,0.,1.],&mut work,1<<28,&c).unwrap(),[0.390625,1.,0.25]);
     }
 
 }

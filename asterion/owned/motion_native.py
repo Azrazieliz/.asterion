@@ -88,7 +88,7 @@ def mechanical_schema(limits):
     shadow_schema["properties"].update({
         "angularRadiusDegrees":{**nonnegative,"maximum":12},
         "angularSamples":{"enum":[1,4,8,16]},
-        "allowScalarAlphaTransmission":{"type":"boolean"},
+        "allowScalarAlphaTransmission":{"type":"boolean"},"allowRGBSurfaceTransmission":{"type":"boolean"},
         "diffuseEnvironment":object_schema({"schema":{"const":"asterion.native-cosine-sampled-diffuse-environment/1"},
             "worldUp":vector(3),"skyRadiance":vector(3),"groundRadiance":vector(3),
             "samples":{"type":"integer","minimum":4,"maximum":128,"maxDigits":3}})})

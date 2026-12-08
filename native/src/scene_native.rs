@@ -186,6 +186,7 @@ impl<'a> Textures<'a>{
             "alphaMode":original.get("alphaMode").cloned().unwrap_or(json!("OPAQUE")),"alphaCutoff":original.get("alphaCutoff").cloned().unwrap_or(json!(0.5)),
             "unlit":original["extensions"].get("KHR_materials_unlit").is_some()});
         let mut material=self.material(&normalized,geometry_bytes,c)?;
+        material.ray_transmission=Self::ray_transmission(value)?;
         let strength=optional_number(&original["extensions"]["KHR_materials_emissive_strength"],"emissiveStrength",1.)?;
         if !strength.is_finite()||strength<0.{return Err("E_RANGE: original emissive strength".into());}
         for channel in &mut material.emissive{let scaled=f64::from(*channel)*strength;if scaled>f32::MAX as f64{return Err("E_RANGE: material radiance representation".into());}*channel=scaled as f32;}
@@ -199,6 +200,18 @@ impl<'a> Textures<'a>{
         material.occlusion_texture=original.get("occlusionTexture").map(|v|->Result<_>{let strength=optional_number(v,"strength",1.)?;
             if !strength.is_finite()||!(0.0..=1.0).contains(&strength){return Err("E_RANGE: glTF occlusion strength".into());}Ok((self.gltf_texture(root,v,geometry_bytes,c)?,strength as f32))}).transpose()?;
         Ok(material)
+    }
+    fn ray_transmission(value:&Value)->Result<Option<V3>>{
+        let Some(port)=value.get("nativeRayTransmission")else{return Ok(None);};
+        if port["schema"]!="asterion.native-rgb-surface-light-transmission/1"
+            ||port.as_object().is_none_or(|v|v.len()!=2){
+            return Err("E_SCOPE: actual typed RGB light transmission law".into());
+        }
+        let result=super::vector3(&port["linearRGB"])?;
+        if result.iter().any(|v|!(0. ..=1.).contains(v)){
+            return Err("E_RANGE: native RGB per-interface light transmission".into());
+        }
+        Ok(Some(result))
     }
     pub fn material(&mut self,value:&Value,geometry_bytes:usize,c:&AtomicBool)->Result<Material>{
         let base=value.get("baseColor").or_else(||value.get("base_color")).map(|v|serde_json::from_value::<[f32;4]>(v.clone())).transpose()?.unwrap_or([1.;4]);
@@ -215,6 +228,7 @@ impl<'a> Textures<'a>{
         let mode=value.get("alphaMode").map(|v|v.as_str().ok_or("E_TYPE: native alpha mode")).transpose()?;
         let blend=match mode{None=>base[3]<1.,Some("OPAQUE"|"MASK")=>false,Some("BLEND")=>true,_=>return Err("E_TYPE: native alpha mode".into())};
         Ok(Material{base,roughness:scalar("roughness",1.)?,metallic:scalar("metallic",0.)?,emissive,double_sided:optional_boolean(value,"doubleSided",false)?,
-            mask,unlit:optional_boolean(value,"unlit",false)?,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture})
+            mask,unlit:optional_boolean(value,"unlit",false)?,blend,base_texture,metal_texture,normal_texture,occlusion_texture,emissive_texture,
+            ray_transmission:Self::ray_transmission(value)?})
     }
 }

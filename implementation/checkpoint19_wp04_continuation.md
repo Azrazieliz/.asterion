@@ -7,7 +7,7 @@ continuation. No other branch is merged or changed.
 ## Current source continuation (2026-12-08 23:32 UTC)
 
 WP04 remains source-open. Last independently preserved checkpoint before
-this update: `45cd146fd98087e9a60aa8aeecbf12420b561cb5`.
+this update: `517acacf2549f1e5cd4cc3278ee49a5eb7ca689d`.
 Checkpoint 19 Final SHA-256:
 `42c47ae74ee097d78acc11ea1df98fc6637c768477fa0d8eccc6cf2e06e742b8`.
 The chronological evidence below contains earlier states subsequently improved;
@@ -3241,3 +3241,19 @@ them for K01. The future source checks the real two-joint arc and refuses
 a replaced endpoint. This does not claim unobserved intermediate capture,
 new anatomy, unrestricted learned deformation, or solid volumetric
 authority.
+
+### Native authored RGB transmitting interfaces
+
+Actual independently posed native light rays can now consume an
+explicitly authorized RGB per-surface transmission law. A MASK hit
+transmits only where the measured mask opens or the authored interface
+transmits. BLEND acts on covered area while the rest of the area remains
+uncovered. Two true layers multiply their independently sampled channel
+coefficients; the same transport is consumed by direct and native
+diffuse environmental lighting. Rays, candidate geometry and cancellation
+remain under the existing shared grant. Future source distinguishes the
+signed colored aperture from an unsupported profile, and rechecks the
+full analytic RGB law through two original scene interfaces. It is
+not equivalent to source acquisition of an optical material, viewer
+transmission, continuous spectrum, volume transport, refraction, or
+conventional GLB color parity.
