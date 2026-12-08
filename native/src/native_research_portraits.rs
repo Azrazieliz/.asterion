@@ -141,7 +141,17 @@ fn observe_region(data:&Value,source:&Value,group:&Value,subject:&Value,mut out:
     out["state"]=json!("single-grounded-subject");out["feature"]=json!(vector);out["visibleFamilies"]=Value::Object(visible);
     out["region"]=json!(region);out["subject"]=subject["identity"].clone();
     if group["mask"].is_null(){out["state"]=json!("unresolved");return Ok(out);}
-    out["maskDigest"]=json!(operative::digest("research-original-subject-mask",&group["mask"])?);
+    let mask_shape=array(&data["observations"]["mask_logits"],"shape",4)?;
+    if mask_shape.len()!=4||mask_shape[0]!=1||mask_shape[1]!=instances{return Err("E_EVIDENCE: exact E08 mask geometry".into());}
+    let height=mask_shape[2].as_u64().filter(|v|*v>0).ok_or("E_EVIDENCE: exact mask height")?;
+    let width=mask_shape[3].as_u64().filter(|v|*v>0).ok_or("E_EVIDENCE: exact mask width")?;
+    let extent=height.checked_mul(width).filter(|n|*n<=b.limits.memory_bytes/128).ok_or("E_RESOURCE_EXHAUSTED: bounded review mask")?;
+    let mask=group["mask"].as_array().filter(|m|m.len()as u64==extent).ok_or("E_EVIDENCE: exact flattened E08 region mask")?;
+    b.charge(extent,0)?;
+    if mask.iter().any(|v|!v.is_boolean())||!mask.iter().any(|v|v==true){return Err("E_EVIDENCE: exact nonempty binary region mask".into());}
+    let mask_digest=operative::digest("research-original-subject-mask",&group["mask"])?;
+    out["maskDigest"]=json!(mask_digest);
+    out["reviewMask"]=json!({"frame":"E08-perception-grid","shape":[height,width],"values":mask,"digest":mask_digest});
     Ok(out)
 }
 
