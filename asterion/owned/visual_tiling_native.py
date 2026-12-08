@@ -220,7 +220,8 @@ def tiled_program(profile,namespace,plan,operations):
     edit_incidence=Either(Q("gt",Len(Filter(G(edit,"/regions"),overlaps)),C(0)),Q("gt",Len(Filter(G(edit,"/maskRuns"),overlap_run)),C(0)),
         Both(feature_mode,Q("eq",Len(G(edit,"/regions")),C(0)),Q("eq",Len(G(edit,"/maskRuns")),C(0))))
     metadata=R(sourceBitDepth=G(V("exact"),"/native/sourceBitDepth"),
-        srgbIntent=G(V("exact"),"/native/srgbIntent"),otherColorMetadata=G(V("exact"),"/native/otherColorMetadata"))
+        srgbIntent=G(V("exact"),"/native/srgbIntent"),iccProfile=G(V("exact"),"/native/iccProfile",C(None)),
+        otherColorMetadata=G(V("exact"),"/native/otherColorMetadata"))
     step=L([("x",Z("mul",Z("rem",G(state,"/index"),G(state,"/columns")),C(sx))),
         ("y",Z("mul",Z("div",G(state,"/index"),G(state,"/columns")),C(sy))),
         ("exact",T(Q("eq",edit,C(None)),C(None),exact)),
