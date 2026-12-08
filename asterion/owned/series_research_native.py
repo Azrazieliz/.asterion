@@ -11,6 +11,7 @@ from .construction_native import and_
 ROLES = ("title", "alias", "franchise", "parent", "sequel", "prequel",
          "adaptation", "spinOff", "continuity", "roster", "affiliation",
          "classification", "transformation", "identity")
+OPTIONAL_ROLES = ("portraitAttribution",)
 PHRASES = {
     "title": "official title and alternate titles", "alias": "alternate names",
     "franchise": "franchise and connected entries", "parent": "parent series",
@@ -21,6 +22,7 @@ PHRASES = {
     "transformation": "forms transformations separate identities",
     "identity": "identity aliases same character evidence",
     "portrait": "official character portrait identity reference",
+    "portraitAttribution": "source publication explicitly identifying character and original image reference",
 }
 
 def research_policy(value=None):
@@ -28,7 +30,7 @@ def research_policy(value=None):
     # character knowledge. A WP06 reconciliation profile maps its actual
     # learned predicate identifiers onto these typed semantic properties.
     default = {
-        "relations": {f"asterion:research/{role}": {"role": role, "direction": "forward"} for role in ROLES},
+        "relations": {f"asterion:research/{role}": {"role": role, "direction": "forward"} for role in ROLES + OPTIONAL_ROLES},
         "queryPhrases": PHRASES,
         "classValues": {"Major":"Major","Supporting":"Supporting","Minor":"Minor"},
         "maximumClaims": 1024, "maximumCandidates": 256, "maximumGoals": 4096,
@@ -45,14 +47,16 @@ def research_policy(value=None):
     relations = policy["relations"]
     if not isinstance(relations,dict) or not relations or any(
         not isinstance(key,str) or not key or not isinstance(row,dict) or
-        set(row)!={"role","direction"} or row["role"] not in ROLES or
+        set(row)!={"role","direction"} or row["role"] not in ROLES + OPTIONAL_ROLES or
         row["direction"] not in ("forward","reverse") for key,row in relations.items()
-    ) or set(row["role"] for row in relations.values()) != set(ROLES):
+    ) or not set(ROLES) <= set(row["role"] for row in relations.values()):
         raise OwnedFault("invalid_research_policy", "Every investigation role needs its actual typed WP06 property mapping")
-    if set(policy["queryPhrases"]) != set(PHRASES) or any(
+    if not set(PHRASES) - set(OPTIONAL_ROLES) <= set(policy["queryPhrases"]) <= set(PHRASES) or any(
         not isinstance(text,str) or not text.strip() or len(text)>512 for text in policy["queryPhrases"].values()
     ):
         raise OwnedFault("invalid_research_policy", "Every missing evidence role requires a bounded search strategy")
+    if any(row["role"] in OPTIONAL_ROLES and row["role"] not in policy["queryPhrases"] for row in relations.values()):
+        raise OwnedFault("invalid_research_policy", "An enrolled portrait attribution predicate requires an actual search strategy")
     if not isinstance(policy["classValues"],dict) or set(policy["classValues"].values())!={"Major","Supporting","Minor"}:
         raise OwnedFault("invalid_research_policy", "Classification semantics must cover all three owner review categories")
     return policy
