@@ -518,8 +518,9 @@ def freeze_conventional_comparison(*, profile, file, actions, exports, observati
     if required_types is None:
         fail("Select a derivative with an applicable conventional output")
     for row in exports:
-        if not isinstance(row, dict) or set(row) != {"id", "object", "format", "reader"}:
-            fail("Conventional output must select its actual native export and independent reader")
+        if not isinstance(row, dict) or (set(row) != {"id", "object", "format", "reader"} and
+                not (profile=="E09" and set(row)=={"id","createdPackage","targetGrant","reader"})):
+            fail("Conventional output must select its actual native export or independently granted created package")
         name = identity(row["id"], "artifact identity")
         if name in artifact_ids or name in names or "/" in name:
             fail("Every conventional result needs a separate exact observation identity")
@@ -537,6 +538,19 @@ def freeze_conventional_comparison(*, profile, file, actions, exports, observati
                 fail("Editable GLB roundtrip requires an actual independent intervention and reference pose")
         if mime in ("application/x-asterion", "application/vnd.asterion") and not reader.get("readerLimits"):
             fail("A created target needs independent physical package reader limits")
+        if "createdPackage" in row:
+            source=row["createdPackage"]
+            if profile!="E09" or mime!="application/x-asterion" or not isinstance(source,dict) or set(source)!={"observedStep","pointer"} or source["pointer"]!="" or source["observedStep"] not in names:
+                fail("Actual created-package export needs the preceding complete Creator result")
+            step={"id":"export-"+name,"file":profile,"kind":"captureCreatedPackage","artifact":name,
+                  "source":deepcopy(source),"target":identity(row["targetGrant"],"independent created-package grant")}
+            if step["id"] in names:
+                fail("An output observation repeats a step identity")
+            names.add(step["id"]);steps.append(step);readers[name]=deepcopy(reader)
+            checks.append(exact("/conventional/"+name+"/mediaType",mime))
+            continue
+        if profile=="E09":
+            fail("Created file output must independently reopen its actual physical publication, not substitute a native export")
         obj = row["object"]
         if isinstance(obj, dict):
             if set(obj) != {"observedStep", "pointer"} or obj["observedStep"] not in names:
