@@ -1153,12 +1153,15 @@ class ExecutableNativeConstructor:
                     from ..knowledge_providers import character_voice_contract
                     cooperation_slots=[{"id":"voiceIdentity","label":"Character vocal identity","semanticRole":"asterion:voice/performance",
                         "requiredContract":character_voice_contract(),"multiple":False,"required":False}]
+                production_controls=controls if item.derivative!="E06" else [
+                    {"id":"transcript","label":"Text to perform (optional with original audio)","type":"string","default":""},
+                    {"id":"preserveTiming","label":"Keep the supplied recording’s timing","type":"boolean","default":True},*controls]
                 production=assembly.object("production/"+label,"owned:production-interface",{
                     "title":TITLES[item.derivative],"description":configuration["purpose"],"resourceProfile":profile,
                     "actions":production_actions,"actionLabels":production_labels,
                     "inputSlots":slots,
                     **({"cooperationSlots":cooperation_slots} if cooperation_slots else {}),
-                    "parameterControls":controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E05","E06") else defaults,
+                    "parameterControls":production_controls,"inputDefaults":{**defaults,"instruction":""} if item.derivative in ("E05","E06") else defaults,
                     "nativeStateRetained":True},role="executable.production")
                 if item.derivative=="E05":
                     from ..knowledge_providers import artist_development_contract

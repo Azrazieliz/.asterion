@@ -498,10 +498,13 @@ def voice_program(namespace, plan, operations):
                     authority=const("source-owned-pronunciation-lattice"),latticeFallback=const(None),
                     sourceRevision=get(var("lexicalCandidates"),"/sourceRevision")))), pronunciation_decode)
     capture=record(transcript=var("text"),instruction=const("") if observer else get(inputs,"/instruction"),sourceScore=get(inputs,"/score",None))
+    supplied_transcript=get(inputs,"/transcript",None)
+    transcript_unspecified=branch(compare("eq",supplied_transcript,const(None)),const(True),
+        compare("eq",length(supplied_transcript),const(0)))
     text_inputs=[
-        ("source_transcription", branch(and_(compare("ne", var("source"), const(None)), compare("eq", get(inputs, "/transcript", None), const(None))), transcription, const(None))),
-        ("text", branch(compare("eq", get(inputs, "/transcript", None), const(None)),
-            branch(compare("eq", var("source_transcription"), const(None)), get(inputs, "/instruction"), get(var("source_transcription"), "/text")), get(inputs, "/transcript"))),
+        ("source_transcription", branch(and_(compare("ne", var("source"), const(None)),transcript_unspecified),transcription,const(None))),
+        ("text", branch(transcript_unspecified,
+            branch(compare("eq", var("source_transcription"), const(None)), get(inputs, "/instruction"), get(var("source_transcription"), "/text")),supplied_transcript)),
     ]
     if observer:
         from .voice_alignment_observer import transcript_bindings
