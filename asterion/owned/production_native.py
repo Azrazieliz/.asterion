@@ -535,6 +535,20 @@ def _compile_production(profile, namespace, plan, operations):
     if plan.get("kind") == "native-tiled-image-task":
         from .visual_tiling_native import tiled_program
         return tiled_program(profile, namespace, plan, operations)
+    if plan.get("kind") == "native-vector-raster":
+        if profile != "E01":
+            raise OwnedFault("incompatible_plan", "Direct vector/paint raster realization belongs to E01")
+        source = get({"op":"input","path":""}, "/nativeIllustration")
+        encoded = get(native_invocation(namespace, operations[plan["entries"]["drawing_export"]],
+                                       record(media=source)), "/result")
+        body = bind([("native", source), ("encoded", encoded)],
+            native_result(profile, namespace, plan,
+                payload=merge(var("native"), record(native2D=const(True))),
+                construction=record(native=var("native"), realization=const("direct-native-vector-paint"),
+                                    compositor=const(operations[plan["entries"]["drawing_export"]])),
+                encoded=var("encoded"), format_="png", medium="media:image"))
+        return {"schema":"asterion.program/1","numericPolicy":"strict-reference-v1",
+                "functions":uuid_functions(),"body":body}
     if plan.get("kind") == "native-analytic-drawing":
         from .illustration_native import drawing_program
         return drawing_program(namespace,plan,operations)

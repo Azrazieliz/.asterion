@@ -31,6 +31,7 @@ HOST_METHODS = {
         "/evaluationGrant", "/executionAuthorized", "/maximumCases", "/maximumRecordBytes", "/maximumInvocationWork"}),
     "derivativeTask": frozenset({"/submission"}),
     "derivativeAction": frozenset(),
+    "nativeCommitPatch": frozenset({"/publicationGrant"}),
     # Future exact-original visual trials use the genuine native importer.
     # The protected independent host, never the trial, supplies the path.
     "nativeImport": frozenset({"/path", "/sourceReceipt"}),
@@ -50,6 +51,7 @@ OPERATIONS = {
     "nativeConformance": {"evaluate"},
     "derivativeTask": {"prepare", "start", "run", "pause", "resume", "cancel", "recover", "list", "state", "result", "lookupSubmission", "receipt", "events"},
     "derivativeAction": {"prepare", "invoke"},
+    "nativeCommitPatch": {None},
     "nativeImport": {None},
     "nativeExperience": {"policy", "capture", "learn", "abstract", "observe", "observeResume", "observeState", "observeResult"},
     "nativeLearningCycle": {"start", "advance", "inspect", "cancel"},
@@ -132,6 +134,8 @@ class ExperimentCapability:
                     or not isinstance(submission, dict) or set(submission) != {"key", "recipeDigest"}
                     or any(not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None for value in submission.values())):
                 fail("A recoverable submission requires an exact frozen host key and recipe digest")
+        if self.method == "nativeCommitPatch" and self.bindings.get("/publicationGrant") is not True:
+            fail("Canonical trial publication requires its explicit host-owned grant")
         if self.method == "nativeImport" and "/path" not in self.bindings:
             fail("An exact original-media trial requires a protected host-selected source path")
         root = None if writable_root is None else Path(writable_root).resolve(strict=True)

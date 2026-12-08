@@ -320,6 +320,23 @@ class ExecutableNativeConstructor:
                         native_entries["drawing"]=decoder(prefix+"analytic-drawing",drawing_schema(drawing),"analytic_drawing",
                             {**profile,"decode_policy":drawing["decodePolicy"]},native_capacity)
                         native_entries["drawing_export"]=codec(prefix+"analytic-png","png",layout="native-illustration")
+                        # A completed K04 vector/paint result is not an anatomy
+                        # proposal. Render it directly with E01's own compositor
+                        # rather than solve/reinterpret the subject again.
+                        vector_operation="produce/vector-paint/"+label
+                        vector_defaults={"nativeIllustration":None}
+                        plans.append({**plan,"operation":vector_operation,"kind":"native-vector-raster",
+                            "entries":{"drawing_export":native_entries["drawing_export"]},
+                            "input_defaults":vector_defaults,
+                            "contract":contract(vector_operation,["instruction","seed","revision","nativeIllustration"],
+                                ["artifacts","objects","outputs","construction","state"])})
+                        assembly.object("production/vector-paint/"+label,"owned:production-interface",{
+                            "title":"Native vector and paint realization",
+                            "description":"Realize an already constructed native vector and paint state without replacing its anatomy or style.",
+                            "actions":{"produce":{"operation":vector_operation,"mode":"creative"}},
+                            "actionLabels":{"produce":"Rasterize native vector and paint"},
+                            "inputSlots":[],"parameterControls":[],"inputDefaults":vector_defaults,
+                            "nativeStateRetained":True},role="executable.production")
                         drawing_operation="produce/drawing/"+label
                         drawing_defaults={**defaults,"nativeDrawing":None,"drawingConstraints":[],"editableParameters":None,
                             "protectedFeatures":[],"styleSource":None,"authorityChecks":[],"visibilityChecks":[]}

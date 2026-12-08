@@ -283,13 +283,17 @@ def d02_style_trial(*, subject, protected_features, seed, producer, extent, regi
     """
     if not isinstance(subject, dict) or not isinstance(protected_features, list) or not protected_features:
         fail("D02 requires a real unfamiliar subject and protected-feature allocation")
+    if not name(producer).startswith("produce/vector-paint/"):
+        fail("D02 must use E01's direct owned vector and paint compositor")
     steps = [
         invoke("style-passes", "style", "style.construct-passes",
                {"native": deepcopy(subject), "protectedFeatures": deepcopy(protected_features), "seed": seed}),
         step("drawing", "visual", "derivativeInvoke", operation=name(producer),
-             inputs={"nativeDrawing": ref("style-passes", "/result/native"), "seed": seed,
-                     "instruction": "Rasterize the actual unfamiliar native style result",
-                     "nativeInputs": {}}, artifacts=[("produced", "/artifacts/0")])]
+             inputs={"nativeIllustration": ref("style-passes", "/result/native"), "seed": seed,
+                     "instruction": "Rasterize the actual unfamiliar native style result"},
+             artifacts=[("produced", "/artifacts/0")]),
+        query("output", "visual", ref("drawing", "/outputs/0/object")),
+        query("construction", "visual", ref("drawing", "/construction"))]
     return {"fixture": "D02", "request": {"experiments": {"candidate": recipe(steps, ["visual", "style"])},
             "visualImageObservations": {"candidate": {"flat": {
                 "artifact": "produced", "reader": reader(extent, maximum_bytes), "truthKey": "D02Image"}}}},
@@ -349,3 +353,59 @@ def numerical_instruments(identity, *, selectors, tolerances, export_policy,
     return compile_worked_fixture(identity, selectors=selectors, tolerances=tolerances,
         export_policy=export_policy, max_input_bytes=max_input_bytes,
         maximum_elements=maximum_elements, maximum_checks=maximum_checks)["independent_measurements"]
+
+
+def d27_theme_edits(*, namespace, initial_revision, version_a, version_b,
+                    local_patch, shared_patch, failing_patch, failure_code,
+                    initial_a_context, initial_b_context, local_b_context, seed, search):
+    """Actual local, shared, rejected and historical Theme publication sequence.
+
+    All patches are independently authored against the real signed file.
+    Their expected revisions are replaced ONLY by previously observed
+    publications in the same disposable fixture. An independently allocated
+    second copy of the initial revision exercises the 3.5-to-[2,3] conflict.
+    """
+    for value in (namespace, initial_revision, version_a, version_b):
+        name(value)
+    if version_a == version_b:
+        fail("D27 requires two complete distinct internal versions")
+    def patch(value, revision):
+        required = {"namespace", "expected_revision", "targets", "preconditions", "protected",
+                    "reconciliation", "effects", "retention", "interpreted_intent"}
+        if not isinstance(value, dict) or set(value) != required or value["namespace"] != namespace or not value["targets"]:
+            fail("D27 needs exact independently allocated native patch records")
+        return {**deepcopy(value), "expected_revision": revision}
+    if not isinstance(failure_code, str) or not failure_code or failure_code in {"cancelled", "resource_exhausted", "E_CANCELLED"}:
+        fail("D27 conflict must have its exact typed semantic rejection")
+    def resolve(identity, role, version):
+        return invoke(identity, role, "theme.resolve", {"version": version})
+    def stage_patch(identity, role, value):
+        return step(identity, role, "nativeStagePatch", patch=value)
+    def commit(identity, role, staged):
+        return step(identity, role, "nativeCommitPatch", hostBinding="publish", patchId=ref(staged, "/patchId"))
+    def construct(identity, version, context):
+        return theme_construct_step(identity, version, context, seed, search)
+    steps = [resolve("initial-a", "theme", version_a), resolve("initial-b", "theme", version_b),
+             construct("initial-scene-a", version_a, initial_a_context),
+             construct("initial-scene-b", version_b, initial_b_context),
+             stage_patch("stage-local", "theme", patch(local_patch, initial_revision)),
+             commit("publish-local", "theme", "stage-local"),
+             resolve("local-a", "theme", version_a), resolve("local-b", "theme", version_b),
+             construct("local-scene-b", version_b, local_b_context),
+             stage_patch("stage-shared", "theme", patch(shared_patch, ref("publish-local", "/revision"))),
+             commit("publish-shared", "theme", "stage-shared"),
+             resolve("shared-a", "theme", version_a), resolve("shared-b", "theme", version_b),
+             step("history", "theme", "history"),
+             resolve("failure-initial-a", "theme-failure", version_a),
+             resolve("failure-initial-b", "theme-failure", version_b)]
+    rejected = stage_patch("reject-shared", "theme-failure", patch(failing_patch, initial_revision))
+    rejected["expectedError"] = failure_code
+    steps.extend([rejected, resolve("failure-final-a", "theme-failure", version_a),
+                  resolve("failure-final-b", "theme-failure", version_b)])
+    return {"fixture": "D27", "request": {"experiments": {"candidate": recipe(steps, ["theme-failure"])}},
+            "truth": {"worked": {"D27": numerical_references("D27")}}}
+
+
+def theme_publication_capability():
+    """For the independently granted disposable Theme fixture only."""
+    return {"publish": ExperimentCapability("nativeCommitPatch", None, {"/publicationGrant": True}, 2)}
