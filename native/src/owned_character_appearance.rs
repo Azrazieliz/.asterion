@@ -8,6 +8,12 @@ use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 #[path="owned_character_semantic_regions.rs"]mod semantic_regions;
 use semantic_regions::{Collector,Observation,PixelVotes};
 #[path="owned_character_texture.rs"]mod texture;
+#[path="owned_character_depth_observation.rs"]mod depth_observation;
+pub(super) fn verify_registered_depth(views:&[View<'_>],vertices:&[Point],triangles:&[[usize;3]],near:f64,policy:&Value,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    depth_observation::verify(views,vertices,triangles,near,policy,b,c)
+}
+
 
 #[derive(Clone,Copy)]
 struct Interval{lo:f64,hi:f64}

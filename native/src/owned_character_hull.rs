@@ -406,6 +406,13 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     }
     let defect=manifold(&triangles,vertices.len(),b,c)?;
     let qualified_mesh=defect.is_none();
+    let depth_shell=if qualified_mesh{
+        appearance::verify_registered_depth(&views,&vertices,&triangles,near,&policy["originalDepth"]["heldoutSurfaceVerification"],b,c)?
+    }else{Value::Null};
+    if !depth_shell.is_null()&&depth_shell["state"]!="registered-heldout-depth-supported"{
+        return Ok(unresolved("heldout-native-depth-does-not-support-the-actual-emitted-shell",
+            json!({"silhouetteHeldout":checks,"actualShellDepthVerification":depth_shell})));
+    }
     let infer_color=request["inferAppearance"]==true;
     let semantic_layer=&request["semanticLayer"];
     let infer_texture=request["inferTexture"]==true;
@@ -435,7 +442,7 @@ pub(crate) fn carve(request:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->R
     let depth_originals=views.iter().filter(|v|!v.depth_provenance.is_null()).map(|v|json!({
         "evidenceRoot":v.source,"partition":if v.heldout{"heldout"}else{"fit"},"observation":v.depth_provenance})).collect::<Vec<_>>();
     Ok(json!({"state":"inferred-supported-envelope","canonicalMutation":false,"heldout":checks,"originalMaskObservations":originals,
-        "originalDepthObservations":depth_originals,
+        "originalDepthObservations":depth_originals,"actualShellDepthVerification":depth_shell,
         "freeSpaceCarvedCells":free_carved,"representation":{"frame":frame,"units":"m","component":component,
             "vertices":qualified_mesh.then_some(vertices),"triangles":qualified_mesh.then_some(triangles),
             "cellMetres":cell,"origin":origin,"grid":grid,"possibleCells":occupied,

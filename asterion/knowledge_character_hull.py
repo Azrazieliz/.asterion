@@ -271,6 +271,19 @@ def install_silhouette_hull(assembly, character, authorized):
                 or not 0<row["encodedBytes"]<=limit["maximumEncodedBytesPerDepth"]):
                 fail("unscoped_character_hull","First-hit depth requires the signed original resource, revision, exact length and SHA-256")
             depth_originals[root]={key:row[key] for key in required+optional+("encodedBytes",) if row.get(key) is not None}
+        verification=depth_policy.get("heldoutSurfaceVerification")
+        if not isinstance(verification,dict) or verification.get("schema")!="asterion.character-depth-shell-verification-policy/1":
+            fail("invalid_character_hull","Registered Character depth requires direct independent first-hit checking of the emitted shell")
+        total=verification.get("maximumHeldoutDepthPixels")
+        if type(total) is not int or not 0<total<=policy["maximumEvidencePixels"]:
+            fail("invalid_character_hull","The complete heldout depth observation needs an admitted foreground pixel grant")
+        check={"maximumHeldoutDepthPixels":total}
+        for key in ("maximumDepthErrorMetres","minimumComparableFraction","minimumAgreementFraction","maximumMismatchFraction"):
+            value=finite(verification.get(key))
+            if value<0 or (key!="maximumMismatchFraction" and value==0) or (key.endswith("Fraction") and value>1):
+                fail("invalid_character_hull","The heldout proof needs finite calibrated metric and coverage bounds")
+            check[key]=value
+        limit["heldoutSurfaceVerification"]=check
         policy["originalDepth"]=limit
     if source.get("appearance") is not None:
         appearance=source["appearance"]

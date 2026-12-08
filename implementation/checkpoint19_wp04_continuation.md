@@ -861,6 +861,13 @@ continuation. No other branch is merged or changed.
   existing independent GLB topology/rig/intersection reopener. Arbitrary
   replacement and animated pose error remain separate. Fixture source not run.
 
+- K01 independently reprojects the actual emitted shell against registered
+  held-out first-hit depths, in addition to observing silhouette and carving
+  free space. A detached shell behind the same 2D silhouette fails; ties,
+  edges and uneven visibility abstain rather than becoming verified depth.
+  Signed independent coverage/mismatch bounds gate the editable candidate.
+  See `native/src/owned_character_depth_observation.rs`; fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
