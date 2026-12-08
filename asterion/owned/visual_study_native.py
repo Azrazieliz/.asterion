@@ -112,3 +112,121 @@ def visual_study_program(profile,namespace,plan,operations):
             type=C("owned:"+profile+"-visual-study"),payload=V("study")))),
           outputs=List(V("studyID")),construction=V("studyID"),state=C("unaccepted-candidate")))
     return Program(study,functions)
+
+
+def tiled_visual_study_program(profile,namespace,plan,operations):
+    """Two complete native tile productions in one authenticated continuation.
+
+    The scheduler owns both sides' streamed artifacts. The first completed
+    result remains an unchanged journal descriptor while the second side is
+    constructed; neither PNG is read into a symbolic byte tree.
+    """
+    from .visual_tiling_native import tiled_program
+    producer_plan={**plan,"operation":plan["production_operation"],
+        "request_defaults":plan["production_request_defaults"]}
+    functions,side_stage=tiled_program(profile,namespace,producer_plan,operations,embedded=True)
+    context=V("taskContext")
+    request=G(context,"/request")
+    prior=G(context,"/continuation",C(None))
+    changes=G(request,"/changedInputRoles")
+    base=V("baseline")
+    candidate=V("candidate")
+    roles=C(sorted(plan["production_request_contract"]["inputs"]))
+    stable=Concat(C(["namespace","revision"]),changes)
+    def stripped(value,ignored):
+        return Obj(Filter(Entries(value),{"op":"not","value":Q("in",At(V("item"),C(0)),ignored)}))
+    def unknown(value):
+        return Filter(Entries(value),{"op":"not","value":Q("in",At(V("item"),C(0)),roles)})
+    def normalized(side):
+        return Call("hires.request",Merge(G(request,"/"+side),R(revision=G(request,"/revision"))))
+    actual_changes=Map(changes,R(role=V("item"),before=At(base,V("item")),after=At(candidate,V("item"))))
+    matched=Both(Q("eq",Len(unknown(base)),C(0)),Q("eq",Len(unknown(candidate)),C(0)),
+        Q("eq",Len(Entries(base)),Len(roles)),Q("eq",Len(Entries(candidate)),Len(roles)),
+        Q("eq",G(base,"/seed"),G(request,"/seed")),Q("eq",G(candidate,"/seed"),G(request,"/seed")),
+        Q("gt",Len(changes),C(0)),Q("eq",Len({"op":"unique","value":changes}),Len(changes)),
+        Q("eq",Len(Filter(changes,Q("in",V("item"),roles))),Len(changes)),
+        Q("eq",Len(Filter(changes,Q("in",V("item"),C(["revision","namespace","seed"])))),C(0)),
+        Q("eq",Len(Filter(changes,Q("ne",At(base,V("item")),At(candidate,V("item"))))),Len(changes)),
+        Q("eq",stripped(base,stable),stripped(candidate,stable)))
+    scope={"op":"digest","domain":"owned-matched-high-resolution-study/v1","value":R(entry=G(context,"/entry"),
+        production=C(plan["production_operation"]),controls=R(baseline=base,candidate=candidate,changes=changes),
+        context=G(context,"/context"),pins=G(context,"/pins"),dependencies=G(context,"/dependencyFingerprints"),
+        numericPolicy=G(context,"/numericPolicy"))}
+    study_state=V("studyState")
+    first=G(study_state,"/firstResult")
+    second=G(V("sideStage"),"/nativeState")
+    done=Q("eq",G(V("sideStage"),"/status"),C("completed"))
+    final=Both(done,Q("eq",G(study_state,"/side"),C(1)))
+    def single(rows,predicate,why):
+        selected=Filter(rows,predicate)
+        return At(Require(Q("eq",Len(selected),C(1)),selected,why),C(0))
+    result=V("result")
+    functions["study.tiledImage"]={"parameters":["result"],"body":L([
+        ("image",single(G(result,"/objects"),Q("eq",G(V("item"),"/id"),
+            At(Require(Q("eq",Len(G(result,"/outputs")),C(1)),G(result,"/outputs"),"one-complete-tiled-image"),C(0))),
+            "actual-tiled-output-object")),
+        ("construction",single(G(result,"/objects"),Q("eq",G(V("item"),"/id"),G(result,"/construction")),
+            "actual-tiled-construction-object")),
+        ("artifact",single(G(result,"/artifacts"),Q("eq",G(V("item"),"/id"),G(V("image"),"/payload/resource")),
+            "actual-tiled-PNG-artifact")),
+        ("admission",Require(Both(Q("eq",G(V("artifact"),"/mime"),C("image/png")),
+            Q("eq",G(V("artifact"),"/construction"),G(V("construction"),"/id")),
+            Q("eq",G(V("image"),"/payload/construction"),G(V("construction"),"/id"))),
+            C(True),"actual-tiled-output-and-construction-binding"))],
+        R(object=G(V("image"),"/id"),artifact=G(V("artifact"),"/id"),sha256=G(V("artifact"),"/sha256"),
+            construction=G(V("construction"),"/id")))}
+    comparison=L([
+        ("baselineImage",Call("study.tiledImage",first)),
+        ("candidateImage",Call("study.tiledImage",second)),
+        ("distinct",Require(Both(Q("ne",G(V("baselineImage"),"/object"),G(V("candidateImage"),"/object")),
+            Q("ne",G(V("baselineImage"),"/artifact"),G(V("candidateImage"),"/artifact")),
+            Q("ne",G(V("baselineImage"),"/construction"),G(V("candidateImage"),"/construction"))),
+            C(True),"distinct-native-production-identities")),
+        ("studyID",Call("identity",C(namespace),G(request,"/seed"),R(scope=V("studyScope"),role=C("study")))),
+        ("study",R(id=V("studyID"),kind=C("Object"),type=C("owned:"+profile+"-visual-study"),
+            payload=R(title=G(request,"/instruction"),role=C("executable.mechanisms"),
+                comparisons=List(R(label=C("Actual matched high-resolution productions"),
+                    reference=G(V("baselineImage"),"/object"),generated=G(V("candidateImage"),"/object"),
+                    controls=stripped(base,stable),changedRoles=actual_changes)),
+                construction=R(scope=V("studyScope"),baseline=V("baselineImage"),candidate=V("candidateImage"),
+                    matchedInputs=R(baseline=base,candidate=candidate),actualChangedInputRoles=changes,
+                    sourceTrainingRequired=C(False),journalAuthenticatedArtifacts=C(True)),
+                status=C("constructed-unaccepted"),independentAcceptance=C("pending"),
+                assessmentRequired=C("separate-independent-frozen-truth-and-actual-output-instruments"))))],
+        R(artifacts=Concat(G(first,"/artifacts"),G(second,"/artifacts")),
+            objects=Concat(G(first,"/objects"),G(second,"/objects"),List(V("study"))),
+            outputs=List(V("studyID")),construction=V("studyID"),state=C("unaccepted-candidate")))
+    retained=Map(G(context,"/artifacts/artifacts"),G(V("item"),"/artifact"))
+    stage=L([
+        ("baseline",normalized("baselineInputs")),("candidate",normalized("candidateInputs")),
+        ("admission",Require(matched,C(True),"actual-matched-high-resolution-control-roles")),
+        ("studyScope",scope),
+        ("studyState",T(Q("eq",prior,C(None)),
+            R(schema=C("asterion.high-resolution-study/1"),scope=V("studyScope"),side=C(0),sideContinuation=C(None),firstResult=C(None)),
+            Require(Both(Q("eq",G(prior,"/schema"),C("asterion.high-resolution-study/1")),
+                Q("eq",G(prior,"/scope"),V("studyScope")),
+                Either(Both(Q("eq",G(prior,"/side"),C(0)),Q("eq",G(prior,"/firstResult"),C(None))),
+                    Both(Q("eq",G(prior,"/side"),C(1)),Q("ne",G(prior,"/firstResult"),C(None))))),
+                prior,"authenticated-high-resolution-study-continuation"))),
+        ("studySide",T(Q("eq",G(study_state,"/side"),C(0)),C("baseline"),C("candidate"))),
+        ("selectedRequest",T(Q("eq",G(study_state,"/side"),C(0)),base,candidate)),
+        ("selectedContinuation",G(study_state,"/sideContinuation")),
+        ("sideStage",side_stage),
+        ("sideAdmission",Require(Either(done,Q("eq",G(V("sideStage"),"/status"),C("yielded"))),C(True),"actual-tiled-side-stage-status"))],
+        R(protocol=C("asterion.continuation/1"),status=T(final,C("completed"),C("yielded")),
+            phase=T(final,C("complete-matched-native-image-study"),T(done,C("retained-baseline-complete"),G(V("sideStage"),"/phase"))),
+            nativeState=T(final,comparison,R(state=C("matched-native-image-study-in-progress"),
+                side=V("studySide"),completedBaseline=Both(done,Q("eq",G(study_state,"/side"),C(0))),
+                production=second)),
+            continuation=T(final,C(None),T(done,
+                Merge(study_state,R(side=C(1),sideContinuation=C(None),firstResult=second)),
+                Merge(study_state,R(sideContinuation=G(V("sideStage"),"/continuation"))))),
+            retainedArtifacts=retained))
+    authentic=Both(Q("eq",I("/protocol"),C("asterion.continuation/1")),
+        Q("eq",G(context,"/protocol"),C("asterion.task-context/1")),Q("eq",G(context,"/authenticated"),C(True)),
+        Q("eq",G(context,"/entry/mechanism"),C(plan["mechanism_identity"])),
+        Q("eq",G(context,"/entry/namespace"),C(namespace)),Q("eq",G(context,"/entry/revision"),G(request,"/revision")),
+        Q("eq",request,I("/request")),Q("eq",G(context,"/context"),I("/context")),
+        *[Q("eq",G(context,"/task/"+field),I("/task/"+field)) for field in ("id","stage","idempotenceKey")])
+    return Program(L([("taskContext",{"op":"native.query","request":C({"operation":"taskContext"})})],
+        Require(authentic,stage,"live-host-authenticated-matched-high-resolution-study")),functions)
