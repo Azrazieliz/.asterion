@@ -55,6 +55,8 @@ typedef struct {
 typedef int (*AstAcquireBytesFn)(void*, uint64_t);
 typedef void (*AstReleaseBytesFn)(void*, uint64_t);
 int asterion_accel_bind_process_memory_v1(void*, AstAcquireBytesFn, AstReleaseBytesFn);
+/* OS observation only. Returns no estimate of private vendor allocations. */
+int asterion_accel_system_memory_v1(uint64_t* available, uint64_t* total);
 int asterion_accel_dispatch_v1(const AstDispatchV1*, AstReceiptV1*);
 /* Observation only: Rust owns the NEON instructions. This cannot assert that
  * any numerical work ran; it supplies the actual Android host/code identity. */

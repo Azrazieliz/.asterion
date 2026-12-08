@@ -225,3 +225,7 @@ The actual task stage, native imports, postprocessing and direct remembered oper
 ### Public typed Rust controls share configured process ownership
 
 Construction, staging, publication, transactions, evolution and durable-task controls entered from public typed Rust now join the same configured host admission as C/JNI. Existing registered and C-forwarded invocations remain attached to their current scope and are not double reserved. Transaction and task authority/admission projections are withheld before creating journals or expanding source lists. Rust return ownership transfers to the external caller; C buffers still retain their lease through exact free. No acceptance fixture ran.
+
+### Default aggregate admission on the actual Android entrypoints
+
+Ordinary Android opens, typed and standalone ABI controls and registered native transfers now establish one shared ceiling even when the embedding app did not set a grant. The default is based on live OS availability and total memory at startup with conservative headroom; there is no model-name/benchmark shortcut. The host can still select an explicit neutral-only grant before first admitted activity. The historical v1/v2 compatibility path is preserved under the default with a full charged compatibility envelope, not claimed as per-object measured. Portable explicitly configured hosts continue to share the same ledger. A source fixture covers sizing policy only.

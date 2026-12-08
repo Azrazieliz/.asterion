@@ -13,10 +13,11 @@ public final class NativePackage implements Closeable {
     private volatile NexusAcquisition nexusAcquisition;
     private volatile NexusCorpusClient nexusLibrary;
     private volatile NexusLibraryPort nexusPort;
-    /** Trusted embedding application only: set one positive shared native
-     * grant before the first ABI package open or standalone C invocation.
-     * Existing per-package budgets still apply. Legacy opens/creation are
-     * unavailable in this mode; unrelated host allocations are not covered. */
+    /** Optional trusted embedding override for the default Android process
+     * grant. Call once before any native package, transfer or standalone
+     * control. Without an override the runtime uses observed system headroom.
+     * Explicit mode admits only neutral files; unrelated host allocations
+     * and opaque vendor internals are not included. */
     public static void configureProcessMemory(long maximumBytes)throws IOException{
         if(maximumBytes<=0)throw new IOException("E_TYPE: positive native host process memory grant required");
         configureProcessMemory0(maximumBytes);

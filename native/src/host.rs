@@ -54,7 +54,7 @@ fn get(id: u64) -> Result<Arc<Host>> {
         .ok_or_else(|| "E_HANDLE: closed".into())
 }
 const PROCESS_CONTROL_BYTES:u64=4096;
-struct ProcessCapacity{maximum:u64,held:AtomicU64}
+struct ProcessCapacity{maximum:u64,held:AtomicU64,require_neutral:bool}
 impl ProcessCapacity{
     fn claim(&self,bytes:u64)->bool{
         self.held.fetch_update(Ordering::AcqRel,Ordering::Acquire,|held|
@@ -103,9 +103,10 @@ impl ProcessGate{
     fn configure(&mut self,maximum:u64)->Result<()>{
         if maximum==0{return Err("E_TYPE: positive native host process memory grant required".into());}
         if self.started||self.capacity.is_some(){return Err("E_CONFLICT: host process grant must be configured once before the first ABI open or standalone call".into());}
-        self.capacity=Some(Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0)}));Ok(())
+        self.capacity=Some(Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0),require_neutral:true}));Ok(())
     }
     fn start(&mut self)->Option<Arc<ProcessCapacity>>{self.started=true;self.capacity.clone()}
+    #[cfg(test)]
     fn start_independent_rust_open(&mut self)->Result<()>{
         if self.start().is_some(){return Err("E_PERMISSION: configured native process memory requires the registered host opening path".into());}
         Ok(())
@@ -114,6 +115,11 @@ impl ProcessGate{
 }
 static PROCESS_GATE:OnceLock<Mutex<ProcessGate>>=OnceLock::new();
 fn process_gate()->&'static Mutex<ProcessGate>{PROCESS_GATE.get_or_init(Default::default)}
+#[cfg(target_os="android")]
+fn bind_android_process(capacity:&Arc<ProcessCapacity>)->Result<()>{
+    crate::native_acceleration::bind_process_memory(
+        Arc::as_ptr(capacity) as *mut c_void,reserve_driver_memory,release_driver_memory)
+}
 pub(crate) fn configure_process_memory(maximum:u64)->Result<()>{
     let mut gate=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?;
     // Stage without publishing: after successful driver attachment there
@@ -122,23 +128,67 @@ pub(crate) fn configure_process_memory(maximum:u64)->Result<()>{
     let mut pending=ProcessGate{capacity:gate.capacity.clone(),started:gate.started};
     pending.configure(maximum)?;
     #[cfg(target_os="android")]
-    if let Some(capacity)=&pending.capacity{
-        crate::native_acceleration::bind_process_memory(
-            Arc::as_ptr(capacity) as *mut c_void,reserve_driver_memory,release_driver_memory)?;
-    }
+    if let Some(capacity)=&pending.capacity{bind_android_process(capacity)?;}
     *gate=pending;
     Ok(())
 }
+#[cfg(any(test,target_os="android"))]
+fn android_initial_grant(available:u64,total:u64)->Result<u64>{
+    // Initial policy, not a measured working set: preserve headroom for
+    // Android/other apps. A trusted host can explicitly set its own cap
+    // before native activity starts. No values are inferred from the device
+    // model, benchmarks, or an input package.
+    let grant=(available/2).min(total/4);
+    if available==0||available>total||grant<PROCESS_CONTROL_BYTES+65536{
+        return Err("E_RESOURCE_EXHAUSTED: Android process memory headroom".into());
+    }
+    Ok(grant)
+}
+#[cfg(target_os="android")]
+fn android_observed_capacity()->Result<(u64,u64)>{
+    use std::io::Read;
+    fn read_field(value:&str,name:&str)->Option<u64>{
+        value.lines().find_map(|line|{
+            let mut fields=line.strip_prefix(name)?.split_ascii_whitespace();
+            let kib=fields.next()?.parse::<u64>().ok()?;
+            (fields.next()?=="kB").then(||kib.checked_mul(1024)).flatten()
+        })
+    }
+    let mut input=String::new();
+    if std::fs::File::open("/proc/meminfo").and_then(|f|f.take(16<<10).read_to_string(&mut input)).is_ok(){
+        if let (Some(available),Some(total))=(read_field(&input,"MemAvailable:"),read_field(&input,"MemTotal:")){
+            return Ok((available,total));
+        }
+    }
+    // Some Android app domains hide /proc/meminfo. The system call exposes
+    // a conservative free+buffer extent rather than guessing device RAM.
+    crate::native_acceleration::observed_system_memory()
+}
+fn start_process_admission()->Result<Option<Arc<ProcessCapacity>>>{
+    let mut gate=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?;
+    #[cfg(target_os="android")]
+    if gate.capacity.is_none(){
+        let (available,total)=android_observed_capacity()?;
+        let maximum=android_initial_grant(available,total)?;
+        let capacity=Arc::new(ProcessCapacity{maximum,held:AtomicU64::new(0),require_neutral:false});
+        bind_android_process(&capacity)?;
+        gate.capacity=Some(capacity);
+    }
+    Ok(gate.start())
+}
 pub(crate) fn admit_independent_rust_open()->Result<()>{
-    process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.start_independent_rust_open()
+    if start_process_admission()?.is_some(){
+        return Err("E_PERMISSION: aggregate native process memory requires the registered host opening path".into());
+    }
+    Ok(())
 }
 pub(crate) struct AbiAdmission(Option<ProcessReservation>);
 impl AbiAdmission{
     pub(crate) fn memory_limit(&self)->u64{self.0.as_ref().map_or(u64::MAX,|lease|lease.bytes)}
 }
 pub(crate) fn begin_abi_admission()->Result<AbiAdmission>{
-    let capacity=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.start();
-    let allowance=crate::operative::Limits::default().memory_bytes;
+    let capacity=start_process_admission()?;
+    let allowance=crate::operative::Limits::default().memory_bytes+PROCESS_CONTROL_BYTES;
     Ok(AbiAdmission(capacity.map(|capacity|ProcessReservation::begin(capacity,allowance)).transpose()?))
 }
 /// Public typed host controls join the same process grant as the six C
@@ -159,7 +209,7 @@ pub(crate) fn admit_typed_operation(request:&Value,limits:&mut crate::operative:
 #[cfg(target_os="android")]
 pub(crate) fn admit_foreign_memory(bytes:u64)->Result<AbiAdmission>{
     if bytes==0{return Err("E_TYPE: positive foreign host memory extent".into());}
-    let capacity=process_gate().lock().map_err(|_|"E_INTERNAL: host process grant")?.start();
+    let capacity=start_process_admission()?;
     let lease=capacity.map(|cap|ProcessReservation::begin(cap,bytes)).transpose()?;
     if lease.as_ref().is_some_and(|grant|grant.bytes!=bytes){
         return Err("E_RESOURCE_EXHAUSTED: foreign host memory overlaps retained native state".into());
@@ -179,7 +229,7 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
     // admission; nested native opens still spend their parent's Budget.
     let mut admission=begin_abi_admission()?;
     let Some(lease)=&mut admission.0 else{return open_scoped(path,options,None,None);};
-    let limits=crate::native_session::NativeSession::opening_limits(options)?;
+    let limits=opening_limits(options,lease.bytes)?;
     let memory=limits.memory_bytes;
     let extent=crate::native_program::value_bytes(options,lease.bytes.min(memory),0)?;
     lease.resize(memory.checked_add(PROCESS_CONTROL_BYTES).ok_or("E_LIMIT: Rust native host process registry")?)?;
@@ -188,13 +238,30 @@ pub fn open(path: &str, options: &Value) -> Result<u64> {
     budget.charge(extent.div_ceil(16)+1,0)?;
     open_scoped(path,options,Some((&mut budget,memory)),admission.0.map(Arc::new))
 }
+fn opening_limits(options:&Value,available:u64)->Result<crate::operative::Limits>{
+    let mut limits=crate::native_session::NativeSession::opening_limits(options)?;
+    if options.get("budget").is_none(){limits.memory_bytes=limits.memory_bytes.min(available.saturating_sub(PROCESS_CONTROL_BYTES));}
+    Ok(limits)
+}
+fn check_compatibility_memory(lease:&Option<Arc<ProcessReservation>>,operation:&str)->Result<()>{
+    if let Some(lease)=lease{
+        if lease.capacity.require_neutral{return Err(format!("E_UNSUPPORTED: legacy {operation} is not admitted under the explicit neutral process grant").into());}
+        // Do not run compatibility readers on a partial neutral workspace.
+        // Old format internals have their own bounded envelope, not exact
+        // live object accounting. Charge that envelope for the full handle.
+        if lease.bytes<crate::operative::Limits::default().memory_bytes+PROCESS_CONTROL_BYTES{
+            return Err("E_RESOURCE_EXHAUSTED: compatibility package needs its aggregate host allowance".into());
+        }
+    }
+    Ok(())
+}
 fn open_scoped(path:&str,options:&Value,mut opening:Option<(&mut crate::operative::Budget<'_>,u64)>,
     process_memory:Option<Arc<ProcessReservation>>)->Result<u64>{
     // Format probing reads at most its fixed 32-byte prefix. Admit it before
     // opening (and before the legacy create path could mutate its target).
     if let Some((budget,_))=opening.as_mut(){budget.charge(1,32)?;}
     if let Some(create) = options.get("create") {
-        if process_memory.is_some(){return Err("E_UNSUPPORTED: legacy creation is not admitted under the native host process grant".into());}
+        check_compatibility_memory(&process_memory,"creation")?;
         if !create.is_object() || options["edit"] != true {
             return Err("E_PERMISSION: explicit edit grant required for creation".into());
         }
@@ -219,7 +286,7 @@ fn open_scoped(path:&str,options:&Value,mut opening:Option<(&mut crate::operativ
         };
         HostSession::Native(native)
     }else{
-        if process_memory.is_some(){return Err("E_UNSUPPORTED: legacy opening is not admitted under the native host process grant".into());}
+        check_compatibility_memory(&process_memory,"opening")?;
         let dependencies = options
             .get("dependencies")
             .map(|v| serde_json::from_value::<Vec<PathBuf>>(v.clone()))
@@ -259,7 +326,7 @@ pub(crate) fn open_wire(explicit_path:Option<&str>,bytes:&[u8],source_memory:u64
     parse.work=parse.work.checked_sub(transfer_work).ok_or("E_RESOURCE_EXHAUSTED: FFI open conversion and parser work")?;
     let(options,parser_work)=parse_json_metered(bytes,parse,&cancel)?;
     let path=explicit_path.or_else(||options.get("path").and_then(Value::as_str)).ok_or("E_TYPE: host package path")?;
-    let limits=crate::native_session::NativeSession::opening_limits(&options)?;
+    let limits=opening_limits(&options,admission.memory_limit())?;
     let memory=limits.memory_bytes;
     // The native opener already counts the actual options tree. Reserve the
     // extra wire, transfer and small handle-encoding copies exactly once.
@@ -1267,6 +1334,14 @@ mod deferred_control_admission_tests{
         assert!(scratch.resize((4<<20)+1).is_err());
         drop(lease);scratch.resize(8<<20)?;
         assert_eq!(shared.held.load(Ordering::Acquire),8<<20);
+        Ok(())
+    }
+
+    #[test]fn phone_default_capacity_uses_observed_headroom_not_system_total_alone()->Result<()>{
+        assert_eq!(android_initial_grant(6<<30,10<<30)?,(10u64<<30)/4);
+        assert_eq!(android_initial_grant(512<<20,10<<30)?,256<<20);
+        assert!(android_initial_grant(64<<10,10<<30).is_err());
+        assert!(android_initial_grant(12<<30,10<<30).is_err());
         Ok(())
     }
 

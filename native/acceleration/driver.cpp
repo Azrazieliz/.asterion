@@ -251,3 +251,11 @@ extern "C" int asterion_accel_library_path_v1(const char*path){if(!path||path[0]
 extern "C" int asterion_accel_bind_process_memory_v1(void* owner,AstAcquireBytesFn acquire,AstReleaseBytesFn release){
     try{return ast::bind_visible_process(owner,acquire,release)?AST_OK:AST_INVALID;}catch(...){return AST_UNAVAILABLE;}
 }
+
+extern "C" int asterion_accel_system_memory_v1(uint64_t* available,uint64_t* total){
+    if(!available||!total)return AST_INVALID;
+    struct sysinfo info{};if(sysinfo(&info)!=0||!info.mem_unit)return AST_UNAVAILABLE;
+    const auto unit=uint64_t(info.mem_unit),ram=uint64_t(info.totalram),free=uint64_t(info.freeram),buffers=uint64_t(info.bufferram);
+    if(free>UINT64_MAX-buffers||free+buffers>UINT64_MAX/unit||ram>UINT64_MAX/unit)return AST_LIMIT;
+    *available=(free+buffers)*unit;*total=ram*unit;return AST_OK;
+}

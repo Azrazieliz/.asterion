@@ -105,11 +105,20 @@ impl Default for Receipt{fn default()->Self{Self{abi:1,backend:0,precision:1,sta
 extern "C" {fn asterion_accel_dispatch_v1(request:*const Request,receipt:*mut Receipt)->c_int;
     fn asterion_accel_bind_process_memory_v1(owner:*mut c_void,
         acquire:unsafe extern "C" fn(*mut c_void,u64)->c_int,release:unsafe extern "C" fn(*mut c_void,u64))->c_int;
+    fn asterion_accel_system_memory_v1(available:*mut u64,total:*mut u64)->c_int;
     fn asterion_accel_host_receipt_v1(receipt:*mut Receipt)->c_int;fn asterion_accel_thermal_status_v1()->u32;
     fn asterion_accel_library_path_v1(path:*const c_char)->c_int;
     fn asterion_accel_thermal_v1(status:u32);fn asterion_accel_trim_v1();
     fn asterion_accel_cache_read_v1(backend:u32,bytes:*mut c_void,capacity:u64,written:*mut u64)->c_int;
     fn asterion_accel_cache_write_v1(backend:u32,bytes:*const c_void,length:u64)->c_int;}
+#[cfg(target_os="android")]
+pub(crate) fn observed_system_memory()->Result<(u64,u64)>{
+    let(mut available,mut total)=(0,0);
+    if unsafe{asterion_accel_system_memory_v1(&mut available,&mut total)}!=0{
+        return Err("E_UNAVAILABLE: observed Android memory capacity".into());
+    }
+    Ok((available,total))
+}
 #[cfg(target_os="android")]
 pub(crate) fn bind_process_memory(owner:*mut c_void,
     acquire:unsafe extern "C" fn(*mut c_void,u64)->c_int,release:unsafe extern "C" fn(*mut c_void,u64))->Result<()>{
