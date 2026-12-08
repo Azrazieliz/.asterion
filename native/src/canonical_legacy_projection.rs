@@ -25,12 +25,16 @@ fn latest(entry:&Value,budget:&RefCell<&mut Budget<'_>>)->Result<Value>{
         let record=origin["record"].as_object().ok_or("E_SCHEMA: exact original or correction row")?;
         let size=crate::native_program::value_bytes(&origin["record"],budget.borrow().limits.memory_bytes,0)?;
         budget.borrow_mut().charge(size.div_ceil(16)+1,0)?;
+        // Metadata and top-level fields are reconciled per correction, not
+        // flattened after all corrections: a later explicit field wins.
+        if let Some(meta)=record.get("metadata_json").and_then(Value::as_object){
+            for(key,value)in meta{fields.insert(key.clone(),value.clone());}
+        }
         for(key,value)in record{fields.insert(key.clone(),value.clone());}
-    }
-    // The historical Fusion importer used metadata_json as the base and
-    // explicitly supplied top-level semantic fields as overrides.
-    if let Some(meta)=fields.get("metadata_json").and_then(Value::as_object).cloned(){
-        for(key,value)in meta{fields.entry(key).or_insert(value);}
+        if let Some(name)=["canonical_name","canonicalName","canonical_title","character_name"].iter()
+            .find_map(|key|record.get(*key).and_then(Value::as_str)){
+            fields.insert("canonical_name".into(),json!(name));
+        }
     }
     Ok(Value::Object(fields))
 }
@@ -93,7 +97,7 @@ fn merge_tag(source:&Value,def:&Definition,taxonomy:&Value,payload:&mut Value,id
     for field in ["parent_tag","parent_tag_id","parent_id","parent_species_id","species_parent_id","parent_action","parent_outfit","parent_weapon"]{
         let targets=ids(&source[field])?;
         if let Some(target)=targets.iter().find(|value|value.as_str()!=id){
-            let implicit=def.parent(id)?.is_some_and(|parent|parent==target);
+            let implicit=def.parent(id)?.is_some_and(|parent|parent==target.as_str());
             link_exact(payload,def,taxonomy,field,"parent-tag",target,!implicit)?;
             break;
         }
@@ -140,14 +144,13 @@ fn merge_character(source:&Value,entry:&Value,def:&Definition,taxonomy:&Value,pa
             payload["attributes"][family]=json!({"status":"known","values":values,"evidence":[proof]});
         }
     }
-    for(field,role)in [("primary_series_code","primary-series"),("parent_character_id","parent-character"),
-        ("canonical_outfit_ids","character-outfit"),("outfit_ids","character-outfit"),("canonical_weapon_ids","character-weapon"),("weapon_ids","character-weapon")]{
-        for target in ids(&source[field])?{
-            if target!=id{link_exact(payload,def,taxonomy,field,role,&target,true)?;}
-        }
+    for (preferred,fallback,role) in [("primary_series_code","series_code","primary-series"),("canonical_outfit_ids","outfit_ids","character-outfit"),("canonical_weapon_ids","weapon_ids","character-weapon")]{
+        let mut targets=ids(&source[preferred])?;let mut field=preferred;
+        if targets.is_empty(){targets=ids(&source[fallback])?;field=fallback;}
+        for target in targets{if target!=id{link_exact(payload,def,taxonomy,field,role,&target,true)?;}}
     }
-    if source["primary_series_code"].is_null(){
-        for target in ids(&source["series_code"])?{link_exact(payload,def,taxonomy,"series_code","primary-series",&target,true)?;}
+    for target in ids(&source["parent_character_id"])?{
+        if target!=id{link_exact(payload,def,taxonomy,"parent_character_id","parent-character",&target,true)?;}
     }
     Ok(())
 }

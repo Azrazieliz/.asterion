@@ -37,7 +37,8 @@ impl<R:Read,F:FnMut(u64)->Result<()>,G:FnMut(u64,&[u8])->Result<()>> Read for Ca
 }
 type Emit<'a>=dyn FnMut(&str,&Value,&str)->Result<()>+'a;
 struct Enumeration<'a>{
-    groups:BTreeMap<String,Value>,seen:BTreeSet<String>,window:&'a Window,emit:&'a mut Emit<'a>,
+    groups:BTreeMap<String,Value>,seen:BTreeSet<String>,authority:BTreeMap<String,Value>,seen_authority:BTreeSet<String>,
+    window:&'a Window,emit:&'a mut Emit<'a>,
     count:u64,keys:u64,key_limit:u64,
 }
 impl Enumeration<'_>{
@@ -53,6 +54,14 @@ impl Enumeration<'_>{
     // skipped or enumerated a second time by the outer stream visitor.
     fn captured(&mut self,path:&str,value:&Value,include_self:bool)->Result<()>{
         let prefix=format!("{path}/");
+        for(locator,expected)in &self.authority{
+            if (include_self&&locator==path)||locator.starts_with(&prefix){
+                let relative=locator.strip_prefix(path).ok_or("E_INTEGRITY: authority evidence locator")?;
+                if value.pointer(relative)!=Some(expected)||!self.seen_authority.insert(locator.clone()){
+                    return Err("E_INTEGRITY: actual raw authority value differs from its pinned evidence or was visited twice".into());
+                }
+            }
+        }
         let matches=self.groups.iter().filter(|(p,_)|(include_self&&p.as_str()==path)||p.starts_with(&prefix))
             .map(|(p,g)|(p.clone(),g.clone())).collect::<Vec<_>>();
         for (locator,group) in matches{
@@ -82,7 +91,7 @@ impl<'de> DeserializeSeed<'de> for Seed<'_,'_>{
     type Value=();
     fn deserialize<D:Deserializer<'de>>(self,d:D)->std::result::Result<(),D::Error>{
         self.index.window.arm();
-        if self.index.groups.get(&self.path).is_some_and(|group|group["kind"]=="object"){
+        if self.index.authority.contains_key(&self.path)||self.index.groups.get(&self.path).is_some_and(|group|group["kind"]=="object"){
             let Strict(value)=Strict::deserialize(d)?;
             self.index.captured(&self.path,&value,true).map_err(de::Error::custom)
         }else{d.deserialize_any(Scan{index:self.index,path:self.path})}
@@ -169,6 +178,7 @@ pub(super) fn retain(store:&mut Store<'_,'_,'_>,mut input:impl Read,name:&str,en
         }};
     let groups=entry["populations"].as_array().map(|rows|rows.iter().map(|group|Ok((operative::field(group,"pointer")?.to_owned(),group.clone())))
         .collect::<Result<BTreeMap<_,_>>>()).transpose()?.unwrap_or_default();
+    let authority=entry.get("authorityValues").and_then(Value::as_object).map(|values|values.iter().map(|(k,v)|(k.clone(),v.clone())).collect::<BTreeMap<_,_>>()).unwrap_or_default();
     let mut emit=|pointer:&str,row:&Value,field:&str|->Result<()>{
         if replay{return Ok(());}
         let mut held=shared.borrow_mut();let store=&mut **held;
@@ -179,11 +189,13 @@ pub(super) fn retain(store:&mut Store<'_,'_,'_>,mut input:impl Read,name:&str,en
         let hash=raw_put(store,&record)?;pending=pending.insert(store,&key,hash)?;Ok(())
     };
     let count={
-        let mut enumeration=Enumeration{groups,seen:BTreeSet::new(),window:&window,emit:&mut emit,count:0,keys:0,key_limit:memory/16};
+        let mut enumeration=Enumeration{groups,seen:BTreeSet::new(),authority,seen_authority:BTreeSet::new(),window:&window,emit:&mut emit,count:0,keys:0,key_limit:memory/16};
         let mut decoder=serde_json::Deserializer::from_reader(&mut capture);
         Seed{index:&mut enumeration,path:String::new()}.deserialize(&mut decoder)?;
         window.unlimit();decoder.end()?;
-        if enumeration.seen.len()!=enumeration.groups.len(){return Err("E_INCOMPLETE: not every declared JSON population was actually encountered".into());}
+        if enumeration.seen.len()!=enumeration.groups.len()||enumeration.seen_authority.len()!=enumeration.authority.len(){
+            return Err("E_INCOMPLETE: not every declared original population and authority value was actually encountered".into());
+        }
         enumeration.count
     };
     if capture.loaded!=extent||window.position.get()!=extent||entry["sha256"]!=format!("{:x}",capture.sha.clone().finalize()){

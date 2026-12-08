@@ -98,6 +98,7 @@ fn begin(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Valu
     if is_legacy(actual){
         if actual["headerDigest"]!=header_digest{return Err("E_INTEGRITY: owner-approved legacy projection header changed".into());}
         legacy::manifest(&header["legacyMembers"])?;
+        legacy::authority_bindings(header)?;
     }
     let definitions=header["namespaces"].as_array().filter(|entries|entries.len()<=MAX_NAMESPACE+1).ok_or("E_SCHEMA: bounded complete authority-defined namespaces")?;
     let mut next=header["taxonomy"].clone();
@@ -161,6 +162,7 @@ fn begin(store:&mut Store<'_,'_,'_>,baseline:&BTreeMap<String,Digest>,root:&Valu
         "replacements":Value::Null,"pages":Value::Null,"verificationAfter":Value::Null,"verified":0});
     if is_legacy(actual) {
         staged["legacyMembers"]=header["legacyMembers"].clone();
+        staged["legacyAuthorityEvidence"]=header["authorityEvidence"].clone();
         staged["legacySources"]=Value::Null;
         staged["legacySourceCount"]=json!(0);
         staged["legacyPendingRows"]=Value::Null;
@@ -406,7 +408,7 @@ pub(super) fn maintain(writer:&mut Writer,baseline:&BTreeMap<String,Digest>,root
         let mut taxonomy=state["taxonomy"].clone();let actual=&state["source"];
         if native_mode {
             taxonomy["nativeMigration"]=json!({"mode":"local-k07","source":actual,"headerDigest":state["sourceHeaderDigest"],
-                "sourceMembers":state["legacySources"],"sourceMemberManifest":state["legacyMembers"],"rawRowCount":state["legacyRawRowCount"],
+                "sourceMembers":state["legacySources"],"sourceMemberManifest":state["legacyMembers"],"authorityEvidence":state["legacyAuthorityEvidence"],"rawRowCount":state["legacyRawRowCount"],
                 "consumedRowCount":state["legacyConsumedRowCount"],"projectionPages":state["pages"],"legacyAuthority":state["previousAuthority"],
                  "preMigrationRevision":state["preMigrationRevision"],"activationParent":action["expected"],
                 "freezeReceipt":action["freezeReceipt"],"legacyWritesEnabled":false});
@@ -500,10 +502,21 @@ mod tests{
             "legacyOrigins":[{"member":"characters.json","pointer":"","record":serde_json::from_str::<Value>(raw).unwrap()}],
             "payload":{"canonicalId":"CH000001","canonicalName":"Original character","aliases":[],"relationships":[]}}]);
         let encoded=entries.to_string();let digest=format!("{:x}",Sha256::digest(encoded.as_bytes()));
+        let actual_authority=json!({"definition":definition("CH","character"),"nextId":"CH000003","branchHighWater":{},"families":{},"recognitionOrder":[]});
+        let authority_raw=actual_authority.to_string();
         let header=json!({"namespaces":[{"code":"CH","definition":definition("CH","character"),"count":1,"highWater":2,"branchHighWater":{}}],
             "taxonomy":{"families":{},"terms":{}},"recognitionOrder":[],
+            "authorityEvidence":{
+                "/namespaces/0/definition":{"member":"authority.json","pointer":"/definition"},
+                "/namespaces/0/highWater":{"member":"authority.json","pointer":"/nextId","transform":"next-canonical-id"},
+                "/namespaces/0/branchHighWater":{"member":"authority.json","pointer":"/branchHighWater"},
+                "/taxonomy/families":{"member":"authority.json","pointer":"/families"},
+                "/recognitionOrder":{"member":"authority.json","pointer":"/recognitionOrder"}},
             "legacyMembers":{"characters.json":{"sha256":format!("{:x}",Sha256::digest(raw.as_bytes())),"bytes":raw.len(),
-                "role":"original","precedence":0,"populations":[{"pointer":"","kind":"object","idField":"id","count":1}]}}});
+                "role":"original","precedence":0,"populations":[{"pointer":"","kind":"object","idField":"id","count":1}]},
+                "authority.json":{"sha256":format!("{:x}",Sha256::digest(authority_raw.as_bytes())),"bytes":authority_raw.len(),
+                    "role":"supporting-evidence","container":"correction-file","authorityValues":{"/definition":actual_authority["definition"],
+                    "/nextId":actual_authority["nextId"],"/branchHighWater":{},"/families":{},"/recognitionOrder":[]}}}});
         let source=json!({"contract":"asterion.fusion-legacy-json/1","id":"legacy-archive","revision":"archive-1","taxonomyRevision":"owner-source-1",
             "canonicalAuthority":"owner","authorityEpoch":"1","archiveSha256":"a".repeat(64),"completeEnumeration":true,"entryCount":1,
             "headerDigest":operative::digest("canonical-snapshot-header/v1",&header).unwrap(),
@@ -519,6 +532,8 @@ mod tests{
         let page=json!({"operation":"legacyPage","source":source,"ordinal":0,"sha256":digest,"pageJson":encoded});
         assert!(change(&mut writer,&mut budget,&root,page.clone()).is_err());
         apply(&mut writer,&mut budget,&mut root,json!({"operation":"legacyMember","source":source,"member":"characters.json","memberJson":raw}));
+        assert!(change(&mut writer,&mut budget,&root,page.clone()).is_err());
+        apply(&mut writer,&mut budget,&mut root,json!({"operation":"legacyMember","source":source,"member":"authority.json","memberJson":authority_raw}));
         apply(&mut writer,&mut budget,&mut root,page.clone());
         assert!(matches!(change(&mut writer,&mut budget,&root,page).unwrap(),Maintenance::Unchanged(_)));
         let activate=json!({"operation":"legacyActivate","source":source,"freezeReceipt":"owner-fixture","expected":"signed-ready-head"});

@@ -73,8 +73,9 @@ public final class FusionArchiveMigration {
             ArrayList<String> order=new ArrayList<>();
             for(Iterator<String> keys=exactMembers.keys();keys.hasNext();){
                 String name=keys.next();NexusCorpusClient.require(admittedName(name),"E_SCHEMA: relative original archive member");
-                order.add(name);
+                if("original-zip".equals(exactMembers.getJSONObject(name).optString("container","original-zip")))order.add(name);
             }
+            NexusCorpusClient.require(!order.isEmpty(),"E_INCOMPLETE: original ZIP member inventory");
             Collections.sort(order);int index=after==null?0:Collections.binarySearch(order,after)+1;
             NexusCorpusClient.require(after==null||index>0,"E_SCOPE: archive continuation is not in this exact index");
             String head=expectedRevision;JSONArray receipts=new JSONArray();
@@ -90,7 +91,8 @@ public final class FusionArchiveMigration {
                     // Non-JSON archive attachments are retained in the exact
                     // original archive. They are not fabricated as taxonomy.
                     if(name.toLowerCase(java.util.Locale.ROOT).endsWith(".json"))
-                        NexusCorpusClient.require(exactMembers.has(name),"E_INCOMPLETE: original JSON member not in the owner-pinned inventory");
+                        NexusCorpusClient.require(exactMembers.has(name)&&"original-zip".equals(exactMembers.getJSONObject(name).optString("container","original-zip")),
+                            "E_INCOMPLETE: original JSON member not in the owner-pinned ZIP inventory");
                 }
                 NexusCorpusClient.require(seen.containsAll(order)&&extent==authorizedArchive.length()&&modified==authorizedArchive.lastModified(),
                     "E_STALE: pinned archive member inventory or file changed");
@@ -109,6 +111,27 @@ public final class FusionArchiveMigration {
             return new JSONObject().put("revision",head).put("receipts",receipts).put("complete",index==order.size())
                 .put("after",index==0?JSONObject.NULL:order.get(index-1)).put("authorityActivated",false);
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: exact original archive stage remains resumable",e);}
+    }
+
+    /** Separate owner-authorized correction or retained legacy evidence file.
+     * Its exact SHA-256 and length are pinned by the same signed native
+     * manifest; it is not misrepresented as a member of the original ZIP. */
+    public static JSONObject retainCorrection(NativePackage runtime,File authorizedJson,JSONObject source,JSONObject exactMembers,
+            String member,String expectedRevision,CancellationSignal signal)throws IOException{
+        try{
+            check(signal);NexusCorpusClient.require(runtime!=null&&authorizedJson!=null&&admittedName(member),"E_PERMISSION: exact authorized correction file");
+            JSONObject pin=exactMembers.getJSONObject(member);
+            NexusCorpusClient.require("correction-file".equals(pin.getString("container"))&&!"original".equals(pin.getString("role"))&&
+                authorizedJson.isFile()&&authorizedJson.length()==pin.getLong("bytes"),"E_INTEGRITY: correction file differs from its pinned source");
+            try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(authorizedJson,ParcelFileDescriptor.MODE_READ_ONLY)){
+                if(signal!=null)signal.setOnCancelListener(runtime::cancel);
+                try{
+                    check(signal);
+                    return new JSONObject(runtime.request(new JSONObject().put("method","nativeCanonicalMigrate").put("operation","retain-member")
+                        .put("expected",expectedRevision).put("source",source).put("member",member).put("memberFd",fd.getFd()).toString()));
+                }finally{if(signal!=null)signal.setOnCancelListener(null);}
+            }
+        }catch(IOException e){throw e;}catch(Exception e){throw new IOException("E_PENDING: exact correction evidence retention",e);}
     }
 
     private static JSONObject streamMember(NativePackage runtime,ZipFile archive,ZipEntry entry,JSONObject source,String expected,

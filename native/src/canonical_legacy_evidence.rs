@@ -18,6 +18,16 @@ pub(super) fn manifest(value: &Value) -> Result<()> {
             return Err("E_SCHEMA: exact relative Fusion JSON member, extent and SHA-256".into());
         }
         let role=operative::field(entry,"role")?;
+        let container=entry.get("container").and_then(Value::as_str).unwrap_or("original-zip");
+        if !matches!(container,"original-zip"|"correction-file")||(role=="original"&&container!="original-zip"){
+            return Err("E_SCHEMA: explicit original ZIP or separately pinned correction source".into());
+        }
+        if let Some(values)=entry.get("authorityValues"){
+            let values=values.as_object().filter(|v|v.len()<=4096).ok_or("E_SCHEMA: bounded exact authority values")?;
+            for pointer in values.keys(){
+                if pointer.len()>4096||(!pointer.is_empty()&&!pointer.starts_with('/')){return Err("E_SCHEMA: actual authority value JSON pointer".into());}
+            }
+        }
         if role=="supporting-evidence"{
             if entry.get("populations").is_some(){return Err("E_SCHEMA: supporting evidence is not a canonical population".into());}
             continue;
@@ -35,7 +45,7 @@ pub(super) fn manifest(value: &Value) -> Result<()> {
             let pointer=operative::field(group,"pointer")?;
             if pointer.len()>2048||(!pointer.is_empty()&&!pointer.starts_with('/'))||!pointers.insert(pointer)||
                 !matches!(group["kind"].as_str(),Some("array"|"object"))||
-                !matches!(group["idField"].as_str(),Some("id"|"tag_id"|"series_code"|"character_id"|"canonicalId")){
+                !group["idField"].as_str().is_some_and(|field|!field.is_empty()&&field.len()<=256&&!field.contains('\0')){
                 return Err("E_SCHEMA: exact source record layout and identity field required".into());
             }
             let count=group["count"].as_u64().ok_or("E_SCHEMA: exact original population count")?;
@@ -45,6 +55,51 @@ pub(super) fn manifest(value: &Value) -> Result<()> {
     }
     if !original||population_count==0{return Err("E_INCOMPLETE: original owner population required".into());}
     Ok(())
+}
+
+/// The owner-approved semantic header is independently bound to actual
+/// retained JSON values (including separate authoritative correction files).
+/// A population maximum is not evidence of an exact allocation counter.
+pub(super) fn authority_bindings(header:&Value)->Result<()>{
+    let bindings=header["authorityEvidence"].as_object().ok_or("E_INCOMPLETE: exact counter, family and recognition authority evidence")?;
+    let definitions=header["namespaces"].as_array().ok_or("E_SCHEMA: native canonical namespaces")?;
+    let mut required=BTreeSet::from(["/taxonomy/families".to_owned(),"/recognitionOrder".to_owned()]);
+    for (i,_) in definitions.iter().enumerate(){
+        for field in ["definition","highWater","branchHighWater"]{
+            required.insert(format!("/namespaces/{i}/{field}"));
+        }
+    }
+    for target in &required{
+        if !bindings.contains_key(target){return Err(format!("E_INCOMPLETE: authoritative header field {target} lacks its exact raw evidence").into());}
+    }
+    for(target,binding)in bindings{
+        if target.len()>4096{return Err("E_RESOURCE: authority evidence target pointer".into());}
+        let expected=header.pointer(target).ok_or("E_SCHEMA: authority binding target not found in header")?;
+        let member=operative::field(binding,"member")?;
+        let pointer=operative::field(binding,"pointer")?;
+        let raw=header["legacyMembers"].get(member).and_then(|m|m["authorityValues"].get(pointer))
+            .ok_or("E_INCOMPLETE: authority evidence is not pinned to a declared raw JSON value")?;
+        let normalized=match binding.get("transform").and_then(Value::as_str).unwrap_or("exact"){
+            "exact"=>raw.clone(),
+            "next-ordinal"=>{
+                let next=raw.as_u64().filter(|n|*n>0).ok_or("E_SCHEMA: actual next allocation ordinal")?;
+                json!(next-1)
+            },
+            "next-canonical-id"=>{
+                let mut parts=target.split('/');
+                if parts.next()!=Some("")||parts.next()!=Some("namespaces"){return Err("E_SCHEMA: exact base allocator binding target".into());}
+                let index=parts.next().ok_or("E_SCHEMA")?.parse::<usize>()?;
+                if parts.next()!=Some("highWater")||parts.next().is_some(){return Err("E_SCHEMA: next canonical ID binds base allocator only".into());}
+                let namespace=operative::field(definitions.get(index).ok_or("E_SCHEMA: allocator namespace")?,"code")?;
+                let ordinal=raw.as_str().and_then(|id|id.strip_prefix(namespace)).filter(|n|!n.is_empty()&&n.bytes().all(|b|b.is_ascii_digit()))
+                    .ok_or("E_IDENTITY: actual next canonical ID has a different namespace or spelling")?.parse::<u64>()?;
+                if ordinal==0{return Err("E_IDENTITY: next canonical ordinal cannot be zero".into());}
+                json!(ordinal-1)
+            },
+            _=>return Err("E_SCHEMA: unsupported owner counter interpretation".into()),
+        };
+        if &normalized!=expected{return Err(format!("E_INTEGRITY: authoritative header field {target} differs from actual source evidence").into());}
+    }Ok(())
 }
 
 /// A fixed-size index key binds the actual member and RFC 6901 record locator.
