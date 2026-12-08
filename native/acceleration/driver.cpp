@@ -31,6 +31,13 @@ uint64_t nanos(){return std::chrono::duration_cast<std::chrono::nanoseconds>(Clo
 static thread_local AstTimingV1* timing=nullptr;
 void submitted(uint64_t at){if(timing){if(!timing->submissions)timing->first_submit_ns=at;++timing->submissions;}}
 void completed(uint64_t at){if(timing){timing->last_completion_ns=at;++timing->completions;}}
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+// A test-only, per-dispatch-thread, one-shot fault. It cannot change a
+// production ABI or fabricate a successful arithmetic receipt. Record only
+// the point actually reached after an actual queue/worker submission.
+static thread_local uint32_t fixture_armed=0,fixture_observed=0;
+bool fixture_point(uint32_t mode){if(fixture_armed!=mode)return false;fixture_armed=0;fixture_observed=mode;return true;}
+#endif
 struct Failure:std::runtime_error{int status;Failure(int s,const char*m):runtime_error(m),status(s){}};
 static void vkcheck(VkResult r,const char*where){if(r!=VK_SUCCESS)throw Failure(r==VK_ERROR_DEVICE_LOST?AST_DEVICE_LOST:(r==VK_ERROR_OUT_OF_HOST_MEMORY||r==VK_ERROR_OUT_OF_DEVICE_MEMORY?AST_LIMIT:AST_UNAVAILABLE),where);}
 std::atomic<uint32_t> thermal{UINT32_MAX};
@@ -340,8 +347,16 @@ public:
             if(fast)receipt.submitted_work+=matrix.tile_work*tile[1];
             else {const uint64_t quotient=ordinary_work/total,remainder=ordinary_work%total;
                 receipt.submitted_work+=quotient*tile[1]+(base<remainder?std::min<uint64_t>(tile[1],remainder-base):0);}
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+            if(fixture_point(1)){receipt.execute_ns+=nanos()-begin_ns;throw Failure(AST_CANCELLED,"fixture revokes promotion after actual Vulkan queue submission");}
+#endif
             for(;;){auto status=vkWaitForFences(device,1,&fence,VK_TRUE,1000000);if(status==VK_SUCCESS){busy=false;completed(nanos());break;}if(status!=VK_TIMEOUT)vkcheck(status,"vkWaitForFences");cancelled(r);if(nanos()>deadline)throw Failure(AST_LIMIT,"Vulkan submitted slice pending; result withheld");}
             receipt.execute_ns+=nanos()-begin_ns;
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+            // The real fence completed. Exercise the loss/reset branch,
+            // not a claim that the physical device was lost.
+            if(fixture_point(2))throw Failure(AST_DEVICE_LOST,"fixture injected device-loss status after real Vulkan fence completion");
+#endif
         }
         cancelled(r);begin_ns=nanos();if(!buffers[6].coherent){VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};range.memory=buffers[6].memory;range.size=VK_WHOLE_SIZE;vkcheck(vkInvalidateMappedMemoryRanges(device,1,&range),"vkInvalidateMappedMemoryRanges");}
         std::memcpy(r.destination,buffers[6].mapped,size_t(r.output.count*4));receipt.transfer_bytes+=r.output.count*4;receipt.download_ns=nanos()-begin_ns;receipt.allocated_bytes=allocated();
@@ -417,6 +432,10 @@ extern "C" void asterion_accel_trim_v1(){
     {std::unique_lock<std::mutex> gate(ast::qnn_gate,std::try_to_lock);if(gate.owns_lock())ast::qnn_trim();}
 }
 extern "C" void asterion_accel_thermal_v1(uint32_t status){if(status<=6)ast::thermal.store(status);}
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+extern "C" int asterion_accel_fixture_arm_v1(uint32_t mode){if(mode>3)return AST_INVALID;ast::fixture_armed=mode;ast::fixture_observed=0;return AST_OK;}
+extern "C" uint32_t asterion_accel_fixture_observed_v1(){return ast::fixture_observed;}
+#endif
 extern "C" uint64_t asterion_accel_monotonic_ns_v1(){return ast::nanos();}
 extern "C" uint32_t asterion_accel_thermal_status_v1(){return ast::thermal_status();}
 extern "C" int asterion_accel_host_receipt_v1(AstReceiptV1*receipt){

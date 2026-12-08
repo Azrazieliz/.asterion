@@ -51,10 +51,12 @@ fi
 # The final WP09 integrated dependency closure must already be resolved and
 # available locally. Never edit Cargo.lock or install dependencies here.
 cargo_flags=(--locked)
+fixture_defines=()
 if [[ "$profile" == phone ]]; then cargo_flags+=(--offline); fi
 if [[ "${ASTERION_PHONE_QUALIFICATION_FIXTURES:-0}" == 1 ]]; then
  [[ "$profile" == phone ]] || { echo "Phone qualification must be built on the phone" >&2; exit 2; }
  cargo_flags+=(--features phone-qualification-fixtures)
+ fixture_defines+=(-DASTERION_PHONE_QUALIFICATION_FIXTURES=1)
 fi
 # Numerical qualifications bind the actual Rust toolchain and flags as well as
 # the owned source digest. These are captured only by this future build.
@@ -87,7 +89,7 @@ for abi in "${abis[@]}"; do
  rust_libdir=$(rustc --target "$triple" --print target-libdir)
  [[ -d "$rust_libdir" ]] || { echo "Rust target libraries must already be locally installed: $triple" >&2; exit 2; }
  mkdir -p "$stage/jni/$abi"
- "$cxx" -std=c++17 -O3 -fPIC -shared -static-libstdc++ -Wl,-soname,libasterion_accel.so -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
+ "$cxx" -std=c++17 -O3 -fPIC -shared -static-libstdc++ "${fixture_defines[@]}" -Wl,-soname,libasterion_accel.so -Wl,-z,max-page-size=16384 -Wl,--no-undefined \
    -I"$qnn_sdk/include/QNN" -I"$stage" -I"$here/../acceleration" \
    "$here/../acceleration/driver.cpp" "$here/../acceleration/qnn.cpp" \
    -lvulkan -ldl -llog -o "$stage/jni/$abi/libasterion_accel.so"

@@ -25,6 +25,9 @@
 #include <pthread.h>
 namespace ast {
 uint64_t nanos();uint32_t thermal_status();bool dsp_initialized();void submitted(uint64_t);void completed(uint64_t);
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+bool fixture_point(uint32_t);
+#endif
 struct QFailure:std::runtime_error {int code;QFailure(int c,const char*m):runtime_error(m),code(c){}};
 static void qcheck(Qnn_ErrorHandle_t status,const char*where){if(status!=QNN_SUCCESS)throw QFailure(AST_UNSUPPORTED,where);}
 // Forward primitives and explicitly lowered FP16 matrix adjoints only.
@@ -266,6 +269,9 @@ struct Driver {
         const int launched=pthread_create(&worker,&attr,execute,raw);pthread_attr_destroy(&attr);
         if(launched){HostDelete<std::shared_ptr<Run>>{}(raw);throw QFailure(AST_UNAVAILABLE,"HTP execution worker could not start");}
         unsettled=run;submitted(start);receipt.submitted_work=r.maximum_work;
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+        if(fixture_point(3))throw QFailure(AST_CANCELLED,"fixture revokes promotion after actual HTP worker submission; private buffers retained");
+#endif
         std::unique_lock<std::mutex>lock(run->mutex);
         while(!run->done){if(r.cancelled&&r.cancelled(r.cancellation))throw QFailure(AST_CANCELLED,"HTP result promotion revoked; pending graph retains its private buffers");auto heat=thermal_status();if(heat<=6&&heat>=4)throw QFailure(AST_THERMAL,"HTP result withheld under critical Android thermal pressure");if(nanos()>deadline)throw QFailure(AST_LIMIT,"HTP deadline; private in-flight buffers retained until worker completion");run->changed.wait_for(lock,std::chrono::milliseconds(1));}
         completed(run->complete_ns);receipt.execute_ns=run->complete_ns-start;

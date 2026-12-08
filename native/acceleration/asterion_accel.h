@@ -70,6 +70,10 @@ int asterion_accel_dispatch_timed_v1(const AstDispatchV1*, AstReceiptV1*, AstTim
 int asterion_accel_host_receipt_v1(AstReceiptV1*);
 uint32_t asterion_accel_thermal_status_v1(void);
 uint64_t asterion_accel_monotonic_ns_v1(void);
+#ifdef ASTERION_PHONE_QUALIFICATION_FIXTURES
+int asterion_accel_fixture_arm_v1(uint32_t mode);
+uint32_t asterion_accel_fixture_observed_v1(void);
+#endif
 /* Opaque caches are bounded host-owned bytes. No file-owned ambient path is
  * accepted. Imported bytes are disposable and may be rejected by the driver. */
 int asterion_accel_cache_read_v1(uint32_t backend, void* bytes, uint64_t capacity, uint64_t* written);

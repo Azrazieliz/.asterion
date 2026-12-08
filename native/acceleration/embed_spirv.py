@@ -36,8 +36,13 @@ with destination.open("w", encoding="ascii") as output:
 # Driver identity includes the compiled shader and every numerical source that
 # determines native ABI/semantics. A changed lowering invalidates qualification.
 import hashlib
+import os
 root = pathlib.Path(__file__).resolve().parents[1]
 digest = hashlib.sha256()
+fixture_mode = os.environ.get("ASTERION_PHONE_QUALIFICATION_FIXTURES", "0")
+if fixture_mode not in ("0", "1"):
+    raise SystemExit("Invalid fixture build mode")
+digest.update(b"ASTERION\0native-fixture-build\0" + fixture_mode.encode("ascii"))
 for relative in ("Cargo.toml", "Cargo.lock", "android/build.sh", "android/package_qairt.py", "android/src/org/asterion/runtime/NativeAcceleration.java", "android/AndroidManifest.xml", "acceleration/asterion_accel.h", "acceleration/visible_memory.h", "acceleration/driver.cpp", "acceleration/qnn.cpp",
                  "acceleration/shaders/tensor.comp", "acceleration/shaders/cooperative.comp", "acceleration/embed_spirv.py", "src/native_acceleration.rs", "src/native_acceleration_wave.rs", "src/native_acceleration_qualification.rs",
                  "src/owned_inference.rs", "src/owned_backward.rs", "src/owned_training.rs", "src/owned_training_streamed.rs", "src/owned_training_paged.rs", "src/owned_training_paged_objective.rs", "src/native_acquisition_storage.rs", "src/native_kernels.rs"):

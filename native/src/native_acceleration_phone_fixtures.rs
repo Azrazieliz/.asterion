@@ -99,6 +99,96 @@ fn controls(mode:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
         _=>Err("E_FIXTURE: unknown control case".into())
     }
 }
+struct NoParameters;
+impl owned_inference::ParameterSource for NoParameters{
+    fn load(&self,_:&str,_:&Value,_:&mut Budget,_:&AtomicBool)->Result<Tensor>{Err("E_FIXTURE: unexpected parameter".into())}
+}
+fn dependency_wave(b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.acceleration.configure(&json!({"accelerationPolicy":{"schema":"asterion.acceleration-policy/1","operations":{
+        "linear":{"forward":policy(&["vulkan"],true,0.004)},
+        "batch_matmul":{"forward":policy(&["qnn-htp"],true,0.004)}
+    }}}))?;
+    let graph=json!({"version":1,"origin":"asterion-developed","inputs":{
+        "x":{"shape":[64,64]},"w":{"shape":[64,64]},"a":{"shape":[1,64,64]},"z":{"shape":[1,64,64]}
+    },"parameters":{},"nodes":[
+        {"id":"gpu","op":"linear","inputs":["x","w"],"shape":[64,64],"attrs":{}},
+        {"id":"htp","op":"batch_matmul","inputs":["a","z"],"shape":[1,64,64],"attrs":{}},
+        {"id":"cpu","op":"relu","inputs":["x"],"shape":[64,64],"attrs":{}},
+        {"id":"reshaped","op":"reshape","inputs":["htp"],"shape":[64,64],"attrs":{"shape":[64,64]}},
+        {"id":"sum","op":"add","inputs":["gpu","cpu"],"shape":[64,64],"attrs":{}},
+        {"id":"joined","op":"add","inputs":["sum","reshaped"],"shape":[64,64],"attrs":{}}
+    ],"outputs":{"result":"joined"}});
+    let inputs=BTreeMap::from([("x".into(),tensor(vec![64,64],1)?),("w".into(),tensor(vec![64,64],2)?),
+        ("a".into(),tensor(vec![1,64,64],3)?),("z".into(),tensor(vec![1,64,64],4)?)]);
+    b.reserve(256<<10)?;
+    let actual=owned_inference::execute(&graph,&inputs,&NoParameters,b,c)?;
+    let observed=b.acceleration.receipt();
+    let mut oracle=Budget::new(b.max_bytes,b.max_work.saturating_sub(b.work));
+    let expected=owned_inference::execute(&graph,&inputs,&NoParameters,&mut oracle,c)?;
+    b.charge(oracle.work,c)?;
+    let rule=Rule{routes:vec![],absolute:0.02,relative:0.02,required:true,timeout_ns:1,qualified:false,boundaries:json!([])};
+    if !compare(&actual["result"].values,&expected["result"].values,&rule).2{return Err("E_FIXTURE: graph dependency result differs from the independent serial reference".into());}
+    let waves=&observed["heterogeneousScheduler"]["graphWaves"];
+    if waves["completed"].as_u64().unwrap_or(0)==0||waves["vulkanJobs"].as_u64().unwrap_or(0)==0||waves["htpJobs"].as_u64().unwrap_or(0)==0||waves["cpuJobs"].as_u64().unwrap_or(0)==0{
+        return Err("E_FIXTURE: actual complete CPU/GPU/HTP graph wave not observed".into());
+    }
+    Ok(json!({"actual":observed,"dependencyResultCompared":true,"referenceWork":oracle.work,"physicalOverlapObserved":waves["observedOverlappingPairs"].as_u64().unwrap_or(0)>0}))
+}
+extern "C"{fn asterion_accel_fixture_arm_v1(mode:u32)->i32;fn asterion_accel_fixture_observed_v1()->u32;}
+struct ArmedFixture;
+impl Drop for ArmedFixture{fn drop(&mut self){unsafe{asterion_accel_fixture_arm_v1(0);}}}
+fn fault_case(mode:&str,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let x=tensor(vec![256,128],1)?;let w=tensor(vec![192,128],2)?;let args=[&x,&w];let attrs=json!({});
+    b.reserve(512<<10)?;
+    let (backend,code,expected)=match mode{
+        "vulkan-inflight-revoke"=>("vulkan",1u32,4u32),
+        "vulkan-loss-recovery"=>("vulkan",2,6),
+        "htp-inflight-revoke"=>("qnn-htp",3,4),
+        _=>return Err("E_FIXTURE: fault mode".into())
+    };
+    b.acceleration.configure(&graph_policy("linear",&[backend],true))?;
+    let rule=b.acceleration.rules.get("linear/forward").cloned().ok_or("E_INVARIANT: fixture route")?;
+    let route=&rule.routes[0];let mut output=Tensor::new(vec![256,192],vec![-12345.0;256*192])?;
+    if unsafe{asterion_accel_fixture_arm_v1(code)}!=0{return Err("E_FIXTURE: opt-in native fault injection absent".into());}let guard=ArmedFixture;
+    let mut r=request("linear",&args,&output,&attrs,route,0,0,&rule,b,c)?;r.destination=output.values.as_mut_ptr();
+    r.maximum_work=work("linear",&args,&attrs,output.values.len(),0,0)?;r.maximum_work=matrix_work_ceiling(&r,b)?;
+    let before=transfer_ceiling(&r)?;let reserved=r.maximum_work.checked_add(before).ok_or("E_LIMIT: fixture submission grant")?;
+    b.charge(reserved,c)?;let mut timing=Timing::default();let receipt=dispatch_timed(&r,"linear",&args,&mut output,Some(&mut timing))?;
+    settle_driver_receipt(b,&r,&receipt,before,reserved)?;b.acceleration.record("linear","forward",&receipt,0,None);
+    if unsafe{asterion_accel_fixture_observed_v1()}!=code||receipt.status!=expected||receipt.submitted_work==0||timing.submissions==0||output.values.iter().any(|v|*v!=-12345.0){
+        return Err("E_FIXTURE: actual submitted fault did not withhold private result".into());
+    }
+    drop(guard);
+    // Pending HTP/GPU work may still own its buffers; retry only within a
+    // bounded independent fixture deadline and never force-free it.
+    let deadline=Instant::now()+std::time::Duration::from_secs(30);
+    let mut recovered=None;while Instant::now()<deadline{
+        cancellation(c)?;
+        match forward("linear",&args,&attrs,b,c){Ok(Some(t))=>{recovered=Some(t);break;},Ok(None)=>{},Err(e)=>{
+            if !e.to_string().contains("no requested backend"){return Err(e);}
+        }}
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let recovered=recovered.ok_or("E_FIXTURE: backend did not become available after bounded recovery")?;
+    let reference=owned_inference::primitive_reference("linear",&args,&attrs,b,c)?;
+    if !compare(&recovered.values,&reference.values,&rule).2{return Err("E_FIXTURE: recovery numerical result".into());}
+    Ok(json!({"actual":b.acceleration.receipt(),"faultInjected":true,"physicalDeviceLossClaimed":false,"actualSubmissionObserved":true,"priorOutputWithheld":true,"recoveredAgainstReference":true,"faultStatus":receipt.status}))
+}
+fn thermal_control(b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    if unsafe{asterion_accel_thermal_status_v1()}>2{return Err("E_FIXTURE: require cool actual device before simulated host thermal signal".into());}
+    b.acceleration.configure(&graph_policy("linear",&["vulkan"],true))?;
+    let x=tensor(vec![64,64],1)?;let w=tensor(vec![64,64],2)?;let args=[&x,&w];let attrs=json!({});
+    b.reserve(128<<10)?;set_thermal_status(4)?;
+    struct Restore;impl Drop for Restore{fn drop(&mut self){let _=set_thermal_status(0);}}
+    let guard=Restore;let result=forward("linear",&args,&attrs,b,c);
+    if !result.is_err_and(|e|e.to_string().contains("E_THERMAL")){return Err("E_FIXTURE: critical host thermal signal did not prevent promotion".into());}
+    drop(guard);let recovered=forward("linear",&args,&attrs,b,c)?.ok_or("E_FIXTURE: thermal recovery absent")?;
+    let expected=owned_inference::primitive_reference("linear",&args,&attrs,b,c)?;
+    let rule=b.acceleration.rules.get("linear/forward").ok_or("E_INVARIANT: thermal policy")?;
+    if !compare(&recovered.values,&expected.values,rule).2{return Err("E_FIXTURE: thermal recovery numerical fidelity".into());}
+    Ok(json!({"actual":b.acceleration.receipt(),"hostThermalSignalInjected":true,"actualThermalThrottlingClaimed":false,"recoveredAgainstReference":true}))
+}
+
 pub(crate) fn run(mode:&str,maximum:u64,work:u64)->Result<Value>{
     if maximum<32<<20||maximum>512<<20||work==0||work>20_000_000_000{return Err("E_RESOURCE: bounded integrated fixture grant".into());}
     let mut b=Budget::new(maximum,work);let cancelled=AtomicBool::new(false);let c=&cancelled;
@@ -110,6 +200,9 @@ pub(crate) fn run(mode:&str,maximum:u64,work:u64)->Result<Value>{
         "htp-batched"=>matrix("batch_matmul",&[vec![2,64,64],vec![2,64,64]],&["qnn-htp"],&mut b,c),
         "heterogeneous"=>matrix("linear",&[vec![256,128],vec![192,128]],&["qnn-htp","vulkan"],&mut b,c),
         "optimizer"=>optimizer(&mut b,c),
+        "dependency-wave"=>dependency_wave(&mut b,c),
+        "vulkan-inflight-revoke"|"vulkan-loss-recovery"|"htp-inflight-revoke"=>fault_case(mode,&mut b,c),
+        "thermal-recovery"=>thermal_control(&mut b,c),
         "fallback"=>fallback(&mut b,c),
         "pre-cancel"|"low-memory"=>controls(mode,&mut b,c),
         _=>return Err("E_FIXTURE: unknown integrated phone fixture".into())
