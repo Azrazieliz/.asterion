@@ -65,20 +65,52 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
             V("delay"),"actual-long-spatial-exact-frame-clock")),
         ("animated",Call("motion.timeline",G(V("prepared"),"/scene"),V("motion"),V("solved"),G(V("captured"),"/motionSources",C([])),
             G(V("prepared"),"/materialChannels",C(None)))),
-        ("events",Call("spatial.events.observe",G(V("prepared"),"/eventRequirements",C(None)),V("animated"),V("solved"))),
-    ],R(schema=C("asterion.spatial-render-state/1"),scene=G(V("prepared"),"/scene"),animated=V("animated"),motion=V("motion"),
+        ("eventRequirements",G(V("prepared"),"/eventRequirements",C(None))),
+        ("eventAdmission",Require(T(Q("eq",V("eventRequirements"),C(None)),C(True),
+            Both(Q("gt",Len(V("eventRequirements")),C(0)),
+                Q("eq",Len({"op":"unique","value":Map(V("eventRequirements"),G(V("item"),"/id"))}),
+                    Len(V("eventRequirements"))))),C(True),"actual-nonempty-unique-authored-spatial-event-set")),
+    ],R(schema=C("asterion.spatial-render-state/2"),scene=G(V("prepared"),"/scene"),animated=V("animated"),motion=V("motion"),
         solved=V("solved"),observations=G(V("prepared"),"/observations"),view=G(V("prepared"),"/view"),
         verifiedEdit=G(V("prepared"),"/verifiedEdit"),correctionSearch=G(V("prepared"),"/correctionSearch",C([])),frameCount=V("count"),
-        spatialEvents=V("events"),failed=T(Call("spatial.events.complete",V("events")),C(None),
-            R(state=C("spatial-event-obligations-unresolved"),spatialEvents=V("events"))),
+        spatialEvents=C(None),eventRequirements=V("eventRequirements"),eventProofs=C([]),
+        eventsReady=Q("eq",V("eventRequirements"),C(None)),failed=C(None),
         delay=V("exactClock"),frames=C([]))))
+    exact_event_requirements=G(state,"/eventRequirements",C(None))
+    exact_event_proofs=G(state,"/eventProofs",C([]))
+    candidate_events=V("closedEvents")
+    # Each outer task step observes one authored sequence over the exact
+    # already solved world trajectory. Do not retry all previously accepted
+    # sequences in the frame-assembly stage or publish an unresolved frame.
+    define("advance-event-verification",["state"],L([
+        ("index",Len(exact_event_proofs)),
+        ("required",At(Require(Q("lt",V("index"),Len(exact_event_requirements)),
+            exact_event_requirements,"actual-next-spatial-event-sequence-is-within-enrollment"),V("index"))),
+        ("observed",Call("spatial.events.observe",List(V("required")),G(state,"/animated"),G(state,"/solved"))),
+        ("one",Require(Both(Q("eq",Len(G(V("observed"),"/requirements")),C(1)),
+            Q("eq",Len(G(V("observed"),"/observation/sequences")),C(1))),
+            At(G(V("observed"),"/observation/sequences"),C(0)),"actual-spatial-event-return-must-observe-one-authored-sequence")),
+        ("valid",Both(Call("spatial.events.complete",V("observed")),Q("eq",G(V("one"),"/id"),G(V("required"),"/id")))),
+        ("closedEvents",Concat(exact_event_proofs,List(R(index=V("index"),expected=G(V("required"),"/id"),
+            observation=V("one"),bindingDigest=G(V("observed"),"/bindingDigest"))))),
+        ("complete",Q("eq",Len(candidate_events),Len(exact_event_requirements))),
+        ("receipt",T(V("complete"),R(schema=C("asterion.spatial-event-observation/1"),requirements=exact_event_requirements,
+            observation=R(complete=C(True),sequences=Map(candidate_events,G(V("item"),"/observation")),
+                scope=C("individually-journaled-native-world-anchor-sequences"),contactLoadOrGraspProved=C(False),
+                rasterVisibilityProved=C(False),empiricalAcceptance=C("pending")),
+            bindingDigest={"op":"digest","domain":"owned-E04-spatial-typed-events-staged/v1","value":R(
+                coordinateProof=G(state,"/animated/timeline/coordinateProofBinding"),requirements=exact_event_requirements,
+                orderedIndependentBindings=Map(candidate_events,G(V("item"),"/bindingDigest")))}),C(None)))],
+        T(V("valid"),Merge(state,R(eventProofs=candidate_events,eventsReady=V("complete"),spatialEvents=V("receipt"))),
+            Merge(state,R(failed=R(state=C("spatial-event-obligations-unresolved"),sequenceIndex=V("index"),
+                spatialEvents=V("observed"),published=C(False)))))))
     define("native-setup",["captured"],_request(setup,V("captured")))
     base=V("setup")
     setup_fields=R(scene=G(base,"/scene"),observations=G(base,"/observations"),prior=G(base,"/prior"),edit=G(base,"/edit"),
         eventRequirements=G(base,"/eventRequirements",C(None)),materialChannels=G(base,"/materialChannels",C(None)))
     solve_schema=C("asterion.spatial-solve-state/2")
     cycle_schema=C("asterion.spatial-cycle-state/1")
-    render_schema=C("asterion.spatial-render-state/1")
+    render_schema=C("asterion.spatial-render-state/2")
     proposal_schema=C("asterion.spatial-generated-proposal-state/2")
     define("initialize",["captured"],L([
         ("count",call("frame-grant",V("captured"))),
@@ -282,10 +314,16 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                                     Both(Q("eq",G(prior,"/spatial/candidate/work/schema"),solve_schema),
                                         Q("eq",Len(G(prior,"/spatial/candidate/work/frames")),Len(G(prior,"/spatial/candidate/work/definitions"))),
                                         Q("le",Len(G(prior,"/spatial/candidate/work/frames")),Len(G(prior,"/spatial/candidate/work/planned/motion/steps"))))))),
-                        Q("le",Len(G(prior,"/spatial/frames")),G(prior,"/spatial/frameCount")))))),G(prior,"/spatial"),
+                        Both(Q("le",Len(G(prior,"/spatial/frames")),G(prior,"/spatial/frameCount")),
+                            T(Q("eq",G(prior,"/spatial/eventRequirements"),C(None)),
+                                Both(G(prior,"/spatial/eventsReady"),Q("eq",Len(G(prior,"/spatial/eventProofs")),C(0))),
+                                Both(Q("le",Len(G(prior,"/spatial/eventProofs")),Len(G(prior,"/spatial/eventRequirements"))),
+                                    Q("eq",G(prior,"/spatial/eventsReady"),
+                                        Q("eq",Len(G(prior,"/spatial/eventProofs")),Len(G(prior,"/spatial/eventRequirements")))),
+                                    T(Q("gt",Len(G(prior,"/spatial/frames")),C(0)),G(prior,"/spatial/eventsReady"),C(True))))))))),G(prior,"/spatial"),
             "authenticated-exact-spatial-trajectory-and-frame-coverage"))),
         ("complete",Both(Q("ne",prior,C(None)),T(Q("eq",G(state,"/schema"),render_schema),
-            Q("eq",Len(G(state,"/frames")),G(state,"/frameCount")),C(False)))),
+            Both(G(state,"/eventsReady"),Q("eq",Len(G(state,"/frames")),G(state,"/frameCount"))),C(False)))),
         ("step",T(first,R(state=state,artifact=C(None)),T(V("complete"),R(state=state,artifact=C(None)),
             T(staged,R(state=T(staged_done,call("render-state",V("captured"),call("prepared-after-solve",state,V("captured"))),
                 call("advance-solve",state)),artifact=C(None)),
@@ -294,7 +332,8 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                     T(generated,R(state=T(G(state,"/search/current/converged",C(False)),
                             call("render-state",V("captured"),call("prepared-after-proposals",state,V("captured"))),
                             call("advance-proposal",state)),artifact=C(None)),
-                        call("step",state,V("scope"),V("captured")))))))),
+                        T(G(state,"/eventsReady"),call("step",state,V("scope"),V("captured")),
+                            R(state=call("advance-event-verification",state),artifact=C(None))))))))),
         ("failure",G(next_state,"/failed",C(None))),
         ("next_solver",Q("eq",G(next_state,"/schema"),solve_schema)),
         ("next_periodic",Q("eq",G(next_state,"/schema"),cycle_schema)),
@@ -305,6 +344,7 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                 mechanicalFailure=V("failure"),objects=C([]),outputs=C([]),
                 artifacts=T(Q("eq",G(V("step"),"/artifact"),C(None)),prior_artifacts,Concat(prior_artifacts,List(G(V("step"),"/artifact")))),
                 completedFrames=T(Q("eq",G(next_state,"/schema"),render_schema),Len(G(next_state,"/frames")),C(0)),
+                completedSpatialEventSequences=Len(G(next_state,"/eventProofs",C([]))),
                 completedMechanicalSteps=T(V("next_solver"),Len(G(next_state,"/frames")),
                     T(V("next_generated"),Len(G(next_state,"/candidate/work/frames",G(next_state,"/candidate/work/frontier/replay/frames",C([])))),
                         Len(G(next_state,"/frontier/replay/frames",G(next_state,"/solved/frames",C([])))))),
@@ -321,7 +361,10 @@ def spatial_continuation(namespace, plan, entries, functions, setup, correction_
                         C("retained-periodic-verified-interval")),C("retained-periodic-verified-trajectory")),
                 T(V("next_generated"),T(Q("eq",G(next_state,"/candidate",C(None)),C(None)),
                         C("retained-generated-spatial-assessment"),C("retained-generated-spatial-candidate-interval")),
-                    T(Q("eq",G(V("step"),"/artifact"),C(None)),C("retained-native-trajectory"),C("retained-one-spatial-frame")))))),
+                    T(Q("eq",G(V("step"),"/artifact"),C(None)),
+                        T(Q("gt",Len(G(next_state,"/eventProofs",C([]))),Len(G(state,"/eventProofs",C([])))),
+                            C("retained-independently-checked-spatial-event"),C("retained-native-trajectory")),
+                        C("retained-one-spatial-frame")))))),
         nativeState=V("result"),continuation=T(Both(Q("eq",V("failure"),C(None)),Q("eq",V("complete"),C(False))),
             R(schema=C("asterion.spatial-render-continuation/1"),scope=V("scope"),spatial=next_state),C(None)),
         retainedArtifacts=Map(handles,G(V("item"),"/artifact"))))

@@ -1345,6 +1345,13 @@ continuation. No other branch is merged or changed.
   outcomes are retained, and independently signed approval of the
   exact report is still required. Future fixtures not executed.
 
+- E04 recoverable spatial production now journals the actual independent
+  event sequences before frame work, advancing one authored sequence at
+  a time. An authenticated resume cannot skip or duplicate requirements,
+  and unresolved sequences stop before artifacts. The finite path and
+  each individual continuous verification remain independent. Future
+  resume fixture not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

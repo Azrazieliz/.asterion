@@ -1,7 +1,7 @@
 """Future native verification of generated spatial task frontier separation."""
 import unittest
 
-from asterion.knowledge_providers import C, Call, I, Program, R, V
+from asterion.knowledge_providers import At, C, Call, G, I, List, Program, R, V
 from asterion.owned.spatial_animation_continuation_native import spatial_continuation
 from test_knowledge_portable import PortableKnowledgeTests
 
@@ -41,3 +41,38 @@ class GeneratedSpatialFrontier(unittest.TestCase):
         self.assertEqual(result["candidate"]["work"]["frames"],[])
         self.assertEqual(result["candidate"]["work"]["planned"]["motion"]["steps"],motion["steps"])
         self.assertEqual(result["candidate"]["work"]["current"],prepared["initial"])
+
+
+    def test_signed_render_frontier_consumes_one_observed_sequence_before_any_frame_work(self):
+        plan = {"extent":[4,8,8],"spatial_long_render":{"maximumFrames":16,"maximumEncodedFrameBytes":4096},
+                "operation":"fixture/long-spatial","mechanism_identity":"fixture","request_defaults":{}}
+        entries = {name:"fixture/"+name for name in (
+            "mechanical_cycle_stage","mechanical_step","spatial_render","spatial_frame_png",
+            "spatial_frames_mov","spatial_frames_ugoira","spatial_frames_apng")}
+        def fn(parameters,body):
+            return {"parameters":parameters,"body":body}
+        current=At(V("requirements"),C(0))
+        observation=R(requirements=V("requirements"),bindingDigest=G(current,"/id"),observation=
+            R(complete=G(current,"/fixtureComplete"),sequences=List(R(id=G(current,"/id")))))
+        functions={
+            "spatial.events.observe":fn(["requirements","animated","solved"],observation),
+            "spatial.events.complete":fn(["events"],G(V("events"),"/observation/complete")),
+        }
+        stages=spatial_continuation("fixture",plan,entries,functions,C(None),2)["functions"]
+        prefix="spatialTask.advance-event-verification"
+        program=Program(R(state=Call(prefix,I("/state"))),{name:stages[name] for name in (
+            prefix,"spatial.events.observe","spatial.events.complete")})
+        initial={"eventRequirements":[{"id":"one","fixtureComplete":True},{"id":"two","fixtureComplete":True}],
+                 "eventProofs":[],"eventsReady":False,"spatialEvents":None,"frames":[],"animated":{"timeline":{"coordinateProofBinding":{"complete":True}}},"solved":{}}
+        first=self.invoke(program,{"state":initial},["state"])["state"]
+        self.assertEqual(len(first["eventProofs"]),1)
+        self.assertFalse(first["eventsReady"])
+        self.assertEqual(first["frames"],[])
+        second=self.invoke(program,{"state":first},["state"])["state"]
+        self.assertTrue(second["eventsReady"])
+        self.assertEqual([row["id"] for row in second["spatialEvents"]["observation"]["sequences"]],["one","two"])
+        first["eventRequirements"][1]["fixtureComplete"]=False
+        failed=self.invoke(program,{"state":first},["state"])["state"]
+        self.assertFalse(failed["eventsReady"])
+        self.assertFalse(failed["failed"]["published"])
+        self.assertEqual(failed["frames"],[])
