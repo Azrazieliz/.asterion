@@ -23,7 +23,7 @@ final class NativeMethodologyPane {
     private final TextView count;
     private final EditText search;
     private final ArrayList<Choice> choices=new ArrayList<>(), visible=new ArrayList<>(), slots=new ArrayList<>();
-    private final LinkedHashMap<String,SeekBar> scores=new LinkedHashMap<>();
+    private final LinkedHashMap<String,Double> scores=new LinkedHashMap<>();
 
     NativeMethodologyPane(Context context,JSONObject descriptor,JSONObject defaults)throws Exception{
         this.context=context;this.descriptor=descriptor;
@@ -59,13 +59,15 @@ final class NativeMethodologyPane {
             String label=declaration.optString("label",id);
             TextView title=new TextView(context);root.addView(title);
             if(!declaration.isNull("description")){TextView detail=new TextView(context);detail.setText(declaration.optString("description"));root.addView(detail);}
-            SeekBar slider=new SeekBar(context);slider.setMax(200);slider.setContentDescription(label);
+            SeekBar slider=new SeekBar(context);slider.setMax(2000);slider.setContentDescription(label);
             double initial=values==null?0:values.optDouble(id,0);
-            if(!Double.isFinite(initial)||initial< -100||initial>100||initial!=Math.rint(initial))throw new IOException("The saved score is outside the visual control's exact signed integer range.");
-            slider.setProgress((int)initial+100);scores.put(id,slider);root.addView(slider);
-            title.setText(label+" · "+(slider.getProgress()-100));
+            if(!Double.isFinite(initial)||initial< -100||initial>100)throw new IOException("The saved score is outside the signed control range.");
+            // Preserve an existing fractional value exactly until a deliberate
+            // slider movement. The display step is not a native constraint.
+            slider.setProgress((int)Math.round((initial+100)*10));scores.put(id,initial);root.addView(slider);
+            title.setText(label+" · "+initial);
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-                public void onProgressChanged(SeekBar bar,int progress,boolean user){title.setText(label+" · "+(progress-100));}
+                public void onProgressChanged(SeekBar bar,int progress,boolean user){if(user){double value=progress/10.0-100;scores.put(id,value);title.setText(label+" · "+value);}}
                 public void onStartTrackingTouch(SeekBar bar){}
                 public void onStopTrackingTouch(SeekBar bar){}
             });
@@ -103,7 +105,7 @@ final class NativeMethodologyPane {
         JSONArray selections=new JSONArray();
         for(Choice choice:slots)selections.put(new JSONObject().put("kind",choice.kind).put("value",choice.id));
         JSONObject controls=new JSONObject();
-        for(Map.Entry<String,SeekBar> entry:scores.entrySet())controls.put(entry.getKey(),entry.getValue().getProgress()-100);
+        for(Map.Entry<String,Double> entry:scores.entrySet())controls.put(entry.getKey(),entry.getValue());
         inputs.put("selections",selections).put("controls",controls);
         if(!descriptor.isNull("fixedCount"))inputs.put("count",descriptor.getLong("fixedCount"));
     }

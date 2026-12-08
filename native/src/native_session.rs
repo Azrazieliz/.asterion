@@ -804,7 +804,9 @@ impl NativeSession {
                     let id=operative::field(&q,"id")?;let start=q["start"].as_u64().ok_or("E_TYPE: range start")?;let end=q["end"].as_u64().ok_or("E_TYPE: range end")?;
                     if start>end||end-start>1<<20{return Err("E_RANGE: native resource request extent".into());}
                     if (end-start).checked_mul(96).is_none_or(|extent|extent>b.limits.memory_bytes/2){return Err("E_RESOURCE_EXHAUSTED: resource JSON projection".into());}
-                    let info=self.resource_info_bounded(id,&mut b)?;let bytes=self.resource_bounded(id,start,end,&mut b)?;
+                    let info=self.resource_info_bounded(id,&mut b)?;
+                    if q["retention"]=="export"{self.retained_output_right(id,&info,"export")?;}
+                    let bytes=self.resource_bounded(id,start,end,&mut b)?;
                     return Ok(json!({"bytes":bytes,"namespace":self.source.namespace(),"revision":self.source.revision(),"resource":id,"start":start,"end":end,"sha256":info["sha256"],"mime":info["mime"],"budget":b.receipt()}));
                 }
                 let copied=crate::native_program::value_bytes(&q,b.limits.memory_bytes,0)?.checked_add(4096).ok_or("E_LIMIT: resource request copy")?;
@@ -1107,7 +1109,24 @@ impl NativeSession {
         }Ok(())
     }
     fn export(&mut self,q:&Value,cancel:Arc<AtomicBool>,budget:&mut Budget<'_>)->Result<Value>{
-        let snapshot=self.snapshot(&cancel)?;let id=operative::field(q,"object")?;
+        let id=operative::field(q,"object")?;
+        // A retained conventional artifact already contains the exact encoder
+        // output. Do not rerun an encoder or read a canonical source object in
+        // its place. Export rights are those captured at native admission.
+        if q["format"]=="retained-artifact"{
+            if q.get("revision").is_some_and(|pin|pin!=self.source.revision())||
+                q.get("namespace").is_some_and(|pin|pin!=self.source.namespace()){
+                return Err("E_STALE: retained artifact export pin".into());
+            }
+            if !self.artifacts.contains_key(id){return Err("E_REFERENT: actual retained artifact".into());}
+            let info=self.resource_info_bounded(id,budget)?;
+            self.retained_output_right(id,&info,"export")?;
+            budget.check()?;
+            return Ok(json!({"resource":id,"mime":info["mime"],"size":info["size"],"sha256":info["sha256"],
+                "filename":info["filename"],"namespace":self.source.namespace(),"revision":self.source.revision(),
+                "outputView":self.output_only,"published":false}));
+        }
+        let snapshot=self.snapshot(&cancel)?;
         let object=snapshot["objects"].get(id).ok_or("E_REFERENT: native output object")?;let body=&object["payload"];
         self.retained_output_right(id,body,"export")?;
         let format=operative::field(q,"format")?;

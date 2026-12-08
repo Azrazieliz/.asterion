@@ -1056,8 +1056,13 @@ async function operationOutputs(result, box, owner, expanded) {
     if (object.namespace && object.revision && object.object) { box.append(await renderNative(await resolveCard(object, owner), expanded)); count++; }
   }
   if (result.artifacts?.length) { const downloads = el("div", null, "actions");
-    for (const artifact of result.artifacts) { if (!artifact.resource || !artifact.mime) continue; const link = el("a", artifact.filename || words(artifact.format || "Download output"), "button");
-      link.href = mediaURL(artifact, { handle: { ...nativePin(artifact, owner), object: artifact.object } }); link.download = artifact.filename || ""; downloads.append(link); }
+    for (const artifact of result.artifacts) { if (!artifact.resource || !artifact.mime) continue; downloads.append(button(artifact.filename || words(artifact.format || "Download output"), async () => {
+      const pin = nativePin(artifact, owner);
+      const admitted = await rpc("nativeExport", { ...pin, object: artifact.resource, format: "retained-artifact" });
+      if (admitted.resource !== artifact.resource || admitted.namespace !== pin.namespace || admitted.revision !== pin.revision || admitted.sha256 !== artifact.sha256 || admitted.size !== artifact.size) throw new Error("Export descriptor differs from the retained artifact.");
+      const link = el("a"); link.href = mediaURL(admitted, { handle: pin }); link.download = admitted.filename || "native-output";
+      document.body.append(link); link.click(); link.remove();
+    })); }
     if (downloads.children.length) box.append(downloads);
   }
   return count;

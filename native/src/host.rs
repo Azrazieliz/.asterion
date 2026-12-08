@@ -476,6 +476,23 @@ fn object_frame_json(id:u64,bytes:&[u8],w:u32,h:u32)->Result<EncodedReply>{
     let q=parse_json(bytes,parse_limits(&state)?,&host.cancel)?;
     object_frame_owned_locked(&host,&state,&q,bytes.len()as u64,w,h)
 }
+/// JNI retained-object viewport: use the same pinned renderer as the browser.
+#[cfg(target_os="android")]
+pub(crate) fn object_frame_transfer<T>(id:u64,bytes:&[u8],w:u32,h:u32,wire_memory:u64,
+    transfer:impl FnOnce(&[u8],&AtomicBool)->Result<T>)->Result<T>{
+    if bytes.len()>4<<20{return Err("E_LIMIT: native viewport envelope".into());}
+    let host=get(id)?;let state=host.state.lock().map_err(|_|"E_INTERNAL")?;
+    host.cancel.store(false,Ordering::Relaxed);
+    let extent=frame_extent(w,h)?;let _=i32::try_from(extent/4)?;
+    let available=parse_limits(&state)?.memory_bytes;
+    let additional=extent.checked_add(wire_memory).and_then(|n|n.checked_add(32768)).ok_or("E_LIMIT: JNI object viewport transfer")?;
+    if extent.checked_add(additional).is_none_or(|n|n>available){return Err("E_RESOURCE_EXHAUSTED: object viewport and Java pixel buffer".into());}
+    let HostSession::Native(session)=&state.session else{return Err("E_UNSUPPORTED: native object viewport".into());};
+    let _transfer=session.reserve_external(additional)?;
+    let q=parse_json(bytes,parse_limits(&state)?,&host.cancel)?;
+    let result=object_frame_owned_locked(&host,&state,&q,bytes.len()as u64,w,h)?;
+    transfer(&result.bytes,&host.cancel)
+}
 pub fn close(id: u64) {
     if let Ok(mut r) = handles().lock() {
         if let Some(h) = r.remove(&id) {

@@ -148,6 +148,10 @@ public final class NativePackage implements Closeable {
         }finally{if(!temporary.delete())temporary.deleteOnExit();}
     }
     public int[] frame(int width, int height) throws IOException { return frame0(handle.get(), width, height); }
+    /** Scoped view of an actual native object, including retained output views. */
+    public int[] objectFrame(String request,int width,int height)throws IOException {
+        return objectFrame0(handle.get(),request,width,height);
+    }
     public byte[] range(String resource, long start, long end) throws IOException {
         return range0(handle.get(), resource, start, end);
     }
@@ -165,6 +169,7 @@ public final class NativePackage implements Closeable {
     private static native void bindEmbeddedLibrary0(long handle, NexusLibraryPort library) throws IOException;
     private static native String request0(long handle, String request) throws IOException;
     private static native int[] frame0(long handle, int width, int height) throws IOException;
+    private static native int[] objectFrame0(long handle,String request,int width,int height) throws IOException;
     private static native byte[] range0(long handle, String name, long start, long end) throws IOException;
     private static native void cancel0(long handle);
     private static native void close0(long handle);

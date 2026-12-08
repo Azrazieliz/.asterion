@@ -26,6 +26,8 @@ import org.json.JSONObject;
 public final class PackageView extends View implements AutoCloseable {
     public interface InputSelection { void selected(java.util.List<android.net.Uri> originals); }
     public interface InputPicker { void choose(String[] mimeTypes, boolean multiple, InputSelection selection); }
+    public interface OutputSelection { void selected(android.net.Uri destination); }
+    public interface OutputPicker { void choose(String mime,String name,OutputSelection selection); }
     /** Observation of the real drawn view, for the embedding host's inspection
      * and separately authorized device acceptance. It grants no native action. */
     public interface FrameObserver {
@@ -48,10 +50,12 @@ public final class PackageView extends View implements AutoCloseable {
     private int tick, fromX, fromY;
     private String audioSignature="";
     private InputPicker inputPicker;
+    private OutputPicker outputPicker;
     private FrameObserver frameObserver;
     private long frameGeneration,reportedFrame;
     private String frameState="{}",frameTree="{}",frameAudio="{}";
     public void setInputPicker(InputPicker picker){inputPicker=picker;}
+    public void setOutputPicker(OutputPicker picker){outputPicker=picker;}
     public void setFrameObserver(FrameObserver observer){
         if(android.os.Looper.myLooper()!=android.os.Looper.getMainLooper())throw new IllegalStateException("Frame observation belongs to the view thread");
         frameObserver=observer;reportedFrame=0;invalidate();
@@ -211,7 +215,9 @@ public final class PackageView extends View implements AutoCloseable {
             }
             JSONArray parameters=descriptor.optJSONArray("parameterControls");java.util.LinkedHashMap<String,View> controls=new java.util.LinkedHashMap<>();
             if(parameters!=null)for(int i=0;i<parameters.length();i++){
-                JSONObject field=parameters.getJSONObject(i);String id=field.getString("id");android.widget.TextView label=new android.widget.TextView(getContext());label.setText(field.optString("label",id));form.addView(label);
+                JSONObject field=parameters.getJSONObject(i);String id=field.getString("id");
+                if(method!=null&&"count".equals(id)&&!method.isNull("fixedCount")){android.widget.TextView fixed=new android.widget.TextView(getContext());fixed.setText("Population: "+method.getLong("fixedCount"));form.addView(fixed);continue;}
+                android.widget.TextView label=new android.widget.TextView(getContext());label.setText(field.optString("label",id));form.addView(label);
                 View control;
                 if("choice".equals(field.optString("type"))){android.widget.Spinner choices=new android.widget.Spinner(getContext());JSONArray options=field.getJSONArray("options");java.util.ArrayList<String> labels=new java.util.ArrayList<>();int chosen=0;
                     for(int j=0;j<options.length();j++){JSONObject option=options.getJSONObject(j);labels.add(option.optString("label",String.valueOf(option.get("value"))));if(option.get("value").equals(field.opt("default")))chosen=j;}
@@ -250,7 +256,7 @@ public final class PackageView extends View implements AutoCloseable {
             AlertDialog dialog=builder.create();
             dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{
                 if(slots!=null)for(int i=0;i<slots.length();i++){JSONObject slot=slots.getJSONObject(i);if(slot.optBoolean("required")&&(originals.optJSONArray(slot.getString("id"))==null||originals.getJSONArray(slot.getString("id")).length()==0))throw new IOException("Choose "+slot.optString("label",slot.getString("id")));}
-                if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);Object value;
+                if(parameters!=null)for(int i=0;i<parameters.length();i++){JSONObject field=parameters.getJSONObject(i);String id=field.getString("id"),type=field.optString("type");View control=controls.get(id);if(control==null)continue;Object value;
                     if(control instanceof android.widget.Spinner)value=field.getJSONArray("options").getJSONObject(((android.widget.Spinner)control).getSelectedItemPosition()).get("value");
                     else if(control instanceof android.widget.CheckBox)value=((android.widget.CheckBox)control).isChecked();
                     else{String text=((EditText)control).getText().toString();if("integer".equals(type))value=Long.parseLong(text.trim());else if("number".equals(type))value=Double.parseDouble(text.trim());else value=text;
@@ -259,7 +265,7 @@ public final class PackageView extends View implements AutoCloseable {
                 }
                 inputs.put("instruction",instruction.getVisibility()==View.VISIBLE?instruction.getText().toString():"");
                 if(methodology!=null)methodology.bind(inputs);
-                if(!"nativeCollection".equals(descriptor.optString("hostOperation")))inputs.put("nativeInputs",originals);
+                if(!"nativeCollection".equals(descriptor.optString("hostOperation"))&&!"nativeCreator".equals(descriptor.optString("hostOperation")))inputs.put("nativeInputs",originals);
                 if(descriptor.has("producerRole")&&!descriptor.isNull("producerRole")){
                     if(offers==null||offers.length()==0)throw new IOException("Attach a compatible native executable before construction.");
                     if(producers.getSelectedItemPosition()<0)throw new IOException("Choose a compatible native executable.");
@@ -300,9 +306,9 @@ public final class PackageView extends View implements AutoCloseable {
             post(()->{progress.dismiss();if(closed)return;
                 if("asterion.native-creator/1".equals(output.optString("protocol"))){showCreator(output,true);return;}
                 if("asterion.native-collection/1".equals(output.optString("protocol"))){collectionPane.show(output,true);return;}
-                JSONArray produced=output.optJSONArray("outputs");
-                if(produced!=null&&produced.length()>0)showTaskOutputs(output);
-                else{Toast.makeText(getContext(),"Native action completed.",Toast.LENGTH_SHORT).show();refresh();}
+                JSONArray produced=output.optJSONArray("outputs"),objects=output.optJSONArray("objects"),artifacts=output.optJSONArray("artifacts");
+                if((produced!=null&&produced.length()>0)||(objects!=null&&objects.length()>0)||(artifacts!=null&&artifacts.length()>0))showTaskOutputs(output);
+                else{Toast.makeText(getContext(),output.optString("state",output.optString("status","No retained native output"))+(output.has("reason")?": "+output.optString("reason"):""),Toast.LENGTH_LONG).show();refresh();}
             });
         }catch(Exception error){post(()->{progress.dismiss();if(!closed){taskError(error);refresh();}});}});
     }
@@ -426,18 +432,12 @@ public final class PackageView extends View implements AutoCloseable {
         void interrupt(String operation){continuing=false;if(running)file.cancel();worker.execute(()->{try{JSONObject value=taskRequest(id,operation);post(()->update(value));}catch(Exception e){post(()->taskError(e));}});}
     }
     private void showTaskOutputs(JSONObject output){
-        if(closed)return;try{JSONArray options=new JSONArray();collectTaskOutputs(output,options);if(options.length()==0){taskError(new IOException("The completed task has no retained native output to inspect."));return;}
-            showNativeMenu(new JSONObject().put("title","Completed native outputs").put("options",options));refresh();
+        if(closed)return;
+        try{
+            NativeResultPane pane=new NativeResultPane(getContext(),file,worker,this::taskError,
+                (mime,name,selection)->{if(outputPicker==null){taskError(new IOException("The opening host has not connected its granted export destination picker."));return;}outputPicker.choose(mime,name,selection);});
+            pane.open(output);
         }catch(Exception e){taskError(e);}
-    }
-    private void collectTaskOutputs(JSONObject output,JSONArray options)throws Exception{
-        JSONArray values=output.optJSONArray("outputs");if(values==null||values.length()==0)values=output.optJSONArray("objects");if(values==null)return;
-        for(int i=0;i<values.length();i++){JSONObject value=values.optJSONObject(i);if(value==null)continue;if(value.has("production")){collectTaskOutputs(value.getJSONObject("production"),options);continue;}
-            if(!value.has("object"))continue;JSONObject request=new JSONObject().put("method","viewSelect").put("object",value.getString("object"));
-            for(String key:new String[]{"namespace","revision","outputView","hostView"})if(value.has(key))request.put(key,value.get(key));
-            if(value.has("revision"))request.put("expected",value.getString("revision"));
-            options.put(new JSONObject().put("label",value.optString("title","Inspect output "+(options.length()+1))).put("request",request));
-        }
     }
     private void editForm(JSONObject descriptor){
         if(closed)return;
