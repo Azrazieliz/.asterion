@@ -36,6 +36,8 @@ sdl2 = { version = "0.38", features = ["bundled", "static-link"], optional = tru
 minifb = { version = "0.28", default-features = false, features = ["x11"], optional = true }
 gltf = { version = "=1.4.1", default-features = false, features = ["utils", "names", "extensions", "KHR_materials_unlit", "KHR_texture_transform", "KHR_materials_emissive_strength"] }
 image = { version = "=0.25.9", default-features = false, features = ["png", "jpeg", "webp"] }
+# Existing locked conventional image color-management dependency.
+moxcms = { version = "=0.7.11", default-features = false }
 
 [target.'cfg(target_os = "android")'.dependencies]
 libc = "=0.2.191"
