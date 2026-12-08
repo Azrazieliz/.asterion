@@ -1596,7 +1596,7 @@ def compile_methodology_integration(methodology):
     variable_page = integration.get("variableDiscoveryPageSize", 128)
     if type(variable_page) is not int or variable_page < 1:
         fail("invalid_variable_discovery_page", "Native variable search needs a positive bounded page")
-    variable_discovery = {"op": "intervention.discover", "rows": V("rows"),
+    variable_discovery = {"op": "intervention.discover", "rows": I("/counterfactuals"),
         "concepts": I("/requiredConcepts"), "declared": C([path for _, path, _, _, _ in channels]),
         "policy": R(maximumPaths=C(variable_page), after=C(None))}
     all_masks = Fold(Filter(V("spectra"), G(V("item"), "/allObserved")), C([]),
@@ -1658,6 +1658,18 @@ def compile_methodology_integration(methodology):
     return Program(Require(Both(Q("gt", Len(I("/requiredConcepts")), C(0)), Q("lt", Len(I("/requiredConcepts")), C(64))),
         L([("rows", rows), ("count", Z("shl", C(1), Len(I("/requiredConcepts"))))], Require(integrity, body,
             "complete-same-seed-ordered-native-intervention-lattice")), "finite-nonempty-native-intervention-domain"), functions)
+
+
+def compile_methodology_variable_discovery(methodology):
+    integration = methodology["integration"]
+    page = integration.get("variableDiscoveryPageSize", 128)
+    if type(page) is not int or page < 1:
+        fail("invalid_variable_discovery_page", "Native variable search needs a positive bounded page")
+    paths = [integration["statisticPath"]] + [
+        channel["statisticPath"] for _, channel in sorted(keyed(integration.get("interactionMeasurements", {})).items())]
+    return Program({"op": "intervention.discover", "rows": I("/counterfactuals"), "concepts": I("/requiredConcepts"),
+        "declared": C(paths), "policy": R(maximumPaths=C(page), after=G(I("/cursor"), "/after", C(None)),
+            latticeDigest=G(I("/cursor"), "/latticeDigest", C(None)))})
 
 
 def compile_methodology_production(methodology, operation_ids, namespace=None):
@@ -3861,10 +3873,14 @@ class KnowledgeProvider:
             assembly.program("methodology.integration", compile_methodology_integration(method), ordinary_contract("methodology", "integration", ["native", "counterfactuals", "requiredConcepts"],
                 ["valid", "effects", "mixedInteraction", "jointWitness", "interactionSpectrum", "counterfactuals", "incompleteCounterfactuals", "allSubsetsResolved",
                     "counterfactualIntegrity", "properSubsetExclusions", "variableDiscovery", "independentArtisticEvaluation"]))
+        assembly.program("methodology.discover-variables", compile_methodology_variable_discovery(method),
+            ordinary_contract("methodology", "discover-variables", ["counterfactuals", "requiredConcepts", "cursor"],
+                ["schema", "latticeDigest", "variables", "unmeasuredCandidates", "examinedPaths", "nextAfter", "complete",
+                 "independentAcceptance", "canonicalMutation", "meaning"], nullable=["cursor"]))
         assembly.program("methodology.population", compile_methodology_population(method), ordinary_contract("methodology", "population", ["candidates", "requested"],
             ["state", "pairs", "dimensions", "failures", "accepted", "artisticDifferentiation"]))
         operation_ids = {name: assembly.operation(name) for name in ("methodology.construct", "methodology.literal", "methodology.controls", "methodology.select",
-            "methodology.validate", "methodology.integration", "methodology.population")}
+            "methodology.validate", "methodology.integration", "methodology.discover-variables", "methodology.population")}
         operation_ids["methodology.construct"] = specialist
         operation_ids["methodology.activate-concepts"] = activation
         if method.get("roleFitting") is not None:
