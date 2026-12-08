@@ -41,6 +41,13 @@ continuation. No other branch is merged or changed.
   This is sampled agreement with explicit tolerances, not a continuous
   equivalence claim. See `native/src/owned_mechanics_pose_binding.rs`.
 
+- E03 now checks the active decoded GLB scene, not just its accessor catalog.
+  Every prepared world-root component must be instantiated once at the
+  correct transform with the correct skin; every rig node must be reachable.
+  Missing placements, shifted roots and substituted skin assignments fail.
+  Existing preparation works in world coordinates; explicit transformed
+  components still require a faithful materialization route.
+
 ## Open entry points
 
 - ASRC-008 remains open: extend the independent sampled renderer binding to

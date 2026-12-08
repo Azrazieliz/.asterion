@@ -60,6 +60,61 @@ fn actual_edit(mesh:&Mesh,p:&Policy,policy:&Value,b:&mut Budget,c:&AtomicBool)->
     Err("E_UNACCEPTED: actual decoded asset did not admit its bounded local editing probe".into())
 }
 
+// A GLB can retain all mesh accessors yet render nothing (a missing scene
+// binding), render an extra instance, place a component elsewhere, or omit
+// its skin. Inspect the decoded active scene, not just the mesh catalog.
+fn active_scene_instances(decoded:&Value,components:&[Value],joint_count:usize,b:&mut Budget,c:&AtomicBool)->Result<usize>{
+    let nodes=array(&decoded["nodes"])?;
+    let document=&decoded["document"];
+    let scene_index=count(&document["scene"])?;
+    let scene=array(&document["scenes"])?.get(scene_index).ok_or("E_EXPORT: active scene index")?;
+    let roots=array(&scene["nodes"])?;
+    let expected_nodes=components.len().checked_add(joint_count).ok_or("E_LIMIT: decoded scene instance count")?;
+    if nodes.len()!=expected_nodes||roots.len()>nodes.len(){return Err("E_EXPORT: extra or missing decoded scene node".into());}
+    let scratch=bytes(nodes.len(),48)?.checked_add(bytes(components.len(),8)?).ok_or("E_LIMIT: decoded scene traversal scratch")?;
+    b.reserve(scratch)?;
+    let result=(||->Result<usize>{
+        let mut stack=Vec::new();stack.try_reserve_exact(nodes.len())?;
+        let mut seen=vec![false;nodes.len()];let mut instances=vec![false;components.len()];
+        let enqueue=|index:usize,root:bool,stack:&mut Vec<(usize,bool)>,seen:&mut[bool]|->Result<()>{
+            let visited=seen.get_mut(index).ok_or("E_EXPORT: active scene references missing node")?;
+            if *visited{return Err("E_EXPORT: active scene repeats or cyclically instances a node".into());}
+            *visited=true;stack.push((index,root));Ok(())
+        };
+        for root in roots{b.charge(1,c)?;enqueue(count(root)?,true,&mut stack,&mut seen)?;}
+        while let Some((index,root))=stack.pop(){
+            b.charge(32,c)?;
+            let node=&nodes[index];
+            if node["index"].as_u64()!=Some(index as u64){return Err("E_EXPORT: decoded scene node index mismatch".into());}
+            if !node["mesh"].is_null(){
+                let mesh=count(&node["mesh"])?;
+                let expected=components.get(mesh).ok_or("E_EXPORT: active scene references a foreign mesh")?;
+                if !root||instances[mesh]||node["name"]!=expected["id"]{
+                    return Err("E_EXPORT: decoded component must have exactly one stable world-root instance".into());
+                }
+                // This E03 output contract owns world-frame surface coordinates.
+                // A node transform would alter them without changing accessors.
+                if expected.get("transform").is_some_and(|v|!v.is_null()){
+                    return Err("E_CAPABILITY: E03 world-root export needs explicit materialization of component transforms".into());
+                }
+                let identity=json!([[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]]);
+                equal_numbers(&node["matrix"],&identity,0.,b,c)?;
+                let skinned=array(&expected["joint_indices"])?.iter().any(|row|row.as_array().is_some_and(|r|!r.is_empty()));
+                if (skinned&&(joint_count==0||node["skin"].as_u64()!=Some(0)))||(!skinned&&!node["skin"].is_null()){
+                    return Err("E_EXPORT: actual scene instance skin ownership differs".into());
+                }
+                instances[mesh]=true;
+            }else if !node["skin"].is_null(){return Err("E_EXPORT: skin on non-mesh scene node".into());}
+            for child in array(&node["children"])?{b.charge(1,c)?;enqueue(count(child)?,false,&mut stack,&mut seen)?;}
+        }
+        if seen.iter().any(|v|!*v)||instances.iter().any(|v|!*v){
+            return Err("E_EXPORT: prepared components or rig are unreachable from the decoded active scene".into());
+        }
+        Ok(instances.len())
+    })();
+    b.release(scratch);result
+}
+
 pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.charge(1,c)?;let p=Policy::read(policy)?;let coordinate_error=tolerance(policy,"maximumExportCoordinateError")?;
     let normal_error=tolerance(policy,"maximumExportNormalError")?;let uv_error=tolerance(policy,"maximumExportUVError")?;let weight_error=tolerance(policy,"maximumExportWeightError")?;
@@ -78,6 +133,7 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
             equal_numbers(&actual["pbrMetallicRoughness"]["roughnessFactor"],&material["roughness"],0.,b,c)?;
         }
         let mut reports=Vec::new();let joints=array(&expected["joints"])?;
+        let active_instances=active_scene_instances(decoded,components,joints.len(),b,c)?;
         for(index,component)in components.iter().enumerate(){b.charge(1,c)?;
             let candidates=parts.iter().filter(|part|part["mesh"].as_u64()==Some(index as u64)&&part["primitive"]==0).collect::<Vec<_>>();
             if candidates.len()!=1||decoded["document"]["meshes"][index]["name"]!=component["id"]{return Err("E_EXPORT: stable component identity or primitive ownership changed".into());}
@@ -135,7 +191,30 @@ pub fn verify_export(expected:&Value,decoded:&Value,requirements:&Value,policy:&
                 for field in ["translation","rotation","scale"]{equal_numbers(&node[field],&joint[field],coordinate_error,b,c)?;}
             }
         }
-        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"explicitGeometryReopened":true,
+        Ok(json!({"state":"verified-structure","sourceSha256":decoded["sourceSha256"],"components":reports,"activeWorldRootInstances":active_instances,"explicitGeometryReopened":true,
             "nativeResultUnchanged":true,"independentEmpiricalAcceptance":"pending","scope":"actual independently decoded GLB structure and local edit; not a visual, rig-quality or canonical-truth acceptance claim"}))
     })();b.live_bytes=baseline;if let Ok(value)=&result{let bytes=crate::native_program::value_bytes(value,b.max_bytes.saturating_sub(b.live_bytes),0)?;b.charge(bytes.div_ceil(16)+1,c)?;b.reserve(bytes)?;}result
+}
+
+#[cfg(test)]
+mod wp04_scene_source_tests{
+    use super::*;
+    #[test]
+    fn catalog_geometry_is_not_proof_of_a_correct_active_instance(){
+        let c=AtomicBool::new(false);
+        let mut budget=Budget::new(1<<20,1<<20);
+        let components=[json!({"id":"body","joint_indices":[]})];
+        let mut decoded=json!({"document":{"scene":0,"scenes":[{"nodes":[0]}]},
+            "nodes":[{"index":0,"name":"body","mesh":0,"skin":null,"children":[],
+                "matrix":[[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]}]});
+        assert_eq!(active_scene_instances(&decoded,&components,0,&mut budget,&c).unwrap(),1);
+        decoded["document"]["scenes"][0]["nodes"]=json!([]);
+        assert!(active_scene_instances(&decoded,&components,0,&mut budget,&c).is_err());
+        decoded["document"]["scenes"][0]["nodes"]=json!([0]);
+        decoded["nodes"][0]["matrix"][3][0]=json!(2.);
+        assert!(active_scene_instances(&decoded,&components,0,&mut budget,&c).is_err());
+        decoded["nodes"][0]["matrix"][3][0]=json!(0.);
+        decoded["nodes"][0]["skin"]=json!(0);
+        assert!(active_scene_instances(&decoded,&components,0,&mut budget,&c).is_err());
+    }
 }

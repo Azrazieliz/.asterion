@@ -4564,6 +4564,7 @@
       ],
       "future_tests": [],
       "omissions": [
+        "Independently decoded active scene placement and skin instance checks are connected for the prepared world-root profile. Cross-component solid/contact checks and transformed component export are open.",
         "Dense correspondence, selected screened-Poisson/open-patch reconstruction, real retopology/UV recovery and complete independent geometry verification are not discharged by learned decoded mesh fields. Native remeshing/atlas/structural verification implementation is in progress."
       ],
       "key": "E03.1@752",
