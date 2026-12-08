@@ -52,6 +52,42 @@ fn approved_entry(row:&Value,choice:&Value)->Result<Value>{
         Ok(json!({"mode":"new","distinctFromMatches":!matches.is_empty()}))
     }else{Err("E_TYPE: Character identity choice".into())}
 }
+fn reviewed_portrait(row:&Value,choice:&Value,identity:&Value,now:u64)->Result<Value>{
+    let portraits=array(row,"portraits",4096)?;
+    let explicit=choice["portraitSha256"].as_str();
+    if let Some(hash)=explicit{Digest::from_str(hash)?;}
+    let compatible=|p:&Value|{
+        let witness=&p["nativeIdentityWitness"];let source=&p["source"];
+        p["identityVerified"]==true&&witness["identityVerified"]==true&&witness["canonicalWrite"]==false&&
+        witness["originalSha256"]==source["sha256"]&&witness["source"]==source["resource"]&&
+        source["notBefore"].as_u64().is_some_and(|n|n<=now)&&source["expires"].as_u64().is_some_and(|n|n>now)&&
+        source["purposes"].as_array().is_some_and(|v|v.iter().any(|p|p=="research"))&&
+        match identity["mode"].as_str(){
+            Some("existing")=>witness["verificationKind"]=="independent-canonical-Character"&&witness["identity"]==identity["canonicalId"],
+            Some("new")=>witness["verificationKind"]=="provisional-independent-reference"&&witness["provisionalCandidate"]==row["key"]&&
+                witness["canonicalCharacterUsed"]==false&&witness["identity"].is_null(),
+            _=>false
+        }
+    };
+    let selected=if let Some(hash)=explicit{
+        Some(portraits.iter().find(|p|p["source"]["sha256"]==hash).ok_or("E_SCOPE: selected portrait is not in the reviewed proposal")?)
+    }else{
+        portraits.iter().find(|p|compatible(p))
+    };
+    if let Some(p)=selected.filter(|p|compatible(p)){
+        return Ok(json!({"state":"native-identity-verified","sha256":pin(&p["source"],"sha256")?,
+            "witnessDigest":operative::digest("research-reviewed-portrait-witness",&p["nativeIdentityWitness"])?,
+            "receipt":p["receipt"],"independentlyAdmitted":false}));
+    }
+    // Owner inclusion is distinct from visual verification. Acknowledging a
+    // missing or unresolved portrait never upgrades the portrait's evidence.
+    if choice["acknowledgeUnverifiedPortrait"]!=true{
+        return Err("E_EVIDENCE: reviewed identity has no compatible verified portrait; explicitly acknowledge unresolved or unavailable visual evidence".into());
+    }
+    Ok(json!({"state":if selected.is_some()||!portraits.is_empty(){"unverified"}else{"unavailable"},
+        "sha256":selected.map(|p|p["source"]["sha256"].clone()),"ownerAcknowledged":true,
+        "witnessDigest":null,"independentlyAdmitted":false}))
+}
 impl NativeSession{
     pub(super) fn research_choose_placement(&self,c:&Value,s:&mut Value,choice:&Value,b:&mut Budget<'_>)->Result<()>{
         let mode=label(choice,"mode",32)?;
@@ -116,11 +152,23 @@ impl NativeSession{
     }
     pub(super) fn research_frozen_decisions(&self,_c:&Value,s:&Value,b:&mut Budget<'_>)->Result<Vec<Value>>{
         let mut decisions=Vec::new();let mut chosen=BTreeSet::new();
-        for row in array(&s["proposal"],"candidates",4096)?{
+        if s["staleSelections"].as_array().is_some_and(|a|!a.is_empty()){
+            return Err("E_STALE: owner must revisit changed roster evidence before submission".into());
+        }
+        let current=array(&s["proposal"],"candidates",4096)?;
+        for (key,decision) in s["decisions"].as_object().ok_or("E_INTEGRITY: owner decisions")?{
+            if matches!(decision.as_str(),Some("include"|"exclude"))&&!current.iter().any(|r|r["key"]==*key){
+                return Err("E_STALE: reviewed candidate absent from current proposal".into());
+            }
+        }
+        for row in current{
             b.branch()?;
             let key=label(row,"key",64)?;
             let decision=s["decisions"].get(&key).and_then(Value::as_str).unwrap_or("undecided");
-            let identity=if decision=="include"{
+            if matches!(decision,"include"|"exclude")&&s["decisionBindings"][&key]!=operative::digest("native-research-reviewed-candidate",row)?{
+                return Err("E_STALE: owner review does not bind current candidate evidence".into());
+            }
+            let mut identity=if decision=="include"{
                 let default=json!({"mode":"new"});
                 let choice=s["identityChoices"].get(&key).unwrap_or(&default);
                 let actual=approved_entry(row,choice)?;
@@ -128,6 +176,11 @@ impl NativeSession{
                 evidence(&row["evidence"])?;
                 actual
             }else{Value::Null};
+            if decision=="include"{
+                let default=json!({});
+                let choice=s["identityChoices"].get(&key).unwrap_or(&default);
+                identity["portraitReview"]=reviewed_portrait(row,choice,&identity,self.now)?;
+            }
             decisions.push(json!({"key":key,"candidate":row,"decision":decision,"identityChoice":identity}));
         }
         Ok(decisions)
@@ -235,18 +288,26 @@ impl NativeSession{
             let mut pins=evidence(&candidate["evidence"])?;
             // Only a native verified portrait may be treated as an identity
             // source, and construction permission is still separate.
-            for portrait in candidate["portraits"].as_array().into_iter().flatten(){
-                if portrait["identityVerified"]==true&&portrait["nativeIdentityWitness"].is_object(){
-                    let hash=pin(&portrait["source"],"sha256")?;
-                    if !pins.contains(&hash){pins.push(hash);}
+            let visual=&choice["portraitReview"];
+            if visual["state"]=="native-identity-verified"{
+                let hash=pin(visual,"sha256")?;
+                let portrait=array(candidate,"portraits",4096)?.iter().find(|p|p["source"]["sha256"]==hash&&p["receipt"]==visual["receipt"])
+                    .ok_or("E_INTEGRITY: approved portrait missing")?;
+                if portrait["nativeIdentityWitness"]["verificationKind"]!="provisional-independent-reference"||
+                    portrait["nativeIdentityWitness"]["provisionalCandidate"]!=candidate["key"]||
+                    operative::digest("research-reviewed-portrait-witness",&portrait["nativeIdentityWitness"])?!=visual["witnessDigest"]{
+                    return Err("E_INTEGRITY: portrait does not bind the newly approved identity".into());
                 }
+                if !pins.contains(&hash){pins.push(hash);}
+            }else if !matches!(visual["state"].as_str(),Some("unverified"|"unavailable"))||visual["ownerAcknowledged"]!=true{
+                return Err("E_AUTHORITY: frozen visual-evidence review required".into());
             }
             if pins.len()>256{return Err("E_RESOURCE: approved original evidence extent".into());}
             let action=json!({"operation":"add","canonicalNamespace":"CH","object":SemanticId::mint(namespace)?.to_string(),
                 "entry":{"canonicalName":candidate["name"],"aliases":candidate["aliases"],"locale":body["objective"]["locale"],"scope":series,
                     "series_code":series,"character":null,"associationStatus":"unassociated","attributes":{},"relationships":links,
                     "status":"owner-approved-identity","researchProvenance":{"submission":submission,"candidate":key,"identityConfidence":candidate["identityConfidence"],
-                        "classification":candidate["classification"],"continuity":candidate["continuity"],"affiliations":candidate["affiliations"],
+                        "classification":candidate["classification"],"continuity":candidate["continuity"],"affiliations":candidate["affiliations"],"portraitReview":visual,
                         "transformations":candidate["transformations"],"unresolved":candidate["unresolved"]}},
                 "intent":format!("Owner-approved research submission {submission}: {key}"),"contextId":submission,"evidence":pins,
                 "allowAmbiguousAliases":choice["distinctFromMatches"]});
