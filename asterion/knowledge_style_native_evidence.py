@@ -162,15 +162,15 @@ def style_source_functions(namespace, plan, operations):
             A("mul",At(V("linear"),V("axis")),At(V("rgba"),C(3)))),"axis"),
           mass=A("add",G(V("sum"),"/mass"),At(V("rgba"),C(3)))))
     metadata=R(sourceBitDepth=G(V("tile"),"/native/sourceBitDepth"),srgbIntent=G(V("tile"),"/native/srgbIntent"),
-        otherColorMetadata=G(V("tile"),"/native/otherColorMetadata"),iccProfileSha256=G(V("tile"),"/native/iccProfileSha256",C(None)))
+        otherColorMetadata=G(V("tile"),"/native/otherColorMetadata"),iccProfileSha256=G(V("tile"),"/native/iccProfileSha256",C(None)),pngColorSha256=G(V("tile"),"/native/pngColorSha256",C(None)))
     calibration=Both(Q("eq",G(V("wrapper"),"/sourceColorMetadata",None),V("metadata")),
         Q("in",G(V("wrapper"),"/colorCalibrationEvidence",None),Map(I("/evidence"),G(V("item"),"/root"))))
     tile_admission=Both(Q("eq",G(V("tile"),"/sourceSha256"),G(V("resource"),"/sha256")),
         Q("eq",G(V("tile"),"/sourcePixels/sampleFormat"),C("uint16-expanded-rgba")),
         Q("eq",G(V("tile"),"/sourcePixels/shape"),C([1,4,tile_side,tile_side])),
-        Either(Both(Q("eq",G(V("metadata"),"/iccProfileSha256"),C(None)),
+        Either(Both(Q("eq",G(V("metadata"),"/iccProfileSha256"),C(None)),Q("eq",G(V("metadata"),"/pngColorSha256"),C(None)),Q("in",V("encoding"),C(["srgb","linear-srgb"])),
             Either(Q("eq",G(V("metadata"),"/srgbIntent"),C(None)),Q("eq",V("encoding"),C("srgb")))),
-            Both(Q("ne",G(V("metadata"),"/iccProfileSha256"),C(None)),Q("eq",V("encoding"),C("icc")),
+            Both(Either(Both(Q("ne",G(V("metadata"),"/iccProfileSha256"),C(None)),Q("eq",V("encoding"),C("icc"))),Both(Q("ne",G(V("metadata"),"/pngColorSha256"),C(None)),Q("eq",V("encoding"),C("png-color")))),
                 Q("eq",G(V("tile"),"/linearSourcePixels/sampleFormat",C(None)),C("extended-linear-srgb")),
                 Q("eq",G(V("tile"),"/linearSourcePixels/shape",C(None)),C([1,3,tile_side,tile_side])))),
         Q("eq",G(V("metadata"),"/otherColorMetadata"),C(False)))
@@ -187,7 +187,7 @@ def style_source_functions(namespace, plan, operations):
         ("coordinates",Require(Both(Q("gt",Len(V("coordinates")),C(0)),
             Q("le",Len(V("coordinates")),C(policy["maximumColorSamples"])),All(V("coordinates"),valid_coord)),
             Unique(V("coordinates")),"bounded-exact-style-source-coordinate-selection")),
-        ("encoding",Require(Q("in",G(V("wrapper"),"/colorEncoding"),C(["srgb","linear-srgb","icc"])),
+        ("encoding",Require(Q("in",G(V("wrapper"),"/colorEncoding"),C(["srgb","linear-srgb","icc","png-color"])),
             G(V("wrapper"),"/colorEncoding"),"actual-style-source-color-transfer")),
         ("tiles",Unique(Map(V("coordinates"),call("tileOrigin",V("item"))))),
         ("sum",Fold(V("tiles"),R(total=C([0.,0.,0.]),mass=C(0.)),
