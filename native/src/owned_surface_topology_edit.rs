@@ -89,7 +89,7 @@ fn lineage(first:&Value,second:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value
     if sources.is_empty(){return Err("E_INTEGRITY: changed triangles must preserve their actual source-face lineage".into());}
     Ok(json!(sources))
 }
-fn protect_feature_edge(part:&Value,name:&str,a:usize,z:usize,requirements:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
+pub(super) fn protect_feature_edge(part:&Value,name:&str,a:usize,z:usize,requirements:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>{
     let mut matched=None;
     for row in rows(requirements,"components")?{
         b.charge(1,c)?;

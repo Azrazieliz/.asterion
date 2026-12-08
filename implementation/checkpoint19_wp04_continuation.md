@@ -1168,6 +1168,13 @@ continuation. No other branch is merged or changed.
   publish a stalled or failed prefix. Short production is unchanged.
   Future stage semantic fixture was not executed.
 
+- E03 now has an exact native topology-edge split that reaches every
+  authorized incident face, including separate UV seam aliases. Geometry
+  shares one native midpoint while chart indices, attributes, material and
+  provenance remain separate. Protected original features and unsupported
+  deformation changes fail closed. Existing independent skin and decoded
+  GLB verification still gate outputs. Future fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

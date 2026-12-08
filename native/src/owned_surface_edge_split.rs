@@ -1,0 +1,427 @@
+//! An exact midpoint subdivision of an owned topology edge, not a local
+//! remesh. Render seams are separate; both incident sides use one geometry ID.
+use super::{id,push,rows,topology_edit,vertex};
+use crate::{native_geometry::{midpoint_with_error,orientation_2d},owned_inference::Budget,Result};
+use serde_json::{json,Value};
+use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
+type Point=[f64;3];
+fn exact_u64(v:&Value)->Result<u64>{v.as_u64().ok_or_else(||"E_TYPE: actual immutable topology or UV identity".into())}
+fn pair(values:&Value)->Result<[u64;2]>{
+    let values=values.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: exact topology-edge endpoints")?;
+    let mut ids=[exact_u64(&values[0])?,exact_u64(&values[1])?];
+    if ids[0]==ids[1]{return Err("E_SCOPE: an actual edge has two distinct topology identities".into());}
+    ids.sort_unstable();Ok(ids)
+}
+fn triangle(v:&Value,n:usize)->Result<[usize;3]>{
+    let v=v.as_array().filter(|v|v.len()==3).ok_or("E_TYPE: actual retained triangle incidence")?;
+    let ids=[vertex(&v[0],n)?,vertex(&v[1],n)?,vertex(&v[2],n)?];
+    if ids[0]==ids[1]||ids[1]==ids[2]||ids[0]==ids[2]{return Err("E_TOPOLOGY: degenerate retained triangle".into());}
+    Ok(ids)
+}
+fn finite<const N:usize>(v:&Value)->Result<[f64;N]>{
+    let v=v.as_array().filter(|v|v.len()==N).ok_or("E_TYPE: exact retained vertex attribute extent")?;
+    let mut result=[0.;N];for k in 0..N{result[k]=v[k].as_f64().filter(|v|v.is_finite()).ok_or("E_TYPE: finite retained vertex attribute")?;}
+    Ok(result)
+}
+fn midpoint(a:Point,z:Point,b:&mut Budget,c:&AtomicBool)->Result<Point>{
+    let (value,error)=midpoint_with_error(a,z,b,c)?;
+    if error!=0.||value==a||value==z{return Err("E_UNIDENTIFIED: exact native edge midpoint not representable".into());}
+    let encode=|p:Point|p.map(|x|f64::from(x as f32));
+    let af=encode(a);let zf=encode(z);let mf=encode(value);
+    if mf.iter().any(|v|!v.is_finite())||af==mf||zf==mf{return Err("E_UNIDENTIFIED: conventional edge midpoint collapsed or nonfinite".into());}
+    let (check,error)=midpoint_with_error(af,zf,b,c)?;
+    if error!=0.||check!=mf{return Err("E_UNIDENTIFIED: conventional edge midpoint would change the retained straight field".into());}
+    Ok(value)
+}
+fn blend<const N:usize>(a:[f64;N],z:[f64;N],b:&mut Budget,c:&AtomicBool)->Result<[f64;N]>{
+    let mut result=[0.;N];
+    for k in 0..N{
+        if a[k]==z[k]{result[k]=a[k];continue;}
+        let (p,error)=midpoint_with_error([a[k],0.,0.],[z[k],0.,0.],b,c)?;
+        let af=f64::from(a[k] as f32);let zf=f64::from(z[k] as f32);let pf=f64::from(p[0]as f32);
+        let (encoded,encoded_error)=midpoint_with_error([af,0.,0.],[zf,0.,0.],b,c)?;
+        if error!=0.||encoded_error!=0.||encoded[0]!=pf{
+            return Err("E_UNIDENTIFIED: exactly affine native and conventional interpolation unavailable".into());
+        }
+        result[k]=p[0];
+    }
+    Ok(result)
+}
+fn nonempty(v:&Value)->bool{!v.is_null()&&v.as_array().is_none_or(|a|!a.is_empty())}
+fn ancestry(row:&Value,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<u64,f64>>{
+    let row=row.as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: actual original edge vertex ancestry")?;
+    let mut result=BTreeMap::new();let mut sum=0.;
+    for term in row{
+        b.charge(16,c)?;b.reserve(64)?;
+        let term=term.as_array().filter(|v|v.len()==2).ok_or("E_TYPE: exact source vertex membership and weight")?;
+        let id=exact_u64(&term[0])?;
+        let measure=term[1].as_f64().filter(|v|v.is_finite()&&(0. ..=1.).contains(v)).ok_or("E_TYPE: actual nonnegative ancestral weight")?;
+        if result.insert(id,measure).is_some(){return Err("E_INTEGRITY: duplicate source origin within one vertex".into());}
+        sum+=measure;
+    }
+    if (sum-1.).abs()>1e-8{return Err("E_INTEGRITY: actual ancestral weights are not a partition".into());}
+    Ok(result)
+}
+fn skin(part:&Value,v:usize,joint_count:usize,b:&mut Budget,c:&AtomicBool)->Result<BTreeMap<u64,f64>>{
+    let indices=part["joint_indices"][v].as_array().filter(|v|!v.is_empty()).ok_or("E_EVIDENCE: retained edge skin identities")?;
+    let weights=part["weights"][v].as_array().filter(|z|z.len()==indices.len()).ok_or("E_EVIDENCE: retained aligned edge skin weights")?;
+    let mut result=BTreeMap::new();let mut total=0.;
+    for (id,weight) in indices.iter().zip(weights){
+        b.charge(16,c)?;b.reserve(64)?;
+        let id=exact_u64(id)?;let w=weight.as_f64().filter(|v|v.is_finite()&&(0. ..=1.).contains(v)).ok_or("E_TYPE: actual edge skin weight")?;
+        if usize::try_from(id)?>=joint_count{return Err("E_EVIDENCE: retained edge joint record is absent".into());}
+        if w>0.&&result.insert(id,w).is_some(){return Err("E_INTEGRITY: repeated active joint in one edge vertex".into());}
+        total+=w;
+    }
+    if (total-1.).abs()>1e-8{return Err("E_INTEGRITY: actual edge skin weights are not a partition".into());}
+    Ok(result)
+}
+fn children_orientation(points:[Point;3],p:Point,b:&mut Budget,c:&AtomicBool)->Result<()>{
+    // Prove both stored native triangles and conventional binary32 triangles
+    // retain actual parent winding, rather than trusting interpolation alone.
+    for native in [true,false]{
+        let cast=|v:Point|if native{v}else{v.map(|x|f64::from(x as f32))};
+        let [a,z,q]=points.map(cast);let m=cast(p);
+        let mut verified=false;
+        for axis in 0..3{
+            let project=|v:Point|[v[(axis+1)%3],v[(axis+2)%3]];
+            let parent=orientation_2d([a,z,q].map(project),b,c)?;
+            if parent==Ordering::Equal{continue;}
+            if orientation_2d([a,m,q].map(project),b,c)?!=parent||orientation_2d([m,z,q].map(project),b,c)?!=parent{
+                return Err("E_TOPOLOGY: exact split child would reverse or collapse".into());
+            }
+            verified=true;break;
+        }
+        if !verified{return Err("E_TOPOLOGY: independently compared parent triangle is degenerate".into());}
+    }
+    Ok(())
+}
+pub(super) fn apply(source:&Value,scope:&Value,requirements:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    b.charge(1,c)?;
+    let selection=rows(scope,"regions")?;
+    let edits=rows(scope,"edgeSplits")?;
+    if selection.len()!=1||edits.len()!=1{return Err("E_SCOPE: one explicit topology edge with all incident face roles required".into());}
+    let target=id(&edits[0],"component")?;
+    if selection[0]["component"]!=target{return Err("E_SCOPE: actual topology edge is not in the authorized region".into());}
+    let selected=pair(&edits[0]["topologyEdge"])?;
+    let cap=usize::try_from(exact_u64(&scope["maximumInsertedVertices"])?)?;
+    if !(1..=2).contains(&cap){return Err("E_LIMIT: a manifold split needs up to two admitted render aliases".into());}
+    let labels=rows(&selection[0],"faceLabels")?;
+    let mut allowed=BTreeSet::new();
+    for label in labels{
+        b.charge(1,c)?;
+        let label=label.as_str().filter(|v|!v.is_empty()).ok_or("E_SCOPE: exact semantic role of every incident triangle")?;
+        if !allowed.insert(label){return Err("E_SCOPE: repeated scope role on split edge".into());}
+    }
+    if allowed.is_empty(){return Err("E_SCOPE: explicitly authorize all actual incident face roles".into());}
+    let parts=rows(source,"components")?;
+    let mut found=None;
+    for (i,p) in parts.iter().enumerate(){
+        b.charge(1,c)?;
+        if p["id"]==target&&found.replace((i,p)).is_some(){return Err("E_INTEGRITY: actual split component is ambiguous".into());}
+    }
+    let (part_index,part)=found.ok_or("E_SCOPE: pinned split component is absent")?;
+    for (value,keys) in [(source,&["timeline","animations","motion","poseChannels"][..]),
+        (part,&["morphTargets","morph_targets","morphWeights","morph_weights","poses","poseChannels","poseSamples","finalWorldDeformation","mechanicalTrajectory","vertexDeltas"][..])]{
+        for key in keys{
+            if nonempty(&value[*key]){return Err("E_CAPABILITY: current scoped split does not remap an authored dynamic vertex field".into());}
+        }
+    }
+    // Existing semantic point locators may refer to dense face indices,
+    // which change after a split. The scoped edge law doesn't guess them.
+    if nonempty(&source["semanticBindings"])||nonempty(&part["semanticBindings"]){
+        return Err("E_CAPABILITY: use an explicit authority-preserving remap for retained semantic surface locators".into());
+    }
+    let positions=rows(part,"vertices")?;let n=positions.len();let faces=rows(part,"triangles")?;
+    let topology=rows(part,"topologyVertices")?;let uv_ids=rows(part,"uvVertices")?;let source_vertices=rows(part,"sourceVertexWeights")?;
+    let vertex_normals=rows(part,"normals")?;let primary_uv=rows(part,"uv")?;
+    if [topology,uv_ids,source_vertices,vertex_normals,primary_uv].iter().any(|row|row.len()!=n){
+        return Err("E_INTEGRITY: complete retained geometric/attribute/atlas vertex incidence".into());
+    }
+    let topology_faces=rows(part,"topologyFaces")?;let face_labels=rows(part,"faceLabels")?;let source_faces=rows(part,"sourceFaces")?;
+    if [topology_faces,face_labels,source_faces].iter().any(|row|row.len()!=faces.len()){
+        return Err("E_INTEGRITY: complete retained face and ancestry incidence".into());
+    }
+    let mut topology_ids=Vec::new();let mut old_uv_ids=Vec::new();
+    b.reserve(u64::try_from(n)?.checked_mul(96).ok_or("E_LIMIT: actual split vertex identity ledger")?)?;
+    for i in 0..n{b.charge(8,c)?;topology_ids.push(exact_u64(&topology[i])?);old_uv_ids.push(exact_u64(&uv_ids[i])?);}
+    let next_topology=topology_ids.iter().copied().max().and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: new actual topology identity")?;
+    let mut next_uv=old_uv_ids.iter().copied().max().and_then(|v|v.checked_add(1)).ok_or("E_LIMIT: new actual UV identity")?;
+    let protected=part.get("surfaceFeatures");
+    if let Some(features)=protected{
+        for feature in features.as_array().ok_or("E_INTEGRITY: retained exact feature edges")?{
+            b.charge(8,c)?;
+            if pair(&feature["vertices"])?==selected{return Err("E_SCOPE: an actual retained protected feature cannot be split automatically".into());}
+        }
+    }
+    let mut incidents=BTreeMap::<usize,([usize;3],usize,[usize;2])>::new();
+    let mut edge_directions=BTreeSet::new();let mut seen_roles=BTreeSet::new();
+    let mut canonical_positions=None;let mut canonical_sources=None;let mut canonical_skin=None;
+    let skinned=nonempty(&part["weights"])||nonempty(&part["joint_indices"]);
+    if skinned&&rows(part,"weights")?.len()!=n||skinned&&rows(part,"joint_indices")?.len()!=n{
+        return Err("E_EVIDENCE: complete exact skinned vertex rows are required".into());
+    }
+    let joint_count=source["joints"].as_array().map_or(0,Vec::len);
+    for (face,r) in faces.iter().enumerate(){
+        b.charge(32,c)?;
+        let tri=triangle(r,n)?;let top=tri.map(|k|topology_ids[k]);
+        if top[0]==top[1]||top[1]==top[2]||top[0]==top[2]||topology_faces[face]!=json!(top){
+            return Err("E_INTEGRITY: actual retained topological face mismatch".into());
+        }
+        for start in 0..3{
+            let a=tri[start];let z=tri[(start+1)%3];let forward=topology_ids[a]==selected[0]&&topology_ids[z]==selected[1];
+            let reverse=topology_ids[a]==selected[1]&&topology_ids[z]==selected[0];
+            if !forward&&!reverse{continue;}
+            if !edge_directions.insert(forward){return Err("E_TOPOLOGY: selected actual edge has repeated directed sheet incidence".into());}
+            let label=face_labels[face].as_str().ok_or("E_TYPE: actual face label")?;
+            if !allowed.contains(label){return Err("E_SCOPE: all faces incident to a topology edge including UV aliases must be selected".into());}
+            seen_roles.insert(label);
+            topology_edit::protect_feature_edge(part,target,a,z,requirements,b,c)?;
+            let ordered=if forward{[a,z]}else{[z,a]};
+            let xy=[finite::<3>(&positions[ordered[0]])?,finite::<3>(&positions[ordered[1]])?];
+            let sources=[ancestry(&source_vertices[ordered[0]],b,c)?,ancestry(&source_vertices[ordered[1]],b,c)?];
+            if canonical_positions.is_some_and(|p|p!=xy)||canonical_sources.as_ref().is_some_and(|p|p!=&sources){
+                return Err("E_INTEGRITY: a topology edge alias changes exact prior geometry or source ancestry".into());
+            }
+            canonical_positions=Some(xy);canonical_sources=Some(sources);
+            if skinned{
+                let u=skin(part,ordered[0],joint_count,b,c)?;
+                let v=skin(part,ordered[1],joint_count,b,c)?;
+                if u!=v||canonical_skin.as_ref().is_some_and(|known|known!=&u){
+                    return Err("E_CAPABILITY: different influencing palettes could move a split midpoint during articulation".into());
+                }
+                canonical_skin=Some(u);
+            }
+            incidents.insert(face,(tri,start,ordered));break;
+        }
+    }
+    if incidents.is_empty()||seen_roles!=allowed{return Err("E_SCOPE: exact selected topology edge and face roles were not all observed".into());}
+    let [a,z]=canonical_positions.ok_or("E_INVARIANT: actual split endpoints")?;
+    let m=midpoint(a,z,b,c)?;
+    let [a,z]=canonical_sources.ok_or("E_INVARIANT: actual split source ancestry")?;
+    let mut split_sources=BTreeMap::<u64,f64>::new();
+    for row in [a,z]{for (origin,value) in row{
+        let half=value*0.5;
+        if value>0.&&half==0.{return Err("E_NUMERIC: original edge ancestry would vanish through underflow".into());}
+        if value>0.{*split_sources.entry(origin).or_default()+=half;}
+    }}
+    let uv_sets=|name:&str|->Result<Option<&serde_json::Map<String,Value>>>{
+        part.get(name).filter(|v|!v.is_null()).map(|v|v.as_object().ok_or_else(||"E_TYPE: actual named vertex attribute sets".into())).transpose()
+    };
+    let optional=|name:&str|->Result<Option<&[Value]>>{
+        part.get(name).filter(|v|!v.is_null()).map(|v|v.as_array().filter(|v|v.len()==n)
+            .map(Vec::as_slice).ok_or_else(||"E_INTEGRITY: complete selected vertex attribute incidence".into())).transpose()
+    };
+    let tangents=optional("tangents")?;
+    let colors=part.get("colors").filter(|v|!v.is_null());
+    let texcoords=uv_sets("texcoords")?;let uv_sets=uv_sets("uvSets")?;
+    if texcoords.zip(uv_sets).is_some_and(|(a,z)|a!=z){return Err("E_INTEGRITY: native UV map aliases disagree".into());}
+    let mut result=source.clone();
+    let output=&mut result["components"][part_index];
+    let mut aliases=BTreeMap::<[usize;2],usize>::new();
+    let mut uv_aliases=BTreeMap::<[u64;2],(u64,[f64;2])>::new();
+    let mut new_topologies=topology_ids;
+    let mut new_uvs=old_uv_ids;
+    let mut vertex_receipts=Vec::new();
+    let selected_samples=incidents.values().map(|(_,_,edge)|*edge).collect::<BTreeSet<_>>();
+    if selected_samples.len()>cap{return Err("E_LIMIT: exact seam split exceeds its admitted render aliases".into());}
+    for edge in selected_samples{
+        let [a,z]=edge;
+        b.charge(256,c)?;b.reserve(8192)?;
+        let normal=finite::<3>(&vertex_normals[a])?;
+        if normal!=finite::<3>(&vertex_normals[z])?{
+            return Err("E_CAPABILITY: different endpoint normals cannot preserve their exact shaded affine field".into());
+        }
+        let uv=blend(finite::<2>(&primary_uv[a])?,finite::<2>(&primary_uv[z])?,b,c)?;
+        let uv_key=[new_uvs[a],new_uvs[z]];
+        let uv_id=if let Some((id,retained))=uv_aliases.get(&uv_key){if *retained!=uv{
+            return Err("E_INTEGRITY: one authored UV edge has conflicting duplicate coordinates".into());
+        } *id}else{
+            let id=next_uv;next_uv=next_uv.checked_add(1).ok_or("E_LIMIT: actual new UV alias identity")?;
+            uv_aliases.insert(uv_key,(id,uv));id
+        };
+        let index=rows(output,"vertices")?.len();
+        push(output,"vertices",json!(m))?;push(output,"normals",vertex_normals[a].clone())?;push(output,"uv",json!(uv))?;
+        push(output,"topologyVertices",json!(next_topology))?;push(output,"uvVertices",json!(uv_id))?;
+        push(output,"sourceVertexWeights",json!(split_sources.iter().map(|(&id,&v)|(id,v)).collect::<Vec<_>>()))?;
+        if let Some(tangents)=tangents{
+            if finite::<4>(&tangents[a])?!=finite::<4>(&tangents[z])?{
+                return Err("E_CAPABILITY: differing tangent frames are not silently re-fitted by an exact topology split".into());
+            }
+            push(output,"tangents",tangents[a].clone())?;
+        }
+        if let Some(weights)=canonical_skin.as_ref(){
+            push(output,"joint_indices",json!(weights.keys().collect::<Vec<_>>()))?;
+            push(output,"weights",json!(weights.values().collect::<Vec<_>>()))?;
+        }
+        let array_blend_2=|values:&Value,b:&mut Budget|->Result<Value>{
+            let v=values.as_array().filter(|v|v.len()==n).ok_or("E_INTEGRITY: complete extra native UV incidence")?;
+            Ok(json!(blend(finite::<2>(&v[a])?,finite::<2>(&v[z])?,b,c)?))
+        };
+        let array_blend_4=|values:&Value,b:&mut Budget|->Result<Value>{
+            let v=values.as_array().filter(|v|v.len()==n).ok_or("E_INTEGRITY: complete native color incidence")?;
+            let first=finite::<4>(&v[a])?;let second=finite::<4>(&v[z])?;
+            if first.iter().chain(&second).any(|x|!(0. ..=1.).contains(x)){return Err("E_TYPE: valid linear color endpoint channels".into());}
+            Ok(json!(blend(first,second,b,c)?))
+        };
+        for (name,sets) in [("texcoords",texcoords),("uvSets",uv_sets)]{
+            if let Some(sets)=sets{for (key,values) in sets{
+                let value=array_blend_2(values,b)?;
+                if key=="0"&&value!=json!(uv){return Err("E_INTEGRITY: primary UV and explicit set zero disagree".into());}
+                output[name][key].as_array_mut().ok_or("E_INTEGRITY: preserved named native UV set")?.push(value);
+            }}
+        }
+        if let Some(colors)=colors{
+            if let Some(sets)=colors.as_object(){
+                for (key,values) in sets{
+                    let value=array_blend_4(values,b)?;
+                    output["colors"][key].as_array_mut().ok_or("E_INTEGRITY: preserved named native color set")?.push(value);
+                }
+            }else{push(output,"colors",array_blend_4(colors,b)?)?;}
+        }
+        aliases.insert(edge,index);new_topologies.push(next_topology);new_uvs.push(uv_id);
+        vertex_receipts.push(json!({"previousRenderEdge":edge,"renderVertex":index,"topologyVertex":next_topology,"uvVertex":uv_id}));
+    }
+    let per_face=|key:&str|->Result<Option<&[Value]>>{
+        part.get(key).filter(|v|!v.is_null()).map(|v|v.as_array().filter(|v|v.len()==faces.len())
+            .map(Vec::as_slice).ok_or_else(||"E_INTEGRITY: complete retained face-index attribute incidence".into())).transpose()
+    };
+    let material=per_face("faceMaterials")?;
+    let ownership=per_face("faceOwnership")?;
+    let mut final_faces=Vec::<[usize;3]>::new();let mut final_sources=Vec::new();let mut final_labels=Vec::new();
+    let mut final_materials=Vec::new();let mut final_owners=Vec::new();let mut final_charts=Vec::new();
+    let mut retained_faces=Vec::new();let mut edited_faces=Vec::new();
+    let mut expected_first=0usize;
+    for chart in rows(part,"uvCharts")?{
+        b.charge(8,c)?;
+        let first=usize::try_from(exact_u64(&chart["firstFace"])?)?;
+        let count=usize::try_from(exact_u64(&chart["faceCount"])?)?;
+        let end=first.checked_add(count).filter(|z|*z<=faces.len()&&count>0&&first==expected_first).ok_or("E_INTEGRITY: actual sequential retained UV chart coverage")?;
+        expected_first=end;
+        let old_chart=rows(chart,"sourceFaces")?;
+        if old_chart.len()!=count{return Err("E_INTEGRITY: exact retained chart source face lineage".into());}
+        let mut new_chart=Vec::new();let emitted_first=final_faces.len();
+        for index in first..end{
+            b.charge(32,c)?;
+            let child_first=final_faces.len();
+            let copies=if let Some((triangle,start,edge))=incidents.get(&index){
+                let a=triangle[*start];let z=triangle[(*start+1)%3];let q=triangle[(*start+2)%3];
+                let mid=aliases[edge];
+                children_orientation([finite::<3>(&positions[a])?,finite::<3>(&positions[z])?,finite::<3>(&positions[q])?],m,b,c)?;
+                let a_uv=finite::<2>(&primary_uv[a])?;let z_uv=finite::<2>(&primary_uv[z])?;let q_uv=finite::<2>(&primary_uv[q])?;
+                let m_uv=finite::<2>(&output["uv"][mid])?;
+                let parent=orientation_2d([a_uv,z_uv,q_uv],b,c)?;
+                if parent==Ordering::Equal||orientation_2d([a_uv,m_uv,q_uv],b,c)?!=parent||orientation_2d([m_uv,z_uv,q_uv],b,c)?!=parent{
+                    return Err("E_UV: actual split invalidates the signed primary atlas orientation".into());
+                }
+                final_faces.extend([[a,mid,q],[mid,z,q]]);
+                edited_faces.push(json!({"sourceFace":index,"childFaces":[child_first,child_first+1],"insertedRenderVertex":mid}));
+                2
+            }else{final_faces.push(triangle(&faces[index],n)?);retained_faces.push([index,child_first]);1};
+            for _ in 0..copies{
+                final_sources.push(source_faces[index].clone());final_labels.push(face_labels[index].clone());new_chart.push(old_chart[index-first].clone());
+                if let Some(material)=material{final_materials.push(material[index].clone());}
+                if let Some(ownership)=ownership{final_owners.push(ownership[index].clone());}
+            }
+        }
+        let mut resized=chart.clone();resized["firstFace"]=json!(emitted_first);
+        resized["faceCount"]=json!(final_faces.len()-emitted_first);resized["sourceFaces"]=Value::Array(new_chart);
+        final_charts.push(resized);
+    }
+    if expected_first!=faces.len()||edited_faces.len()!=incidents.len(){return Err("E_UV: exact split incident faces lack full native chart coverage".into());}
+    let mut final_topology=Vec::new();let mut left=0usize;let mut right=0usize;
+    for face in &final_faces{
+        b.charge(16,c)?;
+        let ids=face.map(|i|new_topologies[i]);
+        for i in 0..3{
+            let mut edge=[ids[i],ids[(i+1)%3]];edge.sort_unstable();
+            if edge==selected{return Err("E_INVARIANT: old topological edge survived an atomic split".into());}
+            if edge==[selected[0],next_topology]{left+=1;}
+            if edge==[selected[1],next_topology]{right+=1;}
+        }
+        final_topology.push(ids);
+    }
+    if left!=incidents.len()||right!=incidents.len(){
+        return Err("E_INVARIANT: independent old/new topological edge incidence disagrees".into());
+    }
+    output["triangles"]=json!(final_faces);output["topologyFaces"]=json!(final_topology);
+    output["uvCharts"]=Value::Array(final_charts);output["faceLabels"]=Value::Array(final_labels);
+    output["sourceFaces"]=Value::Array(final_sources);
+    if material.is_some(){output["faceMaterials"]=Value::Array(final_materials);}
+    if ownership.is_some(){output["faceOwnership"]=Value::Array(final_owners);}
+    if !result["extras"].is_null()&&!result["extras"].is_object(){return Err("E_TYPE: actual retained E03 export correspondence extension".into());}
+    result["extras"]["asterionSurfaceCorrespondence"]=json!({"schema":"asterion.editable-surface-correspondence/1","components":
+        rows(&result,"components")?.iter().map(|part|json!({"id":part["id"],"topologyVertices":part["topologyVertices"],"uvVertices":part["uvVertices"],
+            "sourceVertexWeights":part["sourceVertexWeights"],"sourceFaces":part["sourceFaces"],"charts":part["uvCharts"]})).collect::<Vec<_>>()});
+    Ok(json!({"asset":result,"changedVertices":0,"insertedVertices":aliases.len(),"topologyChanges":[
+        {"component":target,"operation":"exact-topology-edge-midpoint-subdivision","priorTopologyEdge":selected,"newTopologyVertex":next_topology,
+            "renderAliases":vertex_receipts,"changedFaceIncidence":edited_faces,"retainedFaceIndicesBeforeAfter":retained_faces,
+            "actualSplitEdgeIncidences":[left,right],"positionField":"unchanged in native and conventional coordinates",
+            "scope":"original features protected; static straight edge and same-palette articulation only"}],
+        "untargetedState":"original vertices and unselected face fields retained without recomputation","authority":"pinned-prior-native-surface"}))
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn request()->Value{
+        let normals=vec![[0,0,1];6];let weights=vec![vec![1];6];let joints=vec![vec![0];6];
+        json!({"source":{"components":[{"id":"torso","keep":"unaltered", "vertices":[[0,0,0]],"topologyVertices":[0]},
+            {"id":"coat","vertices":[[0,0,0],[2,0,0],[0,2,0],[2,0,0],[0,0,0],[0,-2,0]],
+                "triangles":[[0,1,2],[3,4,5]],"topologyVertices":[10,11,12,11,10,13],
+                "topologyFaces":[[10,11,12],[11,10,13]],"uvVertices":[0,1,2,3,4,5],
+                "sourceVertexWeights":[[[20,1]],[[21,1]],[[22,1]],[[21,1]],[[20,1]],[[23,1]]],
+                "uv":[[0,0],[1,0],[0,1],[3,0],[2,0],[2,-1]],"normals":normals,"weights":weights,"joint_indices":joints,
+                "colors":[[0,0,0,1],[1,0,0,1],[0,0,0,1],[0,1,0,1],[0,0,0,1],[0,0,0,1]],
+                "sourceFaces":[[50,51],[60]],"faceLabels":["outer","lining"],"faceMaterials":[1,2],"faceOwnership":[["coat"],["lining"]],
+                "uvCharts":[{"firstFace":0,"faceCount":1,"sourceFaces":[70],"priorAtlasProof":"a"},
+                            {"firstFace":1,"faceCount":1,"sourceFaces":[80],"priorAtlasProof":"b"}]}],
+            "joints":[{"id":"root"}],"materials":[{"id":"unused"},{"id":"wool"},{"id":"silk"}],"extras":{"retained":true}},
+        "scope":{"schema":"asterion.surface-correction/1","mode":"split-edge","maximumInsertedVertices":2,
+            "regions":[{"component":"coat","faceLabels":["outer","lining"]}],"edgeSplits":[{"component":"coat","topologyEdge":[11,10]}]},
+        "proposal":null,"surfaceRequirements":{"components":[{"component":"coat","featureEdges":[]}]}})
+    }
+    #[test]
+    fn splits_all_actual_uv_aliases_and_keeps_scope_source_skin_and_materials(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let source=request();
+        let reply=super::super::apply(&source,&mut b,&c).unwrap();
+        let part=&reply["asset"]["components"][1];
+        assert_eq!(reply["asset"]["components"][0],source["source"]["components"][0]);
+        assert_eq!(reply["asset"]["joints"],source["source"]["joints"]);
+        assert_eq!(reply["asset"]["materials"],source["source"]["materials"]);
+        assert_eq!(part["triangles"],json!([[0,6,2],[6,1,2],[3,7,5],[7,4,5]]));
+        assert_eq!(part["topologyFaces"],json!([[10,14,12],[14,11,12],[11,14,13],[14,10,13]]));
+        assert_eq!(part["uvVertices"],json!([0,1,2,3,4,5,6,7]));
+        assert_eq!(part["vertices"][6],json!([1.0,0.0,0.0]));
+        assert_eq!(part["vertices"][6],part["vertices"][7]);
+        assert_eq!(part["uv"][6],json!([0.5,0.0]));assert_eq!(part["uv"][7],json!([2.5,0.0]));
+        assert_eq!(part["weights"][6],json!([1.0]));assert_eq!(part["joint_indices"][7],json!([0]));
+        assert_eq!(part["colors"][7],json!([0.0,0.5,0.0,1.0]));
+        assert_eq!(part["sourceVertexWeights"][6],json!([[20,0.5],[21,0.5]]));
+        assert_eq!(part["sourceFaces"],json!([[50,51],[50,51],[60],[60]]));
+        assert_eq!(part["faceMaterials"],json!([1,1,2,2]));
+        assert_eq!(part["faceOwnership"],json!([["coat"],["coat"],["lining"],["lining"]]));
+        assert_eq!(part["uvCharts"][1]["firstFace"],2);
+        assert_eq!(part["uvCharts"][1]["sourceFaces"],json!([80,80]));
+        assert_eq!(part["uvCharts"][1]["priorAtlasProof"],"b");
+        assert_eq!(reply["topologyChanges"][0]["actualSplitEdgeIncidences"],json!([2,2]));
+    }
+    #[test]
+    fn partial_seam_feature_ancestry_and_pose_changing_edits_fail_closed(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<28,1<<30);
+        let mut partial=request();
+        partial["scope"]["regions"][0]["faceLabels"]=json!(["outer"]);
+        assert!(super::super::apply(&partial,&mut b,&c).unwrap_err().to_string().contains("all faces incident"));
+        let mut feature=request();
+        feature["surfaceRequirements"]["components"][0]["featureEdges"]=json!([{"vertices":[20,21]}]);
+        assert!(super::super::apply(&feature,&mut b,&c).unwrap_err().to_string().contains("protected original"));
+        let mut pose=request();
+        pose["source"]["timeline"]=json!({"retained":[]});
+        assert!(super::super::apply(&pose,&mut b,&c).unwrap_err().to_string().contains("dynamic vertex field"));
+        let mut moving_joint=request();
+        moving_joint["source"]["joints"].as_array_mut().unwrap().push(json!({"id":"movement","parent":0}));
+        moving_joint["source"]["components"][1]["joint_indices"][1]=json!([1]);
+        assert!(super::super::apply(&moving_joint,&mut b,&c).unwrap_err().to_string().contains("different influencing palettes"));
+    }
+}

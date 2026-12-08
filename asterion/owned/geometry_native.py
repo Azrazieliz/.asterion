@@ -47,11 +47,11 @@ def surface_program(namespace,plan,operations):
     edited=compare("ne",prior,const(None))
     scope=var("edit_scope")
     scope_operation=lambda proposal, point_support=None: {"op":"geometry.scope-surface-edit","request":record(source=get(prior,"/asset"),
-        scope=scope,proposal=proposal,surfaceRequirements=branch(compare("in",get(scope,"/mode",None),const(["retriangulate","simplify-patch"])),get(prior,"/surfaceRequirements",None),const(None)),pointSupport=const([]) if point_support is None else point_support)}
+        scope=scope,proposal=proposal,surfaceRequirements=branch(compare("in",get(scope,"/mode",None),const(["retriangulate","simplify-patch","split-edge"])),get(prior,"/surfaceRequirements",None),const(None)),pointSupport=const([]) if point_support is None else point_support)}
     values=[
         ("edit_scope",get(inputs,"/nativeSurfaceCorrection",None)),
         ("prior_surface",branch(compare("eq",scope,const(None)),const(None),call("surface.edit.source",scope))),
-        ("non_position_edit",and_(edited,compare("in",get(scope,"/mode",None),const(["material","refine","retriangulate","simplify-patch"])))),
+        ("non_position_edit",and_(edited,compare("in",get(scope,"/mode",None),const(["material","refine","retriangulate","simplify-patch","split-edge"])))),
         ("geometric_edit",and_(edited,compare("eq",var("non_position_edit"),const(False)))),
         ("non_position_source_scope",require(branch(var("non_position_edit"),
             and_(compare("eq",length(get(inputs,"/nativeInputs/source",[])),const(0)),compare("eq",get(inputs,"/surfaceFit",None),const(None)),
