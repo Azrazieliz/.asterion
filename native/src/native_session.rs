@@ -1270,20 +1270,51 @@ impl NativeSession {
         crate::native_storage::commit(&mut writer,signed,&self.trust,budget,checking_memory,u64::MAX)?;drop(writer);drop(writer_memory);
         budget.limits.memory_bytes=phase_memory;
         if let Some(candidate)=joint_candidate{budget.output(&candidate)?;return Ok(candidate);}
+        let namespace=self.source.namespace().to_owned();let committed_revision=revision.to_string();
         if let Some(publication)=&mut self.publication{
-            let mut files=self.dependency_paths.clone();files.insert(self.source.namespace().into(),self.path.clone());
-            publication.vector=crate::native_transactions::publish_local_bounded(&operative::transactions::Journal::open(&publication.journal)?,
-                &publication.participant,publication.vector.clone(),self.source.namespace(),&revision.to_string(),files,self.trust.as_ref().clone(),key,writes,budget)?;
+            let parent=publication.vector.clone();
+            let transaction=crate::native_transactions::local_publication_id(
+                &publication.participant,&parent,&namespace,&committed_revision)?;
+            let fallback=||json!({"status":"candidate-retained","namespace":namespace,"revision":expected,
+                "candidateRevision":committed_revision,"transaction":transaction,"candidateDurable":true,
+                "published":Value::Null,"publicationState":"common-decision-unconfirmed","sessionState":"recovery-required"});
+            let journal=match operative::transactions::Journal::open(&publication.journal){Ok(journal)=>journal,Err(_)=>return Ok(fallback())};
+            let mut files=self.dependency_paths.clone();files.insert(namespace.clone(),self.path.clone());
+            let decision=crate::native_transactions::publish_local_bounded(&journal,&publication.participant,parent.clone(),&namespace,
+                &committed_revision,files,self.trust.as_ref().clone(),key,writes,budget);
+            let current=match decision{
+                Ok(vector) if crate::native_transactions::confirms_local_publication(&vector,&parent,&transaction,&namespace,&committed_revision)=>vector,
+                // On an error there may be a signed decision already. Do not
+                // infer either commit or abort from an incomplete invocation.
+                _=>return Ok(fallback()),
+            };
+            publication.vector=current;
         }
-        self.pinned_sources.insert((self.source.namespace().into(),self.source.revision().into()),self.source.reader.clone());
-        let opened=memory::open_reader(&self.path,Some(&revision.to_string()),false,&self.trust,0,budget)?;
-        opened.inherit_semantic_admission(&self.source.reader)?;
-        if opened.resident_bytes()?.checked_add(self.resident_bytes()?).and_then(|bytes|bytes.checked_add(self.external_memory.load(Ordering::Acquire)))
-            .is_none_or(|bytes|bytes>self.host_limits.memory_bytes){return Err("E_RESOURCE_EXHAUSTED: committed revision needs a fresh bounded session to inspect its head".into());}
+        // Beyond this point a standalone file head, or the exact common
+        // vector, is already durable. Failure to reopen cannot turn that
+        // outcome into a precommit error or authorize a second write.
+        let reopen=||json!({"status":"committed","namespace":namespace,"revision":committed_revision,
+            "published":true,"sessionState":"reopen-required"});
+        self.resolved.clear();self.staged.clear();
+        let cleared=(||->Result<()>{
+            self.continuations.lock().map_err(|_|"E_INTERNAL: continuation storage")?.clear();
+            self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.invalidate_handles()?;
+            Ok(())
+        })();
+        if cleared.is_err(){return Ok(reopen());}
+        let opened=(||->Result<Reader>{
+            let opened=memory::open_reader(&self.path,Some(&committed_revision),false,&self.trust,0,budget)?;
+            opened.inherit_semantic_admission(&self.source.reader)?;
+            if opened.resident_bytes()? > self.available_memory()?{
+                return Err("E_RESOURCE_EXHAUSTED: committed revision needs a fresh bounded session to inspect its head".into());
+            }
+            Ok(opened)
+        })();
+        let opened=match opened{Ok(opened)=>opened,Err(_)=>return Ok(reopen())};
+        self.pinned_sources.insert((namespace.clone(),expected.into()),self.source.reader.clone());
         self.source=PackageSnapshot::new(Arc::new(opened));
         self.scene_cache=Default::default();self.media_cache=Default::default();self.view_state["selected"]=Value::Null;
-        self.resolved.clear();self.staged.clear();self.continuations.lock().map_err(|_|"E_INTERNAL: continuation storage")?.clear();self.leases.lock().map_err(|_|"E_INTERNAL: lease book")?.invalidate_handles()?;
-        Ok(json!({"status":"committed","namespace":self.source.namespace(),"revision":self.source.revision(),"published":true}))
+        Ok(json!({"status":"committed","namespace":namespace,"revision":committed_revision,"published":true}))
     }
 }
 

@@ -33,6 +33,18 @@ fn closure(reader:&Reader,roots:&BTreeSet<Digest>,b:&mut Budget<'_>)->Result<cra
     for table in ["objects","assertions","relations","mechanisms"]{store.admit(table)?;}
     crate::neutral::closure::plan_metered(&store,roots,policy,store.cancel,&|work|store.budget.borrow_mut().charge(work,0))
 }
+pub(crate) fn local_publication_id(participant:&str,parent:&HeadVector,namespace:&str,revision:&str)->Result<String>{
+    operative::digest("local-publication",&json!({"participant":participant,"parent":parent,"namespace":namespace,"revision":revision}))
+}
+
+/// Conservative confirmation for a caller interrupted after local commit:
+/// the journal pointer itself must name this transaction and the exact head.
+/// Equal revision text without the transaction is not evidence of this run.
+pub(crate) fn confirms_local_publication(vector:&HeadVector,parent:&HeadVector,id:&str,namespace:&str,revision:&str)->bool{
+    vector.epoch>parent.epoch&&vector.transaction.as_deref()==Some(id)&&
+        vector.heads.get(namespace).is_some_and(|head|head==revision)
+}
+
 pub fn publish_local(journal:&Journal,participant:&str,parent:HeadVector,namespace:&str,revision:&str,
     files:BTreeMap<String,PathBuf>,trust:TrustedKeys,key:&ed25519_dalek::SigningKey,
     writes:BTreeSet<String>,limits:Limits,cancel:&AtomicBool)->Result<HeadVector>{
@@ -66,7 +78,7 @@ pub fn publish_local_witnessed_bounded(journal:&Journal,participant:&str,parent:
                 ranges:reader.manifest().manifest.semantic_roots.iter().map(|(table,root)|(table.clone(),root.to_string())).collect(),constraints:BTreeSet::new()});
         }
     }
-    let id=operative::digest("local-publication",&json!({"participant":participant,"parent":parent,"namespace":namespace,"revision":revision}))?;
+    let id=local_publication_id(participant,&parent,namespace,revision)?;
     let mut proposal=Proposal{id:id.clone(),parent,heads:BTreeMap::from([(namespace.into(),revision.into())]),reads,
         writes:BTreeMap::from([(namespace.into(),writes)]),obligations,witnesses:witnesses.clone(),authority:Value::Null,
         retention_roots:source.manifest().manifest.required_roots(true).into_iter().map(|root|root.to_string()).collect(),coordinator:Some(namespace.into())};
@@ -428,5 +440,21 @@ pub fn request(q:&Value,cancel:&AtomicBool)->Result<Value>{
             Ok(json!({"namespace":namespace,"proof":{"publicKey":hex(&key.verifying_key().to_bytes()),"signature":hex(&key.sign(digest.as_bytes()).to_bytes())},"bodyDigest":digest}))
         }
         _=>Err("E_UNSUPPORTED: host transaction operation".into()),
+    }
+}
+
+#[cfg(test)]
+mod local_publication_confirmation_fixtures{
+    use super::*;
+    #[test]fn a_retained_candidate_or_other_transaction_is_not_common_publication(){
+        let parent=HeadVector{epoch:4,heads:BTreeMap::from([("owner".into(),"before".into())]),transaction:None};
+        let id=local_publication_id("participant",&parent,"owner","candidate").unwrap();
+        assert!(!confirms_local_publication(&parent,&parent,&id,"owner","candidate"));
+        let mut current=HeadVector{epoch:5,heads:BTreeMap::from([("owner".into(),"candidate".into())]),transaction:Some("other".into())};
+        assert!(!confirms_local_publication(&current,&parent,&id,"owner","candidate"));
+        current.transaction=Some(id.clone());
+        assert!(confirms_local_publication(&current,&parent,&id,"owner","candidate"));
+        current.heads.insert("owner".into(),"other".into());
+        assert!(!confirms_local_publication(&current,&parent,&id,"owner","candidate"));
     }
 }

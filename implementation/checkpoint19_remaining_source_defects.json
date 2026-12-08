@@ -317,7 +317,8 @@
   },
   "wp02": {
     "state": "source-in-progress",
-    "sourceCheckpointParent": "1d7ac7c466d3b03d137258216600a643f2a3b22b",
+    "sourceCheckpointParent": "59a8ff1ad88e11afcc92e5cdb609d70480442c62",
+    "editPublicationRecovery": "Native edits now distinguish a durable local candidate awaiting exact common-vector confirmation from an authoritative commit that merely needs a fresh session. Retain the exact candidate and deterministic transaction ID when common outcome is unknown, without claiming rollback or retrying the write. ASRC-011 remains open.",
     "stagedEditMemory": "Private validation and authoritative publication now reserve held snapshots and writer workspaces before nested verification, indexing, structural decoding, signing and closure work. Scoped ceilings unwind on success or error without refunding resource counters. ASRC-010 and ASRC-011 remain open; no qualification ran.",
     "continuation": "implementation/checkpoint19_wp02_continuation.md"
   }
