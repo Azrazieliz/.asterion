@@ -97,7 +97,7 @@ def window_program(namespace, plan, entries, functions):
         ("rendered",T(has_motion,Call("artwork.render-window",G(motion,"/artwork"),G(motion,"/sampled"),G(motion,"/solved"),
             G(state,"/artwork"),V("covered"),V("origin")),C(None))),
         ("retained",invoke("retain_animation_window",R(media=R(proposal=T(has_motion,G(V("rendered"),"/media"),V("covered")),priorTail=G(state,"/nativeTail"),
-            offset=G(state,"/offset"),totalFrames=G(state,"/total"))))),
+            offset=G(state,"/offset"),totalFrames=G(state,"/total"),latent=G(V("result"),"/outputs/state"))))),
         ("construction",Call("identity",C(namespace),G(defer,"/seed"),R(role=C("construction"),
             scope=R(operation=C(plan["operation"]),revision=G(defer,"/revision"),input=defer)))),
         ("outputs",Map(G(V("retained"),"/retained"),L([
@@ -120,7 +120,8 @@ def window_program(namespace, plan, entries, functions):
         anchor=G(V("retained"),"/anchor"),journal=Concat(G(state,"/journal"),Map(V("outputs"),
             R(index=G(V("item"),"/index"),name=G(V("item"),"/name"),sha256=G(V("item"),"/sha256"),duration=G(state,"/delay")))),
         nativeWindows=Concat(G(state,"/nativeWindows"),List(R(id=V("nativeId"),taskArtifactName=V("nativeJournalName"),
-            firstFrame=G(V("native"),"/firstFrame"),frameCount=G(V("native"),"/frameCount"),sha256=G(V("native"),"/sha256")))),
+            firstFrame=G(V("native"),"/firstFrame"),frameCount=G(V("native"),"/frameCount"),sha256=G(V("native"),"/sha256"),
+            latentClock=G(V("native"),"/latentClock")))),
         overlaps=Concat(G(state,"/overlaps"),List(G(V("retained"),"/overlapObservation"))))),
         artifacts=Concat(V("outputs"),List(V("nativeArtifact"))))))
     handles=G(ctx,"/artifacts/artifacts")

@@ -468,6 +468,14 @@ continuation. No other branch is merged or changed.
   Arbitrary textures, detailed hidden material response and evidence
   acquisition from general images are still outside this bounded route.
 
+- E04 window journals retain the exact unquantized model latent with each
+  native raster window. The writer validates recovered extent and global
+  codec-aligned origin, stores the original latent including overlap (not a
+  re-encoded image), and restores the memory limit on failures. The deferred
+  journal fixture reopens and checks both actual latent payloads. Driving
+  future windows directly from latent anchors, rather than authorized raster
+  anchors, remains an acquisition and source obligation.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

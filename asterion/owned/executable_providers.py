@@ -357,7 +357,8 @@ class ExecutableNativeConstructor:
                             window_operation=prefix+"retain-animation-window"
                             native_entries["retain_animation_window"]=window_operation
                             codecs.append({"operation":window_operation,"program":{"schema":"asterion.codec/1","format":"png","input":"media",
-                                "layout":"animation-window","windowFrames":extent[0],"height":extent[1],"width":extent[2],**window_policy},
+                                "layout":"animation-window","windowFrames":extent[0],"height":extent[1],"width":extent[2],
+                                "latentShape":profile["latent_shape"],"codecFactor":factor,**window_policy},
                                 "kernel":"media.encode","max_input_bytes":maximum_input,
                                 "contract":contract(window_operation,["media"],["nextIndex","nativeTail","anchor","retained","overlapObservation","nativeWindow"],
                                     nullable=["nativeTail","anchor","overlapObservation"])})

@@ -27,8 +27,32 @@ fn validate_overlap(proposal:&[Value],previous:&[Value],channels:usize,frames:us
     Ok((rms,max))
 }
 
+struct Latent<'a>{shape:[usize;5],values:&'a[Value],origin_frame:usize,factor:usize}
+fn owned_latent<'a>(program:&Value,media:&'a Value,origin_frame:usize,frames:usize,b:&mut Budget<'_>)->Result<Option<Latent<'a>>>{
+    let Some(expected)=program.get("latentShape")else{
+        if !media["latent"].is_null(){return Err("E_TYPE: construction latent requires the enrolled codec shape".into());}
+        return Ok(None);
+    };
+    let accepted=expected.as_array().filter(|v|v.len()==5).ok_or("E_TYPE: actual enrolled temporal latent shape")?;
+    let actual=&media["latent"];
+    let mut shape=[0usize;5];
+    for(i,v)in accepted.iter().enumerate(){shape[i]=count(v)?;}
+    let factor=count(&program["codecFactor"])?;
+    if shape[0]!=1||shape[2].checked_mul(factor)!=Some(frames)||origin_frame%factor!=0||
+        actual["shape"]!=*expected{
+        return Err("E_SCOPE: actual global temporal latent clock and owned model shape differ".into());
+    }
+    let extent=product(&shape)?;
+    let values=actual["values"].as_array().filter(|values|values.len()==extent).ok_or("E_TYPE: complete unquantized model latent")?;
+    for block in values.chunks(4096){
+        b.charge(u64::try_from(block.len())?.checked_mul(4).ok_or("E_LIMIT: temporal latent validation work")?,0)?;
+        for value in block{finite(value)?;}
+    }
+    Ok(Some(Latent{shape,values,origin_frame,factor}))
+}
+
 fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usize,height:usize,
-    offset:usize,skip:usize,append:usize,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
+    offset:usize,skip:usize,append:usize,latent:Option<&Latent<'_>>,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
     use std::io::Write;
     let plane=product(&[width,height])?;
     let mut buffer=Vec::new();buffer.try_reserve_exact(65536+256)?;
@@ -47,11 +71,29 @@ fn retain_native_samples(proposal:&[Value],channels:usize,frames:usize,width:usi
             }
         }
     }
-    buffer.extend_from_slice(b"]}");
+    buffer.push(b']');
+    if let Some(latent)=latent{
+        let [one,channels,time,height,width]=latent.shape;
+        let origin=latent.origin_frame;
+        let factor=latent.factor;
+        write!(&mut buffer,",\"productionLatent\":{{\"schema\":\"asterion.animation-window-latent/1\",\"originFrame\":{origin},\"codecFactor\":{factor},\"shape\":[{one},{channels},{time},{height},{width}],\"values\":[")?;
+        for (i,batch) in latent.values.chunks(4096).enumerate(){
+            b.charge(u64::try_from(batch.len())?.checked_mul(24).ok_or("E_LIMIT: temporal latent serialization work")?,0)?;
+            for(j,value)in batch.iter().enumerate(){
+                if i!=0||j!=0{buffer.push(b',');}
+                serde_json::to_writer(&mut buffer,value)?;
+                if buffer.len()>=65536{writer.write(&buffer,b)?;buffer.clear();}
+            }
+        }
+        buffer.extend_from_slice(b"]}");
+    }
+    buffer.push(b'}');
     writer.write(&buffer,b)?;
     let reference=writer.finish(b)?;
     Ok(json!({"firstFrame":offset,"frameCount":append,"bytes":reference,"sha256":reference["sha256"],
-       "mime":"application/json","role":"native-animation-window"}))
+       "mime":"application/json","role":"native-animation-window",
+       "latentClock":latent.map(|state|json!({"originFrame":state.origin_frame,"codecFactor":state.factor,
+            "shape":state.shape,"nativeLatentRetained":true}))}))
 }
 
 pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,namespace:&str,revision:&str,b:&mut Budget<'_>)->Result<Value>{
@@ -83,6 +125,7 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     };
     let append=(frames-skip).min(total-offset);
     let next=offset+append;
+    let latent=owned_latent(program,input,offset-skip,frames,b)?;
     let retain_count=if next==total{0}else{product(&[channels,overlap,plane])?};
     let per_frame=product(&[plane,16])?.checked_add(1<<20).ok_or("E_LIMIT: live temporal frame codec space")?;
     let anchor_count=if retain_count==0{0}else{product(&[channels,plane])?};
@@ -91,10 +134,11 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
     let reserved=u64::try_from(staging)?;
     b.limits.memory_bytes=b.limits.memory_bytes.checked_sub(reserved)
         .filter(|n|*n>=16<<20).ok_or("E_RESOURCE_EXHAUSTED: simultaneous animation frame, native overlap and journal")?;
+    let result=(||->Result<Value>{
     // Keep editable native samples independently of playable quantized PNG.
     // The host writer meters aggregate durable output while this routine
     // writes only small serialized ranges from the already live proposal.
-    let native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,binding,namespace,revision,b)?;
+    let native_window=retain_native_samples(proposal,channels,frames,width,height,offset,skip,append,latent.as_ref(),binding,namespace,revision,b)?;
     let mut retained=Vec::new();retained.try_reserve_exact(append)?;
     for (out,frame) in (skip..skip+append).enumerate(){
         let mut rgba=vec![0u8;product(&[plane,4])?];
@@ -138,10 +182,12 @@ pub(crate) fn retain(program:&Value,inputs:&Value,binding:&TaskReadBinding,names
         }
         let mut record=json!({"shape":[1,channels,height,width],"values":null});record["values"]=Value::Array(values);record
     };
-    b.limits.memory_bytes+=reserved;
     let mut output=json!({"nextIndex":next,"nativeTail":null,"anchor":null,"retained":null,"overlapObservation":checked,"nativeWindow":native_window});
     output["nativeTail"]=tail;output["anchor"]=anchor;output["retained"]=Value::Array(retained);
     Ok(output)
+    })();
+    b.limits.memory_bytes+=reserved;
+    result
 }
 
 #[cfg(test)]

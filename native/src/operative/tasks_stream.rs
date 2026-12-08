@@ -257,11 +257,13 @@ mod future_stream_regressions{
         let mut journal=Journal::open(directory.path(),Policy::default(),true,&mut b)?;
         journal.submit(specification("animation-stream"),&Boundary,&mut b)?;
         let program=json!({"layout":"animation-window","windowFrames":2,"width":1,"height":1,"maximumFrames":3,
-            "overlapFrames":1,"maximumOverlapRms":0,"maximumOverlapAbsolute":0,"maximumEncodedFrameBytes":4096});
+            "overlapFrames":1,"maximumOverlapRms":0,"maximumOverlapAbsolute":0,"maximumEncodedFrameBytes":4096,
+            "latentShape":[1,1,2,1,1],"codecFactor":1});
         let tensor=|values:[i32;6]|json!({"shape":[1,3,2,1,1],"values":values});
         let retain=|binding:&TaskReadBinding,call:&StageCall,offset:usize,prior:&Value,values:[i32;6],b:&mut Budget<'_>|{
             crate::owned_animation_windows::retain(&program,&json!({"media":{"proposal":tensor(values),"priorTail":prior,
-                "offset":offset,"totalFrames":3}}),binding,&call.spec.entry.namespace,&call.spec.entry.revision,b)
+                "offset":offset,"totalFrames":3,
+                "latent":{"shape":[1,1,2,1,1],"values":[offset as f64+0.125,offset as f64-0.25]}}}),binding,&call.spec.entry.namespace,&call.spec.entry.revision,b)
         };
         let outcome_for=|actual:&Value,binding:&TaskReadBinding,call:&StageCall,b:&mut Budget<'_>|->Result<StageOutcome>{
             let ns=&call.spec.entry.namespace;let rev=&call.spec.entry.revision;
@@ -309,6 +311,15 @@ mod future_stream_regressions{
         let final_claim=journal.claim_task("unit","animation-stream",&Boundary,&mut b)?.lease.ok_or("actual final animation claim")?;
         let binding=TaskReadBinding::for_call(directory.path().into(),Policy::default(),&final_claim.call);
         let inventory=binding.describe();
+        for (start,origin,expected) in [(0,0,[0.125,-0.25]),(2,1,[2.125,1.75])]{
+            let name=format!("planar-window-{start}");
+            let info=journal.artifact_info("animation-stream",None,&name,&mut b)?;
+            let bytes=journal.read_artifact_at("animation-stream",None,&name,0,info.bytes,&mut b)?;
+            let native:Value=serde_json::from_slice(&bytes)?;
+            assert_eq!(native["productionLatent"]["originFrame"],origin);
+            assert_eq!(native["productionLatent"]["values"],json!(expected));
+            assert_eq!(native["firstFrame"],start);
+        }
         let mut frames=Vec::new();
         for index in 0..3{
             let handle=inventory["artifacts"].as_array().unwrap().iter().find(|row|row["name"]==format!("planar-frame-{index}"))
