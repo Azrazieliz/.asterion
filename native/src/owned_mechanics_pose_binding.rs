@@ -126,6 +126,47 @@ mod tests{
     }
 }
 
+fn direct_world_coordinates(geometry:&Value,bindings:&[Value],b:&mut Budget,c:&AtomicBool)->Result<Vec<usize>>{
+    let Some(vertices)=geometry["vertices"].as_array()else{return Ok(Vec::new());};
+    b.reserve(u64::try_from(vertices.len())?.checked_mul(64).ok_or("E_LIMIT: direct world display scope")?)?;
+    let mut matched=Vec::new();
+    for vertex in vertices{
+        b.charge(32,c)?;
+        let Some(position)=vertex["position"].as_array().filter(|v|v.len()==3)else{continue;};
+        let mut ids=[0usize;3];let mut exact=true;
+        for (axis,term) in position.iter().enumerate(){
+            if term["op"]!="coordinate"{exact=false;break;}
+            let coordinate=usize::try_from(term["index"].as_u64().ok_or("E_BINDING: direct display coordinate index")?)?;
+            let scope=bindings.get(coordinate).ok_or("E_BINDING: actual bound display coordinate")?;
+            if scope["kind"]!="component"||scope["id"]!=vertex["source"]["component"]||scope["vertex"]!=vertex["source"]["vertex"]||
+                scope["axis"].as_u64()!=Some(axis as u64)||scope["frame"]!="world"||scope["unit"]!="m"{
+                exact=false;break;
+            }
+            ids[axis]=coordinate;
+        }
+        if exact{matched.extend(ids);}
+    }
+    matched.sort_unstable();matched.dedup();Ok(matched)
+}
+fn observe_display_interval(path:&Path<'_>,coordinates:&[usize],b:&mut Budget,c:&AtomicBool)->Result<f64>{
+    let mut maximum=0f64;
+    let extent=Range::interval(0.,1.);
+    for &coordinate in coordinates{
+        b.charge(96,c)?;
+        // Use the entire exact solver cell, not a few maximum-looking
+        // samples. The result only bounds the final binary32 cast; it does
+        // not assert roundoff in the path evaluator or lighting response.
+        let interval=path.value(coordinate,extent,false)?;
+        if !interval.defined{return Err("E_BINDING: unresolved complete direct-world display range".into());}
+        let absolute=interval.low.abs().max(interval.high.abs());
+        if absolute>f64::from(f32::MAX){return Err("E_RANGE: direct-world surface may exceed display precision between retained keys".into());}
+        let bound=Range::exact(absolute).mul(Range::exact(2f64.powi(-24))).add(Range::exact(f64::from(f32::from_bits(1))));
+        if !bound.defined{return Err("E_BINDING: actual direct-world display conversion bound is unresolved".into());}
+        maximum=maximum.max(bound.high);
+    }
+    Ok(maximum)
+}
+
 /// Check every exact playback segment against the actual directed solver
 /// witness that traversed the entire interval, not a producer's declared
 /// frame count or an unrelated sample receipt.
@@ -147,6 +188,8 @@ pub(crate) fn verify_continuous_binding(timeline:&Value,certified:&Value,geometr
     }
     let geometry_size=crate::native_program::value_bytes(geometry,b.max_bytes.saturating_sub(b.live_bytes),0)?;
     let count=coordinates.len();
+    let direct=direct_world_coordinates(geometry,coordinates,b,c)?;
+    let mut maximum_display_conversion=0f64;
     let match_vectors=|a:&Value,z:&Value,b:&mut Budget|->Result<bool>{
         let a=a.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact certified state vector")?;
         let z=z.as_array().filter(|v|v.len()==count).ok_or("E_BINDING: exact retained renderer state vector")?;
@@ -178,17 +221,38 @@ pub(crate) fn verify_continuous_binding(timeline:&Value,certified:&Value,geometr
                 return Err("E_BINDING: actual solver and renderer coordinate or derivative state differs".into());
             }
         }
+        if !direct.is_empty(){
+            let memory=b.live_bytes;
+            let (q0,q1,v0,v1)=(vector(&states[index]["coordinates"],count,b)?,vector(&states[index+1]["coordinates"],count,b)?,
+                vector(&states[index]["velocity"],count,b)?,vector(&states[index+1]["velocity"],count,b)?);
+            let actual=Path{previous:&q0,previous_velocity:&v0,current:&q1,current_velocity:&v1,dt,cubic:expected_kind=="cubic-hermite-coordinate"};
+            let observation=observe_display_interval(&actual,&direct,b,c);
+            drop((q0,q1,v0,v1));b.live_bytes=memory;
+            maximum_display_conversion=maximum_display_conversion.max(observation?);
+        }
     }
     b.reserve(4096)?;
     Ok(json!({"complete":true,"segments":segments.len(),"coordinates":count,
         "scope":"every-retained-renderer-coordinate-polynomial-matches-its-independently-certified-solver-cell",
         "worldSurfaceTransformEquivalence":"requires-renderer-binding-and-separate-surface-observation",
+        "directWorldDisplay":{"fullIntervalCoordinates":direct.len(),"maximumBinary32CastErrorMetres":
+            (!direct.is_empty()).then_some(maximum_display_conversion),"pathEvaluatorRoundoffIncluded":false,"indirectSkinningIncluded":false},
         "rasterOrMaterialEquivalence":false}))
 }
 
 #[cfg(test)]
 mod continuous_binding_tests{
     use super::*;
+    #[test]
+    fn exact_endpoints_do_not_hide_between_key_display_range_overflow(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<23);
+        let velocity=f64::from(f32::MAX)*16.;
+        let bad=Path{previous:&[0.],previous_velocity:&[velocity],current:&[0.],current_velocity:&[-velocity],dt:1.,cubic:true};
+        assert!(observe_display_interval(&bad,&[0],&mut b,&c).is_err());
+        let good=Path{previous:&[0.],previous_velocity:&[2.],current:&[0.],current_velocity:&[-2.],dt:1.,cubic:true};
+        assert!(observe_display_interval(&good,&[0],&mut b,&c).unwrap()>0.);
+    }
+
     #[test]
     fn exact_matching_endpoint_positions_do_not_bind_a_changed_cubic_derivative(){
         let cancel=AtomicBool::new(false);

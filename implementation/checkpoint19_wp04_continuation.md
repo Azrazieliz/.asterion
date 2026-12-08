@@ -934,6 +934,13 @@ continuation. No other branch is merged or changed.
   the same authority. Source-backed predecessors without the exact old pin
   fail closed; qualification source not executed.
 
+- E04's exact solver-to-renderer segment binding now checks the entire
+  directed display range of actual directly bound world-axis coordinates,
+  bounding the final binary32 cast and rejecting intermediate overflow
+  even if both retained keys fit. Indirect skinning and path-evaluator
+  roundoff remain explicit separate obligations. See
+  `native/src/owned_mechanics_pose_binding.rs`; fixture source not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response
