@@ -37,7 +37,7 @@ api=${ASTERION_ANDROID_API:-26}
 if [[ "$profile" == phone ]]; then
  [[ "${abis[*]}" == arm64-v8a ]] || { echo "Phone build supports its actual arm64-v8a ABI only" >&2; exit 2; }
  tool_bin="$PREFIX/bin"
- command -v clang clang++ llvm-ar llvm-strip llvm-readelf glslc python3 rustc cargo javac jar >/dev/null
+ for tool in clang clang++ llvm-ar llvm-strip llvm-readelf glslc python3 rustc cargo javac jar; do command -v "$tool" >/dev/null || { echo "Missing local phone-host tool: $tool" >&2; exit 2; }; done
  [[ "$(rustc -vV | sed -n 's/^host: //p')" == aarch64-linux-android ]] || { echo "Local Android Rust host is required" >&2; exit 2; }
  glslc=${GLSLC:-"$tool_bin/glslc"}
  qnn_sdk="$stage/qairt"

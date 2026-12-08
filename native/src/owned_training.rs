@@ -19,6 +19,7 @@ pub trait CheckpointStorage{
     fn load_f32(&self,record:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>;
     fn load_f64(&self,record:&Value,shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Vec<f64>>;
     fn observed_result(&self,result:&Value,b:&mut Budget,c:&AtomicBool)->Result<()>;
+    fn generate_f32(&self,shape:&[usize],work_per_element:u64,generate:&mut dyn FnMut(usize)->Result<f32>,b:&mut Budget,c:&AtomicBool)->Result<Value>;
     fn validate_record(&self,record:&Value,variance:bool,b:&mut Budget,c:&AtomicBool)->Result<()>;
     fn zero_f64(&self,shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>;
     fn accumulate_squares(&self,record:&Value,sum:&mut f64,b:&mut Budget,c:&AtomicBool)->Result<()>;
@@ -81,24 +82,35 @@ fn slot(value:&Value,shape:&[usize])->Result<Vec<f64>>{
 
 /// Initial randomness is a named counter stream pinned by the file, parameter
 /// identity and explicit acquisition seed. It is not a pretrained parameter.
-fn initialize(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-    let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;
-    if shape.len()>16||shape.contains(&0){return Err("E_MODEL: initialized parameter extent".into());}
-    let initial=&descriptor["initializer"];let kind=field(initial,"kind")?;
-    let seed=hash_value("native-acquisition-initializer",&json!({"name":name,"seed":seed,"initializer":initial,"shape":shape}),b,c)?;
-    let mut values=Vec::with_capacity(n);
-    for i in 0..n{
-        if i%1024==0{b.charge(u64::try_from((n-i).min(1024))?.checked_mul(if kind=="constant"{1}else if kind=="uniform"{128}else{256}).ok_or("E_LIMIT: initializer work")?,c)?;}
-        let uniform=|lane:u64|->f64{let mut h=Sha256::new();h.update(seed.as_bytes());h.update((i as u64).to_le_bytes());h.update(lane.to_le_bytes());
-            let bytes=h.finalize();let word=u64::from_le_bytes(bytes[..8].try_into().expect("SHA-256 prefix"));((word>>11)as f64+0.5)/((1u64<<53)as f64)};
-        let value=match kind{
-            "constant"=>number(initial,"value",0.0)?,
-            "uniform"=>{let low=number(initial,"low",0.0)?;let high=number(initial,"high",1.0)?;if low>=high{return Err("E_MODEL: initializer interval".into());}low+(high-low)*uniform(0)},
-            "normal"=>{let standard=number(initial,"standard_deviation",1.0)?;if standard<=0.0{return Err("E_MODEL: positive initializer scale".into());}
-                number(initial,"mean",0.0)?+standard*libm::sqrt(-2.0*libm::log(uniform(0)))*libm::cos(2.0*std::f64::consts::PI*uniform(1))},
+struct Initializer{seed:String,kind:String,low:f64,high:f64}
+impl Initializer{
+    fn new(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Self>{
+        let shape=integers(&descriptor["shape"])?;
+        if shape.len()>16||shape.contains(&0){return Err("E_MODEL: initialized parameter extent".into());}
+        let initial=&descriptor["initializer"];let kind=field(initial,"kind")?;
+        let seed=hash_value("native-acquisition-initializer",&json!({"name":name,"seed":seed,"initializer":initial,"shape":shape}),b,c)?;
+        let(low,high)=match kind{
+            "constant"=>(number(initial,"value",0.0)?,0.0),
+            "uniform"=>{let low=number(initial,"low",0.0)?;let high=number(initial,"high",1.0)?;if low>=high{return Err("E_MODEL: initializer interval".into());}(low,high)},
+            "normal"=>{let standard=number(initial,"standard_deviation",1.0)?;if standard<=0.0{return Err("E_MODEL: positive initializer scale".into());}(number(initial,"mean",0.0)?,standard)},
             _=>return Err("E_INCOMPLETE: inherited parameters require their actual independently owned byte descriptors".into()),
-        };values.push(value as f32);
-    }Tensor::new(shape,values)
+        };Ok(Self{seed,kind:kind.into(),low,high})
+    }
+    fn work(&self)->u64{match self.kind.as_str(){"constant"=>1,"uniform"=>128,_=>256}}
+    fn value(&self,i:usize)->Result<f32>{
+        let uniform=|lane:u64|->f64{let mut h=Sha256::new();h.update(self.seed.as_bytes());h.update((i as u64).to_le_bytes());h.update(lane.to_le_bytes());
+            let bytes=h.finalize();let word=u64::from_le_bytes(bytes[..8].try_into().expect("SHA-256 prefix"));((word>>11)as f64+0.5)/((1u64<<53)as f64)};
+        let value=match self.kind.as_str(){"constant"=>self.low,"uniform"=>self.low+(self.high-self.low)*uniform(0),
+            "normal"=>self.low+self.high*libm::sqrt(-2.0*libm::log(uniform(0)))*libm::cos(2.0*std::f64::consts::PI*uniform(1)),
+            _=>return Err("E_INVARIANT: validated initializer".into())}as f32;
+        if !value.is_finite(){return Err("E_NUMERIC: initialized parameter is nonfinite".into());}Ok(value)
+    }
+}
+fn initialize(name:&str,descriptor:&Value,seed:&Value,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
+    let shape=integers(&descriptor["shape"])?;let n=extent(&shape)?;let initializer=Initializer::new(name,descriptor,seed,b,c)?;
+    let mut values=Vec::with_capacity(n);
+    for i in 0..n{if i%1024==0{b.charge(((n-i).min(1024)as u64).checked_mul(initializer.work()).ok_or("E_LIMIT: initializer work")?,c)?;}values.push(initializer.value(i)?);}
+    Tensor::new(shape,values)
 }
 
 struct Parameter { tensor:Tensor, first:Vec<f64>, second:Vec<f64>, step:u64, acquisition:Value }

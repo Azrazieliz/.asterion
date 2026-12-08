@@ -110,7 +110,7 @@ impl Storage{
         operative::durable::create_immutable(&path,raw)?;
         self.created.lock().map_err(|_|"E_INTERNAL: private scratch ownership")?.insert(sha);Ok(reference)
     }
-    fn save(&self,count:usize,width:usize,shape:&[usize],dtype:&str,b:&mut NumericBudget,c:&AtomicBool,mut element:impl FnMut(usize,&mut Vec<u8>)->Result<()>)->Result<Value>{
+    fn save(&self,count:usize,width:usize,shape:&[usize],dtype:&str,work_per_element:u64,b:&mut NumericBudget,c:&AtomicBool,mut element:impl FnMut(usize,&mut Vec<u8>)->Result<()>)->Result<Value>{
         if extent(shape)?!=count||shape.contains(&0)||shape.len()>16{return Err("E_TYPE: exact native acquisition tensor extent".into());}
         let size=u64::try_from(count)?.checked_mul(width as u64).ok_or("E_LIMIT: acquisition tensor bytes")?;
         let capacity=usize::try_from((b.max_bytes.saturating_sub(b.live_bytes)/4).min(1<<20))?/width*width;
@@ -119,7 +119,7 @@ impl Storage{
         let result=(||->Result<Value>{
             let mut raw=Vec::new();raw.try_reserve_exact(capacity)?;let mut full=Sha256::new();let mut spans=Vec::new();
             for index in 0..count{
-                if index%8192==0{b.charge(1,c)?;}element(index,&mut raw)?;
+                if index%1024==0{b.charge(((count-index).min(1024)as u64).checked_mul(work_per_element).and_then(|n|n.checked_add(1)).ok_or("E_LIMIT: streamed initializer work")?,c)?;}element(index,&mut raw)?;
                 if raw.len()==capacity||index+1==count{
                     b.reserve(2048)?;full.update(&raw);let reference=self.save_span(&raw,b,c)?;
                     spans.push(reference);raw.clear();
@@ -224,9 +224,9 @@ impl Drop for Storage{
 }
 
 impl CheckpointStorage for Storage{
-    fn save_f32(&self,tensor:&Tensor,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{self.save(tensor.values.len(),4,&tensor.shape,"f32le",b,c,|i,raw|{
+    fn save_f32(&self,tensor:&Tensor,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{self.save(tensor.values.len(),4,&tensor.shape,"f32le",0,b,c,|i,raw|{
         if !tensor.values[i].is_finite(){return Err("E_NUMERIC: finite actual acquired parameter required".into());}raw.extend_from_slice(&tensor.values[i].to_le_bytes());Ok(())})}
-    fn save_f64(&self,values:&[f64],shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{self.save(values.len(),8,shape,"f64le",b,c,|i,raw|{
+    fn save_f64(&self,values:&[f64],shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{self.save(values.len(),8,shape,"f64le",0,b,c,|i,raw|{
         if !values[i].is_finite(){return Err("E_NUMERIC: finite actual native optimizer required".into());}raw.extend_from_slice(&values[i].to_le_bytes());Ok(())})}
     fn load_f32(&self,record:&Value,b:&mut NumericBudget,c:&AtomicBool)->Result<Tensor>{
         let shape=integers(&record["shape"])?;let mut values=Vec::new();values.try_reserve_exact(extent(&shape)?)?;
@@ -237,6 +237,11 @@ impl CheckpointStorage for Storage{
         let mut values=Vec::new();values.try_reserve_exact(extent(shape)?)?;
         self.read(record,8,shape,"f64le",b,c,|word|{let value=f64::from_le_bytes(word.try_into()?);if !value.is_finite(){return Err("E_NUMERIC: retained native optimizer".into());}values.push(value);Ok(())})?;Ok(values)
     }
+    fn generate_f32(&self,shape:&[usize],work_per_element:u64,generate:&mut dyn FnMut(usize)->Result<f32>,b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
+        self.save(extent(shape)?,4,shape,"f32le",work_per_element,b,c,|i,raw|{
+            let v=generate(i)?;if !v.is_finite(){return Err("E_NUMERIC: streamed initializer".into());}raw.extend_from_slice(&v.to_le_bytes());Ok(())
+        })
+    }
     fn validate_record(&self,record:&Value,variance:bool,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
         let shape=integers(&record["shape"])?;
         match record["dtype"].as_str(){
@@ -246,7 +251,7 @@ impl CheckpointStorage for Storage{
         }
     }
     fn zero_f64(&self,shape:&[usize],b:&mut NumericBudget,c:&AtomicBool)->Result<Value>{
-        self.save(extent(shape)?,8,shape,"f64le",b,c,|_,raw|{raw.extend_from_slice(&0.0f64.to_le_bytes());Ok(())})
+        self.save(extent(shape)?,8,shape,"f64le",0,b,c,|_,raw|{raw.extend_from_slice(&0.0f64.to_le_bytes());Ok(())})
     }
     fn accumulate_squares(&self,record:&Value,sum:&mut f64,b:&mut NumericBudget,c:&AtomicBool)->Result<()>{
         let shape=integers(&record["shape"])?;

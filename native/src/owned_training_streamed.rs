@@ -1,6 +1,6 @@
 //! Storage-backed acquisition. No global resident parameter, tape or optimizer
-//! arrays. Each graph edge is an exact immutable f32 checkpoint; reverse uses
-//! the original forward bytes, not a second approximate forward execution.
+//! arrays. Each graph edge is an immutable f32 checkpoint or a bounded,
+//! deterministic layout recomputation verified against the original bytes.
 //! The existing host grant, content digests and evidence authority remain in force.
 use super::*;
 type Rows=serde_json::Map<String,Value>;
@@ -31,6 +31,10 @@ fn record32(store:&dyn CheckpointStorage,t:&Tensor,b:&mut Budget,c:&AtomicBool)-
 }
 fn record64(store:&dyn CheckpointStorage,v:&[f64],shape:&[usize],b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|store.save_f64(v,shape,b,c))
+}
+fn activation_digest(t:&Tensor,b:&mut Budget,c:&AtomicBool)->Result<String>{
+    b.charge(t.bytes()?,c)?;let mut h=Sha256::new();
+    for block in t.values.chunks(16384){b.charge(1,c)?;for v in block{h.update(v.to_le_bytes());}}Ok(format!("{:x}",h.finalize()))
 }
 fn lineage(row:&Value)->Result<()>{
     let a=&row["acquisition"];
@@ -77,9 +81,13 @@ impl<'a> Parameters<'a>{
                     }return Ok(row);
                 }
                 let tensor=b.with_live_scope(|b|{
-                    b.reserve(bytes(n,4)?.checked_add(2048).ok_or("E_LIMIT: streamed initialization")?)?;
-                    let t=if d["chunks"].is_array(){source.load(name,d,b,c)?}else{initialize(name,d,seed,b,c)?};
-                    if t.shape!=shape{return Err("E_INTEGRITY: acquired parameter topology".into());}store.save_f32(&t,b,c)
+                    if d["chunks"].is_array(){
+                        b.reserve(bytes(n,4)?.checked_add(2048).ok_or("E_LIMIT: inherited parameter")?)?;
+                        let t=source.load(name,d,b,c)?;if t.shape!=shape{return Err("E_INTEGRITY: acquired parameter topology".into());}store.save_f32(&t,b,c)
+                    }else{
+                        let init=Initializer::new(name,d,seed,b,c)?;
+                        store.generate_f32(&shape,init.work(),&mut |i|init.value(i),b,c)
+                    }
                 })?;
                 let zero=b.with_live_scope(|b|store.zero_f64(&shape,b,c))?;
                 let a=d.get("acquisition").cloned().unwrap_or_else(||json!({"updates":0,"evidence":[],"objectives":[]}));
@@ -92,7 +100,23 @@ impl<'a> Parameters<'a>{
     pub(super) fn step_count(&self,name:&str)->u64{self.rows.get(name).and_then(|v|v["step"].as_u64()).unwrap_or(0)}
     pub(super) fn into_rows(self)->Rows{self.rows}
     fn value(&self,edge:&str,values:&Records,locals:&Rows,catalog:&Rows,source:&dyn ParameterSource,b:&mut Budget,c:&AtomicBool)->Result<Tensor>{
-        if let Some(v)=values.get(edge){return load32(self.store,v,b,c);}
+        if let Some(v)=values.get(edge){
+            if v["recompute"]!=true{return load32(self.store,v,b,c);}
+            let op=field(v,"op")?;
+            if !matches!(op,"reshape"|"transpose"|"slice"|"pad"|"expand"){return Err("E_INTEGRITY: nonlayout recomputation".into());}
+            let input=v["inputs"].as_array().filter(|x|x.len()==1).ok_or("E_INTEGRITY: bounded recomputation arity")?[0].as_str().ok_or("E_INTEGRITY: recomputation input")?;
+            let saved=values.get(input).filter(|r|r["nativeSpans"].is_array()).ok_or("E_INTEGRITY: recomputation must retain its immutable direct input")?;
+            let shape=integers(&v["shape"])?;
+            let baseline=b.live_bytes;
+            let t=b.with_live_scope(|b|{
+                let x=load32(self.store,saved,b,c)?;
+                b.reserve(bytes(extent(&shape)?,4)?.checked_add(1024).ok_or("E_LIMIT: layout recomputation")?)?;
+                b.charge(bytes(extent(&shape)?,4)?,c)?;
+                let t=forward::primitive_reference(op,&[&x],&v["attrs"],b,c)?;
+                if t.shape!=shape||activation_digest(&t,b,c)?!=field(v,"sha256")?{return Err("E_INTEGRITY: recomputation changed forward bytes".into());}Ok(t)
+            })?;
+            debug_assert_eq!(b.live_bytes,baseline);admit_tensor(&t,b)?;return Ok(t);
+        }
         let local=locals.get(edge).ok_or("E_MODEL: unresolved/forward streamed edge")?;
         let key=field(local,"acquisitionKey")?;let shape=integers(&local["shape"])?;
         let t=if let Some(row)=self.rows.get(key){load32(self.store,&row["tensor"],b,c)?}else{
@@ -105,7 +129,7 @@ impl<'a> Parameters<'a>{
     fn prune(&self,values:&Records,gradients:&Records,merged:&Records,b:&mut Budget,c:&AtomicBool)->Result<()>{
         let mut live=Vec::new();
         for row in self.rows.values(){for key in ["tensor","first","second"]{live.push(&row[key]);}}
-        live.extend(values.values());live.extend(gradients.values());live.extend(merged.values());
+        live.extend(values.values().filter(|v|v["recompute"]!=true));live.extend(gradients.values());live.extend(merged.values());
         self.store.retain_live(&live,b,c)
     }
     #[allow(clippy::too_many_arguments)]
@@ -136,7 +160,15 @@ impl<'a> Parameters<'a>{
                     if forward::primitive_shape(op,&args,&node["attrs"])?!=shape{return Err("E_MODEL: acquisition primitive typed shape".into());}
                     b.reserve(bytes(extent(&shape)?,4)?.checked_add(256+8*shape.len()as u64).ok_or("E_LIMIT: streamed output")?)?;
                     let t=forward::primitive(op,&args,&node["attrs"],b,c)?;if t.shape!=shape{return Err("E_MODEL: actual acquisition activation shape".into());}
-                    b.charge(bytes(t.values.len(),4)?,c)?;self.store.save_f32(&t,b,c)
+                    b.charge(bytes(t.values.len(),4)?,c)?;
+                    // Keep the source edge, not a second copy, for small pure
+                    // layout transforms. Never recompute approximate device
+                    // output, or chain recomputation into an unbounded tape.
+                    if matches!(op,"reshape"|"transpose"|"slice"|"pad"|"expand")&&names.len()==1&&
+                        names[0].as_str().and_then(|n|values.get(n)).is_some_and(|r|r["nativeSpans"].is_array())&&
+                        t.bytes()?.checked_add(args[0].bytes()?).is_some_and(|n|n<=(8<<20).min(b.max_bytes/16)){
+                        Ok(json!({"recompute":true,"op":op,"inputs":names,"attrs":node["attrs"],"shape":shape,"sha256":activation_digest(&t,b,c)?}))
+                    }else{self.store.save_f32(&t,b,c)}
                 })?;
                 put(&mut values,id.to_owned(),record,b)?;
             }
