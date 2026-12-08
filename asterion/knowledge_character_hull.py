@@ -1,12 +1,13 @@
 """Exact signed calibrated silhouettes feeding native K01 visual hull inference."""
 from .knowledge_providers import (A, At, Both, C, Call, Filter, Fold, G, I, L, Len, Map, Merge, Program, Q, R, Range, Require, T, V, Z,
     fail, finite, ordinary_contract)
+from .knowledge_character_study_binding import prepare_study_binding, study_binding_functions
 from .owned.construction_native import flat
 from .owned.production_native import resource_functions, scoped_request
 from .owned.resolver_native import const, get
 
 
-def hull_program(policy, witnesses, *, originals=None, depth_originals=None, population=False):
+def hull_program(policy, witnesses, *, originals=None, depth_originals=None, study_binding=None, namespace=None, population=False):
     request = I("/request")
     item = V("source")
     functions={**resource_functions()}
@@ -105,6 +106,7 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, pop
             C(True),"actual-enrolled-K01-semantic-feature-layer")),
     ],{"op":"geometry.infer-character-hull","request":Merge(V("request"),R(views=V("views"))),"policy":C(policy)})}
     if not population:
+        functions.update(study_binding_functions(namespace,study_binding))
         field,face,requested=map(V,("field","face","requested"))
         functions["hull.sample-diffuse"]={"parameters":["field","requested"],"body":L([
             ("face",Require(Both(Q("ge",requested,C(0)),Q("lt",requested,Len(G(field,"/faceMaterials"))),
@@ -166,8 +168,10 @@ def hull_program(policy, witnesses, *, originals=None, depth_originals=None, pop
                 Require(Q("le",Len(V("textureLocations")),C(policy.get("appearance",{}).get("texture",{}).get("maximumQueries",0))),
                     Map(V("textureLocations"),Call("hull.sample-texture",V("texture"),V("item"))),
                     "bounded-K01-hull-owned-texture-query"))),
+            ("studyBindings",Call("hull.study.resolve",V("hull"),G(request,"/studyBindings",C([])))),
         ],R(state=G(V("hull"),"/state"),representation=G(V("hull"),"/representation"),
-            diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"),textureSamples=V("textureSamples"))),
+            diagnostics=Merge(V("hull"),R(appearanceSamples=V("samples"),semanticSamples=V("semanticSamples"),
+                textureSamples=V("textureSamples"),studyBindings=V("studyBindings"))),
             canonicalMutation=C(False))),functions)
     components=G(request,"/components")
     grid=G(request,"/grid")
@@ -422,5 +426,9 @@ def install_silhouette_hull(assembly, character, authorized):
         policy["maximumCombinedCells"]=combined
         assembly.program("character.surface.infer-silhouette-components",hull_program(policy,witnesses,originals=originals,depth_originals=depth_originals,population=True),
             ordinary_contract("character","surface-infer-silhouette-components",["request"],["state","components","comparison","canonicalMutation"]))
-    assembly.program("character.surface.infer-silhouette-hull",hull_program(policy,witnesses,originals=originals,depth_originals=depth_originals),
+    study_binding=prepare_study_binding(source.get("studyBinding"),character,witnesses,authorized)
+    if study_binding is not None and "semanticRegions" not in policy.get("appearance",{}):
+        fail("invalid_character_study_binding","Independent study links need an actual enrolled world-surface semantic observation")
+    assembly.program("character.surface.infer-silhouette-hull",hull_program(policy,witnesses,originals=originals,depth_originals=depth_originals,
+        study_binding=study_binding,namespace=assembly.namespace),
         ordinary_contract("character","surface-infer-silhouette-hull",["request"],["state","representation","diagnostics","canonicalMutation"]))

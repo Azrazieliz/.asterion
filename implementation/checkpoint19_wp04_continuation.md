@@ -976,6 +976,13 @@ continuation. No other branch is merged or changed.
   segments stay explicit. Arbitrary skin normals and animated lighting
   remain separate. Fixture source not run.
 
+- K01 can now bind actual observed world-surface rays to separately
+  authored native study paths when independent signed source-to-study
+  registrations establish the exact feature, capture and immutable
+  target revision. Independent native raster membership checks the whole
+  mapped source pixel/error patch, not just its center, with fit and
+  held-out rays. The returned relation is candidate-only. Fixture not run.
+
 ## Open entry points
 
 - ASRC-008: connect continuous world/skin normals, animated material response

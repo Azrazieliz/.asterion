@@ -15,7 +15,8 @@ import uuid
 
 from asterion.knowledge_character_studies import (install_studies, prepare_model, compile_study_reconstruction,
     compile_study_verification, compile_study_local_correction)
-from asterion.knowledge_providers import Assembly, Program, R, I, G, C, ordinary_contract, KnowledgeProvider
+from asterion.knowledge_character_study_binding import study_binding_functions
+from asterion.knowledge_providers import Assembly, Call, L, List, Program, R, I, G, C, V, ordinary_contract, KnowledgeProvider
 from asterion.native_host import NativeLibrary
 from asterion.owned.contracts import Budget, OwnedFault
 from asterion.owned.creator import WorkItem
@@ -266,6 +267,32 @@ class NativeCharacterStudyTests(unittest.TestCase):
         bad["targets"].append({"anchor":"anchor/end","displacement":[0.0,0.5]})
         with self.assertRaises(Exception):
             self.invoke(program,{"request":bad},outputs,pin_local_source=True)
+
+    def test_registered_original_cell_uses_entire_error_patch_in_native_independent_study(self):
+        # The correspondence path first authenticates an immutable source/target
+        # registration. This future fixture isolates its actual numerical
+        # mapping and the separately rasterized derived membership check, not
+        # third-party calibration, artifact publication, or owner acceptance.
+        profile={"maximumBindings":2,"maximumMappedRaysPerBinding":6,"maximumPatchRadiusPixels":4,
+            "minimumAbsoluteDeterminant":1e-8,"maximumRegisteredErrorPixels":1.,
+            "bindings":{}}
+        functions=study_binding_functions(self.namespace,profile)
+        program=Program(L([
+            ("mapped",Call("hull.study.map-ray",I("/ray"),I("/registration"),I("/view"))),
+            ("proof",{"op":"media.verify-plate-coverage","request":R(path=I("/path"),width=C(8),height=C(8),
+                witnesses=List(V("mapped")))}),
+        ],R(mapped=V("mapped"),proof=V("proof"))),functions)
+        original={"ray":{"pixel":[3,3],"barycentricEnclosure":[[.4,.6],[.1,.3],[.1,.3]]},
+            "registration":{"matrix":[[1.,0.,0.],[0.,1.,0.]],"maximumErrorPixels":0.1,"evidenceRoot":"signed-registration-fixture"},
+            "view":{"root":"independent-original-fixture","sourceMediaSha256":"a"*64,"partition":"heldout"},
+            "path":{"points":[[0.,0.],[8.,0.],[8.,8.],[0.,8.]],"closed":True}}
+        result=self.invoke(program,original,["mapped","proof"])
+        self.assertEqual(result["mapped"]["pixel"],[3,3])
+        self.assertEqual(result["mapped"]["radius"],2)
+        self.assertTrue(result["proof"]["complete"])
+        narrower=deepcopy(original)
+        narrower["path"]["points"]=[[2.,2.],[5.,2.],[5.,5.],[2.,5.]]
+        self.assertFalse(self.invoke(program,narrower,["mapped","proof"])["proof"]["complete"])
 
     def test_no_canonical_change_preserves_exact_independent_record(self):
         record = self.reconstruct(deepcopy(self.knowledge))["records"]["objects"][self.study]
