@@ -3225,3 +3225,19 @@ separated cannot hide a crossing between them. No claim is made that
 unobserved intermediate frames were physically captured or that this
 establishes enclosed volume or arbitrary articulated motion. Future
 source exercises clear paths, actual crossing and a changed rotation.
+
+### Directed articulated K01 body sweeps reuse the E03 verifier
+
+An explicitly enrolled heldout K01 body path can now use directed local
+shortest-arc quaternion interpolation, positive local scale and linear
+translations, not just independent translation. It reuses the actual
+E03 directed skin path arithmetic and verifies the true retained body
+vertices, joint influences and both independently measured endpoint
+bindings. The whole represented surface's oriented indexed pairs pass
+the adaptive directed interval verifier before a candidate can claim
+this bounded path. Cap-specific area/edge claims remain exclusive to
+E03's actual capped surface; the shared implementation does not issue
+them for K01. The future source checks the real two-joint arc and refuses
+a replaced endpoint. This does not claim unobserved intermediate capture,
+new anatomy, unrestricted learned deformation, or solid volumetric
+authority.

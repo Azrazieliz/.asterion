@@ -142,10 +142,22 @@ impl Path<'_>{
 }
 pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
     indices:&[Value],weights:&[Value],faces:&[[usize;3]],base:&[[Point;3]],caps:&[usize],limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,Some((base,caps)),limits,p,b,c)
+}
+
+pub(super) fn observe_surface(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
+    indices:&[Value],weights:&[Value],faces:&[[usize;3]],limits:&Value,p:&Policy,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    observe_path(rig,first_joints,last_joints,rest,first,last,indices,weights,faces,None,limits,p,b,c)
+}
+
+fn observe_path(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest:&[Point],first:&[Point],last:&[Point],
+    indices:&[Value],weights:&[Value],faces:&[[usize;3]],cap:Option<(&[[Point;3]],&[usize])>,limits:&Value,p:&Policy,
+    b:&mut Budget,c:&AtomicBool)->Result<Value>{
     let joints=array(&rig["joints"])?;
     let inverse=array(&rig["inverse_bind_matrices"])?;
     if joints.len()!=first_joints.len()||joints.len()!=last_joints.len()||joints.len()!=inverse.len()
-        ||[first.len(),last.len(),indices.len(),weights.len()].into_iter().any(|n|n!=rest.len())||faces.len()!=base.len()||caps.is_empty(){
+        ||[first.len(),last.len(),indices.len(),weights.len()].into_iter().any(|n|n!=rest.len())||faces.is_empty()
+        ||cap.is_some_and(|(base,caps)|faces.len()!=base.len()||caps.is_empty()){
         return Err("E_BINDING: complete independently decoded TRS, skin incidences and measured cap endpoints".into());
     }
     let [maximum_cells,maximum_pair_cells,depth,maximum_pairs]=cap_path::proof_limits(limits,p)?;
@@ -170,12 +182,15 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
             return Err("E_BINDING: actual decoded cap skin influence extent".into());
         }
         let mut mapped=Vec::new();mapped.try_reserve_exact(joints.len())?;
+        let mut sum=0f64;
         for (index,weight) in joints.iter().zip(weights){
             b.charge(16,c)?;
             let joint=count(index)?;let w=number(weight)?;
             if joint>=path.joints.len()||!(0. ..=1.).contains(&w){return Err("E_BINDING: independently decoded skin joint and weight domain".into());}
-            mapped.push((joint,w));
+            if mapped.iter().any(|(id,_)|*id==joint){return Err("E_BINDING: unique actual retained directed skin influence".into());}
+            mapped.push((joint,w));sum+=w;
         }
+        if (sum-1.).abs()>p.weight_tolerance{return Err("E_BINDING: actual directed skin influence partition".into());}
         path.skin.push(mapped);
     }
     for (u,expected) in [(0.,first),(1.,last)]{
@@ -195,23 +210,28 @@ pub(super) fn observe(rig:&Value,first_joints:&[Value],last_joints:&[Value],rest
     let mut tested=0usize;let mut leaves=0usize;let mut narrow_remaining=maximum_pair_cells;
     while let Some((lo,hi,level))=stack.pop(){
         b.charge(128,c)?;tested+=1;
-        if tested>maximum_cells{return Err("E_UNIDENTIFIED: complete directed decoded cap path exceeds its certified cell grant".into());}
+        if tested>maximum_cells{return Err("E_UNIDENTIFIED: directed retained rig surface exceeds its certified cell grant".into());}
         let enclosed=b.with_live_scope(|b|->Result<bool>{
             let points=path.project(Range::interval(lo,hi),b,c)?;
-            if !cap_path::cap_cell_bounds(&points,base,faces,caps,p,b,c)?{return Ok(false);}
+            if let Some((base,caps))=cap{
+                if !cap_path::cap_cell_bounds(&points,base,faces,caps,p,b,c)?{return Ok(false);}
+            }
             crate::owned_mechanics::verify_directed_shell_cell(&points,faces,maximum_pairs,&mut narrow_remaining,b,c)
         })?;
         if enclosed{leaves+=1;continue;}
-        if level==depth{return Err("E_UNIDENTIFIED: actual directed cap interval remains geometrically unresolved".into());}
+        if level==depth{return Err("E_UNIDENTIFIED: actual directed retained rig interval remains geometrically unresolved".into());}
         let mid=lo+(hi-lo)*0.5;
         stack.push((mid,hi,level+1));stack.push((lo,mid,level+1));
     }
     b.reserve(4096)?;
-    Ok(json!({"state":"independently-checked-directed-decoded-trs-cap","directedGeometryCells":tested,"coveredCapCells":leaves,
+    Ok(json!({"state":if cap.is_some(){"independently-checked-directed-decoded-trs-cap"}
+            else{"independently-checked-directed-retained-trs-surface"},"directedGeometryCells":tested,"coveredCapCells":cap.map(|_|leaves),
+        "completeSurfaceCells":leaves,
         "nativeLaw":"directed-normalized-shortest-arc-local-quaternions-and-linear-positive-local-trs",
         "actualSweptShellPairUniverse":pairs,"actualSweptNarrowPhaseCells":maximum_pair_cells-narrow_remaining,
         "broadPhase":"whole-shell-directed-axis-sweep-over-time-cell","pairGrantScope":"remaining-overlap-candidates-per-cell",
-        "independentlyBoundDecodedEndpoints":true,"minimumAndMaximumCapEdgesAndAreaProved":true,
+        "independentlyBoundDecodedEndpoints":cap.is_some(),"independentlyBoundRetainedEndpoints":true,
+        "minimumAndMaximumCapEdgesAndAreaProved":cap.is_some(),
         "completeSweptShellWithoutAdditionalIntersection":true,"roundedProducerPolynomialUsed":false}))
 }
 
@@ -241,6 +261,11 @@ mod qualification_source{
         let proof=observe(&rig,&first,&last,&positions,&positions,&end,&samples,&weights,&faces,&base,&[0,1],&limits,&p,&mut b,&c).unwrap();
         assert_eq!(proof["completeSweptShellWithoutAdditionalIntersection"],true);
         assert_eq!(proof["actualSweptShellPairUniverse"],6);
+        let body=observe_surface(&rig,&first,&last,&positions,&positions,&end,&samples,&weights,&faces,&limits,&p,&mut b,&c).unwrap();
+        assert_eq!(body["state"],"independently-checked-directed-retained-trs-surface");
+        assert_eq!(body["minimumAndMaximumCapEdgesAndAreaProved"],false);
+        assert_eq!(body["independentlyBoundRetainedEndpoints"],true);
+        assert!(observe_surface(&rig,&first,&last,&positions,&positions,&positions,&samples,&weights,&faces,&limits,&p,&mut b,&c).is_err());
         assert!(observe(&rig,&first,&last,&positions,&positions,&positions,&samples,&weights,&faces,&base,&[0,1],&limits,&p,&mut b,&c).is_err());
         let a=Local::read(&first[0],&last[0],None,&rig["inverse_bind_matrices"][0],&p,&mut b,&c).unwrap();
         let half=Range::exact(0.5);

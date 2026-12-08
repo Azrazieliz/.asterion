@@ -82,12 +82,18 @@ def prepare_body_rig(raw, membership, authorized, already_used):
         policy[key]=val
     if policy["maximumMeasurementErrorMetres"]>=min(policy["maximumFitErrorMetres"],policy["maximumHeldoutErrorMetres"]):
         fail("invalid_character_body_rig","Withheld metric verification must admit actual calibrated uncertainty")
-    motion=raw.get("continuousHeldoutTranslation")
+    translation=raw.get("continuousHeldoutTranslation")
+    articulated=raw.get("continuousHeldoutTRS")
+    if translation is not None and articulated is not None:
+        fail("invalid_character_body_rig","Select the native directed TRS span profile when both translation and articulation apply")
+    motion=translation if articulated is None else articulated
     if motion is not None:
-        schema="asterion.character-retained-heldout-translation-spans/1"
-        if (not isinstance(motion,dict) or set(motion)!={"schema","spans","maximumPairTemporalCells","maximumDepth"}
-                or motion.get("schema")!=schema):
-            fail("invalid_character_body_rig","Continuous validation requires an exact authored heldout translation law")
+        schema="asterion.character-retained-heldout-translation-spans/1" if articulated is None else "asterion.character-retained-heldout-directed-trs-spans/1"
+        fields={"schema","spans","maximumPairTemporalCells","maximumDepth"}
+        if articulated is not None:
+            fields.add("maximumIntervalCells")
+        if (not isinstance(motion,dict) or set(motion)!=fields or motion.get("schema")!=schema):
+            fail("invalid_character_body_rig","Continuous validation requires one exact authored heldout body-path law")
         population={p["evidenceRoot"] for p in poses if p["role"]=="heldout"}
         spans=motion.get("spans")
         if not isinstance(spans,list) or not spans or len(spans)>len(population)*(len(population)-1):
@@ -103,7 +109,9 @@ def prepare_body_rig(raw, membership, authorized, already_used):
         if (len(used)!=len(spans) or type(cells) is not int or not 1<=cells<=4096
                 or type(depth) is not int or not 1<=depth<=24):
             fail("invalid_character_body_rig","Actual pose spans need unique endpoint pairs and a finite swept-geometry grant")
-        policy["continuousHeldoutTranslation"]=motion
+        if articulated is not None and (type(motion["maximumIntervalCells"]) is not int or not 1<=motion["maximumIntervalCells"]<=65536):
+            fail("invalid_character_body_rig","Actual directed articulation requires a bounded adaptive cell grant")
+        policy["continuousHeldoutTranslation" if articulated is None else "continuousHeldoutTRS"]=motion
     return policy,{"rig":rig,"poses":poses}
 
 

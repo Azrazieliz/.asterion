@@ -258,6 +258,15 @@ pub(crate) fn retained_skin_transform_bank(rig:&Value,poses:&[Value],policy:&Val
     b.reserve(bytes)?;Ok(result)
 }
 
+/// Independently prove the retained K01 surface against directed body
+/// intervals using the same owned TRS evaluator as reopened E03 caps.
+/// No materials, anatomical claims or continuous capture are inferred.
+pub(crate) fn observe_retained_body_trs(rig:&Value,first:&Value,last:&Value,rest:&[Point],a:&[Point],z:&[Point],
+    indices:&[Value],weights:&[Value],faces:&[[usize;3]],limits:&Value,policy:&Value,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    let p=Policy::read(policy)?;
+    cap_direct::observe_surface(rig,array(&first["joints"])?,array(&last["joints"])?,rest,a,z,indices,weights,faces,limits,&p,b,c)
+}
+
 /// Independently pose the actual reopened GLB seam-collapsed geometry
 /// with its decoded linear skin and inverse bind, never the producer's
 /// vertex or weight arrays. This observes the finite enrolled poses, not

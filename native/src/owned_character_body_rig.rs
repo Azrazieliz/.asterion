@@ -221,13 +221,24 @@ fn only_translation(first:&Value,last:&Value,a:&[Matrix],z:&[Matrix],b:&mut Budg
     }
     Ok(true)
 }
-fn independently_sweep(parts:&[Part],records:&[Value],bank:&[Vec<Matrix>],policy:&Value,s:&Settings,
+fn independently_sweep(parts:&[Part],records:&[Value],bank:&[Vec<Matrix>],rig:&Value,policy:&Value,s:&Settings,
     b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    let Some(scope)=policy.get("continuousHeldoutTranslation")else{return Ok(Value::Null);};
-    if scope["schema"]!="asterion.character-retained-heldout-translation-spans/1"||scope.as_object().is_none_or(|v|v.len()!=4){
+    let translation=policy.get("continuousHeldoutTranslation");
+    let articulated=policy.get("continuousHeldoutTRS");
+    if translation.is_some()&&articulated.is_some(){return Err("E_SCOPE: one independently enrolled body path law".into());}
+    let Some(scope)=translation.or(articulated)else{return Ok(Value::Null);};
+    let trs=articulated.is_some();
+    let schema=if trs{"asterion.character-retained-heldout-directed-trs-spans/1"}else{"asterion.character-retained-heldout-translation-spans/1"};
+    if scope["schema"]!=schema||scope.as_object().is_none_or(|v|v.len()!=if trs{5}else{4}){
         return Err("E_SCOPE: actual signed heldout translation envelope".into());
     }
     let cells=size(&scope["maximumPairTemporalCells"])?;let depth=size(&scope["maximumDepth"])?;
+    let limits=if trs{
+        let max=size(&scope["maximumIntervalCells"])?;
+        if max>65536{return Err("E_LIMIT: actual directed K01 interval-cell count".into());}
+        json!({"maximumIntervalCells":max,"maximumPairIntervalCells":cells,"maximumSubdivisionDepth":depth,
+            "maximumSweptPairs":s.pairs.min(size(&policy["skinPolicy"]["maximumPairChecks"])?)})
+    }else{Value::Null};
     if cells>4096||depth>24||records.len()!=bank.len(){return Err("E_LIMIT: bounded native measured body sweep".into());}
     let spans=scope["spans"].as_array().filter(|v|!v.is_empty()&&v.len()<=records.len().saturating_mul(records.len().saturating_sub(1)))
         .ok_or("E_SCOPE: unique actual selected spans between the same heldout source domain")?;
@@ -243,7 +254,7 @@ fn independently_sweep(parts:&[Part],records:&[Value],bank:&[Vec<Matrix>],policy
         if first==last||!used.insert((first,last))||law.as_object().is_none_or(|v|v.len()!=2){
             return Err("E_BINDING: exact distinct heldout affine span endpoints".into());
         }
-        if !only_translation(&records[first],&records[last],&bank[first],&bank[last],b,c)?{
+        if !trs&&!only_translation(&records[first],&records[last],&bank[first],&bank[last],b,c)?{
             return Ok(json!({"state":"unresolved","reason":"heldout-endpoints-change-nontranslation-rig-state",
                 "first":records[first]["registeredPoseSha256"],"last":records[last]["registeredPoseSha256"]}));
         }
@@ -254,24 +265,40 @@ fn independently_sweep(parts:&[Part],records:&[Value],bank:&[Vec<Matrix>],policy
                 .ok_or("E_LIMIT: admitted heldout whole-body affine endpoint storage")?;
             b.reserve(extent)?;
             let mut a=Vec::with_capacity(vertices);let mut z=Vec::with_capacity(vertices);let mut incidence=Vec::with_capacity(faces);
+            let mut rest=Vec::new();let mut indices=Vec::new();let mut weights=Vec::new();
+            if trs{
+                b.reserve(u64::try_from(vertices)?.checked_mul(416).ok_or("E_LIMIT: actual retained directed body skin inputs")?)?;
+                rest.try_reserve_exact(vertices)?;indices.try_reserve_exact(vertices)?;weights.try_reserve_exact(vertices)?;
+            }
             for part in parts{
                 let offset=a.len();
                 for (&p,bind) in part.vertices.iter().zip(&part.binding){
                     b.charge(192,c)?;a.push(bind.deformed(p,&bank[first]));z.push(bind.deformed(p,&bank[last]));
+                    if trs{rest.push(p);indices.push(json!(&bind.ids[..bind.count]));weights.push(json!(&bind.weights[..bind.count]));}
                 }
                 for face in &part.faces{b.charge(24,c)?;incidence.push(face.map(|i|offset+i));}
             }
-            let swept=crate::owned_mechanics::verify_reopened_affine_shell(&a,&z,&incidence,s.pairs,cells,depth,b,c)?;
+            let swept=if trs{
+                match owned_skin::observe_retained_body_trs(rig,&records[first],&records[last],&rest,&a,&z,&indices,&weights,&incidence,
+                    &limits,&policy["skinPolicy"],b,c){
+                    Ok(value)=>value,
+                    Err(error) if error.to_string().starts_with("E_UNIDENTIFIED:")=>json!({"state":"unresolved","reason":error.to_string()}),
+                    Err(error)=>return Err(error),
+                }
+            }else{crate::owned_mechanics::verify_reopened_affine_shell(&a,&z,&incidence,s.pairs,cells,depth,b,c)?};
+            let proved=if trs{swept["state"]=="independently-checked-directed-retained-trs-surface"&&
+                swept["completeSweptShellWithoutAdditionalIntersection"]==true}else{swept["state"]=="proved"&&swept["coverageComplete"]==true};
             let mut span=json!({"first":records[first]["registeredPoseSha256"],"last":records[last]["registeredPoseSha256"],
                 "firstOriginal":records[first]["sourceMediaSha256"],"lastOriginal":records[last]["sourceMediaSha256"],
-                "parameter":[0,1],"law":"owned linear local translations with fixed actual rotations and scales",
-                "state":if swept["state"]=="proved"&&swept["coverageComplete"]==true{"proved-indexed-affine-surface"}else{"unresolved"}});
+                "parameter":[0,1],"law":if trs{"directed local shortest arcs and positive affine translation and scale"}
+                    else{"owned linear local translations with fixed actual rotations and scales"},
+                "state":if proved{"proved-indexed-body-surface"}else{"unresolved"}});
             span["actualBoundaryProof"]=swept;
             Ok(span)
         })?;
         let retained=crate::native_program::value_bytes(&span,b.max_bytes.saturating_sub(b.live_bytes),0)?;
         b.reserve(retained)?;
-        if span["state"]!="proved-indexed-affine-surface"{return Ok(json!({"state":"unresolved","actualConflict":span}));}
+        if span["state"]!="proved-indexed-body-surface"{return Ok(json!({"state":"unresolved","actualConflict":span}));}
         by_span.push(span);
     }
     let mut result=json!({"state":"proved","scope":"retained bound body surface only; no inferred intermediate capture or solid occupancy"});
@@ -421,9 +448,9 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
             }
             b.reserve(1024)?;observations.push(checked);
         }
-        let swept=independently_sweep(&sources,records,&bank,policy,&s,b,c)?;
+        let swept=independently_sweep(&sources,records,&bank,rig,policy,&s,b,c)?;
         if !swept.is_null()&&swept["state"]!="proved"{
-            return Ok(json!({"state":"unresolved-heldout-affine-body-sweep","nativeRiggedBody":null,
+            return Ok(json!({"state":"unresolved-heldout-directed-body-sweep","nativeRiggedBody":null,
                 "actualHeldoutSweep":swept,"preservedUnboundBody":true,"canonicalMutation":false}));
         }
         let mut output_parts=Vec::new();
@@ -467,7 +494,10 @@ pub(super) fn bind(body:&Value,request:&Value,policy:&Value,membership:&Value,oc
             }else{"bounded-measured-one-or-two-joint-linear-blend; exact named retained rig, not new anatomy"},
             "heldoutUsedForFitting":false,"preservedUnboundBody":true,"empiricalRenderOrAnatomicalAcceptance":false,
             "rigAltered":false,"canonicalMutation":false});
-        if !swept.is_null(){output["actualHeldoutTranslationSweep"]=swept;}
+        if !swept.is_null(){
+            let key=if policy.get("continuousHeldoutTRS").is_some(){"actualHeldoutTRSSweep"}else{"actualHeldoutTranslationSweep"};
+            output[key]=swept;
+        }
         output["nativeRiggedBody"]=rigged;output["ordinaryNativeSkinVerification"]=normal_verification["witness"].clone();Ok(output)
     })?;
     let retained=crate::native_program::value_bytes(&result,b.max_bytes.saturating_sub(b.live_bytes),0)?;
@@ -617,15 +647,15 @@ mod tests{
             binding:(0..3).map(|_|binding(1)).collect()};
         let geometry=[fixed,moving];
         let independent=independently_sweep(&geometry,&[first.clone(),last.clone()],
-            &[vec![motion(0.),motion(0.)],vec![motion(0.),motion(0.25)]],&policy,&s,&mut b,&c).unwrap();
+            &[vec![motion(0.),motion(0.)],vec![motion(0.),motion(0.25)]],&Value::Null,&policy,&s,&mut b,&c).unwrap();
         assert_eq!(independent["state"],"proved");
         last["joints"][1]["translation"][2]=json!(-2.);
         let crossed=independently_sweep(&geometry,&[first.clone(),last.clone()],
-            &[vec![motion(0.),motion(0.)],vec![motion(0.),motion(-2.)]],&policy,&s,&mut b,&c).unwrap();
+            &[vec![motion(0.),motion(0.)],vec![motion(0.),motion(-2.)]],&Value::Null,&policy,&s,&mut b,&c).unwrap();
         assert_eq!(crossed["state"],"unresolved");
         last["joints"][1]["rotation"]=json!([0.,0.,1.,0.]);
         let unsupported=independently_sweep(&geometry,&[first,last],
-            &[vec![motion(0.),motion(0.)],vec![motion(0.),motion(0.25)]],&policy,&s,&mut b,&c).unwrap();
+            &[vec![motion(0.),motion(0.)],vec![motion(0.),motion(0.25)]],&Value::Null,&policy,&s,&mut b,&c).unwrap();
         assert_eq!(unsupported["reason"],"heldout-endpoints-change-nontranslation-rig-state");
     }
 
