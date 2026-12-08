@@ -1717,6 +1717,16 @@ continuation. No other branch is merged or changed.
   material, primitive and mechanical buffer is unchanged. Future
   source fixtures were not executed.
 
+- Conventional material channels now also carry color with preserved
+  fixed alpha, blend opacity with preserved fixed color, normalized or
+  consistently scaled emissive RGB, and offset on an already portable
+  base texture transform. The separate reopened verifier checks typed
+  accessor rank, preserved components, exact clocks, actual tangents,
+  declared required extensions and limits of factor equivalence. Mixed
+  simultaneous RGB/alpha laws still require one shared RGBA channel,
+  and new texture-transform authoring remains open. Future source
+  fixtures were not executed.
+
 ## Open entry points
 
 - ASRC-008: `native/src/owned_mechanics_collision.rs` and
