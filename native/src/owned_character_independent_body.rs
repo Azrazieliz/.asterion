@@ -122,6 +122,11 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
             }
         }
     }
+    let exact_common_refinement=evidence["commonRefinement"]=="exact-dyadic-planar-common-refinement";
+    if exact_common_refinement&&(stages.len()!=2||!reciprocal.is_null()||
+        evidence["addsExactlySupportedPlanarIncidence"]!=true){
+        return Err("E_BINDING: independently exact planar refinement cannot replace a near or ambiguous seam".into());
+    }
     let mut alternate_retained=BTreeSet::new();let mut alternate_changed=BTreeSet::new();
     let key=|p:Point|p.map(|v|if v==0.{0}else{v.to_bits()});
     let rebinding=&reciprocal["seamRebinding"];
@@ -167,7 +172,8 @@ fn rebind_partial(receipt:&Value,stages:&[&Value],b:&mut Budget,c:&AtomicBool)->
         let refs=refs.as_array().filter(|r|(1..=stages.len()).contains(&r.len())).ok_or("E_BINDING: actual independent source chart overlap scope")?;
         let actual=triangle(mesh,merged)?;
         if !refs.iter().any(|r|r["relation"]=="exact-original-triangle")&&
-            !(refs.len()==1&&!rebinding.is_null()&&refs[0]["relation"]=="reciprocal-registered-seam-rebound-triangle"){
+            !(refs.len()==1&&!rebinding.is_null()&&refs[0]["relation"]=="reciprocal-registered-seam-rebound-triangle")
+            &&!(exact_common_refinement&&refs.iter().all(|row|row["relation"]=="exact-oriented-partition-of-original")){
             return Err("E_BINDING: each refined material face must have at least one original registered direct witness".into());
         }
         let mut sides=BTreeSet::new();

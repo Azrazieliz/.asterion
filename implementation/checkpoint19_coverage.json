@@ -21409,12 +21409,13 @@
       "native/src/owned_skin_cap_direct.rs",
       "native/src/owned_codec_render_parity.rs",
       "native/src/scene_directional_shadow.rs",
+      "native/src/owned_character_bare_overlay.rs",
       "native/src/owned_mechanics_collision.rs",
       "native/src/owned_codec_mechanical_glb.rs",
       "native/src/owned_codec_mechanical_normals.rs"
     ],
     "remaining_source": [
-      "K01: unverified and poorly constrained nonmatching seams, incomplete planar overlay and non-nested intersecting tessellations, unobserved semantic topology and material/extraction inference not justified by measured source views",
+      "K01: unverified and poorly constrained nonmatching seams, non-dyadic planar crossings, nonplanar overlaps and source charts exceeding the exact common-refinement grant, unobserved semantic topology and material/extraction inference not justified by measured source views",
       "E03: arbitrary protected retessellation, general nonlinear cap interiors, multi-stage fit and continuous agreement beyond admitted decoded hierarchical TRS and verified source skin",
       "E04: nonlinear gaps beyond admitted degree-four polynomial scope, variable-force and nonrepresentable exact impact clocks or autonomous cyclic shooting across changing impact schedules, exact feature-changing deforming boundary contact and unresolved cells without a strict swept-distance margin, moving-frame friction and arbitrary dynamic appearance, unresolved optical cells and other camera intrinsics, spectral/volumetric transmission and general indirect lighting and continuous or cross-viewer equivalence beyond signed reopened raster samples",
       "Reconcile assigned remaining ASRC-012 portions without closing other owners’ obligations."

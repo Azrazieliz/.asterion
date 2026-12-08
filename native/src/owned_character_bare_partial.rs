@@ -6,6 +6,13 @@ use crate::{native_geometry::Bvh,owned_inference::Budget,Result};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBool};
 
+#[path="owned_character_bare_overlay.rs"]mod overlay;
+
+pub(super) fn stitch_overlay(first:&ExactPatch<'_>,second:&ExactPatch<'_>,p:&Value,q:&Value,
+    maximum:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<Value>>{
+    overlay::stitch(first,second,p,q,maximum,b,c)
+}
+
 fn exact_point(point:MetricPosition)->[f64;3]{point.map(f64::from_bits)}
 fn shell(faces:&[[usize;3]],vertices:usize,b:&mut Budget,c:&AtomicBool)->Result<Option<usize>>{
     let mut edges=BTreeMap::<[usize;2],Vec<(usize,bool)>>::new();

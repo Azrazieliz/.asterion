@@ -10,7 +10,7 @@ use std::{cmp::Ordering,collections::{BTreeMap,BTreeSet},sync::atomic::AtomicBoo
 #[path="owned_character_bare_partial.rs"]mod partial_support;
 
 pub(super) struct Settings{
-    primary:String,alternates:Vec<String>,near_support:Option<near_support::Limits>,exact_partial_support:bool,supplemental_checks:usize,supplemental_triangles:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
+    primary:String,alternates:Vec<String>,near_support:Option<near_support::Limits>,exact_partial_support:bool,exact_planar_overlay_steps:usize,supplemental_checks:usize,supplemental_triangles:usize,supplemental_gap:f64,stride:usize,max_rays:usize,max_vertices:usize,max_faces:usize,max_pairs:usize,min_fit_pixels:usize,
     min_check_pixels:usize,min_check_pairs:usize,max_span:f64,max_edge:f64,max_vertex_error:f64,max_disagreement:f64,
 }
 impl Settings {
@@ -45,7 +45,11 @@ impl Settings {
         if exact_partial_support&&(alternates.is_empty()||supplemental_triangles==0){
             return Err("E_SCOPE: partial chart composition needs independent alternate originals and triangle proof admission".into());
         }
-        let out=Self{primary:primary.into(),alternates,near_support,exact_partial_support,supplemental_checks,supplemental_triangles,supplemental_gap,stride:size(&scope["sampleStridePixels"])?,max_rays:size(&scope["maximumWitnessRaysPerView"])?,
+        let exact_planar_overlay_steps=scope.get("maximumExactPlanarOverlaySteps").map(size).transpose()?.unwrap_or(0);
+        if exact_planar_overlay_steps>0&&(!exact_partial_support||exact_planar_overlay_steps>supplemental_triangles||exact_planar_overlay_steps>1_048_576){
+            return Err("E_SCOPE: signed exact planar refinement must be contained by the registered composition grant".into());
+        }
+        let out=Self{primary:primary.into(),alternates,near_support,exact_partial_support,exact_planar_overlay_steps,supplemental_checks,supplemental_triangles,supplemental_gap,stride:size(&scope["sampleStridePixels"])?,max_rays:size(&scope["maximumWitnessRaysPerView"])?,
             max_vertices:size(&scope["maximumCandidateVertices"])?,max_faces:size(&scope["maximumCandidateFaces"])?,
             max_pairs:size(&scope["maximumIntersectionPairs"])?,min_fit_pixels:size(&scope["minimumFitPixelsPerFace"])?,
             min_check_pixels:size(&scope["minimumHeldoutPixelsPerFace"])?,min_check_pairs:size(&scope["minimumHeldoutPairs"])?,
@@ -346,7 +350,7 @@ pub(super) fn construct(s:&Settings,pairs:&[Pair<'_>],clouds:&[BareRays],regions
             }
             let cross=s.near_support.as_ref().map(|limits|near_support::Context{limits,settings:s,pairs,clouds,regions:&mapping,near,band});
             let supplemental=select_supplement(&output["patches"],&charts,s.supplemental_checks,s.supplemental_triangles,s.supplemental_gap,
-                cross.as_ref(),s.exact_partial_support,b,c)?;
+                cross.as_ref(),s.exact_partial_support,s.exact_planar_overlay_steps,b,c)?;
             output["alternateFitCharts"]=Value::Array(charts);
             output["multiViewSupplement"]=supplemental;
             if output["multiViewSupplement"]["patches"].as_array().is_some_and(|v|!v.is_empty())
@@ -571,10 +575,10 @@ fn select_disjoint(primary:&Value,alternate:&[Value],maximum:usize,maximum_trian
 #[cfg(test)]
 fn select_disjoint_observed(primary:&Value,alternate:&[Value],maximum:usize,maximum_triangles:usize,gap:f64,
     cross:Option<&near_support::Context<'_,'_>>,b:&mut Budget,c:&AtomicBool)->Result<Value>{
-    select_supplement(primary,alternate,maximum,maximum_triangles,gap,cross,false,b,c)
+    select_supplement(primary,alternate,maximum,maximum_triangles,gap,cross,false,0,b,c)
 }
 fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_triangles:usize,gap:f64,
-    cross:Option<&near_support::Context<'_,'_>>,exact_partial_support:bool,b:&mut Budget,c:&AtomicBool)->Result<Value>{
+    cross:Option<&near_support::Context<'_,'_>>,exact_partial_support:bool,exact_planar_overlay_steps:usize,b:&mut Budget,c:&AtomicBool)->Result<Value>{
     b.with_live_scope(|b|{
         let mut candidates=Vec::new();
         let mut envelope=Vec::new();
@@ -812,8 +816,17 @@ fn select_supplement(primary:&Value,alternate:&[Value],maximum:usize,maximum_tri
                 proof=if input.len()==2{partial_support::stitch(input[0].0,input[1].0,input[0].1,input[1].1,admitted,b,c)?}
                     else{partial_support::stitch_multi(&input,admitted,b,c)?};
             }
-            let charged=proof.as_ref().and_then(|v|v["actualCombinedProofPairWork"].as_u64())
+            let mut charged=proof.as_ref().and_then(|v|v["actualCombinedProofPairWork"].as_u64())
                 .and_then(|n|usize::try_from(n).ok()).unwrap_or(admitted);
+            if proof.is_none()&&!checked_near_topology&&input.len()==2&&exact_planar_overlay_steps>0{
+                let available=maximum_triangles.saturating_sub(triangles.saturating_add(charged)).min(exact_planar_overlay_steps);
+                if available>0{
+                    proof=partial_support::stitch_overlay(input[0].0,input[1].0,input[0].1,input[1].1,available,b,c)?;
+                    let used=proof.as_ref().and_then(|v|v["actualCombinedProofPairWork"].as_u64())
+                        .and_then(|that|usize::try_from(that).ok()).unwrap_or(available);
+                    charged=charged.checked_add(used).ok_or("E_LIMIT: exact partial source chart aggregate proof steps")?;
+                }
+            }
             triangles=triangles.checked_add(charged).filter(|n|*n<=maximum_triangles)
                 .ok_or("E_LIMIT: exact joined counterpart total proof allowance")?;
             if let Some(proof)=proof{
@@ -890,6 +903,46 @@ mod tests{
         value
     }
     #[test]
+    fn exact_planar_overlay_coalesces_crossing_original_tessellations_and_rebinds_body_incidence(){
+        let c=AtomicBool::new(false);let mut b=Budget::new(1<<29,1<<31);
+        let square=|x,second,fit,media|{
+            let mut chart=verified_patch(x,2,fit,media,false);
+            chart["geometry"]["vertices"]=json!([[x,0.,1.],[x+2.,0.,1.],[x+2.,2.,1.],[x,2.,1.]]);
+            chart["geometry"]["triangles"]=if second{json!([[0,1,3],[1,2,3]])}else{json!([[0,1,2],[0,2,3]])};
+            chart["actualSourceVertexRays"]=json!(vec![json!({"worldCoordinateL1UncertaintyMetres":0.001});4]);
+            chart["actualFaceEvidence"]=json!([{"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":7},
+                {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":8}]);
+            chart
+        };
+        let first=square(0.,false,"primary",'a');let second=square(1.,true,"alternate",'b');
+        let primary=json!([first]);let alternates=[json!({"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64),"patches":[second]})];
+        let support=select_supplement(&primary,&alternates,128,4096,0.001,None,true,4000,&mut b,&c).unwrap();
+        let proof=&support["partialExactSupportMerges"][0]["evidence"];
+        assert_eq!(proof["commonRefinement"],"exact-dyadic-planar-common-refinement");
+        assert!(proof["geometry"]["vertices"].as_array().unwrap().iter().any(|v|*v==json!([1.5,1.5,1.])));
+        assert!(proof["actualUniqueExtensionFaces"].as_u64().unwrap()>0);
+        let observed=json!({"state":"independently-supported-editable-open-bare-body-counterpart","patches":primary,
+            "alternateFitCharts":alternates,"multiViewSupplement":support});
+        let policy=json!({"schema":"asterion.character-independent-body-composition-policy/1","maximumSourceParts":8,
+            "maximumSourceVertices":128,"maximumSourceFaces":128,"maximumOutputParts":8,
+            "maximumCrossIntersectionPairs":8192,"maximumConflictPairs":32});
+        let bind=|value:&Value,b:&mut Budget|super::super::super::independent_body::compose(&json!([]),value,
+            &json!({"frame":"body"}),&json!({"characterForm":"observed"}),&policy,b,&c);
+        let actual=bind(&observed,&mut b).unwrap();
+        assert_eq!(actual["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),
+            proof["geometry"]["triangles"].as_array().unwrap().len());
+        assert!(actual["partSourceEvidence"][0]["actualPartialChartOriginalFaces"].as_array().unwrap()
+            .iter().any(|row|row.as_array().is_some_and(|origins|origins.len()==2)));
+        let mut forged=observed;
+        forged["multiViewSupplement"]["partialExactSupportMerges"][0]["evidence"]["actualIndependentFaceSources"][0][0]["actualFaceEvidence"]["sourceCandidateFace"]=json!(99);
+        assert!(bind(&forged,&mut b).is_err());
+        let first=square(0.,false,"primary",'a');let mut moved=square(1.,true,"alternate",'b');
+        moved["geometry"]["vertices"][0][2]=json!(1.125);
+        let x=exact_patch(&first,&mut b,&c).unwrap().unwrap();let z=exact_patch(&moved,&mut b,&c).unwrap().unwrap();
+        assert!(partial_support::stitch_overlay(&x,&z,&first,&moved,1024,&mut b,&c).unwrap().is_none());
+    }
+
+    #[test]
     fn exact_partial_bare_chart_extends_actual_native_body_and_retains_each_original_face(){
         let mut a=verified_patch(0.,2,"primary",'a',false);
         a["actualFaceEvidence"][0]["sourceCandidateFace"]=json!(7);
@@ -901,7 +954,7 @@ mod tests{
             {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":12}]);
         let primary=json!([a]);let alternate=[json!({"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64),"patches":[extension]})];
         let c=AtomicBool::new(false);let mut b=Budget::new(1<<24,1<<25);
-        let support=select_supplement(&primary,&alternate,64,32,0.001,None,true,&mut b,&c).unwrap();
+        let support=select_supplement(&primary,&alternate,64,32,0.001,None,true,0,&mut b,&c).unwrap();
         let proof=&support["partialExactSupportMerges"][0]["evidence"];
         assert_eq!(proof["actualUniqueExtensionFaces"],1);
         assert_eq!(proof["exactSharedOrientedFaces"],1);
@@ -923,7 +976,7 @@ mod tests{
         patch["actualFaceEvidence"]=json!([{"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":9},
             {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":10},
             {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":12}]);
-        let complete=select_supplement(&primary,&refined,64,32,0.001,None,true,&mut b,&c).unwrap();
+        let complete=select_supplement(&primary,&refined,64,32,0.001,None,true,0,&mut b,&c).unwrap();
         let tessellation=&complete["partialExactSupportMerges"][0]["evidence"];
         assert_eq!(tessellation["independentlyRetessellatedPrimaryFaces"],1);
         assert_eq!(tessellation["exactSharedOrientedFaces"],0);
@@ -934,7 +987,7 @@ mod tests{
         assert_eq!(composed["nativeBody"]["components"][0]["triangles"].as_array().unwrap().len(),3);
         let competitor=[alternate[0].clone(),json!({"sourceFitPair":"third","sourceFitBareSha256":"c".repeat(64),
             "patches":[verified_patch(0.25,2,"third",'c',false)]})];
-        let doubtful=select_supplement(&primary,&competitor,64,32,0.001,None,true,&mut b,&c).unwrap();
+        let doubtful=select_supplement(&primary,&competitor,64,32,0.001,None,true,0,&mut b,&c).unwrap();
         assert_eq!(doubtful["partialExactSupportMerges"],json!([]));
     }
     #[test]
@@ -954,7 +1007,7 @@ mod tests{
         let primary=json!([a]);let alternates=[json!({"sourceFitPair":"bridge","sourceFitBareSha256":"b".repeat(64),"patches":[b]}),
             json!({"sourceFitPair":"third","sourceFitBareSha256":"c".repeat(64),"patches":[z]})];
         let c=AtomicBool::new(false);let mut budget=Budget::new(1<<25,1<<27);
-        let support=select_supplement(&primary,&alternates,128,128,0.001,None,true,&mut budget,&c).unwrap();
+        let support=select_supplement(&primary,&alternates,128,128,0.001,None,true,0,&mut budget,&c).unwrap();
         let receipt=&support["partialExactSupportMerges"][0];
         assert_eq!(receipt["extensions"].as_array().unwrap().len(),2);
         assert_eq!(receipt["evidence"]["exactSharedOrientedFaces"],2);
@@ -982,7 +1035,7 @@ mod tests{
             {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":11},
             {"fitRayComparisons":8,"independentHeldoutPairs":1,"sourceCandidateFace":12}]);
         let rebuilt=select_supplement(&refined["patches"],refined["alternateFitCharts"].as_array().unwrap(),
-            128,128,0.001,None,true,&mut budget,&c).unwrap();
+            128,128,0.001,None,true,0,&mut budget,&c).unwrap();
         assert_eq!(rebuilt["partialExactSupportMerges"][0]["evidence"]["independentlyRetessellatedSourceDomains"],1);
         refined["multiViewSupplement"]=rebuilt;
         let body=super::super::super::independent_body::compose(&json!([]),&refined,&json!({"frame":"body"}),
@@ -1059,11 +1112,11 @@ mod tests{
         };
         let primary=json!([chart(true)]);
         let mut alternative=[json!({"sourceFitPair":"alternate","sourceFitBareSha256":"b".repeat(64),"patches":[chart(false)]})];
-        let solved=select_supplement(&primary,&alternative,64,64,0.001,None,true,&mut b,&c).unwrap();
+        let solved=select_supplement(&primary,&alternative,64,64,0.001,None,true,0,&mut b,&c).unwrap();
         assert_eq!(solved["exactSupportReconciliations"][0]["scope"],"exact-same-oriented-planar-domain-different-native-tessellation");
         assert_eq!(solved["overlappingAlternatives"],json!([]));
         alternative[0]["patches"][0]["geometry"]["vertices"][3][2]=json!(1.0001);
-        let rejected=select_supplement(&primary,&alternative,64,64,0.001,None,true,&mut b,&c).unwrap();
+        let rejected=select_supplement(&primary,&alternative,64,64,0.001,None,true,0,&mut b,&c).unwrap();
         assert_eq!(rejected["exactSupportReconciliations"],json!([]));
     }
     #[test]

@@ -2718,3 +2718,19 @@ not claim spectral absorption, refraction or volume transport. Exact
 ray scratch and the native transparent-fragment raster have disjoint
 admitted pools. Authored future source checks a real partial penumbra,
 two independently intersected translucent sheets, and absent authority.
+
+### Exact partial Character chart common refinement
+
+After the existing direct and nested joins, explicitly admitted
+`maximumExactPlanarOverlaySteps` can split actual overlapping measured
+planar charts along both sets of original edge lines. The rational
+arrangement keeps its exact metric coordinates; only representable
+corners enter the editable native mesh. Every actual output face is
+covered by one or two original independently held-out triangles.
+The body composer separately rebinds and exactly re-partitions every
+original on both sides; it rejects changed provenance, missing support
+and additional intersections. This creates planar incidence, not an
+unmeasured surface. The bounded policy still abstains on nonplanar,
+nondyadic, over-grant or conflicting charts. Future fixtures cover
+crossing triangulations with unique extensions, tampered provenance
+and nonplanar rejection. No compilation or tests were performed.
