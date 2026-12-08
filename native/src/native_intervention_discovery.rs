@@ -246,6 +246,34 @@ pub(super) fn discover(rows:&Value,concepts:&Value,declared:&Value,policy:&Value
 mod tests{
     use super::*;
     #[test]
+    fn vector_projection_not_incidental_component_change_enters_actual_interventions(){
+        let cancel=std::sync::atomic::AtomicBool::new(false);
+        let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
+        let canonical=json!({"role":"joint","semanticType":"coordinate","semanticAnchor":"joint-1","unit":"m","frame":"body"});
+        let mut vector=canonical.clone();vector["representation"]=json!("vector");
+        let parameter=json!({"path":"/joint/value","role":"joint","minimum":0.0,"maximum":10.0,"mode":"resample",
+            "semanticAlignment":{"canonicalScope":canonical,"tolerance":1e-8,"evidence":["a".repeat(64)],
+            "variants":[{"path":"/joint/value","scope":vector,"projection":[1.0,0.0],"direction":[1.0,0.0],"offset":0.0}]}});
+        let rows=json!((0..4).map(|mask|{
+            let mut observed=vector.clone();observed["value"]=json!([if mask==3{5.0}else{1.0},mask*100]);
+            json!({"mask":mask,"seed":1,"active":["x","y"].into_iter().enumerate().filter(|(i,_)|mask&(1<<i)!=0).map(|(_,x)|x).collect::<Vec<_>>(),
+                "receipt":format!("r{mask}"),"state":"constructed","subsetValidation":{"valid":true},"native":{"joint":observed}})
+        }).collect::<Vec<_>>());
+        let policy=json!({"maximumPaths":64,"after":null,"observePaths":["/joint/value"],"observeParameters":[parameter]});
+        let result=discover(&rows,&json!(["x","y"]),&json!([]),&policy,&mut b).unwrap();
+        let row=result["variables"].as_array().unwrap().iter().find(|r|r["path"]=="/joint/value").unwrap();
+        assert_eq!(row["numericResponse"]["strongestMixed"]["coefficient"],4.0);
+        assert!(row["alignmentDigest"].is_string());
+        assert_eq!(row["numericResponse"]["unknownCoefficients"],0);
+        let mut invariant=rows.clone();
+        invariant[3]["native"]["joint"]["value"][0]=json!(1.0);
+        let result=discover(&invariant,&json!(["x","y"]),&json!([]),&policy,&mut b).unwrap();
+        let row=result["variables"].as_array().unwrap().iter().find(|r|r["path"]=="/joint/value").unwrap();
+        assert_eq!(row["numericResponse"]["strongestMixed"],Value::Null);
+        assert_eq!(row["directChangeSlots"],json!([]));
+        assert_eq!(row["contextualResponses"],json!([]));
+    }
+    #[test]
     fn mixed_unmeasured_field_discovered_and_missing_row_remains_unknown(){
         let cancel=std::sync::atomic::AtomicBool::new(false);
         let mut b=Budget::new(operative::Limits{work:10_000_000,memory_bytes:64<<20,..Default::default()},&cancel);
